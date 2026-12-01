@@ -56,6 +56,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.asContextElement
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -131,13 +134,25 @@ internal class PaletteService(private val scope: CoroutineScope) {
    */
   fun searchMessages(query: String, limit: Int, only: Set<String>, goOn: () -> Boolean): List<PaletteItem.MessageItem> = index.searchThreads(query, limit, only, goOn)
 
+  /** The names of the files of [folder], listed off the UI thread, once for an opening of the palette ([j3.ui.chat.listFiles]: git's list, which starts nothing a repository configures, or a walk that follows no link). */
+  fun listing(folder: String, scope: CoroutineScope): kotlinx.coroutines.Deferred<List<String>> =
+    scope.async(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+      try { j3.ui.chat.listFiles(java.nio.file.Path.of(folder)) } catch (_: java.nio.file.InvalidPathException) { emptyList() }
+    }
+
   /**
    * What [ask] finds for a user who is at [where]. Never on the UI thread: it reads the threads, asks the file
    * system about folders, and goes through the index. Given up as soon as the palette asks something else.
    */
-  suspend fun search(ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>): PaletteResults = withContext(Dispatchers.IO) {
+  suspend fun search(ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>, files: kotlinx.coroutines.Deferred<List<String>>? = null): PaletteResults = withContext(Dispatchers.IO) {
     val job = currentCoroutineContext()[Job]
-    val sources = PaletteSources(sessions.store.list(), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands)
+    // The folder is listed once for an opening of the palette; a search that needs the list waits for it, and is given up like any other.
+    val listed = if (files != null && PaletteSection.FILES in searches(ask.scope) && ask.query.isNotBlank()) files.await() else null
+    val values = j3.settings.J3SettingsService.getInstance().values.value
+    val sources = PaletteSources(
+      sessions.store.list(), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands,
+      files = listed, settings = { query, limit -> j3.settings.settingItems(values, query, limit) },
+    )
     val found = searchPalette(ask, where, sources, project = { projectNames.computeIfAbsent(it.projectPath) { _ -> projectName(it) } })
     job?.ensureActive()
     found
@@ -149,10 +164,10 @@ internal class PaletteService(private val scope: CoroutineScope) {
   }
 }
 
-/** The command palette: a field, and under it threads, messages and commands. Enter opens or runs the selected row. */
+/** Search everywhere: a field, and under it threads with their messages, files and actions. Enter opens or runs the selected row. */
 internal object PalettePopup {
   /** Opens the palette in the middle of the j3 window. Call on the UI thread. */
-  fun show(project: Project, initialQuery: String = ""): PaletteModel {
+  fun show(project: Project, initialQuery: String = "", initialScope: PaletteScope = PaletteScope.ALL): PaletteModel {
     val frame = WindowManager.getInstance().getFrame(project)
     // What the commands act on is what had the focus before the palette took it.
     val context: Component? = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.takeIf { frame != null && javax.swing.SwingUtilities.isDescendingFrom(it, frame) }
@@ -162,9 +177,19 @@ internal object PalettePopup {
     service.ensureIndex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val where = whereNow(project)
-    val model = PaletteModel(scope, PaletteAsk(initialQuery), service.revision) { service.search(it, where, commands) }
+    val files = where.folder?.let { service.listing(it, scope) }
+    val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision) { service.search(it, where, commands, files) }
     var popup: JBPopup? = null
     fun run(item: PaletteItem, asked: PaletteAsk) {
+      if (item is PaletteItem.FileItem) {
+        // Opened through the check of the Files window: a path that is gone, or that leads out of the thread's folder, opens nothing, and the palette stays and says so.
+        val folder = where.folder ?: return
+        scope.launch(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) {
+          val owner = where.projectPath?.let { j3.ui.files.Owner(where.threadId, it, folder) }
+          if (j3.ui.right.openInEditor(project, folder, item.path, owner = owner)) popup?.cancel() else model.say(cannotOpen(item.path))
+        }
+        return
+      }
       popup?.cancel()
       // After the popup has closed and the focus is back where it was.
       ApplicationManager.getApplication().invokeLater {
@@ -179,11 +204,13 @@ internal object PalettePopup {
           is PaletteItem.CommandItem -> ActionManager.getInstance().getAction(item.actionId)?.let {
             ActionManager.getInstance().tryToExecute(it, null, context, PLACE, true)
           }
-          is PaletteItem.FileItem, is PaletteItem.TextItem, is PaletteItem.SettingItem -> {}
+          // The page the setting is on: the settings window cannot be told which control.
+          is PaletteItem.SettingItem -> j3.settings.SettingsPage.entries.firstOrNull { it.id == item.pageId }?.let { j3.settings.showJ3Settings(project, it) }
+          is PaletteItem.FileItem, is PaletteItem.TextItem -> {}
         }
       }
     }
-    val panel = j3.ui.j3ComposePanel { Palette(model, ::run) { popup?.cancel() } }
+    val panel = j3.ui.j3ComposePanel { Palette(model, where, ::run) { popup?.cancel() } }
     panel.preferredSize = Dimension(JBUI.scale(620), JBUI.scale(440))
     popup = JBPopupFactory.getInstance().createComponentPopupBuilder(panel, panel)
       .setRequestFocus(true).setFocusable(true).setMovable(false).setResizable(false)
@@ -192,6 +219,7 @@ internal object PalettePopup {
     Disposer.register(popup) { scope.cancel() }
     popup.showCenteredInCurrentWindow(project)
     lastPanel = panel
+    lastPopup = popup
     return model
   }
 
@@ -200,6 +228,11 @@ internal object PalettePopup {
     val thread = project.service<j3.ui.panel.ThreadPanelController>().selectedThreadId()?.let { ThreadSessions.getInstance().store.get(it) }
     return PaletteWhere(thread?.id, thread?.projectPath, thread?.workDir)
   }
+
+  /** The palette opened last, for a dev command to close. */
+  @Volatile
+  var lastPopup: JBPopup? = null
+    private set
 
   /** The panel of the palette opened last, for a dev command to draw. */
   @Volatile
@@ -227,7 +260,7 @@ internal object PalettePopup {
 }
 
 @Composable
-private fun Palette(model: PaletteModel, run: (PaletteItem, PaletteAsk) -> Unit, close: () -> Unit) {
+private fun Palette(model: PaletteModel, where: PaletteWhere, run: (PaletteItem, PaletteAsk) -> Unit, close: () -> Unit) {
   val shown by model.shown.collectAsState()
   val results = shown.results
   val field = rememberTextFieldState(model.ask.value.query)
@@ -261,9 +294,18 @@ private fun Palette(model: PaletteModel, run: (PaletteItem, PaletteAsk) -> Unit,
           else -> "" to ""
         }
       }
-      Section("Actions", results.actions, current, click) { row -> if (row is PaletteItem.CommandItem) row.name to row.shortcut else "" to "" }
-      if (shown.asked != null && results.all.isEmpty()) Text("No matches", color = colors.text.info, modifier = Modifier.padding(8.dp))
+      Section("Files", results.files, current, click) { row -> row.path.substringAfterLast('/') to row.path.substringBeforeLast('/', "") }
+      Section("Actions", results.actions, current, click) { row ->
+        when (row) {
+          is PaletteItem.CommandItem -> row.name to row.shortcut
+          is PaletteItem.SettingItem -> row.name to row.value
+          else -> "" to ""
+        }
+      }
+      shown.asked?.let { asked -> emptyLine(asked, where, results)?.let { Text(it, color = colors.text.info, modifier = Modifier.padding(8.dp)) } }
     }
+    val said by model.said.collectAsState()
+    said?.let { Text(it, color = colors.text.info, modifier = Modifier.padding(8.dp)) }
   }
 }
 
@@ -287,7 +329,7 @@ private fun <T : PaletteItem> Section(title: String, rows: List<T>, current: Pal
   }
 }
 
-/** Opens the command palette. Only in the j3 window. */
+/** Opens the palette. Only in the j3 window. */
 internal class PaletteAction : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 

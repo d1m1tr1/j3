@@ -36,11 +36,24 @@ class PaletteModel(scope: CoroutineScope, initial: PaletteAsk, revision: Flow<Lo
     }
   }
 
-  fun type(query: String) = ask.update { it.copy(query = query) }
+  /** What the palette's last line says in place of its legend: a row that could not be opened. Over with the next thing asked. */
+  val said = MutableStateFlow<String?>(null)
 
-  fun scope(scope: PaletteScope) = ask.update { it.copy(scope = scope) }
+  fun say(line: String) {
+    said.value = line
+  }
 
-  fun allProjects(on: Boolean) = ask.update { it.copy(allProjects = on) }
+  fun type(query: String) = asks { it.copy(query = query) }
+
+  fun scope(scope: PaletteScope) = asks { it.copy(scope = scope) }
+
+  fun allProjects(on: Boolean) = asks { it.copy(allProjects = on) }
+
+  private fun asks(change: (PaletteAsk) -> PaletteAsk) {
+    val before = ask.value
+    ask.update(change)
+    if (ask.value != before) said.value = null
+  }
 
   fun move(forward: Boolean) {
     _shown.update { it.copy(selected = moveSelection(it.results.all.size, it.selected, forward)) }

@@ -186,6 +186,9 @@ class PaletteSearchTest {
     assertEquals(listOf(0..0, 3..3, 11..11), highlight("ComposerPasteTest.kt", "cpt"))
     // Not all the letters are there: nothing is marked.
     assertEquals(emptyList<IntRange>(), highlight("ComposerPasteTest.kt", "cpz"))
+    // Codex on Task 1: the halves of a character that takes two places are no letters of their own.
+    assertEquals(emptyList<IntRange>(), highlight("\uD83D\uDE01\uD83C\uDE00", "\uD83D\uDE00"))
+    assertEquals(listOf(0..1), highlight("\uD83D\uDE00 x", "\uD83D\uDE00"))
   }
 
   @Test
@@ -264,5 +267,70 @@ class PaletteSearchTest {
     assertEquals(emptyList<String>(), found(PaletteScope.TEXT).all.map { it.key })
     // Nothing typed: the threads changed last and the first actions, as before.
     assertEquals(listOf("thread:A", "command:j3.Paste", "command:j3.NewThread"), found(PaletteScope.ALL, "").all.map { it.key })
+  }
+
+  // --- Phase 9, Task 2 -----------------------------------------------------------------------------------------------
+
+  private val paths = listOf("docs/superpowers/plans/2026-11-27-j3-paste-findings.md", "src/j3/ui/chat/Composer.kt", "src/paste/Other.kt", "testSrc/j3/ui/chat/ComposerPasteTest.kt")
+
+  @Test
+  fun `files are found as the file menu finds them, and nothing typed lists none`() {
+    assertEquals(emptyList<PaletteItem.FileItem>(), fileItems(paths, "", 50))
+    assertEquals(emptyList<PaletteItem.FileItem>(), fileItems(paths, "   ", 50))
+    // A match in the name before one that needs the folder, as the test of the file index pins it for matchFiles.
+    assertEquals(
+      listOf("testSrc/j3/ui/chat/ComposerPasteTest.kt", "docs/superpowers/plans/2026-11-27-j3-paste-findings.md", "src/paste/Other.kt"),
+      fileItems(paths, " paste ", 50).map { it.path },
+    )
+    assertEquals(j3.ui.chat.matchFiles(paths, "paste", 50), fileItems(paths, "paste", 50).map { it.path })
+    assertEquals(listOf("testSrc/j3/ui/chat/ComposerPasteTest.kt"), fileItems(paths, "paste", 1).map { it.path })
+    // By letters in order, too.
+    assertEquals(j3.ui.chat.matchFiles(paths, "cpt", 50), fileItems(paths, "cpt", 50).map { it.path })
+    assertTrue("testSrc/j3/ui/chat/ComposerPasteTest.kt" in fileItems(paths, "cpst", 50).map { it.path })
+    assertEquals(emptyList<PaletteItem.FileItem>(), fileItems(paths, "nothing like this", 50))
+  }
+
+  private fun setting(id: String, name: String) = PaletteItem.SettingItem("page", id, name, "on")
+
+  @Test
+  fun `the files of the folder in front are a section of All and of Files, and the actions are followed by the settings`() {
+    val here = PaletteWhere("A", "/x/postplan", "/x/postplan")
+    val commands = listOf(command("j3.Paste", "Paste Something"), command("j3.NewThread", "New Thread"))
+    val from = PaletteSources(listOf(thread("A", "Paste one", updatedAt = 1)), commands = commands, files = paths,
+                              settings = { query, limit -> listOf(setting("chat.paste", "Settings › Chat › Paste long text as a file"), setting("x", "Settings › X")).filter { query.trim().lowercase() in it.name.lowercase() }.take(limit) })
+    val all = searchPalette(PaletteAsk("paste"), here, from, now)
+    assertEquals(listOf("thread:A", "file:testSrc/j3/ui/chat/ComposerPasteTest.kt", "file:docs/superpowers/plans/2026-11-27-j3-paste-findings.md", "file:src/paste/Other.kt",
+                        "command:j3.Paste", "setting:chat.paste"), all.all.map { it.key })
+    assertEquals(listOf("command:j3.Paste", "setting:chat.paste"), all.actions.map { it.key })
+    assertEquals(3, searchPalette(PaletteAsk("paste", PaletteScope.FILES), here, from, now).all.size)
+    assertEquals(listOf("command:j3.Paste", "setting:chat.paste"), searchPalette(PaletteAsk("paste", PaletteScope.ACTIONS), here, from, now).all.map { it.key })
+    // The actions come first and the settings take what is left of the section.
+    val many = PaletteSources(emptyList(), commands = (1..4).map { command("j3.P$it", "Paste $it") }, settings = { _, limit -> (1..9).map { setting("s$it", "Settings › Paste $it") }.take(limit) })
+    assertEquals(listOf("command:j3.P1", "command:j3.P2", "command:j3.P3", "command:j3.P4", "setting:s1"), searchPalette(PaletteAsk("paste"), here, many, now).actions.map { it.key })
+    // No thread in front: no folder, and no file is found, whatever was listed before.
+    assertEquals(emptyList<PaletteItem.FileItem>(), searchPalette(PaletteAsk("paste", allProjects = true), PaletteWhere(null, null, null), from, now).files)
+    // The folder was not listed yet.
+    assertEquals(emptyList<PaletteItem.FileItem>(), searchPalette(PaletteAsk("paste"), here, PaletteSources(emptyList()), now).files)
+  }
+
+  @Test
+  fun `what the palette says when it has no rows`() {
+    val here = PaletteWhere("A", "/x/postplan", "/x/postplan")
+    val nowhere = PaletteWhere(null, null, null)
+    val none = PaletteResults()
+    val some = PaletteResults(threads = listOf(PaletteItem.ThreadItem("A", "t", "d")))
+    assertEquals("Open a thread to search its files.", emptyLine(PaletteAsk("paste", PaletteScope.FILES), nowhere, none))
+    assertEquals("Open a thread to search its files.", emptyLine(PaletteAsk("", PaletteScope.TEXT), nowhere, none))
+    // In All with nothing in front the threads and the actions are searched still.
+    assertEquals("No matches", emptyLine(PaletteAsk("paste"), nowhere, none))
+    assertEquals(null, emptyLine(PaletteAsk("paste"), nowhere, some))
+    assertEquals("No matches", emptyLine(PaletteAsk("paste", PaletteScope.FILES), here, none))
+    assertEquals("No matches", emptyLine(PaletteAsk("paste", PaletteScope.TEXT), here, none))
+    assertEquals("No matches", emptyLine(PaletteAsk("", PaletteScope.THREADS), here, none))
+    // Nothing is searched for nothing typed in Files and Text, and for under three characters in Text: nothing is said.
+    assertEquals(null, emptyLine(PaletteAsk(" ", PaletteScope.FILES), here, none))
+    assertEquals(null, emptyLine(PaletteAsk("", PaletteScope.TEXT), here, none))
+    assertEquals(null, emptyLine(PaletteAsk("pa", PaletteScope.TEXT), here, none))
+    assertEquals("x/a b.kt cannot be opened: it is gone, or it is not inside the thread's folder.", cannotOpen("x/a b.kt"))
   }
 }

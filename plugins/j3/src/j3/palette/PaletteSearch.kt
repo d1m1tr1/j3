@@ -120,6 +120,8 @@ fun highlight(text: String, query: String): List<IntRange> {
   if (wanted.isEmpty() || text.isEmpty()) return emptyList()
   val at = text.indexOf(wanted, ignoreCase = true)
   if (at >= 0) return listOf(at until at + wanted.length)
+  // Letter by letter only for letters: half of a character that takes two places is none.
+  if (wanted.any { it.isSurrogate() }) return emptyList()
   val found = ArrayList<IntRange>(wanted.length)
   var next = 0
   for ((index, c) in text.withIndex()) {
@@ -152,7 +154,48 @@ class PaletteSources(
   val threads: List<J3Thread>,
   val messages: (query: String, limit: Int, only: Set<String>) -> List<PaletteItem.MessageItem> = { _, _, _ -> emptyList() },
   val commands: List<PaletteItem.CommandItem> = emptyList(),
+  /** The files of the folder of the thread in front, by their paths from its top; null while there is no such folder. */
+  val files: List<String>? = null,
+  /** The settings entries that answer a query, so many at most ([j3.settings.settingItems]). */
+  val settings: (query: String, limit: Int) -> List<PaletteItem.SettingItem> = { _, _ -> emptyList() },
 )
+
+/**
+ * The files among [paths] that answer [query], as the file menu of the message box finds them
+ * ([j3.ui.chat.matchFiles]: a hit in the name before one that needs the folder), [limit] at most. Nothing for
+ * nothing typed: a folder is not listed by opening the palette.
+ */
+fun fileItems(paths: List<String>, query: String, limit: Int): List<PaletteItem.FileItem> {
+  val wanted = query.trim()
+  return if (wanted.isEmpty() || limit <= 0) emptyList() else j3.ui.chat.matchFiles(paths, wanted, limit).map { PaletteItem.FileItem(it) }
+}
+
+/** What the Files and Text tabs say while no thread is in front: there is no folder to search. */
+const val OPEN_A_THREAD = "Open a thread to search its files."
+const val NO_MATCHES = "No matches"
+
+/**
+ * The one line under the field when there are no rows: [OPEN_A_THREAD] in Files and Text with no thread in front;
+ * [NO_MATCHES] when [found], the rows for [ask], are none though something was asked that is searched; nothing while
+ * nothing is typed in Files or Text, or fewer than three characters in Text, where nothing is searched.
+ */
+fun emptyLine(ask: PaletteAsk, where: PaletteWhere, found: PaletteResults): String? {
+  val ofFolder = ask.scope == PaletteScope.FILES || ask.scope == PaletteScope.TEXT
+  return when {
+    ofFolder && where.folder == null -> OPEN_A_THREAD
+    found.all.isNotEmpty() -> null
+    ofFolder && ask.query.isBlank() -> null
+    ask.scope == PaletteScope.TEXT && ask.query.trim().length < TEXT_QUERY_MIN -> null
+    else -> NO_MATCHES
+  }
+}
+
+/** The text inside files is searched for this many characters or more. */
+const val TEXT_QUERY_MIN = 3
+
+/** What the palette's last line says when a file row could not be opened. */
+fun cannotOpen(path: String): String = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
+
 
 /**
  * What [ask] finds in [from], for a user who is at [where]. Threads and their messages are those of the project of
@@ -173,8 +216,14 @@ fun searchPalette(ask: PaletteAsk, where: PaletteWhere, from: PaletteSources, no
     }
     threadRows(titles, messages, limit)
   }
-  val actions: List<PaletteItem> = if (PaletteSection.ACTIONS !in sections) emptyList() else searchCommands(from.commands, ask.query, limit)
-  return PaletteResults(threads = threads, actions = actions)
+  // Only with a thread in front: the files are those of the folder it works in.
+  val files = if (PaletteSection.FILES !in sections || where.folder == null) emptyList() else fileItems(from.files.orEmpty(), ask.query, limit)
+  // j3's actions first; the settings take what is left of the section.
+  val actions: List<PaletteItem> = if (PaletteSection.ACTIONS !in sections) emptyList() else {
+    val commands = searchCommands(from.commands, ask.query, limit)
+    commands + if (commands.size >= limit) emptyList() else from.settings(ask.query, limit - commands.size)
+  }
+  return PaletteResults(threads = threads, files = files, actions = actions)
 }
 
 /** The name a thread's project is shown and searched by. It asks the file system. */
@@ -182,7 +231,7 @@ fun projectName(thread: J3Thread): String =
   if (Scratch.isScratch(thread.projectPath)) "Scratch" else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
 
 /** 0 when [text] starts with [wanted], 1 when a word of it does, 2 when it holds it anywhere, null when it does not. */
-private fun rank(text: String, wanted: String): Int? {
+internal fun rank(text: String, wanted: String): Int? {
   val at = text.indexOf(wanted, ignoreCase = true)
   if (at < 0) return null
   if (at == 0) return 0

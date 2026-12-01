@@ -167,7 +167,7 @@
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta F" replace-all="true"/>
       <add-to-group group-id="EditMenu" anchor="last"/>
     </action>
-    <action id="j3.Palette" class="j3.palette.PaletteAction" text="Command Palette" description="Find a thread, a message or a j3 command">
+    <action id="j3.Palette" class="j3.palette.PaletteAction" text="Search Everywhere" description="Find a thread, a file, text or a j3 action">
       <keyboard-shortcut keymap="$default" first-keystroke="control K"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta K" replace-all="true"/>
     </action>

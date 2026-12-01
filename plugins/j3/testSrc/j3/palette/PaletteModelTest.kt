@@ -93,6 +93,30 @@ class PaletteModelTest {
   }
 
   @Test
+  fun `what the last line says of a row that did not open stays until the palette is asked something else`() {
+    withModel({ rows("A") }) { model ->
+      model.awaitShown("")
+      assertNull(model.said.value)
+      model.say("a.kt cannot be opened")
+      assertEquals("a.kt cannot be opened", model.said.value)
+      model.move(true)
+      assertEquals("a.kt cannot be opened", model.said.value)
+      model.type("x")
+      assertNull(model.said.value)
+      model.say("again")
+      model.scope(PaletteScope.FILES)
+      assertNull(model.said.value)
+      model.say("again")
+      model.allProjects(true)
+      assertNull(model.said.value)
+      // The same words typed again are no other ask: the line stays.
+      model.say("again")
+      model.type("x")
+      assertEquals("again", model.said.value)
+    }
+  }
+
+  @Test
   fun `the rows are found again when the index changes, and the selected row stays selected`() {
     var found = rows("A", "B")
     val revision = MutableStateFlow(0L)

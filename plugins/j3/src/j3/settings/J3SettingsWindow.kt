@@ -205,8 +205,8 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
 ) {
   private val root = TextFieldWithBrowseButton()
   private val note = JBLabel()
-  private val settled = JBCheckBox("Remove the worktree of a settled thread when nothing in it would be lost")
-  private val deleted = JBCheckBox("Remove the worktree of a deleted thread when nothing in it would be lost")
+  private val settled = JBCheckBox(CLEAN_SETTLED_SETTING)
+  private val deleted = JBCheckBox(CLEAN_DELETED_SETTING)
 
   private var wired = false
 

@@ -6056,6 +6056,7 @@ internal class DevCommands : ProjectActivity {
         "notes-gone" -> p9NotesGone(project)
         "notes-close" -> p9NotesClose(project)
         "crumb" -> p9Crumb(project)
+        "palette" -> p9Palette(project, command.removePrefix("palette").trim())
         else -> "no such command"
       }
     }
@@ -6251,5 +6252,107 @@ internal class DevCommands : ProjectActivity {
     val name = repository.trimEnd('/').substringAfterLast('/')
     frame(project, "p9b-crumb", quiet = true)
     return "opened=$opened threadInFront=${project.service<j3.ui.panel.ThreadPanelController>().visible.value != null} startsWithTheProject=${said.startsWith("$name ›") || said.startsWith(name)} parts=${said.split(" › ").size} fromHome=${said.startsWith("~")}"
+  }
+
+  /** What `p9 palette` made, once for a run of the app: the thread that is in front, and the thread of another project. */
+  private var p9PaletteThreads: Pair<String, String>? = null
+
+  /**
+   * The threads and files the palette is tried on, named as the board `Palette` names them: in the dev repository a
+   * settled thread found by its title, a thread found by a message, and files; and a thread of another project. A
+   * new thread of the dev repository is in front. Null outside the dev repository.
+   */
+  private suspend fun p9PaletteSetup(project: Project): Pair<String, String>? {
+    p9PaletteThreads?.let { made ->
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(made.first), true) }
+      delay(800)
+      return made
+    }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return null
+    val sessions = ThreadSessions.getInstance()
+    withContext(Dispatchers.IO) {
+      for ((path, text) in listOf(
+        "testSrc/j3/ui/chat/ComposerPasteTest.kt" to "class ComposerPasteTest {\n  // an image is pasted as a file\n  fun paste() {}\n}\n",
+        "docs/superpowers/plans/2026-11-27-j3-paste-findings.md" to "# Paste findings\n\nLong text is pasted as a file.\n",
+        "src/j3/ui/chat/Composer.kt" to "class Composer {\n  fun paste() {}\n}\n",
+      )) {
+        val file = java.nio.file.Path.of(repository, path)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+      }
+    }
+    val settled = p7lThread(project, "Fix paste into composer")
+    sessions.store.update(settled.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+    val said = p7lThread(project, "ACP notes")
+    sessions.store.append(said.id, TranscriptItem.UserMessage("t1-u", "How does an image reach the agent?"))
+    sessions.store.append(said.id, TranscriptItem.AgentMessage("t1-a", "Over ACP the client must paste as ContentBlock, never as text of the prompt."))
+    sessions.store.flush(said.id)
+    val other = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Paste in another project")
+    rememberDevThread(other.id)
+    val front = p7lThread(project, "Search everywhere")
+    delay(1500)
+    return (front.id to other.id).also { p9PaletteThreads = it }
+  }
+
+  /** The rows of [results] in counts and kinds: no word of a thread, a file or a setting. */
+  private fun p9Rows(results: j3.palette.PaletteResults): String =
+    "threads=${results.threads.count { it is j3.palette.PaletteItem.ThreadItem }}+${results.threads.count { it is j3.palette.PaletteItem.MessageItem }}msg files=${results.files.size} text=${results.text.size} " +
+    "actions=${results.actions.count { it is j3.palette.PaletteItem.CommandItem }}+${results.actions.count { it is j3.palette.PaletteItem.SettingItem }}settings"
+
+  /** Opens the palette on [ask] and waits for its rows; with [messages], also until the messages of the threads are found. */
+  private suspend fun p9Open(project: Project, ask: j3.palette.PaletteAsk, messages: Boolean = false): j3.palette.PaletteModel {
+    withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPopup?.cancel() }
+    delay(300)
+    val model = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.show(project, ask.query, ask.scope) }
+    if (ask.allProjects) model.allProjects(true)
+    kotlinx.coroutines.withTimeoutOrNull(20_000) {
+      while (model.shown.value.asked != ask || (messages && model.shown.value.results.threads.none { it is j3.palette.PaletteItem.MessageItem })) delay(150)
+    }
+    delay(1200)
+    return model
+  }
+
+  /** The palette as it is drawn, written to `p9b-palette-<name>.png` in the dev home. The file's name, or `none`. */
+  private suspend fun p9Draw(name: String): String {
+    val image = withContext(Dispatchers.EDT) {
+      val panel = j3.palette.PalettePopup.lastPanel?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
+      // Twice the size: the pictures are read beside a board.
+      BufferedImage(panel.width * 2, panel.height * 2, BufferedImage.TYPE_INT_RGB).also {
+        val graphics = it.createGraphics()
+        graphics.scale(2.0, 2.0)
+        panel.paint(graphics)
+        graphics.dispose()
+      }
+    } ?: return "none"
+    val file = "p9b-palette-$name.png"
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(file).toFile()) }
+    return file
+  }
+
+  /**
+   * `p9 palette <scope> <query>` (`p9 palette all paste`, `p9 palette files paste`, `p9 palette actions sound`):
+   * the palette opened with the scope and the words, a thread of the dev repository in front. The line says the
+   * rows of each section in counts, the same with `All projects` ticked, what its one line says, and its picture.
+   */
+  private suspend fun p9Palette(project: Project, args: String): String {
+    val scope = j3.palette.PaletteScope.entries.firstOrNull { it.name.equals(args.substringBefore(' '), ignoreCase = true) } ?: return "no such scope"
+    val query = args.substringAfter(' ', "").trim()
+    p9PaletteSetup(project) ?: return "not the dev repository, nothing was done"
+    val ask = j3.palette.PaletteAsk(query, scope)
+    val wantsMessages = scope == j3.palette.PaletteScope.ALL || scope == j3.palette.PaletteScope.THREADS
+    val model = p9Open(project, ask, messages = wantsMessages && query == "paste")
+    val shown = model.shown.value
+    val where = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.whereNow(project) }
+    val picture = p9Draw(scope.name.lowercase() + if (query.isEmpty()) "" else "-" + query.filter { it.isLetterOrDigit() }.take(12))
+    val size = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPanel?.let { "${it.width}x${it.height}" } }
+    // The box ticked: the thread of the other project too.
+    model.allProjects(true)
+    kotlinx.coroutines.withTimeoutOrNull(10_000) { while (model.shown.value.asked != ask.copy(allProjects = true)) delay(100) }
+    val boxed = model.shown.value
+    val line = "asked=${shown.asked == ask} threadInFront=${where.threadId != null} ${p9Rows(shown.results)} said='${j3.palette.emptyLine(ask, where, shown.results) ?: ""}' " +
+               "selected=${shown.current?.key?.substringBefore(':')} allProjects[${p9Rows(boxed.results)}] size=$size picture=$picture"
+    withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPopup?.cancel() }
+    return line
   }
 }

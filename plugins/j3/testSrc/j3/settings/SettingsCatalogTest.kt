@@ -1,0 +1,92 @@
+package j3.settings
+
+import j3.palette.PaletteItem
+import j3.permissions.PermissionMode
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class SettingsCatalogTest {
+  private fun names(query: String, values: SettingsValues = SettingsValues(), limit: Int = 50) = settingItems(values, query, limit).map { it.name }
+
+  @Test
+  fun `the entries are the settings that exist, page by page`() = j3.withTempHome {
+    assertEquals(
+      listOf(
+        "Settings › General › Agent", "Settings › General › Model", "Settings › General › Effort", "Settings › General › Permission mode", "Settings › General › Works in",
+        "Settings › General › Selection in a file goes with the next message",
+        "Settings › Agents",
+        "Settings › Worktrees › Folder",
+        "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
+        "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
+        "Settings › Notifications › Needs an approval or asks a question", "Settings › Notifications › Finishes", "Settings › Notifications › Fails",
+        "Settings › Notifications › Reaches a usage limit", "Settings › Notifications › Play a sound", "Settings › Notifications › Also for the thread in front while j3 is active",
+        "Settings › Keymap", "Settings › Appearance", "Settings › About",
+      ),
+      SETTING_ENTRIES.map(::settingName),
+    )
+    // Every box of the notifications has its entry, under its own words.
+    for (choice in NOTIFY_CHOICES) assertTrue(SETTING_ENTRIES.any { it.page == SettingsPage.NOTIFICATIONS && it.label == choice.label }, choice.label)
+    // Every page has an entry, and every entry an id of its own.
+    assertEquals(SettingsPage.entries.toSet(), SETTING_ENTRIES.map { it.page }.toSet())
+    assertEquals(SETTING_ENTRIES.size, SETTING_ENTRIES.map { it.id }.toSet().size)
+  }
+
+  @Test
+  fun `an entry says what it is set to, a box as on or off, a page nothing`() = j3.withTempHome { home ->
+    fun value(label: String?, page: SettingsPage, values: SettingsValues = SettingsValues()) = SETTING_ENTRIES.single { it.page == page && it.label == label }.value(values)
+    // As the pages show the defaults.
+    assertEquals("As the last thread", value("Agent", SettingsPage.GENERAL))
+    assertEquals("The agent's own", value("Model", SettingsPage.GENERAL))
+    assertEquals("The agent's own", value("Effort", SettingsPage.GENERAL))
+    assertEquals("Supervised", value("Permission mode", SettingsPage.GENERAL))
+    assertEquals("As the last thread of the project", value("Works in", SettingsPage.GENERAL))
+    assertEquals("on", value(SELECTION_SETTING, SettingsPage.GENERAL))
+    assertEquals("off", value("Play a sound", SettingsPage.NOTIFICATIONS))
+    assertEquals("on", value("Finishes", SettingsPage.NOTIFICATIONS))
+    assertEquals("off", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES))
+    assertEquals(home.resolve("worktrees").toString(), value("Folder", SettingsPage.WORKTREES))
+    for (page in listOf(SettingsPage.AGENTS, SettingsPage.KEYS, SettingsPage.APPEARANCE, SettingsPage.ABOUT)) assertEquals("", value(null, page))
+    // As they are stored.
+    val stored = SettingsValues(
+      notify = NotifySettings(sound = true, finished = false),
+      defaults = NewThreadDefaults(agentId = "replay", modelId = "m-1", effortId = "high", permissionMode = PermissionMode.AUTO, worktree = true),
+      worktrees = WorktreeSettings(root = "/tmp/elsewhere", cleanSettled = true), selectionWithMessage = false,
+    )
+    assertEquals("Replay", value("Agent", SettingsPage.GENERAL, stored))
+    assertEquals("m-1", value("Model", SettingsPage.GENERAL, stored))
+    assertEquals("high", value("Effort", SettingsPage.GENERAL, stored))
+    assertEquals("Auto", value("Permission mode", SettingsPage.GENERAL, stored))
+    assertEquals("New worktree", value("Works in", SettingsPage.GENERAL, stored))
+    assertEquals("off", value(SELECTION_SETTING, SettingsPage.GENERAL, stored))
+    assertEquals("on", value("Play a sound", SettingsPage.NOTIFICATIONS, stored))
+    assertEquals("off", value("Finishes", SettingsPage.NOTIFICATIONS, stored))
+    assertEquals("on", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES, stored))
+    assertEquals("off", value(CLEAN_DELETED_SETTING, SettingsPage.WORKTREES, stored))
+    assertEquals("/tmp/elsewhere", value("Folder", SettingsPage.WORKTREES, stored))
+    // An agent that is chosen and no longer set up says so, as its page does.
+    assertEquals("gone (not set up)", value("Agent", SettingsPage.GENERAL, stored.copy(defaults = NewThreadDefaults(agentId = "gone"))))
+  }
+
+  @Test
+  fun `entries are found by their whole name, ranked as actions are, each with its value and the page it opens`() = j3.withTempHome {
+    assertEquals(
+      listOf(PaletteItem.SettingItem(SettingsPage.NOTIFICATIONS.id, "notifications.sound", "Settings › Notifications › Play a sound", "off")),
+      settingItems(SettingsValues(), "sound", 50),
+    )
+    assertEquals("on", settingItems(SettingsValues(notify = NotifySettings(sound = true)), "SOUND ", 50).single().value)
+    // The page's name is part of the name.
+    assertEquals(listOf("Settings › Keymap"), names("keymap"))
+    assertEquals(3, names("worktrees ›").size)
+    // The name is searched, not what the entry is set to ("The agent's own" finds nothing).
+    assertEquals(listOf("Settings › General › Agent", "Settings › Agents"), names("agent"))
+    // A word that starts with the query before a place inside a word.
+    assertEquals(listOf("Settings › General › Effort", "Settings › Notifications › Also for the thread in front while j3 is active"), names("ef").take(1) + names("thread in f"))
+    // Every name begins with the word Settings: that word finds them all, in their order.
+    assertEquals(SETTING_ENTRIES.map(::settingName), names("settings"))
+    assertEquals(listOf("Settings › General › Agent", "Settings › Agents"), names("agent", limit = 2))
+    assertEquals(emptyList<String>(), names("no such setting"))
+    // Nothing typed: the first ones.
+    assertEquals(SETTING_ENTRIES.take(4).map(::settingName), names("", limit = 4))
+  }
+}

@@ -395,7 +395,7 @@ internal class J3NewThreadBarAction : DumbAwareAction(), CustomComponentAction {
 }
 
 /** Search, at the right of the title bar: opens j3's palette. */
-internal class J3SearchBarAction : DumbAwareAction("Search Everywhere", "Find a thread, a message or a j3 command", J3Icons.Search) {
+internal class J3SearchBarAction : DumbAwareAction("Search Everywhere", "Find a thread, a file, text or a j3 action", J3Icons.Search) {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
