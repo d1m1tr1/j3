@@ -501,7 +501,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
       if (full != null) for (member in supersIn(module, full).take(SUPERS_MAX)) member.decl.type?.let { written += it to member }
     }
     // What a type is another name of.
-    for (member in type.decls) if (member.decl.kind == SymbolKind.TYPE) member.decl.type?.let { written += it to member }
+    for (member in type.decls) if (member.decl.kind == SymbolKind.TYPE) member.decl.type?.let { if (!it.startsWith("[")) written += it to member }
     for ((named, member) in written.take(SUPERS_MAX)) {
       // What is not known of a type further up does not make what was found nearer uncertain: it is written down as from outside.
       val before = lost
@@ -689,6 +689,9 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
   private fun typeRefs(written: String, ctx: Ctx, at: Int): List<Ref> {
     if (++followed > FOLLOWED_MAX) return unknown()
     if (written.startsWith("=")) return chain(written.substring(1), ctx, at)
+    if (written.startsWith(SWIFT_ELEMENT)) return elements(written.substring(SWIFT_ELEMENT.length), ctx, at)
+    // An array's own members are Array's, which are not followed: as a value whose type is not known.
+    if (written.startsWith("[")) return unknown()
     if (written.endsWith("?")) return optional(typeRefs(written.substring(0, written.length - 1), ctx, at), true)
     val parts = written.split('.')
     var refs = typeNamed(parts[0], ctx, at)
@@ -705,6 +708,48 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
       refs = next
     }
     return refs
+  }
+
+  /**
+   * What a `for … in` over the chain [written] gives each name: the element of the array the chain's declaration
+   * states (`[Note]`), or of the array a type alias of it stands for. Anything else (a call, a sequence of the
+   * project's own, an optional) is not known.
+   */
+  private fun elements(written: String, ctx: Ctx, at: Int): List<Ref> {
+    val parts = written.split('.')
+    val last = parts.last()
+    val found = ArrayList<Pair<Decl, Ctx>>()
+    if (parts.size == 1) {
+      if (swiftLocalRivals(ctx.file.symbols, Use(last, at, null, false)).isNotEmpty()) return unknown()
+      val local = resolveLocal(ctx.file.symbols, Use(last, at, null, false))
+      if (local != null) found += local to ctx
+      else {
+        val members = enclosing(ctx, at).firstNotNullOfOrNull { type -> gather(type, last).firstOrNull { it.isNotEmpty() } } ?: topVisible(ctx, last)
+        for (member in members) found += member.decl to ctxOf(member.file)
+      }
+    }
+    else {
+      for (ref in chain(parts.dropLast(1).joinToString("."), ctx, at, before = true)) {
+        if (ref !is TypeRef || ref.optional) return unknown()
+        for (member in gather(ref, last).firstOrNull { it.isNotEmpty() }.orEmpty()) found += member.decl to ctxOf(member.file)
+      }
+    }
+    if (found.isEmpty()) return unknown()
+    return found.flatMap { (decl, where) -> if (isType(decl.kind) || isFunction(decl)) unknown() else elementOf(decl.type, where, decl.start, 0) }
+  }
+
+  private fun elementOf(type: String?, ctx: Ctx, at: Int, depth: Int): List<Ref> {
+    if (type == null || depth > ALIAS_DEPTH || type.endsWith("?")) return unknown()
+    if (type.startsWith("[") && type.endsWith("]")) return typeRefs(type.substring(1, type.length - 1), ctx, at)
+    if (type.startsWith("=") || type.startsWith(SWIFT_ELEMENT)) return unknown()
+    // A type alias of an array: `typealias Notes = [Note]`.
+    val out = ArrayList<Ref>()
+    for (ref in typeRefs(type, ctx, at)) {
+      val aliases = (ref as? TypeRef)?.decls?.filter { it.decl.kind == SymbolKind.TYPE && it.decl.type?.startsWith("[") == true }
+      if (aliases.isNullOrEmpty() || aliases.size != (ref as TypeRef).decls.size) return unknown()
+      for (alias in aliases) out += elementOf(alias.decl.type, ctxOf(alias.file), alias.decl.start, depth + 1)
+    }
+    return out.ifEmpty { unknown() }
   }
 
   /** What a declaration is when a name means it: a type, or the type of a value ([call]: of what it gives when called). */
@@ -906,6 +951,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     const val SUPERS_MAX = 50
     const val REFS_MAX = 8
     const val CHAIN_STEPS = 16
+    const val ALIAS_DEPTH = 4
     const val FOLLOWED_MAX = 200
     const val ENCLOSING_MAX = 8
   }

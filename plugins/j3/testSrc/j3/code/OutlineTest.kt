@@ -2,6 +2,7 @@ package j3.code
 
 import j3.code.go.GoParser
 import j3.code.php.PhpParser
+import j3.code.swift.SwiftParser
 import j3.code.ts.TsParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -62,6 +63,18 @@ class OutlineTest {
   fun `each namespace of a PHP file heads what it holds, and a class's doc comment gives it members`() {
     val text = "<?php\nnamespace A;\n\n/**\n * @property int ${d}id\n * @method void touch()\n */\nclass One {}\n\nnamespace B;\n\nfunction two() {}\n"
     assertEquals(listOf("namespace A 2", "type One 8", "  field id 5", "  func touch() 6", "namespace B 10", "func two() 12"), shape(outline(PhpParser.parse(text, "a.php"))))
+  }
+
+  @Test
+  fun `a Swift file - constants, an initializer, a subscript, an extension, a protocol, an enum's cases`() {
+    val text = "let limit = 3\nvar count = 0\nstruct Box {\n  init() {}\n  subscript(i: Int) -> Int { i }\n}\nextension Box {\n  func more() {}\n}\n" +
+      "protocol P {\n  func req()\n  var v: Int { get }\n}\nenum E { case a, b }\n"
+    println("j3 nav outline swift: " + shape(outline(SwiftParser.parse(text, "a.swift"))))
+    assertEquals(
+      listOf("const limit 1", "var count 2", "type Box 3", "  func init() 4", "  func subscript(i: Int) -> Int 5", "  func more() 8", "extension Box 7",
+             "interface P 10", "  func req() 11", "  field v 12", "type E 14", "  const a 14", "  const b 14"),
+      shape(outline(SwiftParser.parse(text, "a.swift"))),
+    )
   }
 
   @Test

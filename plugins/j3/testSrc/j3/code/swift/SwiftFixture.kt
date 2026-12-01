@@ -367,6 +367,36 @@ internal val SWIFT_NOTES: Map<String, String> = mapOf(
     let unknown = Missing.thing
   """.trimIndent() + "\n",
 
+  // N11: what the compiler's name lookup finds that j3 did not: a generic parameter's constraints, a type alias, a module's name before a type, a key path.
+  "Sources/App/Lookup.swift" to """
+    import Core
+    import Storage
+
+    typealias Shelf = MemoryStore
+    typealias Notes = [Note]
+
+    func lookups<S: Store>(in held: S, list: Notes, shelf: Shelf) {
+        try? held.save(Note(title: "x"))
+        _ = held.isEmpty
+        for each in list { _ = each.summary }
+        _ = shelf.notes
+        let alias = Shelf.shared
+        _ = alias.notes
+        let kind: Core.Status = .open
+        _ = kind
+        let path = \Note.title
+        _ = path
+    }
+
+    func constrained<T>(_ value: T) -> Note? where T: Store {
+        value.find(id: 1)
+    }
+
+    func unconstrained<U>(_ value: U) {
+        _ = value.notes
+    }
+  """.trimIndent() + "\n",
+
   "Sources/App/Views.swift" to """
     import Core
     import SwiftUI

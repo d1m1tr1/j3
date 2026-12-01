@@ -32,6 +32,7 @@ class SwiftClicksTest {
   private val views = "Sources/App/Views.swift"
   private val tests = "Tests/CoreTests/NoteTests.swift"
   private val banner = "Sources/Kit/Banner.swift"
+  private val lookup = "Sources/App/Lookup.swift"
   private val d = "$"
 
   private val table = listOf(
@@ -70,7 +71,7 @@ class SwiftClicksTest {
     Click(store, "log.record(.added(note))", "added", C(1, status)),
     Click(store, "log.record(.added(note))", "log", E(store, "private var log")),
     Click(store, "where note.id == id", "note", E(store, "for note in notes where")),
-    Click(store, "where note.id == id", "id", C(1, note)),
+    Click(store, "where note.id == id", "id", E(note, "public let id: Int")),
     Click(store, "public private(set) var notes", "notes", E(store, "public private(set) var notes")),
     Click(store, "notes[index]", "index", E(store, "public subscript(index: Int)")),
     Click(store, "entries.append(change)", "entries", E(store, "private var entries")),
@@ -203,6 +204,18 @@ class SwiftClicksTest {
     Click(tests, "let journal = Journal()", "Journal", E(store, "struct Journal")),
     Click(tests, "journal.last", "last", E(store, "var last")),
     Click(tests, "@testable import Core", "Core", E(tests, "@testable import Core")),
+    // N11 (Sources/App/Lookup.swift): a generic parameter's constraints, a type alias, a module's name, a key path, as the compiler looks names up.
+    Click(lookup, "held.save(Note", "save", E(store, "func save(_ note: Note) throws")),
+    Click(lookup, "_ = held.isEmpty", "isEmpty", E(store, "public var isEmpty")),
+    Click(lookup, "_ = each.summary", "summary", E(note, "public var summary")),
+    Click(lookup, "_ = shelf.notes", "notes", E(store, "public private(set) var notes")),
+    Click(lookup, "let alias = Shelf.shared", "shared", E(store, "public static let shared")),
+    Click(lookup, "let alias = Shelf.shared", "Shelf", E(lookup, "typealias Shelf = MemoryStore")),
+    Click(lookup, "_ = alias.notes", "notes", E(store, "public private(set) var notes")),
+    Click(lookup, "Core.Status = .open", "Status", E(status, "public enum Status")),
+    Click(lookup, "Core.Status = .open", "open", E(status, "case open, done")),
+    Click(lookup, "\\Note.title", "title", E(note, "public var title")),
+    Click(lookup, "value.find(id: 1)", "find", E(store, "func find(id: NoteID) -> Note?")),
   )
 
   private val notes = indexOfTexts(NOTES, SWIFT_NOTES) { SwiftParser }
