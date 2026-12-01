@@ -33,6 +33,15 @@ sealed interface GhResult {
 /** Said when `gh` printed more than its limit. */
 const val GH_TOO_MUCH: String = "gh printed more than j3 reads. Run it in a terminal to see why."
 
+/** Said when a creation was stopped at its time limit: GitHub may have made the pull request all the same. */
+const val GH_CREATE_UNSURE: String = "gh did not answer in time. The pull request may have been created: look on GitHub before you try again."
+
+/** Said when a creation for the same branch, of other words or into another repository, is still running. */
+const val GH_CREATE_BUSY: String = "A pull request for this branch is still being created."
+
+/** Said when another comment on the same pull request is still being posted. */
+const val GH_COMMENT_BUSY: String = "Another comment on this pull request is still being posted."
+
 /** Said when what `gh` printed could not be read to its end. */
 const val GH_UNREAD: String = "What gh printed could not be read to its end."
 
@@ -40,7 +49,7 @@ const val GH_UNREAD: String = "What gh printed could not be read to its end."
  * The runs in progress that must not be started twice, by what they act on: a second ask while one runs waits for
  * it and gets its result. One map for the whole app, so two windows share it.
  */
-private val RUNNING = ConcurrentHashMap<String, CompletableFuture<GhResult>>()
+private val RUNNING = ConcurrentHashMap<String, GhRunner.Running>()
 
 /**
  * Runs `gh`. [loginEnv] is the login shell's environment (`gh` is looked for on its `PATH`); [log] gets one line per
@@ -63,26 +72,37 @@ class GhRunner(
   fun diff(dir: String, slug: String, number: Int): GhResult = run(dir, diffArgs(slug, number), maxBytes = limits.diffBytes)
 
   /**
-   * Creates the pull request of [head] into [base] in [slug]; [body] goes on standard input. While one creation for
-   * [slug] and [head] runs, another waits for it and gets its result: `gh` is started once.
+   * Creates the pull request of [head] into [base] in [slug]; [body] goes on standard input. While a creation for
+   * [head] from [dir] runs (into any repository), the same creation asked again waits for it and gets its result, and any other
+   * is refused with [GH_CREATE_BUSY]: `gh` is started once. A creation stopped at its limit says the pull request
+   * may be there ([GH_CREATE_UNSURE]).
    */
   fun create(dir: String, slug: String, head: String, base: String, title: String, draft: Boolean, body: String): GhResult {
     val args = createArgs(slug, head, base, title, draft)
-    return once("create\u0000$slug\u0000$head") { run(dir, args, seconds = limits.createSeconds, stdin = body) }
+    val what = (args + body).joinToString("\u0000")
+    return once("create\u0000$dir\u0000$head", what, GH_CREATE_BUSY) {
+      val result = run(dir, args, seconds = limits.createSeconds, stdin = body)
+      if (result == GhResult.Problem(GhProblem.TimedOut)) GhResult.Problem(GhProblem.Other(GH_CREATE_UNSURE)) else result
+    }
   }
 
   /** Posts [body] as a comment on pull request [number]; started once while one for the same pull request runs. */
   fun comment(dir: String, slug: String, number: Int, body: String): GhResult {
     val args = commentArgs(slug, number)
-    return once("comment\u0000$slug\u0000$number") { run(dir, args, stdin = body) }
+    return once("comment\u0000$slug\u0000$number", (args + body).joinToString("\u0000"), GH_COMMENT_BUSY) { run(dir, args, stdin = body) }
   }
 
-  private fun once(key: String, work: () -> GhResult): GhResult {
+  internal class Running(val what: String, val result: CompletableFuture<GhResult>)
+
+  /** Runs [work] for [key] unless a run for [key] is going: the same [what] waits for that one, another is refused. */
+  private fun once(key: String, what: String, busy: String, work: () -> GhResult): GhResult {
     val mine = CompletableFuture<GhResult>()
-    val earlier = RUNNING.putIfAbsent(key, mine)
+    val running = Running(what, mine)
+    val earlier = RUNNING.putIfAbsent(key, running)
     if (earlier != null) {
+      if (earlier.what != what) return GhResult.Problem(GhProblem.Other(busy))
       return try {
-        earlier.get()
+        earlier.result.get()
       }
       catch (_: ExecutionException) {
         GhResult.Problem(GhProblem.Other(GH_UNREAD))
@@ -96,7 +116,7 @@ class GhRunner(
       throw e
     }
     finally {
-      RUNNING.remove(key, mine)
+      RUNNING.remove(key, running)
     }
   }
 

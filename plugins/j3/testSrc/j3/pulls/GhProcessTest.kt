@@ -99,4 +99,30 @@ class GhProcessTest {
     assertTrue(result is GhResult.Problem, "$result")
     assertFalse("MARKER" in result.toString())
   }
+
+  @Test
+  fun `a creation stopped at its limit says the pull request may be there`(@TempDir root: Path) {
+    val bin = standIn(root, "/bin/cat > /dev/null; exec /bin/sleep 30")
+    val result = runner(bin, createSeconds = 1).create(root.toString(), "o/n", "j3/x", "main", "fix: x", false, "b")
+    assertEquals(GhResult.Problem(GhProblem.Other(GH_CREATE_UNSURE)), result)
+  }
+
+  @Test
+  fun `a creation for the same branch into another repository while one runs is refused, not started`(@TempDir root: Path) {
+    val bin = standIn(root, "echo start >> '$root/starts'; /bin/cat > /dev/null; /bin/sleep 2; echo https://github.com/o/n/pull/45")
+    val runner = runner(bin)
+    val pool = Executors.newFixedThreadPool(1)
+    try {
+      val first = pool.submit<GhResult> { runner.create(root.toString(), "o/n", "j3/x", "main", "fix: x", false, "b") }
+      val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+      while (!Files.exists(root.resolve("starts")) && System.nanoTime() < until) Thread.sleep(20)
+      val second = runner.create(root.toString(), "o/other", "j3/x", "main", "fix: x", false, "b")
+      assertEquals(GhResult.Problem(GhProblem.Other(GH_CREATE_BUSY)), second)
+      assertTrue(first.get(30, TimeUnit.SECONDS) is GhResult.Done)
+      assertEquals(listOf("start"), Files.readAllLines(root.resolve("starts")))
+    }
+    finally {
+      pool.shutdownNow()
+    }
+  }
 }
