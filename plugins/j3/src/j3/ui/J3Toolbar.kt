@@ -40,6 +40,11 @@ internal class ToggleChangesAction : ToggleSideAction(J3Window.CHANGES)
 internal class ToggleTerminalAction : ToggleSideAction(J3Window.TERMINAL)
 internal class ToggleGitLogAction : ToggleSideAction(J3Window.GIT_LOG)
 
+/** The Plan window is on its stripe only while the thread in front has a plan: its key does nothing otherwise. */
+internal class TogglePlanAction : ToggleSideAction(J3Window.PLAN)
+internal class ToggleDetailsAction : ToggleSideAction(J3Window.DETAILS)
+internal class ToggleUsagesAction : ToggleSideAction(J3Window.USAGES)
+
 /**
  * The project switcher in the top bar. A "project" in j3 is a folder threads work in, not something that is opened:
  * picking one shows only its threads in the list and makes New start there.

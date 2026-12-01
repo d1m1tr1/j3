@@ -6060,6 +6060,7 @@ internal class DevCommands : ProjectActivity {
         "row-menu" -> p9RowMenu(project)
         "labels" -> p9Labels(project)
         "filter" -> p9Filter(project)
+        "window-keys" -> p9WindowKeys(project)
         else -> "no such command"
       }
     }
@@ -6649,4 +6650,58 @@ internal class DevCommands : ProjectActivity {
     delay(300)
     return "rows[all=$all label=$label labelAndUnread=$both unreadOnly=$unread otherLabelAndUnread=$none saysNoneWhenEmpty=$saidEmpty afterTakenOff=${rows()}] pictures=$picture,dev-frame-p9c-filter-empty.png"
   }
+
+  /**
+   * `p9 window-keys` (A.5): the number keys of the windows in the keymap in use. The line says which numbers the
+   * keymap has for j3's windows, which of them something else had, that the notice was made, that `Revert` takes
+   * the added keys out and leaves the first two and keeps the choice, that `Undo` puts them back, and that the key's
+   * action shows and hides Details. The window with the notice is drawn to `dev-frame-p9d-window-keys.png`.
+   */
+  private suspend fun p9WindowKeys(project: Project): String {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
+    val keys = j3.ui.windows.WindowKeysStart
+    val settings = j3.settings.J3SettingsService.getInstance()
+    fun bound(mac: Boolean): String = withKeymap { keymap ->
+      j3.ui.windows.WINDOW_KEYS.filter { key ->
+        keymap.getShortcuts(key.action).any { it is com.intellij.openapi.actionSystem.KeyboardShortcut && it.firstKeyStroke == javax.swing.KeyStroke.getKeyStroke(j3.ui.windows.keyStroke(key, mac)) }
+      }.joinToString("") { it.digit.toString() }
+    }
+    return withContext(Dispatchers.EDT) {
+      val mac = keys.macKeys() ?: return@withContext "the keymap in use has none of the number keys"
+      val before = bound(mac)
+      val replaced = keys.replaced(mac).joinToString("") { it.digit.toString() }
+      val was = settings.values.value
+      val notice = keys.announce(project, keys.replaced(mac), mac)
+      delay(1200)
+      frame(project, "p9d-window-keys", quiet = true)
+      val actions = notice?.actions?.map { it.templateText }
+      notice?.expire()
+      val reverted = keys.revert(project, mac)
+      val afterRevert = bound(mac)
+      val kept = settings.values.value.let { "on=${it.windowKeys} said=${it.windowKeysSaid}" }
+      val undo = reverted.actions.map { it.templateText }
+      reverted.expire()
+      // What `Undo` does.
+      settings.change { it.copy(windowKeys = true) }
+      keys.set(on = true)
+      val afterUndo = bound(mac)
+      // The key's action: Details comes and goes.
+      val details = ToolWindowManager.getInstance(project).getToolWindow("Details")
+      val shownBefore = details?.isVisible
+      val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.ToggleDetails")
+      com.intellij.openapi.actionSystem.ActionManager.getInstance().tryToExecute(action, null, WindowManager.getInstance().getFrame(project)?.rootPane, "j3.dev", true)
+      delay(600)
+      val shownAfter = details?.isVisible
+      // The stripe's own action for a window carries the key of j3's.
+      val stripe = com.intellij.ide.actions.ActivateToolWindowAction.Manager.getActionIdForToolWindow("Details")
+      val stripeHasKey = withKeymap { it.getShortcuts(stripe).isNotEmpty() }
+      // As it was before the command, but for the notice: it was shown.
+      settings.change { it.copy(windowKeys = was.windowKeys) }
+      if (!was.windowKeys) keys.set(on = false)
+      "mac=$mac keys=$before replaced=$replaced notice=${notice != null} noticeActions=$actions afterRevert=$afterRevert kept[$kept] revertedActions=$undo afterUndo=$afterUndo " +
+      "detailsShown=$shownBefore->$shownAfter stripeActionHasKey=$stripeHasKey picture=dev-frame-p9d-window-keys.png"
+    }
+  }
+
+  private fun <T> withKeymap(read: (com.intellij.openapi.keymap.Keymap) -> T): T = read(com.intellij.openapi.keymap.KeymapManager.getInstance().activeKeymap)
 }

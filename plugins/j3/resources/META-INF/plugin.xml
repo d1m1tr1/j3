@@ -246,13 +246,29 @@
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 2" replace-all="true"/>
     </action>
     <action id="j3.ToggleChanges" class="j3.ui.ToggleChangesAction" text="Changes" description="Show or hide the changes of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 3"/>
       <keyboard-shortcut keymap="$default" first-keystroke="control 0"/>
-      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 0" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 3" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 0"/>
+    </action>
+    <action id="j3.TogglePlan" class="j3.ui.TogglePlanAction" text="Plan" description="Show or hide the plan of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 4"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 4" replace-all="true"/>
+    </action>
+    <action id="j3.ToggleDetails" class="j3.ui.ToggleDetailsAction" text="Details" description="Show or hide the details of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 5"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 5" replace-all="true"/>
+    </action>
+    <action id="j3.ToggleUsages" class="j3.ui.ToggleUsagesAction" text="Usages" description="Show or hide the usages that were last looked for">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 8"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 8" replace-all="true"/>
     </action>
     <action id="j3.ToggleTerminal" class="j3.ui.ToggleTerminalAction" text="Terminal" description="Show or hide the terminals of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 6"/>
       <keyboard-shortcut keymap="$default" first-keystroke="control J"/>
       <keyboard-shortcut keymap="$default" first-keystroke="control BACK_QUOTE"/>
-      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="control BACK_QUOTE" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 6" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="control BACK_QUOTE"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta J"/>
     </action>
     <action id="j3.GitLog.AllProjects" class="j3.ui.windows.GitLogAllProjectsAction" text="All Projects" description="Show the commits of every project. The place stays as it is"/>
@@ -260,8 +276,10 @@
     <action id="j3.GitLog.ThreadBranches" class="j3.ui.windows.GitLogThreadBranchesAction" text="Show Thread Branches" description="Show the branches of the threads that are open, each in its worktree"/>
     <action id="j3.GitLog.Rescan" class="j3.ui.windows.GitLogRescanAction" text="Rescan Repositories" description="Look for repositories in the project folders again"/>
     <action id="j3.ToggleGitLog" class="j3.ui.ToggleGitLogAction" text="Git Log" description="Show or hide the git log">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 7"/>
       <keyboard-shortcut keymap="$default" first-keystroke="control 9"/>
-      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 9" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 7" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 9"/>
     </action>
   </actions>
 

@@ -22,10 +22,7 @@ private const val VERSION_KEY = "j3.layout.version"
 private const val PLACED_KEY = "j3.layout.placed"
 
 /** The j3 action whose key shows and hides each window. The stripe button's tooltip names that key. */
-private val TOGGLE_ACTIONS = mapOf(
-  J3Window.THREADS to "j3.ToggleThreads", J3Window.FILES to "j3.ToggleFiles", J3Window.CHANGES to "j3.ToggleChanges",
-  J3Window.TERMINAL to "j3.ToggleTerminal", J3Window.GIT_LOG to "j3.ToggleGitLog",
-)
+private val TOGGLE_ACTIONS = WINDOW_KEYS.associate { it.window to it.action }
 
 /**
  * Keeps the tool windows of the j3 window as the boards draw them. Each window of the boards is put in its place
@@ -43,6 +40,8 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
       override fun stateChanged(toolWindowManager: ToolWindowManager) = later()
     })
     later()
+    // The number keys of the windows: said once, or taken off when the user reverted them.
+    WindowKeysStart.start(project)
   }
 
   /** Not inside the platform's own change of a window: after it, and once for all that came together. */

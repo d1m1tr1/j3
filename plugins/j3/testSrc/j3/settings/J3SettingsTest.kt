@@ -314,6 +314,17 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `the choice about the windows' number keys is kept, and a file from before has them on and not yet said`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"welcomed":true}""")
+    val settings = J3Settings().also { it.load() }
+    assertEquals(true to false, settings.values.value.let { it.windowKeys to it.windowKeysSaid })
+    settings.updateAll { it.copy(windowKeys = false, windowKeysSaid = true) }
+    val next = J3Settings().also { it.load() }.values.value
+    assertEquals(false to true, next.windowKeys to next.windowKeysSaid)
+    assertTrue(next.welcomed)
+  }
+
+  @Test
   fun `a change of one setting leaves the others as they are, in memory and in the file`() = withTempHome { home ->
     val settings = J3Settings().also { it.load() }
     settings.updateAll { all }

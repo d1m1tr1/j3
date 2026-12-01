@@ -87,7 +87,8 @@ class J3ActionsTest {
     assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("CheckinProject", "j3.Palette", null)))
     assertEquals(KeyOrder(listOf(0)), keyOrder(listOf("j3.NewThread", "NewElement")))
     for (id in listOf("j3.Palette", "j3.NewThread", "j3.NewThreadInProject", "j3.SettleThread", "j3.NextThread", "j3.PreviousThread", "j3.FocusComposer",
-                      "j3.StopTurn", "j3.ToggleThreads", "j3.ToggleFiles", "j3.ToggleChanges", "j3.ToggleTerminal", "j3.ToggleGitLog", "j3.PinThread", "j3.ModelPicker", "j3.MarkUnread")) {
+                      "j3.StopTurn", "j3.ToggleThreads", "j3.ToggleFiles", "j3.ToggleChanges", "j3.ToggleTerminal", "j3.ToggleGitLog", "j3.PinThread", "j3.ModelPicker", "j3.MarkUnread",
+                      "j3.TogglePlan", "j3.ToggleDetails", "j3.ToggleUsages")) {
       assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("Other", id)), id)
     }
   }
@@ -108,11 +109,12 @@ class J3ActionsTest {
     assertTrue(ownsItsKey("j3.StopTurn"))
   }
 
-  private val everywhere = setOf(J3Key.PALETTE, J3Key.TOGGLE_THREADS, J3Key.TOGGLE_FILES, J3Key.TOGGLE_CHANGES, J3Key.TOGGLE_TERMINAL, J3Key.TOGGLE_GIT_LOG)
+  // The palette, and every window that has a key: Plan, Details and Usages with their numbers too.
+  private val everywhere = setOf(J3Key.PALETTE) + j3.ui.windows.WINDOW_KEYS.map { J3Key.of(it.action)!! }
 
   @Test
   fun `a j3 key is promoted only while its action can run, and in an editor, a terminal or a diff only the palette and layout keys`() {
-    assertEquals(16, J3Key.entries.size)
+    assertEquals(19, J3Key.entries.size)
     for (key in J3Key.entries) {
       for (focus in FocusKind.entries) {
         // A j3 action that cannot run now never takes the key from the platform.

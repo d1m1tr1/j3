@@ -81,6 +81,9 @@ enum class J3Key(val actionId: String) {
   TOGGLE_CHANGES("j3.ToggleChanges"),
   TOGGLE_TERMINAL("j3.ToggleTerminal"),
   TOGGLE_GIT_LOG("j3.ToggleGitLog"),
+  TOGGLE_PLAN("j3.TogglePlan"),
+  TOGGLE_DETAILS("j3.ToggleDetails"),
+  TOGGLE_USAGES("j3.ToggleUsages"),
   PIN("j3.PinThread"),
   MODEL_PICKER("j3.ModelPicker"),
   MARK_UNREAD("j3.MarkUnread");
@@ -106,7 +109,9 @@ enum class FocusKind {
 }
 
 /** The keys that are j3's in an editor, a terminal and a diff too: the palette and the tool windows. */
-private val KEYS_EVERYWHERE = setOf(J3Key.PALETTE, J3Key.TOGGLE_THREADS, J3Key.TOGGLE_FILES, J3Key.TOGGLE_CHANGES, J3Key.TOGGLE_TERMINAL, J3Key.TOGGLE_GIT_LOG)
+private val KEYS_EVERYWHERE = setOf(
+  J3Key.PALETTE, J3Key.TOGGLE_THREADS, J3Key.TOGGLE_FILES, J3Key.TOGGLE_CHANGES, J3Key.TOGGLE_TERMINAL, J3Key.TOGGLE_GIT_LOG, J3Key.TOGGLE_PLAN, J3Key.TOGGLE_DETAILS, J3Key.TOGGLE_USAGES,
+)
 
 /**
  * Whether the j3 action of [key] takes the key from every other action bound to it. It does so only while it can

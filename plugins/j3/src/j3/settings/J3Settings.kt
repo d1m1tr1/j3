@@ -76,6 +76,10 @@ data class SettingsValues(
    * It stays, in the file too, until the user closes the warning about them.
    */
   val droppedAgentCount: Int = 0,
+  /** The number keys of the windows that came with the stripes' order (⌘3 to ⌘8) are j3's. Off after `Revert`. */
+  val windowKeys: Boolean = true,
+  /** The notice about those keys was shown: it is shown once. */
+  val windowKeysSaid: Boolean = false,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
