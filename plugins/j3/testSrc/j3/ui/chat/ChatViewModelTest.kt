@@ -1633,4 +1633,33 @@ class ChatViewModelTest {
       assertEquals(sel.key, held.shown(f.id)?.key)
     }
   }
+
+  // --- N0b.1 ------------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `a thread that is read while its view is still being made is read all the same`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      // What the view listens to is read in the thread that makes it, before the making has ended: as it happens
+      // by chance when another thread is quick. Every reading from another thread is given up, so that only those count.
+      val making = Thread.currentThread()
+      val inline = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+      var readWhileMade = 0
+      try {
+        val model = ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, inline, allAgents = {
+          if (Thread.currentThread() !== making) throw kotlinx.coroutines.CancellationException("a reading of another thread")
+          readWhileMade++
+          emptyList()
+        })
+        assertTrue(readWhileMade > 0, "nothing was read while the view was made")
+        assertEquals(null to false, model.state.value.readProblem to model.state.value.loading)
+        assertTrue(model.state.value.takesAnswers)
+      }
+      finally {
+        inline.cancel()
+      }
+    }
+  }
 }

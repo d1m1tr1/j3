@@ -509,109 +509,6 @@ class ChatViewModel(
   }
   val state: StateFlow<ChatState> = _state
 
-  init {
-    // A card that says it runs, from a run of the app before this one: its command is not this app's to wait for.
-    scope.launch(Dispatchers.IO) { runCards.settleStale(threadId) }
-    scope.launch(Dispatchers.IO) { refresh() }
-    // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
-    scope.launch { store.revision.collect { refresh() } }
-    scope.launch { session.models.collect { refresh() } }
-    scope.launch { session.efforts.collect { refresh() } }
-    scope.launch { session.reportedModes.collect { refresh() } }
-    scope.launch { comments.revision.collect { refresh() } }
-    scope.launch { session.queued.collect { refresh() } }
-    scope.launch { session.commands.collect { refresh() } }
-    scope.launch { session.promptCapabilities.collect { refresh() } }
-    scope.launch { session.canSteer.collect { refresh() } }
-    scope.launch { session.startProblem.collect { refresh() } }
-    scope.launch { session.buildRefused.collect { refresh() } }
-    scope.launch { selections.changes.collect { refresh() } }
-    scope.launch { quotes.changes.collect { refresh() } }
-    // The skills are the agent's in the folder the thread works in: read again when either is another.
-    if (readSkills != null) scope.launch {
-      store.revision.map { store.get(threadId)?.let { it.agentId to it.workDir } }.distinctUntilChanged().collect { if (it != null) readSkillsAgain() }
-    }
-    if (agentsChanged != null) scope.launch {
-      agentsChanged.collect {
-        refresh()
-        // An agent that was set up anew has a list of its own, or none.
-        launch(rowQueue) {
-          loadKnown()
-          refresh()
-        }
-      }
-    }
-    // "resets in…" moves with the clock, and the note goes when the limit has reset.
-    scope.launch {
-      while (true) {
-        delay(LIMIT_TICK_MS)
-        if (_state.value.limit != null) refresh()
-      }
-    }
-    scope.launch(rowQueue) {
-      loadKnown()
-      loadRowFacts()
-      tidyRow()
-      decideFirstSteps()
-      refresh()
-      loadFirsts()
-      refresh()
-    }
-    // The folder can be added again while this tab is open: the line then says that add.
-    firstSteps?.let { steps ->
-      scope.launch {
-        steps.revision.collect {
-          launch(rowQueue) {
-            val key = store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }
-            if (noThreadYet && key != null) {
-              addedAt = steps.addedAt(key)
-              refresh()
-            }
-          }
-        }
-      }
-    }
-    // `Added just now` moves with the clock: drawn again when what it says changes next.
-    scope.launch {
-      while (true) {
-        val at = addedAt
-        if (at == null) delay(ADDED_LOOK_MS)
-        else {
-          // Never longer than a look: the time can be replaced by a newer add meanwhile.
-          delay(minOf(j3.projects.addedChangesIn(at, System.currentTimeMillis()), ADDED_LOOK_MS))
-          if (_state.value.firstSteps?.added != null) refresh()
-        }
-      }
-    }
-    // The clone of the folder: drawn as it goes, and taken when it is done.
-    scope.launch {
-      cloneTabs.state.collect { clones ->
-        val clone = store.get(threadId)?.let { clones[it.projectPath.trimEnd('/')] }
-        // Known before the clone is drawn: a press made the moment it shows is taken back when the tab closes.
-        inCloneFolder(clone?.folder)
-        refresh()
-        if (clone?.done == true) launch(rowQueue) { afterClone(clone) }
-      }
-    }
-    // The thread can be given another project while a clone runs: its press stays with the folder it left.
-    scope.launch { store.revision.collect { store.get(threadId)?.let { inCloneFolder(cloneTabs.of(it.projectPath.trimEnd('/'))?.folder, it.projectPath.trimEnd('/')) } } }
-    reloadQuick()
-    // The thread gets its worktree with its first message: the scripts are then the ones of that folder.
-    scope.launch { store.revision.collect { if (quick?.let { it.workDir != store.get(threadId)?.workDir } == true) reloadQuick() } }
-    // The file can change with nobody telling j3: an agent edits it, a rewind puts it back, the user saves it. A
-    // button must not run a command the file no longer has. One look at the file's date and size, off the UI thread.
-    scope.launch(quickQueue) {
-      while (true) {
-        delay(QUICK_WATCH_MS)
-        checkFolder()
-        val seen = quick ?: continue
-        val thread = store.get(threadId) ?: continue
-        if (seen.scratch) continue
-        if (thread.workDir != seen.workDir || runCatching { commandsStamp(thread) }.getOrNull() != seen.stamp) loadQuick()
-      }
-    }
-  }
-
   /**
    * Looks whether the folder the thread works in is there: when the tab opens and every two seconds. On [quickQueue]
    * only. A folder that is gone is said in the tab, with what can be done.
@@ -1989,5 +1886,111 @@ class ChatViewModel(
       added = addedAt?.let { j3.projects.addedWhen(it, System.currentTimeMillis()) },
       look = look?.takeIf { lookFor == thread.projectPath && clone == null }, clone = clone, initProblem = initProblem,
     )
+  }
+
+  // Last in the class, after every property has its value: what is started here reads the thread at once, on
+  // other threads, and a property written further down would still be nothing for it then (a thread that "could
+  // not be read" for no reason of its own).
+  init {
+    // A card that says it runs, from a run of the app before this one: its command is not this app's to wait for.
+    scope.launch(Dispatchers.IO) { runCards.settleStale(threadId) }
+    scope.launch(Dispatchers.IO) { refresh() }
+    // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
+    scope.launch { store.revision.collect { refresh() } }
+    scope.launch { session.models.collect { refresh() } }
+    scope.launch { session.efforts.collect { refresh() } }
+    scope.launch { session.reportedModes.collect { refresh() } }
+    scope.launch { comments.revision.collect { refresh() } }
+    scope.launch { session.queued.collect { refresh() } }
+    scope.launch { session.commands.collect { refresh() } }
+    scope.launch { session.promptCapabilities.collect { refresh() } }
+    scope.launch { session.canSteer.collect { refresh() } }
+    scope.launch { session.startProblem.collect { refresh() } }
+    scope.launch { session.buildRefused.collect { refresh() } }
+    scope.launch { selections.changes.collect { refresh() } }
+    scope.launch { quotes.changes.collect { refresh() } }
+    // The skills are the agent's in the folder the thread works in: read again when either is another.
+    if (readSkills != null) scope.launch {
+      store.revision.map { store.get(threadId)?.let { it.agentId to it.workDir } }.distinctUntilChanged().collect { if (it != null) readSkillsAgain() }
+    }
+    if (agentsChanged != null) scope.launch {
+      agentsChanged.collect {
+        refresh()
+        // An agent that was set up anew has a list of its own, or none.
+        launch(rowQueue) {
+          loadKnown()
+          refresh()
+        }
+      }
+    }
+    // "resets in…" moves with the clock, and the note goes when the limit has reset.
+    scope.launch {
+      while (true) {
+        delay(LIMIT_TICK_MS)
+        if (_state.value.limit != null) refresh()
+      }
+    }
+    scope.launch(rowQueue) {
+      loadKnown()
+      loadRowFacts()
+      tidyRow()
+      decideFirstSteps()
+      refresh()
+      loadFirsts()
+      refresh()
+    }
+    // The folder can be added again while this tab is open: the line then says that add.
+    firstSteps?.let { steps ->
+      scope.launch {
+        steps.revision.collect {
+          launch(rowQueue) {
+            val key = store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }
+            if (noThreadYet && key != null) {
+              addedAt = steps.addedAt(key)
+              refresh()
+            }
+          }
+        }
+      }
+    }
+    // `Added just now` moves with the clock: drawn again when what it says changes next.
+    scope.launch {
+      while (true) {
+        val at = addedAt
+        if (at == null) delay(ADDED_LOOK_MS)
+        else {
+          // Never longer than a look: the time can be replaced by a newer add meanwhile.
+          delay(minOf(j3.projects.addedChangesIn(at, System.currentTimeMillis()), ADDED_LOOK_MS))
+          if (_state.value.firstSteps?.added != null) refresh()
+        }
+      }
+    }
+    // The clone of the folder: drawn as it goes, and taken when it is done.
+    scope.launch {
+      cloneTabs.state.collect { clones ->
+        val clone = store.get(threadId)?.let { clones[it.projectPath.trimEnd('/')] }
+        // Known before the clone is drawn: a press made the moment it shows is taken back when the tab closes.
+        inCloneFolder(clone?.folder)
+        refresh()
+        if (clone?.done == true) launch(rowQueue) { afterClone(clone) }
+      }
+    }
+    // The thread can be given another project while a clone runs: its press stays with the folder it left.
+    scope.launch { store.revision.collect { store.get(threadId)?.let { inCloneFolder(cloneTabs.of(it.projectPath.trimEnd('/'))?.folder, it.projectPath.trimEnd('/')) } } }
+    reloadQuick()
+    // The thread gets its worktree with its first message: the scripts are then the ones of that folder.
+    scope.launch { store.revision.collect { if (quick?.let { it.workDir != store.get(threadId)?.workDir } == true) reloadQuick() } }
+    // The file can change with nobody telling j3: an agent edits it, a rewind puts it back, the user saves it. A
+    // button must not run a command the file no longer has. One look at the file's date and size, off the UI thread.
+    scope.launch(quickQueue) {
+      while (true) {
+        delay(QUICK_WATCH_MS)
+        checkFolder()
+        val seen = quick ?: continue
+        val thread = store.get(threadId) ?: continue
+        if (seen.scratch) continue
+        if (thread.workDir != seen.workDir || runCatching { commandsStamp(thread) }.getOrNull() != seen.stamp) loadQuick()
+      }
+    }
   }
 }
