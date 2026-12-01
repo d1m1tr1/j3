@@ -131,15 +131,16 @@ internal class PaletteService(private val scope: CoroutineScope) {
    */
   fun searchMessages(query: String, limit: Int, only: Set<String>, goOn: () -> Boolean): List<PaletteItem.MessageItem> = index.searchThreads(query, limit, only, goOn)
 
-  /** Never on the UI thread: it reads the threads, asks the file system about folders, and goes through the index. */
-  suspend fun search(query: String, commands: List<PaletteItem.CommandItem>): PaletteResults = withContext(Dispatchers.IO) {
+  /**
+   * What [ask] finds for a user who is at [where]. Never on the UI thread: it reads the threads, asks the file
+   * system about folders, and goes through the index. Given up as soon as the palette asks something else.
+   */
+  suspend fun search(ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>): PaletteResults = withContext(Dispatchers.IO) {
     val job = currentCoroutineContext()[Job]
-    val threads = searchThreads(sessions.store.list(), query, project = { projectNames.computeIfAbsent(it.projectPath) { _ -> projectName(it) } })
+    val sources = PaletteSources(sessions.store.list(), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands)
+    val found = searchPalette(ask, where, sources, project = { projectNames.computeIfAbsent(it.projectPath) { _ -> projectName(it) } })
     job?.ensureActive()
-    // Given up as soon as the user has typed on.
-    val messages = index.search(query) { job?.isActive != false }
-    job?.ensureActive()
-    PaletteResults(threads, messages, searchCommands(commands, query))
+    found
   }
 
   private companion object {
@@ -160,9 +161,10 @@ internal object PalettePopup {
     val service = project.service<PaletteService>()
     service.ensureIndex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val model = PaletteModel(scope, initialQuery, service.revision) { service.search(it, commands) }
+    val where = whereNow(project)
+    val model = PaletteModel(scope, PaletteAsk(initialQuery), service.revision) { service.search(it, where, commands) }
     var popup: JBPopup? = null
-    fun run(item: PaletteItem, asked: String) {
+    fun run(item: PaletteItem, asked: PaletteAsk) {
       popup?.cancel()
       // After the popup has closed and the focus is back where it was.
       ApplicationManager.getApplication().invokeLater {
@@ -171,12 +173,13 @@ internal object PalettePopup {
           is PaletteItem.ThreadItem -> project.service<ThreadsController>().actions.open(item.threadId)
           is PaletteItem.MessageItem -> {
             project.service<ThreadsController>().actions.open(item.threadId)
-            FindRequests.open(item.threadId, asked.trim())
+            FindRequests.open(item.threadId, asked.query.trim())
           }
           // The action itself is run, with its own checks and questions: the palette adds no way around them.
           is PaletteItem.CommandItem -> ActionManager.getInstance().getAction(item.actionId)?.let {
             ActionManager.getInstance().tryToExecute(it, null, context, PLACE, true)
           }
+          is PaletteItem.FileItem, is PaletteItem.TextItem, is PaletteItem.SettingItem -> {}
         }
       }
     }
@@ -190,6 +193,12 @@ internal object PalettePopup {
     popup.showCenteredInCurrentWindow(project)
     lastPanel = panel
     return model
+  }
+
+  /** On the UI thread: where the user is, from what is kept in memory: the thread in front, its project and the folder it works in. */
+  internal fun whereNow(project: Project): PaletteWhere {
+    val thread = project.service<j3.ui.panel.ThreadPanelController>().selectedThreadId()?.let { ThreadSessions.getInstance().store.get(it) }
+    return PaletteWhere(thread?.id, thread?.projectPath, thread?.workDir)
   }
 
   /** The panel of the palette opened last, for a dev command to draw. */
@@ -218,37 +227,42 @@ internal object PalettePopup {
 }
 
 @Composable
-private fun Palette(model: PaletteModel, run: (PaletteItem, String) -> Unit, close: () -> Unit) {
+private fun Palette(model: PaletteModel, run: (PaletteItem, PaletteAsk) -> Unit, close: () -> Unit) {
   val shown by model.shown.collectAsState()
   val results = shown.results
-  val field = rememberTextFieldState(model.query.value)
+  val field = rememberTextFieldState(model.ask.value.query)
   val focus = remember { FocusRequester() }
   LaunchedEffect(Unit) { focus.requestFocus() }
-  LaunchedEffect(Unit) { snapshotFlow { field.text.toString() }.collect { model.query.value = it } }
+  LaunchedEffect(Unit) { snapshotFlow { field.text.toString() }.collect { model.type(it) } }
   val colors = JewelTheme.globalColors
   val current = shown.current
-  // A row that is clicked is run for the query it was found for.
-  val click: (PaletteItem) -> Unit = { item -> shown.query?.let { run(item, it) } }
+  // A row that is clicked is run for what it was found for.
+  val click: (PaletteItem) -> Unit = { item -> shown.asked?.let { run(item, it) } }
   Column(Modifier.fillMaxSize().background(colors.panelBackground).padding(10.dp)) {
     TextField(
-      state = field, placeholder = { Text("Search threads, messages and commands", color = colors.text.info) },
+      state = field, placeholder = { Text("Search", color = colors.text.info) },
       modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         when (event.key) {
           Key.DirectionDown -> { model.move(true); true }
           Key.DirectionUp -> { model.move(false); true }
-          // Nothing while the rows belong to an older query: the row under the selection is not what was asked for.
-          Key.Enter, Key.NumPadEnter -> { field.text.toString().let { typed -> model.toRun(typed)?.let { run(it, typed) } }; true }
+          // Nothing while the rows belong to an older ask: the row under the selection is not what was asked for.
+          Key.Enter, Key.NumPadEnter -> { model.ask.value.copy(query = field.text.toString()).let { now -> model.toRun(now)?.let { run(it, now) } }; true }
           Key.Escape -> { close(); true }
           else -> false
         }
       },
     )
     Column(Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp).verticalScroll(rememberScrollState())) {
-      Section("Threads", results.threads, current, click) { it.title to it.detail }
-      Section("In messages", results.messages, current, click) { it.snippet to it.threadTitle }
-      Section("Commands", results.commands, current, click) { it.name to it.shortcut }
-      if (shown.query != null && results.all.isEmpty()) Text("No matches", color = colors.text.info, modifier = Modifier.padding(8.dp))
+      Section("Threads", results.threads, current, click) { row ->
+        when (row) {
+          is PaletteItem.ThreadItem -> row.title to row.detail
+          is PaletteItem.MessageItem -> "${row.threadTitle} · “${row.snippet}”" to row.detail
+          else -> "" to ""
+        }
+      }
+      Section("Actions", results.actions, current, click) { row -> if (row is PaletteItem.CommandItem) row.name to row.shortcut else "" to "" }
+      if (shown.asked != null && results.all.isEmpty()) Text("No matches", color = colors.text.info, modifier = Modifier.padding(8.dp))
     }
   }
 }

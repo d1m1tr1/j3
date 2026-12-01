@@ -20,10 +20,13 @@ import org.junit.jupiter.api.Test
 class PaletteModelTest {
   private fun rows(vararg ids: String) = PaletteResults(threads = ids.map { PaletteItem.ThreadItem(it, it, "") })
 
-  private fun withModel(search: suspend (String) -> PaletteResults, revision: MutableStateFlow<Long> = MutableStateFlow(0), test: suspend (PaletteModel) -> Unit) {
+  private fun withModel(search: suspend (String) -> PaletteResults, revision: MutableStateFlow<Long> = MutableStateFlow(0), test: suspend (PaletteModel) -> Unit) =
+    withAsks({ search(it.query) }, revision, test)
+
+  private fun withAsks(search: suspend (PaletteAsk) -> PaletteResults, revision: MutableStateFlow<Long> = MutableStateFlow(0), test: suspend (PaletteModel) -> Unit) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     try {
-      runBlocking { test(PaletteModel(scope, "", revision, search)) }
+      runBlocking { test(PaletteModel(scope, PaletteAsk(""), revision, search)) }
     }
     finally {
       scope.cancel()
@@ -31,23 +34,61 @@ class PaletteModelTest {
   }
 
   private suspend fun PaletteModel.awaitShown(query: String, rows: Int? = null) = withTimeout(10_000) {
-    while (shown.value.query != query || (rows != null && shown.value.results.all.size != rows)) delay(5)
+    while (shown.value.asked?.query != query || (rows != null && shown.value.results.all.size != rows)) delay(5)
   }
+
+  private suspend fun PaletteModel.awaitAsked(ask: PaletteAsk) = withTimeout(10_000) { while (shown.value.asked != ask) delay(5) }
 
   @Test
   fun `Enter runs nothing while the rows on show belong to an older query`() {
     val slow = CompletableDeferred<Unit>()
     withModel({ query -> if (query == "delete") slow.await(); if (query == "delete") rows("B") else rows("A") }) { model ->
       model.awaitShown("")
-      assertEquals("thread:A", model.toRun("")?.key)
+      assertEquals("thread:A", model.toRun(PaletteAsk(""))?.key)
       // Typed on; the search for it has not come back.
-      model.query.value = "delete"
-      assertNull(model.toRun("delete"))
+      model.type("delete")
+      assertNull(model.toRun(PaletteAsk("delete")))
       slow.complete(Unit)
       model.awaitShown("delete")
-      assertEquals("thread:B", model.toRun("delete")?.key)
+      assertEquals("thread:B", model.toRun(PaletteAsk("delete"))?.key)
       // The field says something else than the rows were found for.
-      assertNull(model.toRun("delet"))
+      assertNull(model.toRun(PaletteAsk("delet")))
+    }
+  }
+
+  @Test
+  fun `another scope or the box ends the search before it, and Enter runs nothing until the rows for what the palette says have come`() {
+    val gates = java.util.concurrent.ConcurrentHashMap<PaletteAsk, CompletableDeferred<Unit>>()
+    val ended = java.util.concurrent.CopyOnWriteArrayList<PaletteAsk>()
+    val begun = java.util.concurrent.CopyOnWriteArrayList<PaletteAsk>()
+    withAsks({ ask ->
+      begun += ask
+      try { gates[ask]?.await() } catch (e: kotlinx.coroutines.CancellationException) { ended += ask; throw e }
+      rows(ask.scope.name + (if (ask.allProjects) "+all" else ""))
+    }) { model ->
+      val first = PaletteAsk("")
+      model.awaitAsked(first)
+      assertEquals("thread:ALL", model.toRun(first)?.key)
+      // The scope tab is changed: the rows on show are of All still, and Enter runs none of them for Files.
+      val files = PaletteAsk("", PaletteScope.FILES)
+      gates[files] = CompletableDeferred()
+      model.scope(PaletteScope.FILES)
+      assertNull(model.toRun(files))
+      withTimeout(10_000) { while (files !in begun) delay(5) }
+      // The box is ticked while Files is searched: that search is ended, not waited for.
+      val boxed = files.copy(allProjects = true)
+      gates[boxed] = CompletableDeferred()
+      model.allProjects(true)
+      withTimeout(10_000) { while (files !in ended) delay(5) }
+      assertNull(model.toRun(boxed))
+      assertNull(model.toRun(files))
+      gates.getValue(boxed).complete(Unit)
+      model.awaitAsked(boxed)
+      assertEquals("thread:FILES+all", model.toRun(boxed)?.key)
+      // What the palette says now is not what the rows were found for.
+      assertNull(model.toRun(files))
+      assertNull(model.toRun(boxed.copy(scope = PaletteScope.TEXT)))
+      assertNull(model.toRun(boxed.copy(query = "x")))
     }
   }
 
@@ -77,7 +118,7 @@ class PaletteModelTest {
       model.awaitShown("", rows = 3)
       model.move(false)
       assertEquals("thread:C", model.shown.value.current?.key)
-      model.query.value = "x"
+      model.type("x")
       model.awaitShown("x")
       assertEquals("thread:X", model.shown.value.current?.key)
       model.move(true); model.move(true)
@@ -89,7 +130,7 @@ class PaletteModelTest {
   fun `nothing on show runs nothing`() {
     withModel({ PaletteResults() }) { model ->
       model.awaitShown("")
-      assertNull(model.toRun(""))
+      assertNull(model.toRun(PaletteAsk("")))
       model.move(true)
       assertNull(model.shown.value.current)
     }

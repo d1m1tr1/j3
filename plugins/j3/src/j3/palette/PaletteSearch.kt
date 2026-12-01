@@ -4,7 +4,36 @@ import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.ui.threadStatus
 
-/** One row of the command palette. [key] is its own among all rows. */
+/** What the palette searches: everything, or one kind of thing. The tabs of the palette, in their order. */
+enum class PaletteScope(val title: String) { ALL("All"), THREADS("Threads"), FILES("Files"), TEXT("Text"), ACTIONS("Actions") }
+
+/** The scope after [scope] ([forward]) or before it, round and round: what Tab and Shift+Tab pick. */
+fun nextScope(scope: PaletteScope, forward: Boolean): PaletteScope {
+  val all = PaletteScope.entries
+  return all[(scope.ordinal + (if (forward) 1 else all.size - 1)) % all.size]
+}
+
+/**
+ * Where the user was when the palette opened: the thread in front ([threadId]; null for none), its project
+ * ([projectPath]) and the folder it works in ([folder]: its worktree when it has one).
+ */
+data class PaletteWhere(val threadId: String?, val projectPath: String?, val folder: String?)
+
+/**
+ * Whether [thread] is searched: when `All projects` is ticked ([allProjects]), when no thread is in front (then
+ * nothing narrows the search), or when it is of the project of the thread in front. A thread with no project is
+ * of its own folder alone.
+ */
+fun inProject(thread: J3Thread, where: PaletteWhere, allProjects: Boolean): Boolean {
+  if (allProjects || where.threadId == null) return true
+  fun place(path: String) = path.trimEnd('/').ifEmpty { "/" }
+  return where.projectPath != null && place(thread.projectPath) == place(where.projectPath)
+}
+
+/** What the palette is asked: the words in its field, the scope tab, and whether `All projects` is ticked. */
+data class PaletteAsk(val query: String, val scope: PaletteScope = PaletteScope.ALL, val allProjects: Boolean = false)
+
+/** One row of the palette. [key] is its own among all rows. */
 sealed interface PaletteItem {
   val key: String
 
@@ -13,23 +42,139 @@ sealed interface PaletteItem {
     override val key: String get() = "thread:$threadId"
   }
 
-  /** A message that contains the query. [itemKey] is the key of the message in its thread's transcript. */
-  data class MessageItem(val threadId: String, val itemKey: String, val snippet: String, val threadTitle: String) : PaletteItem {
+  /**
+   * A message that contains the query, as a row of its thread. [itemKey] is the key of the message in its thread's
+   * transcript, [snippet] the words around the match, [detail] `project · 2 days ago` from the thread's last change.
+   */
+  data class MessageItem(val threadId: String, val itemKey: String, val snippet: String, val threadTitle: String, val detail: String = "") : PaletteItem {
     override val key: String get() = "message:$threadId:$itemKey"
   }
 
   data class CommandItem(val actionId: String, val name: String, val shortcut: String) : PaletteItem {
     override val key: String get() = "command:$actionId"
   }
+
+  /** A file of the folder of the thread in front, by its [path] from the top of that folder. */
+  data class FileItem(val path: String) : PaletteItem {
+    override val key: String get() = "file:$path"
+  }
+
+  /** A line of a file that holds the query: the [line] counted from 1, its [text] cut around the match, and where the match stands in it ([at]). */
+  data class TextItem(val path: String, val line: Int, val text: String, val at: IntRange) : PaletteItem {
+    override val key: String get() = "text:$path:$line"
+  }
+
+  /** A setting, or a page of the settings: [name] is `Settings › Notifications › Play a sound`, [value] what it is set to (empty for a page). */
+  data class SettingItem(val pageId: String, val settingId: String, val name: String, val value: String) : PaletteItem {
+    override val key: String get() = "setting:$settingId"
+  }
 }
 
+/** What a search found, by section. The threads hold the threads found by their title and then those found by a message. */
 data class PaletteResults(
-  val threads: List<PaletteItem.ThreadItem> = emptyList(),
-  val messages: List<PaletteItem.MessageItem> = emptyList(),
-  val commands: List<PaletteItem.CommandItem> = emptyList(),
+  val threads: List<PaletteItem> = emptyList(),
+  val files: List<PaletteItem.FileItem> = emptyList(),
+  val text: List<PaletteItem.TextItem> = emptyList(),
+  val actions: List<PaletteItem> = emptyList(),
 ) {
   /** The rows in the order they are shown. Up and Down go through this list. */
-  val all: List<PaletteItem> get() = threads + messages + commands
+  val all: List<PaletteItem> get() = threads + files + text + actions
+}
+
+/**
+ * The rows of the section Threads: the threads found by their title ([titles]) first, then one row for each thread
+ * that only a message found ([messages], the first of each thread), [limit] rows at most. No thread stands twice.
+ */
+fun threadRows(titles: List<PaletteItem.ThreadItem>, messages: List<PaletteItem.MessageItem>, limit: Int): List<PaletteItem> {
+  val rows = ArrayList<PaletteItem>(titles)
+  val listed = titles.mapTo(HashSet()) { it.threadId }
+  for (message in messages) if (listed.add(message.threadId)) rows += message
+  return rows.take(limit.coerceAtLeast(0))
+}
+
+/** How many rows a section shows in [scope]: a few of each in All, many when it is the only one. */
+fun limitFor(scope: PaletteScope): Int = if (scope == PaletteScope.ALL) 5 else 50
+
+/** The sections of the palette. */
+enum class PaletteSection { THREADS, FILES, TEXT, ACTIONS }
+
+/**
+ * Which sections [scope] searches. All searches the threads, the files and the actions, and not the text inside
+ * files, which takes its own time; each other scope its own section alone.
+ */
+fun searches(scope: PaletteScope): Set<PaletteSection> = when (scope) {
+  PaletteScope.ALL -> setOf(PaletteSection.THREADS, PaletteSection.FILES, PaletteSection.ACTIONS)
+  PaletteScope.THREADS -> setOf(PaletteSection.THREADS)
+  PaletteScope.FILES -> setOf(PaletteSection.FILES)
+  PaletteScope.TEXT -> setOf(PaletteSection.TEXT)
+  PaletteScope.ACTIONS -> setOf(PaletteSection.ACTIONS)
+}
+
+/**
+ * Where [query] stands in [text], for the amber marks of a row: the first place the trimmed query stands there
+ * whole, case aside; when it does not (a file found by its letters in order), the place of each letter, the first
+ * that fits; nothing for an empty query, and nothing when the letters are not all there.
+ */
+fun highlight(text: String, query: String): List<IntRange> {
+  val wanted = query.trim()
+  if (wanted.isEmpty() || text.isEmpty()) return emptyList()
+  val at = text.indexOf(wanted, ignoreCase = true)
+  if (at >= 0) return listOf(at until at + wanted.length)
+  val found = ArrayList<IntRange>(wanted.length)
+  var next = 0
+  for ((index, c) in text.withIndex()) {
+    if (next < wanted.length && c.equals(wanted[next], ignoreCase = true)) {
+      found += index..index
+      next++
+    }
+  }
+  return if (next == wanted.length) found else emptyList()
+}
+
+/**
+ * How long ago [thenMs] was at [nowMs], as a row says it: `just now` under a minute, `5 min ago`, `1 hour ago`,
+ * `3 hours ago`, `1 day ago`, `2 days ago`, and after thirty days the day as `12 Oct`, in [zone].
+ */
+fun ago(thenMs: Long, nowMs: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+  val minutes = (nowMs - thenMs) / 60_000
+  fun some(count: Long, one: String) = if (count == 1L) "1 $one ago" else "$count ${one}s ago"
+  return when {
+    minutes < 1 -> "just now"
+    minutes < 60 -> "$minutes min ago"
+    minutes < 24 * 60 -> some(minutes / 60, "hour")
+    minutes <= 30L * 24 * 60 -> some(minutes / (24 * 60), "day")
+    else -> java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH).format(java.time.Instant.ofEpochMilli(thenMs).atZone(zone))
+  }
+}
+
+/** What a search reads: the threads, the messages of threads (the query, how many threads at most, and of which threads), and the actions that can be run. */
+class PaletteSources(
+  val threads: List<J3Thread>,
+  val messages: (query: String, limit: Int, only: Set<String>) -> List<PaletteItem.MessageItem> = { _, _, _ -> emptyList() },
+  val commands: List<PaletteItem.CommandItem> = emptyList(),
+)
+
+/**
+ * What [ask] finds in [from], for a user who is at [where]. Threads and their messages are those of the project of
+ * the thread in front ([inProject]), chosen before any limit is applied; with the box ticked or nothing in front,
+ * all of them. Reads only what it is given.
+ */
+fun searchPalette(ask: PaletteAsk, where: PaletteWhere, from: PaletteSources, nowMs: Long = System.currentTimeMillis(), project: (J3Thread) -> String = ::projectName): PaletteResults {
+  val sections = searches(ask.scope)
+  val limit = limitFor(ask.scope)
+  val threads = if (PaletteSection.THREADS !in sections) emptyList() else {
+    val searched = from.threads.filter { inProject(it, where, ask.allProjects) }
+    val titles = searchThreads(searched, ask.query, limit, nowMs, project)
+    val byId = searched.associateBy { it.id }
+    // One row for a thread, the newest message of it; of the threads that are searched, and of no other.
+    val messages = from.messages(ask.query, limit + titles.size, byId.keys).mapNotNull { hit ->
+      val thread = byId[hit.threadId] ?: return@mapNotNull null
+      hit.copy(detail = "${project(thread)} · ${ago(thread.updatedAt, nowMs)}")
+    }
+    threadRows(titles, messages, limit)
+  }
+  val actions: List<PaletteItem> = if (PaletteSection.ACTIONS !in sections) emptyList() else searchCommands(from.commands, ask.query, limit)
+  return PaletteResults(threads = threads, actions = actions)
 }
 
 /** The name a thread's project is shown and searched by. It asks the file system. */
@@ -65,7 +210,8 @@ fun searchThreads(
     rank to thread
   }.sortedWith(compareBy<Pair<Int, J3Thread>> { it.first }.thenByDescending { it.second.updatedAt }).take(limit).map { it.second }
   return found.map { thread ->
-    val status = threadStatus(thread, nowMs = nowMs).label
+    // In small letters, as the board writes it: `j3 · settled`.
+    val status = threadStatus(thread, nowMs = nowMs).label.lowercase()
     PaletteItem.ThreadItem(thread.id, thread.title, listOf(project(thread), status).filter { it.isNotEmpty() }.joinToString(" · "))
   }
 }

@@ -56,10 +56,11 @@ class PaletteSearchTest {
       thread("S", "Share five", project = scratch, state = ThreadState.SETTLED, updatedAt = 1),
     )
     assertEquals(
-      listOf("postplan · Working", "postplan · Approval", "postplan", "postplan · Failed", "Scratch · Settled"),
+      // The status in small letters, as the board writes it.
+      listOf("postplan · working", "postplan · approval", "postplan", "postplan · failed", "Scratch · settled"),
       searchThreads(threads, "share", nowMs = now).map { it.detail },
     )
-    assertEquals(PaletteItem.ThreadItem("W", "Share one", "postplan · Working"), searchThreads(threads, "share one", nowMs = now).single())
+    assertEquals(PaletteItem.ThreadItem("W", "Share one", "postplan · working"), searchThreads(threads, "share one", nowMs = now).single())
     // The project is searched by its name, not by the folders above it.
     assertEquals(emptyList<String>(), ids(threads, "/x"))
     assertEquals(listOf("S"), ids(threads, "scratch"))
@@ -93,20 +94,175 @@ class PaletteSearchTest {
   @Test
   fun `every item has a key of its own`() {
     val items = listOf(PaletteItem.ThreadItem("A", "t", "d"), PaletteItem.MessageItem("A", "t1-u", "s", "t"), PaletteItem.MessageItem("A", "t1-a", "s", "t"),
-                       PaletteItem.MessageItem("B", "t1-u", "s", "t"), PaletteItem.CommandItem("A", "n", ""))
+                       PaletteItem.MessageItem("B", "t1-u", "s", "t"), PaletteItem.CommandItem("A", "n", ""),
+                       PaletteItem.FileItem("A"), PaletteItem.FileItem("a/A"), PaletteItem.TextItem("A", 1, "x", 0..0), PaletteItem.TextItem("A", 2, "x", 0..0),
+                       PaletteItem.SettingItem("p", "A", "n", ""), PaletteItem.SettingItem("p", "B", "n", ""))
     assertEquals(items.size, items.map { it.key }.toSet().size)
   }
 
+  // Rewritten for phase 9 (was "the rows are the threads, then the messages, then the commands"): messages are rows
+  // of the threads now, and the sections are Threads, Files, Text, Actions.
   @Test
-  fun `the rows are the threads, then the messages, then the commands, and the selection goes round`() {
-    val results = PaletteResults(listOf(PaletteItem.ThreadItem("A", "t", "d")), listOf(PaletteItem.MessageItem("A", "k", "s", "t")), listOf(command("j3.X", "X")))
-    assertEquals(listOf("thread:A", "message:A:k", "command:j3.X"), results.all.map { it.key })
+  fun `the rows are the threads with their messages, the files, the text, then the actions, and the selection goes round`() {
+    val results = PaletteResults(
+      listOf(PaletteItem.ThreadItem("A", "t", "d"), PaletteItem.MessageItem("B", "k", "s", "t")), listOf(PaletteItem.FileItem("a.kt")),
+      listOf(PaletteItem.TextItem("a.kt", 3, "x", 0..0)), listOf(command("j3.X", "X"), PaletteItem.SettingItem("p", "s", "Settings › P › S", "on")),
+    )
+    assertEquals(listOf("thread:A", "message:B:k", "file:a.kt", "text:a.kt:3", "command:j3.X", "setting:s"), results.all.map { it.key })
     assertEquals(1, moveSelection(3, 0, forward = true))
     assertEquals(0, moveSelection(3, 2, forward = true))
     assertEquals(2, moveSelection(3, 0, forward = false))
     // The list got shorter under the selection.
     assertEquals(0, moveSelection(2, 7, forward = true))
     assertEquals(0, moveSelection(0, 0, forward = true))
-    assertEquals(0, PaletteResults(emptyList(), emptyList(), emptyList()).all.size)
+    assertEquals(0, PaletteResults().all.size)
+  }
+
+  // --- Phase 9, Task 1 -----------------------------------------------------------------------------------------------
+
+  @Test
+  fun `Tab goes through the scopes round and round, both ways`() {
+    val forward = generateSequence(PaletteScope.ALL) { nextScope(it, forward = true) }.take(6).toList()
+    assertEquals(listOf(PaletteScope.ALL, PaletteScope.THREADS, PaletteScope.FILES, PaletteScope.TEXT, PaletteScope.ACTIONS, PaletteScope.ALL), forward)
+    val back = generateSequence(PaletteScope.ALL) { nextScope(it, forward = false) }.take(6).toList()
+    assertEquals(listOf(PaletteScope.ALL, PaletteScope.ACTIONS, PaletteScope.TEXT, PaletteScope.FILES, PaletteScope.THREADS, PaletteScope.ALL), back)
+    assertEquals(listOf("All", "Threads", "Files", "Text", "Actions"), PaletteScope.entries.map { it.title })
+  }
+
+  @Test
+  fun `a thread is searched when it is of the project in front, when the box is ticked, or when nothing is in front`() {
+    val here = PaletteWhere("T1", "/x/postplan", "/x/postplan")
+    assertTrue(inProject(thread("T2", "same project"), here, allProjects = false))
+    assertTrue(inProject(thread("T2", "same project", project = "/x/postplan/"), here, allProjects = false))
+    assertFalse(inProject(thread("T3", "other project", project = "/x/other"), here, allProjects = false))
+    // A folder whose name only begins the same is another project.
+    assertFalse(inProject(thread("T3", "other project", project = "/x/postplan-2"), here, allProjects = false))
+    assertTrue(inProject(thread("T3", "other project", project = "/x/other"), here, allProjects = true))
+    // Nothing in front: nothing narrows the search.
+    assertTrue(inProject(thread("T3", "other project", project = "/x/other"), PaletteWhere(null, null, null), allProjects = false))
+    // A thread with no project is of its own folder alone: another one's is another.
+    val scratch = PaletteWhere("S1", "/home/scratch/2026-a", "/home/scratch/2026-a")
+    assertTrue(inProject(thread("S1", "scratch", project = "/home/scratch/2026-a"), scratch, allProjects = false))
+    assertFalse(inProject(thread("S2", "scratch", project = "/home/scratch/2026-b"), scratch, allProjects = false))
+    assertFalse(inProject(thread("T2", "project"), scratch, allProjects = false))
+  }
+
+  private fun title(id: String) = PaletteItem.ThreadItem(id, "Title $id", "p")
+  private fun said(id: String, key: String = "k") = PaletteItem.MessageItem(id, key, "…words…", "Title $id", "p · just now")
+
+  @Test
+  fun `the threads found by title come first, then one row for a thread only a message found, and no thread twice`() {
+    val rows = threadRows(listOf(title("A"), title("B")), listOf(said("B"), said("C", "k1"), said("C", "k2"), said("D")), limit = 10)
+    assertEquals(listOf("thread:A", "thread:B", "message:C:k1", "message:D:k"), rows.map { it.key })
+    assertEquals(listOf("thread:A", "thread:B", "message:C:k1"), threadRows(listOf(title("A"), title("B")), listOf(said("B"), said("C", "k1"), said("D")), limit = 3).map { it.key })
+    assertEquals(listOf("thread:A"), threadRows(listOf(title("A"), title("B")), listOf(said("C")), limit = 1).map { it.key })
+    assertEquals(emptyList<PaletteItem>(), threadRows(listOf(title("A")), listOf(said("C")), limit = 0))
+    assertEquals(emptyList<PaletteItem>(), threadRows(emptyList(), emptyList(), limit = 5))
+  }
+
+  @Test
+  fun `All shows five rows of a section and a single scope fifty, and All does not search the text`() {
+    assertEquals(5, limitFor(PaletteScope.ALL))
+    for (scope in PaletteScope.entries - PaletteScope.ALL) assertEquals(50, limitFor(scope), "$scope")
+    assertEquals(setOf(PaletteSection.THREADS, PaletteSection.FILES, PaletteSection.ACTIONS), searches(PaletteScope.ALL))
+    assertEquals(setOf(PaletteSection.THREADS), searches(PaletteScope.THREADS))
+    assertEquals(setOf(PaletteSection.FILES), searches(PaletteScope.FILES))
+    assertEquals(setOf(PaletteSection.TEXT), searches(PaletteScope.TEXT))
+    assertEquals(setOf(PaletteSection.ACTIONS), searches(PaletteScope.ACTIONS))
+  }
+
+  @Test
+  fun `the match is marked where the query stands, or letter by letter for a name found by its letters in order`() {
+    assertEquals(listOf(0..4), highlight("Paste clipboard", "paste"))
+    assertEquals(listOf(4..8), highlight("Fix paste into composer", "paste"))
+    assertEquals(listOf(8..12), highlight("ComposerPasteTest.kt", " PASTE "))
+    // Only the first place.
+    assertEquals(listOf(0..1), highlight("abab", "ab"))
+    assertEquals(emptyList<IntRange>(), highlight("Rename a field", "paste"))
+    assertEquals(emptyList<IntRange>(), highlight("Fix paste", ""))
+    assertEquals(emptyList<IntRange>(), highlight("Fix paste", "   "))
+    assertEquals(emptyList<IntRange>(), highlight("", "paste"))
+    // Letters in order: each letter where it first fits.
+    assertEquals(listOf(0..0, 3..3, 11..11), highlight("ComposerPasteTest.kt", "cpt"))
+    // Not all the letters are there: nothing is marked.
+    assertEquals(emptyList<IntRange>(), highlight("ComposerPasteTest.kt", "cpz"))
+  }
+
+  @Test
+  fun `how long ago a thread last changed`() {
+    val zone = java.time.ZoneId.of("UTC")
+    val at = java.time.ZonedDateTime.of(2026, 11, 21, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+    fun before(seconds: Long) = ago(at - seconds * 1000, at, zone)
+    assertEquals("just now", before(30))
+    assertEquals("just now", before(0))
+    // A clock that went back.
+    assertEquals("just now", before(-90))
+    assertEquals("1 min ago", before(60))
+    assertEquals("5 min ago", before(5 * 60))
+    assertEquals("59 min ago", before(59 * 60 + 59))
+    assertEquals("1 hour ago", before(3600))
+    assertEquals("3 hours ago", before(3 * 3600))
+    assertEquals("23 hours ago", before(24 * 3600 - 1))
+    assertEquals("1 day ago", before(24 * 3600))
+    assertEquals("2 days ago", before(2 * 24 * 3600))
+    assertEquals("30 days ago", before(30 * 24 * 3600))
+    // After thirty days, the day: forty days before 21 November is 12 October.
+    assertEquals("12 Oct", before(40 * 24 * 3600))
+  }
+
+  private fun sources(threads: List<J3Thread>, hits: List<PaletteItem.MessageItem> = emptyList(), commands: List<PaletteItem.CommandItem> = emptyList()) =
+    PaletteSources(threads, { _, limit, only -> hits.filter { it.threadId in only }.distinctBy { it.threadId }.take(limit) }, commands)
+
+  @Test
+  fun `with a thread in front only its project's threads are found until the box is ticked, and with none in front every thread`() {
+    val threads = listOf(
+      thread("mine", "Fix paste into composer", updatedAt = now - 3 * 60_000), thread("near", "Paste images", updatedAt = now - 2 * 86_400_000),
+      thread("far", "Paste in the other project", project = "/x/other", updatedAt = now - 60_000), thread("said", "ACP notes", updatedAt = now - 2 * 86_400_000),
+      thread("farSaid", "Elsewhere", project = "/x/other", updatedAt = now),
+    )
+    val hits = listOf(PaletteItem.MessageItem("farSaid", "t1-u", "…paste there…", "Elsewhere"), PaletteItem.MessageItem("said", "t3-a", "…the client must paste as ContentBlock…", "ACP notes"),
+                      PaletteItem.MessageItem("mine", "t1-u", "paste", "Fix paste into composer"))
+    val here = PaletteWhere("mine", "/x/postplan", "/x/postplan")
+    val found = searchPalette(PaletteAsk("paste"), here, sources(threads, hits), now)
+    // A title that starts with the words before one that holds them; the thread only a message found after both.
+    assertEquals(listOf("thread:near", "thread:mine", "message:said:t3-a"), found.threads.map { it.key })
+    // A message row says the thread's project and how long ago the thread changed.
+    assertEquals("postplan · 2 days ago", (found.threads[2] as PaletteItem.MessageItem).detail)
+    assertEquals("postplan", (found.threads[0] as PaletteItem.ThreadItem).detail)
+    // The box is ticked: the other project's threads too.
+    val all = searchPalette(PaletteAsk("paste", allProjects = true), here, sources(threads, hits), now)
+    assertEquals(setOf("thread:mine", "thread:near", "thread:far", "message:said:t3-a", "message:farSaid:t1-u"), all.threads.map { it.key }.toSet())
+    assertEquals("other · just now", all.threads.filterIsInstance<PaletteItem.MessageItem>().first { it.threadId == "farSaid" }.detail)
+    // Nothing in front: every thread, box or not.
+    val nowhere = searchPalette(PaletteAsk("paste"), PaletteWhere(null, null, null), sources(threads, hits), now)
+    assertEquals(all.threads.map { it.key }.toSet(), nowhere.threads.map { it.key }.toSet())
+  }
+
+  @Test
+  fun `the project is chosen before the limit, so that threads of another project use up none of it`() {
+    val others = (1..40).map { thread("o$it", "Paste $it", project = "/x/other", updatedAt = 1_000L + it) }
+    val mine = (1..7).map { thread("m$it", "Paste mine $it", updatedAt = it.toLong()) }
+    val here = PaletteWhere("m1", "/x/postplan", "/x/postplan")
+    val found = searchPalette(PaletteAsk("paste"), here, sources(others + mine), now)
+    assertEquals(listOf("m7", "m6", "m5", "m4", "m3"), found.threads.map { (it as PaletteItem.ThreadItem).threadId })
+    assertEquals(7, searchPalette(PaletteAsk("paste", PaletteScope.THREADS), here, sources(others + mine), now).threads.size)
+    // The messages are asked only for threads of the project.
+    var asked: Set<String>? = null
+    searchPalette(PaletteAsk("paste"), here, PaletteSources(others + mine, { _, _, only -> asked = only; emptyList() }), now)
+    assertEquals(mine.map { it.id }.toSet(), asked)
+  }
+
+  @Test
+  fun `each scope shows its own section, and All the threads and the actions`() {
+    val threads = listOf(thread("A", "Paste one", updatedAt = 1))
+    val commands = listOf(command("j3.Paste", "Paste Something"), command("j3.NewThread", "New Thread"))
+    val here = PaletteWhere("A", "/x/postplan", "/x/postplan")
+    fun found(scope: PaletteScope, query: String = "paste") = searchPalette(PaletteAsk(query, scope), here, sources(threads, commands = commands), now)
+    assertEquals(listOf("thread:A", "command:j3.Paste"), found(PaletteScope.ALL).all.map { it.key })
+    assertEquals(listOf("thread:A"), found(PaletteScope.THREADS).all.map { it.key })
+    assertEquals(listOf("command:j3.Paste"), found(PaletteScope.ACTIONS).all.map { it.key })
+    assertEquals(emptyList<String>(), found(PaletteScope.TEXT).all.map { it.key })
+    // Nothing typed: the threads changed last and the first actions, as before.
+    assertEquals(listOf("thread:A", "command:j3.Paste", "command:j3.NewThread"), found(PaletteScope.ALL, "").all.map { it.key })
   }
 }
