@@ -25,7 +25,11 @@ import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
 /** The dev commands of navigation: `nav-boards`, `code-go`, `code-php`, `code-ts`, `code-usages`. */
-internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-usages", "code-moved", "code-diff", "code-symbols")
+internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-rust", "code-usages", "code-moved", "code-diff", "code-symbols")
+
+/** Where the Rust fixture lies in the fixture repository: the workspace and the sibling it depends on by path. */
+private const val RUST_SHOP_DIR = "rust/shop"
+private const val RUST_LIB_DIR = "rust/lib"
 
 internal fun navFixtureMarker(): Path = J3Paths.home().resolve("nav-fixture.marker")
 internal fun navFixtureFolder(): Path = J3Paths.home().resolve("nav-fixture")
@@ -97,6 +101,78 @@ private fun fixture(): Path? {
   return folder.takeIf { git(it, "init", "-q", "-b", "main") && git(it, "add", "-A", "-f") && git(it, "commit", "-q", "-m", "fixture") }
 }
 
+/**
+ * The Rust fixture of `code-rust` in the fixture repository [folder] (N10): [j3.code.rust.RUST_SHOP] under `rust/shop`
+ * and [j3.code.rust.RUST_LIB] beside it under `rust/lib`, committed. Written once: a repository made before Rust was
+ * wired gets it on the first run. False when it could not be written.
+ */
+private fun rustFixture(folder: Path): Boolean {
+  if (Files.isDirectory(folder.resolve(RUST_SHOP_DIR)) && Files.isDirectory(folder.resolve(RUST_LIB_DIR))) return true
+  if (Files.exists(folder.resolve("rust"))) return false
+  for ((base, files) in listOf(RUST_SHOP_DIR to j3.code.rust.RUST_SHOP, RUST_LIB_DIR to j3.code.rust.RUST_LIB)) {
+    for ((path, text) in files) {
+      val file = folder.resolve(base).resolve(path)
+      Files.createDirectories(file.parent)
+      Files.writeString(file, text)
+    }
+  }
+  return git(folder, "add", "-A", "-f", "rust") && git(folder, "commit", "-q", "-m", "rust fixture")
+}
+
+/**
+ * `code-rust` (N10): the click table of Rust ([j3.code.rust.RUST_CLICKS]) through the app's own service, as a click
+ * asks it ([NavEngine.definition]), each answer weighed as the test weighs it; then one click in a tab of `main.rs`
+ * for the picture of its list. The line says the four counts, the wrong ones, the files read and whether every
+ * fixture file parses clean.
+ */
+private suspend fun codeRust(project: Project, nav: CodeNav, root: String, files: String): String {
+  val shop = "$root/$RUST_SHOP_DIR"
+  val lib = "$root/$RUST_LIB_DIR"
+  var exact = 0; var lists = 0; var outside = 0; var nothing = 0
+  val wrong = ArrayList<String>()
+  val started = System.currentTimeMillis()
+  for ((index, click) in j3.code.rust.RUST_CLICKS.withIndex()) {
+    val text = j3.code.rust.RUST_SHOP.getValue(click.file)
+    val answer = withContext(Dispatchers.Default) { nav.engine.definition("$shop/${click.file}", text, j3.code.offsetOf(text, click.at, click.on)) }
+    val want = click.want
+    val verdict = when {
+      answer is NavAnswer.Open && want is j3.code.E -> {
+        val base = if (want.root == j3.code.rust.LIB) lib else shop
+        val target = answer.target
+        "exact".takeIf { "${target.root.trimEnd('/')}/${target.relative}" == "$base/${want.file}" && target.decl.head.startsWith(want.head) && (want.line == null || want.line == target.decl.line) }
+      }
+      answer is NavAnswer.Choose && want is j3.code.C ->
+        "list".takeIf { answer.found.total == want.count && answer.found.targets.first().let { "${it.root.trimEnd('/')}/${it.relative}" } == "$shop/${want.first}" }
+      answer is NavAnswer.Say && want is j3.code.O -> "outside".takeIf { answer.parts == j3.code.ui.outsideParts(want.what) }
+      answer is NavAnswer.Say && want is j3.code.N -> "nothing".takeIf { answer.parts == j3.code.ui.notFoundParts() }
+      // No name to follow there (a string, a comment): a click does nothing, as the table wants.
+      answer == null && want is j3.code.N -> "nothing"
+      else -> null
+    }
+    when (verdict) {
+      "exact" -> exact++
+      "list" -> lists++
+      "outside" -> outside++
+      "nothing" -> nothing++
+      else -> wrong += "${index + 1}:${answer?.javaClass?.simpleName}"
+    }
+  }
+  val took = System.currentTimeMillis() - started
+  val parsed = j3.code.rust.RUST_SHOP.filterKeys { it.endsWith(".rs") }
+  val clean = parsed.count { !j3.code.rust.RustParser.parse(it.value, it.key).broken }
+  // A real click in a tab of main.rs: `repo.save(order)` is a list of two, drawn over the tab.
+  var picture = "none"
+  open(project, root, "$RUST_SHOP_DIR/app/src/main.rs")?.let { (editor, file) ->
+    val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.let { it.indexOf("repo.save(order);") + "repo.".length } }
+    withContext(Dispatchers.EDT) { goToDefinition(project, editor, file, offset, null) }.join()
+    delay(700)
+    picture = picture(project, "rust-list") + " (click: ${NavShown.last.substringBefore(' ')})"
+    closePopup()
+  }
+  return "$exact exact, $lists lists, $outside outside, $nothing nothing, ${wrong.size} wrong${if (wrong.isEmpty()) "" else " (rows $wrong)"} of ${j3.code.rust.RUST_CLICKS.size} in $took ms; " +
+         "$files; clean $clean of ${parsed.size}; picture $picture"
+}
+
 /** The window with what navigation shows over it (a popup is a window of its own, and is drawn where it stands). */
 private suspend fun picture(project: Project, name: String): String {
   val image = withContext(Dispatchers.EDT) { painted(project) } ?: return "none"
@@ -156,6 +232,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     return "drew ${drawn.size} parts into nav-boards/"
   }
   val folder = withContext(Dispatchers.IO) { fixture() } ?: return "not run: this is not the dev home, or its folder nav-fixture could not be made"
+  if (!withContext(Dispatchers.IO) { rustFixture(folder) }) return "not run: the Rust fixture could not be written"
   val root = J3Projects.normalise(folder.toString())
   val nav = CodeNav.of(project)
   withContext(Dispatchers.IO) {
@@ -180,7 +257,12 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
   if (command == "code-usages") {
     val thread = j3.sessions.ThreadSessions.getInstance().store.create(root, j3.agents.AgentDefinitions.replay.id, null, "New thread")
     remember(thread.id)
-    val asks = listOf(Click("go/store/store.go", "Save(id", ""), Click("php/src/Store/Repo.php", "save(", ""), Click("ts/src/repo.ts", "save(o", ""))
+    val asks = listOf(
+      Click("go/store/store.go", "Save(id", ""), Click("php/src/Store/Repo.php", "save(", ""), Click("ts/src/repo.ts", "save(o", ""),
+      // Rust (N10): a type, a method of an impl, a function of util.rs.
+      Click("$RUST_SHOP_DIR/crates/store/src/model.rs", "Order {", ""), Click("$RUST_SHOP_DIR/crates/store/src/repo/mod.rs", "save(&mut self", ""),
+      Click("$RUST_SHOP_DIR/crates/store/src/util.rs", "first(s:", ""),
+    )
     // The Terminal window is up before anything is searched: Usages is a window of its own beside it, and takes nothing of it.
     val windows = com.intellij.openapi.wm.ToolWindowManager.getInstance(project)
     fun terminal() = windows.getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)
@@ -240,6 +322,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
            "other project in front: off='$off' added=$elsewhere; $beside terminalAgain=$terminalAgain usagesAgain=$usagesAgain; $files; pictures $name $box $offPicture"
   }
 
+  if (command == "code-rust") return codeRust(project, nav, root, files)
   if (command == "code-moved") return codeMoved(project, nav, folder, root) + "; $files"
   if (command == "code-diff") return codeDiff(project, nav, root, remember) + "; $files"
   if (command == "code-symbols") return codeSymbols(project, root, remember) + "; $files"
