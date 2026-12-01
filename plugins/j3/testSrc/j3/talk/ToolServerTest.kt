@@ -243,4 +243,33 @@ class ToolServerTest {
       clients.forEach { it.close() }
     }
   }
+
+  @Test
+  fun `a close returns only after a call already in the host has ended, and none starts after it`() {
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val ended = java.util.concurrent.atomic.AtomicBoolean()
+    val stubborn = object : TalkHost by host {
+      override fun send(from: ThreadFacts, to: ThreadFacts, text: String): String {
+        entered.countDown()
+        // A host that does not give up when interrupted: the close waits for it, for a while.
+        val until = System.nanoTime() + 500_000_000L
+        while (System.nanoTime() < until) try { Thread.sleep(50) } catch (_: InterruptedException) {}
+        ended.set(true)
+        return host.send(from, to, text)
+      }
+    }
+    val server = ToolServer(home, stubborn)
+    try {
+      Client(server.open("a")).use { client ->
+        client.tell(call(1, TOOL_SEND, """{"to":"b","text":"x"}"""))
+        assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        server.close("a")
+        assertTrue(ended.get(), "the close came back while the host was still delivering")
+        assertEquals(1, sent.size)
+      }
+    }
+    finally {
+      server.close()
+    }
+  }
 }

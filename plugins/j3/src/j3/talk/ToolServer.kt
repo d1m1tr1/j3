@@ -76,6 +76,9 @@ internal const val LINE_MAX = 256 * 1024
 /** The most connections a thread's socket serves at once; one more is closed at once. */
 internal const val CONNECTIONS_MAX = 8
 
+/** How long a close waits for a call that is in the host: one that ignores the interruption is not waited for beyond it. */
+private const val CLOSE_WAIT_NANOS = 5_000_000_000L
+
 /** The reply to a call that came in as the thread's socket closed. */
 private const val CLOSED = "This thread's tools are closed."
 
@@ -123,7 +126,7 @@ private fun toolResult(text: String, isError: Boolean): JsonObject = buildJsonOb
  * The reply line to one [line] of thread [threadId], or null for none (a notification). The thread's facts and the
  * others' are asked of [host] at each call.
  */
-internal fun answerLine(line: String, threadId: String, host: TalkHost, stillOpen: () -> Boolean = { true }): String? {
+internal fun answerLine(line: String, threadId: String, host: TalkHost, gate: CallGate = CallGate.OPEN): String? {
   val message = try { JSON.parseToJsonElement(line) } catch (_: Exception) { return error(JsonNull, -32700, "Parse error") }
   if (message !is JsonObject) return error(JsonNull, -32600, "Invalid Request")
   val id = message["id"]
@@ -147,20 +150,46 @@ internal fun answerLine(line: String, threadId: String, host: TalkHost, stillOpe
     "tools/call" -> {
       val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return error(id, -32602, "Invalid params")
       val arguments = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
-      reply(id, call(name, arguments, threadId, host, stillOpen))
+      reply(id, call(name, arguments, threadId, host, gate))
     }
     else -> error(id, -32601, "Method not found")
   }
 }
 
-private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, stillOpen: () -> Boolean): JsonObject {
+/**
+ * What lets a call into the host: [enter] is false once the socket is closed, and then the host is not called; a
+ * call that entered [leave]s when it is done, so that a close can wait for it.
+ */
+internal interface CallGate {
+  fun enter(): Boolean
+  fun leave()
+
+  companion object {
+    val OPEN: CallGate = object : CallGate {
+      override fun enter() = true
+      override fun leave() {}
+    }
+  }
+}
+
+private inline fun gated(gate: CallGate, block: () -> JsonObject): JsonObject {
+  if (!gate.enter()) return toolResult(CLOSED, true)
+  try {
+    return block()
+  }
+  finally {
+    gate.leave()
+  }
+}
+
+private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, gate: CallGate): JsonObject {
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
     when (val answer = toolAnswer(name, arguments, self, host.all())) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)
-      is ToolReply.Send -> if (stillOpen()) toolResult(host.send(self, answer.to, answer.text), false) else toolResult(CLOSED, true)
-      is ToolReply.Read -> if (stillOpen()) toolResult(host.read(answer.of, answer.last), false) else toolResult(CLOSED, true)
+      is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text), false) }
+      is ToolReply.Read -> gated(gate) { toolResult(host.read(answer.of, answer.last), false) }
     }
   }
   catch (e: InterruptedException) {
@@ -195,6 +224,20 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
     /** The connections being served, each with the thread that serves it. */
     val clients: MutableMap<SocketChannel, Thread> = ConcurrentHashMap()
     @Volatile var closed = false
+
+    /** Calls in the host now; guarded by this object. */
+    var calls = 0
+
+    val gate: CallGate = object : CallGate {
+      override fun enter(): Boolean = synchronized(this@Open) {
+        if (closed) false else { calls++; true }
+      }
+
+      override fun leave() = synchronized(this@Open) {
+        calls--
+        (this@Open as java.lang.Object).notifyAll()
+      }
+    }
   }
 
   private val open = ConcurrentHashMap<String, Open>()
@@ -277,7 +320,7 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
         if (line.isBlank()) continue
         // Answered only while the thread's socket is open.
         if (opened.closed) return
-        val answer = answerLine(line, threadId, host) { !opened.closed } ?: continue
+        val answer = answerLine(line, threadId, host, opened.gate) ?: continue
         output.write((answer + "\n").toByteArray(Charsets.UTF_8))
         output.flush()
       }
@@ -298,7 +341,7 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
   /** Whether thread [threadId]'s socket is open. */
   fun isOpen(threadId: String): Boolean = open.containsKey(threadId)
 
-  /** Closes thread [threadId]'s socket and its connections, and removes the socket. Nothing happens when none is open. */
+  /** Closes thread [threadId]'s socket and its connections, removes the socket, and waits up to 5 s for a call in the host to end. Nothing happens when none is open. */
   fun close(threadId: String): Unit = synchronized(lock) {
     val opened = open.remove(threadId) ?: return
     synchronized(opened) { opened.closed = true }
@@ -309,10 +352,19 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
       runCatching { client.close() }
     }
     runCatching { Files.deleteIfExists(opened.path) }
+    // A call that was in the host before the close ends before the close does, for a while: after it nothing is delivered.
+    synchronized(opened) {
+      val until = System.nanoTime() + CLOSE_WAIT_NANOS
+      while (opened.calls > 0) {
+        val left = until - System.nanoTime()
+        if (left <= 0) break
+        try { (opened as java.lang.Object).wait(maxOf(1L, left / 1_000_000)) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+      }
+    }
   }
 
   /** Closes every socket. */
-  override fun close() {
+  override fun close(): Unit = synchronized(lock) {
     for (id in open.keys.toList()) close(id)
   }
 
