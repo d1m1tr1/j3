@@ -89,4 +89,12 @@ class LeaveAppTest {
     assertTrue(state.sweepNow(second!!))
     assertFalse(state.sweepNow(first))
   }
+
+  @Test
+  fun `a window shown again while j3 is left is looked at as one that opened`() {
+    assertTrue(looksAtShown(java.awt.event.ComponentEvent.COMPONENT_SHOWN, isWindow = true, away = true))
+    assertFalse(looksAtShown(java.awt.event.ComponentEvent.COMPONENT_SHOWN, isWindow = false, away = true))
+    assertFalse(looksAtShown(java.awt.event.ComponentEvent.COMPONENT_SHOWN, isWindow = true, away = false))
+    assertFalse(looksAtShown(java.awt.event.ComponentEvent.COMPONENT_MOVED, isWindow = true, away = true))
+  }
 }

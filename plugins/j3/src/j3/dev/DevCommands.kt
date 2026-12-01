@@ -434,6 +434,11 @@ internal class DevCommands : ProjectActivity {
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
+      // The command acted as the user in j3 (LeaveApp.cameBack). When no window of j3 is active now, j3 is left
+      // again, and what the command left open closes: the checks of popups that open while j3 is left go on.
+      withContext(Dispatchers.EDT) {
+        if (j3.ui.leaveConfirmed(java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null)) j3.ui.LeaveApp.getInstance().leave()
+      }
     }
   }
 

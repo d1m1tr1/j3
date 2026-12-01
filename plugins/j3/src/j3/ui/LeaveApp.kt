@@ -55,6 +55,12 @@ fun leavesApp(id: Int, oppositeIsOurs: Boolean): Boolean = id == WindowEvent.WIN
  */
 fun onLeave(kind: PopupKind): OnLeave = if (kind == PopupKind.FRAME || kind == PopupKind.DIALOG) OnLeave.KEEP else OnLeave.CLOSE
 
+/**
+ * Whether a component event [id] asks for a look as at a window that opened ([closesWhenOpened]): a window of j3
+ * shown again while j3 is left. A window made earlier, a tooltip's or a menu's, opens only once.
+ */
+fun looksAtShown(id: Int, isWindow: Boolean, away: Boolean): Boolean = id == java.awt.event.ComponentEvent.COMPONENT_SHOWN && isWindow && away
+
 /** What is wrong once j3 was left: a popup still showing, a window kept on top (even hidden: it comes back so). */
 fun stayingAfterLeave(windows: List<SeenWindow>): List<String> = windows.mapNotNull {
   when {
@@ -123,7 +129,14 @@ class LeaveApp : Disposable {
   /** Whether j3 is left now, and the generation of each leave. On the UI thread. */
   private val state = LeaveState()
 
-  private val listener = AWTEventListener { event -> if (event is WindowEvent) windowEvent(event) }
+  private val listener = AWTEventListener { event ->
+    if (event is WindowEvent) windowEvent(event)
+    // A window made earlier, shown again: a tooltip's or a menu's. Opened only once, it is looked at the same way.
+    else if (event is java.awt.event.ComponentEvent && looksAtShown(event.id, event.component is Window, state.away)) {
+      val window = event.component as Window
+      Timer(CONFIRM_MS) { closeIfLeft(window) }.apply { isRepeats = false }.start()
+    }
+  }
 
   /** What a window event does: a window that opens is taken off "on top"; going to another app closes the popups. On the UI thread. */
   fun windowEvent(event: WindowEvent) {
@@ -144,7 +157,7 @@ class LeaveApp : Disposable {
   }
 
   init {
-    Toolkit.getDefaultToolkit().addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
+    Toolkit.getDefaultToolkit().addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK or AWTEvent.COMPONENT_EVENT_MASK)
     // The platform's own word that the app is no longer active, for a switch whose window events went elsewhere.
     ApplicationManager.getApplication().messageBus.connect(this).subscribe(ApplicationActivationListener.TOPIC, object : ApplicationActivationListener {
       override fun applicationActivated(ideFrame: IdeFrame) = state.back()
@@ -263,7 +276,11 @@ class LeaveApp : Disposable {
 @Composable
 fun CloseWhenAppLeft(onClose: () -> Unit) {
   val close = rememberUpdatedState(onClose)
-  LaunchedEffect(Unit) { LeaveApp.getInstance().left.collect { close.value() } }
+  LaunchedEffect(Unit) {
+    // Opened while j3 is left: no leave comes for it, so it closes at once.
+    if (LeaveApp.getInstance().isLeft) close.value()
+    LeaveApp.getInstance().left.collect { close.value() }
+  }
 }
 
 /** Starts [LeaveApp] with the app, before any window shows. */

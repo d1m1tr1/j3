@@ -28,4 +28,13 @@ class SettledTest {
       never.complete(Unit)
     }
   }
+
+  @Test
+  fun `work that was cancelled before it was done gives no value`() {
+    runBlocking {
+      val cancelled = launch { delay(10_000) }
+      cancelled.cancel()
+      assertNull(settled(cancelled, timeoutMs = 1_000) { 1 })
+    }
+  }
 }

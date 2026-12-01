@@ -10,7 +10,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [timeoutMs].
  */
 internal suspend fun <T> settled(work: kotlinx.coroutines.Job, timeoutMs: Long, read: () -> T): T? =
-  if (withTimeoutOrNull(timeoutMs) { work.join() } == null) null else read()
+  // Work that was cancelled or failed changed nothing to look at.
+  if (withTimeoutOrNull(timeoutMs) { work.join() } == null || work.isCancelled) null else read()
 
 /**
  * Runs the dev command [name] so that it never looks like silence. A command that throws is given to [report].
