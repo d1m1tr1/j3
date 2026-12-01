@@ -269,14 +269,15 @@ internal fun SelectList(
       }
     },
   ) {
-    SelectRows(items, selected, at, list, Modifier.widthIn(min = minWidth).focusRequester(focus).focusable(), lineBefore, onPick)
+    // The pointer moves the keys' row: one row is filled, never one for the keys and another for the pointer.
+    SelectRows(items, selected, at, list, Modifier.widthIn(min = minWidth).focusRequester(focus).focusable(), lineBefore, onPick, onOver = { at = it })
     androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
   }
 }
 
 /** The rows of a select's list in their rounded box: the row [at] and the one under the pointer filled, the chosen row with a tick at its end. */
 @Composable
-internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: SelectList, modifier: Modifier = Modifier, lineBefore: Int = -1, onPick: (Int) -> Unit = {}) {
+internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: SelectList, modifier: Modifier = Modifier, lineBefore: Int = -1, onPick: (Int) -> Unit = {}, onOver: (Int) -> Unit = {}) {
   val shape = RoundedCornerShape(list.radius.dp)
   Column(
     // As wide as its longest row, and never narrower than the field ([popupWidth]).
@@ -291,7 +292,8 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
       if (index == at) androidx.compose.runtime.LaunchedEffect(at) { sight.bringIntoView() }
       val hover = remember { MutableInteractionSource() }
       val over by hover.collectIsHoveredAsState()
-      val row = listRowLook(chosen = index == selected, under = index == at || over, list)
+      if (over) androidx.compose.runtime.LaunchedEffect(index) { onOver(index) }
+      val row = listRowLook(chosen = index == selected, under = index == at, list)
       // The chosen row has a tick at its end; only the row under the keys or the pointer is filled.
       Row(
         Modifier.fillMaxWidth()

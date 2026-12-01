@@ -22,6 +22,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -62,7 +66,8 @@ fun TabsRow(words: List<TabWord>, picked: Int, onPick: (Int) -> Unit, modifier: 
   }
   val held = if (!keys) Modifier else Modifier
     .onPreviewKeyEvent { event ->
-      if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+      // A key with a modifier is another key: it goes on to whoever takes it.
+      if (event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed || event.isAltPressed || event.isShiftPressed) return@onPreviewKeyEvent false
       val key = when (event.key) {
         Key.DirectionLeft, Key.DirectionUp -> TabKey.PREVIOUS
         Key.DirectionRight, Key.DirectionDown -> TabKey.NEXT

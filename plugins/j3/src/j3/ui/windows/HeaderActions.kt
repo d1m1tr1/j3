@@ -142,8 +142,8 @@ internal class HeaderScopes(private val onPick: (Int) -> Unit, onOpen: (JCompone
     repaint()
   }
 
-  /** For a dev run: what is drawn. */
-  fun said(): String = if (tabs.isVisible) "tabs${tabs.said()} picked=${tabs.picked}" else "${if (choice.plain) "text" else "select"}[${choice.text}]"
+  /** For a dev run: what is drawn, in counts. No label: the one of the branch scope names a branch. */
+  fun said(): String = if (tabs.isVisible) "tabs=${tabs.said().size} picked=${tabs.picked}" else if (choice.plain) "text" else "select"
 }
 
 /**

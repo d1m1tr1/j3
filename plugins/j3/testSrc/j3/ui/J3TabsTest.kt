@@ -55,6 +55,35 @@ class J3TabsTest {
   }
 
   @Test
+  fun `Codex on fb66bff151 - a tab can be picked through the accessibility interface, by its own action and by the row's selection`() {
+    val picks = ArrayList<Int>()
+    val tabs = J3Tabs { picks += it }
+    tabs.show(listOf(TabWord("All"), TabWord("Changed", 14), TabWord("This thread", enabled = false)), picked = 0)
+    val context = tabs.accessibleContext
+    val changed = context.getAccessibleChild(1).accessibleContext
+    val action = changed.accessibleAction
+    assertEquals(1, action?.accessibleActionCount)
+    assertTrue(action?.doAccessibleAction(0) == true)
+    assertEquals(listOf(1), picks)
+    // The picked tab and one that is off take no action; neither does an action that is not there.
+    assertFalse(context.getAccessibleChild(0).accessibleContext.accessibleAction?.doAccessibleAction(0) ?: true)
+    assertFalse(context.getAccessibleChild(2).accessibleContext.accessibleAction?.doAccessibleAction(0) ?: true)
+    assertFalse(action?.doAccessibleAction(1) ?: true)
+    assertEquals(listOf(1), picks)
+    // The row says which tab is the selected one, and takes a selection as a press.
+    val selection = context.accessibleSelection
+    assertEquals(1, selection?.accessibleSelectionCount)
+    assertTrue(selection?.isAccessibleChildSelected(0) == true)
+    selection?.addAccessibleSelection(1)
+    selection?.addAccessibleSelection(2)
+    assertEquals(listOf(1, 1), picks)
+    // A tab has a place on the screen: its bounds are those of its word.
+    val bounds = changed.accessibleComponent?.bounds
+    assertEquals(tabs.wordWidths()[1], bounds?.width)
+    assertEquals(tabs.wordWidths()[0] + tabs.gap(), bounds?.x)
+  }
+
+  @Test
   fun `a row is as wide as its words with 14 between them, and a click on a word asks for it`() {
     val picks = ArrayList<Int>()
     val tabs = J3Tabs { picks += it }

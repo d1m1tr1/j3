@@ -102,8 +102,14 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
 
   /** A click at [x]: asks for the word there, unless it is the picked one or one that is off. */
   internal fun clickAt(x: Int) {
-    val at = tabAt(x, wordWidths(), gap()) ?: return
-    if (at != picked && words[at].enabled) onPick(at)
+    press(tabAt(x, wordWidths(), gap()) ?: return)
+  }
+
+  /** Asks for the word at [at], as a click on it does; false for the picked one, one that is off, a row that is off, and no such word. */
+  private fun press(at: Int): Boolean {
+    if (!isEnabled || at !in words.indices || at == picked || !words[at].enabled) return false
+    onPick(at)
+    return true
   }
 
   override fun getToolTipText(event: MouseEvent): String? = tabAt(event.x, wordWidths(), gap())?.let { words[it].tip }
@@ -163,6 +169,21 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
       override fun getAccessibleRole(): AccessibleRole = AccessibleRole.PAGE_TAB_LIST
       override fun getAccessibleChildrenCount(): Int = words.size
       override fun getAccessibleChild(i: Int): Accessible? = if (i in words.indices) Tab(i) else null
+
+      // Which tab is the selected one, and a selection made from outside: a press of that tab.
+      override fun getAccessibleSelection(): javax.accessibility.AccessibleSelection = object : javax.accessibility.AccessibleSelection {
+        override fun getAccessibleSelectionCount(): Int = if (picked in words.indices) 1 else 0
+        override fun getAccessibleSelection(i: Int): Accessible? = if (i == 0 && picked in words.indices) Tab(picked) else null
+        override fun isAccessibleChildSelected(i: Int): Boolean = i == picked
+        override fun addAccessibleSelection(i: Int) {
+          press(i)
+        }
+
+        // One tab is always the selected one: none is taken away, and there is no second to add.
+        override fun removeAccessibleSelection(i: Int) {}
+        override fun clearAccessibleSelection() {}
+        override fun selectAllAccessibleSelection() {}
+      }
     }
     return accessibleContext
   }
@@ -179,7 +200,7 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
   }
 
   /** One word of the row, for whoever does not see it. */
-  private inner class Tab(private val index: Int) : AccessibleContext(), Accessible {
+  private inner class Tab(private val index: Int) : AccessibleContext(), Accessible, javax.accessibility.AccessibleAction {
     init {
       accessibleParent = this@J3Tabs
     }
@@ -191,6 +212,53 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
     override fun getAccessibleChildrenCount(): Int = 0
     override fun getAccessibleChild(i: Int): Accessible? = null
     override fun getLocale(): java.util.Locale = this@J3Tabs.locale
+
+    // The one thing a tab does: it is picked, as by a click.
+    override fun getAccessibleAction(): javax.accessibility.AccessibleAction = this
+    override fun getAccessibleActionCount(): Int = 1
+    override fun getAccessibleActionDescription(i: Int): String? = if (i == 0) "Select" else null
+    override fun doAccessibleAction(i: Int): Boolean = i == 0 && press(index)
+
+    /** Where the word stands in the row. */
+    private fun place(): java.awt.Rectangle {
+      val widths = wordWidths()
+      val left = widths.take(index).sum() + gap() * index
+      return java.awt.Rectangle(left, 0, widths.getOrElse(index) { 0 }, this@J3Tabs.height)
+    }
+
+    override fun getAccessibleComponent(): javax.accessibility.AccessibleComponent = object : javax.accessibility.AccessibleComponent {
+      override fun getBackground(): Color? = this@J3Tabs.background
+      override fun setBackground(c: Color?) {}
+      override fun getForeground(): Color? = this@J3Tabs.foreground
+      override fun setForeground(c: Color?) {}
+      override fun getCursor(): Cursor? = this@J3Tabs.cursor
+      override fun setCursor(cursor: Cursor?) {}
+      override fun getFont(): Font = wordFont()
+      override fun setFont(f: Font?) {}
+      override fun getFontMetrics(f: Font?): java.awt.FontMetrics = this@J3Tabs.getFontMetrics(f ?: wordFont())
+      override fun isEnabled(): Boolean = this@J3Tabs.isEnabled && words.getOrNull(index)?.enabled == true
+      override fun setEnabled(b: Boolean) {}
+      override fun isVisible(): Boolean = this@J3Tabs.isVisible
+      override fun setVisible(b: Boolean) {}
+      override fun isShowing(): Boolean = this@J3Tabs.isShowing
+      override fun contains(p: java.awt.Point): Boolean = java.awt.Rectangle(place().size).contains(p)
+      override fun getLocationOnScreen(): java.awt.Point? =
+        if (this@J3Tabs.isShowing) this@J3Tabs.locationOnScreen.let { java.awt.Point(it.x + place().x, it.y) } else null
+      override fun getLocation(): java.awt.Point = place().location
+      override fun setLocation(p: java.awt.Point?) {}
+      override fun getBounds(): java.awt.Rectangle = place()
+      override fun setBounds(r: java.awt.Rectangle?) {}
+      override fun getSize(): Dimension = place().size
+      override fun setSize(d: Dimension?) {}
+      override fun getAccessibleAt(p: java.awt.Point?): Accessible? = null
+      override fun isFocusTraversable(): Boolean = false
+      // The row is the one stop of the keyboard: a tab that is asked for the focus gives it to the row.
+      override fun requestFocus() {
+        this@J3Tabs.requestFocusInWindow()
+      }
+      override fun addFocusListener(l: java.awt.event.FocusListener?) {}
+      override fun removeFocusListener(l: java.awt.event.FocusListener?) {}
+    }
 
     override fun getAccessibleStateSet(): AccessibleStateSet = AccessibleStateSet().apply {
       add(AccessibleState.VISIBLE)

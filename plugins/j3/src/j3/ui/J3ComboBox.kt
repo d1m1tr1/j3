@@ -197,7 +197,13 @@ private class J3SelectRenderer<T>(private val combo: ComboBox<T>) : ListCellRend
     val chosen = index >= 0 && value == combo.selectedItem
     val row = listRowLook(chosen, under = isSelected && index >= 0, look)
     val ground = row.ground
-    return object : JLabel(value?.toString().orEmpty()) {
+    val words = JLabel(value?.toString().orEmpty()).apply {
+      isOpaque = false
+      font = list.font
+      foreground = color(row.text)
+    }
+    // One component is the whole row: its ground, the words at the start and the tick at the row's end.
+    return object : javax.swing.JPanel(java.awt.BorderLayout(JBUI.scale(12), 0)) {
       override fun paintComponent(g: Graphics) {
         if (ground != null) {
           val g2 = g.smooth()
@@ -206,19 +212,12 @@ private class J3SelectRenderer<T>(private val combo: ComboBox<T>) : ListCellRend
           g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), arc, arc))
           g2.dispose()
         }
-        super.paintComponent(g)
       }
     }.apply {
       isOpaque = false
-      font = list.font
-      foreground = color(row.text)
       border = JBUI.Borders.empty(4, 8)
-      // The tick stands after the words, at the row's end.
-      if (chosen) {
-        icon = com.intellij.icons.AllIcons.Actions.Checked
-        horizontalTextPosition = javax.swing.SwingConstants.LEADING
-        iconTextGap = JBUI.scale(12)
-      }
+      add(words, java.awt.BorderLayout.CENTER)
+      if (chosen) add(JLabel(com.intellij.icons.AllIcons.Actions.Checked), java.awt.BorderLayout.EAST)
     }
   }
 }
