@@ -177,7 +177,7 @@ class NavEngineTest {
     // The structure is of the text the tab holds.
     assertEquals(listOf("Store" to 3, "Save" to 5, "New" to 7), m.engine.structure(root.resolve("store/store.go").toString(), store)!!.map { it.name to it.line })
     // A file over the cap says so in its own tab; a file that is indexed says nothing.
-    assertEquals("This file is over 1 MB and is not indexed: clicks on names here search by text.", m.engine.notIndexed(root.resolve("store/big.go").toString()))
+    assertEquals("This file is over 1 MB and is not indexed: names here are not followed.", m.engine.notIndexed(root.resolve("store/big.go").toString()))
     assertNull(m.engine.notIndexed(file))
   }
 
