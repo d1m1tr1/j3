@@ -75,6 +75,8 @@ class DetailsActions(
   val copyText: (String) -> Unit = {},
   /** Opens the document at this path of the thread's folder, as a tab that is read. */
   val openDocument: (String) -> Unit = {},
+  /** `Send to thread…` and `Ask another thread…` ([ask]) for the document of this row: the list of threads opens, and nothing is sent. Null where no list can open. */
+  val sendDocument: ((row: DocumentRow, ask: Boolean) -> Unit)? = null,
   /** Opens the notes of the thread in a tab the user can write in. */
   val openNotes: () -> Unit = {},
   val openSetupFile: (SetupFile, () -> Unit) -> Unit = { _, _ -> },
@@ -378,6 +380,14 @@ internal fun DocumentsBody(rows: List<DocumentRow>, notes: NotesRow?, actions: D
         Row {
           Text(row.path, color = dim(), fontSize = 12.sp, fontFamily = MONO, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
           Text(" · turn ${row.turn}$state", color = dim(), fontSize = 12.sp, fontFamily = MONO, maxLines = 1, softWrap = false)
+        }
+        // The two actions of the chat's documents card, for the same document: where it is goes, never what is in it.
+        actions.sendDocument?.let { send ->
+          Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            for ((words, ask) in listOf(j3.ui.chat.SEND_TO_THREAD to false, j3.ui.chat.ASK_ANOTHER_THREAD to true)) {
+              Text(words, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { send(row, ask) })
+            }
+          }
         }
       }
     }

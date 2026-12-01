@@ -1609,4 +1609,23 @@ class ChatViewModelTest {
       assertEquals(false, f.model.approveByEnter(waiting.enter!!))
     }
   }
+
+  // --- Task Z.9 ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `the live selection can be sent to another thread as it would go with a message, and stays the live selection`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val held = j3.ui.files.LiveSelections()
+      val model = ChatViewModel(f.id, f.store, f.session, "Replay", AgentDefinitions.replay.modes, background, selections = held).loaded()
+      assertNull(model.liveSelectionText())
+      val sel = j3.ui.files.LiveSelection(f.id, "src/a.kt", 3, 3)
+      held.set("editor", sel, folder = "/tmp") { "val a = 1" }
+      val text = model.liveSelectionText()
+      assertEquals(j3.sessions.withSelections(listOf(j3.sessions.SelectionPayload("src/a.kt", 3, 3, "val a = 1")), ""), text)
+      assertTrue("val a = 1" in text!!)
+      // Nothing was taken: the selection is still the one that goes with the next message.
+      assertEquals(sel.key, held.shown(f.id)?.key)
+    }
+  }
 }

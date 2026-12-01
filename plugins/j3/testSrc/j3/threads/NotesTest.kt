@@ -92,6 +92,8 @@ class NotesTest {
     assertNull(notesFor("go on", path, told = true, due = false))
     assertNull(notesFor("  /compact", path, told = false, due = true))
     assertTrue(path in notesFirst(path) && path in notesAgain(path))
+    // Task Z.9: the notes lie outside the folder the agent works in, and no folder of j3's home is handed to an agent as its own to write.
+    assertTrue("It is outside your working folder: writing it may need the user's approval." in notesFirst(path))
     assertEquals("${notesFirst(path)}\n\nadd the test", withNotes(notesFirst(path), "add the test"))
     assertEquals("add the test", withNotes(null, "add the test"))
   }

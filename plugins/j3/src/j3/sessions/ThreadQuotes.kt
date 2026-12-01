@@ -136,6 +136,26 @@ fun mayReceive(from: J3Thread, to: J3Thread, isScratch: (String) -> Boolean = { 
   return if (alone) isScratch(to.projectPath) else !isScratch(to.projectPath) && place(to.projectPath) == place(from.projectPath)
 }
 
+/** What goes to another thread of the document called [title] at [path] of the thread's folder: where it is, never what is in it. That thread reads the file itself. */
+fun documentPiece(title: String, path: String): String = "The document “${oneLine(title)}” is at $path in the thread's folder."
+
+/** Whether the list of threads opens for a press in the thread [from]: only while its tab is still the one in front ([visible]). */
+fun sendListOpens(visible: String?, from: String): Boolean = visible == from
+
+/**
+ * `Send to thread…` and `Ask another thread…`: puts [text], a piece of the thread [fromId] that stands at its item
+ * [itemKey], into the message box of the thread [target] as a quoted block of [fromId]'s project. Nothing is sent.
+ * False when the box of that thread is full, that thread is of another project, or it or the piece is gone. Asks the disk: not for the UI thread.
+ */
+fun sendPiece(store: j3.threads.ThreadStore, quotes: ThreadQuotes, fromId: String, target: String, text: String, itemKey: String?, ask: Boolean): Boolean {
+  val from = store.get(fromId) ?: return false
+  val to = store.get(target)
+  if (text.isBlank() || to == null || !mayReceive(from, to)) return false
+  val turn = itemKey?.let { turnOfItem(j3.threads.visibleItems(store.peekTranscript(fromId)), it) } ?: 0
+  // One more than goes: the cut is made where it is said, with its sign, and never through a character.
+  return quotes.add(target, ThreadQuote(java.util.UUID.randomUUID().toString(), fromId, from.title, turn, text.take(QUOTE_MAX_CHARS + 2), ask, fromProject = from.projectPath))
+}
+
 /** A box holds this many quoted blocks at most: one more is not taken, and the list says so. */
 const val QUOTES_IN_BOX = 8
 

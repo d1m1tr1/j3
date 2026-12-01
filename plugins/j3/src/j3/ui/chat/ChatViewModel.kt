@@ -382,6 +382,13 @@ class ChatViewModel(
   /** The cross of the chip of the selection: it does not go with the next message, until the selection changes. */
   fun dismissSelection() = selections.dismiss(threadId)
 
+  /**
+   * What is selected in a file of this thread now, as it would go with a message: for `Send to thread…` on the chip
+   * of the live selection. Nothing is taken: the selection stays the one of the next message. Null for none, and
+   * for one whose text cannot go. Reads the text: not for the UI thread.
+   */
+  fun liveSelectionText(): String? = selections.preview(threadId)?.takeIf { it.text != null }?.let { j3.sessions.withSelections(listOf(it), "") }
+
   /** The cross of a pinned selection. */
   fun unpinSelection(key: String) = selections.unpin(threadId, key)
 
@@ -928,16 +935,7 @@ class ChatViewModel(
    * there for the user's own send. With [ask], the answer of that thread's next turn is offered back here. False
    * when the box of that thread is full, that thread is of another project, or it or the piece is gone. Not for the UI thread.
    */
-  fun sendTo(target: String, text: String, itemKey: String?, ask: Boolean = false): Boolean {
-    val from = store.get(threadId) ?: return false
-    val to = store.get(target)
-    // Asked again at the press: only a thread of this project that is still open. It asks the disk whether a thread has a project.
-    if (text.isBlank() || to == null || !j3.sessions.mayReceive(from, to)) return false
-    val turn = itemKey?.let { j3.sessions.turnOfItem(visibleItems(store.peekTranscript(threadId)), it) } ?: 0
-    return quotes.add(target, j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), threadId, from.title, turn, 
-                                                    // One more than goes: the cut is made where it is said, with its sign, and never through a character.
-                                                    text.take(j3.sessions.QUOTE_MAX_CHARS + 2), ask, fromProject = from.projectPath))
-  }
+  fun sendTo(target: String, text: String, itemKey: String?, ask: Boolean = false): Boolean = j3.sessions.sendPiece(store, quotes, threadId, target, text, itemKey, ask)
 
   /** Says in the thread which pins did not go with the message, by the names of their files: their file is another one by now. */
   private fun sayDropped(taken: j3.ui.files.TakenSelections) {

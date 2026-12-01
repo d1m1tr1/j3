@@ -706,11 +706,13 @@ fun Composer(
         for (pinned in state.pinned) {
           SelectionChip(j3.ui.files.chipParts(pinned.path, pinned.startLine, pinned.endLine, pinned.textLines), j3.ui.files.PINNED_TIP, "Remove selection", pinned = true, onClick = null,
                         // The lines that are pinned, as they would go with a message: to another thread's box, through the list.
-                        sendText = j3.sessions.withSelections(listOf(pinned), "").takeIf { pinned.text != null }) { model.unpinSelection(pinned.key) }
+                        sendText = (j3.sessions.withSelections(listOf(pinned), "").takeIf { pinned.text != null })?.let { text -> { text } }) { model.unpinSelection(pinned.key) }
         }
         state.selection?.let { live ->
           SelectionChip(j3.ui.files.chipParts(live.path, live.startLine, live.endLine, live.sentLines), j3.ui.files.selectionTip(live.path, live.startLine, live.endLine, live.sentLines),
-                        "Do not send this selection", pinned = false, onClick = showSelection) { model.dismissSelection() }
+                        "Do not send this selection", pinned = false, onClick = showSelection,
+                        // The lines as they are selected at the press, read off the UI thread: nothing is taken, and the selection stays live.
+                        sendText = { model.liveSelectionText() }) { model.dismissSelection() }
         }
         for (attachment in attachments) AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
       }
@@ -1156,8 +1158,14 @@ object ComposerRequests {
 
 /** Lines of a file that go with the next message: the file and the lines, what that means under the pointer, and a cross. */
 @Composable
-private fun SelectionChip(parts: j3.ui.files.ChipParts, tip: String, removeTip: String, pinned: Boolean, onClick: (() -> Unit)?, sendText: String? = null, onRemove: () -> Unit) {
+private fun SelectionChip(
+  parts: j3.ui.files.ChipParts, tip: String, removeTip: String, pinned: Boolean, onClick: (() -> Unit)?,
+  /** The lines as they go to another thread, read when one of the two marks is pressed; null from it for nothing to send. May read a file: called off the UI thread. */
+  sendText: (() -> String?)? = null,
+  onRemove: () -> Unit,
+) {
   val sendTo = LocalSendTo.current
+  val presses = androidx.compose.runtime.rememberCoroutineScope()
   val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
   val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
   val shape = RoundedCornerShape(6.dp)
@@ -1177,8 +1185,12 @@ private fun SelectionChip(parts: j3.ui.files.ChipParts, tip: String, removeTip: 
       }
     }
     // A selection that is kept can go to another thread: the list opens, and nothing is sent.
-    if (sendText != null && sendTo != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(SEND_TO_THREAD) }) {
-      Text("→", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { sendTo(sendText, null, false) }.padding(horizontal = 2.dp))
+    if (sendText != null && sendTo != null) for ((mark, words, ask) in listOf(Triple("→", SEND_TO_THREAD, false), Triple("?", ASK_ANOTHER_THREAD, true))) {
+      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(words) }) {
+        Text(mark, color = dim, fontSize = 12.sp, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) {
+          presses.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sendText() }?.let { sendTo(it, null, ask) } }
+        }.padding(horizontal = 2.dp))
+      }
     }
     IconBox(removeTip, onClick = onRemove, size = 18.dp, ink = dim) { ink -> crossGlyph(ink) }
   }

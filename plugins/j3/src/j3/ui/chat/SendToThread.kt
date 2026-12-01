@@ -96,31 +96,57 @@ internal fun QuotedBlock(quote: ThreadQuote, onRemove: () -> Unit) {
 private const val QUOTE_DRAWN = 2_000
 
 /**
- * The list of [SEND_TO_THREAD] for the piece [text] of the thread of [model], where the pointer is: the open
- * threads of the same project, this one marked, and `New thread…`. Choosing one puts the piece into that thread's
- * message box as a quoted block and brings its tab forward. Nothing is sent. On the UI thread.
+ * The thread a piece is sent from, for the list of threads: what [ChatViewModel] answers for its own thread, for a
+ * place that has no tab's model at hand (the Details window). All but [threadId] ask the disk: not for the UI thread.
  */
-internal fun showSendPopup(project: Project, model: ChatViewModel, text: String, itemKey: String?, ask: Boolean) {
+internal class SendFrom(
+  val threadId: String,
+  private val store: j3.threads.ThreadStore = j3.sessions.ThreadSessions.getInstance().store,
+  private val quotes: j3.sessions.ThreadQuotes = j3.sessions.ThreadQuotes.shared,
+  private val model: ChatViewModel? = null,
+) {
+  constructor(model: ChatViewModel) : this(model.threadId, model = model)
+
+  fun targets(): List<j3.sessions.SendTarget> = model?.sendTargets() ?: store.get(threadId)?.let { j3.sessions.sendTargets(store.list(), it) }.orEmpty()
+  fun project(): String? = if (model != null) model.projectOfThread() else store.get(threadId)?.projectPath?.takeIf { !j3.threads.Scratch.isScratch(it) }
+  fun projectName(): String? = project()?.trimEnd('/')?.substringAfterLast('/')
+  fun sendTo(target: String, text: String, itemKey: String?, ask: Boolean): Boolean =
+    model?.sendTo(target, text, itemKey, ask) ?: j3.sessions.sendPiece(store, quotes, threadId, target, text, itemKey, ask)
+}
+
+internal fun showSendPopup(project: Project, model: ChatViewModel, text: String, itemKey: String?, ask: Boolean) = showSendPopup(project, SendFrom(model), text, itemKey, ask)
+
+/**
+ * The list of [SEND_TO_THREAD] for the piece [text] of the thread [from], where the pointer is: the open
+ * threads of the same project, this one marked, and `New thread…`. Choosing one puts the piece into that thread's
+ * message box as a quoted block and brings its tab forward; a new thread is made with the block in its box before
+ * its tab is drawn. Nothing is sent. The list opens only while the tab of [from] is still the one in front: it was
+ * asked for there, and the threads are read off the UI thread meanwhile. On the UI thread.
+ */
+internal fun showSendPopup(project: Project, from: SendFrom, text: String, itemKey: String?, ask: Boolean) {
   val threads = project.service<j3.ui.ThreadsController>()
   val pointer = java.awt.MouseInfo.getPointerInfo()?.location
   val ui = com.intellij.openapi.application.ApplicationManager.getApplication()
+  fun said(added: Boolean, target: String) {
+    if (project.isDisposed) return
+    if (added) threads.actions.open(target)
+    else com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(QUOTE_NOT_TAKEN).showInFocusCenter()
+  }
   fun put(target: String) {
     // The box is filled off the UI thread, which asks the disk about the two threads; the tab comes forward on it.
     ui.executeOnPooledThread {
-      val added = model.sendTo(target, text, itemKey, ask)
-      ui.invokeLater {
-        if (project.isDisposed) return@invokeLater
-        if (added) threads.actions.open(target)
-        else com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(QUOTE_NOT_TAKEN).showInFocusCenter()
-      }
+      val added = from.sendTo(target, text, itemKey, ask)
+      ui.invokeLater { said(added, target) }
     }
   }
   // The threads are listed off the UI thread: whether a thread has a project is asked of the disk.
   ui.executeOnPooledThread {
-    val targets = model.sendTargets()
-    val title = sendListTitle(ask, model.projectName())
-    val place = model.projectOfThread() ?: j3.ui.SCRATCH_PROJECT
+    val targets = from.targets()
+    val title = sendListTitle(ask, from.projectName())
+    val place = from.project() ?: j3.ui.SCRATCH_PROJECT
     ui.invokeLater {
+      // The user went on to another tab while the threads were read: a list about a thread that is not in front is not opened.
+      if (project.isDisposed || !j3.sessions.sendListOpens(threads.visibleId(), from.threadId)) return@invokeLater
       val frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project) ?: return@invokeLater
       val group = DefaultActionGroup()
       for (target in targets) {
@@ -130,7 +156,12 @@ internal fun showSendPopup(project: Project, model: ChatViewModel, text: String,
           override fun actionPerformed(e: AnActionEvent) {
             val id = target.threadId
             // A new thread beside this one: in its project, or with none when this one has none. Never "where the last thread was".
-            if (id != null) put(id) else threads.newThreadIn(place) { made -> put(made) }
+            // Its box has the block before its tab is drawn: the block is put there where the thread is made, off the UI thread.
+            if (id != null) put(id)
+            else {
+              val added = java.util.concurrent.atomic.AtomicBoolean()
+              threads.newThreadIn(place, made = { made -> added.set(from.sendTo(made, text, itemKey, ask)) }) { made -> if (!added.get()) said(false, made) }
+            }
           }
         })
       }

@@ -853,8 +853,10 @@ internal fun DocumentsCard(card: j3.threads.DocumentCard, turn: Int, workDir: St
           }
           // To another thread goes where the document is, never what is in it: that thread reads the file itself.
           tab.sendTo?.let { send ->
-            Text("Send to thread…", color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false,
-                 modifier = Modifier.clickable { send("The document “${document.title}” is at ${look?.relative ?: document.path} in the thread's folder.", null, false) })
+            for ((words, ask) in listOf(SEND_TO_THREAD to false, ASK_ANOTHER_THREAD to true)) {
+              Text(words, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false,
+                   modifier = Modifier.clickable { send(j3.sessions.documentPiece(document.title, look?.relative ?: document.path), null, ask) })
+            }
           }
         }
       }

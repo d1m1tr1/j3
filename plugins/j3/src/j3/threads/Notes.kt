@@ -184,7 +184,8 @@ const val NOTES_MARK = "[j3: notes]"
 fun notesFirst(path: String): String =
   "$NOTES_MARK This thread has a notes file that only you and the user write: $path\n" +
   "It has four headings: Decisions, Rules given, Open, Done. Keep it up to date as you work: it is what is still there " +
-  "when your context is summarised or your session starts anew. j3 never writes in it and does not read it to you."
+  "when your context is summarised or your session starts anew. j3 never writes in it and does not read it to you. " +
+  "It is outside your working folder: writing it may need the user's approval."
 
 /** What the agent is told with the first message after its context was summarised or its session started anew: the path again, never the text. */
 fun notesAgain(path: String): String =
