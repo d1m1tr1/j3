@@ -415,4 +415,12 @@ class SwiftRulesTest {
     assertTrue(click(files, "Sources/App/e.swift", "func inspect() { _ = self }", "self") !is Resolution.Exact)
     assertTrue(click(files, "Sources/App/e.swift", "self.value }", "value") !is Resolution.Exact)
   }
+
+  @Test
+  fun `Codex on 0eb0df3921 - a local under a condition in a file that imports from outside is offered, not opened`() {
+    val files = mapOf("a.swift" to "import External\n\nfunc demo() {\n#if LOCAL_PING\n    func ping() {}\n#endif\n    ping()\n}\n", "b.swift" to "func demo() {\n#if LOCAL_PING\n    func ping() {}\n#endif\n    ping()\n}\n")
+    val found = click(files, "a.swift", "ping()\n}", "ping")
+    assertTrue(found is Resolution.Candidates && found.total == 1, "without the condition it may be the imported module's: $found")
+    assertEquals("b.swift:3", place(click(files, "b.swift", "ping()\n}", "ping")), "with nothing imported from outside there is nothing else it could be")
+  }
 }

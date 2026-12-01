@@ -382,7 +382,8 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     }
     val all = (shown + beyond).distinctBy { Triple(it.root, it.relative, it.decl.start) }
     // A name from outside the roots (Swift's own `print`) is what it is without the condition: the local one is offered, not opened.
-    return if (all.size == 1 && other !is Resolution.Outside) Resolution.Exact(all[0]) else Resolution.Candidates(use.name, all, all.size, byName = false, variants = all.size > 1 && beyond.isEmpty() && rivals.all { SWIFT_CONDITIONAL in marks(it) })
+    // So is one in a file that imports a module from outside the roots, whose names are not seen.
+    return if (all.size == 1 && other !is Resolution.Outside && !hereCtx.outsideImports) Resolution.Exact(all[0]) else Resolution.Candidates(use.name, all, all.size, byName = false, variants = all.size > 1 && beyond.isEmpty() && rivals.all { SWIFT_CONDITIONAL in marks(it) })
   }
 
   private fun unknown(): List<Ref> {
