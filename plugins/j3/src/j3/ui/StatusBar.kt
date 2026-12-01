@@ -145,6 +145,17 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   }
   private val front = MutableStateFlow<VirtualFile?>(null)
 
+  /** The index line after the words about where the user is (board `IndexStatus`): empty when there is nothing to say. */
+  private val indexSlot = JPanel(java.awt.BorderLayout()).apply { isOpaque = false }
+
+  /** What stands at the left of the bar: where the user is, and what is being read of the code there. */
+  private val left = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(14), 0)).apply {
+    isOpaque = false
+    add(crumbs)
+    add(indexSlot)
+  }
+  private val index = j3.nav.IndexLine(project, crumbs, indexSlot)
+
   private fun part() = JBLabel().apply {
     foreground = J3Colors.dim
     font = JBUI.Fonts.label(12f)
@@ -184,11 +195,13 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
         }
       })
     // The place is taken again when the platform puts its own path there, which it does when the window's settings change.
-    crumbs.addHierarchyListener { event ->
-      if (!disposed && event.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong() != 0L && crumbs.parent == null) {
-        own.launch(ui) { if (!disposed && crumbs.parent == null) claimLeft(statusBar) }
+    left.addHierarchyListener { event ->
+      if (!disposed && event.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong() != 0L && left.parent == null) {
+        own.launch(ui) { if (!disposed && left.parent == null) claimLeft(statusBar) }
       }
     }
+    // The index line follows the reading of the root of the file in front.
+    index.start(own, ui) { front.value }
     own.launch(Dispatchers.IO) {
       // Off the UI thread: the first one to ask for these makes them, and they read the threads when they are made.
       val panels = project.service<ThreadPanelController>()
@@ -218,7 +231,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   /** Gives the place at the left back to the bar, if the bar keeps these words for it. On the UI thread. */
   private fun giveBack(statusBar: StatusBar?) {
     val impl = statusBar as? IdeStatusBarImpl ?: return
-    if (holdsPlace(impl.getWidgetComponent(IdeStatusBarImpl.NAVBAR_WIDGET_KEY), crumbs)) impl.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, null)
+    if (holdsPlace(impl.getWidgetComponent(IdeStatusBarImpl.NAVBAR_WIDGET_KEY), left)) impl.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, null)
   }
 
   /**
@@ -228,7 +241,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   private fun claimLeft(statusBar: StatusBar) {
     // Not after the place was given back: the first taking is handed to the UI thread, and can come late.
     if (disposed) return
-    (statusBar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, crumbs)
+    (statusBar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, left)
   }
 
   /** The diff of the Git log that was last said, and how: so that it is asked again only when its words are new. On the UI thread. */
@@ -273,6 +286,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     crumbs.text = if (does.isEmpty()) where
                   else "<html>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(where)}&nbsp;&nbsp;&nbsp;&nbsp;${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(does)}</html>"
     set(fileType, fileTypeText(front))
+    index.show(file?.takeIf { local })
     val lines = j3.ui.files.selectionOfTab(file)
     selectionThread = lines?.threadId
     selection.toolTipText = lines?.tip
