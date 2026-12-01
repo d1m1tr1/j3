@@ -224,10 +224,8 @@ internal class PlanWindowFollow(private val project: Project, private val scope:
 internal class PlanWindowFactory : ToolWindowFactory, DumbAware {
   override suspend fun isApplicableAsync(project: Project): Boolean = J3Workspace.isWorkspace(project)
 
-  override fun init(toolWindow: ToolWindow) {
-    // Not on the stripe until a thread with a plan is in front.
-    toolWindow.setAvailable(toolWindow.project.service<PlanWindowFollow>().front.value != null)
-  }
+  // Not on the stripe until a thread with a plan is in front: said the way the platform asks for it, not by a change made while the window is being registered.
+  override fun shouldBeAvailable(project: Project): Boolean = project.service<PlanWindowFollow>().front.value != null
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val follow = project.service<PlanWindowFollow>()
