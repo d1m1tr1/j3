@@ -139,7 +139,11 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   }
   Column(Modifier.fillMaxSize()) {
     FilterField(query, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
-    if (state.groups.isEmpty()) {
+    if (state.groups.isEmpty() && state.filtered) {
+      // The filter by label or unread leaves nothing: said, and the filter's button is where it is taken off.
+      Text("No thread passes the filter.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
+    }
+    else if (state.groups.isEmpty()) {
       // Nothing to list: the two ways to begin, in the middle of the panel.
       // Everything is inside the width there is, with a margin at the sides: the window can be narrow.
       Column(

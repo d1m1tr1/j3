@@ -1004,4 +1004,41 @@ class ThreadsPanelStateTest {
     // Marked unread while in front: said at once.
     assertEquals(true, threadsPanelState(threads, nowMs = now, selectedId = "D").groups.flatMap { it.rows }.first { it.threadId == "D" }.unread)
   }
+
+  @Test
+  fun `the filter narrows by project, by label and by unread, each alone and together`() {
+    fun done(id: String, project: String, label: String? = null, unread: Boolean = false) =
+      thread(id, project, ThreadState.IDLE).copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = if (unread) 40 else 60, label = label)
+    val threads = listOf(
+      done("a-plain", "/x/alpha"), done("a-red", "/x/alpha", "Red"), done("a-red-unread", "/x/alpha", "Red", unread = true), done("a-unread", "/x/alpha", unread = true),
+      done("b-red", "/x/beta", "Red"), done("b-green-unread", "/x/beta", "Green", unread = true), done("b-plain", "/x/beta"),
+    )
+    fun ids(project: String? = null, labels: Set<String> = emptySet(), unreadOnly: Boolean = false, inFront: String? = null) =
+      filterThreads(threads, project, labels, unreadOnly, inFront).map { it.id }
+    // Nothing chosen: every thread.
+    assertEquals(threads.map { it.id }, ids())
+    // Each alone.
+    assertEquals(listOf("a-plain", "a-red", "a-red-unread", "a-unread"), ids(project = "/x/alpha"))
+    assertEquals(listOf("a-red", "a-red-unread", "b-red"), ids(labels = setOf("Red")))
+    assertEquals(listOf("a-red-unread", "a-unread", "b-green-unread"), ids(unreadOnly = true))
+    // Several labels: any of them.
+    assertEquals(listOf("a-red", "a-red-unread", "b-red", "b-green-unread"), ids(labels = setOf("Red", "green")))
+    // Two together.
+    assertEquals(listOf("a-red", "a-red-unread"), ids(project = "/x/alpha", labels = setOf("Red")))
+    assertEquals(listOf("a-red-unread", "a-unread"), ids(project = "/x/alpha", unreadOnly = true))
+    assertEquals(listOf("a-red-unread"), ids(labels = setOf("Red"), unreadOnly = true))
+    assertEquals(listOf("b-green-unread"), ids(labels = setOf("Red", "Green"), unreadOnly = true, project = "/x/beta"))
+    // All three.
+    assertEquals(listOf("a-red-unread"), ids(project = "/x/alpha", labels = setOf("Red"), unreadOnly = true))
+    assertEquals(emptyList<String>(), ids(project = "/x/beta", labels = setOf("Red"), unreadOnly = true))
+    // The thread in front is seen as it happens: it is not unread, whatever its times say.
+    assertEquals(listOf("a-unread", "b-green-unread"), ids(unreadOnly = true, inFront = "a-red-unread"))
+    // A pinned thread of another project stays at the top of a project's list, only while it passes the other choices.
+    val pinned = threads + done("b-pinned-red", "/x/beta", "Red").copy(pinned = true)
+    assertEquals(listOf("a-plain", "a-red", "a-red-unread", "a-unread", "b-pinned-red"), filterThreads(pinned, "/x/alpha").map { it.id })
+    assertEquals(listOf("a-red", "a-red-unread", "b-pinned-red"), filterThreads(pinned, "/x/alpha", setOf("Red")).map { it.id })
+    assertEquals(listOf("a-red-unread", "a-unread"), filterThreads(pinned, "/x/alpha", unreadOnly = true).map { it.id })
+    // A name that is no label is on no thread.
+    assertEquals(emptyList<String>(), ids(labels = setOf("Mauve")))
+  }
 }

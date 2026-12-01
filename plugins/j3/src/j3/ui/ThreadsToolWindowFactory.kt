@@ -68,11 +68,11 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
         override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
       },
       // The list of the chooser in the top bar: both show and set the same filter.
-      object : DumbAwareAction("Filter by Project", "Show the threads of one project", j3.ui.windows.J3Icons.Filter), com.intellij.openapi.actionSystem.Toggleable {
+      object : DumbAwareAction("Filter Threads", "Show the threads of one project, of some labels, or the unread ones", j3.ui.windows.J3Icons.Filter), com.intellij.openapi.actionSystem.Toggleable {
         override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
-        override fun update(e: AnActionEvent) = com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, controller.projectFilter.value != null)
+        override fun update(e: AnActionEvent) = com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, controller.projectFilter.value != null || controller.marks.value.narrows)
         override fun actionPerformed(e: AnActionEvent) {
-          val popup = j3.ui.selectPopup("Filter by Project", projectFilterGroup(controller), e.dataContext)
+          val popup = controller.filterPopup()
           val button = e.inputEvent?.component
           if (button != null) popup.showUnderneathOf(button) else popup.showInBestPositionFor(e.dataContext)
         }
@@ -189,6 +189,50 @@ internal class ThreadsController(private val project: Project, private val scope
   /** Whether the done threads are shown under their projects. Kept between starts. Declared before `_state`: reading the list uses it. */
   val byProject = MutableStateFlow(com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(GROUP_BY_PROJECT_KEY))
 
+  /** The filter popup's choices of labels and of `Unread only` ([MarksFilter]; its projects are the chooser's). Not kept between starts. Declared before `_state`: reading the list uses it. */
+  val marks = MutableStateFlow(MarksFilter())
+
+  /** Switches the label [label] of the filter on or off. */
+  fun filterLabel(label: String, on: Boolean) {
+    marks.update { it.withLabel(label, on) }
+    refresh()
+  }
+
+  /** `Unread only` of the filter. */
+  fun filterUnread(on: Boolean) {
+    marks.update { it.copy(unreadOnly = on) }
+    refresh()
+  }
+
+  /**
+   * The list's filter (board `RowMenu`, 3): the projects, the one that is picked with a tick; the swatches of the
+   * labels, several of which may be on; and `Unread only`. A project closes the list; a swatch and `Unread only` do not.
+   */
+  fun filterPopup(): com.intellij.openapi.ui.popup.JBPopup {
+    var popup: com.intellij.openapi.ui.popup.JBPopup? = null
+    val rows = ArrayList<javax.swing.JComponent>()
+    rows += menuCaption("Filter threads")
+    for (choice in projectChoices()) rows += MenuRow(choice.name, if (projectFilter.value == choice.path) TICK else "") {
+      popup?.cancel()
+      showProject(choice.path)
+    }
+    rows += MenuLine()
+    rows += menuCaption("Label")
+    lateinit var swatches: SwatchRow
+    swatches = SwatchRow(marks.value.labels) { label ->
+      filterLabel(label, label !in marks.value.labels)
+      swatches.on = marks.value.labels
+    }
+    rows += swatches
+    lateinit var unread: MenuRow
+    unread = MenuRow("Unread only", if (marks.value.unreadOnly) TICK else "") {
+      filterUnread(!marks.value.unreadOnly)
+      unread.endText = if (marks.value.unreadOnly) TICK else ""
+    }
+    rows += unread
+    return menuPopup(menuPanel(rows), swatches).also { popup = it }
+  }
+
   /** The thread whose row the list is asked to show; null when it has shown it. */
   val locate = MutableStateFlow<LocateRequest?>(null)
   private val locates = java.util.concurrent.atomic.AtomicLong()
@@ -199,7 +243,11 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   fun locateOpen() {
     val id = visibleId() ?: return
-    if (id !in _state.value.threadIds) showProject(null)
+    if (id !in _state.value.threadIds) {
+      // Whatever hides the row is taken off: the project, the labels and `Unread only`.
+      marks.value = MarksFilter()
+      showProject(null)
+    }
     locate.value = LocateRequest(id, locates.incrementAndGet())
   }
 
@@ -249,8 +297,11 @@ internal class ThreadsController(private val project: Project, private val scope
     val all = sessions.store.list().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(all.firstOrNull { it.id == selected })
-    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value, doing = doingNow(all))
-    if (projectFilter.value == null) return shown
+    val marked = marks.value
+    val shown = threadsPanelState(
+      filterThreads(all, projectFilter.value, marked.labels, marked.unreadOnly, selected), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value, doing = doingNow(all),
+    ).copy(filtered = marked.narrows)
+    if (projectFilter.value == null && !marked.narrows) return shown
     // What needs the user is about every thread, whichever project is being looked at.
     val everything = threadsPanelState(all, selectedId = selected)
     return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId, needsYouCount = everything.needsYouCount, workingCount = everything.workingCount)
@@ -900,6 +951,9 @@ internal object ThreadLinks {
     _asked.tryEmit(threadId)
   }
 }
+
+/** The tick of a row of the filter that is on. */
+private const val TICK = "✓"
 
 private const val GROUP_BY_PROJECT_KEY = "j3.threads.groupByProject"
 private const val BAR_MS = 8_000L

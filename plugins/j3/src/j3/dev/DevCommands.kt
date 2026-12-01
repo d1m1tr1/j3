@@ -6059,6 +6059,7 @@ internal class DevCommands : ProjectActivity {
         "palette-keys" -> p9PaletteKeys(project)
         "row-menu" -> p9RowMenu(project)
         "labels" -> p9Labels(project)
+        "filter" -> p9Filter(project)
         else -> "no such command"
       }
     }
@@ -6602,5 +6603,46 @@ internal class DevCommands : ProjectActivity {
     val off = sessions.store.get(other)?.label == null
     controller.setLabel(other, "Green")
     return "kept=$kept rows=$rows tabLines=$lines defaultTakesOff=$off pictures=dev-frame-p9c-labels.png,$picture"
+  }
+
+  /**
+   * `p9 filter` (A.4): the list's filter, with two labelled threads of the dev repository of which one is unread.
+   * The popup is drawn to `p9c-filter.png` with one label and `Unread only` on. The line says how many rows the
+   * list has with nothing chosen, with a label, with `Unread only`, with both, and after all is taken off again.
+   */
+  private suspend fun p9Filter(project: Project): String {
+    val (done, other) = p9cThreads(project) ?: return "not the dev repository, nothing was done"
+    val controller = project.service<j3.ui.ThreadsController>()
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(other), true)
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(done), true)
+      ToolWindowManager.getInstance(project).getToolWindow("Threads")?.show()
+    }
+    controller.setLabel(done, "Purple")
+    controller.setLabel(other, "Green")
+    // Once the tabs have settled: a tab that is left after the mark would read the thread again.
+    delay(1500)
+    project.service<j3.ui.panel.ThreadPanelController>().markUnread(other)
+    delay(1500)
+    fun rows() = controller.state.value.groups.sumOf { it.rows.size }
+    val all = rows()
+    controller.filterLabel("Green", true)
+    val label = rows()
+    controller.filterUnread(true)
+    val both = rows()
+    controller.filterLabel("Green", false)
+    val unread = rows()
+    controller.filterLabel("Purple", true)
+    val none = rows()
+    val saidEmpty = controller.state.value.let { it.groups.isEmpty() && it.filtered }
+    val popup = withContext(Dispatchers.EDT) { controller.filterPopup().also { it.showCenteredInCurrentWindow(project) } }
+    delay(900)
+    val picture = p9cDraw("filter", withContext(Dispatchers.EDT) { popup.content })
+    frame(project, "p9c-filter-empty", quiet = true)
+    withContext(Dispatchers.EDT) { popup.cancel() }
+    controller.filterLabel("Purple", false)
+    controller.filterUnread(false)
+    delay(300)
+    return "rows[all=$all label=$label labelAndUnread=$both unreadOnly=$unread otherLabelAndUnread=$none saysNoneWhenEmpty=$saidEmpty afterTakenOff=${rows()}] pictures=$picture,dev-frame-p9c-filter-empty.png"
   }
 }

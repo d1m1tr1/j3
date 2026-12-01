@@ -328,6 +328,8 @@ data class ThreadsPanelState(
   val workingCount: Int = 0,
   /** What each thread that works or waits does at this moment, in the short words of a row, by its id: for the bottom bar. */
   val doing: Map<String, String> = emptyMap(),
+  /** The filter by label or by unread is on: a list without rows says so, and is not the page of a j3 without threads. */
+  val filtered: Boolean = false,
 ) {
   /**
    * The rows whose title or project contains [query], whatever the case; groups left without rows are dropped.
@@ -420,6 +422,15 @@ fun shownInProject(threads: List<J3Thread>, project: String?): List<J3Thread> {
   val key = project.trimEnd('/').ifEmpty { "/" }
   return threads.filter { projectKey(it) == key || (it.pinned && it.state == ThreadState.IDLE) }
 }
+
+/**
+ * What the list shows with the filter popup's choices: the threads of [project] ([shownInProject]; null for all
+ * projects), of them those with one of the [labels] that are on (none on: any label, and no label), and with
+ * `Unread only` those that are unread ([isUnread]; [inFront] is the thread whose tab is in front). The three
+ * narrow together. A pinned thread of another project stays only while it passes the labels and the unread choice.
+ */
+fun filterThreads(threads: List<J3Thread>, project: String?, labels: Set<String> = emptySet(), unreadOnly: Boolean = false, inFront: String? = null): List<J3Thread> =
+  filterByMarks(shownInProject(threads, project), MarksFilter(labels = labels, unreadOnly = unreadOnly)) { ThreadMarks(it.id, it.projectPath, it.label, isUnread(it, inFront = it.id == inFront)) }
 
 /** The title text beside the project switcher: the thread in front and its branch. */
 fun titleText(title: ToolbarTitle): String =
