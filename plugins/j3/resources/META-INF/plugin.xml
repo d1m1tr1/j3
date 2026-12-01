@@ -145,6 +145,19 @@
         <action id="j3.File.CopyPath" class="j3.ui.files.CopyFilePathAction" text="Copy Path" description="Copy the whole path of this file"/>
       </group>
     </group>
+    <action id="j3.GoToDefinition" class="j3.nav.GoToDefinitionAction" text="Go to Definition" description="Open the definition of the name at the caret">
+      <keyboard-shortcut keymap="$default" first-keystroke="control B"/>
+      <keyboard-shortcut keymap="Mac OS X" first-keystroke="meta B" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta B" replace-all="true"/>
+    </action>
+    <action id="j3.FindUsages" class="j3.nav.FindUsagesAction" text="Find Usages" description="List the usages of the name at the caret">
+      <keyboard-shortcut keymap="$default" first-keystroke="alt F7"/>
+    </action>
+    <action id="j3.FileStructure" class="j3.nav.FileStructureAction" text="File Structure" description="Show the declarations of this file">
+      <keyboard-shortcut keymap="$default" first-keystroke="control F12"/>
+      <keyboard-shortcut keymap="Mac OS X" first-keystroke="meta F12" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta F12" replace-all="true"/>
+    </action>
     <action id="j3.FindInThread" class="j3.ui.chat.FindInThreadAction" text="Find in Thread" description="Find text in the conversation in front">
       <keyboard-shortcut keymap="$default" first-keystroke="control F"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta F" replace-all="true"/>
