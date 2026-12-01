@@ -1,7 +1,6 @@
 package j3.pulls
 
 import j3.code.jsonObject
-import j3.git.shownLine
 import java.time.Instant
 import java.time.format.DateTimeParseException
 
@@ -26,13 +25,13 @@ sealed interface GhProblem {
   data object Network : GhProblem
   data object TimedOut : GhProblem
 
-  /** Anything else: `gh`'s last line with what looks like a secret or an account's name taken out. */
+  /** Anything else: one line of j3's own that says how `gh` ended. Nothing of what `gh` printed. */
   data class Other(val line: String) : GhProblem
 }
 
 private const val HOST = "github.com"
 private val NAME = Regex("[A-Za-z0-9_.][A-Za-z0-9._-]*")
-private val URL_FORM = Regex("^(?:https|ssh)://(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+)(?::\\d{1,5})?/([^/\\s?#]+)/([^/\\s?#]+?)/?$")
+private val URL_FORM = Regex("^(?:https|ssh)://(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+)(?::(?:[1-9]\\d{0,3}|[1-5]\\d{4}|6[0-4]\\d{3}|65[0-4]\\d{2}|655[0-2]\\d|6553[0-5]))?/([^/\\s?#]+)/([^/\\s?#]+?)/?$")
 private val SCP_FORM = Regex("^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):([^/\\s?#:]+)/([^/\\s?#]+?)/?$")
 
 private fun nameOk(name: String): Boolean = NAME.matches(name) && name != "." && name != ".." && name.length <= 100
@@ -110,36 +109,34 @@ fun parsePulls(json: String, slug: String): List<Pull>? {
       catch (_: DateTimeParseException) {
         null
       }
+      catch (_: ArithmeticException) {
+        null
+      }
     }
     out += Pull(number, title, state, entry["isDraft"] == true, head, base, url, updated)
   }
   return out
 }
 
-private const val LINE_MAX = 300
-private val ACCOUNT = Regex("(?i)\\b(account|user|as|by|for user|login)\\s+@?[A-Za-z0-9][A-Za-z0-9-]*")
-private val MENTION = Regex("@[A-Za-z0-9][A-Za-z0-9-]*")
-
 /**
  * What a call of `gh` that did not end well is: by whether it ran out of time, could not be started ([exit] null,
- * or the shell's 127), and by the words of its errors. Null when it ended well. An unknown failure carries `gh`'s
- * last line through [shownLine], with what may be an account's name taken out; no other part of the errors is kept.
+ * or the shell's 127 with no word of `gh`'s own), and by the words of its errors. Null when it ended well.
+ *
+ * Nothing of the errors is kept: `gh` names the account it is signed in as in many of its lines, and no pattern
+ * takes every such name out. An unknown failure says only how `gh` ended.
  */
 fun ghProblem(exit: Int?, errors: String, timedOut: Boolean): GhProblem? {
   if (timedOut) return GhProblem.TimedOut
   if (exit == 0) return null
-  if (exit == null || exit == 127) return GhProblem.NotInstalled
+  if (exit == null) return GhProblem.NotInstalled
   val text = errors.take(20_000).lowercase()
   return when {
-    "gh auth login" in text || "not logged in" in text || "http 401" in text || "bad credentials" in text || "authentication required" in text -> GhProblem.NotSignedIn
-    "none of the git remotes" in text || "could not resolve to a repository" in text || "no git remotes found" in text -> GhProblem.NotThisRepository
+    exit == 127 && (text.isBlank() || "not found" in text || "no such file" in text) -> GhProblem.NotInstalled
     "dial tcp" in text || "no such host" in text || "connection refused" in text || "network is unreachable" in text || "i/o timeout" in text || "tls handshake" in text ||
     "could not resolve host" in text -> GhProblem.Network
-    else -> {
-      val last = errors.take(20_000).lines().lastOrNull { it.isNotBlank() }?.trim()
-      if (last == null) GhProblem.Other("gh failed with exit code $exit")
-      else GhProblem.Other(MENTION.replace(ACCOUNT.replace(shownLine(oneLine(last, 2_000))) { "${it.groupValues[1]} …" }, "@…").take(LINE_MAX))
-    }
+    "gh auth login" in text || "not logged in" in text || "http 401" in text || "bad credentials" in text || "authentication required" in text -> GhProblem.NotSignedIn
+    "none of the git remotes" in text || "could not resolve to a repository" in text || "no git remotes found" in text -> GhProblem.NotThisRepository
+    else -> GhProblem.Other("gh failed with exit code $exit. Run it in a terminal to see why.")
   }
 }
 
@@ -209,7 +206,9 @@ fun pullChip(ref: PullRef?, asked: Boolean, branch: String?): String? {
 fun createdNumber(output: String, slug: String): Int? {
   if (!slugOk(slug)) return null
   val prefix = "https://$HOST/$slug/pull/"
-  for (line in output.take(100_000).lines().asReversed()) {
+  // Output longer than gh's is not read: a line that was cut could be another number's.
+  if (output.length > 100_000) return null
+  for (line in output.lines().asReversed()) {
     val text = line.trim()
     if (!text.startsWith(prefix)) continue
     val digits = text.substring(prefix.length)

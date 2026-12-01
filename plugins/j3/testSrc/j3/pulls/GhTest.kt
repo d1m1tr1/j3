@@ -108,11 +108,25 @@ class GhTest {
     assertNull(ghProblem(0, "", false))
     assertNull(ghProblem(0, "warning: something on stderr", false))
     val other = ghProblem(1, "first line\ntoken=abc123 bad\n\n", false) as GhProblem.Other
-    assertEquals("token=…", other.line, "what follows a secret on its line is left out with it")
-    val named = ghProblem(1, "Logged in to github.com account MARKER (keyring)\nfailed for @MARKER as MARKER2: user MARKER3 lacks rights", false) as GhProblem.Other
-    assertFalse(named.line.contains("MARKER"), named.line)
-    assertEquals(GhProblem.Other("gh failed with exit code 3"), ghProblem(3, " \n ", false))
-    assertTrue((ghProblem(1, "x".repeat(10_000), false) as GhProblem.Other).line.length <= 300)
+    assertEquals("gh failed with exit code 1. Run it in a terminal to see why.", other.line, "nothing gh printed is kept")
+    for (errors in listOf("Logged in to github.com account MARKER (keyring)\nfailed for @MARKER as MARKER2: user MARKER3 lacks rights", "Permission denied to MARKER.", "user 'MARKER' lacks permission", "error: token: ghp_MARKER" + "A".repeat(30))) {
+      assertFalse((ghProblem(1, errors, false) as GhProblem.Other).line.contains("MARKER"), errors)
+    }
+    assertEquals(GhProblem.Other("gh failed with exit code 3. Run it in a terminal to see why."), ghProblem(3, " \n ", false))
+    assertEquals(GhProblem.Network, ghProblem(1, "dial tcp: lookup api.github.com: no such host\nTry gh auth login", false), "advice to sign in after a failure of the network")
+    assertTrue(ghProblem(127, "error: configured editor exited with status 127", false) is GhProblem.Other)
+    assertEquals(GhProblem.NotInstalled, ghProblem(127, "", false))
+  }
+
+  @Test
+  fun `Codex on the gh parts - a time out of range, output that was cut, a port that is none`() {
+    val far = "[{\"number\":1,\"title\":\"t\",\"state\":\"OPEN\",\"isDraft\":false,\"headRefName\":\"b\",\"baseRefName\":\"main\",\"url\":\"https://github.com/o/n/pull/1\",\"updatedAt\":\"+1000000000-12-31T23:59:59Z\"}]"
+    assertNull(parsePulls(far, "o/n")!!.single().updatedAt)
+    assertNull(createdNumber("x".repeat(99_970) + "\nhttps://github.com/o/n/pull/123", "o/n"))
+    assertEquals(123, createdNumber("x".repeat(9_000) + "\nhttps://github.com/o/n/pull/123", "o/n"))
+    assertNull(repoSlug("https://github.com:99999/o/n.git"))
+    assertNull(repoSlug("https://github.com:0/o/n.git"))
+    assertEquals("o/n", repoSlug("ssh://git@github.com:65535/o/n.git"))
   }
 
   @Test
