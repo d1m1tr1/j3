@@ -83,4 +83,41 @@ class SendToThreadTest {
   fun `Codex on 0e6a6dc - a limit as large as a number gets`() {
     assertEquals("> From \"T\"\n> \n> answer", quoteFor("T", null, " answer", Int.MAX_VALUE))
   }
+
+  private fun thread(id: String, title: String, state: j3.threads.ThreadState = j3.threads.ThreadState.IDLE, project: String = "/p/sintick-platform", updatedAt: Long = 0, outcome: j3.threads.TurnOutcome? = null) =
+    j3.threads.J3Thread(id, title, project, "replay", null, state, null, 0, updatedAt, outcome = outcome)
+
+  @Test
+  fun sendTargets() {
+    val self = thread("self", "Fix paste into the composer", updatedAt = 9)
+    val five = listOf(
+      thread("old", "Upgrade the test runner", updatedAt = 1, outcome = j3.threads.TurnOutcome.DONE), thread("settled", "Old", j3.threads.ThreadState.SETTLED, updatedAt = 8),
+      thread("far", "Far", project = "/p/other", updatedAt = 7), self, thread("new", "Tidy routes", j3.threads.ThreadState.WORKING, updatedAt = 5),
+    )
+    assertEquals(listOf(Target("new", "Tidy routes", "working"), Target("old", "Upgrade the test runner", "done"), Target(null, "New thread…", "")), sendTargets(five, self))
+    assertEquals(listOf(Target("new", "Tidy routes", "working"), Target(null, "New thread…", "")), sendTargets(five, self) { it.id == "old" }, "an archived thread is not listed")
+    assertEquals(listOf(Target(null, "New thread…", "")), sendTargets(listOf(self), self))
+    val states = listOf(
+      thread("w", "w", j3.threads.ThreadState.WAITING, updatedAt = 6), thread("f", "f", updatedAt = 5, outcome = j3.threads.TurnOutcome.FAILED), thread("s", "s", updatedAt = 4, outcome = j3.threads.TurnOutcome.STOPPED),
+      thread("l", "l", updatedAt = 3, outcome = j3.threads.TurnOutcome.LIMITED), thread("i", "a\n\"b\"", updatedAt = 2),
+    )
+    assertEquals(listOf("waiting", "failed", "stopped", "limit reached", "idle", ""), sendTargets(states, self).map { it.line })
+    assertEquals("a \"b\"", sendTargets(states, self)[4].title, "a title on one line")
+    assertEquals(201, sendTargets(List(5_000) { thread("t$it", "T", updatedAt = it.toLong()) }, self).size)
+  }
+
+  @Test
+  fun answerOffer() {
+    val two = listOf(user("u1"), agent("a1", "one"), user("u2"), agent("a2", "two"))
+    val asked = Asked("from", "to", sinceTurn = 2)
+    assertEquals("three\n\nmore", answerOffer(asked, two + listOf(user("u3"), agent("a3", "three"), tool("t"), user("s", seconds = null, steer = true), agent("a3b", "more"))))
+    assertNull(answerOffer(asked, two + listOf(user("u3", seconds = null), agent("a3", "still writing"))), "still working")
+    assertNull(answerOffer(asked, two), "not yet asked there")
+    assertNull(answerOffer(asked, null), "the other thread is gone")
+    assertNull(answerOffer(null, two))
+    assertEquals("three", answerOffer(asked, two + listOf(user("u3"), agent("a3", "three"), user("u4"), agent("a4", "four"))), "the answer to the question, not a later one")
+    assertNull(answerOffer(asked, two + listOf(user("u3"), tool("t"), user("u4"), agent("a4", "four"))), "a turn without words answered nothing")
+    assertEquals("one", answerOffer(Asked("from", "to", -5), two))
+    assertNull(answerOffer(Asked("from", "to", Int.MAX_VALUE), two))
+  }
 }
