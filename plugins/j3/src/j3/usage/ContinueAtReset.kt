@@ -100,7 +100,8 @@ class ContinueAtReset(
       // Between that step and the start of the turn the user can still act. The thread is looked at once more in the
       // step that marks it as working, against the moment the wish was made: taking the wish off does not move it.
       val askedAt = thread.continueAskedAt
-      if (store.takeContinue(thread.id, time) == ContinueStep.Send) send(thread.id) { asFound(it, askedAt) }
+      // In that look, a Cancel or Dismiss the user pressed counts at once, also before it is written to the thread.
+      if (store.takeContinue(thread.id, time) == ContinueStep.Send) send(thread.id) { asFound(it, askedAt) && !store.continueWithdrawn(it.id, askedAt) }
     }
   }
 }

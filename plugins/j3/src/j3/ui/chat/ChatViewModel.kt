@@ -1506,17 +1506,22 @@ class ChatViewModel(
     val thread = store.get(threadId) ?: return false
     val until = thread.limitedUntil ?: return false
     if (!isLimited(thread, now())) return false
+    // A new wish: an earlier Cancel or Dismiss no longer holds it back.
+    store.allowContinue(threadId)
     scope.launch(limitActions) { store.setContinueAt(threadId, until, seenUpdatedAt = thread.updatedAt) }
     return true
   }
 
   /** Takes [continueAtReset] back. */
   fun cancelContinue() {
+    // At the press, before it is written: a `continue` due at this moment looks at this right before it is sent.
+    store.withdrawContinue(threadId)
     scope.launch(limitActions) { store.cancelContinue(threadId) }
   }
 
   /** Closes the note about the limit. A wish to continue at reset goes with it. */
   fun dismissLimit() {
+    store.withdrawContinue(threadId)
     scope.launch(limitActions) {
       if (store.get(threadId) != null) store.update(threadId) { it.copy(limitDismissed = true, continueAt = null, continueAskedAt = null) }
     }

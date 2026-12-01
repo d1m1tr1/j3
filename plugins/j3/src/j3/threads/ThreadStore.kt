@@ -361,6 +361,36 @@ open class ThreadStore(
   }
 
   /**
+   * Per thread, the moment (the thread's [J3Thread.updatedAt] as the user saw it) up to which a Cancel or Dismiss
+   * of the user's took back the wish to go on at the reset. In memory, and set in the press itself: the press is
+   * written to the thread after it, and a `continue` on its way at the reset must not get in between.
+   */
+  private val withdrawn = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+  /**
+   * The user pressed Cancel or Dismiss on the note of a limit: every wish asked up to now is taken back, at once
+   * and before anything is written ([continueWithdrawn]). [cancelContinue] or the Dismiss writes it afterwards.
+   */
+  fun withdrawContinue(id: String) {
+    val seen = get(id)?.updatedAt ?: return
+    withdrawn.merge(id, seen, ::maxOf)
+  }
+
+  /** The user pressed "Continue at reset" again: that is a new wish, and what [withdrawContinue] took back no longer holds it. */
+  fun allowContinue(id: String) {
+    withdrawn.remove(id)
+  }
+
+  /**
+   * Whether the wish asked at [askedAt] (its [J3Thread.continueAskedAt]) was taken back by a press of the user's,
+   * written or not yet. A limit written after the press is another one: its wish is asked later, and stands.
+   */
+  fun continueWithdrawn(id: String, askedAt: Long?): Boolean {
+    val until = withdrawn[id] ?: return false
+    return askedAt == null || askedAt <= until
+  }
+
+  /**
    * What is to be done at [now] about the thread's wish to go on by itself, decided and noted in one step: when the
    * answer is to send or to forget, the wish is gone from the thread before this returns, so it is acted on once.
    */

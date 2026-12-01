@@ -289,4 +289,38 @@ class ContinueAtResetTest {
     g.store.cancelContinue(g.id)
     assertEquals(listOf(null, null, before), g.thread().let { listOf(it.continueAt, it.continueAskedAt, it.updatedAt) })
   }
+
+  @Test
+  fun `Codex on 356d6c4da2 - a Cancel or Dismiss is claimed at the press, so a continue on its way is not sent before the press is written`() = withTempHome {
+    // Pressed between the decision and the sending; nothing of the press is written yet.
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.meanwhile = { f.store.withdrawContinue(f.id) }
+    f.scheduler.tick()
+    assertEquals(emptyList<String>(), f.sent)
+    // Pressed before the tick, the writing of it still to come.
+    val g = fixture()
+    g.store.setContinueAt(g.id, reset)
+    g.time = reset
+    g.store.withdrawContinue(g.id)
+    g.scheduler.tick()
+    assertEquals(emptyList<String>(), g.sent)
+    // "Continue at reset" pressed again after it is the user's new wish.
+    val h = fixture()
+    h.store.withdrawContinue(h.id)
+    h.store.allowContinue(h.id)
+    h.store.setContinueAt(h.id, reset)
+    h.time = reset
+    h.scheduler.tick()
+    assertEquals(listOf(h.id), h.sent)
+    // A limit written after the press is another one: its wish is not held back by the claim on the earlier one.
+    val k = fixture()
+    k.store.withdrawContinue(k.id)
+    k.store.update(k.id) { it.copy(finishedAt = 500) }
+    k.store.setContinueAt(k.id, reset)
+    k.time = reset
+    k.scheduler.tick()
+    assertEquals(listOf(k.id), k.sent)
+  }
 }

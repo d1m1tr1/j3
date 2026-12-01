@@ -464,6 +464,29 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `Codex on 356d6c4da2 - Cancel and Dismiss are claimed at the press, before anything is written`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.send("limit")
+      f.model.await { it.limit != null }
+      f.model.continueAtReset()
+      f.model.await { it.limit?.scheduled == true }
+      val asked = f.store.get(f.id)!!.continueAskedAt
+      f.model.cancelContinue()
+      assertTrue(f.store.continueWithdrawn(f.id, asked))
+      f.model.await { it.limit?.scheduled == false }
+      f.model.continueAtReset()
+      // Asked again: the claim of the Cancel is gone at the press too.
+      assertFalse(f.store.continueWithdrawn(f.id, asked))
+      f.model.await { it.limit?.scheduled == true }
+      val again = f.store.get(f.id)!!.continueAskedAt
+      f.model.dismissLimit()
+      assertTrue(f.store.continueWithdrawn(f.id, again))
+      f.model.await { it.limit == null }
+    }
+  }
+
+  @Test
   fun `continue at reset and its cancel take effect in the order they were pressed`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
