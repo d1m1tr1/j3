@@ -373,13 +373,17 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
   val bar = labelColour(row.label, JewelTheme.isDark)
   Column(
     Modifier.fillMaxWidth().background(fill, shape).hoverable(source)
-      .then(if (bar == null) Modifier else Modifier.semantics { stateDescription = "Label ${row.label}" }.drawBehind {
+      // Unread has no mark of its own to describe: the row says it, with its label.
+      .then(rowStateSaid(row.label.takeIf { bar != null }, row.unread)?.let { said -> Modifier.semantics { stateDescription = said } } ?: Modifier)
+      .then(if (bar == null) Modifier else Modifier.drawBehind {
         val inset = (if (oneLine) 4.dp else 6.dp).toPx()
         drawRoundRect(bar, topLeft = Offset(2.dp.toPx(), inset), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height - 2 * inset), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
       })
       .clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 8.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
+    // The time of an unread row is drawn as text, not dim: with the heavier title it is how the row says so.
+    val timeColour = if (unreadLook(row.unread).timeAsText) JewelTheme.globalColors.text.normal else soft
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The name gives way to the status: it is cut where the status begins.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -390,20 +394,20 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
       when (row.kind) {
         RowKind.NEEDS_YOU -> {
           Chip(row.chip, red = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED)
-          if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
         RowKind.WORKING -> Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         RowKind.DONE -> {
           // An unread result is the one thing among the done threads that asks to be looked at.
           if (row.status == ThreadStatus.DONE_UNREAD) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
         RowKind.DRAFT -> Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         RowKind.FOUND -> {
           // A thread that works keeps its clock here too.
           if (row.status == ThreadStatus.WORKING) Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
           else if (row.statusLabel.isNotEmpty()) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          else if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          else if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
         RowKind.SETTLED -> {}
       }
@@ -415,11 +419,10 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         if (closed) "▸" else "▾", color = dim,
         modifier = Modifier.semantics { contentDescription = if (closed) "Show subagents" else "Hide subagents"; role = Role.Button }.clickable(onClick = onToggleChildren),
       )
-      // Unread: a dot before the title, and the title heavier (board `RowMenu`, 2).
-      if (row.unread) Box(Modifier.size(7.dp).background(shadeColor(J3Palette.link), androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = "Unread" })
+      // Unread: the title heavier, and the time above as text. No dot: the row's one dot is the project's.
       Text(
         row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = TITLE, lineHeight = TITLE_LINE,
-        color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (row.unread) FontWeight.SemiBold else if (oneLine) null else FontWeight.Medium,
+        color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (row.unread) FontWeight(unreadLook(true).titleWeight) else if (oneLine) null else FontWeight.Medium,
       )
       if (oneLine) {
         if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }

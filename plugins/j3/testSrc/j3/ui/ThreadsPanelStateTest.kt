@@ -663,6 +663,17 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a row has one dot, the project's - unread is a heavier title and the time in the colour of the text`() {
+    assertEquals(UnreadLook(dot = false, titleWeight = 600, timeAsText = true), unreadLook(unread = true))
+    assertEquals(UnreadLook(dot = false, titleWeight = 500, timeAsText = false), unreadLook(unread = false))
+    // What a weight and a colour say to the eye is said in words too, with the label.
+    assertEquals("Unread", rowStateSaid(label = null, unread = true))
+    assertEquals("Unread, label Purple", rowStateSaid(label = "Purple", unread = true))
+    assertEquals("Label Purple", rowStateSaid(label = "Purple", unread = false))
+    assertEquals(null, rowStateSaid(label = null, unread = false))
+  }
+
+  @Test
   fun `a branch that could not be looked up is not called gone`() {
     assertEquals(branchGoneBar("A", "j3/x"), branchBar("A", "j3/x", exists = false))
     assertEquals(SettleBar("A", "j3 could not tell whether branch j3/x is still there.", canUndo = false), branchBar("A", "j3/x", exists = null))

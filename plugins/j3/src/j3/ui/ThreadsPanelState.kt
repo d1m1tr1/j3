@@ -216,7 +216,7 @@ data class ThreadRow(
   val tip: String = "",
   /** The colour label of the thread, one of [LABELS]: a thin bar at the row's left edge. Null for none. */
   val label: String? = null,
-  /** The row is drawn unread ([isUnread]): a dot before its title, and the title heavier. */
+  /** The row is drawn unread ([isUnread]): its title heavier and its time in the colour of the text ([unreadLook]); no dot of its own. */
   val unread: Boolean = false,
 ) {
   val statusLabel: String get() = status.label
@@ -465,6 +465,22 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: S
     else -> ""
   }
   return SettleBar(threadId, "Settled \u201c$shown\u201d$worktree", canUndo = !worktreeRemoved, full = "Settled \u201c$title\u201d$worktree")
+}
+
+/** How a row says that it is unread: by no dot of its own ([dot] is never true), by the weight of its title, and by its time in the colour of the text instead of dim. */
+data class UnreadLook(val dot: Boolean, val titleWeight: Int, val timeAsText: Boolean)
+
+/**
+ * A row has exactly one dot, the project's: a second one beside it read as nothing in particular. An unread row is
+ * told by its heavier title (600) and by its time drawn as text; the colour label keeps its bar at the row's left edge.
+ */
+fun unreadLook(unread: Boolean): UnreadLook = UnreadLook(dot = false, titleWeight = if (unread) 600 else 500, timeAsText = unread)
+
+/** What a row says in words of what it shows by a weight, a colour and a bar: that it is unread, and its colour label. Null for neither. */
+fun rowStateSaid(label: String?, unread: Boolean): String? = when {
+  unread && label != null -> "Unread, label $label"
+  unread -> "Unread"
+  else -> label?.let { "Label $it" }
 }
 
 /** The bar after `New Thread on This Branch` for a thread whose [branch] is gone: it says so, and nothing was made. */

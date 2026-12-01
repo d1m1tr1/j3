@@ -6050,6 +6050,7 @@ internal class DevCommands : ProjectActivity {
         "filter" -> p9Filter(project)
         "window-keys" -> p9WindowKeys(project)
         "artifacts" -> p9Artifacts(project)
+        "project-menu" -> p9ProjectMenu(project)
         else -> "no such command"
       }
     }
@@ -6583,6 +6584,9 @@ internal class DevCommands : ProjectActivity {
       project.service<j3.ui.chat.ThreadTabLines>().lines(splitters).map { "${it.first.width}x${it.first.height}" }
     }
     frame(project, "p9c-labels", quiet = true)
+    // The same picture under the name of part 9d: a row has one dot, the project's.
+    withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve("dev-frame-p9c-labels.png"), J3Paths.home().resolve("p9d-labels.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+    val look = j3.ui.unreadLook(true).let { "dot=${it.dot} titleWeight=${it.titleWeight} timeAsText=${it.timeAsText}" }
     val popup = withContext(Dispatchers.EDT) { j3.ui.labelPopup("Purple") {}.also { it.showCenteredInCurrentWindow(project) } }
     delay(900)
     val picture = p9cDraw("label-swatches", withContext(Dispatchers.EDT) { popup.content })
@@ -6592,7 +6596,7 @@ internal class DevCommands : ProjectActivity {
     delay(800)
     val off = sessions.store.get(other)?.label == null
     controller.setLabel(other, "Green")
-    return "kept=$kept rows=$rows tabLines=$lines defaultTakesOff=$off pictures=dev-frame-p9c-labels.png,$picture"
+    return "kept=$kept rows=$rows unreadLook[$look] tabLines=$lines defaultTakesOff=$off pictures=dev-frame-p9c-labels.png,p9d-labels.png,$picture"
   }
 
   /**
@@ -6899,6 +6903,68 @@ internal class DevCommands : ProjectActivity {
     }
     finally {
       withContext(Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    }
+  }
+
+  /**
+   * `p9 project-menu`: the menu under the project's name in the title bar, with the dev repository picked and the
+   * row `Add Project…` under the keys, drawn to `p9d-project-menu.png`. The line says the rows (j3's own words and
+   * counts; a project is said by its place in the list), where each row's words begin, and the list's own padding.
+   */
+  private suspend fun p9ProjectMenu(project: Project): String {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    val thread = p7lThread(project, "Project menu")
+    delay(1200)
+    val controller = project.service<j3.ui.ThreadsController>()
+    val was = controller.projectFilter.value
+    withContext(Dispatchers.EDT) { controller.showProject(thread.projectPath) }
+    delay(900)
+    try {
+      return withContext(Dispatchers.EDT) {
+        val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.Project") as? com.intellij.openapi.wm.impl.ExpandableComboAction ?: return@withContext "no such action"
+        val root = WindowManager.getInstance().getFrame(project)?.rootPane ?: return@withContext "no window"
+        val combo = com.intellij.util.ui.UIUtil.uiTraverser(root).filter(com.intellij.openapi.wm.impl.ToolbarComboButton::class.java).firstOrNull()
+        val event = com.intellij.openapi.actionSystem.AnActionEvent.createFromDataContext("j3.dev", null, com.intellij.ide.DataManager.getInstance().getDataContext(combo ?: root))
+        val popup = action.createPopup(event) as? com.intellij.ui.popup.list.ListPopupImpl ?: return@withContext "no list"
+        if (combo != null) popup.showUnderneathOf(combo) else popup.showCenteredInCurrentWindow(project)
+        delay(900)
+        @Suppress("UNCHECKED_CAST") val step = popup.listStep as com.intellij.openapi.ui.popup.ListPopupStep<Any?>
+        val texts = step.values.map { step.getTextFor(it) }
+        val at = texts.indexOfFirst { it.startsWith("Add Project") }
+        if (at >= 0) popup.list.selectedIndex = at
+        delay(500)
+        val list = popup.list
+        @Suppress("UNCHECKED_CAST") val renderer = list.cellRenderer as javax.swing.ListCellRenderer<Any?>
+        // Where the words of each row begin, from the popup's left edge.
+        val starts = texts.indices.map { index ->
+          val bounds = list.getCellBounds(index, index)
+          val cell = renderer.getListCellRendererComponent(list, list.model.getElementAt(index), index, index == at, false) as javax.swing.JComponent
+          cell.setBounds(bounds)
+          com.intellij.util.ui.UIUtil.uiTraverser(cell).forEach { it.doLayout() }
+          val words = com.intellij.util.ui.UIUtil.uiTraverser(cell).filter(javax.swing.JLabel::class.java).firstOrNull { it.text == texts[index] }
+          val x = words?.let { label -> javax.swing.SwingUtilities.convertPoint(label, (label.icon?.let { it.iconWidth + label.iconTextGap } ?: 0), 0, cell).x + bounds.x + javax.swing.SwingUtilities.convertPoint(list, 0, 0, popup.content).x }
+          "$x"
+        }
+        val drawn = javax.swing.SwingUtilities.getWindowAncestor(popup.content) ?: popup.content
+        val image = BufferedImage(drawn.width * 2, drawn.height * 2, BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        // A ground no popup has: where the popup does not paint, it shows.
+        graphics.color = java.awt.Color.MAGENTA
+        graphics.fillRect(0, 0, image.width, image.height)
+        graphics.scale(2.0, 2.0)
+        drawn.paint(graphics)
+        graphics.dispose()
+        ImageIO.write(image, "png", J3Paths.home().resolve("p9d-project-menu.png").toFile())
+        val projects = controller.projectChoices().size
+        val said = texts.mapIndexed { index, text -> if (index < projects) "project${index + 1}(${text.substringAfterLast(' ')})" else text }
+        val padding = list.insets.let { "${it.top},${it.left},${it.bottom},${it.right}" }
+        popup.cancel()
+        "rows=$said wordsBeginAt=$starts listPadding=$padding size=${drawn.width}x${drawn.height} renderer=${renderer.javaClass.simpleName} picture=p9d-project-menu.png"
+      }
+    }
+    finally {
+      withContext(Dispatchers.EDT) { controller.showProject(was) }
     }
   }
 }
