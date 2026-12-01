@@ -4,6 +4,8 @@ import j3.code.go.GoParser
 import j3.code.go.GoRules
 import j3.code.php.PhpParser
 import j3.code.php.PhpRules
+import j3.code.rust.RustParser
+import j3.code.rust.RustRules
 import j3.code.swift.SwiftParser
 import j3.code.swift.SwiftRules
 import j3.code.ts.TsParser
@@ -15,6 +17,7 @@ fun parserFor(fileName: String): LanguageParser? = when (langOf(fileName)) {
   Lang.PHP -> PhpParser
   Lang.TS, Lang.JS -> TsParser
   Lang.SWIFT -> SwiftParser
+  Lang.RUST -> RustParser
   else -> null
 }
 
@@ -24,11 +27,12 @@ fun rulesFor(lang: Lang): CrossFile? = when (lang) {
   Lang.PHP -> PhpRules
   Lang.TS, Lang.JS -> TsRules
   Lang.SWIFT -> SwiftRules
+  Lang.RUST -> RustRules
   else -> null
 }
 
 /** The languages j3 indexes itself, in the order the status shows them. */
-val INDEXED_LANGUAGES: List<Lang> = listOf(Lang.GO, Lang.PHP, Lang.TS, Lang.JS, Lang.SWIFT)
+val INDEXED_LANGUAGES: List<Lang> = listOf(Lang.GO, Lang.PHP, Lang.TS, Lang.JS, Lang.SWIFT, Lang.RUST)
 
 /** A language's name as it is shown. */
 fun langName(lang: Lang): String = when (lang) {

@@ -86,6 +86,8 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (best != null && best.scope == null && inAnyCase > 1) return null
   // In Swift a name of the file level is one of all the module's of that name, told apart by their argument labels: the rules say which.
   if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
+  // In Rust a name of the file level is its module's, which may be an inline module that sees nothing of the file around it: the rules say.
+  if (best != null && best.scope == null && symbols.lang == Lang.RUST) return null
   // And a local one that stands beside another with nothing here to choose by is the rules' too.
   // One under a build condition may not be there at all: what the name is without it, the rules look for.
   if (best != null && symbols.lang == Lang.SWIFT && (underCondition(best) || swiftRivalsOf(symbols, use, best).isNotEmpty())) return null
