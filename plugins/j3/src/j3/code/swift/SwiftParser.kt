@@ -171,6 +171,9 @@ private class SwiftFile(private val text: String) {
   private var broken = lexed.open
   private val lines = Lines(text)
   private val headings = ArrayList<Decl>()
+
+  /** The type parameters whose bound written in `<…>` is no one named type, by their offset. */
+  private val unboundable = HashSet<Int>()
   private val decls = ArrayList<Decl>()
   private val imports = ArrayList<Import>()
 
@@ -725,7 +728,10 @@ private class SwiftFile(private val text: String) {
       }
       else if (p(k, ',') && depth == 0) first = true
       else if (first && depth == 0 && name(k) && !(kw(k, "each") && ident(k + 1))) {
-        declare(k, SymbolKind.TYPE, null, scope, if (p(k + 1, ':')) statedType(k + 2) else null)
+        val bound = if (p(k + 1, ':')) statedType(k + 2) else null
+        // A bound written but not one named type (`A & B`): no `where` may make it one.
+        if (p(k + 1, ':') && bound == null) unboundable += t[k].start
+        declare(k, SymbolKind.TYPE, null, scope, bound)
         first = false
       }
       k++
@@ -756,7 +762,7 @@ private class SwiftFile(private val text: String) {
         for (d in own until decls.size) if (decls[d].name == named && decls[d].kind == SymbolKind.TYPE) index = d
         if (index >= 0 && index !in twice) {
           val stated = statedType(k + 2)
-          if (decls[index].type != null || index in bound || stated == null) {
+          if (decls[index].type != null || index in bound || stated == null || decls[index].start in unboundable) {
             twice += index
             decls[index] = decls[index].copy(type = null)
           }

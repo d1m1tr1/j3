@@ -729,16 +729,41 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
       }
     }
     else {
-      for (ref in chain(parts.dropLast(1).joinToString("."), ctx, at, before = true)) {
+      // Walked here rather than by [chain]: a member on the way that stands under a condition makes the whole unknown.
+      val first = parts[0]
+      if (swiftLocalRivals(ctx.file.symbols, Use(first, at, null, false)).isNotEmpty()) return unknown()
+      val local = resolveLocal(ctx.file.symbols, Use(first, at, null, false))
+      if (local != null) {
+        if (marked(local)) return unknown()
+      }
+      else {
+        val members = enclosing(ctx, at).firstNotNullOfOrNull { type -> gather(type, first).firstOrNull { it.isNotEmpty() } } ?: topVisible(ctx, first)
+        if (members.any { marked(it.decl) }) return unknown()
+      }
+      var refs = head(first, ctx, at)
+      for (part in parts.subList(1, parts.size - 1).take(CHAIN_STEPS)) {
+        val next = ArrayList<Ref>()
+        for (ref in refs.take(REFS_MAX)) {
+          if (ref !is TypeRef || ref.optional) return unknown()
+          val members = gather(ref, part).firstOrNull { it.isNotEmpty() } ?: return unknown()
+          if (members.any { marked(it.decl) }) return unknown()
+          for (member in members) next += valueOf(member, false)
+        }
+        refs = next
+      }
+      for (ref in refs.take(REFS_MAX)) {
         if (ref !is TypeRef || ref.optional) return unknown()
         for (member in gather(ref, last).firstOrNull { it.isNotEmpty() }.orEmpty()) found += member.decl to ctxOf(member.file)
       }
     }
     if (found.isEmpty()) return unknown()
     // A member of an extension under a condition, or one under `#if`, may not be the one: the constraint is not weighed here.
-    if (found.any { (decl, _) -> SWIFT_CONSTRAINED in marks(decl) || SWIFT_CONDITIONAL in marks(decl) }) return unknown()
+    if (found.any { (decl, _) -> marked(decl) }) return unknown()
     return found.flatMap { (decl, where) -> if (isType(decl.kind) || isFunction(decl)) unknown() else elementOf(decl.type, where, decl.start, 0) }
   }
+
+  /** Whether [decl] stands under a condition: in an extension with a `where`, or under `#if`. */
+  private fun marked(decl: Decl): Boolean = marks(decl).let { SWIFT_CONSTRAINED in it || SWIFT_CONDITIONAL in it }
 
   private fun elementOf(type: String?, ctx: Ctx, at: Int, depth: Int): List<Ref> {
     if (type == null || depth > ALIAS_DEPTH || type.endsWith("?")) return unknown()
@@ -748,7 +773,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val out = ArrayList<Ref>()
     for (ref in typeRefs(type, ctx, at)) {
       val aliases = (ref as? TypeRef)?.decls?.filter { it.decl.kind == SymbolKind.TYPE && it.decl.type != null }
-      if (aliases.isNullOrEmpty() || aliases.size != (ref as TypeRef).decls.size) return unknown()
+      if (aliases.isNullOrEmpty() || aliases.size != (ref as TypeRef).decls.size || aliases.any { marked(it.decl) }) return unknown()
       for (alias in aliases) out += elementOf(alias.decl.type, ctxOf(alias.file), alias.decl.start, depth + 1)
     }
     return out.ifEmpty { unknown() }

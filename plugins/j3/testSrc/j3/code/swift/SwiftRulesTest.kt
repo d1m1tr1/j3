@@ -29,6 +29,19 @@ class SwiftRulesTest {
   }
 
   @Test
+  fun `a loop's element through a constrained member or alias on the way is not certain`() {
+    val viaMember = "struct A { var id: Int }\nstruct B { var id: Int }\nstruct AStore { var xs: [A] }\nstruct BStore { var xs: [B] }\nprotocol P {}\nprotocol Q {}\n" +
+      "extension P { var store: BStore { BStore(xs: []) } }\nstruct S<T>: P {}\nextension S where T: Q { var store: AStore { AStore(xs: []) } }\n" +
+      "func run(_ s: S<Int>) {\n    for x in s.store.xs { _ = x.id }\n}\n"
+    assertTrue(click(mapOf("a.swift" to viaMember), "a.swift", "_ = x.id", "id") !is Resolution.Exact)
+    val viaAlias = "struct A { var id: Int }\nstruct B { var id: Int }\ntypealias As = [A]\ntypealias Bs = [B]\nprotocol P {}\nprotocol Q {}\n" +
+      "extension P { typealias Items = Bs }\nstruct S<T>: P {}\nextension S where T: Q { typealias Items = As }\nfunc run(_ xs: S<Int>.Items) {\n    for x in xs { _ = x.id }\n}\n"
+    assertTrue(click(mapOf("a.swift" to viaAlias), "a.swift", "_ = x.id", "id") !is Resolution.Exact)
+    val composed = "protocol A { func hit(_ value: String) }\nprotocol B {}\nprotocol C { func hit(_ value: Int) }\nfunc run<T: A & B>(_ value: T) where T: C {\n    value.hit(\"text\")\n}\n"
+    assertTrue(click(mapOf("a.swift" to composed), "a.swift", "value.hit(", "hit") !is Resolution.Exact, "a bound written inline that is no one type is still a bound")
+  }
+
+  @Test
   fun `two bounds of one parameter are not one`() {
     val text = "protocol A { func hit(_ value: Int) }\nprotocol B { func hit(_ value: String) }\nfunc run<T>(_ value: T) where T: A, T: B {\n    value.hit(\"text\")\n}\n" +
       "func walk<U: A>(_ value: U) where U: B {\n    value.hit(1)\n}\n"
