@@ -56,6 +56,10 @@
     <fileEditorProvider implementation="j3.ui.files.MarkdownFileEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
     <editorTabTitleProvider implementation="j3.ui.files.NotesTabTitleProvider" order="first"/>
+    <!-- Code navigation: the click that follows a name in a file j3 parses, and the mark of a vendored file's tab. -->
+    <editorFactoryListener implementation="j3.nav.NavEditorListener"/>
+    <editorTabTitleProvider implementation="j3.nav.VendoredTabTitleProvider" order="first"/>
+    <actionPromoter implementation="j3.nav.NavActionPromoter"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
     <!-- A removed line of a diff on the red ground of the boards, an added one on the green: in the viewer and in the chat. -->
