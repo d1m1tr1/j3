@@ -257,6 +257,9 @@ fun projectOwner(project: String): String = PROJECT_OWNER + project
 fun noTerminalText(folder: String?, ownFolder: Boolean): String =
   if (folder == null || ownFolder) "No terminal yet. Press + to start a shell." else "No terminal yet. Press + to start a shell in $folder."
 
+/** The tip of + when it offers one folder: that folder, except j3's own ([ownFolder]). */
+fun newTerminalTip(folder: String, ownFolder: Boolean): String = if (ownFolder) "New terminal" else "New terminal in $folder"
+
 /** Whether [path] is [folder] or in it, by how both are written: the disk is not asked (for the UI thread). */
 fun writtenIn(path: String, folder: String): Boolean {
   val p = path.trimEnd('/')

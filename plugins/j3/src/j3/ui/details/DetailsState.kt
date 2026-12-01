@@ -302,7 +302,8 @@ fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>)
     ).joinToString(" · ")
     rows += FactRow("Branch", branch, dim, style = FactStyle.MONO)
   }
-  rows += FactRow("Folder", shortPath(state.folder, home, max = 200), style = FactStyle.PATH)
+  // j3's own folder is no folder of the user's: its path is not shown.
+  if (!state.ownFolder) rows += FactRow("Folder", shortPath(state.folder, home, max = 200), style = FactStyle.PATH)
   val summary = when {
     state.scratch -> "scratch folder"
     state.worktree -> listOfNotNull("worktree", branch).joinToString(" · ")

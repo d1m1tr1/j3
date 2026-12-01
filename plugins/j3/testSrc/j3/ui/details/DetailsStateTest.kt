@@ -104,6 +104,13 @@ class DetailsStateTest {
   }
 
   @Test
+  fun `Codex on 4451f1179c - a thread in j3's own folder has no Folder row in Details`() {
+    val own = threadPanelState(thread(), null, null)!!.copy(scratch = true, ownFolder = true)
+    assertFalse(workspace(own, "/home/u", emptyList()).rows.any { it.name == "Folder" })
+    assertTrue(workspace(threadPanelState(thread(), null, null)!!, "/home/u", emptyList()).rows.any { it.name == "Folder" })
+  }
+
+  @Test
   fun `the workspace of a worktree says the project, the place, the branch and the folder`() {
     val state = threadPanelState(thread(worktree = "/home/u/.j3/worktrees/j3/paste-fix").copy(baseBranch = "main"), null, null,
                                  branchState = j3.git.BranchState(2, 0, "main"), headBranch = null)!!

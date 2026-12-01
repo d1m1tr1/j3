@@ -139,7 +139,7 @@ internal class TerminalWindow(
         e.presentation.isEnabled = offered.isNotEmpty()
         e.presentation.description = when {
           offered.isEmpty() -> "New terminal: open a thread or add a project first"
-          offered.size == 1 -> "New terminal in ${offered.single().folder}"
+          offered.size == 1 -> offered.single().folder.let { newTerminalTip(it, writtenIn(it, j3.J3Paths.workspace().toString())) }
           else -> "New terminal: choose the folder"
         }
       }

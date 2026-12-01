@@ -13,6 +13,8 @@ class WindowLayoutTest {
     assertEquals("No terminal yet. Press + to start a shell in /work/alpha.", noTerminalText("/work/alpha", ownFolder = false))
     assertEquals("No terminal yet. Press + to start a shell.", noTerminalText("/Users/u/.j3/workspace", ownFolder = true))
     assertEquals("No terminal yet. Press + to start a shell.", noTerminalText(null, ownFolder = false))
+    assertEquals("New terminal in /work/alpha", newTerminalTip("/work/alpha", ownFolder = false))
+    assertEquals("New terminal", newTerminalTip("/Users/u/.j3/workspace", ownFolder = true))
     // Told by how the path is written: no disk is asked on the UI thread.
     assertTrue(writtenIn("/Users/u/.j3/workspace", "/Users/u/.j3/workspace"))
     assertTrue(writtenIn("/Users/u/.j3/workspace/a/", "/Users/u/.j3/workspace/"))
