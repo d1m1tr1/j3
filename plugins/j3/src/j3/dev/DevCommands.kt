@@ -98,6 +98,8 @@ internal class DevCommands : ProjectActivity {
         if (command == "dev-many" || command.startsWith("dev-many ")) return@watched devMany(project, command.removePrefix("dev-many").trim())
         // `states <family>` draws every control of the family in each of its states to `dev-states-<family>.png`.
         if (command.startsWith("states ")) return@watched states(project, command.removePrefix("states ").trim())
+        // Code navigation: each says one line, at its end.
+        if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
           "p7k" -> p7k(project)
@@ -2523,6 +2525,17 @@ internal class DevCommands : ProjectActivity {
       Files.deleteIfExists(devManyMarker())
       j3.repos.RepoService.getInstance().ensure(J3Projects().list())
       removedMany = true
+    }
+    // The fixture repository of the navigation commands, in the dev home only, and the project it became.
+    if (inDevHome && Files.exists(j3.nav.navFixtureMarker())) {
+      val fixture = j3.nav.navFixtureFolder()
+      J3Projects().remove(J3Projects.normalise(fixture.toString()))
+      withContext(Dispatchers.IO) {
+        if (!Files.isSymbolicLink(fixture) && liesIn(fixture.toString(), home)) fixture.toFile().deleteRecursively()
+        J3Paths.home().resolve("nav-boards").takeIf { !Files.isSymbolicLink(it) }?.toFile()?.deleteRecursively()
+      }
+      Files.deleteIfExists(j3.nav.navFixtureMarker())
+      j3.repos.RepoService.getInstance().ensure(J3Projects().list())
     }
     // The folders of `added`, in the dev home only, and the projects they became.
     var removedAdded = false
