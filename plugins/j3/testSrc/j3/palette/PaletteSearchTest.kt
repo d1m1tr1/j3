@@ -506,16 +506,33 @@ class PaletteSearchTest {
   }
 
   @Test
-  fun `the end of a reading of the code is told once each time`() {
+  fun `the end of the first reading of the code is told once, and no later reading`() {
     val ends = IndexEnds(j3.code.IndexPhase.NONE)
     assertEquals(false, ends.at(j3.code.IndexPhase.NONE))
     assertEquals(false, ends.at(j3.code.IndexPhase.INDEXING))
-    assertEquals(false, ends.at(j3.code.IndexPhase.INDEXING))
     assertEquals(true, ends.at(j3.code.IndexPhase.READY))
     assertEquals(false, ends.at(j3.code.IndexPhase.READY))
+    // The ask that followed may start a reading itself: its end is not told, or the palette would read on and on.
     assertEquals(false, ends.at(j3.code.IndexPhase.INDEXING))
-    assertEquals(true, ends.at(j3.code.IndexPhase.READY))
+    assertEquals(false, ends.at(j3.code.IndexPhase.READY))
     // An index that was there when the palette opened has nothing new to tell.
-    assertEquals(false, IndexEnds(j3.code.IndexPhase.READY).at(j3.code.IndexPhase.READY))
+    val there = IndexEnds(j3.code.IndexPhase.READY)
+    assertEquals(false, there.at(j3.code.IndexPhase.INDEXING))
+    assertEquals(false, there.at(j3.code.IndexPhase.READY))
+  }
+
+  @Test
+  fun `the folder in front is read only while it is the folder that was attached, and still attached`() {
+    val was = j3.code.RootIdentity("/x/shop", 7)
+    assertEquals(true, folderHeld(wasRoot = true, isRoot = true, identity = was) { true })
+    // Detached since the palette opened, though the folder is still there.
+    assertEquals(false, folderHeld(wasRoot = true, isRoot = false, identity = was) { true })
+    // Another folder at its path.
+    assertEquals(false, folderHeld(wasRoot = true, isRoot = true, identity = was) { false })
+    // Nobody could record what it was.
+    assertEquals(false, folderHeld(wasRoot = false, isRoot = false, identity = null) { true })
+    // A folder that is no root of the code (a thread with no project) is held to what it was when the palette opened.
+    assertEquals(true, folderHeld(wasRoot = false, isRoot = false, identity = was) { true })
+    assertEquals(false, folderHeld(wasRoot = false, isRoot = false, identity = was) { false })
   }
 }

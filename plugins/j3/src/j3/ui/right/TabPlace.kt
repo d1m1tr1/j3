@@ -43,7 +43,11 @@ internal suspend fun findPlace(tab: TabText, looks: Int, place: suspend (String)
 
 /**
  * Whether a change of a tab's text or caret is the user's: it came with a key or the pointer ([input]), not with a
- * reload of the file from the disk ([external]), and it is not j3's own putting of the place ([ours]). What the
+ * reload of the file from the disk ([external]), it is not j3's own putting of the place ([ours]), and it is not
+ * the key or the click that asked for the tab ([asking]). What the
  * platform itself does to a tab that opens (it puts the caret where it last was) comes with no key.
  */
-internal fun userTouched(input: Boolean, external: Boolean, ours: Boolean): Boolean = input && !external && !ours
+internal fun userTouched(input: Boolean, asking: Boolean, external: Boolean, ours: Boolean): Boolean = input && !asking && !external && !ours
+
+/** Whether [event] is input of the user: a key, the pointer, or text from an input method. */
+internal fun isInput(event: java.awt.AWTEvent?): Boolean = event is java.awt.event.InputEvent || event is java.awt.event.InputMethodEvent

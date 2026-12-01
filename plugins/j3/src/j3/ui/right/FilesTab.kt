@@ -110,45 +110,58 @@ internal suspend fun openPlaced(
   column: (() -> TabColumn)? = null,
   place: (suspend (String) -> Int?)? = null,
 ): Placed {
-  val file = withContext(Dispatchers.IO) {
-    val inside = insideFolder(Path.of(folder), path)
-    val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
-    // Looked at again after the file was found: a link put on the way in the meantime is refused.
-    found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) && inside() }
-  } ?: return Placed.REFUSED
-  // The panel may have gone on to another thread while the disk was read: its file is not opened then.
-  if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED
-  if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
-  if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
-  val manager = FileEditorManagerEx.getInstanceEx(project)
-  val beside = column?.invoke()
-  val options = FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview)
-  val opened = when {
-    beside == null -> manager.openFile(file, null, options)
-    beside.window != null -> manager.openFile(file, beside.window, options)
-    else -> manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
-  }
-  val editor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor
-  // A file that was in the tab of a click and is now opened to stay keeps its tab.
-  if (!preview) (manager.getComposite(file) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
-  if (editor == null) return Placed.OPENED
-  // What the user does in the tab from here on: a caret they moved and a text they typed in are theirs, and stay.
+  // What the user does from here on in a tab of the file: a caret they moved and a text they typed in are theirs, and
+  // stay. Watched from the ask, in the tabs of the file that are open already, and in the tab that opens.
+  val asking = com.intellij.ide.IdeEventQueue.getInstance().trueCurrentEvent
   var ours = false
   var touched = false
   fun seen() {
-    val input = com.intellij.ide.IdeEventQueue.getInstance().trueCurrentEvent is java.awt.event.InputEvent
+    val event = com.intellij.ide.IdeEventQueue.getInstance().trueCurrentEvent
     val external = com.intellij.psi.ExternalChangeActionUtil.isExternalChangeInProgress() || com.intellij.psi.ExternalChangeActionUtil.isExternalDocumentChangeInProgress()
-    if (userTouched(input, external, ours)) touched = true
+    if (userTouched(isInput(event), asking = event != null && event === asking, external = external, ours = ours)) touched = true
   }
   val watch = com.intellij.openapi.util.Disposer.newDisposable("j3 place of a tab")
-  val document = editor.document
-  try {
-    editor.caretModel.addCaretListener(object : com.intellij.openapi.editor.event.CaretListener {
+  val watched = HashSet<com.intellij.openapi.editor.Editor>()
+  val documents = HashSet<com.intellij.openapi.editor.Document>()
+  fun watch(editor: com.intellij.openapi.editor.Editor) {
+    if (watched.add(editor)) editor.caretModel.addCaretListener(object : com.intellij.openapi.editor.event.CaretListener {
       override fun caretPositionChanged(event: com.intellij.openapi.editor.event.CaretEvent) = seen()
     }, watch)
-    document.addDocumentListener(object : com.intellij.openapi.editor.event.DocumentListener {
+    if (documents.add(editor.document)) editor.document.addDocumentListener(object : com.intellij.openapi.editor.event.DocumentListener {
       override fun documentChanged(event: com.intellij.openapi.editor.event.DocumentEvent) = seen()
     }, watch)
+  }
+  try {
+    val wanted = folder.trimEnd('/') + "/" + path
+    if (place != null || line != null) {
+      for (open in com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).allEditors) {
+        if (open is com.intellij.openapi.fileEditor.TextEditor && open.file?.path == wanted) watch(open.editor)
+      }
+    }
+    val file = withContext(Dispatchers.IO) {
+      val inside = insideFolder(Path.of(folder), path)
+      val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
+      // Looked at again after the file was found: a link put on the way in the meantime is refused.
+      found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) && inside() }
+    } ?: return Placed.REFUSED
+    // The panel may have gone on to another thread while the disk was read: its file is not opened then.
+    if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED
+    if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
+    if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
+    val manager = FileEditorManagerEx.getInstanceEx(project)
+    val beside = column?.invoke()
+    val options = FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview)
+    val opened = when {
+      beside == null -> manager.openFile(file, null, options)
+      beside.window != null -> manager.openFile(file, beside.window, options)
+      else -> manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
+    }
+    val editor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor
+    // A file that was in the tab of a click and is now opened to stay keeps its tab.
+    if (!preview) (manager.getComposite(file) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
+    if (editor == null) return Placed.OPENED
+    watch(editor)
+    val document = editor.document
     fun show(at: Int) {
       ours = true
       try {
@@ -159,7 +172,8 @@ internal suspend fun openPlaced(
         ours = false
       }
     }
-    if (line != null) j3.nav.caretLineFor(line, document.lineCount)?.let(::show)
+    // A line that was asked for is put only into a tab the user left alone since the ask.
+    if (line != null && !touched) j3.nav.caretLineFor(line, document.lineCount)?.let(::show)
     if (place == null) return Placed.OPENED
     // The place is found in the text the tab shows, which may be newer than what was read to find the file.
     val tab = TabText({ document.modificationStamp }, { document.immutableCharSequence.toString() }, { touched }, { editor.isDisposed })

@@ -73,10 +73,22 @@ class TabPlaceTest {
   }
 
   @Test
-  fun `a move that came with a key or the pointer is the user's, and no reload from the disk, no move of j3's own, and none without a key`() {
-    assertEquals(true, userTouched(input = true, external = false, ours = false))
-    assertEquals(false, userTouched(input = true, external = true, ours = false))
-    assertEquals(false, userTouched(input = true, external = false, ours = true))
-    assertEquals(false, userTouched(input = false, external = false, ours = false))
+  fun `a move that came with a key or the pointer is the user's, and no reload from the disk, no move of j3's own, none without a key, and none of the key that asked for the tab`() {
+    assertEquals(true, userTouched(input = true, asking = false, external = false, ours = false))
+    assertEquals(false, userTouched(input = true, asking = false, external = true, ours = false))
+    assertEquals(false, userTouched(input = true, asking = false, external = false, ours = true))
+    assertEquals(false, userTouched(input = false, asking = false, external = false, ours = false))
+    // The click or the key that asked for the tab is not a move made since.
+    assertEquals(false, userTouched(input = true, asking = true, external = false, ours = false))
+  }
+
+  @Test
+  fun `a key, the pointer and text from an input method are the user's input, and nothing else`() {
+    val source = javax.swing.JPanel()
+    assertEquals(true, isInput(java.awt.event.KeyEvent(source, java.awt.event.KeyEvent.KEY_PRESSED, 0, 0, java.awt.event.KeyEvent.VK_A, 'a')))
+    assertEquals(true, isInput(java.awt.event.MouseEvent(source, java.awt.event.MouseEvent.MOUSE_PRESSED, 0, 0, 1, 1, 1, false)))
+    assertEquals(true, isInput(java.awt.event.InputMethodEvent(source, java.awt.event.InputMethodEvent.INPUT_METHOD_TEXT_CHANGED, null, 0, null, null)))
+    assertEquals(false, isInput(java.awt.event.InvocationEvent(source) {}))
+    assertEquals(false, isInput(null))
   }
 }

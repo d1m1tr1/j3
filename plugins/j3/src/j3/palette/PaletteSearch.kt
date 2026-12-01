@@ -231,16 +231,27 @@ const val TEXT_QUERY_MIN = 3
 fun fileRefusal(path: String, folder: String, moved: Boolean): String = if (moved) j3.code.rootMovedLine(folder) else cannotOpen(path)
 
 /**
- * Tells once each time the reading of a folder's code ended: the names it found can be asked for then. [phase] is
- * where the index stood when the watch began.
+ * Whether the palette may read and open under its folder now: it was a root of the code when the palette opened
+ * ([wasRoot]) and is one still ([isRoot]), or it never was one; and it is the folder that [identity] says ([same]
+ * asks the disk). Not for the UI thread.
  */
-class IndexEnds(private var phase: j3.code.IndexPhase) {
-  /** The index stands at [now]: true when a reading ended with this step. */
+fun folderHeld(wasRoot: Boolean, isRoot: Boolean, identity: j3.code.RootIdentity?, same: (j3.code.RootIdentity) -> Boolean): Boolean =
+  (!wasRoot || isRoot) && identity != null && same(identity)
+
+/**
+ * Tells once when the first reading of a folder's code ended: the names it found can be asked for then. [phase] is
+ * where the index stood when the watch began; an index that was there then tells nothing. A later reading is not
+ * told: the ask that follows the telling may start one itself.
+ */
+class IndexEnds(phase: j3.code.IndexPhase) {
+  private var waiting = phase != j3.code.IndexPhase.READY
+
+  /** The index stands at [now]: true when the first reading ended with this step. */
   @Synchronized
   fun at(now: j3.code.IndexPhase): Boolean {
-    val ended = phase != j3.code.IndexPhase.READY && now == j3.code.IndexPhase.READY
-    phase = now
-    return ended
+    if (!waiting || now != j3.code.IndexPhase.READY) return false
+    waiting = false
+    return true
   }
 }
 
