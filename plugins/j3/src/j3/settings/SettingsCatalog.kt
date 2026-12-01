@@ -15,6 +15,9 @@ data class SettingEntry(
   val value: (SettingsValues) -> String = { "" },
 )
 
+/** The label of the setting that picks the agent and the model of a new thread together. */
+const val AGENT_AND_MODEL = "Agent and model"
+
 /** The words of the two boxes of the page Worktrees. */
 const val CLEAN_SETTLED_SETTING = "Remove the worktree of a settled thread when nothing in it would be lost"
 const val CLEAN_DELETED_SETTING = "Remove the worktree of a deleted thread when nothing in it would be lost"
@@ -25,14 +28,17 @@ private fun box(on: Boolean): String = if (on) "on" else "off"
 val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.AGENTS, "agents", null),
   // What a new thread starts with: on the page of the agents, under the names its controls have.
-  SettingEntry(SettingsPage.AGENTS, "agents.agent", "Agent") { values ->
-    // As the page shows the stored choice: the agent's name, and that it is no longer set up.
-    values.defaults.agentId?.let { id -> j3.agents.AgentDefinitions.byId(id)?.name ?: values.customAgents.firstOrNull { it.id == id }?.name ?: "$id (not set up)" } ?: AS_LAST_THREAD
+  SettingEntry(SettingsPage.AGENTS, "agents.agent", AGENT_AND_MODEL) { values ->
+    // As the page shows the stored choice: the agent's name and the model, and that the agent is no longer set up.
+    values.defaults.agentId?.let { id ->
+      val name = j3.agents.AgentDefinitions.byId(id)?.name ?: values.customAgents.firstOrNull { it.id == id }?.name
+      listOfNotNull(name ?: id, values.defaults.modelId).joinToString(" · ") + if (name == null) " (not set up)" else ""
+    } ?: AS_LAST_THREAD
   },
-  SettingEntry(SettingsPage.AGENTS, "agents.model", "Model") { it.defaults.modelId ?: AGENTS_OWN },
   SettingEntry(SettingsPage.AGENTS, "agents.effort", "Effort") { it.defaults.effortId ?: AGENTS_OWN },
-  SettingEntry(SettingsPage.AGENTS, "agents.mode", "Permission mode", words = j3.permissions.PermissionMode.entries.map { it.label }) { it.defaults.permissionMode.label },
-  SettingEntry(SettingsPage.AGENTS, "agents.worktree", "Works in", words = WORKTREE_CHOICES.map { it.label }) { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.mode", "Permissions", words = j3.permissions.PermissionMode.entries.filter { it != j3.permissions.PermissionMode.PLAN }.map { it.label }) { it.defaults.permissionMode.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.worktree", "Workspace", words = WORKTREE_CHOICES.map { it.label }) { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.start", "Start in", words = START_CHOICES.map { it.label }) { values -> START_CHOICES.first { it.value == values.defaults.startInPlan }.label },
   SettingEntry(SettingsPage.AGENTS, "agents.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.folder", "Folder") { worktreesRoot(it.worktrees.root).toString() },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.settled", CLEAN_SETTLED_SETTING) { box(it.worktrees.cleanSettled) },

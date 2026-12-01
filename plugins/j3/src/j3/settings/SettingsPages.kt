@@ -82,10 +82,49 @@ fun usedChoices(threads: List<J3Thread>, agentId: String?, chosen: String?, used
   return listOf(own) + (listOfNotNull(chosen) + ids).distinct().map { Choice<String?>(it, it) }
 }
 
-/** The modes on offer: those of the chosen agent, and every mode while no agent is chosen. [chosen] stays in the list. */
+/**
+ * The permissions on offer for a new thread: those of the chosen agent, and every one while no agent is chosen.
+ * [chosen] stays in the list. Plan is never one of them: it is where a thread starts ([START_CHOICES]).
+ */
 fun modeChoices(agentModes: List<PermissionMode>?, chosen: PermissionMode): List<Choice<PermissionMode>> {
   val modes = agentModes ?: PermissionMode.entries
-  return PermissionMode.entries.filter { it in modes || it == chosen }.map { Choice(it, it.label) }
+  return PermissionMode.entries.filter { it != PermissionMode.PLAN && (it in modes || it == chosen) }.map { Choice(it, it.label) }
+}
+
+/** Where a new thread starts: in its permissions, or in Plan mode. */
+val START_CHOICES: List<Choice<Boolean>> = listOf(Choice(false, "Normal mode"), Choice(true, "Plan mode"))
+
+/** [START_CHOICES] for an agent with the [modes] (null for no agent chosen): Plan only when the agent has a plan mode, or none is chosen. */
+fun startChoices(modes: List<PermissionMode>?): List<Choice<Boolean>> =
+  if (modes == null || PermissionMode.PLAN in modes) START_CHOICES else START_CHOICES.filter { !it.value }
+
+/** [defaults] as an older j3 stored them: a default mode Plan is the mode Supervised and a start in Plan mode. */
+fun migrated(defaults: NewThreadDefaults): NewThreadDefaults =
+  if (defaults.permissionMode == PermissionMode.PLAN) defaults.copy(permissionMode = PermissionMode.SUPERVISED, startInPlan = true) else defaults
+
+/**
+ * The agent and model a new thread starts with, as one list: no choice first; then per agent the agent with its
+ * own model (`Name`) and each model j3 saw a thread of that agent use, newest first (`Name · model`, the model as
+ * the model picker names it: [modelLabel], else its id). The [chosen] pair stays in the list, and says so for an
+ * agent that is no longer set up.
+ */
+fun agentModelChoices(
+  agents: List<Pair<String, String>>, threads: List<J3Thread>, chosen: Pair<String?, String?>,
+  modelLabel: (agentId: String, modelId: String) -> String? = { _, _ -> null },
+): List<Choice<Pair<String?, String?>>> {
+  val out = ArrayList<Choice<Pair<String?, String?>>>()
+  out += Choice(null to null, AS_LAST_THREAD)
+  for ((id, name) in agents) {
+    out += Choice(id to null, name)
+    val used = threads.filter { it.agentId == id }.sortedByDescending { it.createdAt }.mapNotNull { it.modelId }
+    val models = (used + listOfNotNull(chosen.second.takeIf { chosen.first == id })).distinct()
+    for (model in models) out += Choice(id to model, "$name · ${modelLabel(id, model) ?: model}")
+  }
+  val agent = chosen.first
+  if (agent != null && agents.none { it.first == agent }) {
+    out += Choice(chosen, listOfNotNull(agent, chosen.second).joinToString(" · ") + " (not set up)")
+  }
+  return out
 }
 
 val WORKTREE_CHOICES: List<Choice<Boolean?>> = listOf(
@@ -94,12 +133,15 @@ val WORKTREE_CHOICES: List<Choice<Boolean?>> = listOf(
 
 /**
  * [defaults] with another agent. The model and the effort are the agent's own ids and do not go to another agent.
- * A mode the new agent does not have ([modes]; null for no agent chosen) gives Supervised.
+ * A mode the new agent does not have ([modes]; null for no agent chosen) gives Supervised, and a start in Plan mode
+ * goes only to an agent that has one.
  */
 fun withAgent(defaults: NewThreadDefaults, agentId: String?, modes: List<PermissionMode>?): NewThreadDefaults {
   if (agentId == defaults.agentId) return defaults
   val mode = defaults.permissionMode.takeIf { modes == null || it in modes } ?: PermissionMode.SUPERVISED
-  return defaults.copy(agentId = agentId, modelId = null, effortId = null, permissionMode = mode)
+  // An agent without a plan mode cannot start in one.
+  val plan = defaults.startInPlan && (modes == null || PermissionMode.PLAN in modes)
+  return defaults.copy(agentId = agentId, modelId = null, effortId = null, permissionMode = mode, startInPlan = plan)
 }
 
 /** Why [text] cannot be the folder worktrees are made in; null when it can, and for no text: the folder in j3's home. */

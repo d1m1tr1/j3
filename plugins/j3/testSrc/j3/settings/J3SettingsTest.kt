@@ -753,4 +753,11 @@ class J3SettingsTest {
     settings.updateAll { it.copy(droppedAgentCount = 0) }
     assertEquals("0", json(home)["droppedAgentCount"].toString())
   }
+
+  @Test
+  fun `a stored default mode Plan is read as Supervised that starts in Plan`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"defaults":{"agentId":"claude","permissionMode":"PLAN"}}""")
+    val settings = J3Settings().also { it.load() }
+    assertEquals(NewThreadDefaults("claude", permissionMode = j3.permissions.PermissionMode.SUPERVISED, startInPlan = true), settings.values.value.defaults)
+  }
 }

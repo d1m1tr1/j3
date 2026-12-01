@@ -111,23 +111,45 @@ private fun <T> ComboBox<Choice<T>>.offer(choices: List<Choice<T>>, chosen: T) {
 @Suppress("UNCHECKED_CAST")
 private fun <T> ComboBox<Choice<T>>.chosen(): T = (selectedItem as Choice<T>).value
 
-/** What a new thread starts with, and the composer's own setting: the lower part of the section Agents ([J3AgentsSection]). */
+/** A head over a group of settings as the board writes it: 11 px, semibold, in capitals, dim. */
+internal fun settingsHead(text: String): JBLabel = JBLabel(text.uppercase()).apply {
+  foreground = j3.ui.J3Colors.dim
+  font = com.intellij.util.ui.JBUI.Fonts.label(11f).asBold()
+}
+
+/** One cell of the board's grid: the label in the soft colour at the left, the select at the right, at least 12 apart. */
+private fun settingCell(label: String, control: JComponent): JComponent = javax.swing.JPanel(java.awt.BorderLayout(com.intellij.util.ui.JBUI.scale(12), 0)).apply {
+  isOpaque = false
+  add(JBLabel(label).apply {
+    foreground = j3.ui.J3Colors.soft
+    labelFor = control
+  }, java.awt.BorderLayout.WEST)
+  add(control, java.awt.BorderLayout.EAST)
+}
+
+/**
+ * "Defaults for a new thread", the lower part of the section Agents ([J3AgentsSection]) as the board `Settings`
+ * draws it: a grid of two columns, `Agent and model` | `Effort`, `Permissions` | `Workspace`, `Start in`. Under it
+ * the composer's own setting, which the board does not draw and which stays reachable here.
+ */
 internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
   SettingsPage.AGENTS, { J3SettingsService.getInstance().values.value.defaults },
   { defaults -> J3SettingsService.getInstance().change { it.copy(defaults = defaults) } },
 ) {
-  private val agent = j3.ui.J3ComboBox<Choice<String?>>()
-  private val modelId = j3.ui.J3ComboBox<Choice<String?>>()
+  private val agentModel = j3.ui.J3ComboBox<Choice<Pair<String?, String?>>>()
   private val effort = j3.ui.J3ComboBox<Choice<String?>>()
   private val mode = j3.ui.J3ComboBox<Choice<j3.permissions.PermissionMode>>()
   private val worktree = j3.ui.J3ComboBox<Choice<Boolean?>>()
-  private val note = JBLabel()
+  private val start = j3.ui.J3ComboBox<Choice<Boolean>>()
 
   /** "Selection in a file goes with the next message": a setting of its own beside the defaults of a new thread. */
   private val selection = com.intellij.ui.components.JBCheckBox(SELECTION_SETTING)
   private val selectionModel = PageModel(
     { J3SettingsService.getInstance().values.value.selectionWithMessage }, { J3SettingsService.getInstance().isLoaded },
   ) { on -> J3SettingsService.getInstance().change { it.copy(selectionWithMessage = on) } }
+
+  /** The names the model picker gives the models, as each agent listed them last. Read off the UI thread when the page opens. */
+  @Volatile private var modelNames: Map<String, Map<String, String>> = emptyMap()
 
   override fun isModified(): Boolean = super.isModified() || selectionModel.isModified
 
@@ -148,34 +170,51 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
   override fun build(): JComponent {
     // Once: the page can be built again, and its lists are the same ones.
     if (!wired) wire()
-    return panel {
-      group("New threads start with") {
-        row("Agent:") { cell(agent).align(AlignX.FILL) }
-        row("Model:") { cell(modelId).align(AlignX.FILL) }
-        row("Effort:") { cell(effort).align(AlignX.FILL) }
-        row("Permission mode:") { cell(mode).align(AlignX.FILL) }
-        row("Works in:") { cell(worktree).align(AlignX.FILL) }
-        row { cell(note) }
-      }
-      group("Composer") {
-        row { cell(selection) }
-      }
+    val gap = com.intellij.util.ui.JBUI.scale(10)
+    val grid = javax.swing.JPanel(java.awt.GridLayout(0, 2, com.intellij.util.ui.JBUI.scale(24), gap)).apply {
+      isOpaque = false
+      add(settingCell(AGENT_AND_MODEL, agentModel))
+      add(settingCell("Effort", effort))
+      add(settingCell("Permissions", mode))
+      add(settingCell("Workspace", worktree))
+      add(settingCell("Start in", start))
+      add(javax.swing.JPanel().apply { isOpaque = false })
+    }
+    return javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(gap)).apply {
+      isOpaque = false
+      add(settingsHead("Defaults for a new thread"))
+      add(grid)
+      add(selection)
     }
   }
 
   private fun wire() {
     wired = true
-    agent.addActionListener { if (!showing) change { withAgent(it, agent.chosen(), modesOf(agent.chosen())) } }
-    modelId.addActionListener { if (!showing) change { it.copy(modelId = modelId.chosen()) } }
+    agentModel.addActionListener {
+      if (!showing) change { held ->
+        val (agentId, modelId) = agentModel.chosen()
+        withAgent(held, agentId, modesOf(agentId)).copy(modelId = modelId)
+      }
+    }
     effort.addActionListener { if (!showing) change { it.copy(effortId = effort.chosen()) } }
     mode.addActionListener { if (!showing) change { it.copy(permissionMode = mode.chosen()) } }
     worktree.addActionListener { if (!showing) change { it.copy(worktree = worktree.chosen()) } }
+    start.addActionListener { if (!showing) change { it.copy(startInPlan = start.chosen()) } }
     selection.addActionListener { if (!showing) selectionModel.edited = selection.isSelected }
+    // What each agent listed last, for the names of the models: a small file, read once off the UI thread.
+    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+      val names = runCatching {
+        val known = j3.agents.KnownModels()
+        AgentDefinitions.all().associate { agent -> agent.id to known.of(agent.id, agent.custom?.command)?.models.orEmpty().associate { it.id to it.label } }
+      }.getOrDefault(emptyMap())
+      modelNames = names
+      javax.swing.SwingUtilities.invokeLater { refill() }
+    }
   }
 
   private fun change(how: (NewThreadDefaults) -> NewThreadDefaults) {
     model.edited = how(model.edited)
-    // Another agent has other models and modes. After this event: the list that sent it is not changed under it.
+    // Another agent has other efforts and modes. After this event: the list that sent it is not changed under it.
     javax.swing.SwingUtilities.invokeLater { refill() }
   }
 
@@ -186,16 +225,14 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     selection.isSelected = selectionModel.edited
     // The threads j3 has in memory. Not made here: making the store reads the disk, and this is the UI thread.
     val threads = com.intellij.openapi.application.ApplicationManager.getApplication().getServiceIfCreated(ThreadSessions::class.java)?.store?.list().orEmpty()
-    agent.offer(agentChoices(AgentDefinitions.all().map { it.id to it.name }, defaults.agentId), defaults.agentId)
-    modelId.offer(usedChoices(threads, defaults.agentId, defaults.modelId) { it.modelId }, defaults.modelId)
+    val names = modelNames
+    val pair = defaults.agentId to defaults.modelId.takeIf { defaults.agentId != null }
+    agentModel.offer(agentModelChoices(AgentDefinitions.all().map { it.id to it.name }, threads, pair) { agent, model -> names[agent]?.get(model) }, pair)
     effort.offer(usedChoices(threads, defaults.agentId, defaults.effortId) { it.effortId }, defaults.effortId)
     mode.offer(modeChoices(modesOf(defaults.agentId), defaults.permissionMode), defaults.permissionMode)
     worktree.offer(WORKTREE_CHOICES, defaults.worktree)
-    modelId.isEnabled = defaults.agentId != null
+    start.offer(startChoices(modesOf(defaults.agentId)), defaults.startInPlan)
     effort.isEnabled = defaults.agentId != null
-    note.text = if (defaults.agentId == null) "<html>A model and an effort go with one agent: choose the agent first.<br>A mode the thread's agent does not have gives Supervised.</html>"
-                else "<html>j3 lists the models and efforts that threads of this agent used.<br>Every other one is chosen in a thread.</html>"
-    note.foreground = com.intellij.util.ui.NamedColorUtil.getInactiveTextColor()
   }
 }
 
@@ -281,10 +318,19 @@ internal class J3AgentsSection(
 
   override fun getDisplayName(): String = SettingsPage.AGENTS.title
 
-  override fun createComponent(): JComponent = javax.swing.JPanel(java.awt.BorderLayout(0, com.intellij.util.ui.JBUI.scale(18))).apply {
-    isOpaque = false
-    agents.createComponent()?.let { add(it, java.awt.BorderLayout.CENTER) }
-    add(defaults.createComponent(), java.awt.BorderLayout.SOUTH)
+  override fun createComponent(): JComponent {
+    // The agents as high as their rows, the defaults 18 under them, as the board draws it; the whole section scrolls.
+    val column = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(com.intellij.util.ui.JBUI.scale(18))).apply {
+      isOpaque = false
+      agents.createComponent()?.let { add(it) }
+      add(defaults.createComponent())
+    }
+    return com.intellij.ui.components.JBScrollPane(column).apply {
+      border = com.intellij.util.ui.JBUI.Borders.empty()
+      isOpaque = false
+      viewport.isOpaque = false
+      horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+    }
   }
 
   override fun isModified(): Boolean = agents.isModified || defaults.isModified

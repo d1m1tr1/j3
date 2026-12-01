@@ -136,10 +136,13 @@ open class ThreadStore(
   fun create(
     projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false,
     effortId: String? = null, permissionMode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED, baseBranch: String? = null,
+    /** For a thread that starts in Plan mode: the mode it goes on with after the plan. */
+    modeBeforePlan: j3.permissions.PermissionMode? = null,
   ): J3Thread {
     val now = System.currentTimeMillis()
     val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now,
-                          permissionMode = permissionMode, effortId = effortId, wantsWorktree = wantsWorktree, baseBranch = baseBranch)
+                          permissionMode = permissionMode, effortId = effortId, wantsWorktree = wantsWorktree, baseBranch = baseBranch,
+                          modeBeforePlan = modeBeforePlan.takeIf { permissionMode == j3.permissions.PermissionMode.PLAN })
     settled(thread.id) {
       write(thread)
       threads[thread.id] = thread

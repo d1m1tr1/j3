@@ -14,7 +14,7 @@ class SettingsCatalogTest {
     assertEquals(
       listOf(
         "Settings › Agents",
-        "Settings › Agents › Agent", "Settings › Agents › Model", "Settings › Agents › Effort", "Settings › Agents › Permission mode", "Settings › Agents › Works in",
+        "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Permissions", "Settings › Agents › Workspace", "Settings › Agents › Start in",
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Worktrees › Folder",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
@@ -37,11 +37,11 @@ class SettingsCatalogTest {
   fun `an entry says what it is set to, a box as on or off, a page nothing`() = j3.withTempHome { home ->
     fun value(label: String?, page: SettingsPage, values: SettingsValues = SettingsValues()) = SETTING_ENTRIES.single { it.page == page && it.label == label }.value(values)
     // As the pages show the defaults.
-    assertEquals("As the last thread", value("Agent", SettingsPage.AGENTS))
-    assertEquals("The agent's own", value("Model", SettingsPage.AGENTS))
+    assertEquals("As the last thread", value("Agent and model", SettingsPage.AGENTS))
     assertEquals("The agent's own", value("Effort", SettingsPage.AGENTS))
-    assertEquals("Supervised", value("Permission mode", SettingsPage.AGENTS))
-    assertEquals("As the last thread of the project", value("Works in", SettingsPage.AGENTS))
+    assertEquals("Supervised", value("Permissions", SettingsPage.AGENTS))
+    assertEquals("As the last thread of the project", value("Workspace", SettingsPage.AGENTS))
+    assertEquals("Normal mode", value("Start in", SettingsPage.AGENTS))
     assertEquals("on", value(SELECTION_SETTING, SettingsPage.AGENTS))
     assertEquals("off", value("Play a sound", SettingsPage.NOTIFICATIONS))
     assertEquals("on", value("Finishes", SettingsPage.NOTIFICATIONS))
@@ -51,14 +51,15 @@ class SettingsCatalogTest {
     // As they are stored.
     val stored = SettingsValues(
       notify = NotifySettings(sound = true, finished = false),
-      defaults = NewThreadDefaults(agentId = "replay", modelId = "m-1", effortId = "high", permissionMode = PermissionMode.AUTO, worktree = true),
+      defaults = NewThreadDefaults(agentId = "replay", modelId = "m-1", effortId = "high", permissionMode = PermissionMode.AUTO, worktree = true, startInPlan = true),
       worktrees = WorktreeSettings(root = "/tmp/elsewhere", cleanSettled = true), selectionWithMessage = false,
     )
-    assertEquals("Replay", value("Agent", SettingsPage.AGENTS, stored))
-    assertEquals("m-1", value("Model", SettingsPage.AGENTS, stored))
+    assertEquals("Replay · m-1", value("Agent and model", SettingsPage.AGENTS, stored))
+    assertEquals("Replay", value("Agent and model", SettingsPage.AGENTS, stored.copy(defaults = stored.defaults.copy(modelId = null))))
     assertEquals("high", value("Effort", SettingsPage.AGENTS, stored))
-    assertEquals("Auto", value("Permission mode", SettingsPage.AGENTS, stored))
-    assertEquals("New worktree", value("Works in", SettingsPage.AGENTS, stored))
+    assertEquals("Auto", value("Permissions", SettingsPage.AGENTS, stored))
+    assertEquals("New worktree", value("Workspace", SettingsPage.AGENTS, stored))
+    assertEquals("Plan mode", value("Start in", SettingsPage.AGENTS, stored))
     assertEquals("off", value(SELECTION_SETTING, SettingsPage.AGENTS, stored))
     assertEquals("on", value("Play a sound", SettingsPage.NOTIFICATIONS, stored))
     assertEquals("off", value("Finishes", SettingsPage.NOTIFICATIONS, stored))
@@ -66,7 +67,7 @@ class SettingsCatalogTest {
     assertEquals("off", value(CLEAN_DELETED_SETTING, SettingsPage.WORKTREES, stored))
     assertEquals("/tmp/elsewhere", value("Folder", SettingsPage.WORKTREES, stored))
     // An agent that is chosen and no longer set up says so, as its page does.
-    assertEquals("gone (not set up)", value("Agent", SettingsPage.AGENTS, stored.copy(defaults = NewThreadDefaults(agentId = "gone"))))
+    assertEquals("gone (not set up)", value("Agent and model", SettingsPage.AGENTS, stored.copy(defaults = NewThreadDefaults(agentId = "gone"))))
   }
 
   @Test
@@ -86,7 +87,7 @@ class SettingsCatalogTest {
     assertEquals(listOf("Settings › Agents › Effort", "Settings › Notifications › Also for the thread in front while j3 is active"), names("ef").take(1) + names("thread in f"))
     // Every name begins with the word Settings: that word finds them all, in their order.
     assertEquals(SETTING_ENTRIES.map(::settingName), names("settings"))
-    assertEquals(listOf("Settings › Agents", "Settings › Agents › Agent"), names("agent", limit = 2))
+    assertEquals(listOf("Settings › Agents", "Settings › Agents › Agent and model"), names("agent", limit = 2))
     assertEquals(emptyList<String>(), names("no such setting"))
     // Nothing typed: the first ones.
     assertEquals(SETTING_ENTRIES.take(4).map(::settingName), names("", limit = 4))

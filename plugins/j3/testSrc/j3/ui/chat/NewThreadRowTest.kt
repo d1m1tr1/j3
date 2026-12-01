@@ -161,6 +161,19 @@ class NewThreadRowTest {
   }
 
   @Test
+  fun `start in Plan of the settings gives Plan with the chosen mode kept for after it, for an agent that has Plan`() {
+    val chosen = j3.settings.NewThreadDefaults("claude", permissionMode = j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, startInPlan = true)
+    val start = started(emptyList(), null, chosen)
+    assertEquals(j3.permissions.PermissionMode.PLAN, start.permissionMode)
+    assertEquals(j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, start.modeBeforePlan)
+    // An agent without a plan mode starts in its mode.
+    val replay = started(emptyList(), null, chosen.copy(agentId = "replay"))
+    assertEquals(j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, replay.permissionMode)
+    assertEquals(null, replay.modeBeforePlan)
+    assertEquals(null, started(emptyList(), null, chosen.copy(startInPlan = false)).modeBeforePlan)
+  }
+
+  @Test
   fun `the worktree of the settings is asked for in every project, and the branch of the last thread only in its own`() {
     val last = thread(project = "/code/site", agent = "claude", worktree = true, base = "release", createdAt = 5)
     val chosen = j3.settings.NewThreadDefaults(worktree = true)

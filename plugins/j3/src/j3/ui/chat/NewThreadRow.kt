@@ -111,6 +111,8 @@ fun lockedRowText(row: NewThreadChoices): String = listOfNotNull(
 data class NewThreadStart(
   val project: String?, val agentId: String, val wantsWorktree: Boolean, val baseBranch: String?,
   val modelId: String? = null, val effortId: String? = null, val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
+  /** For a thread that starts in Plan mode: the mode it goes on with after the plan. */
+  val modeBeforePlan: PermissionMode? = null,
 )
 
 /**
@@ -119,15 +121,17 @@ data class NewThreadStart(
  * what the last thread had: its agent, and a worktree when the last thread on the same project asked for one. The
  * base branch is taken over only when the user picked it for that thread. The
  * model and effort of the settings are of the agent of the settings and go with no other. A mode the agent does not
- * have ([modesOf]) gives Supervised.
+ * have ([modesOf]) gives Supervised. A start in Plan mode ([j3.settings.NewThreadDefaults.startInPlan]) is the mode
+ * Plan with the chosen mode kept for after it.
  */
 fun newThreadDefaults(
   threads: List<J3Thread>, inFront: String?, agentIds: Set<String>, isScratch: (String) -> Boolean = Scratch::isScratch,
   chosen: j3.settings.NewThreadDefaults = j3.settings.NewThreadDefaults(),
   modesOf: (agentId: String) -> List<PermissionMode> = { AgentDefinitions.byId(it)?.modes.orEmpty() },
 ): NewThreadStart {
+  val wanted = j3.settings.migrated(chosen)
   val last = threads.maxByOrNull { it.createdAt }
-  val asChosen = chosen.agentId?.takeIf { it in agentIds }
+  val asChosen = wanted.agentId?.takeIf { it in agentIds }
   val agent = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: AgentDefinitions.all().first { it.id in agentIds }.id
   val lastProject = last?.projectPath?.trimEnd('/')?.takeIf { !isScratch(it) }
   val project = when (inFront) {
@@ -136,11 +140,15 @@ fun newThreadDefaults(
     else -> inFront.trimEnd('/')
   }
   val same = project != null && project == lastProject && last?.wantsWorktree == true
-  val worktree = project != null && (chosen.worktree ?: same)
+  val worktree = project != null && (wanted.worktree ?: same)
+  val modes = modesOf(agent)
+  val mode = wanted.permissionMode.takeIf { it in modes } ?: PermissionMode.SUPERVISED
+  // Start in Plan mode only with an agent that has it; the chosen mode is the one it goes on with after the plan.
+  val plan = wanted.startInPlan && PermissionMode.PLAN in modes
   return NewThreadStart(
     project, agent, worktree, if (worktree && same) last?.baseBranch?.takeIf { !last.baseRecorded } else null,
-    modelId = chosen.modelId.takeIf { asChosen != null }, effortId = chosen.effortId.takeIf { asChosen != null },
-    permissionMode = chosen.permissionMode.takeIf { it in modesOf(agent) } ?: PermissionMode.SUPERVISED,
+    modelId = wanted.modelId.takeIf { asChosen != null }, effortId = wanted.effortId.takeIf { asChosen != null },
+    permissionMode = if (plan) PermissionMode.PLAN else mode, modeBeforePlan = mode.takeIf { plan },
   )
 }
 

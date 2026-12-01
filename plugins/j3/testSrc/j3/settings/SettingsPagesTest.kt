@@ -89,8 +89,59 @@ class SettingsPagesTest {
     )
     assertEquals(NewThreadDefaults(null, null, null, PermissionMode.FULL_ACCESS, true), withAgent(defaults, null, null))
     assertEquals(listOf(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS), modeChoices(listOf(PermissionMode.SUPERVISED), PermissionMode.FULL_ACCESS).map { it.value })
-    assertEquals(PermissionMode.entries, modeChoices(null, PermissionMode.SUPERVISED).map { it.value })
+    assertEquals(PermissionMode.entries - PermissionMode.PLAN, modeChoices(null, PermissionMode.SUPERVISED).map { it.value })
     assertEquals(listOf(null, true, false), WORKTREE_CHOICES.map { it.value })
+  }
+
+  @Test
+  fun `Plan is never a permission of a new thread, it is where the thread starts`() {
+    assertFalse(PermissionMode.PLAN in modeChoices(null, PermissionMode.PLAN).map { it.value })
+    assertFalse(PermissionMode.PLAN in modeChoices(PermissionMode.entries, PermissionMode.SUPERVISED).map { it.value })
+    assertEquals(listOf(false, true), START_CHOICES.map { it.value })
+    assertEquals(listOf("Normal mode", "Plan mode"), START_CHOICES.map { it.label })
+    // Plan is offered with no agent chosen, or one that has a plan mode.
+    assertEquals(listOf(false, true), startChoices(null).map { it.value })
+    assertEquals(listOf(false, true), startChoices(listOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)).map { it.value })
+    assertEquals(listOf(false), startChoices(listOf(PermissionMode.SUPERVISED)).map { it.value })
+  }
+
+  @Test
+  fun `a stored default mode Plan becomes Supervised that starts in Plan`() {
+    assertEquals(NewThreadDefaults("claude", permissionMode = PermissionMode.SUPERVISED, startInPlan = true), migrated(NewThreadDefaults("claude", permissionMode = PermissionMode.PLAN)))
+    val plain = NewThreadDefaults("claude", permissionMode = PermissionMode.AUTO, startInPlan = true)
+    assertEquals(plain, migrated(plain))
+  }
+
+  @Test
+  fun `an agent without a plan mode takes no start in Plan along`() {
+    val defaults = NewThreadDefaults("claude", startInPlan = true)
+    assertEquals(false, withAgent(defaults, "custom:x", listOf(PermissionMode.SUPERVISED)).startInPlan)
+    assertEquals(true, withAgent(defaults, "codex", listOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)).startInPlan)
+    assertEquals(true, withAgent(defaults, null, null).startInPlan)
+  }
+
+  @Test
+  fun `the agent and model of a new thread are no choice, each agent with its own model, and the models its threads used`() {
+    val agents = listOf("claude" to "Claude Code", "codex" to "Codex")
+    // No threads: no choice, then each agent with the agent's own model.
+    assertEquals(
+      listOf((null to null) to AS_LAST_THREAD, ("claude" to null) to "Claude Code", ("codex" to null) to "Codex"),
+      agentModelChoices(agents, emptyList(), null to null).map { it.value to it.label },
+    )
+    // Two models of one agent, newest first, named as the model picker names them.
+    val threads = listOf(thread("claude", "opus", null, 1), thread("claude", "sonnet", null, 3), thread("codex", "gpt", null, 2), thread("claude", "opus", null, 4))
+    val names = mapOf("opus" to "Opus 4", "sonnet" to "Sonnet 4")
+    assertEquals(
+      listOf(
+        (null to null) to AS_LAST_THREAD, ("claude" to null) to "Claude Code", ("claude" to "opus") to "Claude Code · Opus 4", ("claude" to "sonnet") to "Claude Code · Sonnet 4",
+        ("codex" to null) to "Codex", ("codex" to "gpt") to "Codex · gpt",
+      ),
+      agentModelChoices(agents, threads, null to null) { agent, model -> names[model].takeIf { agent == "claude" } }.map { it.value to it.label },
+    )
+    // What is stored stays in the list, also for an agent that is gone.
+    assertEquals(("custom:gone" to "m1") to "custom:gone · m1 (not set up)", agentModelChoices(agents, threads, "custom:gone" to "m1").last().let { it.value to it.label })
+    assertEquals(("custom:gone" to null) to "custom:gone (not set up)", agentModelChoices(agents, emptyList(), "custom:gone" to null).last().let { it.value to it.label })
+    assertEquals(("codex" to "o3") to "Codex · o3", agentModelChoices(agents, threads, "codex" to "o3").let { list -> list.first { it.value == ("codex" to "o3") } }.let { it.value to it.label })
   }
 
   @Test

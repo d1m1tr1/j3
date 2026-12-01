@@ -39,6 +39,8 @@ data class NewThreadDefaults(
   val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
   /** True for a worktree of the thread's own, false for the checkout of the project. */
   val worktree: Boolean? = null,
+  /** The thread starts in Plan mode, and goes on with [permissionMode] after the plan. Only for an agent that has Plan. */
+  val startInPlan: Boolean = false,
 )
 
 /** Where worktrees are made and which are removed without a question. */
@@ -212,7 +214,8 @@ class J3Settings(
         why = "was written by a newer j3 (version $version)"
         null
       }
-      else withoutNames(whole).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it), hashOf(bytes)) }
+      // A default mode Plan of an older j3 is read as Supervised that starts in Plan ([migrated]).
+      else withoutNames(whole).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it).let { v -> v.copy(defaults = migrated(v.defaults)) }, hashOf(bytes)) }
     }
     catch (_: Exception) {
       null

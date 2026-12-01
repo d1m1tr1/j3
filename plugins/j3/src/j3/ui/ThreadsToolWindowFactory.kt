@@ -478,7 +478,7 @@ internal class ThreadsController(private val project: Project, private val scope
   private suspend fun createThreadIn(folder: String): j3.threads.J3Thread {
     val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
     val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
-    return sessions.store.create(folder, defaults.agentId, defaults.modelId, "New thread", effortId = defaults.effortId, permissionMode = defaults.permissionMode)
+    return sessions.store.create(folder, defaults.agentId, defaults.modelId, "New thread", effortId = defaults.effortId, permissionMode = defaults.permissionMode, modeBeforePlan = defaults.modeBeforePlan)
   }
 
   /** Opens the new-thread tab of the project [folder], or brings it forward. Off the UI thread. */
@@ -822,7 +822,7 @@ internal class ThreadsController(private val project: Project, private val scope
       }
       val created = sessions.store.create(
         folder, defaults.agentId, defaults.modelId, "New thread", wantsWorktree = branch != null,
-        effortId = defaults.effortId, permissionMode = defaults.permissionMode, baseBranch = branch,
+        effortId = defaults.effortId, permissionMode = defaults.permissionMode, modeBeforePlan = defaults.modeBeforePlan, baseBranch = branch,
       )
       if (continues) sessions.store.update(created.id) { it.copy(continues = source.id, continuesTitle = source.title) }
       withContext(Dispatchers.EDT) { open(created.id) }
@@ -843,7 +843,7 @@ internal class ThreadsController(private val project: Project, private val scope
       val created = if (folder == null) {
         sessions.store.create(
           Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).toString(), defaults.agentId, defaults.modelId, "New thread",
-          effortId = defaults.effortId, permissionMode = defaults.permissionMode,
+          effortId = defaults.effortId, permissionMode = defaults.permissionMode, modeBeforePlan = defaults.modeBeforePlan,
         )
       }
       else {
@@ -855,7 +855,7 @@ internal class ThreadsController(private val project: Project, private val scope
         val checked = checkedDefaults(defaults, repository, if (repository) runCatching { manager.branches(folder) }.getOrDefault(emptyList()) else emptyList())
         sessions.store.create(
           folder, checked.agentId, checked.modelId, "New thread", wantsWorktree = checked.wantsWorktree,
-          effortId = checked.effortId, permissionMode = checked.permissionMode, baseBranch = checked.baseBranch,
+          effortId = checked.effortId, permissionMode = checked.permissionMode, baseBranch = checked.baseBranch, modeBeforePlan = checked.modeBeforePlan,
         )
       }
       try { made(created.id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}

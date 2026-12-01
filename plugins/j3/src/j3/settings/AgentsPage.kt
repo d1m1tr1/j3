@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -121,9 +122,15 @@ internal fun AgentsPageContent(
   rows: List<AgentRowView>, dropped: Int, actions: AgentsPageActions,
   /** The settings can be changed: false until they were read, when a change would not be kept. */
   editable: Boolean = true,
+  /** Told the height the content needs, in the points of the window, whenever it changes. */
+  measured: (Int) -> Unit = {},
 ) {
   val line = shadeColor(FRAME_LINE)
-  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  val density = androidx.compose.ui.platform.LocalDensity.current.density
+  Column(
+    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).onSizeChanged { measured(kotlin.math.ceil(it.height / density).toInt()) }.padding(bottom = 4.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
     if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
     val frame = RoundedCornerShape(10.dp)
     Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame)) {
@@ -371,12 +378,21 @@ internal class J3AgentsConfigurable(
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
         agentRow(agent, check, clis[agent.id], home)
       }
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value)
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit)
     }.also {
-      // The page scrolls by itself: the window gives it the room it has.
-      it.preferredSize = java.awt.Dimension(560, 300)
+      // As high as its rows until they were measured; the section below follows 18 under them ([J3AgentsSection]).
+      it.preferredSize = java.awt.Dimension(560, 200)
       component = it
     }
+  }
+
+  /** The page is as high as its rows ([height] in the window's points), so that what is under it stands right under it. */
+  private fun fit(height: Int) {
+    val panel = component ?: return
+    if (height <= 0 || panel.preferredSize.height == height) return
+    panel.preferredSize = java.awt.Dimension(560, height)
+    panel.revalidate()
+    panel.parent?.revalidate()
   }
 
   override fun isModified(): Boolean = model.isModified
