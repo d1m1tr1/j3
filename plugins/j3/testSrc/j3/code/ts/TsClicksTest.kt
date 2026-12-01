@@ -30,6 +30,7 @@ class TsClicksTest {
   private val core = "packages/core/lib/index.js"
   private val math = "packages/core/lib/math.js"
   private val helpers = "packages/core/lib/helpers.js"
+  private val subpaths = "src/subpaths.ts"
   private val d = "$"
 
   private val table = listOf(
@@ -158,6 +159,14 @@ class TsClicksTest {
     Click(tests, "new MemoryRepo()", "MemoryRepo", E(repo, "export class MemoryRepo implements Repo")),
     Click(tests, "describe('service'", "describe", O("describe")),
     Click(tests, "tiny()\n", "tiny", E("node_modules/tiny/index.js", "exports.tiny = function")),
+    // N11 (src/subpaths.ts): a package's own `imports`, a folder with a `package.json`, as the compiler resolves them.
+    Click(subpaths, "shout(String(", "shout", E("src/util/strings.ts", "export function shout(")),
+    Click(subpaths, "import { shout }", "shout", E("src/util/strings.ts", "export function shout(")),
+    Click(subpaths, "config.port))", "config", E("src/config.ts", "export const config")),
+    Click(subpaths, "config.port))", "port", E("src/config.ts", "export const config")),
+    Click(subpaths, "= UiButton", "UiButton", E(button, "export function Button(")),
+    Click(subpaths, "legacyThing()\n", "legacyThing", E("src/lib/legacy-pkg/types.d.ts", "export declare function legacyThing")),
+    Click(subpaths, "nothing()\n", "nothing", N),
   )
 
   private val parserOf = { _: String -> TsParser }

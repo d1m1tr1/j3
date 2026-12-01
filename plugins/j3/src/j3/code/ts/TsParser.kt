@@ -1124,7 +1124,9 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
         stated = true
         j = typeEnd(j + 1, n)
       }
-      var kind = SymbolKind.VARIABLE
+      // A `const` of the file's level is a constant; a `let`, a `var` and a local `const` are variables.
+      val fileConstant = if (constant && scopes.isEmpty() && !header) SymbolKind.CONSTANT else SymbolKind.VARIABLE
+      var kind = fileConstant
       var value = -1
       var brought = false
       var read = false
@@ -1182,7 +1184,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
           val start = t[k].start
           val one = if (k == single) type else null
           if (header && !function) declare(k, kind, null, start..maxOf(start, headerEnd), one)
-          else declareHere(k, if (k == single) kind else SymbolKind.VARIABLE, one, exports, hoisted = function, ofFunction = function)
+          else declareHere(k, if (k == single) kind else fileConstant, one, exports, hoisted = function, ofFunction = function)
           if (read && !constant && k == single) inferred.getOrPut(w(k)) { ArrayList(1) } += decls.size - 1
         }
       }

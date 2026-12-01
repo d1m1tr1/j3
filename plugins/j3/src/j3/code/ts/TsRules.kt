@@ -195,7 +195,8 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     return Place(view, path, parsed)
   }
 
-  private fun missing(specifier: String): Resolution = if (relative(specifier)) Resolution.Nothing else Resolution.Outside(specifier)
+  /** A module not found: a path or a package's own `#` name that leads nowhere is nothing, a package's name is outside. */
+  private fun missing(specifier: String): Resolution = if (relative(specifier) || specifier.startsWith("#")) Resolution.Nothing else Resolution.Outside(specifier)
 
   /** What a file brings in under [name]: the module's specifier ([first]), the name it has there ([second]), and whether a `require` brought it. */
   private class Brought(val first: String, val second: String, val required: Boolean)
@@ -289,7 +290,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
         val import = found.symbols.imports.lastOrNull { it.alias == decl.name } ?: return unknown()
         val specifier = import.target
         val module = moduleOf(found, specifier, import.required)
-        if (module != null) listOf(ModuleRef(module)) else if (relative(specifier)) unknown() else listOf(OutsideRef(specifier))
+        if (module != null) listOf(ModuleRef(module)) else if (relative(specifier) || specifier.startsWith("#")) unknown() else listOf(OutsideRef(specifier))
       }
       isType(decl.kind) -> if (call) unknown() else listOf(TypeRef(found))
       (decl.kind == SymbolKind.FUNCTION || decl.kind == SymbolKind.METHOD) != call -> unknown()
@@ -317,7 +318,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     if (local != null) return valueOf(Found(file.view, file.path, file.symbols, local), call)
     val brought = binding(file.symbols, name)
     if (brought != null) {
-      val module = moduleOf(file, brought.first, brought.required) ?: return if (relative(brought.first)) unknown() else listOf(OutsideRef(brought.first))
+      val module = moduleOf(file, brought.first, brought.required) ?: return if (relative(brought.first) || brought.first.startsWith("#")) unknown() else listOf(OutsideRef(brought.first))
       val found = exports(module, brought.second)
       if (found.isEmpty()) return unknown()
       return found.flatMap { valueOf(it, call) }

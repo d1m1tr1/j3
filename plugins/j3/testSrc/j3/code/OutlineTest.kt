@@ -66,9 +66,15 @@ class OutlineTest {
     val shown = shape(rows)
     assertEquals(listOf("interface Order 2", "  field id 2", "type Service 3"), shown.take(3))
     assertTrue("  func place 5" in shown && "  func boot(): Service<Order> 6" in shown && "  field repo 4" in shown, "found $shown")
-    assertTrue("var api 8" in shown && "var a 12" in shown && "var b 12" in shown, "found $shown")
+    assertTrue("const api 8" in shown && "const a 12" in shown && "const b 12" in shown, "found $shown")
     assertTrue(rows.none { it.name == "this" || it.name == "{}" || it.kind == SymbolKind.IMPORT || it.kind == SymbolKind.PARAMETER }, "found $shown")
     assertTrue(rows.none { it.name == "Repo" || it.name == "o" || it.name == "Base" })
+  }
+
+  @Test
+  fun `a constant of a TypeScript file's level is shown as one, a function kept in one as a function`() {
+    val text = "export const limit = 3\nlet count = 0\nexport const run = () => count\nfunction f() { const inner = 1; return inner }\n"
+    assertEquals(listOf("const limit 1", "var count 2", "func run 3", "func f() 4"), shape(outline(TsParser.parse(text, "a.ts"))))
   }
 
   @Test
