@@ -190,7 +190,7 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
       iconTextGap = JBUI.scale(6)
     }
     val end: JComponent? = when {
-      step.hasSubstep(value) -> JLabel(AllIcons.Icons.Ide.MenuArrow)
+      step.hasSubstep(value) || item?.action is OpensList -> JLabel(AllIcons.Icons.Ide.MenuArrow)
       else -> item?.shortcut?.let { KeymapUtil.getFirstKeyboardShortcutText(it) }?.takeIf { it.isNotEmpty() }?.let { key ->
         JLabel(key).apply {
           font = JBUI.Fonts.smallFont()
@@ -243,6 +243,9 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
     }
   }
 }
+
+/** An action of a popup that opens a list of its own when it is chosen: its row has the mark of a row that opens. */
+internal interface OpensList
 
 /** On the cell of a row: how high what stands above the row is, its headings and its line. */
 private const val ABOVE_ROW = "j3.aboveRow"

@@ -129,6 +129,8 @@ data class J3Thread(
   val notesTold: Boolean = false,
   /** Why the path of the notes goes with the next message again: `summary` or `resume`. Null when it does not. */
   val notesDue: String? = null,
+  /** The colour label the user gave the thread: one of [j3.ui.LABELS]; null for none. */
+  val label: String? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

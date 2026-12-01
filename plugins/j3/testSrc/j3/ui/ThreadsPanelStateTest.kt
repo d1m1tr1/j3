@@ -985,4 +985,13 @@ class ThreadsPanelStateTest {
     ) + j3.worktrees.CleanupCause.entries.filter { it != j3.worktrees.CleanupCause.SETTLED }.map { item("X$it", it, "kept for another cause") }
     assertEquals(mapOf("A" to "1 commit that exists nowhere else"), j3.worktrees.keptReasons(plan))
   }
+
+  @Test
+  fun `a row carries the colour label of its thread, by the label's name`() {
+    val labelled = thread("A", "/x/alpha", ThreadState.IDLE).copy(finishedAt = 5, outcome = TurnOutcome.DONE, label = " green ")
+    val plain = thread("B", "/x/alpha", ThreadState.IDLE).copy(finishedAt = 5, outcome = TurnOutcome.DONE, label = "Mauve")
+    val rows = threadsPanelState(listOf(labelled, plain), nowMs = now).groups.flatMap { it.rows }.associateBy { it.threadId }
+    assertEquals("Green", rows.getValue("A").label)
+    assertEquals(null, rows.getValue("B").label)
+  }
 }

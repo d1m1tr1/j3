@@ -573,7 +573,8 @@ internal class ThreadsController(private val project: Project, private val scope
         RowAct.NEW_ON_BRANCH -> newFrom(threadId, continues = false)
         RowAct.CONTINUE -> newFrom(threadId, continues = true)
         RowAct.DELETE -> delete(threadId)
-        RowAct.COPY, RowAct.LABEL -> {}
+        RowAct.LABEL -> pickLabel(threadId)
+        RowAct.COPY -> {}
       }
     }
     // The key of an entry is the key of the action that does the same for the thread in front.
@@ -582,6 +583,9 @@ internal class ThreadsController(private val project: Project, private val scope
       for (entry in list) {
         if (entry.lineAbove) group.addSeparator()
         if (entry.sub.isNotEmpty()) group.add(DefaultActionGroup(entry.text, true).also { fill(it, entry.sub) })
+        else if (entry.opens) group.add(object : DumbAwareAction(entry.text), OpensList {
+          override fun actionPerformed(e: AnActionEvent) = run(entry.act)
+        })
         else group.add(object : DumbAwareAction(entry.text) {
           init {
             keys[entry.act]?.let { id -> com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(id)?.let { copyShortcutFrom(it) } }
@@ -593,6 +597,18 @@ internal class ThreadsController(private val project: Project, private val scope
     val group = DefaultActionGroup().also { fill(it, entries) }
     val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return null
     return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
+  }
+
+  /** The swatches of the colour labels for the thread [threadId], at the pointer: a pick is kept with the thread. On the UI thread. */
+  fun pickLabel(threadId: String) {
+    val thread = sessions.store.get(threadId) ?: return
+    val popup = labelPopup(thread.label) { label -> setLabel(threadId, label) }
+    java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
+  }
+
+  /** Gives the thread a colour label, or takes it off (null). The store writes a small file: not on the UI thread. */
+  fun setLabel(threadId: String, label: String?) {
+    scope.launch(Dispatchers.IO) { sessions.store.setLabel(threadId, label) }
   }
 
   /** Marks the thread unread, or read when its row is drawn unread: what the key of the menu's entry does for the thread in front. */

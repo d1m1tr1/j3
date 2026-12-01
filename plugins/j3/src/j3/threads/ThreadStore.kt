@@ -371,6 +371,18 @@ open class ThreadStore(
     changed(id)
   }
 
+  /** Gives the thread the colour label [label], one of [j3.ui.LABELS] however it is written, or takes its label off (null, or a name that is no label). Not counted as the thread's last update. */
+  fun setLabel(id: String, label: String?) {
+    settled(id) {
+      val current = threads[id] ?: return
+      val changed = current.copy(label = j3.ui.labelNamed(label))
+      if (changed == current) return
+      write(changed)
+      threads[id] = changed
+    }
+    changed(id)
+  }
+
   /** Turns the thread's pin round, in one step. Returns what it is now; null when there is no such thread. */
   fun togglePin(id: String): Boolean? {
     val pinned = settled(id) {

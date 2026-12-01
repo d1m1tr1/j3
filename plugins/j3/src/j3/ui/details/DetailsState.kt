@@ -47,7 +47,13 @@ val DEFAULT_FOLDED: Set<String> = setOf(BlockId.SETUP.name)
 enum class FactStyle { PLAIN, MONO, PATH, DIM }
 
 /** One fact of a grid: its [name] at the left, its [value], and [dim] after the value: `Worktree` `of j3`. [dot] is the colour of a project's dot. */
-data class FactRow(val name: String, val value: String, val dim: String = "", val style: FactStyle = FactStyle.PLAIN, val dot: Int? = null)
+data class FactRow(
+  val name: String, val value: String, val dim: String = "", val style: FactStyle = FactStyle.PLAIN, val dot: Int? = null,
+  /** The label whose colour stands before the value as a swatch; null for none. */
+  val label: String? = null,
+  /** What a click on the value asks for (`label`: the swatches of the labels); null for a fact that is only read. */
+  val action: String? = null,
+)
 
 /**
  * The card of a request that waits. The text is [lead], then [code] on its own ground, then [tail]:
@@ -529,8 +535,8 @@ fun threadRows(thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zon
     FactRow("Mode", mode, if (planning) "· Plan" else "· Normal"),
     if (started) FactRow("Started", since, if (turns > 0) "· $turns ${if (turns == 1) "turn" else "turns"}" else "")
     else FactRow("Started", "not yet", style = FactStyle.DIM),
-    // A thread has no label before labels exist: the row says so, and does nothing.
-    FactRow("Label", "none", style = FactStyle.DIM),
+    // The colour label, with its swatch; a click opens the swatches.
+    j3.ui.labelNamed(thread.label)?.let { FactRow("Label", it, label = it, action = "label") } ?: FactRow("Label", j3.ui.labelSaid(null), style = FactStyle.DIM, action = "label"),
   )
 }
 

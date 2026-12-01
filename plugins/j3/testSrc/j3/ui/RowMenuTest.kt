@@ -13,12 +13,12 @@ class RowMenuTest {
     finishedAt = if (started) 10 else null, outcome = if (started) TurnOutcome.DONE else null,
   )
 
-  private fun texts(entries: List<RowMenuEntry>): List<String> = entries.map { (if (it.lineAbove) "| " else "") + it.text + if (it.sub.isEmpty()) "" else " ›" }
+  private fun texts(entries: List<RowMenuEntry>): List<String> = entries.map { (if (it.lineAbove) "| " else "") + it.text + if (it.sub.isEmpty() && !it.opens) "" else " ›" }
 
   @Test
   fun `the menu of a done thread is the board's, top to bottom`() {
     val menu = rowMenu(thread(), unread = false, scratch = false)
-    assertEquals(listOf("Rename…", "Pin", "Mark Unread", "Copy ›", "| Settle", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(menu))
+    assertEquals(listOf("Rename…", "Pin", "Mark Unread", "Colour label ›", "Copy ›", "| Settle", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(menu))
     assertEquals(listOf("Thread link", "Folder path", "Branch", "Agent session id"), menu.first { it.act == RowAct.COPY }.sub.map { it.text })
     assertEquals(listOf(RowAct.COPY_LINK, RowAct.COPY_FOLDER, RowAct.COPY_BRANCH, RowAct.COPY_SESSION), menu.first { it.act == RowAct.COPY }.sub.map { it.act })
   }
@@ -33,7 +33,7 @@ class RowMenuTest {
     val working = rowMenu(thread(ThreadState.WORKING), unread = false, scratch = false)
     assertEquals(emptyList<String>(), texts(working).filter { "Reopen" in it || "Settle" in it })
     // The line above the group of the thread's own steps stands above its first entry, whichever that is.
-    assertEquals("| New Thread on This Branch", texts(working)[4])
+    assertEquals("| New Thread on This Branch", texts(working)[5])
   }
 
   @Test

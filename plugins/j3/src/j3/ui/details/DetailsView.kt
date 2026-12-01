@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -67,6 +68,8 @@ class DetailsActions(
   /** Shows the line of the item with this key in the thread. */
   val showInThread: (String) -> Unit = {},
   val openTerminal: () -> Unit = {},
+  /** Opens the swatches of the colour labels for the thread. */
+  val pickLabel: () -> Unit = {},
   val showFolder: () -> Unit = {},
   val copyPath: () -> Unit = {},
   val runCommand: (CommandRow) -> Unit = {},
@@ -157,13 +160,18 @@ private fun Head(block: Block, beside: String?, onToggle: () -> Unit, right: @Co
 
 /** A grid of facts: the names in a column of 76, the values beside them. */
 @Composable
-private fun Facts(rows: List<FactRow>) {
+private fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     for (row in rows) {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(row.name, color = dim(), maxLines = 1, softWrap = false, modifier = Modifier.width(76.dp))
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // A fact that opens something is a button: the keys reach it, and it says what it is.
+        val press = row.action?.let { action ->
+          Modifier.semantics { role = androidx.compose.ui.semantics.Role.Button; contentDescription = "${row.name}: ${row.value}" }.clickable { onAction(action) }
+        } ?: Modifier
+        Row(Modifier.weight(1f).then(press), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
           row.dot?.let { Box(Modifier.size(8.dp).background(shadeColor(J3Palette.projects[it]), CircleShape)) }
+          j3.ui.labelColour(row.label, org.jetbrains.jewel.foundation.theme.JewelTheme.isDark)?.let { Box(Modifier.size(10.dp).background(it, CircleShape)) }
           val dimmed = dim()
           val value = buildAnnotatedString {
             when (row.style) {
@@ -582,7 +590,7 @@ fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsAction
             }) { UsageBody(usage) }
           }
           BlockId.SNAPSHOTS -> facts.snapshots?.let { snapshots -> BlockView(block, first, last, 6.dp, snapshots.rows.size.toString(), toggle) { SnapshotsBody(snapshots, actions) } }
-          BlockId.THREAD -> BlockView(block, first, last, 8.dp, null, toggle) { Facts(facts.thread) }
+          BlockId.THREAD -> BlockView(block, first, last, 8.dp, null, toggle) { Facts(facts.thread) { if (it == "label") actions.pickLabel() } }
           BlockId.PROJECT -> facts.project?.let { project ->
             BlockView(block, first, last, 8.dp, null, toggle, right = {
               Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

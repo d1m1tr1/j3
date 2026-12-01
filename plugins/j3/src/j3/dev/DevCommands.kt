@@ -6058,6 +6058,7 @@ internal class DevCommands : ProjectActivity {
         "palette-frame" -> p9PaletteFrame(project, command.removePrefix("palette-frame").trim())
         "palette-keys" -> p9PaletteKeys(project)
         "row-menu" -> p9RowMenu(project)
+        "labels" -> p9Labels(project)
         else -> "no such command"
       }
     }
@@ -6557,5 +6558,45 @@ internal class DevCommands : ProjectActivity {
   }
   catch (_: ReflectiveOperationException) {
     null
+  }
+
+  /**
+   * `p9 labels` (A.2, A.3): two threads of the dev repository get a colour label each, and the one that is not in
+   * front is marked unread. The window is drawn to `dev-frame-p9c-labels.png` and the swatches to
+   * `p9c-label-swatches.png`. The line says what the store keeps, what the rows of the list carry, how many tabs
+   * have a line under them, and what the Details window says of the label.
+   */
+  private suspend fun p9Labels(project: Project): String {
+    val (done, other) = p9cThreads(project) ?: return "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    val controller = project.service<j3.ui.ThreadsController>()
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(other), true)
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(done), true)
+    }
+    delay(800)
+    controller.setLabel(done, "Purple")
+    controller.setLabel(other, "green")
+    project.service<j3.ui.panel.ThreadPanelController>().markUnread(other)
+    delay(1500)
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Details")?.show() }
+    delay(1500)
+    val kept = listOf(done, other).map { sessions.store.get(it)?.label }
+    val rows = controller.state.value.groups.flatMap { it.rows }.filter { it.threadId == done || it.threadId == other }.map { "${it.label}${if (it.unread) "+unread" else ""}" }
+    val lines = withContext(Dispatchers.EDT) {
+      val splitters = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).splitters
+      project.service<j3.ui.chat.ThreadTabLines>().lines(splitters).map { "${it.first.width}x${it.first.height}" }
+    }
+    frame(project, "p9c-labels", quiet = true)
+    val popup = withContext(Dispatchers.EDT) { j3.ui.labelPopup("Purple") {}.also { it.showCenteredInCurrentWindow(project) } }
+    delay(900)
+    val picture = p9cDraw("label-swatches", withContext(Dispatchers.EDT) { popup.content })
+    withContext(Dispatchers.EDT) { popup.cancel() }
+    // The default takes the label off again.
+    controller.setLabel(other, null)
+    delay(800)
+    val off = sessions.store.get(other)?.label == null
+    controller.setLabel(other, "Green")
+    return "kept=$kept rows=$rows tabLines=$lines defaultTakesOff=$off pictures=dev-frame-p9c-labels.png,$picture"
   }
 }

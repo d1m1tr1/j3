@@ -97,6 +97,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         answer = { card, choice -> facts.threadId?.let { controller.answer(it, card.key, choice, card.revision) } },
         showInThread = { key -> threadId?.let { showInThread(project, it, key) } },
         openTerminal = controller.actions.openTerminal,
+        pickLabel = { facts.threadId?.let { project.service<j3.ui.ThreadsController>().pickLabel(it) } },
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },
         copyPath = { state?.folder?.let { copyText(it) } },
         runCommand = { row ->

@@ -214,6 +214,10 @@ data class ThreadRow(
   val checkMarks: List<Pair<String, String>> = emptyList(),
   /** What the row says under the pointer; empty for nothing. A settled thread that kept its worktree says why. */
   val tip: String = "",
+  /** The colour label of the thread, one of [LABELS]: a thin bar at the row's left edge. Null for none. */
+  val label: String? = null,
+  /** The row is drawn unread ([isUnread]): a dot before its title, and the title heavier. */
+  val unread: Boolean = false,
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -674,6 +678,7 @@ fun threadsPanelState(
         else -> ""
       },
       kind = kind,
+      label = labelNamed(thread.label),
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // How long the turn that waits has run.

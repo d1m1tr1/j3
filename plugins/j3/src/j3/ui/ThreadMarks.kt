@@ -64,3 +64,22 @@ fun <T> filterByMarks(threads: List<T>, filter: MarksFilter, marks: (T) -> Threa
     (filter.projects.isEmpty() || facts.projectPath in filter.projects) && (!byLabel || labelNamed(facts.label) in labels) && (!filter.unreadOnly || facts.unread)
   }
 }
+
+/** The colour of the label [name] for drawing, in the dark theme or the light one; null for no label. */
+fun labelColour(name: String?, dark: Boolean): androidx.compose.ui.graphics.Color? = labelArgb(name, dark)?.let { androidx.compose.ui.graphics.Color(it) }
+
+/** A row of swatches (board `RowMenu`): circles of [SWATCH] in a row, [SWATCH_GAP] apart, from [SWATCH_PAD] on. */
+const val SWATCH: Int = 16
+const val SWATCH_GAP: Int = 8
+const val SWATCH_PAD: Int = 10
+
+/** The label whose swatch holds the point [x] of the row, in the row's own units; null between two swatches and outside them. */
+fun swatchAt(x: Int): String? {
+  val from = x - SWATCH_PAD
+  val step = SWATCH + SWATCH_GAP
+  if (from < 0 || from >= LABELS.size * step) return null
+  return if (from % step < SWATCH) LABELS[from / step] else null
+}
+
+/** What the Details window says for the label [name]: its name, or `Default` for none. */
+fun labelSaid(name: String?): String = labelNamed(name) ?: "Default"

@@ -3,6 +3,8 @@ package j3.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -363,8 +365,15 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
   val oneLine = row.kind == RowKind.SETTLED
   val controls = rowControls(row.kind, hovered, row.selected)
   // Three lines that read as one block: the project and the status, the title alone, then the branch or what is more urgent.
+  // The colour label: a thin bar at the row's left edge, in the padding beside the words.
+  val bar = labelColour(row.label, JewelTheme.isDark)
   Column(
-    Modifier.fillMaxWidth().background(fill, shape).hoverable(source).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 8.dp),
+    Modifier.fillMaxWidth().background(fill, shape).hoverable(source)
+      .then(if (bar == null) Modifier else Modifier.semantics { stateDescription = "Label ${row.label}" }.drawBehind {
+        val inset = (if (oneLine) 4.dp else 6.dp).toPx()
+        drawRoundRect(bar, topLeft = Offset(2.dp.toPx(), inset), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height - 2 * inset), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+      })
+      .clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 8.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

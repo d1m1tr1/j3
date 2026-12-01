@@ -48,6 +48,8 @@ internal class ThreadFiles(private val project: Project) {
   fun refreshTitles() {
     val manager = FileEditorManager.getInstance(project)
     for (file in files.values) if (manager.isFileOpen(file)) manager.updateFilePresentation(file)
+    // The line of a thread's colour label under its tab follows the thread too.
+    com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) project.getService(ThreadTabLines::class.java).show() }, com.intellij.openapi.application.ModalityState.any())
   }
 }
 

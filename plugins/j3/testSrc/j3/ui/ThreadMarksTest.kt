@@ -85,4 +85,32 @@ class ThreadMarksTest {
     assertEquals(1_000, filterByMarks(many, MarksFilter(setOf("/w/p0", "/w/p8"), setOf("Red"), unreadOnly = true)) { it }.size)
     assertTrue((System.nanoTime() - began) / 1_000_000 < 3_000)
   }
+
+  @Test
+  fun `the colour a label is drawn in is the label's own, whole, and none for no label`() {
+    for (name in LABELS) for (dark in listOf(true, false)) {
+      val drawn = labelColour(name, dark)!!
+      assertEquals(androidx.compose.ui.graphics.Color(labelArgb(name, dark)!!), drawn, "$name dark=$dark")
+    }
+    assertNull(labelColour(null, dark = true))
+    assertNull(labelColour("Mauve", dark = false))
+    assertEquals("Purple", labelSaid(" purple"))
+    assertEquals("Default", labelSaid(null))
+    assertEquals("Default", labelSaid("Mauve"))
+  }
+
+  @Test
+  fun `a click on the row of swatches picks the swatch under it, and nothing between two`() {
+    assertNull(swatchAt(0))
+    assertNull(swatchAt(9))
+    assertEquals("Red", swatchAt(10))
+    assertEquals("Red", swatchAt(25))
+    assertNull(swatchAt(26))
+    assertNull(swatchAt(33))
+    assertEquals("Orange", swatchAt(34))
+    assertEquals("Pink", swatchAt(10 + 7 * 24 + 15))
+    assertNull(swatchAt(10 + 7 * 24 + 16))
+    assertNull(swatchAt(-5))
+    assertNull(swatchAt(100_000))
+  }
 }

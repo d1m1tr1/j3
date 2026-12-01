@@ -921,4 +921,23 @@ class ThreadStoreTest {
     assertEquals(updatedAt, store.get(id)!!.updatedAt)
     store.markSeen("gone", at = 1)
   }
+
+  @Test
+  fun `a colour label is kept with the thread, by its name, and taken off again`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    val updatedAt = store.get(id)!!.updatedAt
+    assertEquals(null, store.get(id)!!.label)
+    store.setLabel(id, " purple ")
+    assertEquals("Purple", store.get(id)!!.label)
+    assertEquals("Purple", ThreadStore().get(id)!!.label)
+    assertEquals(updatedAt, store.get(id)!!.updatedAt)
+    // A name that is no label takes the label off, as the default does.
+    store.setLabel(id, "Mauve")
+    assertEquals(null, store.get(id)!!.label)
+    store.setLabel(id, "Green")
+    store.setLabel(id, null)
+    assertEquals(null, ThreadStore().get(id)!!.label)
+    store.setLabel("gone", "Red")
+  }
 }

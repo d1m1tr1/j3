@@ -14,7 +14,11 @@ enum class RowAct {
 }
 
 /** One entry: what it does, its [text], whether a line stands above it ([lineAbove]), and the entries it opens ([sub]). */
-data class RowMenuEntry(val act: RowAct, val text: String, val lineAbove: Boolean = false, val sub: List<RowMenuEntry> = emptyList())
+data class RowMenuEntry(
+  val act: RowAct, val text: String, val lineAbove: Boolean = false, val sub: List<RowMenuEntry> = emptyList(),
+  /** The entry opens a list that is not made of entries (the swatches of the labels): it is drawn with the mark of one that opens. */
+  val opens: Boolean = false,
+)
 
 /** The link of the thread [id]: `j3://thread/<id>`. It names the thread and nothing else: no account, no machine, no folder. */
 fun threadLink(id: String): String = "$THREAD_LINK$id"
@@ -45,6 +49,7 @@ fun rowMenu(thread: J3Thread, unread: Boolean, scratch: Boolean): List<RowMenuEn
   out += if (thread.pinned) RowMenuEntry(RowAct.UNPIN, "Unpin") else RowMenuEntry(RowAct.PIN, "Pin")
   // Unread means "a finished turn not looked at": a thread that has finished none has nothing to mark.
   if (thread.finishedAt != null) out += if (unread) RowMenuEntry(RowAct.MARK_READ, "Mark Read") else RowMenuEntry(RowAct.MARK_UNREAD, "Mark Unread")
+  out += RowMenuEntry(RowAct.LABEL, "Colour label", opens = true)
   out += RowMenuEntry(RowAct.COPY, "Copy", sub = listOf(
     RowMenuEntry(RowAct.COPY_LINK, "Thread link"), RowMenuEntry(RowAct.COPY_FOLDER, "Folder path"), RowMenuEntry(RowAct.COPY_BRANCH, "Branch"), RowMenuEntry(RowAct.COPY_SESSION, "Agent session id"),
   ).filter { copyValue(if (scratch) thread.copy(branch = null) else thread, it.act) != null })

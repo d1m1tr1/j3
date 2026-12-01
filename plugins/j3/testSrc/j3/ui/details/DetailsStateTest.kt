@@ -414,10 +414,10 @@ class DetailsStateTest {
   @Test
   fun `the facts of the thread`() {
     val rows = threadRows(thread().copy(createdAt = 0), agentName = "Claude", turns = 3, nowMs = 3_600_000, zone = java.time.ZoneOffset.UTC, started = true)
-    assertEquals(listOf(FactRow("Agent", "Claude", "· Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 00:00", "· 3 turns"), FactRow("Label", "none", style = FactStyle.DIM)), rows)
+    assertEquals(listOf(FactRow("Agent", "Claude", "· Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 00:00", "· 3 turns"), FactRow("Label", "Default", style = FactStyle.DIM, action = "label")), rows)
     val planning = thread().copy(permissionMode = j3.permissions.PermissionMode.PLAN, modeBeforePlan = j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, modelId = null)
     val quiet = threadRows(planning, "Claude", 0, 0, java.time.ZoneOffset.UTC, started = false)
-    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Mode", "Auto-accept edits", "· Plan"), FactRow("Started", "not yet", style = FactStyle.DIM), FactRow("Label", "none", style = FactStyle.DIM)), quiet)
+    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Mode", "Auto-accept edits", "· Plan"), FactRow("Started", "not yet", style = FactStyle.DIM), FactRow("Label", "Default", style = FactStyle.DIM, action = "label")), quiet)
   }
 
   @Test
@@ -552,5 +552,11 @@ class DetailsStateTest {
     assertEquals(made, shownFacts(made, "a", "A", "/p/one"))
     // The thread was given another project since: the commands of the old one are not its commands.
     assertEquals(DetailsFacts(title = "A", threadId = "a"), shownFacts(made, "a", "A", "/p/two"))
+  }
+
+  @Test
+  fun `the label of the thread is a fact with its swatch, and a click on it opens the swatches`() {
+    val rows = threadRows(thread().copy(createdAt = 0, label = "purple"), agentName = "Claude", turns = 0, nowMs = 0, zone = java.time.ZoneOffset.UTC, started = false)
+    assertEquals(FactRow("Label", "Purple", label = "Purple", action = "label"), rows.last())
   }
 }
