@@ -81,7 +81,8 @@ fun installRefusal(descriptor: PluginFacts, platform: PlatformFacts): String? {
     if (to != null && compare(to, build, 0) < 0) return "It is built for another version of the platform: it needs $until or older, and j3 is built on $shown."
   }
   if (descriptor.requires.size > REQUIRES_READ) return "It requires more than j3 reads of a plugin."
-  val missing = descriptor.requires.filter { it.isNotBlank() && it !in platform.modules && it !in platform.plugins }.distinct()
+  if (descriptor.requires.any { it.isBlank() }) return "It says a requirement that cannot be read."
+  val missing = descriptor.requires.filter { it !in platform.modules && it !in platform.plugins }.distinct()
   if (missing.isEmpty()) return null
   if (missing.any { it in PAID_MODULES }) return REFUSED_PAID
   val first = lineOf(missing[0].take(500), 120)

@@ -74,7 +74,6 @@ class AgentFactsTest {
     assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "2.4.1", false), AgentState(true, "1.0", true, ""), home))
     assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude · not signed in", AgentDot.ATTENTION, configure), agentRowFacts(CliInfo(path, "2.4.1", false), AgentState(true, null, false, ""), home))
     assertEquals(AgentRowFacts("~/.local/bin/claude · sign-in not checked", AgentDot.READY, configure), agentRowFacts(CliInfo(path, null, true), AgentState(true, null, null, "x"), home))
-    assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude · The adapter was not found", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "2.4.1", false), AgentState(false, null, null, "The adapter was not found"), home))
     assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "2.4.1", false), null, home), "the handshake still runs")
     assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
     assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
@@ -106,5 +105,25 @@ class AgentFactsTest {
     assertSame(env, withProgram(env, null))
     assertSame(env, withProgram(env, dir.resolve("gone").toString()), "nothing is put on the PATH for a program that is gone")
     assertSame(env, withProgram(env, "relative/claude"))
+  }
+
+  @Test
+  fun `Codex on 6c87ccf - nothing a handshake or a program printed is shown but a version with a dot in it`(@TempDir dir: Path) {
+    val home = dir.toString()
+    val path = program(Files.createDirectories(dir.resolve("bin"))).toString()
+    val row = agentRowFacts(CliInfo(path, "2.4.1", false), AgentState(false, null, null, "Account: alice@example.com"), home)
+    assertEquals(AgentRowFacts("2.4.1 · ~/bin/claude · the adapter did not start", null, listOf(AgentButton.CONFIGURE)), row, "and it is not called ready")
+    assertEquals("the adapter did not start", signInPhrase(AgentState(false, null, null, "")))
+    assertNull(versionIn("Verification code: 123456"), "a number alone can be a code")
+    assertNull(versionIn("7"))
+    assertNull(versionIn(" ".repeat(4_091) + "1.2.3-secretvalue"), "a word that goes on past what is read is not a version")
+    assertNull(versionIn("x".repeat(4_090) + " 1.2.34"))
+    assertEquals("1.2.3", versionIn(" ".repeat(4_090) + "1.2.3"))
+    assertEquals("1.2.3", versionIn("v1.2.3,"))
+    assertEquals("2.4.1", versionIn("claude (2.4.1)"))
+    assertEquals("0.71.0", versionIn("codex-cli 0.71.0;"))
+    val odd = program(Files.createDirectories(dir.resolve("a:b"))).toString()
+    val env = mapOf("PATH" to "/usr/bin")
+    assertSame(env, withProgram(env, odd), "a folder that would be read as two entries is put on no PATH")
   }
 }

@@ -114,4 +114,12 @@ class SettingsAddedTest {
     assertTrue(odd.startsWith("a b — x y") && odd.length <= 400 && odd.none { it.isISOControl() })
     assertEquals(listOf("a b has no j3.json."), quickActionLines(ProjectActions(emptyList(), null), "a\nb"))
   }
+
+  @Test
+  fun `Codex on 6c87ccf - a repository at the top, and one among very many`() {
+    assertEquals("/trees is inside the repository /. Worktrees are made outside every project.", worktreeFolderProblem("/trees", "/home/u", listOf("/")) { true })
+    val many = List(30_000) { "/w/r$it" } + "/deep/repo"
+    assertEquals("/deep/repo/t is inside the repository /deep/repo. Worktrees are made outside every project.", worktreeFolderProblem("/deep/repo/t", "/home/u", many) { true })
+    assertNull(worktreeFolderProblem("/deep/trees", "/home/u", many) { true })
+  }
 }

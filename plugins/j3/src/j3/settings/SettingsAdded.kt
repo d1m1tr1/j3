@@ -54,7 +54,6 @@ fun offersTryAgain(before: SignedIn, now: SignedIn): Boolean = now == SignedIn.N
 
 const val WORKTREES_NOTE: String = "Both apply to worktrees made from now on. Existing worktrees and branches stay where they are."
 private const val PATH_MAX = 4_096
-private const val REPOSITORIES_READ = 10_000
 
 private fun normal(path: String): String? = try {
   if (path.length > PATH_MAX) null else Path.of(path).normalize().toString()
@@ -77,9 +76,9 @@ fun worktreeFolderProblem(text: String, home: String, repositories: List<String>
   rootProblem(trimmed)?.let { return it }
   val whole = if (trimmed.startsWith("~/")) home.trimEnd('/') + trimmed.substring(1) else trimmed
   val folder = normal(whole)?.takeIf { it.startsWith("/") } ?: return "This is not a path."
-  for (repository in repositories.take(REPOSITORIES_READ)) {
-    val root = normal(repository.trim())?.takeIf { it.startsWith("/") && it != "/" } ?: continue
-    if (folder == root || folder.startsWith("$root/")) return "${lineOf(folder, 300)} is inside the repository ${lineOf(root, 300)}. Worktrees are made outside every project."
+  for (repository in repositories) {
+    val root = normal(repository.trim())?.takeIf { it.startsWith("/") } ?: continue
+    if (folder == root || root == "/" || folder.startsWith("$root/")) return "${lineOf(folder, 300)} is inside the repository ${lineOf(root, 300)}. Worktrees are made outside every project."
   }
   val writable = try {
     canWrite(folder)

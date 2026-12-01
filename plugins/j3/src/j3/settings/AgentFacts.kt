@@ -27,8 +27,8 @@ fun cliName(agentId: String): String? = when (agentId) {
 private const val OUTPUT_READ = 4_096
 
 /**
- * The first word of what `<program> --version` printed that is a version (`2.4.1`, `0.71.0`, `2.12.1-beta.3`; a
- * leading `v` aside), else null. Only the first 4 KiB are looked at, and nothing else of the output is kept: a word
+ * The first word of what `<program> --version` printed that is a version with a dot in it (`2.4.1`, `0.71.0`,
+ * `2.12.1-beta.3`; a leading `v` and brackets or a comma around it aside), else null. Only the first 4 KiB are looked at, and nothing else of the output is kept: a word
  * alone could be a key.
  */
 fun versionIn(output: String): String? {
@@ -39,9 +39,10 @@ fun versionIn(output: String): String? {
     while (i < n && text[i].isWhitespace()) i++
     var end = i
     while (end < n && !text[end].isWhitespace()) end++
-    if (end > i && end - i <= 40) {
-      val word = text.substring(i, end).removePrefix("v")
-      if (VERSION.matches(word)) return word
+    // A word that goes on past what is read is not whole; a number alone can be a code, so a version has a dot.
+    if (end > i && end - i <= 40 && !(end == n && output.length > n)) {
+      val word = text.substring(i, end).trim('(', ')', ',', ';', ':').removePrefix("v")
+      if ('.' in word && VERSION.matches(word)) return word
     }
     i = end
   }
@@ -91,11 +92,16 @@ const val AGENT_CHECKING: String = "Checking…"
 const val SIGNED_IN: String = "signed in"
 const val NOT_SIGNED_IN: String = "not signed in"
 const val SIGN_IN_UNCHECKED: String = "sign-in not checked"
+const val ADAPTER_NOT_STARTED: String = "the adapter did not start"
 
-/** What the row says of the sign-in: one of three phrases, or the handshake's own line when it found no adapter. Never a name. Null while nothing is known. */
+/**
+ * What the row says of the sign-in: one of three phrases, or that the adapter did not start. Never a name, and
+ * never the handshake's own text: what it holds for an agent that did not start can be anything a program said
+ * (the Configure dialog may show it; the row does not). Null while nothing is known.
+ */
 fun signInPhrase(state: AgentState?): String? = when {
   state == null -> null
-  !state.found -> lineOf(state.detail.take(800), 200).ifEmpty { null }
+  !state.found -> ADAPTER_NOT_STARTED
   state.signedIn == true -> SIGNED_IN
   state.signedIn == false -> NOT_SIGNED_IN
   else -> SIGN_IN_UNCHECKED
@@ -116,7 +122,8 @@ fun agentRowFacts(cli: CliInfo?, state: AgentState?, home: String): AgentRowFact
   if (path == null) return AgentRowFacts("Not found on PATH", null, listOf(AgentButton.LOCATE, AgentButton.INSTALL))
   if (cli.located && programProblem(path) != null) return AgentRowFacts("Not found at ${shortPath(path, home)}", null, listOf(AgentButton.LOCATE, AgentButton.INSTALL))
   val line = listOfNotNull(cli.version?.takeIf { VERSION.matches(it) }, shortPath(path, home), signInPhrase(state)).joinToString(" · ")
-  return AgentRowFacts(line, if (state?.signedIn == false) AgentDot.ATTENTION else AgentDot.READY, listOf(AgentButton.CONFIGURE))
+  val status = if (state != null && !state.found) null else if (state?.signedIn == false) AgentDot.ATTENTION else AgentDot.READY
+  return AgentRowFacts(line, status, listOf(AgentButton.CONFIGURE))
 }
 
 /** The row of an agent the user added: its command, `Ready` when its program is there; else what is wrong with it. `Configure` and `Remove`. */
@@ -139,6 +146,8 @@ fun installPage(agentId: String): String? = when (agentId) {
 fun withProgram(env: Map<String, String>, located: String?): Map<String, String> {
   if (located == null || programProblem(located) != null) return env
   val folder = located.substringBeforeLast('/').ifEmpty { "/" }
+  // A folder with the separator in its name would be read as two entries, one of them not whole.
+  if (File.pathSeparator in folder) return env
   val path = env["PATH"]
   val rest = path?.split(File.pathSeparator)?.filter { it.isNotEmpty() && it != folder }.orEmpty()
   return env + ("PATH" to (listOf(folder) + rest).joinToString(File.pathSeparator))

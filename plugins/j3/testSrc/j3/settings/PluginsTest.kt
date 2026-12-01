@@ -68,4 +68,11 @@ class PluginsTest {
     assertTrue((System.nanoTime() - began) / 1_000_000 < 5_000)
     assertNull(installRefusal(plugin(since = "IU-253.1", until = "253.SNAPSHOT"), platform), "a product's letters before a build, and a build that is not numbered yet")
   }
+
+  @Test
+  fun `Codex on 6c87ccf - a requirement that says nothing is not passed over`() {
+    for (requires in listOf(listOf(""), listOf("com.intellij.modules.platform", "  "), listOf("\n"))) {
+      assertEquals("It says a requirement that cannot be read.", installRefusal(plugin(requires = requires), platform), "$requires")
+    }
+  }
 }
