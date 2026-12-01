@@ -362,3 +362,67 @@ fun notesNoLonger(held: Set<String>, gone: String): Set<String> {
   if (path.isEmpty()) return emptySet()
   return held.filterTo(LinkedHashSet()) { it == path || it.startsWith("$path/") }
 }
+
+/** How many names are tried for the text that is written beside the notes: `notes (yours).md`, `notes (yours) 2.md`, … */
+const val YOURS_NAMES = 99
+
+/** The [n]th name of the file that holds what the user typed, beside the notes. */
+fun yoursName(n: Int): String = if (n <= 1) "notes (yours).md" else "notes (yours) $n.md"
+
+/**
+ * Writes [bytes], what the user typed into the notes while the strip waited for an answer that never came, into a
+ * file of its own beside the notes in [folder], the thread's own folder: `notes (yours).md`, or with the first
+ * number whose name is free. Never over a file, and never through a link at that name: the file is made as a new
+ * one, in the folder that is held open and found to be the one its path leads to ([saveNotes] writes the notes the
+ * same way), for its owner alone. Nothing is written in a folder that is a link or no folder, where the system
+ * cannot hold a folder open, or for a text too large to be notes. The name that was written; null for nothing
+ * written. The notes themselves are not touched. Writes a file: at the close of the app, on whatever thread closes it.
+ */
+fun saveYours(folder: Path, bytes: ByteArray): String? {
+  if (bytes.size > NOTES_MAX_BYTES) return null
+  try {
+    if (Files.isSymbolicLink(folder)) return null
+    Files.newDirectoryStream(folder).use { opened ->
+      @Suppress("UNCHECKED_CAST") val held = opened as? java.nio.file.SecureDirectoryStream<Path> ?: return null
+      val key = held.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return null
+      val now = Files.readAttributes(folder, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      if (!now.isDirectory || now.fileKey() != key) return null
+      val closed = try { arrayOf<java.nio.file.attribute.FileAttribute<*>>(java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))) }
+                   catch (_: UnsupportedOperationException) { emptyArray() }
+      for (n in 1..YOURS_NAMES) {
+        val name = folder.fileSystem.getPath(yoursName(n))
+        val channel = try {
+          held.newByteChannel(name, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), *closed)
+        }
+        catch (_: FileAlreadyExistsException) {
+          continue
+        }
+        var written = false
+        try {
+          channel.use {
+            val left = java.nio.ByteBuffer.wrap(bytes)
+            while (left.hasRemaining()) it.write(left)
+          }
+          written = true
+          return name.toString()
+        }
+        finally {
+          // A file that does not hold all of the text is not left under that name.
+          if (!written) try { held.deleteFile(name) } catch (_: IOException) {}
+        }
+      }
+      return null
+    }
+  }
+  catch (_: IOException) {
+    return null
+  }
+}
+
+/**
+ * Whether the typed text of notes is written beside them when their window or the app closes: only while the strip
+ * waits for its answer ([waiting]) and the tab holds words the disk does not ([unsaved]); [text] is what those
+ * words are as a file, null for a text the file's encoding cannot say, which j3 does not write. Once for a text:
+ * [written] is what was last written beside these notes, so that the window closing and then the app write one file.
+ */
+fun writesYours(waiting: Boolean, unsaved: Boolean, text: NotesSeen?, written: NotesSeen?): Boolean = waiting && unsaved && text != null && text != written

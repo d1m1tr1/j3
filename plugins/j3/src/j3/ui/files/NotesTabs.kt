@@ -65,7 +65,8 @@ internal class NotesSaved(val saved: Boolean, val onUiThread: Boolean, val unsav
  * From the moment the text is taken until the platform has looked at the file, and while a strip is shown in an
  * open tab, a difference between a file and words in memory is settled for the words, with no question of the
  * platform's ([FileDocumentManager.overrideConflictResolution]). That holds for every file of the window for those
- * moments, and is given back when the notes are renamed, moved or deleted meanwhile ([noLonger]). Words typed while the text was being written stay unsaved, and go with the next leave. Left as it is: the
+ * moments, and is given back when the notes are renamed, moved or deleted meanwhile ([noLonger]). A window or an
+ * app that closes with a strip unanswered writes what was typed beside the notes ([keepTyped]). Words typed while the text was being written stay unsaved, and go with the next leave. Left as it is: the
  * platform's own save of notes that no save of j3's has looked at yet does not compare. j3 writes no word of its
  * own. Made when notes are first opened.
  */
@@ -145,6 +146,13 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
         if (application.isDispatchThread) paths.forEach(::noLonger) else application.invokeLater({ paths.forEach(::noLonger) }, com.intellij.openapi.application.ModalityState.any())
       }
     })
+    // The window or the app closes while a strip waits: what was typed is kept in a file of its own beside the notes.
+    com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(this).subscribe(com.intellij.openapi.project.ProjectManager.TOPIC, object : com.intellij.openapi.project.ProjectManagerListener {
+      override fun projectClosing(closing: Project) { if (closing === project) keepTyped() }
+    })
+    com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(this).subscribe(com.intellij.ide.AppLifecycleListener.TOPIC, object : com.intellij.ide.AppLifecycleListener {
+      override fun appWillBeClosed(isRestart: Boolean) = keepTyped()
+    })
   }
 
   override fun dispose() {}
@@ -159,6 +167,7 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
       held.remove(notes)?.let { com.intellij.openapi.util.Disposer.dispose(it) }
       asked.remove(notes)
       bases.remove(notes)
+      yours.remove(notes)
       if (project.isDisposed) continue
       val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(notes) ?: continue
       val manager = FileEditorManager.getInstance(project)
@@ -168,6 +177,34 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
 
   /** Whether the platform's own question is held back for the notes at [path]: for a dev command. On the UI thread. */
   internal fun holdsBack(path: String): Boolean = path in held
+
+  /** What was last written beside notes as the user's text ([keepTyped]), by the notes. */
+  private val yours = java.util.concurrent.ConcurrentHashMap<String, j3.threads.NotesSeen>()
+
+  /** The names of the files [keepTyped] wrote, newest last: for a dev command. */
+  internal val keptAs = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+  /**
+   * The window or the app closes. For each notes whose strip still waits, what the user typed is written into a
+   * file of its own beside them ([j3.threads.saveYours]: `notes (yours).md`, never over a file), once for a text
+   * ([j3.threads.writesYours]): the platform saves nothing of such notes, and the words would be gone with the
+   * tab. The notes stay the agent's. Written where it is called, which is the thread that closes: a text of notes
+   * is small, and nothing runs after a close.
+   */
+  internal fun keepTyped() {
+    val documents = FileDocumentManager.getInstance()
+    for (path in asked.toList()) {
+      val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(path)?.takeIf { it.isValid && isNotes(it) } ?: continue
+      val document = documents.getCachedDocument(file) ?: continue
+      val bytes = j3.threads.notesBytes(document.text, documents.getLineSeparator(file, null), file.charset, file.bom)
+      val seen = bytes?.let { j3.threads.notesSeenOf(it) }
+      if (!j3.threads.writesYours(waiting = true, unsaved = documents.isDocumentUnsaved(document), text = seen, written = yours[path]) || bytes == null || seen == null) continue
+      val folder = j3.checkpoints.jdkFileSystem().getPath(path).parent ?: continue
+      val name = j3.threads.saveYours(folder, bytes) ?: continue
+      yours[path] = seen
+      keptAs += name
+    }
+  }
 
   private fun isNotes(file: VirtualFile): Boolean = file.isInLocalFileSystem && file.name == NOTES_FILE && notesThread(file.path, threadsFolder() ?: return false) != null
 
@@ -216,6 +253,7 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
   /** On the UI thread: nothing is asked about [file] any more. */
   private fun settled(file: VirtualFile) {
     asked.remove(file.path)
+    yours.remove(file.path)
     held.remove(file.path)?.let { com.intellij.openapi.util.Disposer.dispose(it) }
     if (project.isDisposed) return
     val manager = FileEditorManager.getInstance(project)

@@ -6052,6 +6052,8 @@ internal class DevCommands : ProjectActivity {
     val line = try {
       when (name) {
         "notes" -> p9Notes(project)
+        "notes-gone" -> p9NotesGone(project)
+        "notes-close" -> p9NotesClose(project)
         else -> "no such command"
       }
     }
@@ -6140,5 +6142,81 @@ internal class DevCommands : ProjectActivity {
     val after = disk() == "## Decisions\n\n- the agent, a third time\n- typed fourth\n"
     frame(project, "p9a-notes-after", quiet = true)
     return "savedOnLeave=$plain agentsTextKept=$kept foundChanged=$found strips=$strips platformSaveHeld=$platformHeld askedOnce=$once keepMine=$mine askedAgain=$asked takeTheAgents=$theirs afterAReload=$after"
+  }
+
+  /** The notes of a new Replay thread of the dev repository in their tab, with the strip shown: a line typed, the file written as an agent would, the tab left and come back to. Null when it could not be set up. */
+  private suspend fun p9Conflict(project: Project, title: String): Triple<com.intellij.openapi.vfs.VirtualFile, java.nio.file.Path, suspend (String) -> Unit>? {
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, title)
+    val notes = sessions.store.notesFile(thread.id)
+    withContext(Dispatchers.IO) { j3.threads.makeNotes(notes.parent) }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    val documents = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+    controller.openNotes(thread.id)
+    delay(2000)
+    val file = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.takeIf { it.path == notes.toString() } } ?: return null
+    val type: suspend (String) -> Unit = { text ->
+      withContext(Dispatchers.EDT) {
+        documents.getDocument(file)?.let { document -> com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { document.insertString(document.textLength, text) } }
+      }
+    }
+    type("- typed by the user\n")
+    withContext(Dispatchers.IO) { Files.writeString(notes, "## Decisions\n\n- written by the agent\n") }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1800)
+    controller.openNotes(thread.id)
+    delay(2000)
+    return Triple(file, notes, type)
+  }
+
+  /**
+   * `p9 notes-gone` (N0b.3): the strip waits in the tab of a thread's notes, and the platform's own question is held
+   * back for them. The notes are renamed, as the platform renames a file: nothing is held back any more, the strip
+   * is gone and nothing waits for an answer. The line says each as yes or no.
+   */
+  private suspend fun p9NotesGone(project: Project): String {
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(devRepository()) }) return "not the dev repository, nothing was done"
+    val (file, notes, _) = p9Conflict(project, "Notes that are renamed") ?: return "the notes did not open"
+    val tabs = project.service<j3.ui.files.NotesTabs>()
+    val before = withContext(Dispatchers.EDT) { Triple(tabs.stripsOf(file), tabs.holdsBack(notes.toString()), tabs.waits(notes.toString())) }
+    withContext(Dispatchers.EDT) { com.intellij.openapi.application.runWriteAction { file.rename(this, "notes-was.md") } }
+    delay(1200)
+    val after = withContext(Dispatchers.EDT) { Triple(tabs.stripsOf(file), tabs.holdsBack(notes.toString()), tabs.waits(notes.toString())) }
+    // Put back and closed, so that nothing of it is left open for the next command.
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).closeFile(file)
+      com.intellij.openapi.application.runWriteAction { file.rename(this, j3.threads.NOTES_FILE) }
+    }
+    return "before[strips=${before.first} heldBack=${before.second} waits=${before.third}] renamed[strips=${after.first} heldBack=${after.second} waits=${after.third}]"
+  }
+
+  /**
+   * `p9 notes-close` (N0b.4): the strip waits and is not answered. What the close of the window does for it is
+   * called as the close calls it (the dev app itself is not closed): the typed text is in `notes (yours).md` beside
+   * the notes, the notes are the agent's still; called again it writes nothing; with more typed it writes the
+   * next name. The line says each as yes or no, and the names.
+   */
+  private suspend fun p9NotesClose(project: Project): String {
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(devRepository()) }) return "not the dev repository, nothing was done"
+    val (file, notes, type) = p9Conflict(project, "Notes at a close") ?: return "the notes did not open"
+    val tabs = project.service<j3.ui.files.NotesTabs>()
+    val strips = withContext(Dispatchers.EDT) { tabs.stripsOf(file) }
+    val names = tabs.keptAs.size
+    suspend fun close() = withContext(Dispatchers.EDT) { tabs.keepTyped() }
+    suspend fun beside() = withContext(Dispatchers.IO) { Files.list(notes.parent).use { all -> all.map { it.fileName.toString() }.filter { it.startsWith("notes (yours)") }.sorted().toList() } }
+    close()
+    val first = beside()
+    val holds = withContext(Dispatchers.IO) { first.size == 1 && Files.readString(notes.resolveSibling(first[0])).endsWith("- typed by the user\n") }
+    val agents = withContext(Dispatchers.IO) { Files.readString(notes) } == "## Decisions\n\n- written by the agent\n"
+    close()
+    val once = beside() == first
+    type("- and more\n")
+    close()
+    val second = beside()
+    // `Take the agent's`, so that nothing waits when the command ends.
+    withContext(Dispatchers.EDT) { tabs.takeFromDisk(file) }?.join()
+    delay(800)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(file) }
+    return "strips=$strips written=${tabs.keptAs.drop(names)} typedTextBeside=$holds notesStillTheAgents=$agents onceForAText=$once afterMoreTyped=$second stillWaits=${tabs.waits(notes.toString())}"
   }
 }

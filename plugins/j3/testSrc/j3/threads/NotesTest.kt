@@ -351,4 +351,58 @@ class NotesSaveIfSameTest {
     assertEquals(emptySet<String>(), notesNoLonger(held, "/home/threads/ab"))
     assertEquals(emptySet<String>(), notesNoLonger(held, ""))
   }
+
+  // --- N0b.4 ------------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `what was typed is written beside the notes under a name of its own, and never over a file`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("thread"))
+    Files.writeString(folder.resolve(NOTES_FILE), "the agent's")
+    assertEquals("notes (yours).md", saveYours(folder, "mine".toByteArray()))
+    assertEquals("mine", Files.readString(folder.resolve("notes (yours).md")))
+    // The notes are not touched.
+    assertEquals("the agent's", Files.readString(folder.resolve(NOTES_FILE)))
+    // A file of that name is there: the next name, and the first stays as it is.
+    assertEquals("notes (yours) 2.md", saveYours(folder, "mine again".toByteArray()))
+    assertEquals("mine", Files.readString(folder.resolve("notes (yours).md")))
+    assertEquals("mine again", Files.readString(folder.resolve("notes (yours) 2.md")))
+    // A link at the next name is a file of that name: nothing is written through it.
+    val outside = Files.writeString(tmp.resolve("outside.md"), "outside")
+    Files.createSymbolicLink(folder.resolve("notes (yours) 3.md"), outside)
+    assertEquals("notes (yours) 4.md", saveYours(folder, "third".toByteArray()))
+    assertEquals("outside", Files.readString(outside))
+    // Only its owner reads it, where the system says so.
+    try { assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(folder.resolve("notes (yours) 4.md")))) } catch (_: UnsupportedOperationException) {}
+    // No temporary file is left.
+    assertEquals(listOf("notes (yours) 2.md", "notes (yours) 3.md", "notes (yours) 4.md", "notes (yours).md", "notes.md"), Files.list(folder).use { all -> all.map { it.fileName.toString() }.sorted().toList() })
+  }
+
+  @Test
+  fun `nothing is written beside the notes through a linked folder, in no folder, or when every name is taken`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("thread"))
+    val link = Files.createSymbolicLink(tmp.resolve("link"), folder)
+    assertNull(saveYours(link, "mine".toByteArray()))
+    assertNull(saveYours(tmp.resolve("none"), "mine".toByteArray()))
+    assertEquals(0L, Files.list(folder).use { it.count() })
+    // Too large to be notes.
+    assertNull(saveYours(folder, ByteArray(NOTES_MAX_BYTES + 1)))
+    Files.writeString(folder.resolve("notes (yours).md"), "0")
+    for (n in 2..YOURS_NAMES) Files.writeString(folder.resolve("notes (yours) $n.md"), "0")
+    assertNull(saveYours(folder, "mine".toByteArray()))
+    assertEquals(YOURS_NAMES.toLong(), Files.list(folder).use { it.count() })
+  }
+
+  @Test
+  fun `the typed text is written beside the notes at a close only while the strip waits, and once for a text`() {
+    val text = notesSeenOf("mine".toByteArray())
+    assertTrue(writesYours(waiting = true, unsaved = true, text = text, written = null))
+    // The strip was answered, or nothing is typed that the disk does not hold.
+    assertFalse(writesYours(waiting = false, unsaved = true, text = text, written = null))
+    assertFalse(writesYours(waiting = true, unsaved = false, text = text, written = null))
+    // A text the file's encoding cannot say is not j3's to write.
+    assertFalse(writesYours(waiting = true, unsaved = true, text = null, written = null))
+    // The window closes and then the app: the same text is written once; other text since is written again.
+    assertFalse(writesYours(waiting = true, unsaved = true, text = text, written = text))
+    assertTrue(writesYours(waiting = true, unsaved = true, text = text, written = notesSeenOf("older".toByteArray())))
+  }
 }
