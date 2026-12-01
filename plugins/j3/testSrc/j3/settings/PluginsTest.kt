@@ -188,4 +188,23 @@ class PluginsTest {
     assertTrue(pluginBrowserAllowed(isPluginBrowser = true, marketplace = true))
     assertTrue(pluginBrowserAllowed(isPluginBrowser = false, marketplace = false))
   }
+
+  @Test
+  fun `Codex on 359966894b - a plugin jar is not held to one folder, a zip is`() {
+    assertNull(archiveProblem(listOf("META-INF/plugin.xml", "com/example/Plugin.class"), zip = false))
+    assertEquals(ARCHIVE_ROOT, archiveProblem(listOf("META-INF/plugin.xml", "com/example/Plugin.class")))
+    assertEquals(ARCHIVE_OUTSIDE, archiveProblem(listOf("META-INF/plugin.xml", "../x.class"), zip = false))
+  }
+
+  @Test
+  fun `Codex on 359966894b - every way to open a page by its object goes past j3's check of the plugin browser`() {
+    // By name: the test's compile path does not have the platform's options API.
+    val configurable = Class.forName("com.intellij.openapi.options.Configurable")
+    val asked = Class.forName("com.intellij.openapi.options.ShowSettingsUtil").methods
+      .filter { it.name == "editConfigurable" && it.parameterTypes.any { type -> configurable.isAssignableFrom(type) } }
+      .map { it.parameterTypes.toList() }
+    assertEquals(8, asked.size)
+    val own = Class.forName("j3.settings.J3ShowSettingsUtil").declaredMethods.filter { it.name == "editConfigurable" }.map { it.parameterTypes.toList() }
+    for (types in asked) assertTrue(types in own, types.joinToString { it.simpleName })
+  }
 }

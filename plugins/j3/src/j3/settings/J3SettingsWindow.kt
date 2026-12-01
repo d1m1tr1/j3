@@ -345,9 +345,15 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   }
 
   /** Why the folder cannot be the one worktrees are made in: no path, inside a project's repository, or not writable. */
-  private fun folderProblem(): String? = rootProblem(root.text) ?: worktreeFolderProblem(
-    root.text, System.getProperty("user.home"), repositories,
-  ) { folder -> folderWritable(java.nio.file.Path.of(folder)) }
+  private fun folderProblem(): String? {
+    rootProblem(root.text)?.let { return it }
+    val home = System.getProperty("user.home")
+    val written = root.text.trim().let { if (it.startsWith("~/")) home.trimEnd('/') + it.substring(1) else it }
+    // Compared where they really are: a link in the path must not lead into a repository.
+    return worktreeFolderProblem(resolvedFolder(written, ::realOrNull), home, repositories.map { resolvedFolder(it, ::realOrNull) }) { folder ->
+      folderWritable(java.nio.file.Path.of(folder))
+    }
+  }
 
   override fun problem(): String? = folderProblem() ?: branchPrefixProblem(prefix.text.ifBlank { DEFAULT_BRANCH_PREFIX })
 
@@ -363,6 +369,9 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
     deleted.isSelected = model.edited.cleanDeleted
   }
 }
+
+/** The real path of [path] when it is there, through its links; null when it is not, or cannot be read. */
+private fun realOrNull(path: String): String? = runCatching { java.nio.file.Path.of(path).toRealPath().toString() }.getOrNull()
 
 /** Whether j3 can make and write folders at [folder]: the folder itself, or the nearest one above it that is there. */
 private fun folderWritable(folder: java.nio.file.Path): Boolean {
@@ -630,6 +639,30 @@ internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
   }
 
   override fun editConfigurable(project: Project?, configurable: Configurable): Boolean = editConfigurable(project, configurable, null)
+
+  override fun <T : Configurable> editConfigurable(project: Project?, configurable: T, advancedInitialization: java.util.function.Consumer<in T>): Boolean {
+    if (!refusedBrowser(configurable)) return super.editConfigurable(project, configurable, advancedInitialization)
+    showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
+    return false
+  }
+
+  override fun editConfigurable(project: Project?, dimensionServiceKey: String, configurable: Configurable): Boolean {
+    if (!refusedBrowser(configurable)) return super.editConfigurable(project, dimensionServiceKey, configurable)
+    showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
+    return false
+  }
+
+  override fun editConfigurable(project: Project?, dimensionServiceKey: String, configurable: Configurable, showApplyButton: Boolean): Boolean {
+    if (!refusedBrowser(configurable)) return super.editConfigurable(project, dimensionServiceKey, configurable, showApplyButton)
+    showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
+    return false
+  }
+
+  override fun editConfigurable(parent: java.awt.Component, dimensionServiceKey: String, configurable: Configurable): Boolean {
+    if (!refusedBrowser(configurable)) return super.editConfigurable(parent, dimensionServiceKey, configurable)
+    showJ3Settings(null, SettingsPage.PLUGINS)
+    return false
+  }
 
   override fun editConfigurable(parent: java.awt.Component?, configurable: Configurable): Boolean = editConfigurable(parent, configurable, null)
 

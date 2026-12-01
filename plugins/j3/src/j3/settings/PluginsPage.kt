@@ -319,6 +319,8 @@ internal class J3PluginsConfigurable(private val project: Project? = null) : Sea
         if (PluginManagerCore.isDisabled(id)) PluginManagerCore.enablePlugin(id)
       }
       changes.installing.value = changes.installing.value.filter { it.id != facts.id } + facts
+      // Held as on too: an Apply of the page must not turn it off again.
+      set(model.edited.copy(disabled = model.edited.disabled - facts.id))
       LOG.info("j3 plugins: one plugin is installed at the next start")
     }
     catch (e: java.io.IOException) {
@@ -414,7 +416,7 @@ private fun readPlugin(file: Path): Pair<IdeaPluginDescriptor?, String?> {
   catch (_: java.io.IOException) {
     return null to NOT_A_PLUGIN
   }
-  archiveProblem(names)?.let { return null to it }
+  archiveProblem(names, zip = !file.fileName.toString().endsWith(".jar", ignoreCase = true))?.let { return null to it }
   val descriptor = try {
     com.intellij.ide.plugins.loadDescriptorFromArtifact(file, null)
   }

@@ -45,9 +45,11 @@ fun pluginBrowserAllowed(isPluginBrowser: Boolean, marketplace: Boolean): Boolea
 /**
  * Why the archive whose entries are named [entries] is refused before it is read; null when every entry stays in
  * the folder it is unpacked to. Refused: no file at all, and an entry that leaves the folder (`..` as a part, a
- * name from the top, a drive, a backslash that some systems take for a separator).
+ * name from the top, a drive, a backslash that some systems take for a separator). A [zip] is unpacked into one
+ * folder that replaces the plugin's folder of that name: all of it is in one folder with a plain name. A jar is
+ * copied as it is.
  */
-fun archiveProblem(entries: List<String>): String? {
+fun archiveProblem(entries: List<String>, zip: Boolean = true): String? {
   if (entries.size > ARCHIVE_ENTRIES_MAX) return ARCHIVE_TOO_LARGE
   var files = 0
   var root: String? = null
@@ -56,8 +58,10 @@ fun archiveProblem(entries: List<String>): String? {
     val parts = entry.split('/', '\\')
     if (parts.any { it == ".." }) return ARCHIVE_OUTSIDE
     // The platform replaces the folder named by the first part of the archive: it is one plain name for all of it.
-    if (parts.dropLastWhile { it.isEmpty() }.any { it == "." || it.isEmpty() }) return ARCHIVE_ROOT
-    if (root == null) root = parts[0] else if (parts[0] != root) return ARCHIVE_ROOT
+    if (zip) {
+      if (parts.dropLastWhile { it.isEmpty() }.any { it == "." || it.isEmpty() }) return ARCHIVE_ROOT
+      if (root == null) root = parts[0] else if (parts[0] != root) return ARCHIVE_ROOT
+    }
     if (!entry.endsWith("/")) files++
   }
   return if (files == 0) ARCHIVE_EMPTY else null

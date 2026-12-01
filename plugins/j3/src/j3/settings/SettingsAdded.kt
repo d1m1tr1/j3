@@ -89,6 +89,23 @@ fun worktreeFolderProblem(text: String, home: String, repositories: List<String>
   return if (writable) null else "j3 cannot write in ${lineOf(folder, 300)}."
 }
 
+/**
+ * Where [path] really is: the nearest folder of it that is there, as [realOf] finds it through its links, with the
+ * rest of the path after it. A path that is no whole path, or with nothing of it there, stays as written.
+ */
+fun resolvedFolder(path: String, realOf: (String) -> String?): String {
+  if (!path.startsWith("/")) return path
+  var at = path.trimEnd('/').ifEmpty { "/" }
+  var rest = ""
+  while (true) {
+    realOf(at)?.let { real -> return real.trimEnd('/') + rest }
+    val cut = at.lastIndexOf('/')
+    if (cut <= 0) return path
+    rest = at.substring(cut) + rest
+    at = at.substring(0, cut)
+  }
+}
+
 /** What the field shows: the chosen folder, or the [default] one with the [home] written `~` (`~/.j3/worktrees`). */
 fun worktreeFolderShown(text: String?, home: String, default: String): String = text?.trim()?.takeIf { it.isNotEmpty() }?.let { lineOf(it.take(2_000), 500) } ?: shortPath(default, home)
 

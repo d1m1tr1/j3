@@ -130,4 +130,13 @@ class SettingsAddedTest {
     assertEquals(null, branchPrefixSetting(" j3/ "))
     assertEquals("team/", branchPrefixSetting(" team/ "))
   }
+
+  @Test
+  fun `Codex on c5a2b99934 - a folder is compared where it really is, through any link in its path`() {
+    val real = mapOf("/work/trees" to "/work/repo/trees", "/work/repo" to "/work/repo", "/work" to "/work")
+    assertEquals("/work/repo/trees/new/x", resolvedFolder("/work/trees/new/x") { real[it] })
+    assertEquals("/work/repo/trees", resolvedFolder("/work/trees") { real[it] })
+    assertEquals("/elsewhere/a", resolvedFolder("/elsewhere/a") { null })
+    assertEquals("~/trees", resolvedFolder("~/trees") { null })
+  }
 }
