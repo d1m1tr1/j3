@@ -3904,6 +3904,8 @@ internal class DevCommands : ProjectActivity {
       when (name) {
         null -> frame(project, "new-thread-row")
         "place" -> frame(project, "place-chooser")
+        // The list of a select: the chosen row with its tick, the keys' row filled.
+        "project" -> frame(project, "p10b-select-list")
       }
       j3.ui.SelectsDev.open.value = null
       withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(project.service<ThreadFiles>().file(thread.id)) }
@@ -6586,7 +6588,9 @@ internal class DevCommands : ProjectActivity {
     frame(project, "p9c-labels", quiet = true)
     // The same picture under the name of part 9d: a row has one dot, the project's.
     withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve("dev-frame-p9c-labels.png"), J3Paths.home().resolve("p9d-labels.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-    val look = j3.ui.unreadLook(true).let { "dot=${it.dot} titleWeight=${it.titleWeight} timeAsText=${it.timeAsText}" }
+    // And under the name of part 10b: an unread row draws no state word of its own (C.5).
+    withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve("dev-frame-p9c-labels.png"), J3Paths.home().resolve("p10b-labels.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+    val look = j3.ui.unreadLook(true).let { "dot=${it.dot} titleWeight=${it.titleWeight} timeAsText=${it.timeAsText} stateWord='${j3.ui.rowStateWord(j3.ui.ThreadStatus.DONE_UNREAD)}'" }
     val popup = withContext(Dispatchers.EDT) { j3.ui.labelPopup("Purple") {}.also { it.showCenteredInCurrentWindow(project) } }
     delay(900)
     val picture = p9cDraw("label-swatches", withContext(Dispatchers.EDT) { popup.content })
@@ -6596,7 +6600,7 @@ internal class DevCommands : ProjectActivity {
     delay(800)
     val off = sessions.store.get(other)?.label == null
     controller.setLabel(other, "Green")
-    return "kept=$kept rows=$rows unreadLook[$look] tabLines=$lines defaultTakesOff=$off pictures=dev-frame-p9c-labels.png,p9d-labels.png,$picture"
+    return "kept=$kept rows=$rows unreadLook[$look] tabLines=$lines defaultTakesOff=$off pictures=dev-frame-p9c-labels.png,p9d-labels.png,p10b-labels.png,$picture"
   }
 
   /**
@@ -6843,6 +6847,11 @@ internal class DevCommands : ProjectActivity {
       if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
       else when (name) {
         "settings-frame" -> p10SettingsFrame(project, command.removePrefix("settings-frame").trim())
+        "files-tabs" -> p10FilesTabs(project)
+        "artifacts-tabs" -> p10ArtifactsTabs()
+        "palette-tabs" -> p10PaletteTabs(project)
+        "changes-tabs" -> p10ChangesTabs(project)
+        "project-menu" -> p9ProjectMenu(project, "p10b-project-menu.png")
         else -> "no such command"
       }
     }
@@ -6911,7 +6920,142 @@ internal class DevCommands : ProjectActivity {
    * row `Add Project…` under the keys, drawn to `p9d-project-menu.png`. The line says the rows (j3's own words and
    * counts; a project is said by its place in the list), where each row's words begin, and the list's own padding.
    */
-  private suspend fun p9ProjectMenu(project: Project): String {
+  /** A Swing [component] laid out at its preferred size (or [width] wide) and drawn twice the size to `<name>` in the dev home. On the UI thread only. */
+  private fun p10Draw(name: String, component: javax.swing.JComponent, width: Int? = null): String {
+    val size = component.preferredSize
+    component.setSize(width ?: size.width, size.height)
+    com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
+    val image = BufferedImage(component.width * 2, component.height * 2, BufferedImage.TYPE_INT_RGB)
+    val graphics = image.createGraphics()
+    graphics.scale(2.0, 2.0)
+    graphics.color = j3.ui.J3Colors.panel
+    graphics.fillRect(0, 0, component.width, component.height)
+    component.paint(graphics)
+    graphics.dispose()
+    ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
+    return name
+  }
+
+  /**
+   * `p10 files-tabs` (C.1, C.2): the switch of the Files window as the board `Filters` draws its option A, both
+   * states side by side in 330 px each (`p10b-files-tabs.png`), and the Files window itself when it is open
+   * (`dev-frame-p10b-files.png`). The line says the measures, what each tab is called, and what the window's row holds.
+   */
+  private suspend fun p10FilesTabs(project: Project): String {
+    val words = j3.ui.right.showTabs(14, false).map { it.second }
+    val (picture, names, height) = withContext(Dispatchers.EDT) {
+      fun card(picked: Int): javax.swing.JComponent = javax.swing.JPanel(java.awt.BorderLayout()).apply {
+        background = j3.ui.J3Colors.panel
+        border = com.intellij.util.ui.JBUI.Borders.customLine(j3.ui.J3Colors.line)
+        preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(330), com.intellij.util.ui.JBUI.scale(120))
+        add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
+          isOpaque = false
+          border = com.intellij.util.ui.JBUI.Borders.compound(com.intellij.util.ui.JBUI.Borders.customLineBottom(j3.ui.J3Colors.line), com.intellij.util.ui.JBUI.Borders.empty(6, 10))
+          add(j3.ui.J3Tabs {}.apply { show(words, picked) })
+        }, java.awt.BorderLayout.NORTH)
+      }
+      val sheet = javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, com.intellij.util.ui.JBUI.scale(14), com.intellij.util.ui.JBUI.scale(14))).apply {
+        background = j3.ui.J3Colors.panel
+        add(card(0))
+        add(card(1))
+      }
+      val one = j3.ui.J3Tabs {}.apply { show(words, 1) }
+      val context = one.accessibleContext
+      Triple(p10Draw("p10b-files-tabs.png", sheet), (0 until context.accessibleChildrenCount).map { context.getAccessibleChild(it).accessibleContext.let { tab -> tab.accessibleName + if (tab.accessibleStateSet.contains(javax.accessibility.AccessibleState.SELECTED)) "*" else "" } }, one.preferredSize.height)
+    }
+    val window = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Files")?.takeIf { it.isVisible }?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }?.describe()?.substringBefore(" roots=")
+    }
+    if (window != null) frame(project, "p10b-files", quiet = true)
+    return "look=${j3.ui.TABS_LOOK} rowHeight=$height tabs=$names window[${window ?: "not open"}] pictures=$picture${if (window != null) ",dev-frame-p10b-files.png" else ""}"
+  }
+
+  /** `p10 artifacts-tabs` (C.2): the Artifacts window of the board with `All` and with `Results` picked, one under the other (`p10b-artifacts-tabs.png`). The line says the tabs of each. */
+  private suspend fun p10ArtifactsTabs(): String {
+    val facts = j3.artifacts.ArtifactFacts(
+      "board", "Fix paste", notes = j3.artifacts.NotesFacts(4, 2, 6),
+      documents = listOf(j3.artifacts.FileFacts("docs/specs/2026-11-29-paste.md", "Paste images: design", 1)),
+      plans = listOf(j3.artifacts.FileFacts("docs/plans/2026-11-29-paste.md", "Paste images from the clipboard: plan", 2, approved = true)),
+      tests = listOf(j3.artifacts.TestFacts(2_639, 0, "./bazel.cmd test //plugins/j3:j3-tests_test", 4, 581)), checks = listOf(j3.artifacts.CheckFacts("Codex", 2, 5)),
+    )
+    val rows = j3.artifacts.artifactsOf(listOf(facts))
+    val here = j3.artifacts.ArtifactPlace.Thread("board", null)
+    val said = ArrayList<String>()
+    val image = withContext(Dispatchers.EDT) {
+      val all = StatesSheet.compose(400, 300, whole = true) { j3.ui.windows.ArtifactsContent(here, rows, null, {}, {}, {}) }
+      val results = StatesSheet.compose(400, 140, whole = true) { j3.ui.windows.ArtifactsContent(here, rows, j3.artifacts.ArtifactKind.RESULT, {}, {}, {}) }
+      // The tabs of the window, as it makes them: each named as a reader of the screen hears it.
+      val chips = j3.artifacts.artifactChips(rows)
+      for (kind in listOf(null, j3.artifacts.ArtifactKind.RESULT)) said += j3.artifacts.artifactTabs(chips).mapIndexed { at, word -> j3.ui.tabName(word) + if (chips[at].kind == kind) " *" else "" }.toString()
+      BufferedImage(all.width, all.height + results.height + 8, BufferedImage.TYPE_INT_RGB).also {
+        val graphics = it.createGraphics()
+        graphics.drawImage(all, 0, 0, null)
+        graphics.drawImage(results, 0, all.height + 8, null)
+        graphics.dispose()
+      }
+    }
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p10b-artifacts-tabs.png").toFile()) }
+    return "all=${said.getOrNull(0)} results=${said.getOrNull(1)} picture=p10b-artifacts-tabs.png"
+  }
+
+  /** `p10 palette-tabs` (C.2): the palette opened on `Files` with a word, its scopes as tabs (`p10b-palette-tabs.png`). The line says the tabs and the rows in counts. */
+  private suspend fun p10PaletteTabs(project: Project): String {
+    p9PaletteSetup(project) ?: return "not the dev repository, nothing was done"
+    val ask = j3.palette.PaletteAsk("paste", j3.palette.PaletteScope.FILES)
+    val model = p9Open(project, ask)
+    val tabs = j3.ui.TabsSeen.at["palette"].orEmpty()
+    val drawn = p9Draw("p10b")
+    if (drawn != "none") withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve(drawn), J3Paths.home().resolve("p10b-palette-tabs.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+    // The scope after Tab, as the field's key picks it.
+    model.scope(j3.palette.nextScope(ask.scope, forward = true))
+    delay(600)
+    val next = j3.ui.TabsSeen.at["palette"].orEmpty()
+    val line = "tabs=$tabs afterTab=$next ${p9Rows(model.shown.value.results)} picture=${if (drawn == "none") "none" else "p10b-palette-tabs.png"}"
+    withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPopup?.cancel() }
+    return line
+  }
+
+  /**
+   * `p10 changes-tabs` (C.3): the scopes of the header of Changes in each of their three forms, drawn alone
+   * (`p10b-changes-tabs.png`: tabs, the select with no outline, plain words for one scope), and the window itself
+   * made wide enough for the tabs, when a thread with a repository is in front (`dev-frame-p10b-changes.png`). The
+   * line says what the header draws at the width the window had, and at the wider one.
+   */
+  private suspend fun p10ChangesTabs(project: Project): String {
+    val labels = listOf("Since start", "This turn", "Uncommitted")
+    val picture = withContext(Dispatchers.EDT) {
+      fun scopes(control: j3.ui.Control, words: List<String>) = j3.ui.windows.HeaderScopes({}, {}).apply { show(words.map { j3.ui.TabWord(it) }, 0, words.first(), control, "Which changes are listed") }
+      val sheet = javax.swing.JPanel().apply {
+        layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+        background = j3.ui.J3Colors.panel
+        border = com.intellij.util.ui.JBUI.Borders.empty(10)
+        for (part in listOf(scopes(j3.ui.Control.TABS, labels), scopes(j3.ui.Control.SELECT, labels + "Branch vs main"), scopes(j3.ui.Control.TEXT, listOf("Uncommitted")))) {
+          add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, com.intellij.util.ui.JBUI.scale(8), com.intellij.util.ui.JBUI.scale(6))).apply {
+            isOpaque = false
+            alignmentX = java.awt.Component.LEFT_ALIGNMENT
+            add(com.intellij.ui.components.JBLabel("Changes").apply { font = com.intellij.util.ui.JBUI.Fonts.label().asBold() })
+            add(part)
+          })
+        }
+      }
+      p10Draw("p10b-changes-tabs.png", sheet, com.intellij.util.ui.JBUI.scale(420))
+    }
+    val window = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Changes") }
+    val tab = withContext(Dispatchers.EDT) { window?.takeIf { it.isVisible }?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) } }
+    if (tab == null || withContext(Dispatchers.EDT) { tab.scopeMenu() } == null) return "window[not open on a thread with a repository] picture=$picture"
+    suspend fun said() = withContext(Dispatchers.EDT) { "width=${tab.width} control=${tab.scopeControl().name.lowercase()} header=${tab.headerShown().name.lowercase()} drawn=${tab.scopeSaid()}" }
+    val narrow = said()
+    val was = withContext(Dispatchers.EDT) { tab.width }
+    withContext(Dispatchers.EDT) { (window as? com.intellij.openapi.wm.ex.ToolWindowEx)?.stretchWidth(com.intellij.util.ui.JBUI.scale(560) - was) }
+    delay(1800)
+    val wide = said()
+    frame(project, "p10b-changes", quiet = true)
+    withContext(Dispatchers.EDT) { (window as? com.intellij.openapi.wm.ex.ToolWindowEx)?.stretchWidth(was - tab.width) }
+    delay(600)
+    return "asItWas[$narrow] wide[$wide] pictures=$picture,dev-frame-p10b-changes.png"
+  }
+
+  private suspend fun p9ProjectMenu(project: Project, pictureName: String = "p9d-project-menu.png"): String {
     val repository = devRepository()
     if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
     val thread = p7lThread(project, "Project menu")
@@ -6955,12 +7099,16 @@ internal class DevCommands : ProjectActivity {
         graphics.scale(2.0, 2.0)
         drawn.paint(graphics)
         graphics.dispose()
-        ImageIO.write(image, "png", J3Paths.home().resolve("p9d-project-menu.png").toFile())
+        ImageIO.write(image, "png", J3Paths.home().resolve(pictureName).toFile())
         val projects = controller.projectChoices().size
         val said = texts.mapIndexed { index, text -> if (index < projects) "project${index + 1}(${((step.values[index] as? com.intellij.ui.popup.PopupFactoryImpl.ActionItem)?.action as? j3.ui.RowNote)?.note})" else text }
         val padding = list.insets.let { "${it.top},${it.left},${it.bottom},${it.right}" }
+        // C.4: the chosen project has a tick at its row's end and no ground; the one row with a ground is the keys' row.
+        fun cell(index: Int) = renderer.getListCellRendererComponent(list, list.model.getElementAt(index), index, index == at, false) as javax.swing.JComponent
+        val ticked = texts.indices.filter { index -> com.intellij.util.ui.UIUtil.uiTraverser(cell(index)).filter(javax.swing.JLabel::class.java).any { it.icon === com.intellij.icons.AllIcons.Actions.Checked } }
+        val chosen = j3.ui.popupRowsSaid(popup).withIndex().filter { it.value.startsWith("*") }.map { it.index }
         popup.cancel()
-        "rows=$said wordsBeginAt=$starts listPadding=$padding size=${drawn.width}x${drawn.height} renderer=${renderer.javaClass.simpleName} picture=p9d-project-menu.png"
+        "rows=$said chosenRows=$chosen tickAtEndOf=$ticked keysRow=$at wordsBeginAt=$starts listPadding=$padding size=${drawn.width}x${drawn.height} renderer=${renderer.javaClass.simpleName} picture=$pictureName"
       }
     }
     finally {
