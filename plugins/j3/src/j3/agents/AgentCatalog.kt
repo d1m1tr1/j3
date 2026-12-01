@@ -40,10 +40,11 @@ private const val CHECKED = "2026-12-01"
  *   named there.
  * - GitHub Copilot CLI: "`copilot --acp --stdio`" (stdio "the recommended setup for IDE integration"; "in public
  *   preview and subject to change"). Its sign-in is the `/login` command inside the program: no argv.
- * - Grok Build: "`grok agent stdio`" "runs Grok as an ACP agent over JSON-RPC on stdin/stdout"; "Run `grok login`
- *   first". The page is xAI's: docs.x.ai sends its readers there.
+ * - Grok Build: no command, by the user's word of 2026-12-01 ("Grok Build is not supported"), though its page
+ *   names `grok agent stdio`. Its row says it is not supported.
  * - Antigravity: "`agy acp [flags]`", registered as command `agy` with the argument `acp`; "Sign in once with an
- *   interactive `agy` session, or run `agy acp --login`".
+ *   interactive `agy` session, or run `agy acp --login`". Nice to have, so last; its command is still to be
+ *   confirmed by a real handshake on the user's machine.
  * - Cursor: no command. Every page of its documentation that was asked for on that day answered with a redirect
  *   to another vendor's pages, so nothing could be read from Cursor itself.
  * No page names a version that is needed.
@@ -66,7 +67,7 @@ val AGENT_CATALOG: List<AgentCatalogEntry> = listOf(
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server", CHECKED, null,
   ),
   AgentCatalogEntry(
-    "grok", "Grok Build", "K", 0xD6AE58, listOf(listOf("grok", "agent", "stdio")), listOf("grok", "login"),
+    "grok", "Grok Build", "K", 0xD6AE58, emptyList(), null,
     "https://docs.grok.com/build/overview", "https://docs.grok.com/build/cli/headless-scripting", CHECKED, null,
   ),
   AgentCatalogEntry(

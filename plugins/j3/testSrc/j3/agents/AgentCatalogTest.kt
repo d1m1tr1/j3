@@ -28,12 +28,12 @@ class AgentCatalogTest {
     assertEquals(
       mapOf(
         "opencode" to listOf(listOf("opencode", "acp")), "gemini" to listOf(listOf("gemini", "--acp")), "copilot" to listOf(listOf("copilot", "--acp", "--stdio")),
-        "grok" to listOf(listOf("grok", "agent", "stdio")), "antigravity" to listOf(listOf("agy", "acp")),
+        "antigravity" to listOf(listOf("agy", "acp")),
       ),
       AGENT_CATALOG.filter { it.commands.isNotEmpty() }.associate { it.id to it.commands },
     )
     assertEquals(
-      mapOf("opencode" to listOf("opencode", "auth", "login"), "grok" to listOf("grok", "login"), "antigravity" to listOf("agy", "acp", "--login")),
+      mapOf("opencode" to listOf("opencode", "auth", "login"), "antigravity" to listOf("agy", "acp", "--login")),
       AGENT_CATALOG.filter { it.loginCommand != null }.associate { it.id to it.loginCommand },
     )
     for (it in AGENT_CATALOG) {
@@ -69,6 +69,8 @@ class AgentCatalogTest {
     assertEquals(AgentRowState.Failed("did not answer as an agent does"), catalogState(opencode, "/x/opencode", AgentState(false, null, null, "did not answer as an agent does")))
     assertEquals(AgentRowState.NotSupported("2026-12-01"), catalogState(cursor, "/x/cursor-agent", AgentState(true, "1.0", true, "")))
     assertEquals(AgentRowState.NotSupported("2026-12-01"), catalogState(cursor, null, null))
+    assertEquals(AgentRowState.NotSupported("2026-12-01"), catalogState(entry("grok"), "/x/grok", AgentState(true, "1.0", true, "")), "the user's word: Grok Build is not supported")
+    assertEquals("antigravity", AGENT_CATALOG.filter { it.commands.isNotEmpty() }.last().id, "Antigravity, nice to have, comes last")
     assertEquals(AgentRowState.Ready("2.1.4"), catalogState(entry("claude"), "/x/claude", AgentState(true, "2.1.4", true, "")), "a built-in agent has j3's own way to start it")
   }
 
