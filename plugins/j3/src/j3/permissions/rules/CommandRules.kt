@@ -236,6 +236,12 @@ private fun read(command: String, depth: Int, into: Reading) {
   val scan = scanShell(command)
   if (!scan.followed) into.followed = false
   if (lowerAscii(command).contains(RULES_FILE)) into.namesRules = true
+  // A shell that takes no comments would run what stands after the mark: it is tried too, though whether it can be followed does not count.
+  if (depth < NESTED_MAX) for (comment in scan.comments) {
+    val before = into.followed
+    read(comment, depth + 1, into)
+    into.followed = before
+  }
   for (segment in scan.segments) {
     val words = segment.words
     val count = words.size
@@ -258,13 +264,13 @@ private fun read(command: String, depth: Int, into: Reading) {
     offsets[count] = joined.length
     var runsText = false
     for (k in 0 until count) if (lowerAscii(texts[k]).contains(RULES_FILE)) into.namesRules = true
+    // Git reads what to run from its environment too (`GIT_CONFIG_KEY_0=alias.p`, `GIT_CONFIG_PARAMETERS='…'`).
+    for (k in 0 until count) if (texts[k].startsWith("GIT_") && assignment(texts[k])) into.followed = false
     for (k in 0 until limit) {
       val word = words[k]
       val head = word.text
       // A word with white space in it is no program's name, and one that starts with `*` after the first is a file's (`ls *.kt`).
       if (head.isEmpty() || word.spaced || (k > 0 && head[0] == ANY_RUN)) continue
-      // Git reads what to run from its environment too (`GIT_CONFIG_KEY_0=alias.p`).
-      if (head.startsWith("GIT_") && assignment(head)) into.followed = false
       if (into.tried.size > TRIED_MAX) {
         into.followed = false
         break

@@ -421,4 +421,20 @@ class CommandRulesTest {
     assertEquals(RuleDecision.Ask, decideWithRules(PermissionMode.FULL_ACCESS, edit(repo.resolve("config.json").toString()), repo.toString()))
     assertEquals(RuleDecision.Answer("allow"), decideWithRules(PermissionMode.AUTO_ACCEPT_EDITS, edit(repo.resolve("a.txt").toString()), repo.toString()))
   }
+
+  @Test
+  fun `Codex on the last fix of the rules - a quote in a comment, a wildcard in a word no rule is kept for, git's environment in quotes`() {
+    assertEquals(RuleVerdict.Never("git push*"), verdict("# '\ngit push\n# '", never = push))
+    assertEquals(RuleVerdict.Never("git push"), verdict("# \"\ngit push\n# \"", never = listOf("git push")))
+    assertEquals(RuleVerdict.Never("git push*"), verdict("echo a # `\ngit push # `", never = push))
+    assertEquals(RuleVerdict.None, verdict("# it's fine\nls", never = push), "an open quote in a comment is none")
+    for ((command, rule) in listOf("git pus[h]" to "git*", "git pus?" to "git*", "git p*" to "git*", "gh pr creat?" to "gh*", "gh ap? user" to "gh*", "python3 -[c] pass" to "python3*", "node -? 0" to "node*")) {
+      assertEquals(RuleVerdict.None, verdict(command, allow = listOf(rule)), "$command under $rule")
+      assertNull(alwaysRule(command), command)
+    }
+    assertEquals(RuleVerdict.Allow("ls*"), verdict("ls *.kt", allow = listOf("ls*")))
+    assertEquals(RuleVerdict.Allow("git status*"), verdict("git status", allow = listOf("git status*")))
+    assertEquals(RuleVerdict.Ask(""), verdict("GIT_CONFIG_PARAMETERS=\"'alias.p=push' 'color.ui=false'\" git p", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("env 'GIT_CONFIG_PARAMETERS=a b' git p", never = push))
+  }
 }

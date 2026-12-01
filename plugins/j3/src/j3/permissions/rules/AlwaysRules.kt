@@ -35,6 +35,8 @@ fun noAllowRule(command: String): Boolean {
   val program = lowerAscii(programName(words[first]))
   if (program in NO_RULE_PROGRAMS) return true
   val args = words.subList(first + 1, words.size)
+  // Where the words after the program say what it does, one written with a wildcard may become any of them (`git pus?`).
+  if ((program == "git" || program == "gh" || program in INTERPRETERS) && scan.segments[0].words.any { it.wild }) return true
   if (program == "git") {
     val (subcommand, _) = gitCommandAt(words, first)
     return subcommand != first + 1 || lowerAscii(words.getOrElse(subcommand) { "" }) == "push"

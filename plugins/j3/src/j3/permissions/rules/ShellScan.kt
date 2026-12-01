@@ -21,8 +21,10 @@ internal class ShellSegment(val words: List<ShellWord>)
  * `|`, `&` and line breaks, and those inside `$(…)`, backticks and brackets — and whether all of it was followed
  * ([followed]). It was not when it holds a substitution (`$x`, `$(…)`, backticks: what they give is not known), a
  * here-document, a quote or bracket left open, a function, a control character, or more than j3 goes through.
+ * [comments] are the texts after a `#` that starts a word, each to the end of its line: no part of the command to most
+ * shells, and read apart, so that a quote in one opens nothing.
  */
-internal class ShellScan(val segments: List<ShellSegment>, val followed: Boolean)
+internal class ShellScan(val segments: List<ShellSegment>, val followed: Boolean, val comments: List<String> = emptyList())
 
 private class Level(val close: Char, val substitution: Boolean) {
   val words = ArrayList<ShellWord>()
@@ -43,6 +45,7 @@ internal fun scanShell(command: String): ShellScan {
   if (command.length > COMMAND_MAX) return ShellScan(emptyList(), false)
   val n = command.length
   val segments = ArrayList<ShellSegment>()
+  val comments = ArrayList<String>()
   var followed = true
   val levels = ArrayList<Level>()
   var level = Level(0.toChar(), false)
@@ -293,8 +296,15 @@ internal fun scanShell(command: String): ShellScan {
         }
       }
       '#' -> {
-        // At the start of a word the rest of the line is a comment to most shells: the command ends here. What follows is still read, as a command of its own, for a shell that takes no comments.
-        if (level.started) put(c) else endSegment()
+        // At the start of a word the rest of the line is a comment to most shells: the command ends here, and the line's rest is kept to be read apart.
+        if (level.started) put(c)
+        else {
+          endSegment()
+          var end = i + 1
+          while (end < n && command[end] != '\n' && command[end] != '\r') end++
+          if (end > i + 1 && comments.size < SEGMENTS_MAX) comments += command.substring(i + 1, end)
+          i = end - 1
+        }
       }
       else -> put(c)
     }
@@ -307,7 +317,7 @@ internal fun scanShell(command: String): ShellScan {
     levels.removeAt(levels.size - 1)
     level = levels[levels.size - 1]
   }
-  return ShellScan(segments, followed)
+  return ShellScan(segments, followed, comments)
 }
 
 /** [pattern] with `*` for any run of characters, everything else literal, against all of [text]: in time in proportion to the two, for the patterns people write. */
