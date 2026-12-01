@@ -45,6 +45,10 @@ fun showLabels(changed: Int?, hasThreadFiles: Boolean): List<Pair<FilesShow, Str
   if (hasThreadFiles) add(FilesShow.THREAD to FilesShow.THREAD.label)
 }
 
+/** The entries of the switch as tabs ([j3.ui.TabWord]): those of [showLabels], the count of Changed beside its word. */
+fun showTabs(changed: Int?, hasThreadFiles: Boolean): List<Pair<FilesShow, j3.ui.TabWord>> =
+  showLabels(changed, hasThreadFiles).map { (show, _) -> show to j3.ui.TabWord(show.label, changed.takeIf { show == FilesShow.CHANGED }) }
+
 /**
  * The paths among [paths] that [show] lists, in the order of [paths]. Changed: the added and the modified files
  * that are there. This thread: the files the thread [touched] that are there. A file that is gone has no row.

@@ -119,6 +119,16 @@ class FilesTabTest {
   }
 
   @Test
+  fun `the switch is a row of tabs - the count of Changed stands beside its word, not in it`() {
+    assertEquals(
+      listOf(FilesShow.ALL to j3.ui.TabWord("All"), FilesShow.CHANGED to j3.ui.TabWord("Changed", 18), FilesShow.THREAD to j3.ui.TabWord("This thread")),
+      showTabs(18, true),
+    )
+    assertEquals(listOf(FilesShow.ALL to j3.ui.TabWord("All"), FilesShow.CHANGED to j3.ui.TabWord("Changed", 0)), showTabs(0, false))
+    assertEquals(listOf(FilesShow.ALL to j3.ui.TabWord("All")), showTabs(null, false))
+  }
+
+  @Test
   fun `each Show value picks its paths from the same list`() {
     val paths = listOf("a.kt", "b.kt", "c.kt", "docs/d.md")
     val changes = listOf(change("b.kt", ChangeKind.MODIFIED), change("docs/d.md", ChangeKind.ADDED), change("gone.kt", ChangeKind.DELETED), change("new-but-gone.kt", ChangeKind.ADDED))

@@ -288,18 +288,14 @@ internal fun ArtifactsContent(place: ArtifactPlace, rows: List<ArtifactRow>?, ki
     val chips = artifactChips(rows)
     // A chip whose kind has no row any more is not there: the window then shows all.
     val chosen = kind?.takeIf { wanted -> chips.any { it.kind == wanted } }
-    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      for (chip in chips) {
-        val on = chip.kind == chosen
-        val shape = RoundedCornerShape(10.dp)
-        val ground = if (on) Modifier.background(shadeColor(J3Palette.selection), shape).border(1.dp, shadeColor(J3Palette.selection), shape) else Modifier.border(1.dp, shadeColor(CHIP_LINE), shape)
-        Text(
-          "${chip.label} ${chip.count}", fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, softWrap = false,
-          modifier = Modifier.clip(shape).then(ground).clickable(role = Role.RadioButton) { onKind(chip.kind) }
-            .semantics { contentDescription = "${chip.label}, ${chip.count}" + if (on) ", shown" else "" }.padding(horizontal = 8.dp, vertical = 1.dp),
-        )
-      }
-    }
+    // As the board `Filters` draws a switch: underlined tabs, 6 by 10 around the row, a line under it.
+    val line = shadeColor(J3Palette.line)
+    j3.ui.TabsRow(
+      j3.artifacts.artifactTabs(chips), chips.indexOfFirst { it.kind == chosen }, { at -> chips.getOrNull(at)?.let { onKind(it.kind) } },
+      Modifier.fillMaxWidth().drawBehind { drawRect(line, topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - 1.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx())) }
+        .padding(horizontal = 10.dp, vertical = 6.dp),
+      name = "artifacts",
+    )
     val named = namesThreads(place)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 2.dp, bottom = 6.dp)) {
       for (row in shownArtifacts(rows, chosen)) {

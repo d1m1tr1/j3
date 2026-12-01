@@ -172,9 +172,8 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
   Box {
     // The shortcut as the keymap has it now.
     val tip = remember { pickerTip(runCatching { com.intellij.openapi.keymap.KeymapUtil.getFirstKeyboardShortcutText("j3.ModelPicker") }.getOrNull()) }
-    // In the form of a new thread: who answers, in the outline of the accent, as the board draws it.
-    if (form) QuietButton(tip, onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) },
-                          line = shadeColor(J3Palette.accent), ground = shadeColor(J3Palette.markGround)) {
+    // In the form of a new thread: who answers, as a select whose list is not fixed is drawn: its value and a chevron, no outline.
+    if (form) QuietButton(tip, onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
       Text(pickerLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
       j3.ui.Chevron(colors.text.normal)
@@ -217,7 +216,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
 /**
  * The popup of the picker, as board 4 draws it: 300 wide, the sections Agent, Model and Effort under each other.
  * Every agent's row can be chosen; `set up…` at its right opens the Agents page. A list of models that was kept is
- * followed by a line that says so. The effort levels are pills in one row; with no levels the section is not drawn.
+ * followed by a line that says so. The effort levels are tabs in one row; with no levels the section is not drawn.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -288,16 +287,11 @@ internal fun PickerSections(
     // An agent with no levels has no section.
     if (state.efforts.isNotEmpty()) {
       PickerLabel("Effort")
-      FlowRow(Modifier.padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (choice in state.efforts) {
-          val chosen = choice.id == state.effortId
-          val pill = RoundedCornerShape(6.dp)
-          val ground = if (chosen) shadeColor(J3Palette.selection) else Color.Transparent
-          Text(choice.label, fontSize = 12.sp, maxLines = 1, softWrap = false, color = if (chosen) shadeColor(J3Palette.text) else shadeColor(J3Palette.soft),
-               modifier = Modifier.clip(pill).background(ground).border(1.dp, if (chosen) shadeColor(J3Palette.selection) else shadeColor(J3Palette.line), pill)
-                 .clickable(enabled = !chosen) { onEffort(choice.id) }.padding(horizontal = 8.dp, vertical = 1.dp))
-        }
-      }
+      // A short fixed set: the tabs of every switch of j3 (board `Filters`), all levels on show.
+      j3.ui.TabsRow(
+        state.efforts.map { j3.ui.TabWord(it.label) }, state.efforts.indexOfFirst { it.id == state.effortId }, { at -> state.efforts.getOrNull(at)?.let { onEffort(it.id) } },
+        Modifier.padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 6.dp), name = "effort",
+      )
     }
     if (seenAs != null) {
       val models = state.models.map { it.label + if (it.id == state.modelId) " ✓" else "" }

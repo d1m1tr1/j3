@@ -119,6 +119,9 @@ fun artifactChips(rows: List<ArtifactRow>): List<ArtifactChip> {
   return listOf(ArtifactChip(null, "All", rows.size)) + ArtifactKind.entries.filter { counts[it.ordinal] > 0 }.map { ArtifactChip(it, it.chip, counts[it.ordinal]) }
 }
 
+/** The [chips] as the tabs over the rows: each word with its count beside it. */
+fun artifactTabs(chips: List<ArtifactChip>): List<j3.ui.TabWord> = chips.map { j3.ui.TabWord(it.label, it.count) }
+
 /** The rows a chip leaves; all of them for `All` (null). */
 fun shownArtifacts(rows: List<ArtifactRow>, kind: ArtifactKind?): List<ArtifactRow> = if (kind == null) rows else rows.filter { it.kind == kind }
 

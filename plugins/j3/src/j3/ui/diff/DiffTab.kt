@@ -118,7 +118,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private var shortcuts: Map<String, String> = emptyMap()
   private val position = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont(); border = JBUI.Borders.emptyRight(8) }
   private val scopeChoice = HeaderChoice { showScopes(it) }.apply { toolTipText = "Which changes are compared" }
-  private val layoutPick = Segmented(DiffLayout.entries.map { it.label }) { pickLayout(DiffLayout.entries[it]) }.apply { toolTipText = "How the two sides are laid out" }
+  private val layoutPick = j3.ui.J3Tabs { pickLayout(DiffLayout.entries[it]) }.apply { show(DiffLayout.entries.map { j3.ui.TabWord(it.label, tip = "How the two sides are laid out") }, 0) }
   private val whitespace = OutlineButton("Ignore whitespace", small = true).apply {
     toolTipText = "Hide whitespace-only changes"
     addActionListener { ignoreWhitespace(!on) }

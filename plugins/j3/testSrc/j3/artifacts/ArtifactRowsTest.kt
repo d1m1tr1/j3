@@ -35,6 +35,8 @@ class ArtifactRowsTest {
     assertEquals("Nothing yet. Documents, plans, test and build results and checks of this thread appear here.", ARTIFACTS_EMPTY)
     assertEquals(emptyList<ArtifactRow>(), artifactsOf(emptyList()))
     assertEquals(listOf("All 0"), artifactChips(emptyList()).map { "${it.label} ${it.count}" })
+    // As tabs: the count beside its word.
+    assertEquals(listOf(j3.ui.TabWord("All", 5), j3.ui.TabWord("Documents", 1)), artifactTabs(artifactChips(rows)).take(2))
   }
 
   @Test

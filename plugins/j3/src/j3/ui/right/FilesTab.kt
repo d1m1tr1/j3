@@ -238,50 +238,6 @@ private class Dot(private val colour: java.awt.Color) : javax.swing.Icon {
   }
 }
 
-/** One entry of the switch over the tree, as the boards draw it: small words in a rounded outline, filled when it is the choice. */
-private class Pill(val show: FilesShow, onClick: (FilesShow) -> Unit) : JBLabel() {
-  var chosen = false
-    set(value) {
-      field = value
-      foreground = if (value) UIUtil.getLabelForeground() else J3Colors.soft
-      repaint()
-    }
-
-  init {
-    font = JBUI.Fonts.label(12f)
-    border = JBUI.Borders.empty(1, 9)
-    foreground = J3Colors.soft
-    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-    isFocusable = true
-    for (key in listOf(KeyEvent.VK_SPACE, KeyEvent.VK_ENTER)) registerKeyboardAction({ onClick(show) }, KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
-    addFocusListener(object : java.awt.event.FocusAdapter() {
-      override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
-      override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
-    })
-    addMouseListener(object : MouseAdapter() {
-      override fun mousePressed(e: MouseEvent) = onClick(show)
-    })
-  }
-
-  override fun paintComponent(g: Graphics) {
-    val g2 = g.create() as Graphics2D
-    try {
-      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      val arc = height
-      if (chosen) {
-        g2.color = J3Colors.selection
-        g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
-      }
-      g2.color = if (isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else if (chosen) J3Colors.selection else J3Colors.line
-      g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
-    }
-    finally {
-      g2.dispose()
-    }
-    super.paintComponent(g)
-  }
-}
-
 /**
  * The Files window: the switch All / Changed / This thread, and the files of where the user is as a tree: the
  * folder of the thread in front, else the folder of the project of the filter, else every project as a row of its own, each with the mark of its type and its name in the colour of what git says of it. The list is git's when
@@ -305,8 +261,12 @@ internal class FilesTab(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val filter = JBTextField().apply { emptyText.text = "Go to file" }
   private val filterRow = JPanel(BorderLayout()).apply { border = JBUI.Borders.empty(0, 8, 6, 8); add(filter, BorderLayout.CENTER); isVisible = false; isOpaque = false }
-  private val pills = FilesShow.entries.map { Pill(it) { show -> pick(show) } }
-  private val pillRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0)).apply { border = JBUI.Borders.empty(0, 6, 8, 10); isOpaque = false }
+  /** The entries of the switch that are on show, in the order of its tabs. */
+  private var shows: List<FilesShow> = emptyList()
+
+  /** The switch, as the board `Filters` draws it: underlined tabs, the count of Changed dim beside its word, 6 by 10 around the row and a line under it. */
+  private val tabs = j3.ui.J3Tabs { at -> shows.getOrNull(at)?.let { pick(it) } }
+  private val pillRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(J3Colors.line), JBUI.Borders.empty(6, 10)); isOpaque = false; add(tabs) }
   private val treeRoot = DefaultMutableTreeNode()
   private val model = DefaultTreeModel(treeRoot)
   private val tree = Tree(model).apply {
@@ -567,7 +527,7 @@ internal class FilesTab(
 
   /** A line for whoever checks the window without looking at it. */
   fun describe(): String {
-    val labels = pills.filter { it.isVisible }.map { it.text }
+    val labels = tabs.said()
     val drawn = (0 until minOf(tree.rowCount, 60)).mapNotNull { row ->
       when (val shown = (tree.getPathForRow(row).lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
         is Entry -> shown.node.let { node ->
@@ -608,10 +568,8 @@ internal class FilesTab(
       listed = null
       rows = null
       built = null
-      pillRow.removeAll()
-      for (pill in pills) pill.isVisible = false
-      pillRow.revalidate()
-      pillRow.repaint()
+      shows = emptyList()
+      tabs.show(emptyList(), -1)
       legend.isVisible = false
       filling = true
       try {
@@ -670,20 +628,11 @@ internal class FilesTab(
     }
     built = keys
     val one = root?.let { read[it.key] }
-    val labels = (if (one != null) showLabels(if (one.repository) changedCount(one.paths, changes(root!!)) else null, one.paths.any { it in one.touched }) else showLabels(null, false)).toMap()
+    val words = if (one != null) showTabs(if (one.repository) changedCount(one.paths, changes(root!!)) else null, one.paths.any { it in one.touched }) else showTabs(null, false)
     // A choice that has no entry any more is All again.
-    val shownAs = show.takeIf { it in labels } ?: FilesShow.ALL
-    pillRow.removeAll()
-    for (pill in pills) {
-      val label = labels[pill.show]
-      pill.isVisible = label != null
-      if (label != null) {
-        pill.text = label
-        pill.toolTipText = label
-        pill.chosen = pill.show == shownAs
-        pillRow.add(pill)
-      }
-    }
+    val shownAs = show.takeIf { wanted -> words.any { it.first == wanted } } ?: FilesShow.ALL
+    shows = words.map { it.first }
+    tabs.show(words.map { it.second }, shows.indexOf(shownAs))
     pillRow.revalidate()
     pillRow.repaint()
     legend.isVisible = one?.repository == true

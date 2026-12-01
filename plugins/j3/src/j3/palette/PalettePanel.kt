@@ -130,9 +130,10 @@ internal fun PalettePanel(model: PaletteModel, where: PaletteWhere, icon: (Palet
   val entries = shown.asked?.let { asked -> entriesOf(shown.results, emptyLine(asked, where, shown.results)) }.orEmpty()
   val current = shown.current
   Column(Modifier.fillMaxSize().background(shadeColor(J3Palette.panel))) {
-    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp).height(26.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-      for (scope in PaletteScope.entries) ScopeTab(scope.title, scope == ask.scope) { model.scope(scope); focus.requestFocus() }
-      Spacer(Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp).height(26.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      // The scopes as every switch of j3 is drawn (board `Filters`). Their keys are the field's: Tab and Shift+Tab.
+      j3.ui.TabsRow(PaletteScope.entries.map { j3.ui.TabWord(it.title) }, ask.scope.ordinal, { at -> model.scope(PaletteScope.entries[at]); focus.requestFocus() },
+                    Modifier.weight(1f).padding(start = 2.dp), keys = false, name = "palette")
       // With nothing in front every project is searched: the box says so, and cannot claim a narrowing that is not there.
       CheckboxRow(
         "All projects", checked = ask.allProjects || where.threadId == null, onCheckedChange = { model.allProjects(it); focus.requestFocus() }, enabled = where.threadId != null,
@@ -222,18 +223,6 @@ internal fun PalettePanel(model: PaletteModel, where: PaletteWhere, icon: (Palet
     }
   }
 }
-
-@Composable
-private fun ScopeTab(title: String, picked: Boolean, pick: () -> Unit) {
-  Text(
-    title, color = if (picked) Color.White else shadeColor(J3Palette.soft), fontSize = TEXT, lineHeight = TEXT_LINE, maxLines = 1,
-    modifier = Modifier.background(if (picked) shadeColor(TAB_PICKED) else Color.Transparent, RoundedCornerShape(6.dp))
-      .semantics { role = Role.Tab; selected = picked }.clickable(onClick = pick).padding(horizontal = 12.dp, vertical = 3.dp),
-  )
-}
-
-/** The ground of the picked scope tab, under white letters in both themes. */
-private val TAB_PICKED = Shade(0x3574F0, 0x2E436E)
 
 /** [text] with the places [marks] in amber and semibold, as the board marks a match. */
 @Composable
