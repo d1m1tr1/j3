@@ -810,7 +810,7 @@ internal class ThreadsController(private val project: Project, private val scope
       val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
       // Whether the branch is there; null when git could not be asked: the folder is no repository now, or the look failed.
       val exists = source.branch?.let { name ->
-        runCatching { WorktreeManager().let { git -> if (git.isRepository(folder)) git.branchExists(folder, name) else null } }.getOrNull()
+        runCatching { WorktreeManager().branchThere(folder, name) }.getOrNull()
       }
       val branch = source.branch?.takeIf { exists == true }
       // On this branch, and the branch is gone or not known: no thread is made on another one in its name, and the list's bar says why.

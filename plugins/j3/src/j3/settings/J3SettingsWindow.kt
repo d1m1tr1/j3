@@ -320,8 +320,12 @@ internal fun quickActionsOf(front: j3.threads.J3Thread?): QuickActionsShown {
   fun has(folder: String?) = folder != null && java.nio.file.Files.isRegularFile(java.nio.file.Path.of(folder, j3.actions.ProjectActions.FILE_NAME), java.nio.file.LinkOption.NOFOLLOW_LINKS)
   val folder = j3.ui.chat.commandsFolder(front.projectPath, front.worktreePath, has(front.worktreePath), has(front.projectPath))
   val name = front.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { front.projectPath }
+  val file = java.nio.file.Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
+  // A link in the file's place is not followed: what it leads to is not this project's file.
+  if (java.nio.file.Files.isSymbolicLink(file)) return QuickActionsShown(listOf("j3.json of ${j3.git.lineOf(name.take(400), 120)} is a link. j3 reads the file itself only."), null, folder, front)
   val actions = try {
-    j3.actions.ProjectActions.load(folder)
+    // Only a plain file is read: with none, the page says so.
+    if (has(folder)) j3.actions.ProjectActions.load(folder) else j3.actions.ProjectActions(emptyList(), null)
   }
   catch (_: Exception) {
     j3.actions.ProjectActions(emptyList(), "j3.json could not be read.")
@@ -347,10 +351,16 @@ internal class J3QuickActionsConfigurable(private val project: Project? = null, 
     val button = javax.swing.JButton("Open j3.json").apply { isVisible = false }
     var read: QuickActionsShown? = null
     button.addActionListener { read?.let { shown -> open?.invoke(shown) } }
+    // A long list scrolls; the button stays in sight under it.
+    val scroll = com.intellij.ui.components.JBScrollPane(javax.swing.JPanel(java.awt.BorderLayout()).apply { isOpaque = false; add(lines, java.awt.BorderLayout.NORTH) }).apply {
+      border = com.intellij.util.ui.JBUI.Borders.empty()
+      isOpaque = false
+      viewport.isOpaque = false
+    }
     val page = javax.swing.JPanel(java.awt.BorderLayout(0, com.intellij.util.ui.JBUI.scale(12))).apply {
       isOpaque = false
-      add(lines, java.awt.BorderLayout.NORTH)
-      add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(button) }, java.awt.BorderLayout.CENTER)
+      add(scroll, java.awt.BorderLayout.CENTER)
+      add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(button) }, java.awt.BorderLayout.SOUTH)
     }
     // The thread in front as the window knows it now; its file is read off the UI thread.
     val front = project?.takeIf { !it.isDisposed && J3Workspace.isWorkspace(it) }?.let { known ->

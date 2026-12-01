@@ -112,6 +112,21 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `a branch is there, is gone, or could not be looked up - a look that failed does not say gone`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    git(repo, "branch", "j3/kept")
+    assertEquals(true, manager.branchThere(repo.toString(), "j3/kept"))
+    assertEquals(false, manager.branchThere(repo.toString(), "j3/never"))
+    // A name that only matches as a pattern is no branch.
+    assertEquals(false, manager.branchThere(repo.toString(), "j3/*"))
+    // Git cannot be read: nobody knows.
+    manager.beforeGit = { _, args -> if ("for-each-ref" in args) j3.git.GitRun(false, ByteArray(0), "fatal: no answer") else null }
+    assertNull(manager.branchThere(repo.toString(), "j3/kept"))
+    manager.beforeGit = null
+    assertNull(manager.branchThere(home.resolve("no-such-folder").toString(), "j3/kept"))
+  }
+
+  @Test
   fun `a second thread with the same title gets a numbered worktree`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     manager.create(repo.toString(), "Add share links")

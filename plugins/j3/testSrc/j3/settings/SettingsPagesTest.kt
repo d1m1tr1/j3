@@ -359,4 +359,23 @@ class SettingsPagesTest {
       j3.welcome.WELCOME_FOOT,
     )
   }
+
+  @Test
+  fun `the quick actions are read from a plain j3_json alone - a link in its place is not followed`() = j3.withTempHome { home ->
+    val project = java.nio.file.Files.createDirectories(home.resolve("work/site"))
+    val elsewhere = java.nio.file.Files.createDirectories(home.resolve("elsewhere"))
+    java.nio.file.Files.writeString(elsewhere.resolve("j3.json"), """{"scripts":[{"name":"Other","command":"other-command"}]}""")
+    fun thread(folder: java.nio.file.Path) = j3.threads.J3Thread("t", "Title", folder.toString(), "replay", null, j3.threads.ThreadState.IDLE, null, 0, 0)
+    assertEquals(QuickActionsShown(listOf("site has no j3.json."), null), quickActionsOf(thread(project)).copy(folder = null, thread = null))
+    java.nio.file.Files.createSymbolicLink(project.resolve("j3.json"), elsewhere.resolve("j3.json"))
+    val linked = quickActionsOf(thread(project))
+    assertEquals(listOf("j3.json of site is a link. j3 reads the file itself only."), linked.lines)
+    assertNull(linked.file)
+    java.nio.file.Files.delete(project.resolve("j3.json"))
+    java.nio.file.Files.writeString(project.resolve("j3.json"), """{"scripts":[{"name":"Test","command":"npm test"}]}""")
+    val plain = quickActionsOf(thread(project))
+    assertEquals(listOf("Test \u2014 npm test"), plain.lines)
+    assertEquals(project.resolve("j3.json"), plain.file)
+    assertEquals(listOf("Open a thread of a project to see its quick actions."), quickActionsOf(null).lines)
+  }
 }

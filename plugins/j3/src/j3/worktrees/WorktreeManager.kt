@@ -223,6 +223,20 @@ class WorktreeManager(
     Files.isDirectory(Path.of(repository)) && isRepository(repository) && branchCommit(repository, branch) != null
 
   /**
+   * Whether [repository] has the local branch [branch]: true, false, or null when that could not be learned (the
+   * folder is no repository now, or git gave no answer). A look that failed never says the branch is gone.
+   */
+  fun branchThere(repository: String, branch: String): Boolean? {
+    if (branch.isEmpty()) return false
+    val folder = try { Files.isDirectory(Path.of(repository)) && isRepository(repository) } catch (_: Exception) { false }
+    if (!folder) return null
+    // The refs under that name are listed and the name is looked for among them as it is written: a name is never read as a pattern.
+    val listed = try { read(repository, "for-each-ref", "--format=%(refname)", "refs/heads/$branch") } catch (_: WorktreeException) { return null }
+    if (!listed.ok) return null
+    return listed.output.lines().any { it == "refs/heads/$branch" }
+  }
+
+  /**
    * Makes the worktree at [path] again, on its [branch], after its folder was deleted outside j3. Git still lists
    * the worktree that is gone, with the branch checked out in it: that one entry is overridden. No other entry is
    * touched: `git worktree prune` is not run, because it would also drop a worktree whose folder is only out of
