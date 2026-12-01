@@ -1,0 +1,254 @@
+package j3.workspaces
+
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+
+class WorkspaceStoreTest {
+  private fun projectsFile(home: Path, vararg paths: String) {
+    Files.createDirectories(home)
+    Files.writeString(home.resolve("projects.json"), paths.joinToString(",", "[", "]") { "\"$it\"" })
+  }
+
+  @Test
+  fun `a home of today reads as Default with every project, and nothing is written`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha", "/x/beta", "/x/gamma")
+    val store = WorkspaceStore(home)
+    assertEquals(listOf(Workspace(DEFAULT_ID, "Default", listOf("/x/alpha", "/x/beta", "/x/gamma"), null)), store.list())
+    assertEquals(DEFAULT_ID, store.current().id)
+    assertFalse(Files.exists(home.resolve("workspaces")))
+    assertFalse(Files.exists(home.resolve("workspace")))
+  }
+
+  @Test
+  fun `a created workspace is empty, has its own folder, and its record is the user's only`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha")
+    val store = WorkspaceStore(home)
+    val made = store.create(" Home ")
+    assertEquals(Workspace("home", "Home", emptyList(), null), made)
+    assertTrue(Files.isDirectory(home.resolve("workspaces/home")))
+    val record = home.resolve("workspaces/home/workspace.json")
+    assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(record)))
+    assertEquals(listOf(DEFAULT_ID, "home"), WorkspaceStore(home).list().map { it.id })
+    // Nothing is left of the writing.
+    assertEquals(listOf("workspace.json"), Files.list(home.resolve("workspaces/home")).use { s -> s.map { it.fileName.toString() }.toList() })
+  }
+
+  @Test
+  fun `a second workspace of the same name is refused, of a near name gets the next id`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    store.create("Home")
+    val refused = assertThrows(IllegalArgumentException::class.java) { store.create("HOME") }
+    assertEquals("There is already a workspace named Home.", refused.message)
+    assertEquals("home-2", store.create("Home!").id)
+    assertThrows(IllegalArgumentException::class.java) { store.create("default") }
+  }
+
+  @Test
+  fun `rename, add and remove a project, and the record keeps them`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    val id = store.create("Home").id
+    assertTrue(store.rename(id, "Home stuff"))
+    assertTrue(store.addProject(id, "/x/beta/"))
+    assertTrue(store.addProject(id, "/x/gamma"))
+    assertFalse(store.addProject(id, "/x/beta"))
+    assertTrue(store.removeProject(id, "/x/gamma/"))
+    assertFalse(store.removeProject(id, "/x/gamma"))
+    assertEquals(Workspace(id, "Home stuff", listOf("/x/beta"), null), WorkspaceStore(home).list().single { it.id == id })
+    assertFalse(store.rename("nope", "Other"))
+    assertFalse(store.addProject("nope", "/x/beta"))
+  }
+
+  @Test
+  fun `Default is written beside the other records, never into the internal folder`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha", "/x/beta")
+    val store = WorkspaceStore(home)
+    assertTrue(store.removeProject(DEFAULT_ID, "/x/alpha"))
+    assertTrue(Files.isRegularFile(home.resolve("workspaces/default.json")))
+    assertFalse(Files.exists(home.resolve("workspace")))
+    assertEquals(listOf("/x/beta"), WorkspaceStore(home).list().single { it.id == DEFAULT_ID }.projects)
+  }
+
+  @Test
+  fun `remove of a project leaves projects json untouched`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha", "/x/beta")
+    val before = Files.readString(home.resolve("projects.json"))
+    val store = WorkspaceStore(home)
+    assertTrue(store.removeProject(DEFAULT_ID, "/x/alpha"))
+    val id = store.create("Home").id
+    store.addProject(id, "/x/beta")
+    store.removeProject(id, "/x/beta")
+    assertEquals(before, Files.readString(home.resolve("projects.json")))
+  }
+
+  @Test
+  fun `the j3 home or a folder in it is never a project of a workspace`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    val id = store.create("Home").id
+    assertFalse(store.addProject(id, home.toString()))
+    assertFalse(store.addProject(id, home.resolve("scratch/one").toString()))
+    assertFalse(store.addProject(id, "relative/path"))
+    // A record that names it anyway is read without it.
+    Files.writeString(home.resolve("workspaces/home/workspace.json"), """{"id":"home","name":"Home","projects":["$home","/x/beta"]}""")
+    assertEquals(listOf("/x/beta"), store.list().single { it.id == id }.projects)
+  }
+
+  @Test
+  fun `a project folder that is gone stays in the record`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    val id = store.create("Home").id
+    assertTrue(store.addProject(id, home.resolveSibling("no-such-folder-of-j3").toString()))
+    assertEquals(1, store.list().single { it.id == id }.projects.size)
+  }
+
+  @Test
+  fun `a broken record is read as absent and not overwritten`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    store.create("Home")
+    val record = home.resolve("workspaces/home/workspace.json")
+    Files.writeString(record, "not json")
+    assertEquals(listOf(DEFAULT_ID), store.list().map { it.id })
+    assertFalse(store.rename("home", "Other"))
+    assertFalse(store.addProject("home", "/x/beta"))
+    assertFalse(store.touch("home", 5))
+    assertFalse(store.delete("home"))
+    // Its folder is still taken.
+    assertEquals("home-2", store.create("Home").id)
+    assertEquals("not json", Files.readString(record))
+  }
+
+  @Test
+  fun `a record over 1 MB is read as absent and not overwritten`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    store.create("Home")
+    val record = home.resolve("workspaces/home/workspace.json")
+    val big = """{"id":"home","name":"Home","projects":["/x/${"b".repeat(1_100_000)}"]}"""
+    Files.writeString(record, big)
+    assertEquals(listOf(DEFAULT_ID), store.list().map { it.id })
+    assertFalse(store.addProject("home", "/x/beta"))
+    assertEquals(big.length.toLong(), Files.size(record))
+  }
+
+  @Test
+  fun `a broken Default record reads as the migration and is not overwritten`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha")
+    Files.createDirectories(home.resolve("workspaces"))
+    Files.writeString(home.resolve("workspaces/default.json"), "{")
+    val store = WorkspaceStore(home)
+    assertEquals(listOf(Workspace(DEFAULT_ID, "Default", listOf("/x/alpha"), null)), store.list())
+    assertFalse(store.touch(DEFAULT_ID, 5))
+    assertFalse(store.rename(DEFAULT_ID, "Main"))
+    assertEquals("{", Files.readString(home.resolve("workspaces/default.json")))
+  }
+
+  @Test
+  fun `a record whose id is not its folder's, or in a folder that is a link, is not read`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    store.create("Home")
+    Files.writeString(home.resolve("workspaces/home/workspace.json"), """{"id":"../x","name":"Home","projects":[]}""")
+    val outside = Files.createTempDirectory("j3-outside")
+    try {
+      Files.writeString(outside.resolve("workspace.json"), """{"id":"away","name":"Away","projects":[]}""")
+      Files.createSymbolicLink(home.resolve("workspaces/away"), outside)
+      Files.createDirectories(home.resolve("workspaces/Bad Id"))
+      Files.writeString(home.resolve("workspaces/Bad Id/workspace.json"), """{"id":"Bad Id","name":"Bad","projects":[]}""")
+      assertEquals(listOf(DEFAULT_ID), store.list().map { it.id })
+      assertFalse(store.delete("away"))
+      assertTrue(Files.exists(outside.resolve("workspace.json")))
+    }
+    finally {
+      Files.deleteIfExists(home.resolve("workspaces/away"))
+      Files.deleteIfExists(outside.resolve("workspace.json"))
+      Files.deleteIfExists(outside)
+    }
+  }
+
+  @Test
+  fun `a workspaces folder that is a link is neither read nor written`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha")
+    val outside = Files.createTempDirectory("j3-outside")
+    try {
+      Files.createDirectories(outside.resolve("away"))
+      Files.writeString(outside.resolve("away/workspace.json"), """{"id":"away","name":"Away","projects":[]}""")
+      Files.createSymbolicLink(home.resolve("workspaces"), outside)
+      val store = WorkspaceStore(home)
+      assertEquals(listOf(DEFAULT_ID), store.list().map { it.id })
+      assertFalse(store.touch(DEFAULT_ID, 5))
+      assertThrows(IllegalStateException::class.java) { store.create("Home") }
+      assertFalse(store.delete("away"))
+      assertEquals(listOf("away"), Files.list(outside).use { s -> s.map { it.fileName.toString() }.toList() })
+    }
+    finally {
+      Files.deleteIfExists(home.resolve("workspaces"))
+      Files.deleteIfExists(outside.resolve("away/workspace.json"))
+      Files.deleteIfExists(outside.resolve("away"))
+      Files.deleteIfExists(outside)
+    }
+  }
+
+  @Test
+  fun `delete of Default is refused`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha")
+    val store = WorkspaceStore(home)
+    assertFalse(store.delete(DEFAULT_ID))
+    assertEquals(listOf(DEFAULT_ID), store.list().map { it.id })
+    assertFalse(store.delete("../workspace"))
+  }
+
+  @Test
+  fun `delete takes the record and the internal folder, never a project folder`() = withTempHome { home ->
+    val project = Files.createDirectories(home.resolveSibling(home.fileName.toString() + "-project"))
+    try {
+      val store = WorkspaceStore(home)
+      val id = store.create("Home").id
+      store.addProject(id, project.toString())
+      // What the platform keeps of the window, and a link to the project inside the internal folder.
+      Files.createDirectories(home.resolve("workspaces/home/.idea"))
+      Files.writeString(home.resolve("workspaces/home/.idea/workspace.xml"), "<project/>")
+      Files.createSymbolicLink(home.resolve("workspaces/home/link"), project)
+      Files.writeString(project.resolve("keep.txt"), "kept")
+      assertTrue(store.delete(id))
+      assertFalse(Files.exists(home.resolve("workspaces/home")))
+      assertEquals("kept", Files.readString(project.resolve("keep.txt")))
+      assertEquals(listOf(DEFAULT_ID), store.list().map { it.id })
+    }
+    finally {
+      Files.deleteIfExists(project.resolve("keep.txt"))
+      Files.deleteIfExists(project)
+    }
+  }
+
+  @Test
+  fun `the current workspace is the one used last, else Default`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    assertEquals(DEFAULT_ID, store.current().id)
+    val home2 = store.create("Home").id
+    val work = store.create("Work").id
+    assertTrue(store.touch(work, 10))
+    assertTrue(store.touch(home2, 20))
+    assertEquals(home2, store.current().id)
+    assertEquals(20L, store.list().single { it.id == home2 }.lastUsed)
+    assertTrue(store.setCurrent(work))
+    assertEquals(work, WorkspaceStore(home).current().id)
+    assertTrue(store.delete(work))
+    assertEquals(home2, store.current().id)
+    assertFalse(store.setCurrent("gone"))
+  }
+
+  @Test
+  fun `a workspace can be created empty and named for the menu`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    val made = store.create("Weekend")
+    assertTrue(store.setCurrent(made.id))
+    assertEquals("Weekend", store.current().name)
+    assertTrue(store.current().projects.isEmpty())
+    assertNull(store.list().single { it.id == DEFAULT_ID }.lastUsed)
+  }
+}

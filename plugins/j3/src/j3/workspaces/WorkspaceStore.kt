@@ -1,0 +1,217 @@
+package j3.workspaces
+
+import j3.projects.J3Projects
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermissions
+
+@Serializable
+private data class Record(val id: String, val name: String, val projects: List<String> = emptyList(), val lastUsed: Long? = null)
+
+private val FORMAT = Json { ignoreUnknownKeys = true }
+
+/** A record larger than this is not read: j3 never writes one. */
+private const val RECORD_MAX = 1L shl 20
+
+private const val RECORD = "workspace.json"
+
+/** What a record file held. */
+private sealed interface Read {
+  data object Missing : Read
+  /** There, but not readable as a record of its folder: read as absent, and never written over. */
+  data object Broken : Read
+  data class Ok(val workspace: Workspace) : Read
+}
+
+/**
+ * The workspaces of the j3 home [home]. A workspace's record is `home/workspaces/<id>/workspace.json`, in the folder
+ * that is its internal project; [DEFAULT_ID]'s is `home/workspaces/default.json`, so nothing is written into
+ * `home/workspace`. Until Default's record is first written it is [migrated] from [projects] (`projects.json`, which
+ * this store only reads). Records are written whole through a temporary file and an atomic move, readable by the user
+ * alone. A record that is broken, over 1 MB, of another id than its folder's, or reached through a link is read as
+ * absent and never written over. A project folder in the j3 home is never one of a workspace's projects.
+ */
+class WorkspaceStore(
+  private val home: Path,
+  private val projects: () -> List<String> = { J3Projects(home.resolve("projects.json")).list() },
+) {
+  private val lock = LOCK
+  private val workspaces: Path = home.resolve("workspaces")
+
+  /** Every workspace: Default first, then the others by name. */
+  fun list(): List<Workspace> = synchronized(lock) {
+    val others = entries().mapNotNull { (read(it.resolve(RECORD), it.fileName.toString()) as? Read.Ok)?.workspace }
+    listOf(default()) + others.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+  }
+
+  /** The workspace used last; Default when none was used yet. */
+  fun current(): Workspace = list().filter { it.lastUsed != null }.maxByOrNull { it.lastUsed!! } ?: default()
+
+  /** Makes [id] the workspace used last. False when there is no such workspace, or its record cannot be written. */
+  fun setCurrent(id: String): Boolean = touch(id, System.currentTimeMillis())
+
+  /**
+   * Makes a workspace named [name] with no project, its folder and its record. [IllegalArgumentException] with the
+   * words to show when the name is not one ([nameProblem]).
+   */
+  fun create(name: String): Workspace = synchronized(lock) {
+    nameProblem(name, list().map { it.name })?.let { throw IllegalArgumentException(it) }
+    check(!Files.isSymbolicLink(workspaces)) { "the workspaces folder is a link" }
+    Files.createDirectories(workspaces)
+    // Every name in the folder is taken, broken records too: their folders are not reused.
+    val taken = HashSet(names()).apply { add(DEFAULT_ID) }
+    var id = workspaceId(name.trim(), taken)
+    // A folder made meanwhile by another process takes its id too.
+    while (!madeFolder(id)) {
+      taken.add(id)
+      id = workspaceId(name.trim(), taken)
+    }
+    val made = Workspace(id, name.trim(), emptyList(), null)
+    write(workspaces.resolve(id).resolve(RECORD), made)
+    made
+  }
+
+  private fun madeFolder(id: String): Boolean = try {
+    Files.createDirectory(workspaces.resolve(id), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+    true
+  }
+  catch (_: FileAlreadyExistsException) {
+    false
+  }
+
+  /** Renames [id]. False when there is no such workspace; [IllegalArgumentException] when the name is not one. */
+  fun rename(id: String, name: String): Boolean = change(id) { workspace ->
+    nameProblem(name, list().filter { it.id != id }.map { it.name })?.let { throw IllegalArgumentException(it) }
+    workspace.copy(name = name.trim()).takeIf { it != workspace }
+  }
+
+  /** Adds the folder [path] to [id]. False when it was there already, is not absolute, or is in the j3 home. */
+  fun addProject(id: String, path: String): Boolean {
+    val folder = projectPath(path) ?: return false
+    return change(id) { workspace -> if (workspace.projects.any { samePlace(it) == folder }) null else workspace.copy(projects = workspace.projects + folder) }
+  }
+
+  /** Takes the folder [path] out of [id]. The folder, its threads and `projects.json` are left as they are. */
+  fun removeProject(id: String, path: String): Boolean {
+    val folder = projectPath(path) ?: samePlace(path)
+    return change(id) { workspace ->
+      val left = workspace.projects.filterNot { samePlace(it) == folder }
+      if (left.size == workspace.projects.size) null else workspace.copy(projects = left)
+    }
+  }
+
+  /** Notes that [id] was used at [now]. */
+  fun touch(id: String, now: Long): Boolean = change(id) { it.copy(lastUsed = now) }
+
+  /**
+   * Deletes the workspace [id]: its record and its internal folder, never through a link: a link inside is removed as
+   * a link. Default, an id j3 does not make, and a workspace whose record cannot be read are refused (false).
+   */
+  fun delete(id: String): Boolean = synchronized(lock) {
+    if (id == DEFAULT_ID) return false
+    val folder = folderOf(home, id) ?: return false
+    if (!ownFolder(folder) || read(folder.resolve(RECORD), id) !is Read.Ok) return false
+    Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
+      override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+        Files.delete(file)
+        return FileVisitResult.CONTINUE
+      }
+
+      override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+        if (exc != null) throw exc
+        Files.delete(dir)
+        return FileVisitResult.CONTINUE
+      }
+    })
+    true
+  }
+
+  /** Applies [edit] to [id] and writes the result; [edit] gives null for no change. False when nothing was written. */
+  private fun change(id: String, edit: (Workspace) -> Workspace?): Boolean = synchronized(lock) {
+    if (folderOf(home, id) == null || Files.isSymbolicLink(workspaces)) return false
+    val file = recordOf(id)
+    val current = when (val read = read(file, id)) {
+      is Read.Ok -> read.workspace
+      Read.Broken -> return false
+      Read.Missing -> if (id == DEFAULT_ID) default() else return false
+    }
+    if (id != DEFAULT_ID && !ownFolder(file.parent)) return false
+    val changed = edit(current) ?: return false
+    Files.createDirectories(workspaces)
+    write(file, changed)
+    true
+  }
+
+  private fun default(): Workspace =
+    (read(recordOf(DEFAULT_ID), DEFAULT_ID) as? Read.Ok)?.workspace
+    ?: migrated(projects().mapNotNull { projectPath(it) }).single()
+
+  private fun recordOf(id: String): Path = if (id == DEFAULT_ID) workspaces.resolve("$DEFAULT_ID.json") else workspaces.resolve(id).resolve(RECORD)
+
+  /** The folders of the workspaces other than Default, not through a link. */
+  private fun entries(): List<Path> =
+    names().filter { it != DEFAULT_ID && isWorkspaceId(it) }.map { workspaces.resolve(it) }.filter { ownFolder(it) }
+
+  private fun names(): List<String> {
+    if (Files.isSymbolicLink(workspaces) || !Files.isDirectory(workspaces)) return emptyList()
+    return Files.newDirectoryStream(workspaces).use { stream -> stream.map { it.fileName.toString() } }
+  }
+
+  /** A folder right inside `workspaces/`, which is itself no link. */
+  private fun ownFolder(folder: Path): Boolean =
+    !Files.isSymbolicLink(workspaces) && folder.parent == workspaces && Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)
+
+  private fun read(file: Path, id: String): Read {
+    if (Files.isSymbolicLink(workspaces)) return if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) Read.Broken else Read.Missing
+    if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return Read.Missing
+    return try {
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > RECORD_MAX) return Read.Broken
+      val record = FORMAT.decodeFromString(Record.serializer(), Files.readString(file))
+      if (record.id != id || record.name.isBlank()) Read.Broken
+      else Read.Ok(Workspace(record.id, record.name.trim(), record.projects.mapNotNull { projectPath(it) }.distinct(), record.lastUsed))
+    }
+    catch (_: Exception) {
+      Read.Broken
+    }
+  }
+
+  private fun write(file: Path, workspace: Workspace) {
+    val text = FORMAT.encodeToString(Record.serializer(), Record(workspace.id, workspace.name, workspace.projects, workspace.lastUsed))
+    val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+    try {
+      Files.writeString(temp, text)
+      Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+    finally {
+      Files.deleteIfExists(temp)
+    }
+  }
+
+  /** [path] as a project of a workspace: absolute and normalised; null when it is not, or is in the j3 home. */
+  private fun projectPath(path: String): String? {
+    val written = runCatching { Path.of(path) }.getOrNull() ?: return null
+    if (!written.isAbsolute) return null
+    val normal = written.normalize()
+    if (inside(normal, home.toAbsolutePath().normalize())) return null
+    val realHome = runCatching { home.toRealPath() }.getOrNull()
+    val real = runCatching { normal.toRealPath() }.getOrNull()
+    if (realHome != null && real != null && inside(real, realHome)) return null
+    return samePlace(normal.toString())
+  }
+
+  private fun inside(path: Path, folder: Path): Boolean = path.startsWith(folder)
+
+  private companion object {
+    /** One lock for every store of the process: two stores of one home do not write over each other. */
+    val LOCK = Any()
+  }
+}
