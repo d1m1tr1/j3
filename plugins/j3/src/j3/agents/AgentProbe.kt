@@ -74,6 +74,65 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     }
   }
 
+  /**
+   * The vendor's program of the built-in agent [agentId] ([j3.settings.cliName]; null for any other agent): the
+   * program the user [located], else the first of that name on the `PATH` of [env]. A program that is there and
+   * can be started is run with `--version` in an empty folder for [limitMs] at most, and of the first 4 KiB it
+   * prints only a version-shaped word is kept ([j3.settings.versionIn]). It is sent nothing and opens no session.
+   */
+  suspend fun cli(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = 5_000): j3.settings.CliInfo? = withContext(Dispatchers.IO) {
+    val name = j3.settings.cliName(agentId) ?: return@withContext null
+    val path = located ?: resolveCommand(name, env["PATH"] ?: System.getenv("PATH")) ?: return@withContext j3.settings.CliInfo(null, null, located = false)
+    // A program that has gone, or is no executable file, is never started: the row says so.
+    if (j3.settings.programProblem(path) != null) return@withContext j3.settings.CliInfo(path, null, located != null)
+    val folder = Files.createTempDirectory("j3-probe")
+    try {
+      j3.settings.CliInfo(path, versionOf(path, env, folder, limitMs), located != null)
+    }
+    finally {
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      try { folder.deleteRecursively() } catch (_: Exception) {}
+    }
+  }
+
+  /** What `<program> --version` prints that is a version; null for none, for a program that did not start, and for one that did not answer in [limitMs]. */
+  private fun versionOf(program: String, env: Map<String, String>, folder: Path, limitMs: Long): String? {
+    val (launch, grouped) = j3.git.inOwnGroup(listOf(program, "--version"))
+    val builder = ProcessBuilder(launch).directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+    builder.environment().putAll(env)
+    val process = try {
+      builder.start()
+    }
+    catch (_: IOException) {
+      return null
+    }
+    val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
+    // Nothing is sent to it: its input ends at once.
+    try { process.outputStream.close() } catch (_: IOException) {}
+    val read = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val reader = thread(isDaemon = true, name = "j3-probe-version") {
+      try {
+        // The first 4 KiB and no more: the rest is not read, and nothing of it is kept but a version.
+        val bytes = process.inputStream.readNBytes(CLI_OUTPUT_READ)
+        read.set(String(bytes, Charsets.UTF_8))
+      }
+      catch (_: IOException) {
+      }
+    }
+    try {
+      reader.join(limitMs)
+    }
+    catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+    }
+    finally {
+      // The program and what it started are stopped in any case: it may print and go on.
+      family.members()
+      stop(family)
+    }
+    return read.get()?.let { j3.settings.versionIn(it) }
+  }
+
   private suspend fun handshake(way: ProbeWay.Handshake): AgentState = withContext(Dispatchers.IO) {
     val until = System.nanoTime() + limitMs * 1_000_000
     val env = way.env()
@@ -250,6 +309,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   }
 
   private companion object {
+    /** How much of what a program prints for `--version` is read. */
+    const val CLI_OUTPUT_READ = 4_096
+
     /** How often what the program started is looked for and stopped before the program itself is. */
     const val STOP_ROUNDS = 3
 

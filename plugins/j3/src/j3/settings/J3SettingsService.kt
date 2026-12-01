@@ -24,6 +24,8 @@ class J3SettingsService(private val scope: CoroutineScope) {
     onValues = {
       j3.worktrees.WorktreeRoot.configured = it.worktrees.root
       j3.agents.AgentDefinitions.useCustom(it.customAgents)
+      // The programs the user located: first on the PATH of that agent's probe and sessions.
+      j3.agents.AgentDefinitions.programs = it.agentPrograms
     },
   )
 

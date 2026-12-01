@@ -99,6 +99,17 @@ object AgentDefinitions {
     planOptionModes = mapOf("exit-plan-default" to PermissionMode.SUPERVISED, "exit-plan-accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS),
   ) { ReplayAgent.connect(it) }
 
+  /** The vendors' programs the user located, as the settings hold them now ([j3.settings.AgentProgram]). */
+  @Volatile
+  var programs: List<j3.settings.AgentProgram> = emptyList()
+
+  /**
+   * The environment the agent [agentId] is probed and run in: the login shell's, so that the agent finds the same
+   * `PATH` and sign-in as a terminal would, with the folder of the program the user located for it first on `PATH`
+   * ([j3.settings.withProgram]; nothing is put there for a program that has gone).
+   */
+  fun envFor(agentId: String): Map<String, String> = j3.settings.withProgram(EnvironmentUtil.getEnvironmentMap(), j3.settings.programOf(programs, agentId))
+
   /**
    * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`, read 2026-11-26).
    * Only the Apple-silicon macOS build is listed here because that is the only platform j3 is built for so far.
@@ -135,11 +146,11 @@ object AgentDefinitions {
     ),
     // The adapter as it lies on the disk. A probe downloads nothing.
     probe = ProbeWay.Handshake(
-      { EnvironmentUtil.getEnvironmentMap() }, "The ${claudePackage.name} is downloaded when the first thread starts.",
+      { envFor("claude") }, "The ${claudePackage.name} is downloaded when the first thread starts.",
     ) { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
-    ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) { _, onStatus ->
+    ProcessAgentConnection(scope, envFor("claude")) { _, onStatus ->
       val installer = AgentInstaller()
       val command = installer.installed(claudePackage) ?: run {
         onStatus("Downloading the ${claudePackage.name} (about 130 MB). This happens once.")
@@ -165,9 +176,9 @@ object AgentDefinitions {
     usageCommand = "/status",
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
-    probe = ProbeWay.Handshake({ EnvironmentUtil.getEnvironmentMap() }, "Codex needs Node.js: npx was not found on your PATH.") { env -> codexCommand(env) },
+    probe = ProbeWay.Handshake({ envFor("codex") }, "Codex needs Node.js: npx was not found on your PATH.") { env -> codexCommand(env) },
   ) { scope ->
-    val env = EnvironmentUtil.getEnvironmentMap()
+    val env = envFor("codex")
     ProcessAgentConnection(scope, env) { _, onStatus ->
       val command = codexCommand(env)
       onStatus("Starting Codex. The first start downloads its adapter with npx.")

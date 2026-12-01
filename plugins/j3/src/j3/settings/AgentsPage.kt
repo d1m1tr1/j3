@@ -6,12 +6,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -20,9 +20,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,8 +37,8 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import j3.agents.AgentDefinitions
-import j3.ui.ThreadStatus
-import j3.ui.statusColor
+import j3.ui.J3Palette
+import j3.ui.shadeColor
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
@@ -45,11 +47,12 @@ import javax.swing.JTextArea
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 
+/** The colour of the word at the right of a row: green for ready, amber for an agent that needs the user. */
 @Composable
-private fun dotColor(dot: AgentDot): Color = when (dot) {
-  AgentDot.READY -> statusColor(ThreadStatus.WORKING)
-  AgentDot.ATTENTION -> statusColor(ThreadStatus.APPROVAL)
-  AgentDot.OFF -> JewelTheme.globalColors.text.info
+private fun statusColor(dot: AgentDot): Color = when (dot) {
+  AgentDot.READY -> shadeColor(J3Palette.green)
+  AgentDot.ATTENTION -> shadeColor(J3Palette.amber)
+  AgentDot.OFF -> shadeColor(J3Palette.dim)
 }
 
 /** A heading above a group of rows, as the settings pages and the welcome page write them. */
@@ -58,44 +61,43 @@ internal fun SectionHeading(text: String) {
   Text(text.uppercase(), color = JewelTheme.globalColors.text.info, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
 }
 
-/** One agent: a dot for its state, its name, what is known of it, and what can be done about it. */
+/** The line of the frame round the agents and between two of them (board `Settings`: `#2B2D30`). */
+private val FRAME_LINE = J3Palette.hover
+
+/** A button of a row as the board draws it: a thin outline, corners of 6, 3 by 10 around its words. */
 @Composable
-internal fun AgentRow(row: AgentRowView, stacked: Boolean = false, buttons: @Composable () -> Unit) {
-  val colors = JewelTheme.globalColors
-  if (stacked) {
-    // For a narrow column: the name and the buttons on one line, and what is known of the agent under them at full width.
-    Column(
-      Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).background(dotColor(row.dot), CircleShape).semantics { contentDescription = row.dot.meaning })
-        Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        buttons()
-      }
-      Text(row.line, color = colors.text.info)
-      row.note?.let { Text(it, color = colors.text.info) }
+private fun RowButton(words: String, enabled: Boolean = true, press: () -> Unit) {
+  val shape = RoundedCornerShape(6.dp)
+  Text(
+    words, color = shadeColor(if (enabled) J3Palette.text else J3Palette.disabledText), maxLines = 1, softWrap = false,
+    modifier = Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).clickable(enabled = enabled, role = Role.Button, onClick = press).padding(horizontal = 10.dp, vertical = 3.dp),
+  )
+}
+
+/**
+ * One agent as the board `Settings` draws it: its letter mark (28 px, corners of 7; no vendor's logo), its name
+ * over one dim line, its state as a word, and its buttons. 10 by 14 around the row.
+ */
+@Composable
+internal fun AgentRow(row: AgentRowView, editable: Boolean, press: (AgentButton) -> Unit) {
+  Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.size(28.dp).background(Color(0xFF000000 or row.mark.back), RoundedCornerShape(7.dp)).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+      Text(row.mark.letter, color = Color(0xFF000000 or row.mark.fore), fontWeight = FontWeight.Bold)
     }
-    return
-  }
-  Row(
-    Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
-    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Box(Modifier.size(8.dp).background(dotColor(row.dot), CircleShape).semantics { contentDescription = row.dot.meaning })
-    Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.width(96.dp))
     Column(Modifier.weight(1f)) {
-      Text(row.line, color = colors.text.info)
-      row.note?.let { Text(it, color = colors.text.info) }
+      Text(row.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Text(row.line, color = shadeColor(J3Palette.dim), fontSize = 12.sp, fontFamily = if (row.mono) FontFamily.Monospace else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    buttons()
+    row.status?.let { Text(it.meaning, color = statusColor(it), fontSize = 12.sp, maxLines = 1, softWrap = false) }
+    // Looking at a page and opening one is always possible; what changes the settings waits until they were read.
+    for (button in row.buttons) RowButton(button.label, enabled = editable || button == AgentButton.INSTALL) { press(button) }
   }
 }
 
 /** A warning that stays until it is closed. */
 @Composable
 private fun WarningRow(text: String, onDismiss: () -> Unit) {
-  val amber = statusColor(ThreadStatus.APPROVAL)
+  val amber = shadeColor(J3Palette.amber)
   Row(
     Modifier.fillMaxWidth().background(amber.copy(alpha = 0.07f), RoundedCornerShape(8.dp)).border(1.dp, amber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
       .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -106,46 +108,31 @@ private fun WarningRow(text: String, onDismiss: () -> Unit) {
   }
 }
 
-/** What the Agents page can do. */
-internal class AgentsPageActions(
-  val check: (agentId: String?) -> Unit, val add: () -> Unit, val edit: (CustomAgent) -> Unit, val remove: (CustomAgent) -> Unit,
-  val dismiss: () -> Unit,
-)
+/** What the Agents page can do: [press] is a button of an agent's row. */
+internal class AgentsPageActions(val press: (AgentRowView, AgentButton) -> Unit, val add: () -> Unit, val dismiss: () -> Unit)
 
+/**
+ * The agents of the page, as the board `Settings` draws them: the warning about agents that were taken out, the
+ * built-in agents and then the user's in one frame (a 1 px line, corners of 10, a line between two rows), and
+ * `Add agent…` under it. The page's title and the line beside it are the window's.
+ */
 @Composable
 internal fun AgentsPageContent(
-  rows: List<AgentRowView>, custom: List<CustomAgent>, dropped: Int, actions: AgentsPageActions,
-  /** The custom agents can be changed: false until the settings were read, when a change would not be kept. */
+  rows: List<AgentRowView>, dropped: Int, actions: AgentsPageActions,
+  /** The settings can be changed: false until they were read, when a change would not be kept. */
   editable: Boolean = true,
 ) {
-  val colors = JewelTheme.globalColors
-  // The section's title stands above and gives the page its edge: nothing is added at the left or the top.
-  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(end = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      // The section's own title stands above: no second heading here.
-      Box(Modifier.weight(1f))
-      OutlinedButton(onClick = { actions.check(null) }) { Text("Refresh") }
-    }
-    for (row in rows) AgentRow(row) { OutlinedButton(onClick = { actions.check(row.id) }) { Text("Check again") } }
-    Text("j3 uses the sign-in of each agent's own program. It asks for no key and stores none. Checking an agent sends it no prompt.", color = colors.text.info)
-    SectionHeading("Custom agents")
+  val line = shadeColor(FRAME_LINE)
+  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
-    for (agent in custom) {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(agent.name, fontWeight = FontWeight.Medium, modifier = Modifier.width(110.dp))
-        Box(Modifier.weight(1f)) {
-          Text(
-            commandLineText(agent.command), fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-            modifier = Modifier.background(colors.borders.normal.copy(alpha = 0.35f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-          )
-        }
-        OutlinedButton(onClick = { actions.edit(agent) }, enabled = editable) { Text("Edit") }
-        OutlinedButton(onClick = { actions.remove(agent) }, enabled = editable) { Text("Remove") }
+    val frame = RoundedCornerShape(10.dp)
+    Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame)) {
+      for ((index, row) in rows.withIndex()) {
+        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+        AgentRow(row, editable) { actions.press(row, it) }
       }
     }
-    if (custom.isEmpty()) Text("Any program that speaks the Agent Client Protocol on its standard input and output.", color = colors.text.info)
-    Row { OutlinedButton(onClick = actions.add, enabled = editable) { Text("Add agent…") } }
-    Text("An agent is started only when a thread uses it. A thread whose agent was removed stays readable.", color = colors.text.info)
+    Row { RowButton("Add agent…", enabled = editable, press = actions.add) }
   }
 }
 
@@ -209,17 +196,78 @@ internal class CustomAgentDialog(parent: JComponent?, private val taken: Set<Str
 }
 
 /**
- * The page "Agents": every agent with its state, and the agents the user added. [dropped] gives the number of the
- * agents that were taken out of the settings for a key in their command; one warning says so, and the user can close it.
+ * `Configure <name>` for a built-in agent: where its vendor's program is, `Check Again`, and `Sign In…` while the
+ * agent is not known to be signed in. An empty field is the program found on `PATH`, which the line under it names.
+ * [check] asks about the agent again with what the field holds; [signIn] opens the terminal, or is null when there
+ * is nothing to sign in with.
+ */
+internal class ConfigureAgentDialog(
+  parent: JComponent?, name: String, located: String?, private val foundOnPath: String?,
+  private val check: (String?) -> Unit, private val signIn: (() -> Unit)?,
+) : DialogWrapper(null, parent, true, IdeModalityType.IDE) {
+  private val program = com.intellij.openapi.ui.TextFieldWithBrowseButton().apply {
+    text = located.orEmpty()
+    addBrowseFolderListener(null, com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor().withTitle("Locate the Program"))
+  }
+
+  /** What the field held when the dialog was accepted: the located program, or null for the one on `PATH`. */
+  var located: String? = located
+    private set
+
+  init {
+    title = "Configure $name"
+    init()
+  }
+
+  private fun typed(): String? = program.text.trim().ifEmpty { null }
+
+  internal fun form(): DialogPanel = panel {
+    row("Program:") {
+      cell(program).align(AlignX.FILL).comment(foundOnPath?.let { "Found on PATH: $it" } ?: "Not found on PATH. Give the whole path of the program.", 60)
+    }
+    row {
+      button("Check Again") { if (doValidate() == null) check(typed()) }
+      signIn?.let { open -> button("Sign In…") { open() } }
+    }
+  }
+
+  override fun createCenterPanel(): JComponent = form()
+
+  override fun getPreferredFocusedComponent(): JComponent = program.textField
+
+  override fun doValidate(): ValidationInfo? = typed()?.let { programProblem(it) }?.let { ValidationInfo(it, program.textField) }
+
+  override fun doOKAction() {
+    val problem = doValidate()
+    if (problem != null) {
+      setErrorText(problem.message, program.textField)
+      return
+    }
+    located = typed()
+    super.doOKAction()
+  }
+}
+
+/** What the Agents page holds until it is applied: the agents the user added, and the programs the user located. */
+internal data class AgentsEdited(val custom: List<CustomAgent>, val programs: List<AgentProgram>)
+
+/**
+ * The page "Agents": every agent with its vendor's program, its sign-in and what can be done about it. [dropped]
+ * gives the number of the agents that were taken out of the settings for a key in their command; one warning says
+ * so, and the user can close it. What is no setting acts at once: Check Again, Sign In…, How to install.
  */
 internal class J3AgentsConfigurable(
   private val dropped: () -> Int = { 0 },
   /** Told that the user closed the warning. */
   private val dismissed: () -> Unit = {},
+  private val project: com.intellij.openapi.project.Project? = null,
 ) : SearchableConfigurable, com.intellij.openapi.options.Configurable.NoScroll {
   private val service = J3SettingsService.getInstance()
-  private val states = AgentStatesService.getInstance().states
-  private val model = PageModel({ service.values.value.customAgents }, { service.isLoaded }) { agents -> service.change { it.copy(customAgents = agents) } }
+  private val statesService = AgentStatesService.getInstance()
+  private val states = statesService.states
+  private val model = PageModel({ service.values.value.let { AgentsEdited(it.customAgents, it.agentPrograms) } }, { service.isLoaded }) { held ->
+    service.change { it.copy(customAgents = held.custom, agentPrograms = held.programs) }
+  }
   private val edited = mutableStateOf(model.edited)
   private val warnings = mutableStateOf(0)
   private val loaded = mutableStateOf(service.isLoaded)
@@ -230,15 +278,60 @@ internal class J3AgentsConfigurable(
 
   override fun getDisplayName(): String = SettingsPage.AGENTS.title
 
-  private fun set(agents: List<CustomAgent>) {
-    model.edited = agents
+  private fun set(held: AgentsEdited) {
+    model.edited = held
     edited.value = model.edited
+    // The programs the page holds are the ones an agent is looked for with, while the page is open.
+    statesService.held = model.edited.programs.takeIf { model.isModified }
   }
 
   private fun form(agent: CustomAgent?) {
-    val taken = (AgentDefinitions.all().map { it.id } + model.edited.map { it.id }).toSet()
+    val taken = (AgentDefinitions.all().map { it.id } + model.edited.custom.map { it.id }).toSet()
     val dialog = CustomAgentDialog(component, taken, agent)
-    if (dialog.showAndGet()) dialog.agent?.let { set(editedAgents(model.edited, it)) }
+    if (dialog.showAndGet()) dialog.agent?.let { set(model.edited.copy(custom = editedAgents(model.edited.custom, it))) }
+  }
+
+  /** Takes [path] as the program of the agent [id] (null for the one on `PATH`): a held edit, and the agent is asked again at once with it. */
+  private fun locate(id: String, path: String?) {
+    set(model.edited.copy(programs = withProgramOf(model.edited.programs, id, path)))
+    states.refresh(id, anew = true)
+  }
+
+  private fun press(row: AgentRowView, button: AgentButton) {
+    val custom = model.edited.custom.firstOrNull { it.id == row.id }
+    when (button) {
+      AgentButton.REMOVE -> if (custom != null) set(model.edited.copy(custom = model.edited.custom.filterNot { it.id == row.id }))
+      AgentButton.INSTALL -> installPage(row.id)?.let { com.intellij.ide.BrowserUtil.browse(it) }
+      AgentButton.LOCATE -> {
+        val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor().withTitle("Locate ${row.name}")
+        val file = com.intellij.openapi.fileChooser.FileChooser.chooseFile(descriptor, component, project, null) ?: return
+        val problem = programProblem(file.path)
+        // A file that cannot be the program is refused with the reason, and nothing is held.
+        if (problem != null) com.intellij.openapi.ui.Messages.showErrorDialog(component, problem, "Locate ${row.name}") else locate(row.id, file.path)
+      }
+      AgentButton.CONFIGURE -> {
+        if (custom != null) return form(custom)
+        if (cliName(row.id) == null) return
+        val state = (states.checks.value[row.id] as? AgentCheck.Known)?.state
+        val found = states.clis.value[row.id]?.takeIf { !it.located }?.path?.let { shortPath(it, System.getProperty("user.home")) }
+        val signIn = j3.welcome.signInOf(row.id)?.takeIf { state?.signedIn != true && project != null }
+        val dialog = ConfigureAgentDialog(
+          component, row.name, programOf(model.edited.programs, row.id), found,
+          check = { typed ->
+            // Checked with what the field holds now; held only when the dialog is accepted.
+            statesService.held = withProgramOf(model.edited.programs, row.id, typed)
+            states.refresh(row.id, anew = true)
+          },
+          signIn = signIn?.let { how -> { project?.let { j3.welcome.openSignIn(it, how) } } },
+        )
+        if (dialog.showAndGet()) locate(row.id, dialog.located)
+        else {
+          // What Check Again looked with is not held: the agent is asked with the page's own programs again.
+          statesService.held = model.edited.programs.takeIf { model.isModified }
+          states.refresh(row.id, anew = true)
+        }
+      }
+    }
   }
 
   override fun createComponent(): JComponent {
@@ -246,7 +339,7 @@ internal class J3AgentsConfigurable(
       open = true
       warnings.value = dropped()
       loaded.value = service.isLoaded
-      // The file may be read after the page opened. Until then the custom agents cannot be changed.
+      // The file may be read after the page opened. Until then nothing of the page can be changed.
       service.whenLoaded {
         loaded.value = true
         if (open && model.follow()) edited.value = model.edited
@@ -256,23 +349,30 @@ internal class J3AgentsConfigurable(
       states.refresh()
     }
     val actions = AgentsPageActions(
-      check = { states.refresh(it) }, add = { form(null) }, edit = { form(it) },
-      remove = { agent -> set(model.edited.filterNot { it.id == agent.id }) },
+      press = ::press, add = { form(null) },
       dismiss = {
         warnings.value = 0
         dismissed()
       },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
+    val home = System.getProperty("user.home")
     return j3.ui.j3ComposePanel {
       val checks by states.checks.collectAsState()
-      // The agents as they are set up now: an agent of the form shows here once the page was applied.
+      val clis by states.clis.collectAsState()
+      // The agents as they are set up now, and the user's as the page holds them: one that was added or taken out
+      // on the page shows so at once, and is an agent once the page was applied.
       val revision by AgentDefinitions.revision.collectAsState()
-      val rows = revision.let { AgentDefinitions.all().map { agentRow(it.id, it.name, checks[it.id]) } }
-      AgentsPageContent(rows, edited.value, warnings.value, actions, editable = loaded.value)
+      val held = edited.value
+      val rows = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }.map { agent ->
+        // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
+        val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
+        agentRow(agent, check, clis[agent.id], home)
+      }
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value)
     }.also {
       // The page scrolls by itself: the window gives it the room it has.
-      it.preferredSize = java.awt.Dimension(560, 420)
+      it.preferredSize = java.awt.Dimension(560, 300)
       component = it
     }
   }
@@ -281,17 +381,20 @@ internal class J3AgentsConfigurable(
 
   override fun apply() {
     model.apply()
+    statesService.held = null
     // The agents of the settings are the agents now: each is looked for.
-    states.refresh()
+    states.refresh(anew = true)
   }
 
   override fun reset() {
     model.reset()
     edited.value = model.edited
+    statesService.held = null
   }
 
   override fun disposeUIResources() {
     open = false
     component = null
+    statesService.held = null
   }
 }

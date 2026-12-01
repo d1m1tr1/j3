@@ -22,7 +22,14 @@ import kotlinx.coroutines.launch
 class AgentStates(
   private val scope: CoroutineScope, private val probe: suspend (AgentDefinition) -> AgentState,
   private val agents: () -> List<AgentDefinition> = AgentDefinitions::all,
+  /** Looks for the vendor's program of an agent; null for an agent that has none of its own. It sends nothing. */
+  private val cli: suspend (AgentDefinition) -> CliInfo? = { null },
 ) {
+  private val _clis = MutableStateFlow<Map<String, CliInfo>>(emptyMap())
+
+  /** The vendor's program of each agent that has one, as it was last found; by agent id. */
+  val clis: StateFlow<Map<String, CliInfo>> = _clis
+
   private val _checks = MutableStateFlow<Map<String, AgentCheck>>(emptyMap())
 
   /** By agent id. An agent that was never asked about is not in it. */
@@ -36,20 +43,30 @@ class AgentStates(
   /** The question that runs for each agent. */
   private val running = HashMap<String, Asking>()
 
-  /** Asks about the agent [only], or about every agent. An agent that is no longer set up leaves [checks]. */
-  fun refresh(only: String? = null) {
+  /**
+   * Asks about the agent [only], or about every agent. An agent that is no longer set up leaves [checks]. Asked
+   * [anew], an agent whose question runs is asked once more when that one ends: what it is asked with has changed.
+   */
+  fun refresh(only: String? = null, anew: Boolean = false) {
     val now = agents()
     val ids = now.map { it.id }.toSet()
     _checks.update { known -> known.filterKeys { it in ids } }
+    _clis.update { known -> known.filterKeys { it in ids } }
     for (definition in now) {
-      if (only == null || definition.id == only) start(definition)
+      if (only == null || definition.id == only) start(definition, anew)
     }
   }
 
-  private fun start(definition: AgentDefinition) {
+  /** The agents that were asked about anew while a question of theirs ran: each is asked once more when it ends. */
+  private val again = HashSet<String>()
+
+  private fun start(definition: AgentDefinition, anew: Boolean = false) {
     synchronized(lock) {
       // One question per agent at a time. One that runs for an agent as it was set up before is followed by a new one when it ends.
-      if (definition.id in running) return
+      if (definition.id in running) {
+        if (anew) again += definition.id
+        return
+      }
       val asking = Asking(definition)
       running[definition.id] = asking
       _checks.update { it + (definition.id to AgentCheck.Checking) }
@@ -60,6 +77,17 @@ class AgentStates(
 
   private suspend fun ask(asking: Asking) {
     val definition = asking.definition
+    // The vendor's program first: it is found in a moment, and the row needs it with the handshake's answer.
+    val found = try {
+      cli(definition)
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      null
+    }
+    if (found != null) _clis.update { it + (definition.id to found) }
     val state = try {
       probe(definition)
     }
@@ -73,9 +101,12 @@ class AgentStates(
     val next = synchronized(lock) {
       running.remove(definition.id, asking)
       val current = agents().firstOrNull { it.id == definition.id }
+      val anew = again.remove(definition.id)
       when {
         // Taken out meanwhile: it gets no entry back.
         current == null -> null
+        // Asked anew meanwhile: this answer is of what was asked before, and the agent is asked once more.
+        anew -> current
         // The same agent as it was asked about.
         current === definition -> {
           _checks.update { it + (definition.id to AgentCheck.Known(state)) }
@@ -92,7 +123,16 @@ class AgentStates(
 /** The app's one [AgentStates]. */
 @Service(Service.Level.APP)
 class AgentStatesService(scope: CoroutineScope) {
-  val states = AgentStates(scope, { AgentProbe().probe(it) })
+  /**
+   * The located programs a page of the settings holds and has not stored yet: an agent is looked for with these
+   * while the page is open. Null for none: then with the ones of the settings.
+   */
+  @Volatile
+  var held: List<AgentProgram>? = null
+
+  private fun located(agentId: String): String? = programOf(held ?: J3SettingsService.getInstance().values.value.agentPrograms, agentId)
+
+  val states = AgentStates(scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, com.intellij.util.EnvironmentUtil.getEnvironmentMap(), located(it.id)) })
 
   companion object {
     fun getInstance(): AgentStatesService = service()

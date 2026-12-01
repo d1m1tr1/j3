@@ -43,6 +43,51 @@ class AgentProbeTest {
     assertEquals("Found · exited before it answered (code 3)", agentStateLine(AgentState(true, null, null, "exited before it answered (code 3)")))
   }
 
+  private fun program(folder: Path, name: String, text: String): Path =
+    Files.writeString(Files.createDirectories(folder).resolve(name), text).also { it.toFile().setExecutable(true) }
+
+  private fun cli(agentId: String, env: Map<String, String>, located: String?): j3.settings.CliInfo? = runBlocking { withTimeout(30_000) { AgentProbe().cli(agentId, env, located) } }
+
+  @Test
+  fun `the vendor's program is found on PATH and asked for its version, of which only a version-shaped word is kept`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val claude = program(bin, "claude", "#!/bin/sh\n[ \"$1\" = --version ] && echo '2.4.1 (Claude Code) for someone@example.com'\n")
+    val env = mapOf("PATH" to "$bin:/usr/bin:/bin")
+    assertEquals(j3.settings.CliInfo(claude.toString(), "2.4.1", located = false), cli("claude", env, null))
+    // A program that prints no version is found all the same; one that is not there is not.
+    program(bin, "codex", "#!/bin/sh\necho sk-0123456789abcdef0123456789abcdef\n")
+    assertEquals(j3.settings.CliInfo(bin.resolve("codex").toString(), null, located = false), cli("codex", env, null))
+    assertEquals(j3.settings.CliInfo(null, null, located = false), cli("claude", mapOf("PATH" to dir.resolve("empty").toString()), null))
+    // An agent with no vendor's program of its own has nothing to look for.
+    assertEquals(null, cli("replay", env, null))
+    assertEquals(null, cli("custom:x", env, null))
+  }
+
+  @Test
+  fun `a located program is the one that is asked, and one that has gone is said to be located and not started`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    program(bin, "claude", "#!/bin/sh\necho 1.0.0\n")
+    val other = program(dir.resolve("other"), "claude-nightly", "#!/bin/sh\necho 'claude 3.0.0-beta.2'\n")
+    val env = mapOf("PATH" to "$bin:/usr/bin:/bin")
+    assertEquals(j3.settings.CliInfo(other.toString(), "3.0.0-beta.2", located = true), cli("claude", env, other.toString()))
+    val gone = dir.resolve("gone/claude").toString()
+    assertEquals(j3.settings.CliInfo(gone, null, located = true), cli("claude", env, gone))
+    // Not an executable file: located, and never started.
+    val plain = Files.writeString(dir.resolve("plain"), "echo 9.9.9\n").toString()
+    assertEquals(j3.settings.CliInfo(plain, null, located = true), cli("claude", env, plain))
+  }
+
+  @Test
+  fun `a program that does not answer in time is stopped with what it started, and is found with no version`(@TempDir dir: Path) {
+    val pids = dir.resolve("pids")
+    val slow = program(dir.resolve("bin"), "claude", "#!/bin/sh\necho $$ >> '$pids'\nsleep 60 &\necho $! >> '$pids'\nwait\n")
+    val began = System.nanoTime()
+    val info = runBlocking { withTimeout(30_000) { AgentProbe().cli("claude", mapOf("PATH" to "/usr/bin:/bin"), slow.toString(), limitMs = 700) } }
+    assertEquals(j3.settings.CliInfo(slow.toString(), null, located = true), info)
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 15_000)
+    assertEquals(emptyList<Long>(), alive(pids))
+  }
+
   @Test
   fun `Replay is there, with no version and no sign-in to check`() {
     assertEquals(AgentState(true, null, null, "part of j3"), probe(AgentDefinitions.replay))

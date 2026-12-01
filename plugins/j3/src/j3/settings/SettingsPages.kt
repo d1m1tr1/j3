@@ -131,11 +131,11 @@ sealed interface AgentCheck {
 
 enum class AgentDot(val meaning: String) { READY("Ready"), ATTENTION("Needs sign-in"), OFF("Not found") }
 
-/** An agent as a row of the Agents page and of the welcome page. [note] says more about an agent that was not found. */
-data class AgentRowView(val id: String, val name: String, val dot: AgentDot, val line: String, val note: String? = null)
+/** An agent as a row of the welcome page. [note] says more about an agent that was not found. */
+data class WelcomeAgentRow(val id: String, val name: String, val dot: AgentDot, val line: String, val note: String? = null)
 
-fun agentRow(id: String, name: String, check: AgentCheck?): AgentRowView = when (check) {
-  null, AgentCheck.Checking -> AgentRowView(id, name, AgentDot.OFF, "Checking…")
+fun welcomeAgentRow(id: String, name: String, check: AgentCheck?): WelcomeAgentRow = when (check) {
+  null, AgentCheck.Checking -> WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…")
   is AgentCheck.Known -> {
     val state = check.state
     val dot = when {
@@ -143,8 +143,55 @@ fun agentRow(id: String, name: String, check: AgentCheck?): AgentRowView = when 
       state.signedIn == false -> AgentDot.ATTENTION
       else -> AgentDot.READY
     }
-    AgentRowView(id, name, dot, agentStateLine(state), state.detail.takeIf { !state.found && it.isNotBlank() })
+    WelcomeAgentRow(id, name, dot, agentStateLine(state), state.detail.takeIf { !state.found && it.isNotBlank() })
   }
+}
+
+/** An agent as the Agents page lists it: its [id], its [name], and for an agent the user added its [command]. */
+data class AgentShown(val id: String, val name: String, val command: List<String>? = null)
+
+/** What the row of an agent that is part of j3 says. */
+const val PART_OF_J3 = "Part of j3"
+
+/**
+ * An agent as a row of the Agents page (board `Settings`): its letter [mark], its [name], one [line] under it (in
+ * the monospace face for a command: [mono]), its [status] at the right (null for none) and its [buttons].
+ */
+data class AgentRowView(
+  val id: String, val name: String, val mark: AgentMark, val line: String, val status: AgentDot?, val buttons: List<AgentButton>, val mono: Boolean = false,
+)
+
+/**
+ * The row of [agent] from what the handshake found ([check]) and, for an agent with a vendor's program
+ * ([cliName]), what was found of that program ([cli]). `Checking…` until both are known. The vendor's program
+ * gives the row of [agentRowFacts], an agent of the user's the one of [customRowFacts]; an agent that is part of
+ * j3 is ready and has nothing to set up. [home] is the user's folder, written `~` in a path.
+ */
+fun agentRow(agent: AgentShown, check: AgentCheck?, cli: CliInfo?, home: String): AgentRowView {
+  val mark = agentMark(agent.id, agent.name)
+  fun row(facts: AgentRowFacts, mono: Boolean = false) = AgentRowView(agent.id, agent.name, mark, facts.line, facts.status, facts.buttons, mono)
+  val state = (check as? AgentCheck.Known)?.state ?: return row(agentRowFacts(null, null, home))
+  val command = agent.command
+  return when {
+    // What is wrong with the program of an agent of the user's is j3's own sentence about it, not the program's.
+    command != null -> row(customRowFacts(command, state.detail.takeIf { !state.found }), mono = state.found)
+    cliName(agent.id) != null -> row(agentRowFacts(cli, state, home))
+    else -> row(AgentRowFacts(PART_OF_J3, AgentDot.READY, emptyList()))
+  }
+}
+
+/** The agents the page lists: the built-in ones of [all] in their order, then the user's as the page holds them ([held]), not as they are set up. */
+fun agentsShown(all: List<AgentShown>, held: List<CustomAgent>): List<AgentShown> =
+  all.filter { it.command == null } + held.map { AgentShown(it.id, it.name, it.command) }
+
+/** The path of the program the user located for the agent [agentId] among [programs]; null for none. */
+fun programOf(programs: List<AgentProgram>, agentId: String): String? = programs.firstOrNull { it.id == agentId }?.path
+
+/** [programs] with [path] as the located program of [agentId]; with no path, or a blank one, without an entry for it. */
+fun withProgramOf(programs: List<AgentProgram>, agentId: String, path: String?): List<AgentProgram> {
+  val wanted = path?.trim()?.ifEmpty { null } ?: return programs.filterNot { it.id == agentId }
+  val entry = AgentProgram(agentId, wanted)
+  return if (programs.any { it.id == agentId }) programs.map { if (it.id == agentId) entry else it } else programs + entry
 }
 
 /** What the form of a custom agent gives: the agent, or why it is not kept. */

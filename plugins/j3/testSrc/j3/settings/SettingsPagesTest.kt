@@ -108,16 +108,79 @@ class SettingsPagesTest {
   }
 
   @Test
-  fun `an agent's row says what is known - checking, ready, not signed in, not found with the reason`() {
-    assertEquals(AgentRowView("a", "A", AgentDot.OFF, "Checking…"), agentRow("a", "A", null))
-    assertEquals(AgentRowView("a", "A", AgentDot.OFF, "Checking…"), agentRow("a", "A", AgentCheck.Checking))
-    assertEquals(AgentRowView("a", "A", AgentDot.READY, "adapter 1.2 · signed in"), agentRow("a", "A", AgentCheck.Known(AgentState(true, "1.2", true, ""))))
-    assertEquals(AgentRowView("a", "A", AgentDot.ATTENTION, "Found · not signed in"), agentRow("a", "A", AgentCheck.Known(AgentState(true, null, false, ""))))
-    assertEquals(AgentRowView("a", "A", AgentDot.READY, "Found · sign-in not checked"), agentRow("a", "A", AgentCheck.Known(AgentState(true, null, null, ""))))
+  fun `the welcome page's row of an agent says what is known - checking, ready, not signed in, not found with the reason`() {
+    // The row the Agents page had before phase 10, which the welcome page keeps: the same cases under its new name.
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Checking…"), welcomeAgentRow("a", "A", null))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Checking…"), welcomeAgentRow("a", "A", AgentCheck.Checking))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.READY, "adapter 1.2 · signed in"), welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(true, "1.2", true, ""))))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.ATTENTION, "Found · not signed in"), welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(true, null, false, ""))))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.READY, "Found · sign-in not checked"), welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(true, null, null, ""))))
     assertEquals(
-      AgentRowView("a", "A", AgentDot.OFF, "Not installed", "It is downloaded with the first thread."),
-      agentRow("a", "A", AgentCheck.Known(AgentState(false, null, null, "It is downloaded with the first thread."))),
+      WelcomeAgentRow("a", "A", AgentDot.OFF, "Not installed", "It is downloaded with the first thread."),
+      welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(false, null, null, "It is downloaded with the first thread."))),
     )
+  }
+
+  @Test
+  fun `an agent's row on the Agents page - checking, the vendor's program found or not, an agent of the user's, and the one that is part of j3`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val home = dir.toString()
+    val path = java.nio.file.Files.createDirectories(dir.resolve("bin")).resolve("claude").also {
+      java.nio.file.Files.writeString(it, "#!/bin/sh\n")
+      it.toFile().setExecutable(true)
+    }.toString()
+    val claude = AgentShown("claude", "Claude Code")
+    val mark = agentMark("claude", "Claude Code")
+    val found = CliInfo(path, "2.4.1", located = false)
+    val configure = listOf(AgentButton.CONFIGURE)
+    fun known(found: Boolean, signedIn: Boolean?, detail: String = "") = AgentCheck.Known(AgentState(found, "0.112.0", signedIn, detail))
+    // Checking: while the handshake runs, and while the program is still looked for.
+    val checking = AgentRowView("claude", "Claude Code", mark, "Checking…", null, emptyList())
+    assertEquals(checking, agentRow(claude, null, null, home))
+    assertEquals(checking, agentRow(claude, AgentCheck.Checking, found, home))
+    assertEquals(checking, agentRow(claude, known(true, true), null, home))
+    // The vendor's program: its version, where it is, and one of the three phrases. Never the adapter's version, never a name.
+    assertEquals(AgentRowView("claude", "Claude Code", mark, "2.4.1 · ~/bin/claude · signed in", AgentDot.READY, configure), agentRow(claude, known(true, true, "as someone"), found, home))
+    assertEquals(AgentRowView("claude", "Claude Code", mark, "2.4.1 · ~/bin/claude · not signed in", AgentDot.ATTENTION, configure), agentRow(claude, known(true, false), found, home))
+    assertEquals(AgentRowView("claude", "Claude Code", mark, "2.4.1 · ~/bin/claude · sign-in not checked", AgentDot.READY, configure), agentRow(claude, known(true, null), found, home))
+    assertEquals("2.4.1 · ~/bin/claude · the adapter did not start", agentRow(claude, known(false, null, "a program's own words"), found, home).line)
+    val locate = listOf(AgentButton.LOCATE, AgentButton.INSTALL)
+    assertEquals(AgentRowView("claude", "Claude Code", mark, "Not found on PATH", null, locate), agentRow(claude, known(true, true), CliInfo(null, null, false), home))
+    assertEquals(AgentRowView("claude", "Claude Code", mark, "Not found at ~/gone/claude", null, locate), agentRow(claude, known(true, true), CliInfo("$home/gone/claude", null, true), home))
+    // An agent the user added: its command in the monospace face, or what is wrong with its program.
+    val own = AgentShown("custom:opencode", "OpenCode", command = listOf("opencode", "acp"))
+    val ownMark = agentMark("custom:opencode", "OpenCode")
+    val ownButtons = listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)
+    assertEquals(AgentRowView("custom:opencode", "OpenCode", ownMark, "opencode acp", AgentDot.READY, ownButtons, mono = true), agentRow(own, known(true, null, "not started until a thread uses it"), null, home))
+    assertEquals(AgentRowView("custom:opencode", "OpenCode", ownMark, "opencode was not found on PATH.", null, ownButtons), agentRow(own, known(false, null, "opencode was not found on PATH."), null, home))
+    assertEquals(AgentRowView("custom:opencode", "OpenCode", ownMark, "Checking…", null, emptyList()), agentRow(own, AgentCheck.Checking, null, home))
+    // An agent that is part of j3 has no program to find and nothing to set up.
+    val replay = AgentShown("replay", "Replay")
+    assertEquals(AgentRowView("replay", "Replay", agentMark("replay", "Replay"), "Part of j3", AgentDot.READY, emptyList()), agentRow(replay, known(true, null, "part of j3"), null, home))
+  }
+
+  @Test
+  fun `the page lists the built-in agents and then the user's as the page holds them`() {
+    val all = listOf(AgentShown("claude", "Claude Code"), AgentShown("replay", "Replay"), AgentShown("custom:a", "A", listOf("a")))
+    // `A` was taken out on the page and `B` added: neither is set up yet, and the page says what it holds.
+    val held = listOf(CustomAgent("custom:b", "B", listOf("b", "acp")))
+    assertEquals(listOf(AgentShown("claude", "Claude Code"), AgentShown("replay", "Replay"), AgentShown("custom:b", "B", listOf("b", "acp"))), agentsShown(all, held))
+    assertEquals(all.take(2), agentsShown(all, emptyList()))
+  }
+
+  @Test
+  fun `the program the user located for an agent - looked up, set, changed and taken out`() {
+    val none = emptyList<AgentProgram>()
+    assertNull(programOf(none, "claude"))
+    val one = withProgramOf(none, "claude", "/opt/bin/claude")
+    assertEquals(listOf(AgentProgram("claude", "/opt/bin/claude")), one)
+    assertEquals("/opt/bin/claude", programOf(one, "claude"))
+    assertNull(programOf(one, "codex"))
+    val two = withProgramOf(one, "codex", "/opt/bin/codex")
+    assertEquals(listOf(AgentProgram("claude", "/opt/bin/claude"), AgentProgram("codex", "/opt/bin/codex")), two)
+    assertEquals(listOf(AgentProgram("claude", "/usr/local/bin/claude"), AgentProgram("codex", "/opt/bin/codex")), withProgramOf(two, "claude", " /usr/local/bin/claude "))
+    // No path, or a blank one, takes the entry out: the program is looked for on PATH again.
+    assertEquals(listOf(AgentProgram("codex", "/opt/bin/codex")), withProgramOf(two, "claude", null))
+    assertEquals(listOf(AgentProgram("codex", "/opt/bin/codex")), withProgramOf(two, "claude", "  "))
   }
 
   @Test
@@ -270,6 +333,35 @@ class SettingsPagesTest {
         withTimeout(10_000) { states.checks.first { it["a"] == AgentCheck.Known(found) } }
       }
       assertEquals(3, asked.get())
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `the vendor's program is looked for with the handshake, and asking anew while a question runs asks once more when it ends`() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val claude = AgentDefinition("claude", "Claude Code") { error("no connection is made") }
+      val first = CompletableDeferred<AgentState>()
+      val looked = AtomicInteger()
+      val states = AgentStates(
+        scope, { if (looked.get() == 1) first.await() else AgentState(true, null, true, "") }, { listOf(claude) },
+        cli = { CliInfo("/bin/v${looked.incrementAndGet()}", null, located = false) },
+      )
+      states.refresh()
+      assertEquals("/bin/v1", kotlinx.coroutines.withTimeoutOrNull(5_000) { states.clis.first { it["claude"] != null } }?.get("claude")?.path)
+      // Asked again while the first question runs: nothing more. Asked anew (another program was located): once more, after the first.
+      states.refresh("claude")
+      states.refresh("claude", anew = true)
+      states.refresh("claude", anew = true)
+      assertEquals(1, looked.get())
+      first.complete(AgentState(true, null, false, ""))
+      val last = kotlinx.coroutines.withTimeoutOrNull(5_000) { states.checks.first { (it["claude"] as? AgentCheck.Known)?.state?.signedIn == true } }
+      assertEquals(AgentCheck.Known(AgentState(true, null, true, "")), last?.get("claude"))
+      assertEquals("/bin/v2", states.clis.value["claude"]?.path)
+      assertEquals(2, looked.get())
     }
     finally {
       scope.cancel()

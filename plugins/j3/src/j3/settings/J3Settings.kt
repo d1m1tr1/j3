@@ -60,6 +60,13 @@ data class WorktreeSettings(
 @Serializable
 data class CustomAgent(val id: String, val name: String, val command: List<String>)
 
+/**
+ * The program the user located for a built-in agent: the agent's [id] and the whole [path] of its vendor's program.
+ * Kept as a list of entries with ids, so that taking one out reaches the file.
+ */
+@Serializable
+data class AgentProgram(val id: String, val path: String)
+
 /** Everything this version knows of `settings.json`. */
 @Serializable
 data class SettingsValues(
@@ -80,6 +87,8 @@ data class SettingsValues(
   val windowKeys: Boolean = true,
   /** The notice about those keys was shown: it is shown once. */
   val windowKeysSaid: Boolean = false,
+  /** The vendors' programs the user located, by agent; an agent without an entry is looked for on `PATH`. */
+  val agentPrograms: List<AgentProgram> = emptyList(),
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

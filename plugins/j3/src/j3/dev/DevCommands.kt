@@ -139,7 +139,7 @@ internal class DevCommands : ProjectActivity {
             delay(6000)
             val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
             val rows = j3.welcome.welcomeAgents(AgentDefinitions.all().map { it.id to it.name }).map { (id, name) ->
-              val row = j3.settings.agentRow(id, name, checks[id])
+              val row = j3.settings.welcomeAgentRow(id, name, checks[id])
               "${row.name}: ${row.line} ${j3.welcome.welcomeActions(id, checks[id]).map { it.label }}"
             }
             val open = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFiles.size }
@@ -6908,7 +6908,17 @@ internal class DevCommands : ProjectActivity {
       }
       delay(600)
       val searched = withContext(Dispatchers.EDT) { dialog.search("zzz") }.let { delay(700); draw("p10a-settings-no-match.png") }
-      return "$said pictures=$picture,$searched"
+      // The rows of the agents, as the page makes them: the state word, the buttons, and which parts the line has. No path, no version, no word of a program.
+      val agents = if (page != j3.settings.SettingsPage.AGENTS) "" else {
+        val states = j3.settings.AgentStatesService.getInstance().states
+        val home = System.getProperty("user.home")
+        " agents=" + AgentDefinitions.all().map { definition ->
+          val cli = states.clis.value[definition.id]
+          val row = j3.settings.agentRow(j3.settings.AgentShown(definition.id, definition.name, definition.custom?.command), states.checks.value[definition.id], cli, home)
+          "${definition.id}[mark=${row.mark.letter} status=${row.status?.meaning ?: "none"} buttons=${row.buttons.map { it.label }} program=${cli?.path != null} version=${cli?.version != null} located=${cli?.located == true} parts=${row.line.split(" · ").size}]"
+        }
+      }
+      return "$said$agents pictures=$picture,$searched"
     }
     finally {
       withContext(Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }

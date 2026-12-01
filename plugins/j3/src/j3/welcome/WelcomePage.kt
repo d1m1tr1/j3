@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +23,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,13 +36,12 @@ import com.intellij.openapi.fileEditor.impl.buildEditorEmptyStateComponentOnUiTh
 import com.intellij.openapi.project.Project
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
-import j3.settings.AgentRow
-import j3.settings.AgentRowView
+import j3.settings.WelcomeAgentRow
 import j3.settings.AgentDot
 import j3.settings.AgentStatesService
 import j3.settings.J3SettingsService
 import j3.settings.SettingsPage
-import j3.settings.agentRow
+import j3.settings.welcomeAgentRow
 import j3.settings.showJ3Settings
 import j3.ui.ThreadsController
 import j3.workspace.J3Workspace
@@ -69,8 +72,31 @@ internal class WelcomeActions(
   val addProject: () -> Unit, val startWithoutProject: () -> Unit,
 )
 
+/** One agent of the welcome page, for its narrow column: a dot for its state, its name and its buttons on one line, and what is known of it under them. */
 @Composable
-internal fun WelcomeCard(rows: List<Pair<AgentRowView, List<WelcomeAction>>>, usedAgent: String?, signInNote: String?, actions: WelcomeActions) {
+private fun WelcomeRow(row: WelcomeAgentRow, buttons: @Composable () -> Unit) {
+  val colors = JewelTheme.globalColors
+  val dot = when (row.dot) {
+    AgentDot.READY -> j3.ui.statusColor(j3.ui.ThreadStatus.WORKING)
+    AgentDot.ATTENTION -> j3.ui.statusColor(j3.ui.ThreadStatus.APPROVAL)
+    AgentDot.OFF -> colors.text.info
+  }
+  Column(
+    Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.size(8.dp).background(dot, androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = row.dot.meaning })
+      Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+      buttons()
+    }
+    Text(row.line, color = colors.text.info)
+    row.note?.let { Text(it, color = colors.text.info) }
+  }
+}
+
+@Composable
+internal fun WelcomeCard(rows: List<Pair<WelcomeAgentRow, List<WelcomeAction>>>, usedAgent: String?, signInNote: String?, actions: WelcomeActions) {
   val colors = JewelTheme.globalColors
   Column(Modifier.widthIn(max = 560.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Column(
@@ -80,7 +106,7 @@ internal fun WelcomeCard(rows: List<Pair<AgentRowView, List<WelcomeAction>>>, us
       Text(WELCOME_TITLE, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
       Text(WELCOME_TEXT, color = colors.text.info)
       for ((row, offered) in rows) {
-        AgentRow(row, stacked = true) {
+        WelcomeRow(row) {
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             for (action in offered) {
               when {
@@ -92,7 +118,7 @@ internal fun WelcomeCard(rows: List<Pair<AgentRowView, List<WelcomeAction>>>, us
           }
         }
       }
-      AgentRow(AgentRowView("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE), stacked = true) { OutlinedButton(onClick = actions.addAgent) { Text("Add…") } }
+      WelcomeRow(WelcomeAgentRow("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE)) { OutlinedButton(onClick = actions.addAgent) { Text("Add…") } }
       signInNote?.let { Text(it, color = colors.text.info) }
       j3.ui.StartButtons("Add a project", actions.addProject, actions.startWithoutProject)
     }
@@ -132,7 +158,7 @@ private fun EmptyArea(project: Project) {
     if (!shown) Text(NO_THREAD_OPEN, color = JewelTheme.globalColors.text.info)
     else {
       val controller = project.service<ThreadsController>()
-      val rows = agentsRevision.let { welcomeAgents(AgentDefinitions.all().map { it.id to it.name }) }.map { (id, name) -> agentRow(id, name, checks[id]) to welcomeActions(id, checks[id]) }
+      val rows = agentsRevision.let { welcomeAgents(AgentDefinitions.all().map { it.id to it.name }) }.map { (id, name) -> welcomeAgentRow(id, name, checks[id]) to welcomeActions(id, checks[id]) }
       Box(Modifier.verticalScroll(rememberScrollState())) {
         WelcomeCard(
           rows, values.defaults.agentId, signInNote,
@@ -150,10 +176,11 @@ private fun EmptyArea(project: Project) {
 }
 
 /**
- * Opens a terminal and types the agent's own sign-in command into it. Only a press of "Sign in…" comes here. j3
+ * Opens a terminal and types the agent's own sign-in command into it. Only a press of "Sign in…" comes here, on
+ * the welcome page or in `Configure` of the Agents page. j3
  * reads nothing of what happens in the terminal.
  */
-private fun openSignIn(project: Project, signIn: SignIn) {
+internal fun openSignIn(project: Project, signIn: SignIn) {
   @Suppress("DEPRECATION")
   val terminal = org.jetbrains.plugins.terminal.TerminalToolWindowManager.getInstance(project)
     .createShellWidget(System.getProperty("user.home"), "Sign in", true, true)

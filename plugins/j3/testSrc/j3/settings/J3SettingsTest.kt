@@ -599,6 +599,25 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `a located program is stored, changed and taken out again, and the file is left so each time`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    val settings = J3Settings().also { it.load() }
+    assertEquals(emptyList<AgentProgram>(), settings.values.value.agentPrograms)
+    settings.updateAll { it.copy(agentPrograms = withProgramOf(it.agentPrograms, "claude", "/opt/bin/claude")) }
+    assertEquals(listOf(AgentProgram("claude", "/opt/bin/claude")), J3Settings().also { it.load() }.values.value.agentPrograms)
+    assertTrue("/opt/bin/claude" in Files.readString(file))
+    settings.updateAll { it.copy(agentPrograms = withProgramOf(it.agentPrograms, "claude", "/usr/local/bin/claude")) }
+    assertEquals(listOf(AgentProgram("claude", "/usr/local/bin/claude")), J3Settings().also { it.load() }.values.value.agentPrograms)
+    assertFalse("/opt/bin/claude" in Files.readString(file))
+    // Taken out here: it leaves the file, also for a j3 that reads the file next.
+    settings.updateAll { it.copy(agentPrograms = withProgramOf(it.agentPrograms, "claude", null)) }
+    assertEquals(emptyList<AgentProgram>(), J3Settings().also { it.load() }.values.value.agentPrograms)
+    assertFalse("bin/claude" in Files.readString(file))
+    // A file from before this setting has none.
+    assertEquals(emptyList<AgentProgram>(), SettingsValues().agentPrograms)
+  }
+
+  @Test
   fun `agents that were taken out of the file from outside do not come back when another is added here`() = withTempHome { home ->
     val a = CustomAgent("custom:a", "A", listOf("a"))
     val b = CustomAgent("custom:b", "B", listOf("b"))

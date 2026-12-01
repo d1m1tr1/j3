@@ -268,7 +268,9 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
  * are applied, reset and asked for changes together.
  */
 internal class J3AgentsSection(
+  project: Project? = null,
   private val agents: J3AgentsConfigurable = J3AgentsConfigurable(
+    project = project,
     dropped = { J3SettingsService.getInstance().values.value.droppedAgentCount },
     // Closed for good, and at once: a warning is no setting that waits for Apply.
     dismissed = { J3SettingsService.getInstance().change { it.copy(droppedAgentCount = 0) } },
@@ -440,7 +442,7 @@ internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) ->
     Configurable.APPLICATION_CONFIGURABLE.extensionList.firstOrNull { it.id == page.id }?.let { ConfigurableWrapper.wrapConfigurable(it) }
   return SettingsPage.entries.mapNotNull { page ->
     when (page) {
-      SettingsPage.AGENTS -> J3AgentsSection()
+      SettingsPage.AGENTS -> J3AgentsSection(project.takeIf { !it.isDefault && J3Workspace.isWorkspace(it) })
       SettingsPage.WORKTREES -> J3WorktreesConfigurable(project)
       SettingsPage.QUICK_ACTIONS -> J3QuickActionsConfigurable(project, openFile)
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
