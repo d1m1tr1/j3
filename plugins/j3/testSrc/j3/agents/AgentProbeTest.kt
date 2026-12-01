@@ -369,4 +369,16 @@ class AgentProbeTest {
     assertEquals(AgentState(true, null, null, "sign-in not checked"), state)
     assertEquals(listOf("Getting the Codex adapter…"), notes)
   }
+
+  @Test
+  fun `AG3 - an agent whose adapter is not downloaded yet is found when its own program is there`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    program(bin, "claude", "#!/bin/sh\n")
+    fun claudeLike(path: String) = AgentDefinition(
+      "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to path) }, "its adapter is downloaded when the first thread starts", { null },
+                                                 foundWithout = { env -> resolveCommand("claude", env["PATH"]) != null }),
+    ) { error("a probe makes no connection") }
+    assertEquals(AgentState(true, null, null, "its adapter is downloaded when the first thread starts"), probe(claudeLike(bin.toString())))
+    assertEquals(AgentState(false, null, null, "its adapter is downloaded when the first thread starts"), probe(claudeLike(dir.resolve("none").toString())))
+  }
 }

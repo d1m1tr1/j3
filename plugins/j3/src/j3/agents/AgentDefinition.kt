@@ -202,8 +202,10 @@ object AgentDefinitions {
     ),
     // The adapter as it lies on the disk. A probe downloads nothing.
     probe = ProbeWay.Handshake(
-      { probeEnvFor("claude") }, "The ${claudePackage.name} is downloaded when the first thread starts.",
+      { probeEnvFor("claude") }, "its adapter is downloaded when the first thread starts",
       { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
+      // Claude Code itself is there: the adapter is j3's to fetch, so the agent is not "not installed".
+      foundWithout = { env -> resolveCommand("claude", env["PATH"]) != null },
     ),
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.

@@ -50,6 +50,8 @@ sealed interface ProbeWay {
     val env: () -> Map<String, String>, val missing: String, val command: suspend (env: Map<String, String>) -> List<String>?,
     /** What the check says while the agent's adapter is fetched first: null when it is on the disk. The handshake then has [fetchLimitMs]. */
     val fetching: (env: Map<String, String>) -> String? = { null }, val fetchLimitMs: Long = FETCH_LIMIT_MS,
+    /** Whether the agent counts as found when [command] gives nothing: its own program is there, and j3 fetches its adapter later. */
+    val foundWithout: (env: Map<String, String>) -> Boolean = { false },
   ) : ProbeWay
 
   /**
@@ -176,7 +178,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     catch (e: Exception) {
       return@withContext AgentState(false, null, null, e.message ?: way.missing)
     }.getOrNull()
-    if (command.isNullOrEmpty()) return@withContext AgentState(false, null, null, way.missing)
+    if (command.isNullOrEmpty()) return@withContext AgentState(way.foundWithout(env), null, null, way.missing)
     val folder = Files.createTempDirectory("j3-probe")
     try {
       ask(command, env, folder, until)
