@@ -1,0 +1,124 @@
+package j3.artifacts
+
+import j3.git.lineOf
+import java.util.Locale
+
+/*
+ * The Artifacts window, the pure part: its rows from what j3 already knows of each thread — its notes, the
+ * documents and plans it wrote, the results of its tests and builds, its checks. Nothing is copied or stored
+ * anew: a row points at the file, the card or the notes where they are. Titles, paths and commands are a
+ * thread's own text: each is shown on one line and cut.
+ */
+
+/** The kinds, each with the word of its filter chip, in the chips' order. */
+enum class ArtifactKind(val chip: String) { DOCUMENT("Documents"), PLAN("Plans"), RESULT("Results"), NOTES("Notes") }
+
+/** A thread's notes: how many decisions they hold, how many are open, and the turn they were last written in (0: not known). */
+data class NotesFacts(val decisions: Int, val open: Int, val turn: Int)
+
+/** A document or a saved plan: the file's [path] in the thread's folder, its [title], the [turn] that wrote it, for a plan whether it was [approved], and whether the file has since been [removed]. */
+data class FileFacts(val path: String, val title: String, val turn: Int, val approved: Boolean? = null, val removed: Boolean = false)
+
+/** The result of a test or build run: the counts, the [command], the turn, and how long it took in [seconds] (null: not known). */
+data class TestFacts(val passing: Int, val failing: Int, val command: String, val turn: Int, val seconds: Long?)
+
+/** A check of the thread's work: who checked ([by], an agent's name) and how many findings it gave. */
+data class CheckFacts(val by: String, val findings: Int, val turn: Int)
+
+/** What the window needs to know of one thread. */
+data class ArtifactFacts(
+  val threadId: String, val threadTitle: String, val notes: NotesFacts? = null, val documents: List<FileFacts> = emptyList(), val plans: List<FileFacts> = emptyList(),
+  val tests: List<TestFacts> = emptyList(), val checks: List<CheckFacts> = emptyList(),
+)
+
+/**
+ * One row: its [mark] (`Notes`, `Plan`, `Doc`, `Test`, `Check`), [title], the dim [detail] under it and the [tail]
+ * at its right (`turn 2 · approved`); the thread it is of (named on the row where the window shows more than one);
+ * the file's [path] where it is a file; [dim] for a file that was removed.
+ */
+data class ArtifactRow(val id: String, val kind: ArtifactKind, val mark: String, val title: String, val detail: String, val tail: String, val threadId: String, val threadTitle: String, val turn: Int, val path: String?, val dim: Boolean)
+
+/** A filter chip: `All 9`, `Documents 3`. [kind] null is all. */
+data class ArtifactChip(val kind: ArtifactKind?, val label: String, val count: Int)
+
+const val ARTIFACT_ROWS_MAX: Int = 5_000
+const val ARTIFACTS_EMPTY: String = "Nothing yet. Documents, plans, test and build results and checks of this thread appear here."
+private const val PER_THREAD = 500
+private const val SHOWN = 300
+
+private fun line(text: String, max: Int = SHOWN): String = lineOf(text.take(4 * max), max)
+
+private fun grouped(count: Int): String = String.format(Locale.US, "%,d", maxOf(count, 0))
+
+private fun turn(turn: Int, more: String? = null): String = listOfNotNull(if (turn > 0) "turn ${grouped(turn)}" else null, more).joinToString(" · ")
+
+private fun took(seconds: Long?): String? {
+  if (seconds == null || seconds < 0) return null
+  val s = minOf(seconds, 360_000L)
+  return if (s < 60) "${s}s" else if (s < 3_600) "${s / 60}m ${s % 60}s" else "${s / 3_600}h ${s % 3_600 / 60}m"
+}
+
+private fun plural(count: Int, one: String): String = "${grouped(count)} $one${if (count == 1) "" else "s"}"
+
+/**
+ * The rows of [threads], thread by thread in the order given, and in a thread: its notes, its plans, its documents,
+ * its test and build results, its checks. A file that was removed stays as a dim row that says `· removed`. Notes
+ * that hold nothing give no row. At most 500 documents, plans, test results and checks each for a thread, and 5,000 rows in all.
+ */
+fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
+  val out = ArrayList<ArtifactRow>()
+  for (thread in threads) {
+    if (out.size >= ARTIFACT_ROWS_MAX) break
+    // The thread's id and a file's path are kept as they are: actions go by them. What is shown is on one line.
+    val id = thread.threadId
+    val name = line(thread.threadTitle, 120)
+    fun add(key: String, kind: ArtifactKind, mark: String, title: String, detail: String, tail: String, turn: Int, path: String?, dim: Boolean) {
+      if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim)
+    }
+    thread.notes?.takeIf { it.decisions > 0 || it.open > 0 }?.let {
+      add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open", turn(it.turn), it.turn, null, false)
+    }
+    fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
+      val path = line(file.path)
+      val title = line(file.title).ifEmpty { path.substringAfterLast('/') }
+      add("$key:${file.path}", kind, mark, title, if (file.removed) "$path · removed" else path, turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
+    }
+    // A file written in several turns is one row, with its latest turn, where it first stood.
+    fun once(files: List<FileFacts>): Collection<FileFacts> {
+      val byPath = LinkedHashMap<String, FileFacts>()
+      for (fact in files.take(PER_THREAD)) {
+        val known = byPath[fact.path]
+        if (known == null || fact.turn >= known.turn) byPath[fact.path] = fact
+      }
+      return byPath.values
+    }
+    for (plan in once(thread.plans)) file(plan, ArtifactKind.PLAN, "plan", "Plan")
+    for (document in once(thread.documents)) file(document, ArtifactKind.DOCUMENT, "doc", "Doc")
+    for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
+      add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, "Test", "${grouped(test.passing)} passing · ${grouped(test.failing)} failing", line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false)
+    }
+    for ((k, check) in thread.checks.take(PER_THREAD).withIndex()) {
+      val by = line(check.by, 60).let { if (it.isEmpty()) "Checked" else "Checked by $it" }
+      add("check:${maxOf(check.turn, 0)}:$k", ArtifactKind.RESULT, "Check", by + " · " + if (check.findings > 0) plural(check.findings, "finding") else "no findings", "", turn(check.turn), check.turn, null, false)
+    }
+  }
+  return out
+}
+
+/** The chips over the rows: `All 9`, then each kind that has rows with its count. */
+fun artifactChips(rows: List<ArtifactRow>): List<ArtifactChip> {
+  val counts = IntArray(ArtifactKind.entries.size)
+  for (row in rows) counts[row.kind.ordinal]++
+  return listOf(ArtifactChip(null, "All", rows.size)) + ArtifactKind.entries.filter { counts[it.ordinal] > 0 }.map { ArtifactChip(it, it.chip, counts[it.ordinal]) }
+}
+
+/** The rows a chip leaves; all of them for `All` (null). */
+fun shownArtifacts(rows: List<ArtifactRow>, kind: ArtifactKind?): List<ArtifactRow> = if (kind == null) rows else rows.filter { it.kind == kind }
+
+/** A row's menu. What was removed is not opened; only a plan or a document has a source to open and only a file a path to copy. */
+fun artifactActions(row: ArtifactRow): List<String> = listOfNotNull(
+  "Open".takeIf { !row.dim },
+  "Open Source".takeIf { !row.dim && row.path != null && (row.kind == ArtifactKind.PLAN || row.kind == ArtifactKind.DOCUMENT) },
+  "Show in Thread", "Send to thread…", "Ask another thread…",
+  "Copy Path".takeIf { row.path != null },
+)

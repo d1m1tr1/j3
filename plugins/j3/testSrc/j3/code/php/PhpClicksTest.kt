@@ -29,6 +29,7 @@ class PhpClicksTest {
   private val index = "public/index.php"
   private val tests = "tests/ServiceTest.php"
   private val multi = "legacy/multi.php"
+  private val lists = "legacy/lists.php"
   private val d = "$"
 
   private val table = listOf(
@@ -156,6 +157,9 @@ class PhpClicksTest {
     Click(multi, "${d}mine = new Tool();", "Tool", E(multi, "class Tool", line = 9)),
     Click(multi, "new A\\Tool();", "Tool", E(multi, "class Tool", line = 3)),
     Click(multi, "function build(): Tool", "Tool", E(multi, "class Tool", line = 3)),
+    // legacy/lists.php: a value read far into a long list keeps its type; a list given values after an if's head takes it away
+    Click(lists, "${d}pen->stamp() + count", "stamp", E(lists, "class Pen")),
+    Click(lists, "${d}pen->stamp() * 2", "stamp", C(2, lists)),
   )
 
   private val shop = indexOfTexts(PHP_ROOT, PHP_SHOP) { PhpParser }

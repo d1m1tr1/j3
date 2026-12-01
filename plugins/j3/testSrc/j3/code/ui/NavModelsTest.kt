@@ -95,6 +95,9 @@ class NavModelsTest {
     assertEquals(-1, none.selected)
     assertNull(structurePicked(none))
     assertEquals(none, structureMoved(none, ListKey.DOWN))
+    assertEquals(listOf(Part("Nothing in this file matches ", dim = true), Part("\"expz\"", mono = true)), structureList("store.go", none).none, "one row says so")
+    assertEquals(emptyList<Part>(), structureList("store.go", state).none)
+    assertEquals(emptyList<Part>(), structureList("store.go", structureOpened(emptyList())).none, "a file with nothing in it has nothing typed to say")
     assertEquals(state, structureErased(none), "backspace brings the rows back")
     assertEquals(opened, structureErased(structureErased(structureErased(state))))
     assertEquals(opened, structureErased(opened))
@@ -152,6 +155,10 @@ class NavModelsTest {
     assertNull(indexBar(ready.copy(phase = IndexPhase.INDEXING)), "read again beside an index that answers: nothing is shown")
     assertEquals(3, indexHoverLines(ready.copy(phase = IndexPhase.INDEXING))!!.size)
     assertNull(indexHoverLines(IndexStatus("/p/x", IndexPhase.NONE)))
+    assertEquals("Go 1,912 · PHP 0 · TypeScript 3,104 · JavaScript 212 · Swift 41", indexHoverLines(ready.copy(counts = ready.counts + (Lang.SWIFT to 41)))!![1], "Swift where the root has it")
+    assertEquals("Go 3 · Swift 1,200", indexHoverLines(ready.copy(counts = mapOf(Lang.SWIFT to 1_200, Lang.GO to 3, Lang.KOTLIN to 9)))!![1], "in the status's order, and only what j3 indexes itself")
+    assertEquals(listOf("Code index · x", "No files of an indexed language", "kept in memory, rebuilt after a restart"), indexHoverLines(IndexStatus("/p/x", IndexPhase.READY)))
+    assertEquals(mapOf(Lang.GO to 2, Lang.PHP to 0, Lang.SWIFT to 1), j3.code.languageCounts(listOf("a.go", "b/c.go", "notes.md", "App.swift", "Main.kt"), mapOf("big.php" to j3.code.Skip.TOO_LARGE, "vendor/x.ts" to j3.code.Skip.VENDORED, "gen.go" to j3.code.Skip.GENERATED, "x.kt" to j3.code.Skip.LINK)))
     val capped = IndexStatus("/p/monorepo", IndexPhase.READY, capped = true)
     assertEquals(IndexBar("Code index: first 50,000 files", null, true), indexBar(capped))
     assertEquals(listOf(Part("Only the first 50,000 files of "), Part("monorepo", mono = true), Part(" are indexed for navigation")), capNoticeParts(capped))
@@ -187,6 +194,18 @@ class NavModelsTest {
     assertEquals(open, usageOpened(open, opened[9]))
     assertEquals(open, usageOpened(open, opened[0]))
     assertEquals(emptyList<UsageRow>(), usageRows(UsageResult("x", null, emptyList(), 0, 0, 0, false), "/p/api"))
+    // A file with at most four usages shows them all; with more, the first two and how many more.
+    val four = UsageFile("/p/api", "a.go", true, (1..4).map { hit("a.go", it, "s.Resolve($it)") }, 4)
+    val five = UsageFile("/p/api", "b.go", true, (1..5).map { hit("b.go", it, "s.Resolve($it)") }, 5)
+    val three = UsageFile("/p/api", "c.go", false, (1..3).map { hit("c.go", it, "s.Resolve($it)", false) }, 3)
+    val few = usageRows(UsageResult("Resolve", "Store", listOf(four, five, three), 9, 3, 3, false), "/p/api")
+    val fiveKey = UsageFileKey("/p/api", "b.go", true)
+    assertEquals(
+      listOf(UsageRow.File(UsageFileKey("/p/api", "a.go", true), "a.go", 4)) + four.hits.map { UsageRow.Hit(it) } +
+      listOf(UsageRow.File(fiveKey, "b.go", 5), UsageRow.Hit(five.hits[0]), UsageRow.Hit(five.hits[1]), UsageRow.More(fiveKey, "3 more in this file", opens = true), UsageRow.ByName,
+             UsageRow.File(UsageFileKey("/p/api", "c.go", false), "c.go", 3)) + three.hits.map { UsageRow.Hit(it) },
+      few,
+    )
     assertEquals("10 certain · 1 by name · 3 files", usagesCounts(result))
     assertEquals("", usagesCounts(UsageResult("x", null, emptyList(), 0, 0, 0, false)))
   }

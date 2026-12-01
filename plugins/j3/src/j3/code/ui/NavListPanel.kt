@@ -78,10 +78,11 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
   /** The picked row in words, for a reader of the screen: the list's name is its title. */
   private fun say() {
     getAccessibleContext().accessibleDescription = list.rows.getOrNull(selected)?.let { row -> listOf(row.kind, row.text.trim(), row.middle, row.place).filter { it.isNotEmpty() }.joinToString(" ") }
+      ?: list.none.takeIf { list.rows.isEmpty() && it.isNotEmpty() }?.joinToString("") { it.text }
   }
 
   fun show(list: NavList, selected: Int) {
-    val resized = list.rows.size != this.list.rows.size
+    val resized = list.rows.size != this.list.rows.size || list.none.isEmpty() != this.list.none.isEmpty()
     this.list = list
     this.selected = selected
     first = listWindow(first, selected, list.rows.size)
@@ -91,7 +92,9 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
     repaint()
   }
 
-  private val shownRows: Int get() = minOf(list.rows.size, NAV_LIST_ROWS)
+  /** Whether the one line that says there is nothing stands in place of the rows. */
+  private val saysNone: Boolean get() = list.rows.isEmpty() && list.none.isNotEmpty()
+  private val shownRows: Int get() = if (saysNone) 1 else minOf(list.rows.size, NAV_LIST_ROWS)
   private val pad: Int get() = look.px(4) + 1
   private val titleHeight: Int get() = look.px(24)
   private val rowHeight: Int get() = look.px(26)
@@ -103,7 +106,7 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
     val top = pad + titleHeight + gap
     if (y < top) return -1
     val at = (y - top) / (rowHeight + gap)
-    return if (at < shownRows && (y - top) % (rowHeight + gap) < rowHeight) first + at else -1
+    return if (!saysNone && at < shownRows && (y - top) % (rowHeight + gap) < rowHeight) first + at else -1
   }
 
   private fun rowWidth(row: NavRow): Int {
@@ -114,6 +117,7 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
   override fun getPreferredSize(): Dimension {
     var width = look.px(20) + maxOf(look.width(look.words(11), list.title), look.width(look.words(12), list.footer))
     for (row in list.rows) width = maxOf(width, rowWidth(row))
+    if (saysNone) width = maxOf(width, look.px(20) + list.none.sumOf { look.width(if (it.mono) look.code() else look.words(), it.text) })
     val height = 2 * pad + titleHeight + shownRows * (rowHeight + gap) + gap + footHeight
     // Never narrower than it was: a list that is filtered keeps its width.
     widest = maxOf(widest, width.coerceIn(look.px(320), look.px(696)))
@@ -156,6 +160,20 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
           g.font = look.words()
           g.color = look.color(NavShades.dim)
           g.drawString(fitted(look, g.font, row.middle, placeAt - look.px(10) - from), from, line)
+        }
+        y += rowHeight + gap
+      }
+      if (saysNone) {
+        // No row is picked and none can be: the words quieter, what was typed in the code font.
+        val line = baseline(look, y + look.px(4))
+        var x = left + look.px(10)
+        val room = left + inner - look.px(10)
+        for (part in list.none) {
+          g.font = if (part.mono) look.code() else look.words()
+          g.color = look.color(if (part.dim) NavShades.dim else NavShades.text)
+          val text = fitted(look, g.font, part.text, maxOf(0, room - x))
+          g.drawString(text, x, line)
+          x += look.width(g.font, text)
         }
         y += rowHeight + gap
       }

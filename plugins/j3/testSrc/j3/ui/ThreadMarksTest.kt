@@ -1,0 +1,88 @@
+package j3.ui
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class ThreadMarksTest {
+  private fun channel(c: Long): Double = (c / 255.0).let { if (it <= 0.04045) it / 12.92 else Math.pow((it + 0.055) / 1.055, 2.4) }
+  private fun light(argb: Long): Double = 0.2126 * channel(argb shr 16 and 0xFF) + 0.7152 * channel(argb shr 8 and 0xFF) + 0.0722 * channel(argb and 0xFF)
+  private fun contrast(a: Long, b: Long): Double = (maxOf(light(a), light(b)) + 0.05) / (minOf(light(a), light(b)) + 0.05)
+  private fun hue(argb: Long): Double {
+    val r = (argb shr 16 and 0xFF) / 255.0
+    val g = (argb shr 8 and 0xFF) / 255.0
+    val b = (argb and 0xFF) / 255.0
+    val max = maxOf(r, g, b)
+    val span = max - minOf(r, g, b)
+    val at = if (max == r) ((g - b) / span) % 6 else if (max == g) (b - r) / span + 2 else (r - g) / span + 4
+    return (at * 60 + 360) % 360
+  }
+
+  @Test
+  fun labelColour() {
+    assertEquals(listOf("Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"), LABELS)
+    assertEquals("Default (no label)", LABEL_DEFAULT)
+    assertNull(labelArgb(null, dark = true))
+    assertNull(labelArgb("", dark = true))
+    assertNull(labelArgb("Mauve", dark = false))
+    assertNull(labelArgb("x".repeat(1_000_000), dark = false))
+    assertEquals(labelArgb("Red", dark = true), labelArgb("red", dark = true))
+    for (name in LABELS) for (dark in listOf(true, false)) assertEquals(0xFFL, labelArgb(name, dark)!! shr 24, "$name is drawn whole")
+    assertEquals("Red", labelNamed(" RED "))
+    assertNull(labelNamed("Default (no label)"))
+    assertNull(labelNamed(null))
+  }
+
+  @Test
+  fun `every label colour is told from the others by lightness as well as by hue, and from the ground it is drawn on`() {
+    val hues = mapOf("Red" to 0.0, "Orange" to 22.0, "Yellow" to 41.0, "Green" to 125.0, "Teal" to 174.0, "Blue" to 220.0, "Purple" to 267.0, "Pink" to 319.0)
+    for (dark in listOf(true, false)) {
+      val colours = LABELS.map { it to labelArgb(it, dark)!! }
+      for ((i, a) in colours.withIndex()) for (b in colours.drop(i + 1)) {
+        assertTrue(contrast(a.second, b.second) >= 1.15, "${a.first} and ${b.first} (dark $dark): ${contrast(a.second, b.second)}")
+        val apart = Math.abs(hue(a.second) - hue(b.second)).let { minOf(it, 360 - it) }
+        assertTrue(apart >= 15, "${a.first} and ${b.first} (dark $dark): hues $apart apart")
+      }
+      for ((name, colour) in colours) {
+        val grounds = if (dark) listOf(0xFF1E1F22, 0xFF2B2D30) else listOf(0xFFFFFFFF, 0xFFF7F8FA)
+        for (ground in grounds) assertTrue(contrast(colour, ground) >= 3.0, "$name on its ground (dark $dark): ${contrast(colour, ground)}")
+        val off = Math.abs(hue(colour) - hues.getValue(name)).let { minOf(it, 360 - it) }
+        assertTrue(off <= 12, "$name is still $name (dark $dark): $off")
+      }
+    }
+  }
+
+  private fun facts(id: String, project: String = "/w/j3", label: String? = null, unread: Boolean = false) = ThreadMarks(id, project, label, unread)
+  private val threads = listOf(facts("a"), facts("b", label = "Red"), facts("c", label = "Blue", unread = true), facts("d", "/w/other", "Red", true), facts("e", "/w/other", unread = true), facts("f", label = "Mauve"))
+  private fun ids(filter: MarksFilter) = filterByMarks(threads, filter) { it }.map { it.id }
+
+  @Test
+  fun `the list's filter by project, label and unread, each alone and together`() {
+    assertEquals(listOf("a", "b", "c", "d", "e", "f"), ids(MarksFilter()))
+    assertEquals(listOf("b", "d"), ids(MarksFilter(labels = setOf("Red"))))
+    assertEquals(listOf("b", "c", "d"), ids(MarksFilter(labels = setOf("Red", "Blue"))), "several labels may be on: any of them")
+    assertEquals(listOf("c", "d", "e"), ids(MarksFilter(unreadOnly = true)))
+    assertEquals(listOf("a", "b", "c", "f"), ids(MarksFilter(projects = setOf("/w/j3"))))
+    assertEquals(listOf("b"), ids(MarksFilter(projects = setOf("/w/j3"), labels = setOf("Red"))))
+    assertEquals(listOf("c"), ids(MarksFilter(projects = setOf("/w/j3"), unreadOnly = true)))
+    assertEquals(listOf("d"), ids(MarksFilter(labels = setOf("Red"), unreadOnly = true)))
+    assertEquals(listOf("d"), ids(MarksFilter(projects = setOf("/w/other"), labels = setOf("Red", "Blue"), unreadOnly = true)))
+    assertEquals(emptyList<String>(), ids(MarksFilter(projects = setOf("/w/j3"), labels = setOf("Red"), unreadOnly = true)))
+    assertEquals(emptyList<String>(), ids(MarksFilter(projects = setOf("/w/none"))))
+    assertEquals(emptyList<String>(), ids(MarksFilter(labels = setOf("Mauve"))), "a label that is none is on no thread")
+    assertEquals(listOf("b", "d"), ids(MarksFilter(labels = setOf("red", "Mauve"))))
+    assertFalse(MarksFilter().narrows)
+    assertTrue(MarksFilter(unreadOnly = true).narrows && MarksFilter(labels = setOf("Red")).narrows && MarksFilter(projects = setOf("/w")).narrows)
+    assertEquals(MarksFilter(labels = setOf("Red")), MarksFilter().withLabel("Red", on = true))
+    assertEquals(MarksFilter(), MarksFilter(labels = setOf("Red")).withLabel("red", on = false))
+    assertEquals(MarksFilter(), MarksFilter().withLabel("Mauve", on = true))
+    assertEquals(MarksFilter(), MarksFilter(labels = setOf("red", " RED ")).withLabel("Red", on = false), "Codex on 484babc: every spelling of it goes")
+    assertEquals(MarksFilter(labels = setOf("Red")), MarksFilter(labels = setOf("red")).withLabel("Red", on = true))
+    val began = System.nanoTime()
+    val many = List(300_000) { facts("t$it", "/w/p${it % 50}", LABELS[it % 8], it % 3 == 0) }
+    assertEquals(1_000, filterByMarks(many, MarksFilter(setOf("/w/p0", "/w/p8"), setOf("Red"), unreadOnly = true)) { it }.size)
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 3_000)
+  }
+}

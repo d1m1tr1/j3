@@ -1,0 +1,130 @@
+package j3.settings
+
+import j3.agents.AgentState
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+
+class AgentFactsTest {
+  private fun program(dir: Path, name: String = "claude"): Path =
+    Files.createFile(dir.resolve(name), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwxr-xr-x")))
+
+  @Test
+  fun versionIn() {
+    assertEquals("2.4.1", versionIn("2.4.1 (Claude Code)"))
+    assertEquals("0.71.0", versionIn("codex-cli 0.71.0"))
+    assertEquals("2.12.1-beta.3", versionIn("tool v2.12.1-beta.3\n"))
+    assertNull(versionIn("no version here"))
+    assertNull(versionIn("sk-0123456789abcdef0123456789abcdef01234567"), "a 40-character token")
+    assertNull(versionIn("0123456789012345678901234567890123456789"))
+    assertNull(versionIn("1.2.3.4.5 1234567.1 1.2.3-BETA key=1.2.3"), "a word that only holds a version is none")
+    assertNull(versionIn(""))
+    assertNull(versionIn(" ".repeat(5_000) + "1.2.3"), "only the first 4 KiB are looked at")
+    assertEquals("1.0", versionIn("Signed in as someone@example.com\n1.0"), "the version, and nothing else of the line")
+    val began = System.nanoTime()
+    for (hostile in listOf("1.".repeat(2_000_000), "\n".repeat(3_000_000), "9".repeat(3_000_000), ("1.2.3-" + "a".repeat(20) + " ").repeat(100_000), "\u0000".repeat(1_000_000))) assertNull(versionIn(hostile))
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 2_000)
+  }
+
+  @Test
+  fun programProblem(@TempDir dir: Path) {
+    assertNull(programProblem(program(dir).toString()))
+    for (bad in listOf("claude", "bin/claude", "", "  ", "~/bin/claude", "/a\u0000b", "/a\nb", "/" + "x".repeat(5_000))) assertEquals("Give the whole path of the program.", programProblem(bad), bad.take(20))
+    val gone = dir.resolve("gone").toString()
+    assertEquals("$gone was not found.", programProblem(gone))
+    val plain = Files.createFile(dir.resolve("notes.txt"), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-r--r--"))).toString()
+    assertEquals("$plain cannot be started: it is not an executable file.", programProblem(plain))
+    assertEquals("$dir cannot be started: it is not an executable file.", programProblem(dir.toString()), "a folder")
+  }
+
+  @Test
+  fun shortPath() {
+    assertEquals("~/.local/bin/claude", shortPath("/Users/x/.local/bin/claude", "/Users/x"))
+    assertEquals("~/.local/bin/claude", shortPath("/Users/x/.local/bin/claude", "/Users/x/"))
+    assertEquals("/usr/local/bin/claude", shortPath("/usr/local/bin/claude", "/Users/x"))
+    assertEquals("/Users/xy/bin/claude", shortPath("/Users/xy/bin/claude", "/Users/x"), "another folder that begins the same")
+    assertEquals("~", shortPath("/Users/x", "/Users/x"))
+    assertEquals("/a/b", shortPath("/a/b", ""))
+    assertEquals("/a/b", shortPath("/a/b", "/"))
+    assertEquals("/a b", shortPath("/a\nb", "/Users/x"))
+    assertTrue(shortPath("/Users/x/" + "p".repeat(100_000), "/Users/x").length <= 500)
+  }
+
+  @Test
+  fun agentMark() {
+    assertEquals(AgentMark("C", 0x3A2A22, 0xE8A25C), agentMark("claude", "Claude"))
+    assertEquals(AgentMark("X", 0x22303A, 0x8FC4E8), agentMark("codex", "Codex"))
+    assertEquals(AgentMark("O", 0x2B2D30, 0xB4B8BF), agentMark("custom-1", " opencode"))
+    assertEquals(AgentMark("?", 0x2B2D30, 0xB4B8BF), agentMark("custom-2", " \n"))
+  }
+
+  @Test
+  fun `the row of a built-in agent`(@TempDir dir: Path) {
+    val home = dir.toString()
+    val path = program(Files.createDirectories(dir.resolve(".local/bin"))).toString()
+    val configure = listOf(AgentButton.CONFIGURE)
+    val locate = listOf(AgentButton.LOCATE, AgentButton.INSTALL)
+    assertEquals(AgentRowFacts("Checking…", null, emptyList()), agentRowFacts(null, null, home))
+    assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "2.4.1", false), AgentState(true, "1.0", true, ""), home))
+    assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude · not signed in", AgentDot.ATTENTION, configure), agentRowFacts(CliInfo(path, "2.4.1", false), AgentState(true, null, false, ""), home))
+    assertEquals(AgentRowFacts("~/.local/bin/claude · sign-in not checked", AgentDot.READY, configure), agentRowFacts(CliInfo(path, null, true), AgentState(true, null, null, "x"), home))
+    assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "2.4.1", false), null, home), "the handshake still runs")
+    assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
+    assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
+    assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true), null, home), "a located program that has since gone")
+    assertEquals(listOf("Configure", "Locate…", "How to install", "Remove"), AgentButton.entries.map { it.label })
+    assertEquals(AgentRowFacts("opencode acp", AgentDot.READY, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), null))
+    assertEquals(AgentRowFacts("opencode was not found on PATH.", null, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), "opencode was not found on PATH."))
+    assertEquals("signed in", signInPhrase(AgentState(true, null, true, "an account's name would stand here")), "never the handshake's text for an agent that answered")
+  }
+
+  @Test
+  fun `where to install, and the program's name`() {
+    assertEquals("https://code.claude.com/docs", installPage("claude"))
+    assertEquals("https://github.com/openai/codex#readme", installPage("codex"))
+    assertNull(installPage("custom-1"))
+    assertEquals("claude", cliName("claude"))
+    assertEquals("codex", cliName("codex"))
+    assertNull(cliName("replay"))
+  }
+
+  @Test
+  fun withProgram(@TempDir dir: Path) {
+    val bin = Files.createDirectories(dir.resolve("bin"))
+    val path = program(bin).toString()
+    assertEquals(mapOf("PATH" to "$bin:/usr/bin:/bin", "A" to "1"), withProgram(mapOf("PATH" to "/usr/bin:/bin", "A" to "1"), path))
+    assertEquals(mapOf("PATH" to "$bin:/usr/bin"), withProgram(mapOf("PATH" to "/usr/bin:$bin:"), path), "once, and first")
+    assertEquals(mapOf("PATH" to "$bin"), withProgram(emptyMap(), path))
+    val env = mapOf("PATH" to "/usr/bin")
+    assertSame(env, withProgram(env, null))
+    assertSame(env, withProgram(env, dir.resolve("gone").toString()), "nothing is put on the PATH for a program that is gone")
+    assertSame(env, withProgram(env, "relative/claude"))
+  }
+
+  @Test
+  fun `Codex on 6c87ccf - nothing a handshake or a program printed is shown but a version with a dot in it`(@TempDir dir: Path) {
+    val home = dir.toString()
+    val path = program(Files.createDirectories(dir.resolve("bin"))).toString()
+    val row = agentRowFacts(CliInfo(path, "2.4.1", false), AgentState(false, null, null, "Account: alice@example.com"), home)
+    assertEquals(AgentRowFacts("2.4.1 · ~/bin/claude · the adapter did not start", null, listOf(AgentButton.CONFIGURE)), row, "and it is not called ready")
+    assertEquals("the adapter did not start", signInPhrase(AgentState(false, null, null, "")))
+    assertNull(versionIn("Verification code: 123456"), "a number alone can be a code")
+    assertNull(versionIn("7"))
+    assertNull(versionIn(" ".repeat(4_091) + "1.2.3-secretvalue"), "a word that goes on past what is read is not a version")
+    assertNull(versionIn("x".repeat(4_090) + " 1.2.34"))
+    assertEquals("1.2.3", versionIn(" ".repeat(4_090) + "1.2.3"))
+    assertEquals("1.2.3", versionIn("v1.2.3,"))
+    assertEquals("2.4.1", versionIn("claude (2.4.1)"))
+    assertEquals("1.2.3", versionIn("[1.2.3],"))
+    assertEquals("0.71.0", versionIn("codex-cli 0.71.0;"))
+    val odd = program(Files.createDirectories(dir.resolve("a:b"))).toString()
+    val env = mapOf("PATH" to "/usr/bin")
+    assertSame(env, withProgram(env, odd), "a folder that would be read as two entries is put on no PATH")
+  }
+}

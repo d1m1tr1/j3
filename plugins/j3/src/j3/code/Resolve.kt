@@ -84,7 +84,63 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   // A function or class the file declares twice (under a condition) is either of them: the language's rules list both.
   if (best != null && best.scope == null && ofFile > 1 && use.role != null) return null
   if (best != null && best.scope == null && inAnyCase > 1) return null
+  // In Swift a name of the file level is one of all the module's of that name, told apart by their argument labels: the rules say which.
+  if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
+  // And a local one that stands beside another with nothing here to choose by is the rules' too.
+  // One under a build condition may not be there at all: what the name is without it, the rules look for.
+  if (best != null && symbols.lang == Lang.SWIFT && (underCondition(best) || swiftRivalsOf(symbols, use, best).isNotEmpty())) return null
   return best
+}
+
+/** The mark Swift's parser puts before the labels of a declaration that stands under a build condition. */
+private const val SWIFT_UNDER_CONDITION = '#'
+
+private fun underCondition(decl: Decl): Boolean {
+  val labels = decl.labels ?: return false
+  for (c in labels) {
+    if (c == SWIFT_UNDER_CONDITION) return true
+    if (c != '^' && c != '~' && c != '!') return false
+  }
+  return false
+}
+
+/**
+ * The other local declarations of a Swift file that a use may mean as well as [best], the one its scopes give: local
+ * functions of the same name in the same block (told apart by the labels of the call, which the scopes do not
+ * read), and, where [best] stands under a build condition, every other local name it would hide: without the
+ * condition that one is meant.
+ */
+private fun swiftRivalsOf(symbols: FileSymbols, use: Use, best: Decl): List<Decl> {
+  val scope = best.scope ?: return emptyList()
+  val conditional = underCondition(best)
+  if (best.kind != SymbolKind.FUNCTION && !conditional) return emptyList()
+  var out: ArrayList<Decl>? = null
+  for (decl in symbols.decls) {
+    val other = decl.scope ?: continue
+    if (decl.name != use.name || decl.owner != null || decl.start == best.start || use.start !in other) continue
+    val rival = conditional || (best.kind == SymbolKind.FUNCTION && decl.kind == SymbolKind.FUNCTION && other.last == scope.last)
+    if (rival) (out ?: ArrayList<Decl>().also { out = it }) += decl
+  }
+  return out ?: emptyList()
+}
+
+/**
+ * For Swift's rules: the local declarations a plain use may mean where the file's scopes hold more than one with
+ * nothing to choose by, the one the scopes give among them, and one alone that stands under a build condition; empty
+ * where the scopes answer alone or not at all.
+ */
+internal fun swiftLocalRivals(symbols: FileSymbols, use: Use): List<Decl> {
+  if (use.member || symbols.lang != Lang.SWIFT) return emptyList()
+  var best: Decl? = null
+  for (decl in symbols.decls) {
+    if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
+    val scope = decl.scope ?: continue
+    if (use.start !in scope) continue
+    if (best == null || closer(decl, best, use.start)) best = decl
+  }
+  if (best == null) return emptyList()
+  val rivals = swiftRivalsOf(symbols, use, best)
+  return if (rivals.isEmpty() && !underCondition(best)) emptyList() else (rivals + best).sortedBy { it.start }
 }
 
 private fun width(scope: IntRange?): Long = if (scope == null) Long.MAX_VALUE else scope.last.toLong() - scope.first
@@ -119,18 +175,18 @@ fun resolve(views: List<IndexView>, from: String, symbols: FileSymbols, offset: 
         .filter { sameFamily(langOf(it.relative), symbols.lang) && (use.member || it.decl.owner == null) }
       listed(use.name, found, found.size, from, own, limits, sort = true, byName = true)
     }
-    is Resolution.Candidates -> listed(ruled.name, ruled.targets, ruled.total, from, own, limits, sort = false, byName = ruled.byName)
+    is Resolution.Candidates -> listed(ruled.name, ruled.targets, ruled.total, from, own, limits, sort = false, byName = ruled.byName, variants = ruled.variants)
     else -> ruled
   }
 }
 
 /** A list as it is shown: each place once, cut at the cap, counted whole. A language's rules order their own list; names found by name alone are ordered here. */
-private fun listed(name: String, targets: List<Target>, total: Int, from: String, own: String, limits: IndexLimits, sort: Boolean, byName: Boolean): Resolution {
+private fun listed(name: String, targets: List<Target>, total: Int, from: String, own: String, limits: IndexLimits, sort: Boolean, byName: Boolean, variants: Boolean = false): Resolution {
   val distinct = targets.distinctBy { Triple(it.root, it.relative, it.decl.start) }
   if (distinct.isEmpty()) return Resolution.Nothing
   val count = maxOf(distinct.size, total - (targets.size - distinct.size))
   val ordered = if (sort) nearestFirst(from, distinct, own) else distinct
-  return Resolution.Candidates(name, ordered.take(limits.maxCandidates), count, byName)
+  return Resolution.Candidates(name, ordered.take(limits.maxCandidates), count, byName, variants)
 }
 
 private fun folders(relative: String): List<String> = relative.split('/').dropLast(1)

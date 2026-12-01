@@ -8,10 +8,12 @@ private fun folder(relative: String): String = relative.substringBeforeLast('/',
 /**
  * Why [found] is a list. By name when the type of what stands before the name is not known. Build variants when the
  * language's rules gave one name declared in several files of one folder (Go's `open` of `file_linux.go` and
- * `file_darwin.go`). Else several declarations.
+ * `file_darwin.go`), or said by the rules themselves to be one declaration under several build conditions (Swift's
+ * `#if`). Else several declarations.
  */
 fun listReason(found: Resolution.Candidates): ListReason {
   if (found.byName) return ListReason.BY_NAME
+  if (found.variants) return ListReason.VARIANTS
   val targets = found.targets
   if (targets.size < 2) return ListReason.DECLARATIONS
   val first = targets[0]
