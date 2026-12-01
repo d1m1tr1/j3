@@ -155,9 +155,11 @@ internal fun swiftLex(text: String): Lexed {
         i = stringText(i + (if (multi) 3 else 1), start, OpenString(hashes, multi))
       }
       c == '#' -> {
+        // A run of `#` that opens no raw string is passed in one step, so that it is looked through once.
+        while (i + 1 < n && text[i + 1] == '#') i++
         i++
         while (i < n && namePart(text[i])) i++
-        val word = text.substring(start + 1, i)
+        val word = if (i - start > 24) "" else text.substring(start + 1, i)
         if (word == "if" || word == "elseif" || word == "else" || word == "endif") {
           // To the end of the line, or to a comment on it: that one may go on over the lines that follow.
           while (i < n && text[i] != '\n' && !(text[i] == '/' && i + 1 < n && (text[i + 1] == '*' || text[i + 1] == '/'))) i++
@@ -257,9 +259,9 @@ internal fun swiftLex(text: String): Lexed {
   return Lexed(out, open)
 }
 
-/** Whether a raw string starts at the `#` at [at]: `#"`, `##"`. */
+/** Whether a raw string starts at the `#` at [at]: `#"`, `##"`, with any number of `#`. A run that opens none is passed whole by the caller, so no run is looked through twice. */
 private fun rawStringAt(text: String, at: Int): Boolean {
   var k = at
-  while (k < text.length && text[k] == '#' && k - at < 16) k++
+  while (k < text.length && text[k] == '#') k++
   return k < text.length && text[k] == '"'
 }

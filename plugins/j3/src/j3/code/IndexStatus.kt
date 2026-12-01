@@ -6,7 +6,7 @@ enum class IndexPhase { NONE, INDEXING, READY }
 /**
  * What is shown of one root's index (board `IndexStatus`). While it is read, [done] of [total] files are through;
  * [first] says there is no earlier index to answer from meanwhile. Once there: the indexed files of each language
- * ([counts], every indexed language present), how many files were left out ([skipped]: too large, one long line,
+ * ([counts]: the languages the root has files of, see [languageCounts]), how many files were left out ([skipped]: too large, one long line,
  * generated, a link), and whether the root holds more files than the cap [maxFiles] ([capped]). [failed] says the
  * last reading ended in an error and what is shown is what was there before.
  */
@@ -23,6 +23,20 @@ data class IndexStatus(
   val failed: Boolean = false,
 )
 
+/**
+ * The indexed files of each language a root has files of, from the paths that are indexed and what was left out:
+ * a language all of whose files were left out is there with none, one the root has no file of is not there at all.
+ * A file of a vendored folder counts for nothing, as it is not the root's own.
+ */
+fun languageCounts(indexed: Iterable<String>, skipped: Map<String, Skip>): Map<Lang, Int> {
+  val found = HashMap<Lang, Int>()
+  for (path in indexed) langOf(path)?.let { found.merge(it, 1, Int::plus) }
+  for ((path, why) in skipped) if (why != Skip.VENDORED) langOf(path)?.let { found.putIfAbsent(it, 0) }
+  val counts = LinkedHashMap<Lang, Int>()
+  for (lang in INDEXED_LANGUAGES) found[lang]?.let { counts[lang] = it }
+  return counts
+}
+
 private fun nameOf(root: String): String = root.trimEnd('/').substringAfterLast('/')
 
 /** The status bar while a root is read for the first time: `Indexing code · 4,210 of 6,800 files`. Null at any other time: once done, nothing is shown. */
@@ -33,8 +47,15 @@ fun indexingLine(status: IndexStatus): String? =
 /** The first line of the hover on the breadcrumb: `Code index · sintick-platform`. */
 fun indexTitle(status: IndexStatus): String = "Code index · ${nameOf(status.root)}"
 
-/** The second: `Go 1,912 · PHP 0 · TypeScript 3,104 · JavaScript 212`. */
-fun indexCounts(status: IndexStatus): String = INDEXED_LANGUAGES.joinToString(" · ") { "${langName(it)} ${grouped(status.counts[it] ?: 0)}" }
+/** What the second line says of a root that holds no file of a language j3 indexes itself. */
+const val NO_INDEXED_LANGUAGE: String = "No files of an indexed language"
+
+/**
+ * The second: `Go 1,912 · PHP 0 · TypeScript 3,104 · JavaScript 212` — the languages the root has files of
+ * ([IndexStatus.counts] names them), in the status's order; one whose every file was left out stands with 0.
+ */
+fun indexCounts(status: IndexStatus): String =
+  INDEXED_LANGUAGES.filter { it in status.counts }.joinToString(" · ") { "${langName(it)} ${grouped(status.counts.getValue(it))}" }.ifEmpty { NO_INDEXED_LANGUAGE }
 
 /** The third: `2 files skipped · kept in memory, rebuilt after a restart`; without its first part when nothing was skipped. */
 fun indexFooter(status: IndexStatus): String {

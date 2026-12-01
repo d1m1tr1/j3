@@ -76,6 +76,10 @@ class SwiftClicksTest {
     Click(store, "entries.append(change)", "entries", E(store, "private var entries")),
     Click(store, ": Store {\n    public private(set)", "Store", E(store, "public protocol Store")),
     Click(store, "public static let shared = MemoryStore()", "MemoryStore", E(store, "public final class MemoryStore")),
+    Click(store, "emit(\"done\")", "emit", C(2, store)),
+    Click(store, "self.emit(1)", "emit", C(2, store)),
+    Click(store, "{ self.flush() }", "self", E(store, "struct Console: Sink")),
+    Click(store, "{ self.flush() }", "flush", E(store, "func flush()")),
     // Sources/Core/Platform.swift: labels tell two functions apart; strings; both branches of #if
     Click(platform, "slug(text).replacingOccurrences", "slug", E(platform, "public func slug(_ text: String) -> String")),
     Click(platform, "Usage: notes \\(slug(\"X\"))", "slug", E(platform, "public func slug(_ text: String) -> String")),

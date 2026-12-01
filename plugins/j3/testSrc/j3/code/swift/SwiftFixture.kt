@@ -153,6 +153,27 @@ internal val SWIFT_NOTES: Map<String, String> = mapOf(
             entries.append(change)
         }
     }
+
+    protocol Sink {
+        func emit(_ value: Int)
+    }
+
+    extension Sink {
+        func emit(_ text: String) {}
+    }
+
+    struct Console: Sink {
+        func emit(_ value: Int) {}
+
+        func flush() {
+            emit("done")
+            self.emit(1)
+        }
+    }
+
+    extension Console {
+        func again() { self.flush() }
+    }
   """.trimIndent() + "\n",
 
   "Sources/Core/Platform.swift" to """

@@ -18,7 +18,8 @@ import j3.code.Use
  * - a member's [Decl.owner] is the whole path of its type (`Outer.Inner`); the members of an `extension` are owned
  *   by the type it extends, as written;
  * - what a type inherits from or conforms to are declarations of kind IMPORT owned by it;
- * - where a type's body begins stands a PARAMETER `self` whose type is the type's path and whose scope is the body;
+ * - where a type's body begins stands a PARAMETER `self` whose type is the type's path and whose scope is the body
+ *   (named [SWIFT_EXTENDED] for an extension's body);
  * - a value's [Decl.type] is the type's name as stated (`Note`, `Note?` where it is optional), or `=` and the chain
  *   of names its value is made by (`=Store()`, `=self.repo?.find()`, with `!` at its end where the value is
  *   unwrapped by an `if let`) for the rules to follow;
@@ -43,6 +44,9 @@ internal fun swiftParse(text: String): FileSymbols = SwiftFile(text).parse()
 
 /** The qualifier of a plain name that may be a member of the type it stands in. */
 internal const val SWIFT_IMPLICIT = "?"
+
+/** The name of the mark that stands where an extension's body begins, in place of `self`: no name of a file can be it. */
+internal const val SWIFT_EXTENDED = "self@extension"
 
 /** The alias of an import written `@testable import`. */
 internal const val SWIFT_TESTABLE = "testable"
@@ -86,6 +90,7 @@ private const val CHAIN_MAX = 8
 private const val ANGLE_MAX = 64
 private const val HEAD_MAX = 400
 private const val ARGS_MAX = 24
+private const val CASE_VALUE_MAX = 400
 private const val PATH_MAX = 400
 
 /** One open bracket while walking: for a type's body its [owner] path, for a block where its locals end, for a switch what it switches over. */
@@ -113,22 +118,40 @@ private class SwiftFile(private val text: String) {
   /** For every token: whether it stands under a build condition. */
   private val conditional: BooleanArray
 
+  /** For every token: whether it stands in a branch of a build condition itself, in no bracket that opened inside the condition. */
+  private val conditionalHere: BooleanArray
+
   init {
     val kept = ArrayList<Tok>(lexed.tokens.size)
     val under = java.util.BitSet()
+    val beside = java.util.BitSet()
     var depth = 0
+    // How deep in brackets each open condition began: a statement that deep is one of the condition's own.
+    var began = IntArray(8)
+    var brackets = 0
     for (tok in lexed.tokens) {
       if (tok.kind == TokKind.COMMENT) continue
       if (tok.kind == TokKind.TEXT) {
-        if (text.startsWith("#if", tok.start)) depth++
+        if (text.startsWith("#if", tok.start)) {
+          if (depth == began.size) began = began.copyOf(depth * 2)
+          began[depth++] = brackets
+        }
         else if (text.startsWith("#endif", tok.start) && depth > 0) depth--
         continue
       }
+      if (tok.kind == TokKind.PUNCT && tok.end - tok.start == 1) {
+        when (text[tok.start]) {
+          '(', '[', '{' -> brackets++
+          ')', ']', '}' -> if (brackets > 0) brackets--
+        }
+      }
       if (depth > 0) under.set(kept.size)
+      if (depth > 0 && began[depth - 1] == brackets) beside.set(kept.size)
       kept += tok
     }
     t = kept
     conditional = BooleanArray(kept.size) { under.get(it) }
+    conditionalHere = BooleanArray(kept.size) { beside.get(it) }
   }
 
   private val n = t.size
@@ -257,6 +280,8 @@ private class SwiftFile(private val text: String) {
       if (owner != null && types.lastOrNull()?.constrained == true) marks += SWIFT_CONSTRAINED
       if (owner != null && types.lastOrNull()?.requirement == true) marks += SWIFT_REQUIREMENT
     }
+    // A local name declared in a branch of a condition itself may be declared again in another branch.
+    else if (owner == null && kind != SymbolKind.PARAMETER && at in 0 until n && conditionalHere[at]) marks += SWIFT_CONDITIONAL
     val marked = if (marks.isEmpty()) labels else marks + (labels ?: "")
     decls += Decl(name, kind, owner, start, lines.lineOf(start), scope, exported, headOf(start), type, marked)
   }
@@ -340,8 +365,21 @@ private class SwiftFile(private val text: String) {
       else break
     }
     // Optional as stated: what is asked of it without unwrapping it is asked of Optional.
-    if (p(k, '?') && adjacent(k)) out.append('?')
+    if (p(k, '?') && adjacent(k)) {
+      out.append('?')
+      k++
+    }
+    typeNameEnd = k
     return out.toString()
+  }
+
+  /** The index after the type [typeName] read last. */
+  private var typeNameEnd = 0
+
+  /** As [typeName], for the type of a value: a composition (`P & Q`) is no one named type, so null. */
+  private fun statedType(from: Int): String? {
+    val named = typeName(from) ?: return null
+    return if (p(typeNameEnd, '&')) null else named
   }
 
   /** The index after the type that starts at [from]: at the `=`, comma, brace or end of statement that follows it. */
@@ -408,7 +446,7 @@ private class SwiftFile(private val text: String) {
     if (kw(e, "as")) {
       val asked = p(e + 1, '?')
       val maybe = asked || tried
-      return typeName(if (asked || p(e + 1, '!')) e + 2 else e + 1)?.let { if (maybe && !it.endsWith("?")) "$it?" else it }
+      return statedType(if (asked || p(e + 1, '!')) e + 2 else e + 1)?.let { if (maybe && !it.endsWith("?")) "$it?" else it }
     }
     return null
   }
@@ -668,7 +706,7 @@ private class SwiftFile(private val text: String) {
       }
       else if (p(k, ',') && depth == 0) first = true
       else if (first && depth == 0 && name(k) && !(kw(k, "each") && ident(k + 1))) {
-        declare(k, SymbolKind.TYPE, null, scope, if (p(k + 1, ':')) typeName(k + 2) else null)
+        declare(k, SymbolKind.TYPE, null, scope, if (p(k + 1, ':')) statedType(k + 2) else null)
         first = false
       }
       k++
@@ -718,7 +756,8 @@ private class SwiftFile(private val text: String) {
       if (extension) for (m in k until minOf(body, k + HEAD_MAX)) if (kw(m, "where")) constrained = true
       braces[body] = Frame(TYPE_BODY, body, 0, 0, path, kw(i, "enum"), public, kw(i, "protocol") || (extension && public), constrained = constrained, requirement = kw(i, "protocol"))
       val from = t[body].start
-      decls += Decl("self", SymbolKind.PARAMETER, null, t[j].start, lines.lineOf(t[j].start), from..maxOf(from, bodyEnd), false, headOf(t[j].start), path)
+      // In an extension the mark is not called `self`: a click on `self` there is for the rules, which know where the type is declared.
+      decls += Decl(if (extension) SWIFT_EXTENDED else "self", SymbolKind.PARAMETER, null, t[j].start, lines.lineOf(t[j].start), from..maxOf(from, bodyEnd), false, headOf(t[j].start), path)
     }
   }
 
@@ -751,7 +790,7 @@ private class SwiftFile(private val text: String) {
     val stop = stmtEnd[minOf(n, k)]
     val within = t[j].start..maxOf(t[j].start, offsetAt(stop))
     if (p(k, '<')) k = typeParameters(k, within)
-    val type = if (p(k, '=') || p(k, ':')) typeName(k + 1) else null
+    val type = if (p(k, '=') || p(k, ':')) statedType(k + 1) else null
     when {
       top == null -> declare(j, SymbolKind.TYPE, null, null, type, access(i) > 0)
       top.kind == TYPE_BODY -> declare(j, SymbolKind.TYPE, top.owner, null, type, memberExported(top, i))
@@ -793,7 +832,7 @@ private class SwiftFile(private val text: String) {
         val inner = if (ident(f + 1) && f + 1 < colon) f + 1 else f
         declared[f] = true
         declared[inner] = true
-        add(w(inner), t[inner].start, inner, SymbolKind.PARAMETER, null, scope, typeName(colon + 1))
+        add(w(inner), t[inner].start, inner, SymbolKind.PARAMETER, null, scope, statedType(colon + 1))
         if (count++ < ARGS_MAX) labels?.append(w(f))?.append(if (variadic) '*' else if (default) '=' else ':')?.append(' ')
       }
       else if (k > a && count++ < ARGS_MAX) labels?.append("_: ")
@@ -835,7 +874,7 @@ private class SwiftFile(private val text: String) {
         body = m
         break
       }
-      if (ps(m, "->") && result == null) result = typeName(m + 1)
+      if (ps(m, "->") && result == null) result = statedType(m + 1)
       m = if (opener(m)) after(m) else m + 1
     }
     val start = t[i].start
@@ -886,7 +925,7 @@ private class SwiftFile(private val text: String) {
       else return
       var type: String? = null
       if (p(j, ':')) {
-        type = typeName(j + 1)
+        type = statedType(j + 1)
         j = typeEnd(j + 1)
       }
       if (p(j, '=')) {
@@ -1009,7 +1048,7 @@ private class SwiftFile(private val text: String) {
         handled[a] = true
         if (name(a + 1)) {
           val type = when {
-            p(a + 2, ':') -> typeName(a + 3)
+            p(a + 2, ':') -> statedType(a + 3)
             // What is bound is the value unwrapped.
             p(a + 2, '=') -> valueType(a + 3, b)?.let { if (it.startsWith("=")) "$it!" else it.removeSuffix("?") }
             // `if let x {`: what the name meant before.
@@ -1059,7 +1098,7 @@ private class SwiftFile(private val text: String) {
     val scope = scopeBetween(t[if (where >= 0) where else body].start, endOffset(body))
     when {
       kw(i + 1, "case") -> pattern(i + 2, inAt, false, scope)
-      name(i + 1) && (inAt == i + 2 || p(i + 2, ':')) -> bind(i + 1, scope, if (p(i + 2, ':')) typeName(i + 3) else null)
+      name(i + 1) && (inAt == i + 2 || p(i + 2, ':')) -> bind(i + 1, scope, if (p(i + 2, ':')) statedType(i + 3) else null)
       else -> pattern(i + 1, inAt, true, scope)
     }
   }
@@ -1124,8 +1163,10 @@ private class SwiftFile(private val text: String) {
           for (k in j + 2 until stop) if (ident(k) && p(k + 1, ':') && (p(k - 1, '(') || p(k - 1, ','))) declared[k] = true
         }
         add(w(j), t[j].start, j, SymbolKind.CONSTANT, top.owner, null, top.owner, top.exported)
+        // The value of a case is short: a line of cases that never ends is not gone through once for each of them.
         var m = j + 1
-        while (m < top.close && !semi(m) && !p(m, ',') && !closer(m)) m = if (opener(m)) after(m) else m + 1
+        var steps = 0
+        while (m < top.close && steps++ < CASE_VALUE_MAX && !semi(m) && !p(m, ',') && !closer(m)) m = if (opener(m)) after(m) else m + 1
         if (p(m, ',')) j = m + 1 else break
       }
     }
@@ -1243,7 +1284,7 @@ private class SwiftFile(private val text: String) {
         if (ident(at) && (b == at + 1 || p(at + 1, ':'))) {
           declared[a] = true
           declared[at] = true
-          if (name(at)) add(w(at), t[at].start, at, SymbolKind.PARAMETER, null, scope, if (p(at + 1, ':')) typeName(at + 2) else null)
+          if (name(at)) add(w(at), t[at].start, at, SymbolKind.PARAMETER, null, scope, if (p(at + 1, ':')) statedType(at + 2) else null)
         }
         a = b + 1
       }
@@ -1282,12 +1323,24 @@ private class SwiftFile(private val text: String) {
             continue
           }
         }
+        // With something between the name and the `<` (a blank, a comment) it is a comparison far more often, yet it may hold a type's arguments: not counted either.
+        if (p(b, '<') && !adjacent(b) && ident(b - 1) && angleClose(b) in (b + 1) until stop && commaBetween(b, angleClose(b))) return null
         b = if (opener(b)) after(b) else b + 1
       }
       a = b + 1
     }
     if (p(stop + 1, '{')) out.append(if (out.isEmpty()) "+" else " +")
     return out.toString()
+  }
+
+  /** Whether a comma stands between the tokens [from] and [to], in no bracket of its own. */
+  private fun commaBetween(from: Int, to: Int): Boolean {
+    var k = from + 1
+    while (k < to) {
+      if (p(k, ',')) return true
+      k = if (opener(k)) after(k) else k + 1
+    }
+    return false
   }
 
   /** The `>` that closes the `<` at [open] where the two hold the arguments of a generic type that is then called, named into or passed on; -1 where they may be two comparisons. */

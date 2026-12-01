@@ -46,6 +46,8 @@ class SwiftUsagesTest {
     U(store, "log.record(.added(note))", "log", 1, 0),
     U(store, ": Store {\n    public private(set)", "Store", 5, 0),
     U(store, "public static let shared = MemoryStore()", "MemoryStore", 4, 0),
+    U(store, "{ self.flush() }", "self", 1, 0),
+    U(store, "{ self.flush() }", "flush", 1, 0),
     U(platform, "slug(text).replacingOccurrences", "slug", 4, 0),
     U(platform, "with: String(separator))", "separator", 1, 0),
     U(format, "prefix + summary + suffix", "summary", 3, 0),

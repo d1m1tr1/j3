@@ -432,9 +432,7 @@ class CodeIndexService(
     val stale = shared.filter { state.index.entry(it) != null }
     if (stale.isNotEmpty()) state = IndexState(applyParsed(state.index, emptyList(), stale), state.seenClean - stale.toSet(), state.skipped, state.parsed)
     val view: IndexView = if (base != null) OverlayIndex(root, base.state.index, state.index, shared) else state.index
-    val counts = LinkedHashMap<Lang, Int>()
-    for (lang in INDEXED_LANGUAGES) counts[lang] = 0
-    for (path in view.paths()) langOf(path)?.let { lang -> counts[lang]?.let { counts[lang] = it + 1 } }
+    val counts = languageCounts(view.paths(), state.skipped)
     entry.done = entry.total
     return Built(state, view, blobs, stamps, shared, listing.dirty, counts, base?.state)
   }

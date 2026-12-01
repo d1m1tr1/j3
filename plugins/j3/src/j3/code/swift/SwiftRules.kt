@@ -13,6 +13,7 @@ import j3.code.Use
 import j3.code.langOf
 import j3.code.nearestFirst
 import j3.code.resolveLocal
+import j3.code.swiftLocalRivals
 import j3.code.safeRelative
 
 private val TARGET_KINDS = setOf("target", "executableTarget", "testTarget", "macro", "plugin")
@@ -41,6 +42,7 @@ fun swiftModules(packageSwift: String): Map<String, String> {
       var k = i + 2
       var name: String? = null
       var path: String? = null
+      var stated = false
       while (k < tokens.size) {
         if (punct(k, '(') || punct(k, '[') || punct(k, '{')) depth++
         else if (punct(k, ')') || punct(k, ']') || punct(k, '}')) {
@@ -48,14 +50,18 @@ fun swiftModules(packageSwift: String): Map<String, String> {
         }
         else if (depth == 1 && tokens[k].kind == TokKind.IDENT && punct(k + 1, ':')) {
           if (word(k) == "name" && name == null) name = plain(k + 2)
-          else if (word(k) == "path" && path == null) path = plain(k + 2)
+          else if (word(k) == "path" && !stated) {
+            stated = true
+            path = plain(k + 2)
+          }
         }
         k++
       }
-      if (name != null && name.isNotEmpty()) {
-        val stated = path ?: ((when (word(i + 1)) { "testTarget" -> "Tests/"; "plugin" -> "Plugins/"; else -> "Sources/" }) + name)
-        val folder = stated.trimEnd('/').let { if (it == ".") "" else it.removePrefix("./") }
-        if (!stated.startsWith("/") && safeRelative(folder)) out.putIfAbsent(name, folder)
+      // A path that is stated in a way that is not read (a raw string, a value put together) is not taken for the usual one: the target is left out.
+      if (name != null && name.isNotEmpty() && (path != null || !stated)) {
+        val written = path ?: ((when (word(i + 1)) { "testTarget" -> "Tests/"; "plugin" -> "Plugins/"; else -> "Sources/" }) + name)
+        val folder = written.trimEnd('/').let { if (it == ".") "" else it.removePrefix("./") }
+        if (!written.startsWith("/") && safeRelative(folder)) out.putIfAbsent(name, folder)
       }
       i = k
     }
@@ -67,6 +73,7 @@ fun swiftModules(packageSwift: String): Map<String, String> {
 private const val TARGETS_MAX = 500
 private const val OPTIONAL = "Optional"
 private const val MANIFESTS_MAX = 50
+private const val FOLDER_NAMES_MAX = 20_000
 
 /** What Swift's own library brings and nearly every file uses: said to be outside whatever the file imports. */
 private val SWIFT_STD = setOf(
@@ -241,6 +248,35 @@ private class SwiftWorld(val views: List<IndexView>) {
     for (module in rest.values) module.paths.sort()
   }
 
+  private val folderNames = java.util.IdentityHashMap<IndexView, Set<String>>()
+
+  /** The module of the files of [view] that lie in no target. */
+  fun restOf(view: IndexView): SwiftModule? = rest[view]
+
+  /**
+   * Whether [name], imported by a file of [view], may be that root's own module: the root has no manifest (an Xcode
+   * project's targets are not read), no manifest of the roots declares a module of that name, and the root itself or
+   * a folder of its Swift files is called so. It is a guess by name: what is found through it is offered, never opened.
+   */
+  fun ownModule(view: IndexView, name: String): Boolean {
+    val targets = folders[view] ?: return false
+    if (targets.isNotEmpty() || byName.containsKey(name) || name.isEmpty()) return false
+    if (view.root.trimEnd('/').substringAfterLast('/') == name) return true
+    val names = folderNames.getOrPut(view) {
+      val all = HashSet<String>()
+      for (path in view.paths()) if (langOf(path) == Lang.SWIFT) {
+        var end = path.lastIndexOf('/')
+        while (end > 0) {
+          val from = path.lastIndexOf('/', end - 1)
+          if (!all.add(path.substring(from + 1, end)) && all.size > FOLDER_NAMES_MAX) break
+          end = from
+        }
+      }
+      all
+    }
+    return name in names
+  }
+
   /** The module a file of [view] belongs to by its path: the deepest target's folder that holds it, else the root's own. */
   fun moduleOf(view: IndexView, path: String): SwiftModule? {
     val targets = folders[view] ?: return null
@@ -310,11 +346,27 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     lost = hereModule?.mixed == true || hereCtx.imported.any { it.first.mixed }
     followed = 0
     fromProtocol.clear()
+    if (!use.member) local(use)?.let { return it }
     return when {
       use.member && use.qualifier == SWIFT_IMPLICIT -> implicit(use)
       use.member -> member(use)
       else -> plain(use)
     }
+  }
+
+  /**
+   * A name the file's own scopes hold more than once with nothing to choose by ([swiftLocalRivals]): local functions of
+   * one name are told apart by the labels of the call where exactly one fits; anything else is a list.
+   */
+  private fun local(use: Use): Resolution? {
+    val rivals = swiftLocalRivals(symbols, use)
+    if (rivals.isEmpty()) return null
+    val functions = rivals.all { it.kind == SymbolKind.FUNCTION }
+    val fitting = if (functions && use.labels != null) rivals.filter { fits(use, it) } else rivals
+    val conditional = rivals.any { SWIFT_CONDITIONAL in marks(it) }
+    if (functions && use.labels != null && fitting.size == 1 && !conditional) return Resolution.Exact(Target(home.root, from, fitting[0]))
+    val shown = fitting.ifEmpty { rivals }
+    return Resolution.Candidates(use.name, shown.map { Target(home.root, from, it) }, shown.size, byName = false, variants = !functions && conditional)
   }
 
   private fun unknown(): List<Ref> {
@@ -327,7 +379,8 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     var outside = false
     for (import in file.symbols.imports.take(IMPORTS_MAX)) {
       val module = world.byName[import.target]
-      if (module == null) outside = true
+      // A root without a manifest that is imported by its own name is the file's own module, which is seen whole already.
+      if (module == null) outside = outside || !world.ownModule(file.view, import.target)
       else if (imported.none { it.first === module }) imported += module to (import.alias == SWIFT_TESTABLE)
     }
     Ctx(file, world.moduleOf(file.view, file.path), imported, outside)
@@ -488,8 +541,9 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val functions = fitting.filter { isFunction(it.decl) }
     // In an extension that holds under a condition only, it may not be there at all: what stands further up may be the one.
     val conditional = fitting.any { SWIFT_CONSTRAINED in marks(it.decl) }
-    // A function beside one of the same labels further up differs from it by the types of its arguments, which are not read.
-    val called = use.labels != null && functions.isNotEmpty()
+    // A function beside one of the same labels further up differs from it by the types of its arguments, which are not read;
+    // one named without its arguments (`let f = s.run`) may be any of them.
+    val called = functions.isNotEmpty()
     if (conditional || called) {
       val rest = levels.drop(index + 1).flatten().filter { fits(use, it.decl) }
       val further = if (conditional) rest
@@ -498,9 +552,11 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
         val protocols = rest.filter { isFunction(it.decl) && fromProtocol.containsKey(it) }
         // One that overrides stands for the one further up that overrides nothing: where there are two of those, which of them is not known.
         val overloads = functions.any { SWIFT_OVERRIDE !in marks(it.decl) } || classes.count { SWIFT_OVERRIDE !in marks(it.decl) } > 1
-        // What a protocol asks for is what the type has; what only its extensions have under those labels may differ by the types of its arguments.
+        // What a protocol asks for is what the type has. What an extension of a protocol has under those labels may differ by the
+        // types of its arguments (`f(_: Int)` asked for and had, `f(_: String)` in the extension), so it is listed beside the type's own.
         val asked = protocols.any { SWIFT_REQUIREMENT in marks(it.decl) }
-        (if (overloads) classes else emptyList()) + (if (asked) emptyList() else protocols)
+        val extended = protocols.filter { SWIFT_REQUIREMENT !in marks(it.decl) }
+        (if (overloads) classes else emptyList()) + (if (asked) extended else protocols)
       }
       if (further.isNotEmpty()) fitting = fitting + further
       if (conditional) sure = false
@@ -531,7 +587,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val marks = ArrayList<Decl>()
     for (decl in ctx.file.symbols.decls) {
       val scope = decl.scope ?: continue
-      if (decl.kind == SymbolKind.PARAMETER && decl.name == "self" && decl.type != null && at in scope) marks += decl
+      if (decl.kind == SymbolKind.PARAMETER && (decl.name == "self" || decl.name == SWIFT_EXTENDED) && decl.type != null && at in scope) marks += decl
     }
     if (marks.isEmpty()) return emptyList()
     marks.sortBy { it.scope!!.last.toLong() - it.scope.first }
@@ -566,7 +622,14 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
 
   /** What a first name is when nothing of the roots answers to it: a module the file imports, a type from outside that the roots extend, a name of Swift's own. */
   private fun beyond(name: String, ctx: Ctx): List<Ref> {
-    if (ctx.file.symbols.imports.any { it.target == name }) return listOf(world.byName[name]?.let { ModuleRef(it) } ?: OutsideRef(name))
+    if (ctx.file.symbols.imports.any { it.target == name }) {
+      world.byName[name]?.let { return listOf(ModuleRef(it)) }
+      val own = if (world.ownModule(ctx.file.view, name)) world.restOf(ctx.file.view) else null
+      if (own == null) return listOf(OutsideRef(name))
+      // The root's own module by its name alone: what is found in it is offered, not opened.
+      lost = true
+      return listOf(ModuleRef(own))
+    }
     val probe = TypeRef(name, null, emptyList())
     if (seeing(probe).any { extends(it.first, name) }) return listOf(probe)
     if (name in SWIFT_STD) return listOf(OutsideRef(name))
@@ -577,6 +640,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
   /** The types a type's name written at [at] of a file stands for: by the file's own scopes, the types it stands in, its module, what it imports. */
   private fun typeNamed(name: String, ctx: Ctx, at: Int): List<Ref> {
     if (name == "Self") return enclosing(ctx, at).take(1).ifEmpty { unknown() }
+    if (swiftLocalRivals(ctx.file.symbols, Use(name, at, null, false)).isNotEmpty()) return unknown()
     val local = resolveLocal(ctx.file.symbols, Use(name, at, null, false))
     if (local != null && isType(local.kind)) return local.type?.let { typeRefs(it, ctx, local.start) } ?: unknown()
     for (type in enclosing(ctx, at)) {
@@ -634,6 +698,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
       }
       return out.ifEmpty { unknown() }
     }
+    if (swiftLocalRivals(ctx.file.symbols, Use(name, at, null, false)).isNotEmpty()) return unknown()
     val local = resolveLocal(ctx.file.symbols, Use(name, at, null, false))
     if (local != null) {
       if (isType(local.kind)) return local.type?.let { typeRefs(it, ctx, local.start) } ?: unknown()
@@ -794,11 +859,12 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
 
   private fun plain(use: Use): Resolution? {
     val name = use.name
-    if (name == "Self") {
+    // `self` gets here in an extension only (in a type's own body the file's scopes answer): it is the type that is extended.
+    if (name == "Self" || name == "self") {
       val type = enclosing(hereCtx, use.start).firstOrNull() ?: return Resolution.Nothing
       return if (type.module == null) Resolution.Outside(type.path) else answer(name, type.decls, true)
     }
-    if (name == "self" || name == "super" || name[0] == '$') return Resolution.Nothing
+    if (name == "super" || name[0] == '$') return Resolution.Nothing
     return named(use, null)
   }
 

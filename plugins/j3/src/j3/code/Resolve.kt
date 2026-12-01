@@ -86,7 +86,58 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (best != null && best.scope == null && inAnyCase > 1) return null
   // In Swift a name of the file level is one of all the module's of that name, told apart by their argument labels: the rules say which.
   if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
+  // And a local one that stands beside another with nothing here to choose by is the rules' too.
+  if (best != null && symbols.lang == Lang.SWIFT && swiftRivalsOf(symbols, use, best).isNotEmpty()) return null
   return best
+}
+
+/** The mark Swift's parser puts before the labels of a declaration that stands under a build condition. */
+private const val SWIFT_UNDER_CONDITION = '#'
+
+private fun underCondition(decl: Decl): Boolean {
+  val labels = decl.labels ?: return false
+  for (c in labels) {
+    if (c == SWIFT_UNDER_CONDITION) return true
+    if (c != '^' && c != '~' && c != '!') return false
+  }
+  return false
+}
+
+/**
+ * The other local declarations of a Swift file that a use may mean as well as [best], the one its scopes give: local
+ * functions of the same name (told apart by the labels of the call, which the scopes do not read), and a name
+ * declared again in another branch of a build condition in the same block.
+ */
+private fun swiftRivalsOf(symbols: FileSymbols, use: Use, best: Decl): List<Decl> {
+  val scope = best.scope ?: return emptyList()
+  val conditional = underCondition(best)
+  if (best.kind != SymbolKind.FUNCTION && !conditional) return emptyList()
+  var out: ArrayList<Decl>? = null
+  for (decl in symbols.decls) {
+    val other = decl.scope ?: continue
+    if (decl.name != use.name || decl.owner != null || decl.start == best.start || use.start !in other) continue
+    val rival = (best.kind == SymbolKind.FUNCTION && decl.kind == SymbolKind.FUNCTION) || (conditional && underCondition(decl) && other.last == scope.last)
+    if (rival) (out ?: ArrayList<Decl>().also { out = it }) += decl
+  }
+  return out ?: emptyList()
+}
+
+/**
+ * For Swift's rules: the local declarations a plain use may mean where the file's scopes hold more than one with
+ * nothing to choose by, the one the scopes give among them; empty where the scopes answer alone or not at all.
+ */
+internal fun swiftLocalRivals(symbols: FileSymbols, use: Use): List<Decl> {
+  if (use.member || symbols.lang != Lang.SWIFT) return emptyList()
+  var best: Decl? = null
+  for (decl in symbols.decls) {
+    if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
+    val scope = decl.scope ?: continue
+    if (use.start !in scope) continue
+    if (best == null || closer(decl, best, use.start)) best = decl
+  }
+  if (best == null) return emptyList()
+  val rivals = swiftRivalsOf(symbols, use, best)
+  return if (rivals.isEmpty()) emptyList() else (rivals + best).sortedBy { it.start }
 }
 
 private fun width(scope: IntRange?): Long = if (scope == null) Long.MAX_VALUE else scope.last.toLong() - scope.first

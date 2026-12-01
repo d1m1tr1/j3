@@ -11,8 +11,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SwiftRulesTest {
-  private fun click(files: Map<String, String>, file: String, at: String, on: String, others: Map<String, Map<String, String>> = emptyMap()): Resolution {
-    val views = listOf(indexOfTexts("/p", files) { SwiftParser }) + others.map { (root, texts) -> indexOfTexts(root, texts) { SwiftParser } }
+  private fun click(files: Map<String, String>, file: String, at: String, on: String, others: Map<String, Map<String, String>> = emptyMap(), root: String = "/p"): Resolution {
+    val views = listOf(indexOfTexts(root, files) { SwiftParser }) + others.map { (root, texts) -> indexOfTexts(root, texts) { SwiftParser } }
     val text = files.getValue(file)
     return resolve(views, file, SwiftParser.parse(text, file), offsetOf(text, at, on), SwiftRules, IndexLimits())
   }
@@ -155,7 +155,66 @@ class SwiftRulesTest {
     val result = usages(listOf(view), onSelf.target)
     assertEquals(Triple("S", 2, 0), Triple(result.name, result.certain, result.byName), "the type's usages, its name where an extension and a value name it")
     val inExtension = resolve(listOf(view), "a.swift", SwiftParser.parse(text, "a.swift"), offsetOf(text, "{ self.v }", "self"), SwiftRules, IndexLimits()) as Resolution.Exact
-    assertEquals(0, usages(listOf(view), inExtension.target).total)
+    assertEquals("S" to 1, inExtension.target.decl.name to inExtension.target.decl.line, "in an extension self is the type that is extended")
+    val fromExtension = usages(listOf(view), inExtension.target)
+    assertEquals(Triple("S", 2, 0), Triple(fromExtension.name, fromExtension.certain, fromExtension.byName))
+  }
+
+  @Test
+  fun `self in an extension is the extended type where the roots declare it, else it is outside`() {
+    val files = mapOf(
+      "a.swift" to "struct S {\n    var v = 1\n    struct In { var w = 2 }\n}\n",
+      "b.swift" to "extension S {\n    func g() -> Int { self.v }\n    struct Deep { func d() { _ = self } }\n}\nextension S.In {\n    func h() -> Int { self.w }\n}\n" +
+                   "extension String {\n    func me() -> String { self }\n}\nextension Missing {\n    func m() { _ = self }\n}\nfunc free() { _ = self }\n",
+    )
+    assertEquals("a.swift:1", place(click(files, "b.swift", "{ self.v }", "self")), "the type's declaration in another file")
+    assertEquals("a.swift:2", place(click(files, "b.swift", "{ self.v }", "v")))
+    assertEquals("b.swift:3", place(click(files, "b.swift", "{ _ = self } }", "self")), "a type declared in an extension is its own self")
+    assertEquals("a.swift:3", place(click(files, "b.swift", "{ self.w }", "self")))
+    assertEquals(Resolution.Outside("String"), click(files, "b.swift", "-> String { self }", "self"))
+    assertEquals(Resolution.Outside("Missing"), click(files, "b.swift", "func m() { _ = self }", "self"))
+    assertEquals(Resolution.Nothing, click(files, "b.swift", "func free() { _ = self }", "self"))
+    val twice = mapOf("a.swift" to "#if A\nstruct S {}\n#else\nstruct S {}\n#endif\nextension S { func g() { _ = self } }\n")
+    assertEquals(2, (click(twice, "a.swift", "{ _ = self }", "self") as Resolution.Candidates).total, "declared twice it is a list")
+  }
+
+  @Test
+  fun `beside a function of the same labels in an extension of a protocol the type's own is listed, not opened`() {
+    val direct = mapOf("a.swift" to "protocol P { func f(_ x: Int) }\nextension P { func f(_ x: String) {} }\nstruct S: P { func f(_ x: Int) {}\n  func run() { f(\"inside\") } }\nfunc demo(_ s: S) { s.f(\"text\"); let g = s.f }\n")
+    fun lines(found: Resolution): List<Int> = (found as Resolution.Candidates).targets.map { it.decl.line }.sorted()
+    assertEquals(listOf(2, 3), lines(click(direct, "a.swift", "s.f(\"text\")", "f")), "the extension's may be the one called: the types of the arguments are not read")
+    assertEquals(listOf(2, 3), lines(click(direct, "a.swift", "f(\"inside\")", "f")))
+    assertEquals(listOf(2, 3), lines(click(direct, "a.swift", "let g = s.f", "f")), "named without its arguments")
+    val inherited = mapOf(
+      "a.swift" to "protocol P { func f(_ x: Int) }\nprotocol Q: P {}\nclass Base: Q { func f(_ x: Int) {}\n  func other(a: Int) {} }\nclass Child: Base { override func f(_ x: Int) {} }\nfunc demo(_ s: Base, _ c: Child) { s.f(\"text\"); c.f(\"text\"); s.other(a: 1) }\n",
+      "b.swift" to "extension P {\n    func f(_ x: String) {}\n    func other(b: Int) {}\n}\n",
+    )
+    val through = click(inherited, "a.swift", "s.f(\"text\")", "f") as Resolution.Candidates
+    assertEquals(setOf("a.swift:3", "b.swift:2"), through.targets.map { "${it.relative}:${it.decl.line}" }.toSet(), "through a protocol that takes after it, in another file")
+    assertEquals(setOf("a.swift:5", "b.swift:2"), (click(inherited, "a.swift", "c.f(\"text\")", "f") as Resolution.Candidates).targets.map { "${it.relative}:${it.decl.line}" }.toSet())
+    assertEquals("a.swift:4", place(click(inherited, "a.swift", "s.other(a: 1)", "other")), "other labels are another function")
+  }
+
+  @Test
+  fun `an import of the root's own folder in a root without a manifest is not said to be outside`() {
+    val files = mapOf(
+      "App/Model.swift" to "struct Model {\n    var name = \"\"\n}\n",
+      "AppTests/ModelTests.swift" to "@testable import App\n\nfunc check() {\n    let m = Model()\n    _ = App.Model()\n    _ = Unknown()\n    _ = App.Nope()\n}\n",
+    )
+    val tests = "AppTests/ModelTests.swift"
+    assertEquals("App/Model.swift:1", place(click(files, tests, "let m = Model()", "Model")))
+    val through = click(files, tests, "App.Model()", "Model")
+    assertTrue(through is Resolution.Candidates && !through.byName && through.total == 1 && through.targets[0].relative == "App/Model.swift", "the module is told by its folder's name alone: offered, not opened: $through")
+    assertEquals(Resolution.Nothing, click(files, tests, "_ = Unknown()", "Unknown"), "nothing is imported from outside")
+    assertEquals(Resolution.Nothing, click(files, tests, "App.Nope()", "Nope"))
+    assertEquals("$tests:1", place(click(files, tests, "= App.Model()", "App")), "the module's name is the import's, as any module's is")
+    // The root's own name is its module's too.
+    val named = mapOf("Model.swift" to "struct Model {}\n", "Tests/T.swift" to "import MyApp\nimport Other\n\nfunc check() {\n    _ = MyApp.Model()\n    _ = Other.Model()\n}\n")
+    assertTrue(click(named, "Tests/T.swift", "MyApp.Model()", "Model", root = "/w/MyApp").let { it is Resolution.Candidates && it.total == 1 })
+    assertEquals(Resolution.Outside("Other"), click(named, "Tests/T.swift", "Other.Model()", "Model", root = "/w/MyApp"))
+    // With a manifest the modules are the manifest's: a folder's name is none.
+    val manifest = files + ("Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"Core\")])\n")
+    assertEquals(Resolution.Outside("App"), click(manifest, tests, "App.Model()", "Model"))
   }
   @Test
   fun `what a guard binds is not seen in its else, an extension sees its type's parameters, an optional is Optional until it is unwrapped`() {
@@ -194,7 +253,7 @@ class SwiftRulesTest {
                                 "func demo(_ c: Child, _ s: S) { c.f(\"hello\"); c.g(); s.h() }\n")
     assertEquals(2, (click(up, "a.swift", "c.f(\"hello\")", "f") as Resolution.Candidates).total, "the parent's of the same labels may be the one")
     assertEquals("a.swift:5", place(click(up, "a.swift", "c.g()", "g")), "what overrides is the one")
-    assertEquals("a.swift:8", place(click(up, "a.swift", "s.h()", "h")), "what a protocol asks for is what the type has")
+    assertEquals(2, (click(up, "a.swift", "s.h()", "h") as Resolution.Candidates).total, "the type's own and the one in the protocol's extension: which is called the types of the arguments tell, and they are not read")
     val outside = mapOf("a.swift" to "extension String { func hasPrefix(_ n: Int) -> Bool { false }\n  var shout: String { self } }\nfunc demo(_ s: String) { _ = s.hasPrefix(\"a\"); _ = s.shout }\n")
     assertTrue(click(outside, "a.swift", "s.hasPrefix(\"a\")", "hasPrefix") is Resolution.Candidates, "the type's own function of that name is not seen")
     assertEquals("a.swift:2", place(click(outside, "a.swift", "s.shout", "shout")))
@@ -232,7 +291,7 @@ class SwiftRulesTest {
     assertEquals("a.swift:6", place(click(over, "a.swift", "c.g()", "g")), "one further up, overridden all the way down")
     val proto = mapOf("a.swift" to "protocol P { func h() }\nextension P { func f(_ x: String) {}\n  func h() {} }\nstruct S: P { func f(_ x: Int) {}\n  func h() {} }\nfunc demo(_ s: S) { s.f(\"s\"); s.h() }\n")
     assertEquals(2, (click(proto, "a.swift", "s.f(\"s\")", "f") as Resolution.Candidates).total, "what only an extension of the protocol has is not what the type's stands for")
-    assertEquals("a.swift:5", place(click(proto, "a.swift", "s.h()", "h")))
+    assertEquals(2, (click(proto, "a.swift", "s.h()", "h") as Resolution.Candidates).total)
     val modules = mapOf(
       "Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"Core\"), .target(name: \"App\"), .target(name: \"A\", path: \"Shared\", sources: [\"A\"]), .target(name: \"B\", path: \"Shared\", sources: [\"B\"]), .plugin(name: \"Tool\")])\n",
       "Sources/Core/c.swift" to "public func show(_ s: String) {}\npublic func helper() {}\n",
@@ -251,5 +310,49 @@ class SwiftRulesTest {
     assertTrue(click(scopes, "a.swift", "let seen = ghost", "ghost") !is Resolution.Exact, "a comment that starts on a condition's line is a comment")
     val cast = mapOf("a.swift" to "struct S { func m() {} }\nfunc make() throws -> Any { S() }\nfunc demo() {\n    if let v = try? make() as S { v.m() }\n}\n")
     assertEquals("a.swift:1", place(click(cast, "a.swift", "v.m()", "m")))
+  }
+
+  @Test
+  fun `Codex on 02b9d1fd61 - a comment before generic arguments, local functions of one name, locals under a condition, a composition, a manifest's raw path`() {
+    val commented = mapOf("a.swift" to "struct Pair<A, B> {}\nfunc f(_ x: Bool) {}\nfunc f(_ x: Bool, _ y: Bool) {}\nfunc demo(_ x: Any) { f(x is Pair /* comment */ <Int, Int> ? true : false) }\n")
+    assertTrue(click(commented, "a.swift", "f(x is Pair", "f") is Resolution.Candidates, "a generic type or two comparisons: the arguments are not counted")
+  }
+
+  @Test
+  fun `local functions of one name are told apart by their labels or listed`() {
+    val locals = mapOf("a.swift" to "func f(z: Int) {}\nfunc demo() {\n    func f(x: Int) {}\n    func f(y: Int) {}\n    f(x: 1)\n    f(y: 2)\n    f(w: 3)\n    func one() {}\n    one()\n}\n")
+    assertEquals("a.swift:3", place(click(locals, "a.swift", "f(x: 1)", "f")), "the labels tell two local functions apart")
+    assertEquals("a.swift:4", place(click(locals, "a.swift", "f(y: 2)", "f")))
+    assertEquals(2, (click(locals, "a.swift", "f(w: 3)", "f") as Resolution.Candidates).total)
+    assertEquals("a.swift:8", place(click(locals, "a.swift", "one()\n}", "one")))
+    val same = mapOf("a.swift" to "func demo() {\n    func f(_ x: Int) {}\n    func f(_ y: String) {}\n    f(1)\n}\n")
+    assertEquals(2, (click(same, "a.swift", "f(1)", "f") as Resolution.Candidates).total)
+  }
+
+  @Test
+  fun `a local name declared in two branches of a condition is a list`() {
+    val branches = mapOf("a.swift" to "struct A { func run() {} }\nstruct B { func run() {} }\nlet value = A()\nfunc demo(flag: Int) {\n#if FLAG\n    let value = A()\n    let only = 1\n#else\n    let value = B()\n#endif\n    print(value, only)\n    value.run()\n" +
+                                      "    let flag = flag\n    print(flag)\n}\n#if FLAG\nfunc whole(p: Int) { let inside = p; print(inside) }\n#endif\n")
+    val either = click(branches, "a.swift", "print(value, only)", "value") as Resolution.Candidates
+    assertEquals(listOf(6, 9), either.targets.map { it.decl.line }.sorted(), "which branch is built is not known")
+    assertEquals("a.swift:7", place(click(branches, "a.swift", "print(value, only)", "only")), "one branch alone declares it")
+    assertTrue(click(branches, "a.swift", "value.run()", "run") !is Resolution.Exact, "of which type it is, is not known")
+    assertEquals("a.swift:13", place(click(branches, "a.swift", "print(flag)", "flag")), "a local name over a parameter is the local one")
+    assertEquals("a.swift:17", place(click(branches, "a.swift", "print(inside)", "inside")), "inside a function that stands under a condition whole, its names are its own")
+    assertEquals("a.swift:17", place(click(branches, "a.swift", "let inside = p", "p")))
+  }
+
+  @Test
+  fun `a composition of protocols is not its first one`() {
+    val composed = mapOf("a.swift" to "protocol P {}\nextension P { func act(_ value: Int) {} }\nprotocol Q { func act(_ value: String) }\ntypealias Both = P & Q\nfunc demo<T: P & Q>(_ value: any P & Q, _ other: Both, _ third: T) { value.act(\"text\"); other.act(\"text\"); third.act(\"t\") }\n" +
+                                      "struct S: P & Q { func act(_ value: String) {}\n  func own() {} }\nfunc use(_ s: S) { s.own() }\n")
+    for (at in listOf("value.act(", "other.act(", "third.act(")) assertTrue(click(composed, "a.swift", at, "act") !is Resolution.Exact, "a composition is not its first type: $at")
+    assertEquals("a.swift:7", place(click(composed, "a.swift", "s.own()", "own")), "what a type conforms to may still be written with &")
+  }
+
+  @Test
+  fun `a manifest path that is stated and not read is no default path`() {
+    val raw = "let package = Package(name: \"P\", targets: [.target(name: \"Core\", path: #\"/tmp/outside\"#), .target(name: \"Made\", path: \"a\\(b)\"), .target(name: \"Var\", path: folder), .target(name: \"Plain\")])\n"
+    assertEquals(mapOf("Plain" to "Sources/Plain"), swiftModules(raw), "a path that is stated and not read is no default path")
   }
 }

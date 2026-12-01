@@ -89,7 +89,8 @@ class SwiftParserTest {
     assertEquals("Box.Inner", file.one("description", SymbolKind.FIELD).owner, "an extension's members are the extended type's")
     assertEquals(listOf("Box.Inner"), file.decls.filter { it.kind == SymbolKind.IMPORT && it.name == "CustomStringConvertible" }.map { it.owner })
     assertEquals("Array", file.one("sum").owner)
-    assertEquals(setOf("Shape", "Kind", "Counter", "Box", "Box.Inner", "Array"), file.decls.filter { it.name == "self" }.map { it.type }.toSet())
+    assertEquals(setOf("Shape", "Kind", "Counter", "Box", "Box.Inner", "Array"), file.decls.filter { it.name == "self" || it.name == SWIFT_EXTENDED }.map { it.type }.toSet())
+    assertEquals(setOf("Box.Inner", "Array"), file.decls.filter { it.name == SWIFT_EXTENDED }.map { it.type }.toSet(), "an extension's mark is not called self")
     val round = file.uses.single { it.name == "round" }
     assertEquals(".?self" to true, round.qualifier to round.member, "compared with: most often a case of what that is")
   }
@@ -307,5 +308,27 @@ class SwiftParserTest {
     println("j3 nav swift many locals: $took ms")
     assertTrue(file.decls.size >= count)
     assertTrue(took <= 3_000) { "took $took ms" }
+  }
+
+  @Test
+  fun `cases that never end their line are read in time in proportion to the text`() {
+    val text = "enum E {\n" + "case a +\n".repeat(100_000) + "}\nstruct After {}\n"
+    val began = System.nanoTime()
+    val file = swiftParse(text)
+    val took = (System.nanoTime() - began) / 1_000_000
+    assertTrue(took < 3_000, "took $took ms")
+    assertTrue(file.decls.any { it.name == "After" })
+  }
+
+  @Test
+  fun `a raw string of any number of hashes is one string, and a long run of hashes is read once`() {
+    val hashes = "#".repeat(17)
+    val text = "let victim = 0\nlet text = $hashes\"a \"${"#".repeat(16)} victim \"$hashes\nlet after = victim\n"
+    val file = swiftParse(text)
+    assertEquals(listOf(text.lastIndexOf("victim")), file.uses.filter { it.name == "victim" }.map { it.start }, "what stands in the string is no name")
+    val began = System.nanoTime()
+    swiftParse("let a = " + "#".repeat(400_000) + "\nlet b = 1\n")
+    val took = (System.nanoTime() - began) / 1_000_000
+    assertTrue(took < 3_000, "took $took ms")
   }
 }
