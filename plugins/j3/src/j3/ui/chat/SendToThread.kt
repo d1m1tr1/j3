@@ -84,7 +84,7 @@ internal fun QuotedBlock(quote: ThreadQuote, onRemove: () -> Unit) {
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text((if (quote.ask) "Question · " else "") + quoteHead(quote.title, quote.turn), color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      Text((if (quote.ask) "Question · " else "") + quoteHead(quote.title, quote.turn, quote.plain), color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Remove the quoted block") }) {
         Text("×", color = dim, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button, onClick = onRemove).padding(horizontal = 4.dp))
       }

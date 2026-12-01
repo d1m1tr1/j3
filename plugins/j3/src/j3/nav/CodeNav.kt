@@ -26,7 +26,8 @@ import java.util.concurrent.atomic.AtomicReference
  * The code index of the j3 window and what asks it. Its roots are the folders the window has attached
  * ([codeRoots], told by [j3.projects.RootAttacher] at every sync): nothing else is ever listed or read. Roots are
  * read on a bounded pool of their own, never on the thread that asks: a root is read for the first time when a tab
- * of a language j3 parses comes in front in it, and again when a turn of a thread in it has ended, when the window
+ * of a language j3 parses comes in front in it (and only while it is still the folder that was attached: what each
+ * root was then is recorded at the sync that attached it, and another folder at its path is neither listed nor read), and again when a turn of a thread in it has ended, when the window
  * gets the focus, and at most every ten seconds while such a tab is in front. Indexes are kept in memory only.
  * Counts are logged, never a name or a line of a file.
  */
@@ -35,7 +36,18 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
   private val roots = AtomicReference<List<CodeRoot>>(emptyList())
   private val pool = AppExecutorUtil.createBoundedApplicationPoolExecutor("J3 Code Index", 2)
 
-  val index = CodeIndexService({ roots.get() }, System::currentTimeMillis, pool, GitFiles(fallback = JdkRootFiles))
+  /** What each root was when it was attached ([j3.code.rootIdentity]), by its path: a root is read only while it is that folder. */
+  private val identities = java.util.concurrent.ConcurrentHashMap<String, j3.code.RootIdentity>()
+
+  /** The roots that were found to be another folder than the one attached, until they are detached or found to be that folder again. */
+  private val movedRoots: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+  private val movedListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+  val index = CodeIndexService({ roots.get() }, System::currentTimeMillis, pool, j3.code.KeptRootFiles(
+    { identities[it] }, GitFiles(fallback = JdkRootFiles),
+    moved = { root -> if (movedRoots.add(root)) for (listener in movedListeners) listener(root) },
+    found = { root -> if (movedRoots.remove(root)) for (listener in movedListeners) listener(root) },
+  ))
   val engine = NavEngine(index, { roots.get() })
 
   fun roots(): List<CodeRoot> = roots.get()
@@ -85,7 +97,28 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
 
   /** The folders the window has attached now, as roots. Told off the UI thread. What is no root any more is dropped, and its reading ended. */
   fun attached(now: List<CodeRoot>) {
+    val names = now.mapTo(HashSet()) { it.root }
+    // A root that was detached is nobody's any more: attached again, it is the folder that is there then.
+    identities.keys.retainAll(names)
+    movedRoots.retainAll(names)
+    for (root in names) if (!identities.containsKey(root)) j3.code.rootIdentity(j3.checkpoints.jdkFileSystem().getPath(root))?.let { identities.putIfAbsent(root, it) }
     if (roots.getAndSet(now) != now) index.prune()
+  }
+
+  /** Whether [root] was found to be another folder than the one that was attached. Reads what is kept in memory. */
+  fun moved(root: String): Boolean = root in movedRoots
+
+  /** [listener] is told, on the thread that found it, when a root was found to be another folder, or the attached one again; the returned function ends that. */
+  fun onMoved(listener: (String) -> Unit): () -> Unit {
+    movedListeners += listener
+    return { movedListeners -= listener }
+  }
+
+  /** What [root] is at this moment ([rootNow]). Asks the disk: not for the UI thread. */
+  fun rootNow(root: String): RootNow {
+    val now = rootNow(root, roots.get(), identities[root]) { j3.code.sameRoot(j3.checkpoints.jdkFileSystem().getPath(root), it) }
+    if (now == RootNow.MOVED && movedRoots.add(root) || now == RootNow.ATTACHED && movedRoots.remove(root)) for (listener in movedListeners) listener(root)
+    return now
   }
 
   /** Reads again, at once, the roots [which] says yes to that were read before: a root nobody asked about yet is not read for this. */

@@ -79,28 +79,56 @@ internal suspend fun openInEditor(
   /** The line the tab is to show, counted from 1; null for wherever the tab is. */
   line: Int? = null,
   stillWanted: () -> Boolean = { true },
-): Boolean {
+): Boolean = openPlaced(project, folder, path, preview, editable, owner, line, stillWanted = stillWanted) != Placed.REFUSED
+
+/** How [openPlaced] ended: nothing opened because the file is not one of the folder ([REFUSED]) or is not wanted any more ([NOT_WANTED]); a tab opened, at the place asked for ([OPENED]) or, that place not being in its text, at its top ([AT_TOP]). */
+internal enum class Placed { REFUSED, NOT_WANTED, OPENED, AT_TOP }
+
+/**
+ * [openInEditor], for a caller that has more to ask. [inside] is asked off the UI thread once the file was found,
+ * as the last thing before the tab opens: false opens nothing ([Placed.REFUSED]). [stillWanted] is asked on the UI
+ * thread right before the opening and reads only what is kept in memory. [place] finds the line to show, counted
+ * from 1, in the text the tab holds once it is open, off the UI thread: the place is looked for in what is shown,
+ * not in what was read before; null from it, or a text that changed meanwhile, leaves the tab at its top
+ * ([Placed.AT_TOP]). Call on the UI thread.
+ */
+internal suspend fun openPlaced(
+  project: Project, folder: String, path: String, preview: Boolean = false, editable: Boolean = false, owner: j3.ui.files.Owner? = null,
+  line: Int? = null,
+  inside: () -> Boolean = { true },
+  stillWanted: () -> Boolean = { true },
+  place: (suspend (String) -> Int?)? = null,
+): Placed {
   val file = withContext(Dispatchers.IO) {
     val inside = insideFolder(Path.of(folder), path)
     val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
     // Looked at again after the file was found: a link put on the way in the meantime is refused.
-    found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) }
-  } ?: return false
+    found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) && inside() }
+  } ?: return Placed.REFUSED
   // The panel may have gone on to another thread while the disk was read: its file is not opened then.
-  if (project.isDisposed || !stillWanted()) return true
+  if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED
   if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
   if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
   val manager = FileEditorManagerEx.getInstanceEx(project)
   val opened = manager.openFile(file, null, FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview))
-  if (line != null) opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor?.let { editor ->
-    j3.nav.caretLineFor(line, editor.document.lineCount)?.let { at ->
-      editor.caretModel.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(at, 0))
-      editor.scrollingModel.scrollToCaret(com.intellij.openapi.editor.ScrollType.CENTER)
-    }
+  val editor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor
+  fun show(at: Int) {
+    editor?.caretModel?.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(at, 0))
+    editor?.scrollingModel?.scrollToCaret(com.intellij.openapi.editor.ScrollType.CENTER)
   }
+  if (line != null && editor != null) j3.nav.caretLineFor(line, editor.document.lineCount)?.let(::show)
   // A file that was in the tab of a click and is now opened to stay keeps its tab.
   if (!preview) (manager.getComposite(file) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
-  return true
+  if (place == null || editor == null) return Placed.OPENED
+  // The place is found in the text the tab shows, which may be newer than what was read to find the file.
+  val document = editor.document
+  val stamp = document.modificationStamp
+  val text = document.immutableCharSequence.toString()
+  val found = withContext(Dispatchers.Default) { place(text) }
+  if (editor.isDisposed) return Placed.NOT_WANTED
+  val at = if (document.modificationStamp == stamp) j3.nav.caretLineFor(found, document.lineCount) else null
+  show(at ?: 0)
+  return if (at == null) Placed.AT_TOP else Placed.OPENED
 }
 
 /**

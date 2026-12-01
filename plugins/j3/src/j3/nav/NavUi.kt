@@ -29,7 +29,6 @@ import j3.code.ui.NavLook
 import j3.code.ui.Part
 import j3.code.ui.answerContent
 import j3.code.ui.candidatesContent
-import j3.code.ui.goneParts
 import j3.ui.files.Owner
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.Dispatchers
@@ -145,9 +144,17 @@ private suspend fun showAnswer(project: Project, editor: Editor, clicked: Owner?
       val target = answer.target
       val owner = ownerOfTarget(nav, clicked, target)
       // Read-only, in the preview tab, as from Files; the opener refuses a path that leaves the folder, and a link.
-      val opened = owner != null && j3.ui.right.openInEditor(project, target.root, target.relative, preview = true, owner = owner, line = target.decl.line)
-      NavShown.last = if (opened) "open line=${target.decl.line} in=${target.relative.substringAfterLast('/')}" else "say"
-      if (!opened) sayAt(editor, goneParts(target), at)
+      // The declaration is found again in the text the tab holds, and the folder is asked about right before the tab opens.
+      var line: Int? = null
+      val said = if (owner == null) NotPlaced(noLongerIn(target.decl.name, target.relative), opened = false, why = "gone")
+                 else openChecked(project, nav, target.root, target.relative, owner, noLongerIn(target.decl.name, target.relative)) { text -> nav.engine.declLine(target, text).also { line = it } }
+      NavShown.last = when {
+        said == null -> "open line=$line in=${target.relative.substringAfterLast('/')}"
+        said.opened -> "top"
+        else -> "say ${said.why}"
+      }
+      // Over the tab that is in front now: the one that opened at its top, or the one of the click.
+      if (said != null) sayAt(said.takeIf { it.opened }?.let { FileEditorManagerHelper.front(project) } ?: editor, listOf(Part(said.line)), if (said.opened) null else at)
     }
     is NavAnswer.Choose -> {
       NavShown.last = "choose ${answer.found.targets.size} of ${answer.found.total}"
@@ -163,6 +170,40 @@ private suspend fun showAnswer(project: Project, editor: Editor, clicked: Owner?
       }, onCancel = { popup?.cancel() })
       popup = showNavPopup(editor, content, at, focus = true)
     }
+  }
+}
+
+/** What is said instead of a tab at its place: the [line], whether a tab [opened] all the same (at its top), and [why] in one word, for the dev commands. */
+internal class NotPlaced(val line: String, val opened: Boolean, val why: String)
+
+internal object FileEditorManagerHelper {
+  /** The text editor of the tab in front; null where there is none. On the UI thread. */
+  fun front(project: Project): Editor? = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedTextEditor
+}
+
+/**
+ * Opens the file [relative] of the root [root] in the preview tab, read-only, at the line [place] finds in the text
+ * the tab then holds, through the same checks as a reading of the root: the root is asked about off the UI thread
+ * right before the tab opens ([CodeNav.rootNow]: still attached, and still the folder that was attached), and once
+ * more, from memory, on the UI thread. Null when the tab is at its place. Else what to say: why nothing was opened
+ * in a root that is detached or is another folder now ([openRefusal]), or [gone] when the file is not there or the
+ * place is no longer in its text (the tab is then at its top). Call on the UI thread.
+ */
+internal suspend fun openChecked(project: Project, nav: CodeNav, root: String, relative: String, owner: Owner, gone: String, place: suspend (String) -> Int?): NotPlaced? {
+  val now = java.util.concurrent.atomic.AtomicReference(RootNow.ATTACHED)
+  val placed = j3.ui.right.openPlaced(
+    project, root, relative, preview = true, owner = owner,
+    inside = { nav.rootNow(root).also(now::set) == RootNow.ATTACHED },
+    stillWanted = { nav.roots().any { it.root == root }.also { if (!it) now.set(RootNow.DETACHED) } },
+    place = place,
+  )
+  val refusal = openRefusal(now.get(), root)
+  return when (placed) {
+    j3.ui.right.Placed.OPENED -> null
+    j3.ui.right.Placed.AT_TOP -> NotPlaced(gone, opened = true, why = "gone")
+    j3.ui.right.Placed.REFUSED -> NotPlaced(refusal ?: gone, opened = false, why = if (refusal != null) now.get().name.lowercase() else "gone")
+    // Not wanted any more because its folder was detached meanwhile; a window that is closing says nothing.
+    j3.ui.right.Placed.NOT_WANTED -> refusal?.let { NotPlaced(it, opened = false, why = now.get().name.lowercase()) } ?: if (project.isDisposed) null else NotPlaced(gone, opened = false, why = "gone")
   }
 }
 

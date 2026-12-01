@@ -186,7 +186,11 @@ private fun inside(root: Path, relative: String, file: Boolean): Path? {
  * the size cap. [listed] are the root's files as its listing gave them; [find] answers from them without a walk.
  * [stepwise] false makes it behave as on a system that cannot open folders step by step: it reads nothing.
  */
-class DiskReader(given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits(), private val stepwise: Boolean = true) : RootReader {
+class DiskReader(
+  given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits(), private val stepwise: Boolean = true,
+  /** What the root was when it was attached; null for the root as it is when this reader is made. Another folder at its path is then not read, nor the same one reached through a link put above it. */
+  private val expected: RootIdentity? = null,
+) : RootReader {
   /**
    * However it was spelled (`link/.` is the link all the same), and of the JDK's own file system ([ownPath]): only
    * its folders open their children step by step, and every name handed to one is made by that same file system.
@@ -197,7 +201,10 @@ class DiskReader(given: Path, private val listed: List<String>, private val limi
 
   /** The root's real path as it was when this reader was made; null when the root is a link or is not there. */
   private val realRoot: Path? = try {
-    if (Files.isSymbolicLink(root)) null else root.toRealPath()
+    if (expected != null) root.fileSystem.getPath(expected.real) else if (Files.isSymbolicLink(root)) null else root.toRealPath()
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    null
   }
   catch (_: IOException) {
     null
@@ -205,7 +212,7 @@ class DiskReader(given: Path, private val listed: List<String>, private val limi
 
   /** What the system knows the root folder by, read without following a link; null where it gives no such key. */
   private val rootKey: Any? = try {
-    if (realRoot == null) null else Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+    if (expected != null) expected.key else if (realRoot == null) null else Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
   }
   catch (_: IOException) {
     null

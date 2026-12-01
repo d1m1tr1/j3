@@ -56,7 +56,11 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
         show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory })
       }
     }
-    scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { off() }
+    // A root that is no longer the folder that was attached says so at once.
+    val offMoved = nav.onMoved { moved ->
+      if (moved == shownRoot) scope.launch(ui) { show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }) }
+    }
+    scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { off(); offMoved() }
     crumbs.addMouseListener(object : MouseAdapter() {
       override fun mouseEntered(e: MouseEvent) {
         val content = status()?.takeIf { it.phase == IndexPhase.READY }?.let { indexHoverContent(it, appLook()) } ?: return
@@ -78,25 +82,28 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
     file = front
     val status = status()
     shownRoot = status?.root
-    val bar = status?.let { indexBar(it) }
-    val mark = status?.let { capMark(it) }
-    val now: Any? = bar ?: mark
+    // Another folder at the root's path: nothing of it is read, and that is all there is to say of it.
+    val moved = status?.root?.takeIf { CodeNav.of(project).moved(it) }?.let { j3.code.rootMovedLine(it) }
+    val bar = if (moved != null) null else status?.let { indexBar(it) }
+    val mark = if (moved != null) null else status?.let { capMark(it) }
+    val now: Any? = moved ?: bar ?: mark
     if (now != shown) {
       shown = now
       slot.removeAll()
       val look = appLook()
-      val content: JComponent? = status?.let { indexBarContent(it, look) } ?: mark?.let { JBLabel(it).apply { foreground = J3Colors.dim; font = JBUI.Fonts.label(12f) } }
+      val content: JComponent? = moved?.let { JBLabel(it).apply { foreground = J3Colors.dim; font = JBUI.Fonts.label(12f) } } ?: status?.let { indexBarContent(it, look) } ?: mark?.let { JBLabel(it).apply { foreground = J3Colors.dim; font = JBUI.Fonts.label(12f) } }
       if (content != null) slot.add(content, BorderLayout.CENTER)
       slot.revalidate()
       slot.repaint()
       IndexLineShown.last = when {
+        moved != null -> "moved"
         bar != null -> "bar percent=${bar.percent} warn=${bar.warn}"
         mark != null -> "mark"
         else -> ""
       }
     }
     // Once for a root, when its reading stopped at the cap.
-    if (status != null && status.capped && status.phase == IndexPhase.READY && CodeNav.of(project).index.capNoticeDue(status.root)) {
+    if (moved == null && status != null && status.capped && status.phase == IndexPhase.READY && CodeNav.of(project).index.capNoticeDue(status.root)) {
       IndexLineShown.notices++
       val content = capNoticeContent(status, appLook())
       val popup = JBPopupFactory.getInstance().createComponentPopupBuilder(content, null).setRequestFocus(false).setFocusable(false).setShowBorder(false).setCancelOnClickOutside(true).createPopup()

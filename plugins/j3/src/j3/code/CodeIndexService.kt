@@ -23,6 +23,13 @@ interface RootFiles {
   fun list(root: String): RootListing
 
   fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader
+
+  /**
+   * As [reader], for a root that must still be the folder it was when it was attached ([identity]): the folder the
+   * reader opens is compared with it, and another folder at the root's path is not read. An implementation that
+   * cannot compare reads nothing.
+   */
+  fun reader(root: String, listed: List<String>, limits: IndexLimits, identity: RootIdentity): RootReader = NoReader
 }
 
 /** The disk by a walk of the folder: no link followed, no folder of dependencies entered. */
@@ -30,6 +37,8 @@ object DiskFiles : RootFiles {
   override fun list(root: String): RootListing = listDisk(Path.of(root)).let { RootListing(it.files, it.complete) }
 
   override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = DiskReader(Path.of(root), listed, limits)
+
+  override fun reader(root: String, listed: List<String>, limits: IndexLimits, identity: RootIdentity): RootReader = DiskReader(Path.of(root), listed, limits, expected = identity)
 }
 
 /**

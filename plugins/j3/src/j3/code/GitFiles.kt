@@ -209,6 +209,8 @@ class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles
 
   override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = fallback.reader(root, listed, limits)
 
+  override fun reader(root: String, listed: List<String>, limits: IndexLimits, identity: RootIdentity): RootReader = fallback.reader(root, listed, limits, identity)
+
   companion object {
     /** How many entries of git's lists are read at most, as the walk of [listDisk]. */
     const val LIST_MAX: Int = 200_000

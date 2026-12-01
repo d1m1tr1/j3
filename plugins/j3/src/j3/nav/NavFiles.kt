@@ -25,6 +25,9 @@ internal object JdkRootFiles : RootFiles {
   override fun list(root: String): RootListing = listDisk(jdkFileSystem().getPath(root)).let { RootListing(it.files, it.complete) }
 
   override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = JdkReader(jdkFileSystem().getPath(root), listed, limits)
+
+  override fun reader(root: String, listed: List<String>, limits: IndexLimits, identity: j3.code.RootIdentity): RootReader =
+    JdkReader(jdkFileSystem().getPath(root), listed, limits, expected = identity)
 }
 
 /**
@@ -37,6 +40,8 @@ internal class JdkReader(
   given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits(),
   /** For a test: runs when the root was opened, before anything of it is read. */
   private val afterOpen: (() -> Unit)? = null,
+  /** What the root was when it was attached; null for whatever folder is at its path. Another folder there is then not read, nor the same one reached through a link put above it. */
+  private val expected: j3.code.RootIdentity? = null,
 ) : RootReader {
   private val root: Path = given.toAbsolutePath().normalize()
 
@@ -71,7 +76,8 @@ internal class JdkReader(
   private val rootKey = ThreadLocal<Any?>()
 
   private fun isRoot(key: Any?): Boolean = try {
-    Files.readAttributes(root, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).let { it.isDirectory && it.fileKey() == key }
+    Files.readAttributes(root, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).let { it.isDirectory && it.fileKey() == key } &&
+    (expected == null || (key == expected.key && root.toRealPath().toString() == expected.real))
   }
   catch (_: IOException) { false }
 

@@ -1,0 +1,33 @@
+package j3.nav
+
+import j3.sessions.ThreadQuote
+import j3.threads.J3Thread
+
+/** Where `Add to message` of a list of usages goes: [Into] the box of a thread, or nowhere, with what its button says then ([Off]). */
+sealed interface UsagesAdd {
+  data class Into(val threadId: String) : UsagesAdd
+  data class Off(val tip: String) : UsagesAdd
+}
+
+/** What a project is called in the lines about usages: the name of its folder. */
+fun usagesProjectName(project: String): String = project.trimEnd('/').substringAfterLast('/').ifEmpty { project }
+
+/**
+ * Where a list of usages found in the project [project] may be added: only the box of the thread in front
+ * ([front]), and only when that thread is of that project and not settled. Any other thread in front, or none,
+ * and the button is off and says which project's thread it needs. A list never goes to a thread of another project.
+ */
+fun usagesAdd(project: String, front: J3Thread?, isScratch: (String) -> Boolean = { j3.threads.Scratch.isScratch(it) }): UsagesAdd =
+  if (front != null && front.state != j3.threads.ThreadState.SETTLED && j3.sessions.ofSameProject(project, front.projectPath, isScratch)) UsagesAdd.Into(front.id)
+  else UsagesAdd.Off("Open a thread of ${usagesProjectName(project)} to add this")
+
+/** What heads the quoted block of a list of usages: `Usages of Save · shop`, [title] being `Usages of Save`. */
+fun usagesQuoteHead(title: String, project: String): String = j3.sessions.quoteHead("$title · ${usagesProjectName(project)}", 0, plain = true)
+
+/**
+ * A list of usages ([text], headed [title]) of the project [project] as a quoted block for the box of the thread
+ * [threadId]: of that project ([ThreadQuote.fromProject]), so that it goes with a message only while its thread is
+ * of that project, as any block does; of no other thread and of no turn.
+ */
+fun usagesQuote(id: String, threadId: String, title: String, project: String, text: String): ThreadQuote =
+  ThreadQuote(id, threadId, usagesQuoteHead(title, project), 0, text.take(j3.sessions.QUOTE_MAX_CHARS + 2), fromProject = project, plain = true)

@@ -814,7 +814,7 @@ class ThreadSession(
         }
         was = it
         it.copy(
-          state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn) } ?: "" }.take(TITLE_LENGTH) else it.title,
+          state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
           subagents = emptyList(), subagentsRan = 0,
           // A new turn is the user acting: what was noted about a limit that ended the last one is over.
@@ -2323,7 +2323,7 @@ class ThreadSession(
     if (quotes.isEmpty()) return
     val title = store.get(threadId)?.title.orEmpty()
     for (quote in quotes) try {
-      store.append(threadId, TranscriptItem.Notice("$key-from-${quote.id}", quoteHead(quote.title, quote.turn), isError = false, link = quote.fromThread))
+      store.append(threadId, TranscriptItem.Notice("$key-from-${quote.id}", quoteHead(quote.title, quote.turn, quote.plain), isError = false, link = quote.fromThread.takeIf { !quote.plain }))
       if (quote.fromThread != threadId && store.get(quote.fromThread) != null) {
         store.append(quote.fromThread, TranscriptItem.Notice("sent-${quote.id}", sentLine(title, quote.turn, turn), isError = false, link = threadId))
       }

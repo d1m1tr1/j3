@@ -32,6 +32,15 @@ private class UsagesHead(private val look: NavLook, private val onAdd: () -> Uni
     }
   private var over = false
 
+  /** Why the list cannot be added now, as the button says it under the pointer; null when it can. */
+  var addOff: String? = null
+    set(value) {
+      if (field == value) return
+      field = value
+      over = false
+      repaint()
+    }
+
   init {
     isOpaque = true
     val mouse = object : MouseAdapter() {
@@ -42,7 +51,7 @@ private class UsagesHead(private val look: NavLook, private val onAdd: () -> Uni
           cursor = Cursor.getPredefinedCursor(if (now) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR)
           repaint()
         }
-        toolTipText = if (button().contains(e.point)) ADD_TO_MESSAGE_TIP else null
+        toolTipText = if (button().contains(e.point)) addOff ?: ADD_TO_MESSAGE_TIP else null
       }
 
       override fun mouseExited(e: MouseEvent) {
@@ -74,8 +83,8 @@ private class UsagesHead(private val look: NavLook, private val onAdd: () -> Uni
     })
   }
 
-  /** A list with nothing in it has nothing to add. */
-  private fun enabled(): Boolean = (result?.total ?: 0) > 0
+  /** A list with nothing in it has nothing to add, and a list with no thread to go to goes nowhere. */
+  private fun enabled(): Boolean = (result?.total ?: 0) > 0 && addOff == null
 
   private fun button(): Rectangle {
     val width = look.width(look.words(), ADD_TO_MESSAGE) + 2 * look.px(8) + 2
@@ -392,6 +401,11 @@ class UsagesPanel(
     rows.show(result, ownRoot)
     head.revalidate()
   }
+
+  /** Why `Add to message` is off, said under the pointer; null turns it on (for a list that has something to add). */
+  var addOff: String?
+    get() = head.addOff
+    set(value) { head.addOff = value }
 
   /** What the keys go to: the list. */
   fun focusTarget(): JComponent = rows

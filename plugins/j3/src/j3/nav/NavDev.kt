@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
 /** The dev commands of navigation: `nav-boards`, `code-go`, `code-php`, `code-ts`, `code-usages`. */
-internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-usages")
+internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-usages", "code-moved")
 
 internal fun navFixtureMarker(): Path = J3Paths.home().resolve("nav-fixture.marker")
 internal fun navFixtureFolder(): Path = J3Paths.home().resolve("nav-fixture")
@@ -202,8 +202,27 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     val added = shown.added
     val sent = j3.sessions.ThreadSessions.getInstance().store.transcript(thread.id).size - before
     val box = picture(project, "usages-added")
-    return "${said.joinToString(" ")}; add to message: thread=${added?.first == thread.id} chars=${added?.second} sent=$sent; $files; pictures $name $box"
+    // The block in the box: headed with what was searched and the project, and of that project.
+    val blocks = j3.sessions.ThreadQuotes.shared.of(thread.id)
+    val block = blocks.lastOrNull()
+    val headed = block != null && block.plain && j3.sessions.quoteHead(block.title, block.turn, block.plain).let { it.startsWith("Usages of ") && it.endsWith(" · " + usagesProjectName(root)) }
+    // A thread of another project in front: the button is off and says which project's thread it needs, and a press adds nothing.
+    val other = j3.sessions.ThreadSessions.getInstance().store.create(J3Paths.workspace().toString(), j3.agents.AgentDefinitions.replay.id, null, "New thread")
+    remember(other.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<j3.ui.chat.ThreadFiles>().file(other.id), true) }
+    delay(1500)
+    val off = shown.off
+    withContext(Dispatchers.EDT) { shown.result?.let { shown.addToMessage(usagesMessage(it, root)) } }
+    delay(400)
+    val elsewhere = j3.sessions.ThreadQuotes.shared.of(other.id).size
+    val offPicture = picture(project, "usages-off")
+    withContext(Dispatchers.EDT) { com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().getChildPopups(WindowManager.getInstance().getFrame(project) ?: return@withContext).forEach { it.cancel() } }
+    j3.sessions.ThreadQuotes.shared.of(thread.id).forEach { j3.sessions.ThreadQuotes.shared.remove(thread.id, it.id) }
+    return "${said.joinToString(" ")}; add to message: thread=${added?.first == thread.id} chars=${added?.second} sent=$sent blocks=${blocks.size} headed=$headed ofProject=${block?.fromProject == root}; " +
+           "other project in front: off='$off' added=$elsewhere; $files; pictures $name $box $offPicture"
   }
+
+  if (command == "code-moved") return codeMoved(project, nav, folder, root) + "; $files"
 
   val (first, table) = TABLES[command] ?: return "not run: no such command"
   var exact = 0; var lists = 0; var says = 0; var nothing = 0; var wrong = 0
@@ -276,4 +295,95 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     }
   }
   return "$exact exact, $lists lists, $says said, $nothing nothing, $wrong wrong${if (wrongRows.isEmpty()) "" else " (rows $wrongRows)"};$extra $files; pictures ${pictures.joinToString(" ")}"
+}
+
+/**
+ * `code-moved` (N0.3, N0.4, N0.5), in the fixture of the dev home. The declaration is found in the text its tab
+ * holds: lines are typed above it in its tab, unsaved, and the click lands on the line as typed; it is typed away,
+ * and the tab opens at its top with the line that says so. Then another folder is put at the root's path: a click
+ * opens nothing and says the root moved, as the status line does; the folder put back, the root stays as it is
+ * until the project is attached again, and then the click opens. The line says each in a word and a number.
+ */
+private suspend fun codeMoved(project: Project, nav: CodeNav, folder: Path, root: String): String {
+  suspend fun click(needle: String): String {
+    val (editor, file) = open(project, root, "go/cmd/main.go") ?: return "no tab"
+    val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.indexOf(needle) }
+    withContext(Dispatchers.EDT) { goToDefinition(project, editor, file, offset, null) }.join()
+    delay(700)
+    return NavShown.last.also { closePopup() }
+  }
+  val plain = click("New()")
+  // Typed in the tab of the target, not saved: the place is found in what the tab holds.
+  val documents = FileDocumentManager.getInstance()
+  val store = withContext(Dispatchers.EDT) {
+    j3.ui.right.openInEditor(project, root, "go/store/store.go", editable = true, owner = Owner(null, root, root))
+    FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.takeIf { it.path == "$root/go/store/store.go" }
+  } ?: return "the target did not open"
+  suspend fun text(make: (String) -> String) = withContext(Dispatchers.EDT) {
+    documents.getDocument(store)?.let { document -> com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { document.setText(make(document.text)) } }
+  }
+  val was = withContext(Dispatchers.EDT) { documents.getDocument(store)?.text }.orEmpty()
+  text { it.replace("func New()", "// typed\n// above\nfunc New()") }
+  val typed = click("New()")
+  text { it.replace("func New()", "func Other()") }
+  val gone = click("New()")
+  val top = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedTextEditor?.caretModel?.logicalPosition?.line }
+  val gonePicture = picture(project, "moved-gone")
+  text { was }
+  withContext(Dispatchers.EDT) { documents.getDocument(store)?.let { documents.saveDocument(it) } }
+  // Another folder at the root's path.
+  val aside = folder.resolveSibling("nav-fixture-was")
+  var moved = "not tried"
+  var bar = ""
+  var movedPicture = "none"
+  var back = "not tried"
+  var again = "not tried"
+  if (withContext(Dispatchers.IO) { Files.exists(aside) }) return "not run: nav-fixture-was is in the way"
+  try {
+    withContext(Dispatchers.IO) {
+      Files.move(folder, aside)
+      Files.createDirectories(folder.resolve("go/store"))
+      Files.writeString(folder.resolve("go/store/store.go"), "package store\n\nfunc New() int { return 0 }\n")
+      Files.createDirectories(folder.resolve("go/cmd"))
+      Files.writeString(folder.resolve("go/cmd/main.go"), GO_MAIN)
+      Files.writeString(folder.resolve("go/go.mod"), "module example.com/shop\n\ngo 1.23\n")
+    }
+    moved = click("New()")
+    delay(600)
+    withContext(Dispatchers.EDT) { open(project, root, "go/cmd/main.go") }
+    delay(1200)
+    bar = IndexLineShown.last
+    movedPicture = picture(project, "moved-root")
+  }
+  finally {
+    withContext(Dispatchers.IO) {
+      if (Files.exists(aside)) {
+        if (Files.exists(folder)) Files.walk(folder).use { all -> all.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        Files.move(aside, folder)
+      }
+    }
+  }
+  // Put back: the same folder again, and read again.
+  nav.readAgain { it.root == root }
+  delay(1500)
+  back = click("New()")
+  // Detached and attached again: whatever folder is there then is the root.
+  withContext(Dispatchers.IO) {
+    J3Projects().remove(root)
+    runCatching { project.service<RootAttacher>().sync() }
+  }
+  val detached = nav.roots().none { it.root == root }
+  withContext(Dispatchers.IO) {
+    J3Projects().add(root)
+    j3.repos.RepoService.getInstance().ensure(J3Projects().list())
+  }
+  repeat(60) {
+    if (nav.roots().any { it.root == root }) return@repeat
+    withContext(Dispatchers.IO) { runCatching { project.service<RootAttacher>().sync() } }
+    delay(250)
+  }
+  withContext(Dispatchers.IO) { runCatching { nav.index.ready(root).get(60, TimeUnit.SECONDS) } }
+  delay(500)
+  again = click("New()")
+  return "plain[$plain] typedAbove[$typed] typedAway[$gone caretLine=$top] otherFolder[$moved bar=$bar] putBack[$back] detached=$detached attachedAgain[$again]; pictures $gonePicture $movedPicture"
 }

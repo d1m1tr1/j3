@@ -90,6 +90,11 @@ class NavEngineTest {
     m.index.refresh(root.toString())
     m.run.run()
     val target = (m.engine.definition(file, main, main.indexOf("New()")) as NavAnswer.Open).target
+    // In the text its tab holds, which may be newer than the disk: where it is declared there, or nowhere.
+    assertEquals(7, m.engine.declLine(target, store))
+    assertEquals(9, m.engine.declLine(target, store.replace("func New()", "// typed\n// in the tab\nfunc New()")))
+    assertNull(m.engine.declLine(target, store.replace("func New()", "func Old()")))
+    assertNull(m.engine.declLine(target, ""))
     // The file was changed since it was read: the declaration moved down by three lines.
     Files.writeString(root.resolve("store/store.go"), store.replace("func New()", "// one\n// two\n// three\nfunc New()"))
     assertEquals(10, (m.engine.reopen(target) as NavAnswer.Open).target.decl.line)

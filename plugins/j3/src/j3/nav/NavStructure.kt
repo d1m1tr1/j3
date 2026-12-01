@@ -31,9 +31,22 @@ internal fun showStructure(project: Project, editor: Editor, file: NavWhere): Jo
       var popup: JBPopup? = null
       val content = structureContent(file.name, rows, line, appLook(), onGo = { row ->
         popup?.cancel()
-        caretLineFor(row.line, editor.document.lineCount)?.let {
-          editor.caretModel.moveToLogicalPosition(LogicalPosition(it, 0))
-          editor.scrollingModel.scrollToCaret(ScrollType.CENTER)
+        // The row is found again in the text the tab holds now, which may have been written since the list was made.
+        if (!editor.isDisposed) {
+          val document = editor.document
+          val stamp = document.modificationStamp
+          val now = document.immutableCharSequence.toString()
+          nav.scope.launch(Dispatchers.Default) {
+            val again = nav.engine.structure(file.path, now)?.let { outlineRowAgain(it, row) }
+            withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+              if (editor.isDisposed) return@withContext
+              val at = if (document.modificationStamp == stamp) caretLineFor(again?.line, document.lineCount) else null
+              editor.caretModel.moveToLogicalPosition(LogicalPosition(at ?: 0, 0))
+              editor.scrollingModel.scrollToCaret(ScrollType.CENTER)
+              NavShown.last = if (at == null) "structure gone" else "structure line=${at + 1}"
+              if (at == null) sayAt(editor, listOf(j3.code.ui.Part(noLongerIn(row.name, file.name))), null)
+            }
+          }
         }
       }, onCancel = { popup?.cancel() })
       popup = showNavPopup(editor, content, null, focus = true)

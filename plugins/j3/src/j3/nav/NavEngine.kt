@@ -39,7 +39,8 @@ sealed interface NavAnswer {
 
 /** What Find usages comes to: the usages of one declaration, a list of declarations to choose from first, or one line to say. */
 sealed interface UsagesAnswer {
-  data class Found(val result: UsageResult, val ownRoot: String) : UsagesAnswer
+  /** [project] is the folder of the project the usages were searched in: a list of them goes to no thread of another one. */
+  data class Found(val result: UsageResult, val ownRoot: String, val project: String) : UsagesAnswer
   data class Choose(val found: Resolution.Candidates, val ownRoot: String) : UsagesAnswer
   data class Say(val parts: List<Part>) : UsagesAnswer
 }
@@ -132,6 +133,18 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
     return moved?.let { NavAnswer.Open(it) } ?: gone
   }
 
+  /**
+   * The line, counted from 1, on which [target] is declared in [text], the text its tab holds now: found again as
+   * [reopen] finds it, in what is shown and not in what the disk held a moment before. Null when the text declares
+   * it no longer, or is none that is parsed.
+   */
+  fun declLine(target: Target, text: String): Int? {
+    val parser = parserFor(target.relative) ?: return null
+    if (!fits(text)) return null
+    val old = index.view(target.root)?.let { it.file(target.relative) ?: it.vendored(target.relative) }
+    return relocate(target, parser.parse(text, target.relative), old)?.decl?.line
+  }
+
   /** The hover line for the name at [offset]: only for a name with one certain declaration. */
   fun hover(path: String, text: String, offset: Int): List<Part>? {
     val asked = asked(path, text) ?: return null
@@ -146,9 +159,9 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
     val declared = declAt(asked.symbols, offset)
     if (declared == null && useAt(asked.symbols, offset) == null) return null
     val views = asked.views ?: return UsagesAnswer.Say(stillIndexing(asked.root))
-    if (declared != null) return UsagesAnswer.Found(usages(views, Target(asked.root.root, asked.relative, declared)), asked.root.root)
+    if (declared != null) return UsagesAnswer.Found(usages(views, Target(asked.root.root, asked.relative, declared)), asked.root.root, asked.root.project)
     return when (val found = found(asked, views, offset)) {
-      is Resolution.Exact -> UsagesAnswer.Found(usages(views, found.target), asked.root.root)
+      is Resolution.Exact -> UsagesAnswer.Found(usages(views, found.target), asked.root.root, asked.root.project)
       is Resolution.Candidates -> UsagesAnswer.Choose(found, asked.root.root)
       is Resolution.Outside -> UsagesAnswer.Say(outsideParts(found.what))
       Resolution.Nothing -> UsagesAnswer.Say(notFoundParts())
@@ -159,7 +172,7 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
   fun usagesOf(target: Target, ownRoot: String): UsagesAnswer {
     val root = roots().firstOrNull { it.root == ownRoot } ?: return UsagesAnswer.Say(notFoundParts())
     val views = views(root) ?: return UsagesAnswer.Say(stillIndexing(root))
-    return UsagesAnswer.Found(usages(views, target), ownRoot)
+    return UsagesAnswer.Found(usages(views, target), ownRoot, root.project)
   }
 
   /**
@@ -169,12 +182,7 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
   fun hitLine(hit: j3.code.UsageHit): Int? {
     if (roots().none { it.root == hit.root }) return null
     val text = index.view(hit.root)?.read(hit.relative) ?: return null
-    val lines = text.lines()
-    // What was shown of a long line is a piece of it: such a line is known by that piece.
-    val wanted = hit.text.trim()
-    fun same(line: String): Boolean = line.trim() == wanted || (wanted.length >= 40 && line.contains(wanted))
-    if (lines.getOrNull(hit.line - 1)?.let(::same) == true) return hit.line
-    return lines.indices.filter { same(lines[it]) }.minByOrNull { kotlin.math.abs(it + 1 - hit.line) }?.let { it + 1 }
+    return lineOfHit(text, hit)
   }
 
   /** The structure of the file at [path] from its [text]; null for a language with no parser. */
