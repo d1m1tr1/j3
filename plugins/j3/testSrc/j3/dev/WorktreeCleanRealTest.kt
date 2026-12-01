@@ -103,4 +103,21 @@ class WorktreeCleanRealTest {
     assertEquals(listOf("recorded"), recordedDevThreads(threads, setOf("recorded"), inDevHome = true).map { it.id })
     assertEquals(emptyList<String>(), recordedDevThreads(threads, setOf("recorded"), inDevHome = false).map { it.id })
   }
+
+  @Test
+  fun `the plain palette command runs in the dev home only, and its line holds counts and the ids of its own threads`() {
+    val same: (String) -> String = { it }
+    assertEquals("the j3 home is the user's .j3", devOnlyProblem("palette", "/Users/u/.j3", "/Users/u", same))
+    assertNull(devOnlyProblem("palette", "/Users/u/.j3-dev", "/Users/u", same))
+    val results = j3.palette.PaletteResults(
+      threads = listOf(
+        j3.palette.PaletteItem.ThreadItem("made-1", "A title of the user", "project words"),
+        j3.palette.PaletteItem.ThreadItem("users-own", "Another title", "more words"),
+        j3.palette.PaletteItem.MessageItem("made-2", "t1-a", "words of a message", "Its title", "detail words"),
+      ),
+      actions = listOf(j3.palette.PaletteItem.CommandItem("j3.Share", "Share the thing", "⌘S")),
+    )
+    val line = paletteDevLine("showing=true size=720x200", results, listOf("made-1", "made-2", "made-3"), results.threads[0])
+    assertEquals("showing=true size=720x200 threads=2+1msg files=0 text=0 actions=1+0settings found=[made-1, made-2] selected=thread", line)
+  }
 }

@@ -2813,8 +2813,8 @@ internal class DevCommands : ProjectActivity {
 
   /**
    * Two Replay threads, one with `share` in its title and one in a message, and the palette open with `share` typed.
-   * The palette is a window of its own, which `frame` may not draw: its panel is drawn to `dev-popup.png` and what
-   * it shows is logged.
+   * The palette is a window of its own, which `frame` may not draw: its panel is drawn to `dev-popup.png`, and its
+   * rows are logged in counts, with the ids of the two threads when they are among them. In the dev home only.
    */
   private suspend fun palette(project: Project) {
     val sessions = ThreadSessions.getInstance()
@@ -2845,10 +2845,8 @@ internal class DevCommands : ProjectActivity {
       drawn to "showing=${panel?.isShowing} size=${panel?.width}x${panel?.height} focusInPalette=${focus != null && panel != null && javax.swing.SwingUtilities.isDescendingFrom(focus, panel)}"
     }
     if (image != null) withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("dev-popup.png").toFile()) }
-    val results = model.shown.value.results
-    LOG.info("j3 dev palette: $seen threads=${results.threads.filterIsInstance<j3.palette.PaletteItem.ThreadItem>().map { it.title to it.detail }} " +
-             "messages=${results.threads.filterIsInstance<j3.palette.PaletteItem.MessageItem>().map { it.snippet to it.detail }} " +
-             "actions=${results.actions.filterIsInstance<j3.palette.PaletteItem.CommandItem>().map { it.name to it.shortcut }} selected=${model.shown.value.current?.key?.substringBefore(':')}")
+    // Counts, kinds and the ids of the two threads made here: no title, no word of a message.
+    LOG.info("j3 dev palette: " + paletteDevLine(seen, model.shown.value.results, listOf(titled.id, said.id), model.shown.value.current))
   }
 
   /**
@@ -6305,9 +6303,7 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** The rows of [results] in counts and kinds: no word of a thread, a file or a setting. */
-  private fun p9Rows(results: j3.palette.PaletteResults): String =
-    "threads=${results.threads.count { it is j3.palette.PaletteItem.ThreadItem }}+${results.threads.count { it is j3.palette.PaletteItem.MessageItem }}msg files=${results.files.size} text=${results.text.size} " +
-    "actions=${results.actions.count { it is j3.palette.PaletteItem.CommandItem }}+${results.actions.count { it is j3.palette.PaletteItem.SettingItem }}settings"
+  private fun p9Rows(results: j3.palette.PaletteResults): String = paletteRowsSaid(results)
 
   /** Opens the palette on [ask] and waits for its rows; with [messages], also until the messages of the threads are found. */
   private suspend fun p9Open(project: Project, ask: j3.palette.PaletteAsk, messages: Boolean = false): j3.palette.PaletteModel {
