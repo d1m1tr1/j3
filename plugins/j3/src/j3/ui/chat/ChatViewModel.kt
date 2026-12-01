@@ -834,7 +834,12 @@ class ChatViewModel(
     val picked = java.util.concurrent.atomic.AtomicReference<j3.ui.files.TakenSelections?>(null)
     // The quoted blocks of the box, taken in the gate with the message and given back with the selections.
     val quoted = java.util.concurrent.atomic.AtomicReference<List<j3.sessions.ThreadQuote>>(emptyList())
-    val unpick = { picked.getAndSet(null)?.let { selections.giveBack(threadId, it) }; quotes.giveBack(threadId, quoted.getAndSet(emptyList())); Unit }
+    // A block that comes back is looked at again: the thread may be of another project by now.
+    val unpick = {
+      picked.getAndSet(null)?.let { selections.giveBack(threadId, it) }
+      val project = store.get(threadId)?.projectPath
+      quotes.giveBack(threadId, quoted.getAndSet(emptyList())) { project != null && j3.sessions.ofSameProject(it.fromProject, project) }
+    }
     // The folder the thread works in as the selections are taken: the session sends them only to a thread that is still there.
     var pickedIn: String? = null
     val passed = try {

@@ -156,6 +156,34 @@ class ThreadQuotesTest {
     // A new block in the box: the line is of the send before, and goes.
     assertTrue(boxes.add("t", own.copy(id = "q5")))
     assertEquals(null, boxes.note("t"))
+    // Codex on Z.1: what comes back from a message that did not go is looked at again: the thread may be of another
+    // project by now, and a block of the old one is taken out with the line, not put back.
+    val mine = ThreadQuote("q6", "a", "Fix paste", 3, "sixth", fromProject = "/p/a")
+    boxes.take("t")
+    boxes.giveBack("t", listOf(mine, own.copy(id = "q7", fromProject = "/p/b"))) { it.fromProject == "/p/b" }
+    assertEquals(listOf("q7"), boxes.of("t").map { it.id })
+    assertEquals(QUOTE_OTHER_PROJECT, boxes.note("t"))
+    // A block that is put into the box anew is a block of the box again, also under a name that was taken out once.
+    boxes.take("t")
+    assertTrue(boxes.add("t", late))
+    val taken = boxes.take("t")
+    boxes.giveBack("t", taken)
+    assertEquals(listOf(late), boxes.of("t"))
+    // What was taken out is remembered for a bounded number of blocks.
+    repeat(500) { boxes.dropped("t", listOf("gone-$it"), QUOTE_OTHER_PROJECT) }
+    assertTrue(boxes.removedCount("t") <= 64)
+  }
+
+  // --- Task Z.9 and Z.10 -------------------------------------------------------------------------------------------
+
+  @Test
+  fun `a document goes to another thread as where it is, and the list opens only for the thread whose tab is still in front`() {
+    assertEquals("The document “Plan of the routes” is at docs/plans/routes.md in the thread's folder.", documentPiece("Plan of the routes", "docs/plans/routes.md"))
+    // What a document is called is one line, whatever it holds.
+    assertEquals("The document “a b” is at docs/a.md in the thread's folder.", documentPiece("a\nb", "docs/a.md"))
+    assertTrue(sendListOpens("t1", "t1"))
+    assertFalse(sendListOpens("t2", "t1"))
+    assertFalse(sendListOpens(null, "t1"))
   }
 
   // --- Codex on Send to thread -------------------------------------------------------------------------------------

@@ -37,8 +37,9 @@ fun offerKey(quoteId: String): String = "offer-$quoteId"
  * [answeredTitle], has ended: its [answer], for the question [ask], which that thread asked when it was called
  * `ask.title`. The answer is kept bounded ([QUOTE_MAX_CHARS]).
  */
-fun answerOffer(ask: QuoteRef, answeredBy: String, answeredTitle: String, turn: Int, answer: String): TranscriptItem.AnswerOffer =
-  TranscriptItem.AnswerOffer(offerKey(ask.id), answeredBy, answeredTitle, turn, if (answer.length <= QUOTE_MAX_CHARS) answer else answer.take(QUOTE_MAX_CHARS - 1).dropLastWhile { it.isHighSurrogate() } + "…", ask.title)
+fun answerOffer(ask: QuoteRef, answeredBy: String, answeredTitle: String, turn: Int, answer: String, project: String? = null): TranscriptItem.AnswerOffer =
+  TranscriptItem.AnswerOffer(offerKey(ask.id), answeredBy, answeredTitle, turn, if (answer.length <= QUOTE_MAX_CHARS) answer else answer.take(QUOTE_MAX_CHARS - 1).dropLastWhile { it.isHighSurrogate() } + "…", ask.title,
+                             project = project)
 
 /** The line of an offer, as the board `SendToThread` draws it: `“Tidy routes” answered your question from “Fix paste”`, and dim after it ` · turn 9`. */
 fun offerWords(offer: TranscriptItem.AnswerOffer): Pair<String, String> =
@@ -82,38 +83,27 @@ fun settleOffer(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadId: S
 
 /**
  * [settleOffer], with how it ended. An offer is used only when its block is in the box and its use is on the disk:
- * what waits to be written of the thread is written first, so that a disk that takes nothing is found before
- * anything is changed; then the block goes into the box, and the offer is written as used. When that is not
- * written ([OfferSettled.NOT_SAVED]) the offer is open as it was, in memory as on the disk, its block is in no
- * box, and nothing of it is written later: the user presses again.
+ * the use is written and shown in one step ([j3.threads.ThreadStore.appendFlushed]), and the block is put into the
+ * box in one step with that ([ThreadQuotes.addWhen]). When it is not written ([OfferSettled.NOT_SAVED]) the offer
+ * is open as it was, in memory as on the disk, its block was in no box, and nothing of it is written later: the
+ * user presses again.
  */
 fun settleOfferSaid(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadId: String, key: String, used: Boolean): OfferSettled = synchronized(offerLock) {
   val offer = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.AnswerOffer ?: return OfferSettled.NOT_OPEN
   if (offer.state != OFFER_OFFERED) return OfferSettled.NOT_OPEN
-  try {
-    store.flush(threadId)
+  val settled = offer.copy(state = if (used) OFFER_USED else OFFER_DISMISSED)
+  // Written and shown in one step, or neither: an offer that was settled is not open again after the app went down,
+  // and one whose settling was not written is open as it was, for whoever reads the thread, with nothing of it left to be written.
+  fun written(): Boolean = try { store.appendFlushed(threadId, settled) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+  if (!used) return if (written()) OfferSettled.DONE else OfferSettled.NOT_SAVED
+  // The answer is of the project of the thread that gave it, as the offer says; for an offer that does not say, of
+  // that thread as it is now, and of none when it is gone. Never of the thread that receives it: that would make any
+  // answer this thread's own. Asked again when the block is sent.
+  val block = answerQuote(offer, offer.project ?: store.get(offer.fromThread)?.projectPath)
+  // The block is in the box only once the use is written, and no message can take it before.
+  when (quotes.addWhen(threadId, block, ::written)) {
+    null -> OfferSettled.BOX_FULL
+    false -> OfferSettled.NOT_SAVED
+    else -> OfferSettled.DONE
   }
-  catch (e: kotlinx.coroutines.CancellationException) { throw e }
-  catch (_: Exception) {
-    return OfferSettled.NOT_SAVED
-  }
-  // The answer is of the project of the thread that gave it, as that thread is now; of this thread's when that one is gone:
-  // an offer is made only to a thread of the same project. Asked again when the block is sent.
-  val block = answerQuote(offer, store.get(offer.fromThread)?.projectPath ?: store.get(threadId)?.projectPath)
-  // The block first: an offer is not called used while its answer is in no box.
-  if (used && !quotes.add(threadId, block)) return OfferSettled.BOX_FULL
-  try {
-    store.append(threadId, offer.copy(state = if (used) OFFER_USED else OFFER_DISMISSED))
-    // On the disk now: an offer that was settled is not open again after the app went down.
-    store.flush(threadId)
-  }
-  catch (e: kotlinx.coroutines.CancellationException) { throw e }
-  catch (_: Exception) {
-    // Not written: the offer is open as it was, also for who reads the thread now, and what waits to be written
-    // of it is the open offer. Its answer is in no box.
-    try { store.append(threadId, offer) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
-    if (used) quotes.remove(threadId, block.id)
-    return OfferSettled.NOT_SAVED
-  }
-  OfferSettled.DONE
 }

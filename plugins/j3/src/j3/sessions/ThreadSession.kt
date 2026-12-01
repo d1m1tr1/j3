@@ -1086,7 +1086,7 @@ class ThreadSession(
         if (ask.fromThread == threadId || asker == null || !mayReceive(here, asker)) continue
         if (store.transcript(ask.fromThread).any { it.key == offerKey(ask.id) }) continue
         // The turn as the thread shows it: its number among the turns that are still there.
-        store.append(ask.fromThread, answerOffer(ask, threadId, here.title, turnOfItem(items, "t$turn-u"), answer))
+        store.append(ask.fromThread, answerOffer(ask, threadId, here.title, turnOfItem(items, "t$turn-u"), answer, project = here.projectPath))
         // On the disk now: nobody would make the offer again after the app went down.
         store.flush(ask.fromThread)
       }

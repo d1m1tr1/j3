@@ -46,7 +46,7 @@ class ThreadSessionAskTest {
       // The turn ended: its answer stands in the asking thread as an offer. The asking thread's agent heard nothing.
       val offer = offers(store, asker.id).single()
       val answer = store.transcript(other.id).filterIsInstance<TranscriptItem.AgentMessage>().last().text
-      assertEquals(TranscriptItem.AnswerOffer("offer-q1", other.id, store.get(other.id)!!.title, 2, answer, "Fix paste"), offer)
+      assertEquals(TranscriptItem.AnswerOffer("offer-q1", other.id, store.get(other.id)!!.title, 2, answer, "Fix paste", project = "/tmp/p"), offer)
       assertEquals(askerSent, asker.sent.size)
       assertEquals(emptyList<ThreadQuote>(), boxes.of(asker.id))
       // A later turn of the other thread offers nothing more, and a block that only was sent asks for nothing.

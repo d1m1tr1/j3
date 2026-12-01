@@ -35,6 +35,7 @@ class AnswerOffersTest {
   fun `an offer says who answered what, and what became of it`() {
     val offer = answerOffer(ask, "answerer", "Tidy routes", 9, "The routes are fine.")
     assertEquals(TranscriptItem.AnswerOffer("offer-q1", "answerer", "Tidy routes", 9, "The routes are fine.", "Fix paste"), offer)
+    assertEquals("/p/a", answerOffer(ask, "answerer", "Tidy routes", 9, "The routes are fine.", project = "/p/a").project)
     assertEquals("“Tidy routes” answered your question from “Fix paste”" to " · turn 9", offerWords(offer))
     assertEquals("Puts the answer into the message box of “Fix paste” as a quoted block. You send it there.", offerNote(offer))
     assertNull(offerOutcome(offer))
@@ -65,5 +66,23 @@ class AnswerOffersTest {
   fun `an answer is never cut through a character`() {
     val cut = answerOffer(ask, "a", "T", 1, "x".repeat(QUOTE_MAX_CHARS - 2) + "😀" + "x").answer
     assertEquals("x".repeat(QUOTE_MAX_CHARS - 2) + "…", cut)
+  }
+
+  // --- Codex on Task Z.1 and Z.6 -----------------------------------------------------------------------------------
+
+  @Test
+  fun `an answer is of the project its thread was of when it answered, whatever became of the two threads since`() = j3.withTempHome {
+    val store = j3.threads.ThreadStore()
+    val boxes = ThreadQuotes()
+    val asker = store.create("/tmp/p", "replay", null, "Fix paste").id
+    // The offer says the project of the thread that answered. That thread is gone, and the asking thread was moved.
+    store.append(asker, answerOffer(ask.copy(id = "q1"), "gone", "Tidy routes", 2, "The routes are fine.", project = "/tmp/p"))
+    store.append(asker, answerOffer(ask.copy(id = "q2"), "gone", "Tidy routes", 3, "An older offer.").copy(project = null))
+    store.update(asker) { it.copy(projectPath = "/tmp/q") }
+    assertEquals(OfferSettled.DONE, settleOfferSaid(store, boxes, asker, "offer-q1", used = true))
+    assertEquals(OfferSettled.DONE, settleOfferSaid(store, boxes, asker, "offer-q2", used = true))
+    // Never the project of the thread that receives it: the first is of the project it came from, the second of none, and neither goes with a message here.
+    assertEquals(listOf("/tmp/p", null), boxes.of(asker).map { it.fromProject })
+    assertEquals(emptyList<ThreadQuote>(), quotesOfProject(boxes.of(asker), "/tmp/q") { false }.first)
   }
 }

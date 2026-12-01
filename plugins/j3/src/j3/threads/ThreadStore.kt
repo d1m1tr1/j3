@@ -223,6 +223,31 @@ open class ThreadStore(
     changed(id)
   }
 
+  /**
+   * Adds or replaces [item] and has it on the disk before this returns, or does neither: what waited to be written
+   * is written first, then the item, and only then do readers of this store see it. False when the disk did not
+   * take it: the transcript is as it was, in memory as on the disk, and nothing of [item] is written later.
+   */
+  fun appendFlushed(id: String, item: TranscriptItem): Boolean {
+    synchronized(lock) {
+      check(id in threads) { "Thread $id does not exist." }
+      try {
+        if (id in stale) rewrite(id) else unwritten[id]?.let { writeLine(id, it) }
+        unwritten.remove(id)
+        writeLine(id, item)
+      }
+      catch (_: java.io.IOException) {
+        return false
+      }
+      loaded(id).let {
+        it[item.key] = item
+        shown[id] = it.values.toList()
+      }
+    }
+    changed(id)
+    return true
+  }
+
   /** Takes the item with [key] out of the transcript, on disk too. For a row that turned out not to have happened. */
   fun remove(id: String, key: String) {
     synchronized(lock) {

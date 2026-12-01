@@ -166,7 +166,7 @@ class ThreadQuotes {
   fun dropped(threadId: String, ids: Collection<String>, line: String) {
     if (ids.isEmpty()) return
     synchronized(lock) {
-      removed[threadId] = removed[threadId].orEmpty() + ids
+      removed[threadId] = remembered(removed[threadId].orEmpty() + ids)
       boxes[threadId]?.let { held -> boxes[threadId] = held.filter { it.id !in ids } }
       notes[threadId] = line
     }
@@ -180,6 +180,8 @@ class ThreadQuotes {
       if (held.size >= QUOTES_IN_BOX || held.any { it.id == quote.id }) return false
       boxes[threadId] = held + quote
       notes.remove(threadId)
+      // Put into the box anew: a block of the box again, also when one of its name was taken out once.
+      removed[threadId]?.let { removed[threadId] = it - quote.id }
     }
     _changes.value++
     return true
@@ -204,12 +206,45 @@ class ThreadQuotes {
       if (out.isEmpty()) notes.remove(threadId)
       else {
         notes[threadId] = QUOTE_OTHER_PROJECT
-        removed[threadId] = removed[threadId].orEmpty() + out.map { it.id }
+        removed[threadId] = remembered(removed[threadId].orEmpty() + out.map { it.id })
       }
       kept
     }
     if (changed) _changes.value++
     return taken
+  }
+
+  /** The newest [REMOVED_KEPT] of the names of blocks that were taken out: a message that could give an older one back is long over. */
+  private fun remembered(ids: Set<String>): Set<String> = if (ids.size <= REMOVED_KEPT) ids else ids.toList().takeLast(REMOVED_KEPT).toCollection(LinkedHashSet())
+
+  /**
+   * Puts [quote] into the box of [threadId] only when [written] says yes, asked in one step with the putting: no
+   * message can take the block before [written] has returned, and with a no the block was never in the box.
+   * [written] writes the thread's log: not for the UI thread. Null when the box is full or holds it already,
+   * and [written] is not asked then.
+   */
+  fun addWhen(threadId: String, quote: ThreadQuote, written: () -> Boolean): Boolean? {
+    val added = synchronized(lock) {
+      val held = boxes[threadId].orEmpty()
+      if (held.size >= QUOTES_IN_BOX || held.any { it.id == quote.id }) return null
+      if (!written()) return false
+      boxes[threadId] = held + quote
+      notes.remove(threadId)
+      removed[threadId]?.let { removed[threadId] = it - quote.id }
+      true
+    }
+    _changes.value++
+    return added
+  }
+
+  /** How many blocks are remembered as taken out of the box of [threadId]. */
+  internal fun removedCount(threadId: String): Int = synchronized(lock) { removed[threadId].orEmpty().size }
+
+  /** [giveBack] of the blocks [keep] takes; the others are taken out, and the box says so. */
+  fun giveBack(threadId: String, quotes: List<ThreadQuote>, keep: (ThreadQuote) -> Boolean) {
+    val (own, other) = quotes.partition(keep)
+    dropped(threadId, other.map { it.id }, QUOTE_OTHER_PROJECT)
+    giveBack(threadId, own)
   }
 
   /** The message did not go: its blocks are in the box again, before any that came since. */
@@ -234,5 +269,6 @@ class ThreadQuotes {
 
   companion object {
     val shared = ThreadQuotes()
+    private const val REMOVED_KEPT = 64
   }
 }

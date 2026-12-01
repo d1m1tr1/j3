@@ -866,4 +866,35 @@ class ThreadStoreTest {
     assertTrue(folder.resolve("draft.json").exists())
     assertEquals("First", store.get(id)?.title)
   }
+
+  // --- Codex on Task Z.6 -------------------------------------------------------------------------------------------
+
+  @Test
+  fun `an item that must be on the disk is written and shown in one step, or neither`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/tmp/p", "replay", null, "t").id
+    val log = j3.J3Paths.threads().resolve(id).resolve("transcript.jsonl")
+    fun onDisk() = ThreadStore().transcript(id).map { it.key }
+    store.append(id, TranscriptItem.Notice("n1", "one", isError = false))
+    // What waited is written first, then the item, and both are on the disk when it returns.
+    assertTrue(store.appendFlushed(id, TranscriptItem.Notice("n2", "two", isError = false)))
+    assertEquals(listOf("n1", "n2"), onDisk())
+    assertEquals(listOf("n1", "n2"), store.transcript(id).map { it.key })
+    // A disk that takes nothing: nothing is shown that is not written, with something waiting and with nothing waiting.
+    store.append(id, TranscriptItem.Notice("n3", "three", isError = false))
+    val perms = java.nio.file.Files.getPosixFilePermissions(log)
+    java.nio.file.Files.setPosixFilePermissions(log, setOf(java.nio.file.attribute.PosixFilePermission.OWNER_READ))
+    try {
+      assertFalse(store.appendFlushed(id, TranscriptItem.Notice("n4", "four", isError = false)))
+      assertFalse(store.appendFlushed(id, TranscriptItem.Notice("n2", "two, changed", isError = false)))
+      assertEquals(listOf("n1", "n2", "n3"), store.transcript(id).map { it.key })
+      assertEquals("two", (store.transcript(id)[1] as TranscriptItem.Notice).text)
+    }
+    finally {
+      java.nio.file.Files.setPosixFilePermissions(log, perms)
+    }
+    // The disk takes it again: what waited was not lost, and what was refused is not written after all.
+    store.flush(id)
+    assertEquals(listOf("n1", "n2", "n3"), onDisk())
+  }
 }

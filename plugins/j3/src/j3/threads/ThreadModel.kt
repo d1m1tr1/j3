@@ -293,6 +293,8 @@ sealed interface TranscriptItem {
   @Serializable @SerialName("AnswerOffer")
   data class AnswerOffer(
     override val key: String, val fromThread: String, val fromTitle: String, val turn: Int, val answer: String, val askedAs: String, val state: String = "offered",
+    /** The folder of the project the thread that answered was of when it answered; null for an offer that does not say. */
+    val project: String? = null,
   ) : TranscriptItem
 
   /**
