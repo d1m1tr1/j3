@@ -1,7 +1,9 @@
 package j3.workspaces
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class WorkspacesTest {
@@ -51,5 +53,25 @@ class WorkspacesTest {
   fun `the migration makes one Default with every project`() {
     val projects = listOf("/x/alpha", "/x/beta", "/x/gamma")
     assertEquals(listOf(Workspace(DEFAULT_ID, "Default", projects, null)), migrated(projects))
+  }
+
+  @Test
+  fun `a thread shows where its project is, a project-less one everywhere, one of no workspace in Default`() {
+    val default = Workspace(DEFAULT_ID, "Default", listOf("/x/alpha"), null)
+    val home = Workspace("home", "Home", listOf("/x/beta/"), null)
+    val all = listOf(default, home)
+    // No project: in every workspace.
+    assertTrue(shownIn(null, default, all))
+    assertTrue(shownIn(null, home, all))
+    // A project of one workspace: there only, however its path ends.
+    assertTrue(shownIn("/x/beta", home, all))
+    assertFalse(shownIn("/x/beta", default, all))
+    // A project of no workspace: in Default only.
+    assertTrue(shownIn("/x/gone", default, all))
+    assertFalse(shownIn("/x/gone", home, all))
+    // A project of several workspaces: in each.
+    val work = Workspace("work", "Work", listOf("/x/alpha"), null)
+    assertTrue(shownIn("/x/alpha", work, all + work))
+    assertTrue(shownIn("/x/alpha", default, all + work))
   }
 }

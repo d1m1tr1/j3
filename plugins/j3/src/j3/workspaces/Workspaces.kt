@@ -48,3 +48,18 @@ fun nameProblem(name: String, others: List<String>): String? {
 
 /** The workspaces of a j3 home of before workspaces: one, [DEFAULT_NAME], with every project. */
 fun migrated(projects: List<String>): List<Workspace> = listOf(Workspace(DEFAULT_ID, DEFAULT_NAME, projects.distinct(), null))
+
+/**
+ * Whether a thread of [threadProject] shows in the window of [workspace]: a thread with no project ([threadProject]
+ * null) shows in every workspace; a thread whose project is in [workspace] shows there; a thread whose project is in
+ * none of [all] shows in [DEFAULT_ID], so that no thread is ever out of reach.
+ */
+fun shownIn(threadProject: String?, workspace: Workspace, all: List<Workspace>): Boolean {
+  if (threadProject == null) return true
+  val project = samePlace(threadProject)
+  if (workspace.projects.any { samePlace(it) == project }) return true
+  return workspace.id == DEFAULT_ID && all.none { other -> other.projects.any { samePlace(it) == project } }
+}
+
+/** A folder as written, without the slash at its end, so `/x/a/` and `/x/a` are one project. */
+internal fun samePlace(path: String): String = path.trimEnd('/').ifEmpty { "/" }
