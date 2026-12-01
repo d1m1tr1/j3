@@ -23,7 +23,8 @@ class PlanWindowTest {
     TranscriptItem.Permission("review-1", "tool-1", "Ready to code?", listOf(approve, edits, keep), chosen, resolved, kind = "switch_mode"),
   )
   private val user = TranscriptItem.UserMessage("u1", "plan it")
-  private val steps = TranscriptItem.Plan("t1-plan", listOf(PlanEntry("TransferHandler on the composer", true), PlanEntry("Route through `attach()`", false)))
+  // Written again after the draft came (the review is of 1 000): a list from before the draft would not be its steps.
+  private val steps = TranscriptItem.Plan("t1-plan", listOf(PlanEntry("TransferHandler on the composer", true), PlanEntry("Route through `attach()`", false)), at = 2_000)
 
   @Test
   fun `the window holds the plan of the thread in front, and nothing with no thread or no plan`() = withTempHome {

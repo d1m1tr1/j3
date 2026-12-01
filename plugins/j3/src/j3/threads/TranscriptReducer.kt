@@ -37,7 +37,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
     }
     is AgentEvent.PlanUpdated -> {
       run = Run.NONE
-      TranscriptItem.Plan("t$turn-plan", event.entries)
+      TranscriptItem.Plan("t$turn-plan", event.entries, now())
     }
     is AgentEvent.ToolCallStarted -> {
       run = Run.NONE

@@ -172,7 +172,11 @@ sealed interface TranscriptItem {
   data class Thought(override val key: String, val text: String) : TranscriptItem
 
   @Serializable @SerialName("Plan")
-  data class Plan(override val key: String, val entries: List<PlanEntry>) : TranscriptItem
+  data class Plan(
+    override val key: String, val entries: List<PlanEntry>,
+    /** When the agent last wrote this list, in epoch milliseconds; null for a list that does not say. A list keeps its place in the conversation when it is written again. */
+    val at: Long? = null,
+  ) : TranscriptItem
 
   @Serializable @SerialName("ToolCall")
   data class ToolCall(

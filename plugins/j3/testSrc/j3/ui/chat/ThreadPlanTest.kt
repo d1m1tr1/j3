@@ -21,7 +21,7 @@ class ThreadPlanTest {
     TranscriptItem.ToolCall("tool-$n", "Ready to code?", "switch_mode", ToolStatus.PENDING, output = text, startedAt = at),
     TranscriptItem.Permission("review-$n", "tool-$n", "Ready to code?", listOf(approve, keep), chosen, resolved, kind = "switch_mode"),
   )
-  private fun steps(n: Int, vararg entries: Pair<String, Boolean>) = TranscriptItem.Plan("t$n-plan", entries.map { PlanEntry(it.first, it.second) })
+  private fun steps(n: Int, vararg entries: Pair<String, Boolean>, at: Long? = null) = TranscriptItem.Plan("t$n-plan", entries.map { PlanEntry(it.first, it.second) }, at)
 
   @Test
   fun `each plan review is a draft, numbered from 1 and from 1 again after one that was approved`() {
@@ -72,9 +72,19 @@ class ThreadPlanTest {
     assertEquals(listOf(PlanEntry("Add the column", true), PlanEntry("Check the expiry", false)), built.steps)
     assertEquals(true, built.ticked)
     assertNull(built.review)
-    // The newest list counts, and a list of the turn of the review, sent before it, is that draft's too.
-    val before = listOf(user(1), steps(1, "One" to false, "Two" to false)) + review(1, replayText)
-    assertEquals(listOf("One", "Two") to true, threadPlan(before)!!.let { it.steps.map { step -> step.text } to it.ticked })
+    // Task Z.8: a list of the turn of the review that was sent before it is older than the draft, and is not its steps:
+    // the draft's own text is read. Also a list that does not say when it was written, and one written in the same moment.
+    val fromText = listOf("Add `expires_at` in migration `0042`", "Check the expiry in `ShareLink.resolve`", "Test both sides of the **7-day** edge") to false
+    for (at in listOf(null, 500L, 1_000L)) {
+      val before = listOf(user(1), steps(1, "One" to false, "Two" to false, at = at)) + review(1, replayText)
+      assertEquals(fromText, threadPlan(before)!!.let { it.steps.map { step -> step.text } to it.ticked }, "at $at")
+    }
+    // The same list written again after the draft came keeps its place in the conversation, and is the draft's: the agent ticks it as it builds.
+    val ticked = listOf(user(1), steps(1, "One" to true, "Two" to false, at = 5_000)) + review(1, replayText, chosen = "exit-plan-default", resolved = true)
+    assertEquals(listOf("One", "Two") to true, threadPlan(ticked)!!.let { it.steps.map { step -> step.text } to it.ticked })
+    // A draft that does not say when it came has no list from before it.
+    val untimed = listOf(user(1), steps(1, "One" to true, at = 5_000)) + review(1, replayText, at = null)
+    assertEquals(fromText, threadPlan(untimed)!!.let { it.steps.map { step -> step.text } to it.ticked })
     // A list of an earlier turn is older than the draft: the draft's own text is read.
     val older = listOf(user(1), steps(1, "Old" to true), user(2)) + review(2, "- [ ] First\n- Second\n  more of it\n\n  * nested\n3) Third")
     assertEquals(listOf("First", "Second", "Third") to false, threadPlan(older)!!.let { it.steps.map { step -> step.text } to it.ticked })
