@@ -76,6 +76,8 @@ data class PaletteResults(
   val files: List<PaletteItem.FileItem> = emptyList(),
   val text: List<PaletteItem.TextItem> = emptyList(),
   val actions: List<PaletteItem> = emptyList(),
+  /** The search of the text inside files stopped at one of its limits before all was read: [text] holds the first matches. */
+  val stoppedEarly: Boolean = false,
 ) {
   /** The rows in the order they are shown. Up and Down go through this list. */
   val all: List<PaletteItem> get() = threads + files + text + actions
@@ -158,7 +160,18 @@ class PaletteSources(
   val files: List<String>? = null,
   /** The settings entries that answer a query, so many at most ([j3.settings.settingItems]). */
   val settings: (query: String, limit: Int) -> List<PaletteItem.SettingItem> = { _, _ -> emptyList() },
+  /** The lines of the files of the folder in front that hold a query ([searchText]): it reads files, and is asked only in the scope Text, for three characters or more, with a thread in front. */
+  val text: (query: String) -> TextFound = { TextFound(emptyList(), false) },
 )
+
+/** What stands under the rows of Text when the search stopped at one of its limits. */
+const val STOPPED_EARLY = "Stopped early: showing the first matches."
+
+/** How long after the last key the text inside files is searched: typing on starts no search of its own. */
+const val TEXT_PAUSE_MS = 150L
+
+/** The lines a search of text found, as rows. */
+fun textItems(found: TextFound): List<PaletteItem.TextItem> = found.hits.map { PaletteItem.TextItem(it.path, it.line, it.text, it.at) }
 
 /**
  * The files among [paths] that answer [query], as the file menu of the message box finds them
@@ -223,7 +236,9 @@ fun searchPalette(ask: PaletteAsk, where: PaletteWhere, from: PaletteSources, no
     val commands = searchCommands(from.commands, ask.query, limit)
     commands + if (commands.size >= limit) emptyList() else from.settings(ask.query, limit - commands.size)
   }
-  return PaletteResults(threads = threads, files = files, actions = actions)
+  // Files are read for this: only in its own scope, for words long enough, with a folder to read in.
+  val text = if (PaletteSection.TEXT !in sections || where.folder == null || ask.query.trim().length < TEXT_QUERY_MIN) null else from.text(ask.query)
+  return PaletteResults(threads = threads, files = files, text = text?.let(::textItems).orEmpty().take(limit), actions = actions, stoppedEarly = text?.stoppedEarly == true)
 }
 
 /** The name a thread's project is shown and searched by. It asks the file system. */

@@ -147,11 +147,24 @@ internal class PaletteService(private val scope: CoroutineScope) {
   suspend fun search(ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>, files: kotlinx.coroutines.Deferred<List<String>>? = null): PaletteResults = withContext(Dispatchers.IO) {
     val job = currentCoroutineContext()[Job]
     // The folder is listed once for an opening of the palette; a search that needs the list waits for it, and is given up like any other.
-    val listed = if (files != null && PaletteSection.FILES in searches(ask.scope) && ask.query.isNotBlank()) files.await() else null
+    val inText = PaletteSection.TEXT in searches(ask.scope) && ask.query.trim().length >= TEXT_QUERY_MIN && where.folder != null
+    // The text is searched a moment after the last key: a search that the next key ends is not begun.
+    if (inText) delay(TEXT_PAUSE_MS)
+    val listed = if (files != null && ask.query.isNotBlank() && (PaletteSection.FILES in searches(ask.scope) || inText)) files.await() else null
     val values = j3.settings.J3SettingsService.getInstance().values.value
     val sources = PaletteSources(
       sessions.store.list(), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands,
       files = listed, settings = { query, limit -> j3.settings.settingItems(values, query, limit) },
+      // j3's own reader over the names the listing gave, here off the UI thread: no program is started, a link is
+      // never read through, and the search ends at its limits or within one file's read of the next thing asked.
+      text = { query ->
+        val folder = where.folder
+        if (folder == null || listed == null) TextFound(emptyList(), false)
+        else try {
+          searchText(java.nio.file.Path.of(folder), listed, query, TextLimits(maxHits = limitFor(PaletteScope.TEXT)), nowMs = System::currentTimeMillis, goOn = { job?.isActive != false })
+        }
+        catch (_: java.nio.file.InvalidPathException) { TextFound(emptyList(), false) }
+      },
     )
     val found = searchPalette(ask, where, sources, project = { projectNames.computeIfAbsent(it.projectPath) { _ -> projectName(it) } })
     job?.ensureActive()
@@ -181,12 +194,13 @@ internal object PalettePopup {
     val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision) { service.search(it, where, commands, files) }
     var popup: JBPopup? = null
     fun run(item: PaletteItem, asked: PaletteAsk) {
-      if (item is PaletteItem.FileItem) {
+      if (item is PaletteItem.FileItem || item is PaletteItem.TextItem) {
         // Opened through the check of the Files window: a path that is gone, or that leads out of the thread's folder, opens nothing, and the palette stays and says so.
         val folder = where.folder ?: return
+        val path = (item as? PaletteItem.FileItem)?.path ?: (item as PaletteItem.TextItem).path
         scope.launch(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) {
           val owner = where.projectPath?.let { j3.ui.files.Owner(where.threadId, it, folder) }
-          if (j3.ui.right.openInEditor(project, folder, item.path, owner = owner)) popup?.cancel() else model.say(cannotOpen(item.path))
+          if (j3.ui.right.openInEditor(project, folder, path, owner = owner, line = (item as? PaletteItem.TextItem)?.line)) popup?.cancel() else model.say(cannotOpen(path))
         }
         return
       }
@@ -295,6 +309,8 @@ private fun Palette(model: PaletteModel, where: PaletteWhere, run: (PaletteItem,
         }
       }
       Section("Files", results.files, current, click) { row -> row.path.substringAfterLast('/') to row.path.substringBeforeLast('/', "") }
+      Section("Text", results.text, current, click) { row -> row.text to "${row.path}:${row.line}" }
+      if (results.stoppedEarly) Text(STOPPED_EARLY, color = colors.text.info, modifier = Modifier.padding(8.dp))
       Section("Actions", results.actions, current, click) { row ->
         when (row) {
           is PaletteItem.CommandItem -> row.name to row.shortcut

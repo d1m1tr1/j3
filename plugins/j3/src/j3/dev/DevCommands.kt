@@ -6282,6 +6282,13 @@ internal class DevCommands : ProjectActivity {
         Files.writeString(file, text)
       }
     }
+    // A link in the folder that leads out of it, to a file that holds the words: never read, and never opened.
+    withContext(Dispatchers.IO) {
+      val outside = J3Paths.home().resolve("p9b-outside.md")
+      Files.writeString(outside, "paste from outside the folder\n")
+      val link = java.nio.file.Path.of(repository, "docs/paste-outside.md")
+      if (!Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(link, outside)
+    }
     val settled = p7lThread(project, "Fix paste into composer")
     sessions.store.update(settled.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
     val said = p7lThread(project, "ACP notes")

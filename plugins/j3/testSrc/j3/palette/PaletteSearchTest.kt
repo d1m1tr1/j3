@@ -333,4 +333,28 @@ class PaletteSearchTest {
     assertEquals(null, emptyLine(PaletteAsk("pa", PaletteScope.TEXT), here, none))
     assertEquals("x/a b.kt cannot be opened: it is gone, or it is not inside the thread's folder.", cannotOpen("x/a b.kt"))
   }
+
+  // --- Phase 9, Task 3 -----------------------------------------------------------------------------------------------
+
+  @Test
+  fun `the text inside files is searched in the scope Text alone, with a thread in front and three characters or more`() {
+    val here = PaletteWhere("A", "/x/postplan", "/x/postplan")
+    val asked = ArrayList<String>()
+    val hits = listOf(TextHit("src/Composer.kt", 12, "fun paste() {", 4..8), TextHit("docs/plan.md", 3, "Paste long text as a file", 0..4))
+    fun from(stopped: Boolean = false) = PaletteSources(listOf(thread("A", "Paste one", updatedAt = 1)), commands = listOf(command("j3.Paste", "Paste")), files = paths,
+                                                        text = { query -> asked += query; TextFound(hits, stopped) })
+    val found = searchPalette(PaletteAsk("paste", PaletteScope.TEXT), here, from(), now)
+    assertEquals(listOf(PaletteItem.TextItem("src/Composer.kt", 12, "fun paste() {", 4..8), PaletteItem.TextItem("docs/plan.md", 3, "Paste long text as a file", 0..4)), found.text)
+    assertEquals(listOf("text:src/Composer.kt:12", "text:docs/plan.md:3"), found.all.map { it.key })
+    assertFalse(found.stoppedEarly)
+    assertTrue(searchPalette(PaletteAsk("paste", PaletteScope.TEXT), here, from(stopped = true), now).stoppedEarly)
+    assertEquals(listOf("paste", "paste"), asked)
+    // All does not search the text, and neither does any other scope.
+    for (scope in PaletteScope.entries - PaletteScope.TEXT) assertEquals(emptyList<PaletteItem.TextItem>(), searchPalette(PaletteAsk("paste", scope), here, from(), now).text, "$scope")
+    // Under three characters, blanks aside, and with no thread in front, no file is read.
+    assertEquals(emptyList<PaletteItem.TextItem>(), searchPalette(PaletteAsk(" pa ", PaletteScope.TEXT), here, from(), now).text)
+    assertEquals(emptyList<PaletteItem.TextItem>(), searchPalette(PaletteAsk("paste", PaletteScope.TEXT, allProjects = true), PaletteWhere(null, null, null), from(), now).text)
+    assertEquals(2, asked.size)
+    assertEquals("Stopped early: showing the first matches.", STOPPED_EARLY)
+  }
 }
