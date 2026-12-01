@@ -1865,7 +1865,12 @@ class ThreadSession(
    * [answerQuestion], when [allowed] says yes under the gate answers are given under: asked there, so that what it
    * looks at is as it is when the answer goes. A no leaves the question open. True when the agent was given the answer.
    */
-  private suspend fun answerQuestionIf(key: String, answers: Map<String, List<String>>?, allowed: suspend () -> Boolean): Boolean = answerGate.withLock {
+  private suspend fun answerQuestionIf(
+    key: String, answers: Map<String, List<String>>?,
+    /** `Answer and build`: an answer that fails on its way to the agent leaves the question open, as it was. */
+    keepWhenItFails: Boolean = false,
+    allowed: suspend () -> Boolean,
+  ): Boolean = answerGate.withLock {
     if (!allowed()) return@withLock false
     val requestId = openQuestions.remove(key) ?: return@withLock false
     val connection = connection
@@ -1873,6 +1878,7 @@ class ThreadSession(
     // question is shown as dismissed and the agent is told that nobody answered.
     val wanted = answers?.takeIf { !stopRequested && connection != null && running.get() }
     // Recorded as given only when the agent's question was still waiting for it.
+    var failed = false
     val delivered = try {
       wanted != null && connection != null && connection.deliverQuestion(requestId, wanted)
     }
@@ -1881,7 +1887,14 @@ class ThreadSession(
       throw e
     }
     catch (_: Exception) {
+      failed = true
       false
+    }
+    // The answer did not go, and nothing says the agent's question is gone: the question waits as before, to be
+    // answered again. Not after a Stop, and not when the turn is over: then it is closed below, as any other.
+    if (failed && keepWhenItFails && wanted != null && !stopRequested && running.get() && this.connection === connection) {
+      openQuestions[key] = requestId
+      return@withLock false
     }
     markQuestion(key, wanted.takeIf { delivered })
     workingIfNothingIsOpen()
@@ -1927,7 +1940,7 @@ class ThreadSession(
       // mode since, and no Stop came. Nor was the mode written again since the agent took it: by the agent itself,
       // or by an answer to a plan. Not cut off between the agent having the answer and this knowing so.
       answered = withContext(NonCancellable) {
-        answerQuestionIf(key, answers) {
+        answerQuestionIf(key, answers, keepWhenItFails = true) {
           !stopRequested && store.get(threadId)?.permissionMode == after && told != null && told.mode == after && told.taken && modeTold === told &&
           modeLock.withLock { modeRevision == told.revision }
         }

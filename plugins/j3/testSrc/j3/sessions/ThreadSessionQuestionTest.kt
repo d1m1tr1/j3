@@ -707,6 +707,8 @@ class ThreadSessionQuestionTest {
     val planReview: Boolean = false,
   ) : AgentConnection {
     val answerStarted = CompletableDeferred<Unit>()
+    /** True: an answer fails on its way to the agent. */
+    @Volatile var failAnswer = false
     override suspend fun deliverPermission(requestId: String, choiceId: String?): Boolean {
       if (!delivers) return false
       answerPermission(requestId, choiceId)
@@ -714,6 +716,7 @@ class ThreadSessionQuestionTest {
     }
     override suspend fun deliverQuestion(requestId: String, answers: Map<String, List<String>>?): Boolean {
       answerStarted.complete(Unit)
+      if (answers != null && failAnswer) throw java.io.IOException("the answer did not go")
       if (answers != null) holdAnswer?.await()
       if (!delivers) return false
       answerQuestion(requestId, answers)
@@ -744,6 +747,37 @@ class ThreadSessionQuestionTest {
       over.complete(Unit)
     }
     override fun close() { told += "close"; over.complete(Unit) }
+  }
+
+  // --- Task Z.7 ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `Answer and build whose answer fails on its way leaves the question open, the thread planning, and says so`() = withTempHome {
+    agentTest { background ->
+      val connection = Ordered()
+      connection.failAnswer = true
+      val agent = AgentDefinition("ordered", "Ordered", modeIds = mapOf(PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "default")) { connection }
+      val f = fixture(background, agent)
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.PLAN) }
+      val turn = launch { f.session.send("go") }
+      val open = f.awaitOpenQuestion()
+      f.session.answerAndBuild(open.key, mapOf("q" to listOf("a")))
+      // Not answered, and not dismissed: the question waits as before, in Plan mode, and its card says what happened.
+      assertEquals(listOf(false, false), f.questions().single().let { listOf(it.resolved, it.dismissed) })
+      assertEquals(PermissionMode.PLAN, f.thread().permissionMode)
+      assertEquals(BuildRefused(open.key, BUILD_REFUSED), f.session.buildRefused.value)
+      assertEquals(ThreadState.WAITING to true, f.thread().state to f.thread().question)
+      assertTrue(connection.told.none { it.startsWith("question") }, connection.told.toString())
+      // The next press, with an answer that goes: answered once, outside Plan mode.
+      connection.failAnswer = false
+      f.session.answerAndBuild(open.key, mapOf("q" to listOf("a")))
+      assertEquals(listOf(true, false), f.questions().single().let { listOf(it.resolved, it.dismissed) })
+      assertEquals(PermissionMode.SUPERVISED, f.thread().permissionMode)
+      assertEquals(listOf("question:answer"), connection.told.filter { it.startsWith("question") })
+      assertNull(f.session.buildRefused.value)
+      f.session.stop()
+      turn.join()
+    }
   }
 
   private fun ordered(background: CoroutineScope, connection: Ordered) = fixture(background, AgentDefinition("ordered", "Ordered") { connection })
