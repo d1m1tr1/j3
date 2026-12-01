@@ -95,7 +95,16 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
     scope.launch {
       // Threads are watched from before the window opens: nothing that happens is lost to a late start. Off the UI
       // thread: the threads are read from the disk.
-      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.attention.AttentionService.getInstance() }
+      // The window opens whether or not that worked.
+      try {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.attention.AttentionService.getInstance() }
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      }
+      catch (e: Exception) {
+        LOG.warn("j3: threads that need the user are not watched", e)
+      }
       // The look of the window is set on the UI thread, before the window is built. The window opens whether or
       // not that worked.
       try {
