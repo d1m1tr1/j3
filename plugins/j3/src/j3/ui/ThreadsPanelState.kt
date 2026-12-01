@@ -476,6 +476,12 @@ data class UnreadLook(val dot: Boolean, val titleWeight: Int, val timeAsText: Bo
  */
 fun unreadLook(unread: Boolean): UnreadLook = UnreadLook(dot = false, titleWeight = if (unread) 600 else 500, timeAsText = unread)
 
+/**
+ * The state word at the right of a row whose thread is in [status]; empty for none, and then the row says its time
+ * there. An unread row has none, as a read one: its title and its time say that it is unread ([unreadLook]).
+ */
+fun rowStateWord(status: ThreadStatus): String = if (status == ThreadStatus.DONE_UNREAD) "" else status.label
+
 /** What a row says in words of what it shows by a weight, a colour and a bar: that it is unread, and its colour label. Null for neither. */
 fun rowStateSaid(label: String?, unread: Boolean): String? = when {
   unread && label != null -> "Unread, label $label"

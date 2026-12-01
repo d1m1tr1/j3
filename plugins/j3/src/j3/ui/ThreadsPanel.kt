@@ -398,15 +398,15 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         }
         RowKind.WORKING -> Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         RowKind.DONE -> {
-          // An unread result is the one thing among the done threads that asks to be looked at.
-          if (row.status == ThreadStatus.DONE_UNREAD) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          // An unread row says here what a read one says, its time ([rowStateWord]): its title and the time's colour say that it is unread.
+          rowStateWord(row.status).takeIf { it.isNotEmpty() }?.let { Text(it, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1) }
           if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
         RowKind.DRAFT -> Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         RowKind.FOUND -> {
           // A thread that works keeps its clock here too.
           if (row.status == ThreadStatus.WORKING) Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          else if (row.statusLabel.isNotEmpty()) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          else if (rowStateWord(row.status).isNotEmpty()) Text(rowStateWord(row.status), color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
           else if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
         RowKind.SETTLED -> {}
