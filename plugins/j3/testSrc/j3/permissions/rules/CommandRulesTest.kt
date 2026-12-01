@@ -586,4 +586,17 @@ class CommandRulesTest {
     val took = (System.nanoTime() - began) / 1_000_000
     assertTrue(took < 3_000, "took $took ms")
   }
+
+  @Test
+  fun `Codex on fedef5c - a wildcard program behind assignments is the program, and a home the command changes is not followed whatever the caller knows`() {
+    assertEquals(RuleVerdict.Never("git push*"), verdict("X=1 *sh -c 'git push'", never = push))
+    assertEquals(RuleVerdict.Never("git push*"), verdict("X=1 Y=2 */bash -c 'git push'", never = push))
+    assertEquals(RuleVerdict.Ask("git push*"), verdict("X=1 *sh -c 'git push'", ask = push))
+    assertTrue(verdict("X=1 *sh", never = push) != RuleVerdict.None, "a shell fed on its input, or anything else")
+    assertEquals(RuleVerdict.None, verdict("X=1 ls *sh", never = push))
+    for (home in listOf(null, "", "/Users/x")) {
+      assertEquals(RuleVerdict.Ask(""), atHome("HOME=/tmp; rm -rf ~/.j3", never = listOf("rm -rf /tmp/.j3*"), home = home), "$home")
+      assertEquals(RuleVerdict.None, atHome("ls ~/src", never = listOf("rm -rf /tmp/.j3*"), home = home), "$home")
+    }
+  }
 }

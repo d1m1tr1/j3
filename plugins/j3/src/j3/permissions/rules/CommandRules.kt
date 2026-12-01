@@ -290,6 +290,9 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
     for (k in 0 until count) if (lowerAscii(texts[k]).contains(RULES_FILE)) into.namesRules = true
     // Git reads what to run from its environment too (`GIT_CONFIG_KEY_0=alias.p`, `GIT_CONFIG_PARAMETERS='…'`).
     for (k in 0 until count) if (texts[k].startsWith("GIT_") && assignment(texts[k])) into.followed = false
+    // The program is the first word that sets no variable.
+    var program = 0
+    while (program < count && assignment(texts[program])) program++
     for (k in 0 until limit) {
       val word = words[k]
       val head = word.text
@@ -298,7 +301,7 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
       var name = programName(head)
       // One that starts with `*` after the first is most often a file's (`ls *.kt`): it is not tried as it stands, where it could be anything, but by its last
       // name without the wildcards before it (`*/bin/git`, `*git`). Behind a program that runs another, what it becomes is not followed.
-      val starred = k > 0 && head[0] == ANY_RUN
+      val starred = k > program && head[0] == ANY_RUN
       if (starred) {
         if (runsText) into.followed = false
         name = name.trimStart(ANY_RUN)
@@ -444,7 +447,7 @@ fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List
     val reading = Reading()
     val whole = homePath(home)
     // A command that says `HOME` itself may change it: nothing is put in, and what `~` and `$HOME` become is not followed.
-    val changed = whole != null && namesHome(command)
+    val changed = namesHome(command)
     val folder = if (changed) null else whole
     read(command, 0, reading, folder)
     if (changed && command.indexOf('~') >= 0) reading.followed = false
