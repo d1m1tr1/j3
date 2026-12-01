@@ -1,0 +1,180 @@
+package j3.talk
+
+import j3.threads.ThreadState
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.InputStreamReader
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.channels.Channels
+import java.nio.channels.SocketChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+
+/** The tool server over real Unix sockets, in a home of the test's own (under `/tmp`: a socket's path is short). */
+@OptIn(ExperimentalPathApi::class)
+class ToolServerTest {
+  private val home: Path = Files.createTempDirectory(Path.of("/tmp"), "j3t")
+  private val sent = CopyOnWriteArrayList<Triple<String, String, String>>()
+
+  private fun facts(id: String, project: String = "/p", state: ThreadState = ThreadState.IDLE) = ThreadFacts(id, "Thread $id", "Replay", project, state, null, false)
+
+  private val threads = listOf(facts("a"), facts("b"), facts("c", project = "/other"))
+
+  private val host = object : TalkHost {
+    override fun facts(id: String) = threads.firstOrNull { it.id == id }
+    override fun all() = threads
+    override fun send(from: ThreadFacts, to: ThreadFacts, text: String): String {
+      sent += Triple(from.id, to.id, text)
+      return "Delivered to \"${to.title}\"."
+    }
+    override fun read(of: ThreadFacts, last: Int) = "User:\n> read ${of.id} $last"
+  }
+
+  private val server = ToolServer(home, host)
+
+  @AfterEach
+  fun after() {
+    server.close()
+    home.deleteRecursively()
+  }
+
+  private class Client(path: Path) : AutoCloseable {
+    val channel: SocketChannel = SocketChannel.open(StandardProtocolFamily.UNIX).apply { connect(UnixDomainSocketAddress.of(path)) }
+    private val reader = BufferedReader(InputStreamReader(Channels.newInputStream(channel), Charsets.UTF_8))
+    private val writer = Channels.newOutputStream(channel)
+
+    fun ask(line: String): JsonObject {
+      writer.write((line + "\n").toByteArray())
+      writer.flush()
+      return Json.parseToJsonElement(reader.readLine()).jsonObject
+    }
+
+    fun tell(line: String) {
+      writer.write((line + "\n").toByteArray())
+      writer.flush()
+    }
+
+    override fun close() = channel.close()
+  }
+
+  private fun call(id: Int, name: String, arguments: String) = """{"jsonrpc":"2.0","id":$id,"method":"tools/call","params":{"name":"$name","arguments":$arguments}}"""
+
+  private fun text(reply: JsonObject) = reply["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+
+  private fun isError(reply: JsonObject) = reply["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean
+
+  @Test
+  fun `list, send and read go round over the thread's own socket`() {
+    val path = server.open("a")
+    assertEquals(talkSocket(home, "a"), path)
+    assertEquals(listOf("/usr/bin/nc", "-U", path.toString()), bridgeCommand(home, "a"))
+    Client(path).use { client ->
+      val hello = client.ask("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}""")
+      assertEquals("j3", hello["result"]!!.jsonObject["serverInfo"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+      // A notification gets no answer: the next line read is the answer to the next call.
+      client.tell("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
+      val tools = client.ask("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
+      assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ), tools["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+      val list = client.ask(call(3, TOOL_LIST, "{}"))
+      assertFalse(isError(list))
+      assertTrue("b" in text(list) && "Thread b" in text(list), text(list))
+      assertFalse("Thread c" in text(list) || "Thread a" in text(list), "another project's thread and itself are not listed: ${text(list)}")
+      val send = client.ask(call(4, TOOL_SEND, """{"to":"b","text":"hello"}"""))
+      assertEquals("Delivered to \"Thread b\".", text(send))
+      assertEquals(listOf(Triple("a", "b", "hello")), sent, "the socket says who sends")
+      val read = client.ask(call(5, TOOL_READ, """{"id":"b","last":3}"""))
+      assertEquals("User:\n> read b 3", text(read))
+      val refused = client.ask(call(6, TOOL_SEND, """{"to":"c","text":"hello"}"""))
+      assertTrue(isError(refused))
+      assertEquals(REFUSED_OTHER_PROJECT, text(refused))
+      assertEquals(1, sent.size)
+    }
+  }
+
+  @Test
+  fun `an unknown method is an error reply, an unknown tool an error result, and a broken line a parse error`() {
+    Client(server.open("a")).use { client ->
+      val unknown = client.ask("""{"jsonrpc":"2.0","id":7,"method":"resources/list"}""")
+      assertEquals(-32601, unknown["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+      assertEquals(7, unknown["id"]!!.jsonPrimitive.int)
+      val tool = client.ask(call(8, "delete_thread", "{}"))
+      assertTrue(isError(tool))
+      val broken = client.ask("{not json")
+      assertEquals(-32700, broken["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+      // The connection still answers.
+      assertEquals(9, client.ask("""{"jsonrpc":"2.0","id":9,"method":"ping"}""")["id"]!!.jsonPrimitive.int)
+    }
+  }
+
+  @Test
+  fun `a closed thread's socket is gone, and a second connection to it fails`() {
+    val path = server.open("a")
+    Client(path).use { it.ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""") }
+    server.close("a")
+    assertFalse(Files.exists(path))
+    assertFalse(server.isOpen("a"))
+    assertThrows<IOException> { Client(path).close() }
+  }
+
+  @Test
+  fun `a connection open when its thread closes is ended`() {
+    val path = server.open("a")
+    Client(path).use { client ->
+      client.ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""")
+      server.close("a")
+      assertThrows<Exception> { client.ask("""{"jsonrpc":"2.0","id":2,"method":"ping"}""") }
+    }
+  }
+
+  @Test
+  fun `the run folder is the user's alone, also when it was there before, and a socket per thread`() {
+    Files.createDirectories(runFolder(home))
+    Files.setPosixFilePermissions(runFolder(home), PosixFilePermissions.fromString("rwxr-xr-x"))
+    val a = server.open("a")
+    val b = server.open("b")
+    assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(runFolder(home)))
+    assertTrue(a != b && Files.exists(a) && Files.exists(b))
+    Client(b).use { client -> client.ask(call(1, TOOL_SEND, """{"to":"a","text":"x"}""")) }
+    assertEquals(listOf(Triple("b", "a", "x")), sent)
+  }
+
+  @Test
+  fun `an id that could leave the folder names no socket, and a run folder that is a link is refused`() {
+    for (id in listOf("../x", ".hidden", "a/b", "", "x".repeat(81))) assertThrows<IllegalArgumentException>(id) { server.open(id) }
+    val elsewhere = Files.createTempDirectory(Path.of("/tmp"), "j3u")
+    try {
+      Files.createSymbolicLink(runFolder(home), elsewhere)
+      assertThrows<IOException> { server.open("a") }
+      assertEquals(0L, Files.list(elsewhere).use { it.count() })
+    }
+    finally {
+      elsewhere.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `a line longer than the limit ends the connection`() {
+    Client(server.open("a")).use { client ->
+      val reply = client.ask("x".repeat(LINE_MAX + 10))
+      assertTrue(reply.containsKey("error"))
+    }
+  }
+}

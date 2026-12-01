@@ -1,0 +1,47 @@
+package j3.talk
+
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
+
+class TalkStoreTest {
+  @Test
+  fun `the level is kept per project in j3's home, off unless set, the file the user's alone`() = withTempHome { home ->
+    val store = TalkStore()
+    assertEquals(home.resolve("talk.json"), talkFile())
+    assertEquals(Level.OFF, store.level("/p"))
+    assertTrue(store.setLevel("/p", Level.ALLOWED))
+    assertTrue(store.setLevel("/q", Level.ASK))
+    assertEquals(Level.ALLOWED, TalkStore().level("/p"))
+    assertEquals(Level.ASK, store.level("/q"))
+    assertEquals(Level.OFF, store.level("/r"))
+    assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(talkFile()))
+    assertTrue(store.setLevel("/p", Level.OFF))
+    assertEquals(Level.OFF, store.level("/p"))
+    assertEquals(Level.ASK, store.level("/q"), "another project's level is untouched")
+  }
+
+  @Test
+  fun `a file that cannot be read is every project off, and is not written over`() = withTempHome {
+    Files.writeString(talkFile(), "{broken")
+    val store = TalkStore()
+    assertEquals(Level.OFF, store.level("/p"))
+    assertFalse(store.readable())
+    assertFalse(store.setLevel("/p", Level.ALLOWED))
+    assertEquals("{broken", Files.readString(talkFile()))
+  }
+
+  @Test
+  fun `an unknown word is off, and a project that is no path is not kept`() = withTempHome {
+    Files.writeString(talkFile(), """{"levels":{"/p":"EVERYTHING","/q":"ALLOWED"}}""")
+    val store = TalkStore()
+    assertEquals(Level.OFF, store.level("/p"))
+    assertEquals(Level.ALLOWED, store.level("/q"))
+    assertFalse(store.setLevel("", Level.ALLOWED))
+    assertFalse(store.setLevel("/a\nb", Level.ALLOWED))
+  }
+}
