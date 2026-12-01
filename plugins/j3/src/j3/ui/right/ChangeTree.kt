@@ -185,6 +185,14 @@ fun headerFits(width: Int, labelWidth: Int): HeaderShown =
   if (width <= 0 || width >= HEADER_FIXED + labelWidth + CHANGES_HEADER_IDS.size * HEADER_ICON) HeaderShown.ICONS else HeaderShown.MENU
 
 /**
+ * What the [count] scopes of a header are drawn as in a window that is [width] wide, when all of them as tabs are
+ * [tabsWidth] wide ([j3.ui.choiceControl]): tabs while every one fits beside the title and the window's two buttons,
+ * else a select, which says the scope whole. Both widths are at a scale of one; a [width] of zero says nothing.
+ */
+fun headerControl(count: Int, width: Int, tabsWidth: Int): j3.ui.Control =
+  j3.ui.choiceControl(count, grows = false, fits = width <= 0 || width >= HEADER_FIXED + tabsWidth)
+
+/**
  * The icon buttons of the header of Changes. [thread] is false with no thread in front and for a thread with no
  * project: then no button is drawn. [grouped] says the files are in groups, and [groups] how many groups there are.
  * [shortcuts] gives the key of an action id as text.

@@ -8,26 +8,27 @@ import org.junit.jupiter.api.Test
 
 class SelectTest {
   @Test
-  fun `the field has the line, the corners and the padding of the board`() {
+  fun `the field is its value and a chevron - no ground and no outline, closed or open`() {
+    for (open in listOf(false, true)) for (dark in listOf(false, true)) {
+      val look = selectLook(focused = false, open = open, enabled = true, placeholder = false, dark = dark)
+      assertNull(look.ground)
+      assertNull(look.line)
+      assertNull(look.ring)
+    }
     val look = selectLook(focused = false, open = false, enabled = true, placeholder = false, dark = true)
-    assertEquals(0x2B2D30, look.ground)
-    assertEquals(0x4E5157, look.line)
     assertEquals(0xDFE1E5, look.text)
     assertEquals(0xB4B8BF, look.chevron)
-    assertEquals(1, look.lineWidth)
     assertEquals(6, look.radius)
-    assertEquals(SelectPadding(start = 10, end = 30, vertical = 3), look.padding)
-    assertNull(look.ring)
+    // Room for the ring of the keyboard round the words; the chevron stands right after them.
+    assertEquals(SelectPadding(start = 6, end = 6, vertical = 3), look.padding)
   }
 
   @Test
-  fun `keyboard focus draws a 2 px accent ring, an open list the accent line`() {
+  fun `keyboard focus draws a 2 px accent ring, the one outline a select ever has`() {
     val focused = selectLook(focused = true, open = false, enabled = true, placeholder = false, dark = true)
     assertEquals(J3Palette.accent.dark, focused.ring)
     assertEquals(2, focused.ringWidth)
-    val open = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = false)
-    assertEquals(J3Palette.accent.light, open.line)
-    assertNull(open.ring)
+    assertNull(focused.line)
   }
 
   @Test
@@ -37,7 +38,8 @@ class SelectTest {
     val off = selectLook(focused = true, open = true, enabled = false, placeholder = false, dark = true)
     assertNull(off.ring)
     assertEquals(J3Palette.disabledText.dark, off.text)
-    assertEquals(J3Palette.line.dark, off.line)
+    assertNull(off.line)
+    assertNull(off.ground)
   }
 
   @Test

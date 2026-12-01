@@ -7,6 +7,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -947,8 +950,8 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: 
     open = false
   }
   Box {
-    QuietButton(permissionsTip(state.shownModes, state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true },
-                line = if (outlined) j3.ui.shadeColor(j3.ui.J3Palette.strongLine) else null) {
+    // No outline in either place: the value and a chevron, the list under it.
+    QuietButton(permissionsTip(state.shownModes, state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }) {
       Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
            color = if (state.permissionMode == j3.permissions.PermissionMode.FULL_ACCESS) amber else colors.text.normal)
       if (outlined) j3.ui.Chevron(colors.text.normal) else Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
@@ -965,12 +968,20 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: 
         for ((index, entry) in entries.entries.withIndex()) {
           val on = index == entries.selected
           val mode = entry.mode
-          Column(
-            Modifier.fillMaxWidth().background(if (on) j3.ui.argb(look.chosenGround) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(look.rowRadius.dp))
-              .clickable(enabled = mode != null && !on) { mode?.let { model.selectPermissionMode(it) }; close() }.padding(horizontal = 8.dp, vertical = 5.dp),
+          // The mode in force has a tick at its row's end, and no ground: only the row under the pointer is filled.
+          val hover = remember { MutableInteractionSource() }
+          val over by hover.collectIsHoveredAsState()
+          val row = j3.ui.listRowLook(chosen = on, under = over && mode != null, look)
+          Row(
+            Modifier.fillMaxWidth().then(row.ground?.let { Modifier.background(j3.ui.argb(it), RoundedCornerShape(look.rowRadius.dp)) } ?: Modifier)
+              .hoverable(hover).clickable(enabled = mode != null && !on) { mode?.let { model.selectPermissionMode(it) }; close() }.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text(entry.label, color = if (mode == null) colors.text.info else colors.text.normal)
-            if (mode != null) Text(mode.warning ?: mode.description, color = if (mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
+            Column(Modifier.weight(1f)) {
+              Text(entry.label, color = if (mode == null) colors.text.info else colors.text.normal)
+              if (mode != null) Text(mode.warning ?: mode.description, color = if (mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
+            }
+            if (on) j3.ui.Tick(colors.text.normal)
           }
         }
       }

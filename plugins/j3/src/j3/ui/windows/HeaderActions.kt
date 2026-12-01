@@ -31,8 +31,23 @@ internal fun keepHeaderIcons(toolWindow: ToolWindow) {
   toolWindow.component.putClientProperty(ToolWindowContentUi.DONT_HIDE_TOOLBAR_IN_HEADER, true)
 }
 
-/** A choice in a header as the boards draw it: small text and a chevron in a thin rounded outline. A click runs [onClick]. */
+/**
+ * A choice in a header whose list does not fit as tabs or is not fixed ([j3.ui.choiceControl]): its value as small
+ * text and a chevron, with no outline; the list opens under it. A click runs [onClick].
+ */
 internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel() {
+  /** One choice is no choice: plain words, no chevron, nothing to open and nothing for the keyboard. */
+  var plain: Boolean = false
+    set(value) {
+      if (field == value) return
+      field = value
+      icon = if (value) null else AllIcons.General.ChevronDown
+      isFocusable = !value
+      cursor = if (value) Cursor.getDefaultCursor() else Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+      revalidate()
+      repaint()
+    }
+
   init {
     icon = AllIcons.General.ChevronDown
     horizontalTextPosition = SwingConstants.LEFT
@@ -61,14 +76,14 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
     })
     addMouseListener(object : MouseAdapter() {
       override fun mousePressed(e: MouseEvent) {
-        if (isEnabled) onClick(this@HeaderChoice)
+        if (isEnabled && !plain) onClick(this@HeaderChoice)
       }
     })
   }
 
   /** Opens the list as [how] asks: the list that [onClick] makes takes it, and nothing of it is left for another list. */
   private fun open(how: j3.ui.OpenHow) {
-    if (!isEnabled) return
+    if (!isEnabled || plain) return
     j3.ui.NextOpening.next = how
     try {
       onClick(this)
@@ -79,25 +94,67 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
   }
 
   override fun paintComponent(g: Graphics) {
-    val g2 = g.create() as Graphics2D
-    try {
-      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      g2.color = if (isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
-      val arc = JBUI.scale(6) * 2
-      g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
-    }
-    finally {
-      g2.dispose()
+    // No outline of its own: only the keyboard draws one, round the words it is on.
+    if (isFocusOwner) {
+      val g2 = g.create() as Graphics2D
+      try {
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g2.color = JBUI.CurrentTheme.Focus.focusColor()
+        val arc = JBUI.scale(6) * 2
+        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+      }
+      finally {
+        g2.dispose()
+      }
     }
     super.paintComponent(g)
   }
 }
 
-/** The scope of Changes as a drop-down beside the window's title: `This turn ▾`. */
+/**
+ * The scopes of a header, as [j3.ui.choiceControl] says for them: tabs with every scope on show while they fit, the
+ * select ([HeaderChoice]) when they do not, plain words for one scope. [control] says which, for the tabs' [words].
+ */
+internal class HeaderScopes(private val onPick: (Int) -> Unit, onOpen: (JComponent) -> Unit) : javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)) {
+  val tabs = j3.ui.J3Tabs { onPick(it) }
+  val choice = HeaderChoice(onOpen)
+
+  init {
+    isOpaque = false
+    border = JBUI.Borders.emptyLeft(4)
+    add(tabs)
+    add(choice)
+    tabs.isVisible = false
+  }
+
+  /** Says the scopes: as tabs the [words] with the one at [picked], as a select the [label]. On the UI thread. */
+  fun show(words: List<j3.ui.TabWord>, picked: Int, label: String, control: j3.ui.Control, tip: String) {
+    tabs.show(words.map { it.copy(tip = it.tip ?: tip) }, picked)
+    if (choice.text != label) choice.text = label
+    choice.toolTipText = tip
+    choice.plain = control == j3.ui.Control.TEXT
+    val asTabs = control == j3.ui.Control.TABS
+    if (tabs.isVisible != asTabs || choice.isVisible == asTabs) {
+      tabs.isVisible = asTabs
+      choice.isVisible = !asTabs
+    }
+    revalidate()
+    repaint()
+  }
+
+  /** For a dev run: what is drawn. */
+  fun said(): String = if (tabs.isVisible) "tabs${tabs.said()} picked=${tabs.picked}" else "${if (choice.plain) "text" else "select"}[${choice.text}]"
+}
+
+/**
+ * The scope of Changes beside the window's title: tabs with every scope on show while they fit there, else a select
+ * that says the scope and lists the others under it ([HeaderScopes]). [control] says which for the width the window has.
+ */
 internal class ScopeAction(
   private val menu: () -> ScopeMenu?, private val shown: () -> ChangeScope?, private val pick: (ChangeScope) -> Unit,
-  /** What the chip says under the pointer. */
+  /** What the scopes say under the pointer. */
   private val tip: () -> String = { "Which changes are listed" },
+  private val control: () -> j3.ui.Control = { j3.ui.Control.SELECT },
 ) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
@@ -111,47 +168,52 @@ internal class ScopeAction(
 
   override fun actionPerformed(e: AnActionEvent) {}
 
-  /** The chips that were made for this action. A chip that is gone is forgotten. */
-  private val chips = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HeaderChoice, Boolean>())
+  /** The components that were made for this action. One that is gone is forgotten. */
+  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HeaderScopes, Boolean>())
 
   /**
-   * Says the scope of the list in every chip now. The toolbar asks [update] only now and then: a chip that waited
-   * for it said the scope of the list before.
+   * Says the scope of the list in every header now. The toolbar asks [update] only now and then: a header that
+   * waited for it said the scope of the list before.
    */
   fun refresh() {
-    val now = menu()
-    for (chip in chips) {
-      if (now != null && chip.text != now.label) {
-        chip.text = now.label
-        chip.revalidate()
-        chip.repaint()
-      }
-      chip.isVisible = now != null
-      chip.toolTipText = tip()
-    }
+    for (scopes in made) fill(scopes)
   }
 
-  override fun createCustomComponent(presentation: Presentation, place: String): JComponent = HeaderChoice { component ->
-    val now = menu() ?: return@HeaderChoice
-    val group = DefaultActionGroup()
-    for (scope in now.entries) group.add(object : DumbAwareToggleAction(scopeLabel(scope, now.base)) {
-      override fun getActionUpdateThread() = ActionUpdateThread.EDT
-      override fun isSelected(e: AnActionEvent) = shown() == scope
-      override fun setSelected(e: AnActionEvent, state: Boolean) {
-        // Every press asks for its scope, also a press on the entry that is ticked: the tick is of the list as it
-        // is drawn, and a pick that is on its way may be another.
-        pick(scope)
-      }
-    })
-    val context = com.intellij.ide.DataManager.getInstance().getDataContext(component)
-    j3.ui.selectPopup(null, group, context).showUnderneathOf(component)
-  }.apply { text = presentation.text }.also { chips += it }
+  private fun fill(scopes: HeaderScopes) {
+    val now = menu()
+    scopes.isVisible = now != null
+    if (now == null) return
+    scopes.show(now.entries.map { j3.ui.TabWord(scopeLabel(it, now.base)) }, now.entries.indexOf(shown()), now.label, control(), tip())
+  }
+
+  /** For a dev run: what each header of this action draws. */
+  fun said(): List<String> = made.filter { it.isShowing }.map { it.said() }
+
+  override fun createCustomComponent(presentation: Presentation, place: String): JComponent = HeaderScopes(
+    // Every press asks for its scope: the pick of the list as it is drawn may be another that is on its way.
+    onPick = { at -> menu()?.entries?.getOrNull(at)?.let(pick) },
+    onOpen = { component ->
+      val now = menu() ?: return@HeaderScopes
+      val group = DefaultActionGroup()
+      for (scope in now.entries) group.add(object : DumbAwareToggleAction(scopeLabel(scope, now.base)) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun isSelected(e: AnActionEvent) = shown() == scope
+        override fun setSelected(e: AnActionEvent, state: Boolean) {
+          // Every press asks for its scope, also a press on the entry that is ticked: the tick is of the list as it
+          // is drawn, and a pick that is on its way may be another.
+          pick(scope)
+        }
+      })
+      val context = com.intellij.ide.DataManager.getInstance().getDataContext(component)
+      j3.ui.selectPopup(null, group, context).showUnderneathOf(component)
+    },
+  ).also {
+    made += it
+    fill(it)
+  }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
-    (component as? HeaderChoice)?.let {
-      it.text = presentation.text
-      it.isVisible = presentation.isVisible
-    }
+    (component as? HeaderScopes)?.let { fill(it) }
   }
 }
 

@@ -25,7 +25,7 @@ import javax.swing.plaf.basic.ComboPopup
 /**
  * j3's select for Swing parts, drawn from [selectLook] as [J3Select] is for Compose parts: the field with its line,
  * corners and chevron, the 2 px accent ring with keyboard focus, and a list at the field's width or wider whose
- * chosen row is filled. Arrow keys, typing, Enter and Esc work as in any combo box of the platform.
+ * chosen row has a tick. Arrow keys, typing, Enter and Esc work as in any combo box of the platform.
  */
 class J3ComboBox<T> : ComboBox<T>() {
   init {
@@ -115,11 +115,15 @@ private class J3ComboUI : BasicComboBoxUI() {
     val ring = look.ring
     val width = if (ring != null) JBUI.scale(look.ringWidth).toFloat() else JBUI.scale(look.lineWidth).toFloat()
     val shape = RoundRectangle2D.Float(width / 2, width / 2, c.width - width, c.height - width, arc, arc)
-    g2.color = color(look.ground)
-    g2.fill(shape)
-    g2.color = color(ring ?: look.line)
-    g2.stroke = BasicStroke(width)
-    g2.draw(shape)
+    look.ground?.let {
+      g2.color = color(it)
+      g2.fill(shape)
+    }
+    (ring ?: look.line)?.let {
+      g2.color = color(it)
+      g2.stroke = BasicStroke(width)
+      g2.draw(shape)
+    }
     g2.dispose()
     super.paint(g, c)
   }
@@ -186,16 +190,13 @@ private class RoundLine(private val rgb: Int, private val radius: Int, private v
   override fun getBorderInsets(c: Component) = JBUI.insets(inner + 1)
 }
 
-/** A row of the list: rounded, the chosen row filled with the selection colour, the row under the pointer with the hover colour; no tick. */
+/** A row of the list ([listRowLook]): rounded, the row under the pointer or the keys filled, the chosen row with a tick at its end. */
 private class J3SelectRenderer<T>(private val combo: ComboBox<T>) : ListCellRenderer<T> {
   override fun getListCellRendererComponent(list: JList<out T>, value: T?, index: Int, isSelected: Boolean, cellHasFocus: Boolean): Component {
     val look = selectLook(false, true, true, false, darkTheme()).list
     val chosen = index >= 0 && value == combo.selectedItem
-    val ground = when {
-      chosen -> look.chosenGround
-      isSelected -> look.hoverGround
-      else -> null
-    }
+    val row = listRowLook(chosen, under = isSelected && index >= 0, look)
+    val ground = row.ground
     return object : JLabel(value?.toString().orEmpty()) {
       override fun paintComponent(g: Graphics) {
         if (ground != null) {
@@ -210,11 +211,17 @@ private class J3SelectRenderer<T>(private val combo: ComboBox<T>) : ListCellRend
     }.apply {
       isOpaque = false
       font = list.font
-      foreground = color(if (chosen) look.chosenText else look.text)
+      foreground = color(row.text)
       border = JBUI.Borders.empty(4, 8)
+      // The tick stands after the words, at the row's end.
+      if (chosen) {
+        icon = com.intellij.icons.AllIcons.Actions.Checked
+        horizontalTextPosition = javax.swing.SwingConstants.LEADING
+        iconTextGap = JBUI.scale(12)
+      }
     }
   }
 }
 
-private const val CHEVRON_BOX = 30
+private const val CHEVRON_BOX = 20
 private const val CHEVRON_HEIGHT = 14

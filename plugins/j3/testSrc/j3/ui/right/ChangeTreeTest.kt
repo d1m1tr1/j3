@@ -153,6 +153,22 @@ class ChangeTreeTest {
   }
 
   @Test
+  fun `the scopes of the header are tabs while all of them fit beside the title, and a select when they do not`() {
+    // Two scopes, 150 wide as tabs, in the board's window at its narrowest: tabs.
+    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = 345, tabsWidth = 150))
+    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = HEADER_FIXED + 150, tabsWidth = 150))
+    // One pixel less and a tab would be cut: the select, which says the scope whole.
+    assertEquals(j3.ui.Control.SELECT, headerControl(count = 2, width = HEADER_FIXED + 149, tabsWidth = 150))
+    assertEquals(j3.ui.Control.SELECT, headerControl(count = 4, width = 345, tabsWidth = 330))
+    assertEquals(j3.ui.Control.TABS, headerControl(count = 4, width = 700, tabsWidth = 330))
+    // More than four are never tabs, and one scope is no choice: plain text.
+    assertEquals(j3.ui.Control.SELECT, headerControl(count = 5, width = 2000, tabsWidth = 400))
+    assertEquals(j3.ui.Control.TEXT, headerControl(count = 1, width = 345, tabsWidth = 80))
+    // A window that is not laid out yet says nothing about room.
+    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = 0, tabsWidth = 150))
+  }
+
+  @Test
   fun `a folder of sources is blue, a folder of tests is green, and any other is grey`() {
     // The folders of the boards.
     assertEquals(FolderTone.SOURCE, folderTone("src/j3/ui/chat"))

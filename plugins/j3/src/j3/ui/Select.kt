@@ -17,7 +17,7 @@ fun choiceControl(count: Int, grows: Boolean, fits: Boolean): Control = when {
 /** The space inside the field around its value, in px at 100 %: room for the chevron at the end. */
 data class SelectPadding(val start: Int, val end: Int, val vertical: Int)
 
-/** The list of a select: a rounded popup with padding, rows with rounded corners, the chosen row filled. Colours as `0xRRGGBB`. */
+/** The list of a select: a rounded popup with padding, rows with rounded corners, [chosenGround] under the row the pointer or the keys are on. Colours as `0xRRGGBB`. */
 data class SelectList(
   val ground: Int, val line: Int, val radius: Int, val padding: Int, val rowRadius: Int,
   val chosenGround: Int, val chosenText: Int, val hoverGround: Int, val text: Int,
@@ -29,7 +29,7 @@ data class SelectList(
  * corner [radius], the [padding], and its [list]. Colours as `0xRRGGBB`; sizes in px at 100 %.
  */
 data class SelectLook(
-  val ground: Int, val line: Int, val lineWidth: Int, val ring: Int?, val ringWidth: Int,
+  val ground: Int?, val line: Int?, val lineWidth: Int, val ring: Int?, val ringWidth: Int,
   val text: Int, val chevron: Int, val radius: Int, val padding: SelectPadding, val list: SelectList,
 )
 
@@ -38,8 +38,8 @@ val FIELD_GROUND = Shade(0xFFFFFF, 0x2B2D30)
 
 /**
  * The look of a select that is [focused] by the keyboard, [open], [enabled], showing a [placeholder] or a value, in
- * the theme that is [dark] or light. As the board draws it: a 1 px line, 6 px corners, the value at the start, a
- * chevron at the end. A select that is off has no fill, as a button that is off, so its words stay readable.
+ * the theme that is [dark] or light. As the user decided on 2026-12-01: the value as text and a chevron after it,
+ * with no pill outline and no ground; the list opens under it.
  */
 fun selectLook(focused: Boolean, open: Boolean, enabled: Boolean, placeholder: Boolean, dark: Boolean): SelectLook {
   fun of(shade: Shade) = if (dark) shade.dark else shade.light
@@ -48,12 +48,9 @@ fun selectLook(focused: Boolean, open: Boolean, enabled: Boolean, placeholder: B
     chosenGround = of(J3Palette.selection), chosenText = of(J3Palette.text), hoverGround = of(J3Palette.hover), text = of(J3Palette.text),
   )
   return SelectLook(
-    ground = of(if (enabled) FIELD_GROUND else J3Palette.panel),
-    line = of(when {
-      !enabled -> J3Palette.line
-      open -> J3Palette.accent
-      else -> J3Palette.strongLine
-    }),
+    // A select is its value and a chevron: no ground and no outline, closed or open. Only the keyboard draws a ring.
+    ground = null,
+    line = null,
     lineWidth = 1,
     ring = of(J3Palette.accent).takeIf { focused && enabled },
     ringWidth = 2,
@@ -64,7 +61,7 @@ fun selectLook(focused: Boolean, open: Boolean, enabled: Boolean, placeholder: B
     }),
     chevron = of(if (enabled) J3Palette.soft else J3Palette.disabledText),
     radius = 6,
-    padding = SelectPadding(start = 10, end = 30, vertical = 3),
+    padding = SelectPadding(start = 6, end = 6, vertical = 3),
     list = list,
   )
 }
@@ -76,7 +73,7 @@ fun popupWidth(field: Int, content: Int): Int = maxOf(field, content)
 fun selectInks(dark: Boolean): List<Ink> {
   fun field(name: String, enabled: Boolean = true, placeholder: Boolean = false, limit: Double = TEXT_CONTRAST): Ink {
     val look = selectLook(focused = false, open = false, enabled = enabled, placeholder = placeholder, dark = dark)
-    return Ink(name, look.text, look.ground, limit)
+    return Ink(name, look.text, look.ground ?: (if (dark) J3Palette.panel.dark else J3Palette.panel.light), limit)
   }
   val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
   return listOf(
@@ -114,19 +111,26 @@ fun typeToFind(labels: List<String>, typed: String, from: Int): Int {
 data class PopupRowLook(val ground: Int?, val text: Int)
 
 /**
- * A row of a popup that lists actions, drawn as a row of a select's list ([SelectList]): the [chosen] row filled,
- * the row [under] the pointer or the keys with the hover colour. A row that is off has no ground.
+ * A row of a popup that lists actions, drawn as a row of a select's list ([SelectList]): the row [under] the
+ * pointer or the keys filled, and no other; the [chosen] row has a tick at its end. A row that is off has no ground.
  */
 fun popupRowLook(chosen: Boolean, under: Boolean, enabled: Boolean, dark: Boolean): PopupRowLook {
   val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
   return when {
     !enabled -> PopupRowLook(null, if (dark) J3Palette.disabledText.dark else J3Palette.disabledText.light)
-    chosen -> PopupRowLook(list.chosenGround, list.chosenText)
-    // As the board's menus: the row under the pointer or the keys is filled as the chosen one is.
+    // Only the row under the pointer or the keys is filled: the chosen row is told by its tick ([endTick]), so two rows never look selected.
     under -> PopupRowLook(list.chosenGround, list.chosenText)
     else -> PopupRowLook(null, list.text)
   }
 }
+
+/** Whether a row has a tick at its end: the chosen row of a list of which one row is chosen. Where several can be ticked ([multi]) the tick stands before the words ([rowPicture]). */
+fun endTick(multi: Boolean, chosen: Boolean): Boolean = chosen && !multi
+
+/** A row of the [list] of a select: as a row of a popup ([popupRowLook]), the ground for the row [under] the keys or the pointer, never for being [chosen]. */
+@Suppress("UNUSED_PARAMETER")
+fun listRowLook(chosen: Boolean, under: Boolean, list: SelectList): PopupRowLook =
+  if (under) PopupRowLook(list.chosenGround, list.chosenText) else PopupRowLook(null, list.text)
 
 /**
  * A row of a menu as the board `RowMenu` draws it: [padX] and [padY] inside the row, corners of [rowRadius]; a

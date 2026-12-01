@@ -1,21 +1,35 @@
 package j3.ui
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SelectPopupTest {
   @Test
-  fun `a row of a popup has one ground - the chosen row and the row under the pointer or the keys are filled alike, as the board draws its menus`() {
+  fun `only the row under the pointer or the keys is filled - the chosen row has a tick at its end and no ground`() {
     for (dark in listOf(true, false)) {
       val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
       assertEquals(PopupRowLook(null, list.text), popupRowLook(chosen = false, under = false, enabled = true, dark = dark))
       assertEquals(PopupRowLook(list.chosenGround, list.chosenText), popupRowLook(chosen = false, under = true, enabled = true, dark = dark))
-      assertEquals(PopupRowLook(list.chosenGround, list.chosenText), popupRowLook(chosen = true, under = false, enabled = true, dark = dark))
-      // The chosen row stays filled under the pointer, as in a select.
+      // Two rows never look selected: the chosen one is told by its tick alone.
+      assertEquals(PopupRowLook(null, list.text), popupRowLook(chosen = true, under = false, enabled = true, dark = dark))
       assertEquals(PopupRowLook(list.chosenGround, list.chosenText), popupRowLook(chosen = true, under = true, enabled = true, dark = dark))
     }
+    assertTrue(endTick(multi = false, chosen = true))
+    assertFalse(endTick(multi = false, chosen = false))
+    // Where several rows can be ticked the tick stands before the words, as it did.
+    assertFalse(endTick(multi = true, chosen = true))
+  }
+
+  @Test
+  fun `the chosen row of a select's list has the tick too, and the row under the keys or the pointer the ground`() {
+    val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = true).list
+    assertEquals(PopupRowLook(null, list.text), listRowLook(chosen = true, under = false, list))
+    assertEquals(PopupRowLook(list.chosenGround, list.chosenText), listRowLook(chosen = true, under = true, list))
+    assertEquals(PopupRowLook(list.chosenGround, list.chosenText), listRowLook(chosen = false, under = true, list))
+    assertEquals(PopupRowLook(null, list.text), listRowLook(chosen = false, under = false, list))
   }
 
   @Test

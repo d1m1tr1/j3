@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import org.jetbrains.jewel.foundation.theme.JewelTheme
@@ -157,18 +159,21 @@ fun J3Select(
           }
         }
         .clickable(enabled = enabled, interactionSource = interaction, indication = null) { openAt = -1; openTyped = ""; toggle() }
-        .padding(start = look.padding.start.dp, end = 10.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
-      // The value at the start, the chevron at the end of the field, whatever its width.
-      horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
+        .padding(start = look.padding.start.dp, end = look.padding.end.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
+      // The value, and the chevron right after it: a select has no outline for the chevron to stand at the end of.
+      horizontalArrangement = Arrangement.spacedBy(CHEVRON_GAP.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(fieldText ?: items.getOrNull(selected) ?: placeholder.orEmpty(), color = argb(look.text), maxLines = 1,
            fontFamily = if (mono) androidx.compose.ui.text.font.FontFamily.Monospace else null, fontSize = if (mono) 12.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
-           overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp))
+           overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
       Chevron(argb(look.chevron))
     }
     if (open) SelectList(items, selected, look.list, fieldWidth, startAt = openAt.takeIf { it in items.indices } ?: selected, startTyped = openTyped, startTypedAt = openTypedAt, lineBefore = lineBefore, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
   }
 }
+
+/** Between the value of a select and its chevron, in px at 100 %. */
+internal const val CHEVRON_GAP = 5
 
 /** `0xRRGGBB` as an opaque colour. */
 internal fun argb(rgb: Int): Color = Color(0xFF000000 or rgb.toLong())
@@ -177,7 +182,8 @@ internal fun argb(rgb: Int): Color = Color(0xFF000000 or rgb.toLong())
 internal fun Modifier.selectField(look: SelectLook): Modifier {
   val shape = RoundedCornerShape(look.radius.dp)
   val ring = look.ring
-  return background(argb(look.ground), shape).border(if (ring != null) look.ringWidth.dp else look.lineWidth.dp, argb(ring ?: look.line), shape)
+  val edge = ring ?: look.line
+  return (look.ground?.let { background(argb(it), shape) } ?: this).let { if (edge != null) it.border(if (ring != null) look.ringWidth.dp else look.lineWidth.dp, argb(edge), shape) else it }
 }
 
 /**
@@ -187,11 +193,22 @@ internal fun Modifier.selectField(look: SelectLook): Modifier {
 @Composable
 internal fun SelectFieldShown(text: String, look: SelectLook, modifier: Modifier = Modifier) {
   Row(
-    modifier.selectField(look).padding(start = look.padding.start.dp, end = 10.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
-    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+    modifier.selectField(look).padding(start = look.padding.start.dp, end = look.padding.end.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
+    horizontalArrangement = Arrangement.spacedBy(CHEVRON_GAP.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     Text(text, color = argb(look.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
     Chevron(argb(look.chevron))
+  }
+}
+
+/** The tick of the chosen row of a list: 10 px, a 2.6 px stroke with round ends. */
+@Composable
+internal fun Tick(color: Color) {
+  Canvas(Modifier.size(10.dp)) {
+    val stroke = size.width * 2.6f / 24f
+    val unit = size.width / 24f
+    drawLine(color, Offset(5 * unit, 12.5f * unit), Offset(10 * unit, 17.5f * unit), stroke, StrokeCap.Round)
+    drawLine(color, Offset(10 * unit, 17.5f * unit), Offset(19.5f * unit, 7 * unit), stroke, StrokeCap.Round)
   }
 }
 
@@ -214,7 +231,7 @@ private object UnderField : PopupPositionProvider {
   }
 }
 
-/** The list of a select: rows with rounded corners in a rounded popup, the chosen row filled, no tick. */
+/** The list of a select: rows with rounded corners in a rounded popup, the chosen row with a tick at its end ([listRowLook]). */
 @Composable
 internal fun SelectList(
   items: List<String>, selected: Int, list: SelectList, fieldWidth: Int, startAt: Int = selected,
@@ -257,7 +274,7 @@ internal fun SelectList(
   }
 }
 
-/** The rows of a select's list in their rounded box: the chosen row filled, the row [at] and the one under the pointer with the hover colour. */
+/** The rows of a select's list in their rounded box: the row [at] and the one under the pointer filled, the chosen row with a tick at its end. */
 @Composable
 internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: SelectList, modifier: Modifier = Modifier, lineBefore: Int = -1, onPick: (Int) -> Unit = {}) {
   val shape = RoundedCornerShape(list.radius.dp)
@@ -274,17 +291,18 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
       if (index == at) androidx.compose.runtime.LaunchedEffect(at) { sight.bringIntoView() }
       val hover = remember { MutableInteractionSource() }
       val over by hover.collectIsHoveredAsState()
-      val ground = when {
-        index == selected -> list.chosenGround
-        index == at || over -> list.hoverGround
-        else -> null
+      val row = listRowLook(chosen = index == selected, under = index == at || over, list)
+      // The chosen row has a tick at its end; only the row under the keys or the pointer is filled.
+      Row(
+        Modifier.fillMaxWidth()
+          .then(row.ground?.let { Modifier.background(argb(it), RoundedCornerShape(list.rowRadius.dp)) } ?: Modifier)
+          .bringIntoViewRequester(sight).hoverable(hover).clickable { onPick(index) }
+          .semantics { this.selected = index == selected }.padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(label, color = argb(row.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (index == selected) Tick(argb(row.text))
       }
-      Text(
-        label, color = argb(if (index == selected) list.chosenText else list.text), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth()
-          .then(if (ground != null) Modifier.background(argb(ground), RoundedCornerShape(list.rowRadius.dp)) else Modifier)
-          .bringIntoViewRequester(sight).hoverable(hover).clickable { onPick(index) }.padding(horizontal = 8.dp, vertical = 4.dp),
-      )
     }
   }
 }

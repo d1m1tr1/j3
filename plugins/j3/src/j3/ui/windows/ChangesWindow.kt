@@ -36,7 +36,8 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     content.isCloseable = false
     toolWindow.contentManager.addContent(content)
     // Beside the title: which changes are listed. At the right: read the folder again, and how the files are listed.
-    val scope = ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope, changes::scopeTip)
+    val scope = ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope, changes::scopeTip, changes::scopeControl)
+    changes.scopeSaid = scope::said
     changes.onFilled = scope::refresh
     (toolWindow as? ToolWindowEx)?.setTabActions(scope)
     val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()

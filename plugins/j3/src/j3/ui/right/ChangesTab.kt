@@ -586,11 +586,29 @@ internal class ChangesTab(
   fun describeHeader(): String =
     "${headerShown().name.lowercase()} at $width: " + CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
 
-  /** Whether the header has room for its four icons beside the scope, at the width the window has now ([headerFits]). */
+  /** The scopes of the header as tabs, as wide as they are drawn, at the scale the window has. */
+  private fun scopeTabsWidth(menu: ScopeMenu): Int = j3.ui.J3Tabs.width(menu.entries.map { j3.ui.TabWord(scopeLabel(it, menu.base)) }, this)
+
+  /** What the scopes of the header are drawn as at the width the window has now ([headerControl]): tabs while all of them fit. */
+  fun scopeControl(): j3.ui.Control {
+    val menu = scopeMenu() ?: return j3.ui.Control.SELECT
+    val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
+    return headerControl(menu.entries.size, (width / scale).toInt(), (scopeTabsWidth(menu) / scale).toInt())
+  }
+
+  /** For the dev commands: what the header's scopes draw; set by the window. */
+  var scopeSaid: () -> List<String> = { emptyList() }
+
+  /** Whether the header has room for its four icons beside the scopes, at the width the window has now ([headerFits]). */
   fun headerShown(): HeaderShown {
-    val label = scopeMenu()?.label ?: return HeaderShown.ICONS
-    // The label as the header draws it: its words, the room around them, and the chevron.
-    val drawn = getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(label) + JBUI.scale(2 * 8 + 4) + AllIcons.General.ChevronDown.iconWidth
+    val menu = scopeMenu() ?: return HeaderShown.ICONS
+    // The scopes as the header draws them: the tabs, or the label with the room around it and the chevron.
+    val small = getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(menu.label) + JBUI.scale(2 * 8 + 4)
+    val drawn = when (scopeControl()) {
+      j3.ui.Control.TABS -> scopeTabsWidth(menu)
+      j3.ui.Control.SELECT -> small + AllIcons.General.ChevronDown.iconWidth
+      j3.ui.Control.TEXT -> small
+    }
     val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
     return headerFits((width / scale).toInt(), (drawn / scale).toInt())
   }

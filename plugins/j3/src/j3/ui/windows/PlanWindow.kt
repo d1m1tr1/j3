@@ -4,6 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -398,7 +401,7 @@ private fun StepMark(done: Boolean) {
 }
 
 /**
- * The permissions to build in, as a small outlined button with the mode in force and an arrow. Its list opens above
+ * The permissions to build in: the mode in force and a chevron, with no outline, as a select whose choices do not fit as tabs. Its list opens above
  * it, since it stands at the foot of the window: each way with the line that says what the mode lets through.
  */
 @Composable
@@ -416,7 +419,7 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
   Box {
     Tooltip(tooltip = { Text(j3.ui.chat.buildLabel(chosen)) }) {
       Row(
-        Modifier.onSizeChanged { height = it.height }.clip(shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), shape)
+        Modifier.onSizeChanged { height = it.height }.clip(shape)
           .clickable(role = Role.Button) { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }.padding(horizontal = 8.dp, vertical = 1.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -436,12 +439,20 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
       Column(Modifier.width(300.dp).background(j3.ui.argb(look.ground), list).border(1.dp, j3.ui.argb(look.line), list).padding(look.padding.dp)) {
         for (choice in choices) {
           val on = choice == chosen
-          Column(
-            Modifier.fillMaxWidth().background(if (on) j3.ui.argb(look.chosenGround) else Color.Transparent, RoundedCornerShape(look.rowRadius.dp))
-              .clickable(role = Role.Button) { onPick(choice); close() }.padding(horizontal = 8.dp, vertical = 5.dp),
+          // The way in force has a tick at its row's end, and no ground: only the row under the pointer is filled.
+          val hover = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+          val over by hover.collectIsHoveredAsState()
+          val row = j3.ui.listRowLook(chosen = on, under = over, look)
+          Row(
+            Modifier.fillMaxWidth().then(row.ground?.let { Modifier.background(j3.ui.argb(it), RoundedCornerShape(look.rowRadius.dp)) } ?: Modifier)
+              .hoverable(hover).clickable(role = Role.Button) { onPick(choice); close() }.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text(j3.ui.chat.buildLabel(choice))
-            Text(choice.mode.warning ?: choice.mode.description, color = if (choice.mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
+            Column(Modifier.weight(1f)) {
+              Text(j3.ui.chat.buildLabel(choice))
+              Text(choice.mode.warning ?: choice.mode.description, color = if (choice.mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
+            }
+            if (on) j3.ui.Tick(colors.text.normal)
           }
         }
       }

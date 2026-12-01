@@ -270,9 +270,10 @@ internal class WorktreeFilesPanel(
       field.font = monoFont()
       field.emptyText.text = "path/in/the/project"
       field.emptyText.setFont(monoFont())
-      field.background = Color(look.ground)
+      // A field that is typed in keeps its ground and its line: a select has neither.
+      field.background = shade(j3.ui.FIELD_GROUND)
       field.foreground = Color(look.text)
-      field.border = javax.swing.BorderFactory.createCompoundBorder(com.intellij.ui.RoundedLineBorder(Color(look.line), JBUI.scale(look.radius * 2), 1), JBUI.Borders.empty(4, 8))
+      field.border = javax.swing.BorderFactory.createCompoundBorder(com.intellij.ui.RoundedLineBorder(shade(J3Palette.strongLine), JBUI.scale(look.radius * 2), 1), JBUI.Borders.empty(4, 8))
       field.accessibleContext.accessibleName = "Path of a file in the project"
       field.preferredSize = Dimension(field.preferredSize.width, JBUI.scale(28))
       val add = LineButton("Add path")
