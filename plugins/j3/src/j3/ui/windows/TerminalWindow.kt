@@ -204,8 +204,8 @@ internal class TerminalWindow(
     val problem = terminals.problem.value?.takeIf { it.first == front }?.second
     message = when {
       problem != null -> problem
-      state != null -> "No terminal yet. Press + to start a shell in ${state.folder}."
-      front != null -> "No terminal yet. Press + to start a shell in ${ownerProject(front)}."
+      state != null -> noTerminalText(state.folder, state.ownFolder)
+      front != null -> ownerProject(front).let { noTerminalText(it, it != null && j3.threads.Scratch.isOwnFolder(it)) }
       else -> "Open a thread to use a terminal in its folder, or press + to start one in a project."
     }
     // The colour dot of the project, when the terminals that are open are of more than one.

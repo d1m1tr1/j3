@@ -603,6 +603,19 @@ fun mayRemoveWorktree(asked: J3Thread, now: J3Thread?): Boolean =
   now != null && now.state == ThreadState.SETTLED && now.turnStartedAt == null && now.finishedAt == asked.finishedAt &&
   now.worktreePath == asked.worktreePath
 
+/**
+ * The question before the thread [title] is deleted, with what happens to its folder: a scratch folder stays, a
+ * worktree stays or is removed as the settings say ([clean]), a project is not touched. j3's own folder
+ * ([ownFolder]) is not named.
+ */
+fun deleteQuestion(title: String, folder: String, worktree: String?, branch: String?, clean: Boolean, scratch: Boolean, ownFolder: Boolean): String =
+  "Delete the thread \"$title\" and its transcript? " + when {
+    ownFolder -> "Files in its folder are not touched."
+    scratch -> "Its scratch folder $folder stays on disk."
+    worktree != null -> deletedWorktreeNote(worktree, branch, clean)
+    else -> "Files in the project are not touched."
+  }
+
 /** What the question before a deletion says about the thread's worktree. [clean]: the settings remove such worktrees. */
 fun deletedWorktreeNote(worktree: String, branch: String?, clean: Boolean): String =
   if (clean) "Its worktree $worktree is removed when nothing in it would be lost. The branch $branch stays."

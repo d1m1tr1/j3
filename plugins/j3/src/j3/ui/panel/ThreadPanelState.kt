@@ -32,6 +32,8 @@ data class ThreadPanelState(
   val baseCommit: String? = null,
   /** A thread with no project: nothing about git or project scripts applies to it. */
   val scratch: Boolean = false,
+  /** A thread in j3's own folder: that folder is no folder of the user's, and its path is never shown. */
+  val ownFolder: Boolean = false,
   /** What the agent last reported about cost and limits, ready to show. The context is in [context]. */
   val usage: List<String> = emptyList(),
   /** The agent's own command that prints the account's usage and limits, if it has one. */
@@ -187,6 +189,7 @@ fun threadPanelState(
     changesProblem = changes?.problem != null,
     baseCommit = thread.baseCommit,
     scratch = scratch,
+    ownFolder = scratch && Scratch.isOwnFolder(thread.projectPath),
     usage = usageLines(thread.usage, nowSeconds, context = false),
     context = contextMeter(thread.usage),
     usageCommand = AgentDefinitions.byId(thread.agentId)?.usageCommand,

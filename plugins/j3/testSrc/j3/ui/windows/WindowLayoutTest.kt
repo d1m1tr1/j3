@@ -9,6 +9,13 @@ import org.junit.jupiter.api.Test
 
 class WindowLayoutTest {
   @Test
+  fun `the terminal window with no terminal names the folder a shell starts in, never j3's own folder`() {
+    assertEquals("No terminal yet. Press + to start a shell in /work/alpha.", noTerminalText("/work/alpha", ownFolder = false))
+    assertEquals("No terminal yet. Press + to start a shell.", noTerminalText("/Users/u/.j3/workspace", ownFolder = true))
+    assertEquals("No terminal yet. Press + to start a shell.", noTerminalText(null, ownFolder = false))
+  }
+
+  @Test
   fun `the seven windows of the boards are placed on their stripes, in the order drawn`() {
     val layout = layoutFor(listOf("Threads", "Files", "j3.Terminal", "Version Control", "Changes", "Details", "Notifications", "Project", "Commit", "Terminal"))
     assertEquals(Placement(Anchor.LEFT, secondary = false, order = 0, visible = true, weight = 0.19f), layout["Threads"])

@@ -956,12 +956,10 @@ internal class ThreadsController(private val project: Project, private val scope
 
   private fun delete(threadId: String) {
     val thread = sessions.store.get(threadId) ?: return
-    val answer = Messages.showYesNoDialog(project, "Delete the thread \"${thread.title}\" and its transcript? " + when {
-      Scratch.isScratch(thread.projectPath) -> "Its scratch folder ${thread.projectPath} stays on disk."
-      thread.worktreePath != null -> deletedWorktreeNote(thread.worktreePath, thread.branch, j3.settings.J3SettingsService.getInstance().values.value.worktrees.cleanDeleted)
-      else -> "Files in the project are not touched."
-    },
-                                          "Delete Thread", "Delete", "Cancel", null)
+    val scratch = Scratch.isScratch(thread.projectPath)
+    val question = deleteQuestion(thread.title, thread.projectPath, thread.worktreePath, thread.branch, j3.settings.J3SettingsService.getInstance().values.value.worktrees.cleanDeleted,
+                                  scratch = scratch, ownFolder = scratch && Scratch.isOwnFolder(thread.projectPath))
+    val answer = Messages.showYesNoDialog(project, question, "Delete Thread", "Delete", "Cancel", null)
     if (answer != Messages.YES) return
     project.service<ThreadFiles>().close(threadId)
     project.service<j3.ui.diff.DiffTabs>().close(threadId)

@@ -10,6 +10,16 @@ import org.junit.jupiter.api.Test
 
 class ThreadsPanelStateTest {
   @Test
+  fun `the question before a deletion does not name j3's own folder`() {
+    val own = deleteQuestion("T", "/Users/u/.j3/workspace", null, null, clean = false, scratch = true, ownFolder = true)
+    assertEquals("Delete the thread \"T\" and its transcript? Files in its folder are not touched.", own)
+    assertTrue("/Users/u/.j3" !in own, own)
+    assertEquals("Delete the thread \"T\" and its transcript? Its scratch folder /s/1 stays on disk.", deleteQuestion("T", "/s/1", null, null, clean = false, scratch = true, ownFolder = false))
+    assertEquals("Delete the thread \"T\" and its transcript? Files in the project are not touched.", deleteQuestion("T", "/work/alpha", null, null, clean = false, scratch = false, ownFolder = false))
+    assertEquals("Delete the thread \"T\" and its transcript? Its worktree /w/1 and branch j3/x stay as they are.", deleteQuestion("T", "/work/alpha", "/w/1", "j3/x", clean = false, scratch = false, ownFolder = false))
+  }
+
+  @Test
   fun `settle through the store settles an idle thread and leaves one that works since the click`() = j3.withTempHome {
     val store = j3.threads.ThreadStore()
     val idle = store.create("/tmp", "replay", null, "Idle").id

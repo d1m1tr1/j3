@@ -123,6 +123,17 @@ class ThreadPanelStateTest {
   }
 
   @Test
+  fun `a thread in j3's own folder is marked so, and one in a scratch folder or a project is not`() = j3.withTempHome { home ->
+    val own = J3Thread("id", "Own", home.resolve("workspace").toString(), "replay", null, ThreadState.IDLE, null, 0, 0)
+    java.nio.file.Files.createDirectories(home.resolve("workspace"))
+    assertEquals(true, threadPanelState(own, null, null)!!.ownFolder)
+    val scratch = home.resolve("scratch/2026-11-26-abc")
+    java.nio.file.Files.createDirectories(scratch)
+    assertEquals(false, threadPanelState(own.copy(projectPath = scratch.toString()), null, null)!!.ownFolder)
+    assertEquals(false, threadPanelState(thread(), null, null)!!.ownFolder)
+  }
+
+  @Test
   fun `usage lines and the agent's usage command are part of the panel`() {
     val t = thread().copy(agentId = "claude", usage = j3.usage.ThreadUsage(24_300, 200_000))
     val state = threadPanelState(t, null, null)!!
