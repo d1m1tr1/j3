@@ -36,12 +36,19 @@ class ThreadMarksTest {
   }
 
   @Test
-  fun `every label colour is told from the others by lightness as well as by hue, and from the ground it is drawn on`() {
+  fun `in the dark theme the eight label colours are the board's own`() {
+    val board = listOf(0xFFDB5C5C, 0xFFE08855, 0xFFD6AE58, 0xFF5FAD65, 0xFF4FB3A9, 0xFF6B9BFA, 0xFFA571E6, 0xFFD571B5)
+    assertEquals(board, LABELS.map { labelArgb(it, dark = true) })
+  }
+
+  @Test
+  fun `every label colour is told from the others by hue, in the light theme by lightness as well, and from the ground it is drawn on`() {
     val hues = mapOf("Red" to 0.0, "Orange" to 22.0, "Yellow" to 41.0, "Green" to 125.0, "Teal" to 174.0, "Blue" to 220.0, "Purple" to 267.0, "Pink" to 319.0)
     for (dark in listOf(true, false)) {
       val colours = LABELS.map { it to labelArgb(it, dark)!! }
       for ((i, a) in colours.withIndex()) for (b in colours.drop(i + 1)) {
-        assertTrue(contrast(a.second, b.second) >= 1.15, "${a.first} and ${b.first} (dark $dark): ${contrast(a.second, b.second)}")
+        // The dark theme's colours are the board's, and three of those (orange, green, blue) are alike in lightness.
+        if (!dark) assertTrue(contrast(a.second, b.second) >= 1.15, "${a.first} and ${b.first} (dark $dark): ${contrast(a.second, b.second)}")
         val apart = Math.abs(hue(a.second) - hue(b.second)).let { minOf(it, 360 - it) }
         assertTrue(apart >= 15, "${a.first} and ${b.first} (dark $dark): hues $apart apart")
       }
