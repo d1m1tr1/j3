@@ -75,4 +75,93 @@ class PluginsTest {
       assertEquals("It says a requirement that cannot be read.", installRefusal(plugin(requires = requires), platform), "$requires")
     }
   }
+
+  @Test
+  fun `an archive with a file outside its own folder, or with nothing in it, is refused before it is read`() {
+    assertNull(archiveProblem(listOf("Docker/", "Docker/lib/", "Docker/lib/docker.jar")))
+    assertNull(archiveProblem(listOf("tool.jar")))
+    for (bad in listOf("Docker/lib/../../evil.jar", "../evil.jar", "..", "/etc/x", "Docker\\..\\x", "C:/x", "Docker/./../x")) {
+      assertEquals(ARCHIVE_OUTSIDE, archiveProblem(listOf("Docker/lib/a.jar", bad)), bad)
+    }
+    assertEquals(ARCHIVE_EMPTY, archiveProblem(emptyList()))
+    assertEquals(ARCHIVE_EMPTY, archiveProblem(listOf("Docker/", "Docker/lib/")))
+    assertEquals("Nothing was installed: the archive holds a file outside its own folder.", ARCHIVE_OUTSIDE)
+    assertEquals("This is not a plugin: the archive is empty.", ARCHIVE_EMPTY)
+    // Many names, one long name: an answer in time.
+    val began = System.nanoTime()
+    archiveProblem(List(200_000) { "a/b$it" } + ("a/" + "x/".repeat(50_000) + "y"))
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 3_000)
+  }
+
+  @Test
+  fun `what a plugin needs is said by the names j3 has for them, the platform's own modules aside`() {
+    val names = mapOf("org.jetbrains.plugins.terminal" to "Terminal", "org.jetbrains.plugins.yaml" to "YAML")
+    assertEquals("Needs: Terminal, YAML", needsLine(listOf("com.intellij.modules.platform", "org.jetbrains.plugins.terminal", "org.jetbrains.plugins.yaml", "org.jetbrains.plugins.yaml"), names))
+    assertNull(needsLine(listOf("com.intellij.modules.platform", "com.intellij.modules.lang"), names))
+    assertNull(needsLine(emptyList(), names))
+    assertEquals("Needs: com.example.x", needsLine(listOf("com.example.x"), names))
+    assertEquals("Needs: Terminal and 30 more", needsLine(listOf("org.jetbrains.plugins.terminal") + List(30) { "m$it" }, names))
+    assertEquals("all present", NEEDS_PRESENT)
+  }
+
+  @Test
+  fun `the marketplace switch is off by default and its words name no vendor and no host`() = j3.withTempHome {
+    assertEquals("Browse the plugin marketplace", MARKETPLACE_SWITCH)
+    assertEquals("Turn on to browse and install plugins from the plugin marketplace. While off, j3 contacts no plugin server.", MARKETPLACE_NOTE)
+    for (text in listOf(MARKETPLACE_SWITCH, MARKETPLACE_NOTE, MARKETPLACE_BROWSE, INSTALL_WARNING, REFUSED_PAID, PLUGINS_RESTART_NOTE, PLUGINS_INSTALL, PLUGINS_RESTART)) {
+      for (word in listOf("jetbrains", "intellij", ".com", "http", "www", "s.r.o")) assertTrue(!text.lowercase().contains(word), "$word in $text")
+    }
+    assertEquals(false, SettingsValues().pluginMarketplace)
+    J3Settings().also { it.load() }.updateAll { it.copy(pluginMarketplace = true) }
+    assertEquals(true, J3Settings().also { it.load() }.values.value.pluginMarketplace)
+  }
+
+  @Test
+  fun `a plugin installed or removed in this run shows so until the restart`() {
+    val bundled = listOf(plugin("Git4Idea", "Git", "253.2"))
+    val rows = pluginRows(bundled, listOf(plugin(), plugin("Kube", "Kubernetes")), emptySet(), installing = listOf(plugin("Yaml.x", "YAML tools", "2.0")), removing = setOf("Kube"))
+    assertEquals(listOf("Docker", "Kubernetes", "YAML tools", "Git"), rows.map { it.name })
+    assertEquals(PluginRow("Kube", "Kubernetes", "253.1", "Vendor s.r.o.", added = true, on = false, note = "removed at restart", why = null, pending = true), rows[1])
+    assertEquals(PluginRow("Yaml.x", "YAML tools", "2.0", "Vendor s.r.o.", added = true, on = true, note = "on after a restart", why = null, pending = true), rows[2])
+    // An install of a plugin that is there already replaces it at restart: one row.
+    assertEquals(listOf("Docker", "Git"), pluginRows(bundled, listOf(plugin()), emptySet(), installing = listOf(plugin(version = "253.2"))).map { it.name })
+    assertEquals("253.2", pluginRows(bundled, listOf(plugin()), emptySet(), installing = listOf(plugin(version = "253.2")))[0].version)
+  }
+
+  @Test
+  fun `a restart is asked for only while what is on differs from what was loaded`() {
+    val added = listOf(plugin(), plugin("Kube", "Kubernetes", failure = "absent"), plugin("off.one", "Zed"))
+    val loaded = setOf("Docker")
+    assertTrue(!pluginsPending(added, loaded, disabled = setOf("off.one"), installing = emptyList(), removing = emptySet()))
+    assertTrue(pluginsPending(added, loaded, disabled = setOf("off.one", "Docker"), installing = emptyList(), removing = emptySet()))
+    assertTrue(pluginsPending(added, loaded, disabled = emptySet(), installing = emptyList(), removing = emptySet()))
+    assertTrue(pluginsPending(added, loaded, disabled = setOf("off.one"), installing = listOf(plugin("n")), removing = emptySet()))
+    assertTrue(pluginsPending(added, loaded, disabled = setOf("off.one"), installing = emptyList(), removing = setOf("Docker")))
+  }
+
+  @Test
+  fun `why an added plugin did not start is said in j3's words, by the kind of reason the platform gave`() {
+    for (kind in listOf("DependencyIsNotResolved", "DependencyIsExcluded", "DependencyIsNotVisible", "RequiredContentModuleIsExcluded")) {
+      assertEquals("It requires a module or plugin j3 does not have.", pluginFailure(kind), kind)
+    }
+    assertEquals("It is built for another version of the platform.", pluginFailure("PluginIsIncompatibleWithProduct"))
+    assertEquals("A newer version of it is installed.", pluginFailure("PluginVersionIsSuperseded"))
+    assertEquals("j3 has a plugin with the same id.", pluginFailure("PluginDeclaresConflictingId"))
+    assertNull(pluginFailure("PluginIsMarkedDisabled"), "turned off by the user: no failure")
+    assertEquals("j3 could not start it.", pluginFailure("PartOfDependencyCycle"))
+    assertEquals("j3 could not start it.", pluginFailure(null))
+  }
+
+  @Test
+  fun `the question before an install names the vendor as the plugin names itself, on one line`() {
+    assertEquals("· vendor Vendor s.r.o.", installVendor("Vendor s.r.o."))
+    assertEquals("· vendor A B", installVendor("A\nB"))
+    assertTrue(installVendor("v".repeat(5_000)).length < 140)
+  }
+
+  @Test
+  fun `j3's own part lists the plugins a person knows, not the platform's core or a part that names another product`() {
+    val bundled = listOf(plugin("com.intellij", "IDEA CORE"), plugin("com.intellij.customization", "IntelliJ IDEA Customization"), plugin("Git4Idea", "Git"), plugin("j3", "j3"))
+    assertEquals(listOf("Git", "j3"), shownBundled(bundled).map { it.name })
+  }
 }

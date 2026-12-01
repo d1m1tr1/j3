@@ -6854,6 +6854,7 @@ internal class DevCommands : ProjectActivity {
         "project-menu" -> p9ProjectMenu(project, "p10b-project-menu.png")
         "workspace-menu" -> p10WorkspaceMenu(project)
         "limit-resume" -> p10LimitResume(project)
+        "plugins" -> p10Plugins(project)
         else -> "no such command"
       }
     }
@@ -6864,6 +6865,37 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p10 $name: $line")
+  }
+
+  /**
+   * `p10 plugins` (P1, B.3): the hosts this process asked since j3 started (expected none: the marketplace is off),
+   * then the Plugins page drawn to `p10d-plugins.png`, and the hosts asked again after it. Counts and the check's
+   * own list of hosts only.
+   */
+  private suspend fun p10Plugins(project: Project): String {
+    val atStart = HostsAsked.asked()
+    val marketplace = j3.settings.J3SettingsService.getInstance().loadedValues().pluginMarketplace
+    val page = p10SettingsFrame(project, "plugins")
+    val pictureMade = Files.exists(J3Paths.home().resolve("p10a-settings-plugins.png"))
+    if (pictureMade) Files.copy(J3Paths.home().resolve("p10a-settings-plugins.png"), J3Paths.home().resolve("p10d-plugins.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    // The end of the page, where the marketplace switch is.
+    j3.settings.PluginsPageDev.atEnd = true
+    val end = try {
+      p10SettingsFrame(project, "plugins").let { Files.exists(J3Paths.home().resolve("p10a-settings-plugins.png")) }
+    }
+    finally {
+      j3.settings.PluginsPageDev.atEnd = false
+    }
+    if (end) Files.copy(J3Paths.home().resolve("p10a-settings-plugins.png"), J3Paths.home().resolve("p10d-plugins-end.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    val rows = withContext(Dispatchers.EDT) {
+      val added = j3.settings.PlatformPlugins.added()
+      val bundled = j3.settings.PlatformPlugins.bundled()
+      "added=${added.size} failed=${added.count { it.failure != null }} bundled=${bundled.size}"
+    }
+    delay(1500)
+    val after = HostsAsked.asked()
+    return "recorder=${HostsAsked.installed} marketplace=$marketplace hostsAtStart=${atStart.size}$atStart hostsAfterPage=${after.size}$after $rows " +
+           "askedBy=${HostsAsked.askers().values} page[${page.substringBefore(" agents").take(160)}] pictures=p10d-plugins.png:$pictureMade,p10d-plugins-end.png:$end"
   }
 
   /**

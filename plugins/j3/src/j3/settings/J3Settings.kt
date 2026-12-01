@@ -96,6 +96,8 @@ data class SettingsValues(
   val agentPrograms: List<AgentProgram> = emptyList(),
   /** The user's standing choice for each thread a limit stops from the moment it is stored. */
   val onLimit: OnLimit = OnLimit.PAUSE,
+  /** Settings › Plugins may ask the plugin marketplace for its list. Off until the user turns it on: then j3 asks no plugin server. */
+  val pluginMarketplace: Boolean = false,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

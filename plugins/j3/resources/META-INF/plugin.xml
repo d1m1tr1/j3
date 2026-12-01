@@ -47,6 +47,8 @@
     <postStartupActivity implementation="j3.J3Startup"/>
     <postStartupActivity implementation="j3.workspace.J3WorkspaceOpenedMarker"/>
     <postStartupActivity implementation="j3.dev.DevCommands"/>
+    <applicationInitializedListener implementation="j3.dev.HostsAskedStarter"/>
+    <applicationInitializedListener implementation="j3.settings.NoPluginServerAtStart"/>
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
     <fileEditorProvider implementation="j3.ui.diff.DiffTabEditorProvider"/>
@@ -80,6 +82,7 @@
     <applicationConfigurable id="j3.settings.worktrees" displayName="Worktrees" instance="j3.settings.J3WorktreesConfigurable" parentId="j3.settings"/>
     <applicationConfigurable id="j3.settings.actions" displayName="Quick actions (j3.json)" instance="j3.settings.J3QuickActionsConfigurable" parentId="j3.settings"/>
     <applicationConfigurable id="j3.settings.notifications" displayName="Notifications" instance="j3.settings.J3SettingsConfigurable" parentId="j3.settings"/>
+    <applicationConfigurable id="j3.settings.plugins" displayName="Plugins" instance="j3.settings.J3PluginsConfigurable" parentId="j3.settings"/>
     <applicationService serviceInterface="com.intellij.openapi.options.ShowSettingsUtil" serviceImplementation="j3.settings.J3ShowSettingsUtil"
                         overrides="true"/>
     <!-- The names of the sets of keys on the Keymap page: none is called after another product. -->

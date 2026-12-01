@@ -23,6 +23,72 @@ const val PLUGINS_ADDED: String = "ADDED BY YOU"
 const val PLUGINS_OWN: String = "PART OF J3"
 const val PLUGINS_RESTART_NOTE: String = "Changes take effect after a restart."
 const val REFUSED_PAID: String = "It requires a module j3 does not have (part of a paid IDE)."
+const val PLUGINS_INSTALL: String = "Install from disk…"
+const val PLUGINS_RESTART: String = "Restart j3"
+const val NEEDS_PRESENT: String = "all present"
+const val NOT_A_PLUGIN: String = "This is not a plugin j3 can read."
+
+/** The marketplace switch and its sentence. j3's own words name no vendor and no host (user's ruling of 2026-12-01). */
+const val MARKETPLACE_SWITCH: String = "Browse the plugin marketplace"
+const val MARKETPLACE_NOTE: String = "Turn on to browse and install plugins from the plugin marketplace. While off, j3 contacts no plugin server."
+const val MARKETPLACE_BROWSE: String = "Browse plugins…"
+
+const val ARCHIVE_OUTSIDE: String = "Nothing was installed: the archive holds a file outside its own folder."
+const val ARCHIVE_EMPTY: String = "This is not a plugin: the archive is empty."
+
+/**
+ * Why the archive whose entries are named [entries] is refused before it is read; null when every entry stays in
+ * the folder it is unpacked to. Refused: no file at all, and an entry that leaves the folder (`..` as a part, a
+ * name from the top, a drive, a backslash that some systems take for a separator).
+ */
+fun archiveProblem(entries: List<String>): String? {
+  var files = 0
+  for (entry in entries) {
+    if (entry.startsWith("/") || entry.startsWith("\\") || (entry.length > 1 && entry[1] == ':')) return ARCHIVE_OUTSIDE
+    if (entry.split('/', '\\').any { it == ".." }) return ARCHIVE_OUTSIDE
+    if (!entry.endsWith("/")) files++
+  }
+  return if (files == 0) ARCHIVE_EMPTY else null
+}
+
+/** The modules of the platform every plugin may ask for: not worth a word in what a plugin needs. */
+private const val PLATFORM_MODULES = "com.intellij.modules."
+private const val NEEDS_NAMED = 6
+
+/**
+ * What the plugin that [requires] these ids needs, by the [names] j3 has for them (an id j3 has no name for as
+ * written): `Needs: Terminal, YAML`. The platform's own modules are left out; null when nothing else is left.
+ */
+fun needsLine(requires: List<String>, names: Map<String, String>): String? {
+  val needed = requires.asSequence().filter { !it.startsWith(PLATFORM_MODULES) && it.isNotBlank() }.distinct()
+    .map { id -> lineOf((names[id]?.takeIf { it.isNotBlank() } ?: id).take(400), 80) }.toList()
+  if (needed.isEmpty()) return null
+  val shown = needed.take(if (needed.size > NEEDS_NAMED) 1 else NEEDS_NAMED)
+  return "Needs: " + shown.joinToString(", ") + if (needed.size > shown.size) " and ${needed.size - shown.size} more" else ""
+}
+
+/**
+ * Why an added plugin did not start, in j3's words, by the [kind] of reason the platform gave (the simple name of
+ * its class); null for one the user turned off.
+ */
+fun pluginFailure(kind: String?): String? = when (kind) {
+  "PluginIsMarkedDisabled" -> null
+  "DependencyIsNotResolved", "DependencyIsExcluded", "DependencyIsNotVisible", "RequiredContentModuleIsExcluded" -> "It requires a module or plugin j3 does not have."
+  "PluginIsIncompatibleWithProduct" -> "It is built for another version of the platform."
+  "PluginVersionIsSuperseded" -> "A newer version of it is installed."
+  "PluginDeclaresConflictingId" -> "j3 has a plugin with the same id."
+  else -> "j3 could not start it."
+}
+
+/**
+ * Whether a restart is needed for what is on to be what was [loaded] at start: a plugin [installing] or [removing]
+ * in this run, or an [added] one that is on and was not loaded, or was loaded and is now among the [disabled]. One
+ * that failed at start is left out: a restart does not change it.
+ */
+fun pluginsPending(added: List<PluginFacts>, loaded: Set<String>, disabled: Set<String>, installing: List<PluginFacts>, removing: Set<String>): Boolean {
+  if (installing.isNotEmpty() || removing.isNotEmpty()) return true
+  return added.any { it.failure == null && (it.id in loaded) == (it.id in disabled) }
+}
 
 /** Modules that only a paid product of the platform's vendor has. j3 does not work around their absence. */
 private val PAID_MODULES = setOf("com.intellij.modules.ultimate", "com.intellij.modules.database", "com.intellij.database")
@@ -96,25 +162,41 @@ private fun version(descriptor: PluginFacts): String = lineOf(descriptor.version
 /** The head of a refusal: `Database Tools cannot be installed`. */
 fun refusalTitle(name: String): String = lineOf(name.take(500), 120) + " cannot be installed"
 
+/** After the file in the question before an install: the vendor as the plugin names itself, `· vendor Vendor s.r.o.` */
+fun installVendor(vendor: String): String = "· vendor " + lineOf(vendor.take(500), 120)
+
 /** The question before anything is installed: `Install Docker 253.1?` */
 fun installTitle(descriptor: PluginFacts): String = "Install " + listOf(name(descriptor), version(descriptor)).filter { it.isNotEmpty() }.joinToString(" ") + "?"
 
 /**
  * One row of the page. An [added] plugin has `Remove` and a switch ([on]); one of j3's own is always on and says
  * `bundled` for its version. [note] stands dim beside it (`off: failed at start`, `always on`), and [why] is what
- * `Why?` shows for a plugin that failed.
+ * `Why?` shows for a plugin that failed. A [pending] row is installed or removed at the next start: it has neither.
  */
-data class PluginRow(val id: String, val name: String, val version: String, val vendor: String, val added: Boolean, val on: Boolean, val note: String?, val why: String?)
+data class PluginRow(val id: String, val name: String, val version: String, val vendor: String, val added: Boolean, val on: Boolean, val note: String?, val why: String?, val pending: Boolean = false)
 
 /**
  * The rows: the plugins the user [added] first, then j3's own ([bundled]), each by name. An added plugin is off
- * when it is among the [disabled], when it failed at start, and when j3 has a plugin of its id (j3's wins).
+ * when it is among the [disabled], when it failed at start, and when j3 has a plugin of its id (j3's wins). Those
+ * [installing] in this run and those [removing] say what the restart does; an installed one stands for the plugin
+ * of its id it replaces.
  */
-fun pluginRows(bundled: List<PluginFacts>, added: List<PluginFacts>, disabled: Set<String>): List<PluginRow> {
+fun pluginRows(bundled: List<PluginFacts>, added: List<PluginFacts>, disabled: Set<String>, installing: List<PluginFacts> = emptyList(), removing: Set<String> = emptySet()): List<PluginRow> {
   val own = HashSet<String>(bundled.size * 2)
   for (plugin in bundled) own += plugin.id
-  val out = ArrayList<PluginRow>(bundled.size + added.size)
+  val coming = HashSet<String>(installing.size * 2)
+  for (plugin in installing) coming += plugin.id
+  val out = ArrayList<PluginRow>(bundled.size + added.size + installing.size)
+  for (plugin in installing) {
+    out += PluginRow(lineOf(plugin.id.take(800), 200), name(plugin), version(plugin), lineOf(plugin.vendor.take(500), 120), true, true, "on after a restart", null, pending = true)
+  }
   for (plugin in added) {
+    // Replaced at the restart by the one being installed.
+    if (plugin.id in coming) continue
+    if (plugin.id in removing) {
+      out += PluginRow(lineOf(plugin.id.take(800), 200), name(plugin), version(plugin), lineOf(plugin.vendor.take(500), 120), true, false, "removed at restart", null, pending = true)
+      continue
+    }
     val note = when {
       plugin.id in own -> "off: j3 has its own"
       plugin.failure != null -> "off: failed at start"
@@ -126,6 +208,16 @@ fun pluginRows(bundled: List<PluginFacts>, added: List<PluginFacts>, disabled: S
   for (plugin in bundled) out += PluginRow(lineOf(plugin.id.take(800), 200), name(plugin), "bundled", "", false, true, "always on", null)
   return out.sortedWith(compareBy<PluginRow> { !it.added }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 }
+
+/** The id of the platform's core: it is the app itself, and no plugin a person turns on or off. */
+private const val PLATFORM_CORE = "com.intellij"
+
+/**
+ * The plugins of j3's own part of the page: those it brings, without the platform's core and without a part whose
+ * name names another product ([j3.foreignNames]): such a name would be j3's page naming a vendor.
+ */
+fun shownBundled(bundled: List<PluginFacts>): List<PluginFacts> =
+  bundled.filter { it.id != PLATFORM_CORE && j3.foreignNames(it.name).isEmpty() && j3.foreignNames(it.id.substringAfterLast('.')).isEmpty() }
 
 /** The heads of the page's two parts with how many rows each has; a part without rows has no head. */
 fun pluginSections(rows: List<PluginRow>): List<Pair<String, Int>> {

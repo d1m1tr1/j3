@@ -24,6 +24,7 @@ class SettingsCatalogTest {
         "Settings › Notifications › Needs an approval or asks a question", "Settings › Notifications › Finishes", "Settings › Notifications › Fails",
         "Settings › Notifications › Reaches a usage limit", "Settings › Notifications › Play a sound", "Settings › Notifications › Also for the thread in front while j3 is active",
         "Settings › Keymap", "Settings › Appearance",
+        "Settings › Plugins", "Settings › Plugins › Browse the plugin marketplace",
       ),
       SETTING_ENTRIES.map(::settingName),
     )
@@ -58,7 +59,9 @@ class SettingsCatalogTest {
     assertEquals("on", value("Finishes", SettingsPage.NOTIFICATIONS))
     assertEquals("off", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES))
     assertEquals(home.resolve("worktrees").toString(), value("Folder", SettingsPage.WORKTREES))
-    for (page in listOf(SettingsPage.AGENTS, SettingsPage.QUICK_ACTIONS, SettingsPage.KEYS, SettingsPage.APPEARANCE)) assertEquals("", value(null, page))
+    for (page in listOf(SettingsPage.AGENTS, SettingsPage.QUICK_ACTIONS, SettingsPage.KEYS, SettingsPage.APPEARANCE, SettingsPage.PLUGINS)) assertEquals("", value(null, page))
+    assertEquals("off", value(MARKETPLACE_SWITCH, SettingsPage.PLUGINS))
+    assertEquals("on", value(MARKETPLACE_SWITCH, SettingsPage.PLUGINS, SettingsValues(pluginMarketplace = true)))
     // As they are stored.
     val stored = SettingsValues(
       notify = NotifySettings(sound = true, finished = false),

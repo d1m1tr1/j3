@@ -516,6 +516,7 @@ internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) ->
       SettingsPage.QUICK_ACTIONS -> J3QuickActionsConfigurable(project, openFile)
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
       SettingsPage.KEYS, SettingsPage.APPEARANCE -> platformPage(page)
+      SettingsPage.PLUGINS -> J3PluginsConfigurable(project.takeIf { !it.isDefault })
     }
   }
 }

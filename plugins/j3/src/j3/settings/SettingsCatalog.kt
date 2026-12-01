@@ -56,7 +56,11 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.QUICK_ACTIONS, "actions", null),
 ) + NOTIFY_CHOICES.zip(listOf("approval", "finished", "failed", "limited", "sound", "active")).map { (choice, id) ->
   SettingEntry(SettingsPage.NOTIFICATIONS, "notifications.$id", choice.label) { box(choice.get(it.notify)) }
-} + listOf(SettingEntry(SettingsPage.KEYS, "keymap", null), SettingEntry(SettingsPage.APPEARANCE, "appearance", null))
+} + listOf(
+  SettingEntry(SettingsPage.KEYS, "keymap", null), SettingEntry(SettingsPage.APPEARANCE, "appearance", null),
+  SettingEntry(SettingsPage.PLUGINS, "plugins", null),
+  SettingEntry(SettingsPage.PLUGINS, "plugins.marketplace", MARKETPLACE_SWITCH) { box(it.pluginMarketplace) },
+)
 
 /** What an entry is called: `Settings › Notifications › Play a sound`, or `Settings › Keymap` for a page. */
 fun settingName(entry: SettingEntry): String = listOfNotNull("Settings", entry.page.title, entry.label).joinToString(" › ")

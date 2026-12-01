@@ -316,9 +316,9 @@ class SettingsPagesTest {
 
   @Test
   fun `the sections are those of the board that hold something real, in its order`() {
-    assertEquals(listOf("Agents", "Worktrees", "Quick actions (j3.json)", "Notifications", "Keymap", "Appearance"), SettingsPage.entries.map { it.title })
+    assertEquals(listOf("Agents", "Worktrees", "Quick actions (j3.json)", "Notifications", "Keymap", "Appearance", "Plugins"), SettingsPage.entries.map { it.title })
     assertEquals(
-      listOf("j3.settings", "j3.settings.worktrees", "j3.settings.actions", "j3.settings.notifications", "preferences.keymap", "preferences.lookFeel"),
+      listOf("j3.settings", "j3.settings.worktrees", "j3.settings.actions", "j3.settings.notifications", "preferences.keymap", "preferences.lookFeel", "j3.settings.plugins"),
       SettingsPage.entries.map { it.id },
     )
     assertEquals(SettingsPage.AGENTS, SettingsPage.named(" agents"))
@@ -326,6 +326,7 @@ class SettingsPagesTest {
     assertEquals(SettingsPage.KEYS, SettingsPage.named("keymap"))
     assertEquals(SettingsPage.QUICK_ACTIONS, SettingsPage.named("quick actions"))
     assertEquals(SettingsPage.QUICK_ACTIONS, SettingsPage.named("Quick actions (j3.json)"))
+    assertEquals(SettingsPage.PLUGINS, SettingsPage.named("plugins"))
     // Old names land on something real: what General held is on Agents; About is an action now, and no section.
     assertEquals(SettingsPage.AGENTS, SettingsPage.named("general"))
     assertNull(SettingsPage.named("about"))
@@ -351,6 +352,7 @@ class SettingsPagesTest {
     assertEquals(listOf(SettingsPage.AGENTS, SettingsPage.WORKTREES), sectionsFor("worktree", SETTING_ENTRIES))
     assertEquals(listOf(SettingsPage.QUICK_ACTIONS), sectionsFor("J3.JSON", SETTING_ENTRIES))
     assertEquals(listOf(SettingsPage.KEYS), sectionsFor("keym", SETTING_ENTRIES))
+    assertEquals(listOf(SettingsPage.PLUGINS), sectionsFor("marketplace", SETTING_ENTRIES))
     assertEquals(emptyList<SettingsPage>(), sectionsFor("zzz", SETTING_ENTRIES))
   }
 
