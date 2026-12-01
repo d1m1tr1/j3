@@ -91,7 +91,8 @@ internal class AttentionService(private val scope: CoroutineScope) {
       windows.remove(project)
     }
     pending?.let { threadId ->
-      if (shows(project, threadId)) {
+      scope.launch(Dispatchers.IO) {
+        if (!shows(project, threadId)) return@launch
         pending = null
         ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) project.service<ThreadsController>().actions.open(threadId) }, project.disposed)
       }
@@ -179,30 +180,40 @@ internal class AttentionService(private val scope: CoroutineScope) {
     if (settings.sound) Toolkit.getDefaultToolkit().beep()
   }
 
-  /** Whether [project]'s window shows the thread [threadId] ([j3.workspaces.shownIn]). */
-  private fun shows(project: Project, threadId: String): Boolean {
-    val workspaces = j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list()
+  /** Whether [project]'s window shows a thread of [threadProject] among [workspaces] ([j3.workspaces.shownIn]). Reads nothing. */
+  private fun shows(project: Project, threadProject: String?, workspaces: List<j3.workspaces.Workspace>): Boolean {
     val id = j3.workspace.J3Workspace.workspaceIdOf(project) ?: return false
     val workspace = workspaces.firstOrNull { it.id == id } ?: return false
-    return j3.workspaces.shownIn(sessions.store.get(threadId)?.projectPath, workspace, workspaces)
+    return j3.workspaces.shownIn(threadProject, workspace, workspaces)
   }
+
+  /** [shows], reading the workspaces and the thread. Off the UI thread. */
+  private fun shows(project: Project, threadId: String): Boolean =
+    shows(project, sessions.store.get(threadId)?.projectPath, j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list())
 
   /**
    * Opens the thread where [openThreadIn] says: the front j3 window that shows it, else the open one used last that
-   * does, else the workspace used last that shows it. Runs on the UI thread.
+   * does, else the workspace used last that shows it. The workspaces are read off the UI thread.
    */
   private fun open(threadId: String) {
     val open = windows.keys.filter { !it.isDisposed }
     val front = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project
-    val seen = open.map { AttentionWindow(it.locationHash, it == front, windows[it] ?: 0, shows(it, threadId)) }
-    when (val where = openThreadIn(seen, sessions.store.get(threadId)?.projectPath, j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list())) {
-      is OpenThreadIn.Window -> open.firstOrNull { it.locationHash == where.key }?.let { project ->
-        project.service<ThreadsController>().actions.open(threadId)
-        ProjectUtil.focusProjectWindow(project, true)
-      }
-      is OpenThreadIn.Workspace -> {
-        pending = threadId
-        j3.workspace.J3Workspace.openWorkspace(where.id)
+    scope.launch(Dispatchers.IO) {
+      val workspaces = j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list()
+      val threadProject = sessions.store.get(threadId)?.projectPath
+      val seen = open.map { AttentionWindow(it.locationHash, it == front, windows[it] ?: 0, shows(it, threadProject, workspaces)) }
+      val where = openThreadIn(seen, threadProject, workspaces)
+      withContext(Dispatchers.EDT) {
+        when (where) {
+          is OpenThreadIn.Window -> open.firstOrNull { it.locationHash == where.key && !it.isDisposed }?.let { project ->
+            project.service<ThreadsController>().actions.open(threadId)
+            ProjectUtil.focusProjectWindow(project, true)
+          }
+          is OpenThreadIn.Workspace -> {
+            pending = threadId
+            j3.workspace.J3Workspace.openWorkspace(where.id)
+          }
+        }
       }
     }
   }

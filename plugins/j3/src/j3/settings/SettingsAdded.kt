@@ -70,7 +70,7 @@ fun awaitEnd(running: () -> Boolean, timeoutMs: Long, stepMs: Long): Boolean {
 }
 
 /** The logger the platform writes the start of a terminal to: its words, its folder and its environment. */
-const val TERMINAL_START_LOGGER: String = "#org.jetbrains.plugins.terminal.LocalTerminalDirectRunner"
+val TERMINAL_START_LOGGER: String = "#" + org.jetbrains.plugins.terminal.LocalTerminalDirectRunner::class.java.name
 
 /** Held: the log keeps a logger's level only while someone holds the logger. */
 private var quietLogger: java.util.logging.Logger? = null

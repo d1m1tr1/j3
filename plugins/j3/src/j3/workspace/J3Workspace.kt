@@ -38,6 +38,8 @@ object J3Workspace {
 
   /** Opens the window of the workspace [id], or brings it to the front. */
   fun openWorkspace(@Suppress("UNUSED_PARAMETER") id: String) {
+    // Threads are watched from the start of the app, before any window: nothing that happens is lost to a late start.
+    j3.attention.AttentionService.getInstance()
     service<J3WorkspaceOpener>().open()
   }
 }
