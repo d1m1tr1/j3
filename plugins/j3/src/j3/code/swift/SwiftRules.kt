@@ -33,6 +33,8 @@ fun swiftModules(packageSwift: String): Map<String, String> {
     val text = word(i)
     if (text.length < 2 || text.length > 400 || text[0] != '"' || text[text.length - 1] != '"') return null
     val inner = text.substring(1, text.length - 1)
+    // Only a string that is the whole value: one that is joined to something (`"a" + b`) is not its first part.
+    if (i + 1 < tokens.size && !punct(i + 1, ',') && !punct(i + 1, ')')) return null
     return if (inner.indexOf('"') >= 0 || inner.indexOf('\\') >= 0) null else inner
   }
   var i = 0
@@ -41,6 +43,7 @@ fun swiftModules(packageSwift: String): Map<String, String> {
       var depth = 0
       var k = i + 2
       var name: String? = null
+      var named = false
       var path: String? = null
       var stated = false
       while (k < tokens.size) {
@@ -49,7 +52,10 @@ fun swiftModules(packageSwift: String): Map<String, String> {
           if (--depth == 0) break
         }
         else if (depth == 1 && tokens[k].kind == TokKind.IDENT && punct(k + 1, ':')) {
-          if (word(k) == "name" && name == null) name = plain(k + 2)
+          if (word(k) == "name" && !named) {
+            named = true
+            name = plain(k + 2)
+          }
           else if (word(k) == "path" && !stated) {
             stated = true
             path = plain(k + 2)
@@ -365,8 +371,16 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val fitting = if (functions && use.labels != null) rivals.filter { fits(use, it) } else rivals
     val conditional = rivals.any { SWIFT_CONDITIONAL in marks(it) }
     if (functions && use.labels != null && fitting.size == 1 && !conditional) return Resolution.Exact(Target(home.root, from, fitting[0]))
-    val shown = fitting.ifEmpty { rivals }
-    return Resolution.Candidates(use.name, shown.map { Target(home.root, from, it) }, shown.size, byName = false, variants = !functions && conditional)
+    val shown = fitting.ifEmpty { rivals }.map { Target(home.root, from, it) }
+    if (!conditional) return Resolution.Candidates(use.name, shown, shown.size, byName = false)
+    // Without the condition the name is what it would be with no local one: a member of the type around it, a name of the modules.
+    val beyond = when (val other = implicit(use)) {
+      is Resolution.Exact -> listOf(other.target)
+      is Resolution.Candidates -> other.targets
+      else -> emptyList()
+    }
+    val all = (shown + beyond).distinctBy { Triple(it.root, it.relative, it.decl.start) }
+    return if (all.size == 1) Resolution.Exact(all[0]) else Resolution.Candidates(use.name, all, all.size, byName = false, variants = beyond.isEmpty() && rivals.all { SWIFT_CONDITIONAL in marks(it) })
   }
 
   private fun unknown(): List<Ref> {
@@ -608,6 +622,20 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
   private fun refOfPath(path: String, ctx: Ctx): TypeRef {
     val parts = path.split('.')
     var found = topVisible(ctx, parts[0]).filter { isType(it.decl.kind) }
+    if (found.isEmpty() && parts.size > 1) {
+      // An extension may name the type with its module before it (`extension Core.Note`).
+      val named = world.byName[parts[0]]
+      if (named != null && ctx.file.symbols.imports.any { it.target == parts[0] }) {
+        val all = ctx.imported.firstOrNull { it.first === named }?.second == true || named === ctx.module
+        var inside = top(named, parts[1]).filter { isType(it.decl.kind) && (all || it.decl.exported) }
+        var walked = parts[1]
+        for (part in parts.drop(2)) {
+          inside = owned(TypeRef(walked, named, emptyList()), part).filter { isType(it.decl.kind) }
+          walked += ".$part"
+        }
+        return TypeRef(parts.drop(1).joinToString("."), named, inside)
+      }
+    }
     if (found.isEmpty()) return TypeRef(path, null, emptyList())
     val module = moduleOf(found[0].file)
     var walked = parts[0]

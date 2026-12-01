@@ -334,7 +334,7 @@ class SwiftRulesTest {
     val branches = mapOf("a.swift" to "struct A { func run() {} }\nstruct B { func run() {} }\nlet value = A()\nfunc demo(flag: Int) {\n#if FLAG\n    let value = A()\n    let only = 1\n#else\n    let value = B()\n#endif\n    print(value, only)\n    value.run()\n" +
                                       "    let flag = flag\n    print(flag)\n}\n#if FLAG\nfunc whole(p: Int) { let inside = p; print(inside) }\n#endif\n")
     val either = click(branches, "a.swift", "print(value, only)", "value") as Resolution.Candidates
-    assertEquals(listOf(6, 9), either.targets.map { it.decl.line }.sorted(), "which branch is built is not known")
+    assertEquals(listOf(3, 6, 9), either.targets.map { it.decl.line }.sorted(), "which branch is built is not known, nor whether one of them always is: the file's own of that name is listed too")
     assertEquals("a.swift:7", place(click(branches, "a.swift", "print(value, only)", "only")), "one branch alone declares it")
     assertTrue(click(branches, "a.swift", "value.run()", "run") !is Resolution.Exact, "of which type it is, is not known")
     assertEquals("a.swift:13", place(click(branches, "a.swift", "print(flag)", "flag")), "a local name over a parameter is the local one")
@@ -354,5 +354,47 @@ class SwiftRulesTest {
   fun `a manifest path that is stated and not read is no default path`() {
     val raw = "let package = Package(name: \"P\", targets: [.target(name: \"Core\", path: #\"/tmp/outside\"#), .target(name: \"Made\", path: \"a\\(b)\"), .target(name: \"Var\", path: folder), .target(name: \"Plain\")])\n"
     assertEquals(mapOf("Plain" to "Sources/Plain"), swiftModules(raw), "a path that is stated and not read is no default path")
+  }
+
+  @Test
+  fun `Codex on 2897e09082 - a local under a condition over another name, a composition with a value, a path put together, local functions in two blocks, an extension named with its module`() {
+    val over = mapOf("a.swift" to "struct A { func run() {} }\nstruct B { func run() {} }\nlet top = A()\nfunc demo(_ value: A) {\n#if FLAG\n    let value = B()\n    let top = B()\n    let lone = B()\n#elseif OTHER\n    print(lone)\n#endif\n    print(value)\n    value.run()\n    print(top)\n    lone.run()\n}\n")
+    assertEquals(listOf(4, 6), (click(over, "a.swift", "print(value)", "value") as Resolution.Candidates).targets.map { it.decl.line }.sorted(), "without the flag it is the parameter")
+    assertTrue(click(over, "a.swift", "value.run()", "run") !is Resolution.Exact)
+    assertEquals(listOf(3, 7), (click(over, "a.swift", "print(top)", "top") as Resolution.Candidates).targets.map { it.decl.line }.sorted(), "without the flag it is the file's")
+    assertEquals("a.swift:8", place(click(over, "a.swift", "print(lone)", "lone")), "nothing else is called so")
+  }
+
+  @Test
+  fun `a type that is stated and not read is not replaced by the value's`() {
+    val composed = mapOf("a.swift" to "protocol P {}\nprotocol Q {}\nextension P { var tag: Int { 1 } }\nstruct S: P, Q { var tag: String { \"S\" } }\nfunc demo() {\n    let value: any P & Q = S()\n    print(value.tag)\n    let plain: S = S()\n    print(plain.tag)\n}\n")
+    assertTrue(click(composed, "a.swift", "value.tag", "tag") !is Resolution.Exact, "a type that is stated and not read is not replaced by the value's")
+    assertEquals("a.swift:4", place(click(composed, "a.swift", "plain.tag", "tag")))
+  }
+
+  @Test
+  fun `a manifest value put together is not its first part`() {
+    val joined = "let package = Package(name: \"P\", targets: [.target(name: \"Core\", path: \"Sources/Decoy\" + \"Suffix\"), .target(name: \"A\" + \"B\"), .target(name: \"Last\", path: \"L\")])\n"
+    assertEquals(mapOf("Last" to "L"), swiftModules(joined), "a value put together is not its first part")
+  }
+
+  @Test
+  fun `local functions of one name in two blocks are each their block's`() {
+    val blocks = mapOf("a.swift" to "func demo() {\n    func work() {}\n    do {\n        func work() {}\n        work()\n    }\n    work()\n}\n")
+    assertEquals("a.swift:4", place(click(blocks, "a.swift", "work()\n    }", "work")), "the inner block's own")
+    assertEquals("a.swift:2", place(click(blocks, "a.swift", "work()\n}", "work")))
+  }
+
+  @Test
+  fun `an extension named with its module is the module's type`() {
+    val qualified = mapOf(
+      "Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"Core\"), .target(name: \"App\")])\n",
+      "Sources/Core/S.swift" to "public struct S {\n    public var v = 1\n    public struct In {}\n}\n",
+      "Sources/App/e.swift" to "import Core\n\nextension Core.S {\n    func inspect() { _ = self; _ = self.v }\n}\nextension Core.S.In {\n    func deep() { _ = self }\n}\nextension Core.Nope {\n    func none() { _ = self }\n}\n",
+    )
+    assertEquals("Sources/Core/S.swift:1", place(click(qualified, "Sources/App/e.swift", "{ _ = self; _", "self")))
+    assertEquals("Sources/Core/S.swift:2", place(click(qualified, "Sources/App/e.swift", "self.v }", "v")))
+    assertEquals("Sources/Core/S.swift:3", place(click(qualified, "Sources/App/e.swift", "func deep() { _ = self }", "self")))
+    assertTrue(click(qualified, "Sources/App/e.swift", "func none() { _ = self }", "self") !is Resolution.Exact)
   }
 }

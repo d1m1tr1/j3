@@ -924,12 +924,14 @@ private class SwiftFile(private val text: String) {
       }
       else return
       var type: String? = null
-      if (p(j, ':')) {
+      val stated = p(j, ':')
+      if (stated) {
         type = statedType(j + 1)
         j = typeEnd(j + 1)
       }
       if (p(j, '=')) {
-        if (type == null && nameAt >= 0) type = valueType(j + 1)
+        // A type that is stated and not read (a composition, a function's) is not replaced by what the value is made by.
+        if (type == null && nameAt >= 0 && !stated) type = valueType(j + 1)
         // Past the value, to the comma that brings the next name.
         var m = j + 1
         var steps = 0

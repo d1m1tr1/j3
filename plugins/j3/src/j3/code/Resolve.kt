@@ -87,7 +87,8 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   // In Swift a name of the file level is one of all the module's of that name, told apart by their argument labels: the rules say which.
   if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
   // And a local one that stands beside another with nothing here to choose by is the rules' too.
-  if (best != null && symbols.lang == Lang.SWIFT && swiftRivalsOf(symbols, use, best).isNotEmpty()) return null
+  // One under a build condition may not be there at all: what the name is without it, the rules look for.
+  if (best != null && symbols.lang == Lang.SWIFT && (underCondition(best) || swiftRivalsOf(symbols, use, best).isNotEmpty())) return null
   return best
 }
 
@@ -105,8 +106,9 @@ private fun underCondition(decl: Decl): Boolean {
 
 /**
  * The other local declarations of a Swift file that a use may mean as well as [best], the one its scopes give: local
- * functions of the same name (told apart by the labels of the call, which the scopes do not read), and a name
- * declared again in another branch of a build condition in the same block.
+ * functions of the same name in the same block (told apart by the labels of the call, which the scopes do not
+ * read), and, where [best] stands under a build condition, every other local name it would hide: without the
+ * condition that one is meant.
  */
 private fun swiftRivalsOf(symbols: FileSymbols, use: Use, best: Decl): List<Decl> {
   val scope = best.scope ?: return emptyList()
@@ -116,7 +118,7 @@ private fun swiftRivalsOf(symbols: FileSymbols, use: Use, best: Decl): List<Decl
   for (decl in symbols.decls) {
     val other = decl.scope ?: continue
     if (decl.name != use.name || decl.owner != null || decl.start == best.start || use.start !in other) continue
-    val rival = (best.kind == SymbolKind.FUNCTION && decl.kind == SymbolKind.FUNCTION) || (conditional && underCondition(decl) && other.last == scope.last)
+    val rival = conditional || (best.kind == SymbolKind.FUNCTION && decl.kind == SymbolKind.FUNCTION && other.last == scope.last)
     if (rival) (out ?: ArrayList<Decl>().also { out = it }) += decl
   }
   return out ?: emptyList()
@@ -124,7 +126,8 @@ private fun swiftRivalsOf(symbols: FileSymbols, use: Use, best: Decl): List<Decl
 
 /**
  * For Swift's rules: the local declarations a plain use may mean where the file's scopes hold more than one with
- * nothing to choose by, the one the scopes give among them; empty where the scopes answer alone or not at all.
+ * nothing to choose by, the one the scopes give among them, and one alone that stands under a build condition; empty
+ * where the scopes answer alone or not at all.
  */
 internal fun swiftLocalRivals(symbols: FileSymbols, use: Use): List<Decl> {
   if (use.member || symbols.lang != Lang.SWIFT) return emptyList()
@@ -137,7 +140,7 @@ internal fun swiftLocalRivals(symbols: FileSymbols, use: Use): List<Decl> {
   }
   if (best == null) return emptyList()
   val rivals = swiftRivalsOf(symbols, use, best)
-  return if (rivals.isEmpty()) emptyList() else (rivals + best).sortedBy { it.start }
+  return if (rivals.isEmpty() && !underCondition(best)) emptyList() else (rivals + best).sortedBy { it.start }
 }
 
 private fun width(scope: IntRange?): Long = if (scope == null) Long.MAX_VALUE else scope.last.toLong() - scope.first
