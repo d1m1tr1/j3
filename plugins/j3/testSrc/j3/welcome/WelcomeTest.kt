@@ -24,6 +24,7 @@ class WelcomeTest {
   fun `signing in is the agent's own command, and j3 knows none for an agent the user added`() {
     assertEquals("claude", signInOf("claude")?.command)
     assertEquals("codex login", signInOf("codex")?.command)
+    assertEquals("agy acp --login", signInOf("antigravity")?.command)
     assertNull(signInOf("custom:mine"))
     assertNull(signInOf("replay"))
   }
@@ -36,13 +37,24 @@ class WelcomeTest {
     assertEquals(listOf(WelcomeAction.USE), welcomeActions("codex", known(true, true)))
     assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("codex", known(true, false)))
     assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("claude", known(true, null)))
-    // Not found: there is nothing to sign in to yet.
-    assertEquals(listOf(WelcomeAction.USE), welcomeActions("claude", known(false, null)))
+    // Not found: there is nothing to sign in to yet, and nothing to use: the vendor's page says how to install it.
+    assertEquals(listOf(WelcomeAction.INSTALL), welcomeActions("claude", known(false, null)))
+    assertEquals(listOf(WelcomeAction.INSTALL), welcomeActions("antigravity", known(false, null)))
+    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("antigravity", known(true, false)))
     assertEquals(listOf(WelcomeAction.USE), welcomeActions("custom:mine", known(true, null)))
   }
 
   @Test
   fun `the page lists the user's agents and not the one that plays recorded turns`() {
     assertEquals(listOf("claude" to "Claude Code", "custom:a" to "A"), welcomeAgents(listOf("claude" to "Claude Code", "replay" to "Replay", "custom:a" to "A")))
+  }
+
+  @Test
+  fun `AG1 - Antigravity's row has its letter mark, its program, its page and its sign-in`() {
+    assertEquals(j3.settings.AgentMark("A", 0x3A2436, 0xD571B5), j3.settings.agentMark("antigravity", "Antigravity"))
+    assertEquals("agy", j3.settings.cliName("antigravity"))
+    assertEquals("https://antigravity.google/docs/install?tab=cli", j3.settings.installPage("antigravity"))
+    assertEquals(listOf("agy", "acp", "--login"), j3.settings.signInArgv("antigravity", null))
+    assertEquals("How to install", WelcomeAction.INSTALL.label)
   }
 }

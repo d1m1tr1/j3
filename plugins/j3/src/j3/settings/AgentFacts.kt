@@ -21,6 +21,7 @@ data class CliInfo(val path: String?, val version: String?, val located: Boolean
 fun cliName(agentId: String): String? = when (agentId) {
   "claude" -> "claude"
   "codex" -> "codex"
+  "antigravity" -> "agy"
   else -> null
 }
 
@@ -95,6 +96,8 @@ data class AgentMark(val letter: String, val back: Long, val fore: Long)
 fun agentMark(id: String, name: String): AgentMark = when (id) {
   "claude" -> AgentMark("C", 0x3A2A22, 0xE8A25C)
   "codex" -> AgentMark("X", 0x22303A, 0x8FC4E8)
+  // The catalogue's colour on a dark ground, as Claude's and Codex's marks are drawn.
+  "antigravity" -> AgentMark("A", 0x3A2436, 0xD571B5)
   else -> AgentMark(name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", 0x2B2D30, 0xB4B8BF)
 }
 
@@ -147,7 +150,7 @@ fun customRowFacts(command: List<String>, problem: String?): AgentRowFacts =
 fun installPage(agentId: String): String? = when (agentId) {
   "claude" -> "https://code.claude.com/docs"
   "codex" -> "https://github.com/openai/codex#readme"
-  else -> null
+  else -> j3.agents.AGENT_CATALOG.firstOrNull { it.id == agentId && !it.builtIn }?.installUrl?.takeIf { it.isNotEmpty() }
 }
 
 /**

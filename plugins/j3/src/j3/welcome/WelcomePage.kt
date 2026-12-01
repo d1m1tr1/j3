@@ -69,6 +69,7 @@ class WelcomeService {
 /** What the welcome page can do. */
 internal class WelcomeActions(
   val use: (agentId: String) -> Unit, val signIn: (agentId: String) -> Unit, val addAgent: () -> Unit,
+  val install: (agentId: String) -> Unit,
   val addProject: () -> Unit, val startWithoutProject: () -> Unit,
 )
 
@@ -87,6 +88,13 @@ private fun WelcomeRow(row: WelcomeAgentRow, buttons: @Composable () -> Unit) {
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
       Box(Modifier.size(8.dp).background(dot, androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = row.dot.meaning })
+      // j3's own letter mark of the agent, as Settings › Agents draws it: no vendor's logo.
+      if (row.id != "custom") {
+        val mark = j3.settings.agentMark(row.id, row.name)
+        Box(Modifier.size(18.dp).background(androidx.compose.ui.graphics.Color(0xFF000000 or mark.back), RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+          Text(mark.letter, color = androidx.compose.ui.graphics.Color(0xFF000000 or mark.fore), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+      }
       Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
       buttons()
     }
@@ -112,6 +120,7 @@ internal fun WelcomeCard(rows: List<Pair<WelcomeAgentRow, List<WelcomeAction>>>,
               when {
                 action == WelcomeAction.USE && usedAgent == row.id -> Text("New threads use it", color = colors.text.info)
                 action == WelcomeAction.USE -> OutlinedButton(onClick = { actions.use(row.id) }) { Text(action.label) }
+                action == WelcomeAction.INSTALL -> OutlinedButton(onClick = { actions.install(row.id) }) { Text(action.label) }
                 else -> OutlinedButton(onClick = { actions.signIn(row.id) }) { Text(action.label) }
               }
             }
@@ -166,6 +175,7 @@ private fun EmptyArea(project: Project) {
             use = { id -> settings.change { it.copy(defaults = j3.settings.withAgent(it.defaults, id, AgentDefinitions.byId(id)?.modes)) } },
             signIn = { id -> signInOf(id)?.let { signInNote = it.note; j3.settings.SignInTerminal.open(project, null, id, AgentDefinitions.byId(id)?.name ?: id) } },
             addAgent = { showJ3Settings(project, SettingsPage.AGENTS) },
+            install = { id -> j3.settings.installPage(id)?.let { com.intellij.ide.BrowserUtil.browse(it) } },
             addProject = { leave(); controller.addProject() },
             startWithoutProject = { leave(); controller.actions.startWithoutProject() },
           ),

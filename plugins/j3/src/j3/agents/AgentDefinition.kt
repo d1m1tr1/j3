@@ -244,7 +244,25 @@ object AgentDefinitions {
     }
   }
 
-  private val builtIn = listOf(claude, codex, replay)
+  /**
+   * Antigravity, by its catalogue entry ([AGENT_CATALOG]: `agy acp`, sign-in `agy acp --login`). It is checked by a
+   * handshake as Codex is, and started as an agent the user added is: its modes come from its session.
+   */
+  val antigravity: AgentDefinition = run {
+    val entry = AGENT_CATALOG.first { it.id == "antigravity" }
+    val command = entry.commands.first()
+    val started = customDefinition(j3.settings.CustomAgent(entry.id, entry.name, command), { envFor(entry.id) })
+    AgentDefinition(
+      entry.id, entry.name, learnsModes = true,
+      probe = ProbeWay.Handshake(
+        { probeEnvFor(entry.id) }, "${entry.name} was not found on your PATH.",
+        { env -> resolveCommand(command.first(), env["PATH"])?.let { listOf(it) + command.drop(1) } },
+      ),
+      connect = started.connect,
+    )
+  }
+
+  private val builtIn = listOf(claude, codex, antigravity, replay)
 
   @Volatile
   private var merged: List<AgentDefinition> = builtIn

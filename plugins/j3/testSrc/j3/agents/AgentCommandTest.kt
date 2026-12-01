@@ -85,7 +85,7 @@ class AgentCommandTest {
       ),
       AgentDefinitions.codex.modeIds,
     )
-    assertEquals(listOf("claude", "codex", "replay"), AgentDefinitions.all().map { it.id })
+    assertEquals(listOf("claude", "codex", "antigravity", "replay"), AgentDefinitions.all().map { it.id })
     assertEquals("Codex", AgentDefinitions.byId("codex")?.name)
   }
   /** The adapter as npx leaves it in [cache] once it has fetched it whole. */
@@ -132,5 +132,20 @@ class AgentCommandTest {
     // The cache of npm is the home's `.npm` when nothing else is said.
     assertEquals(Path.of("/Users/me/.npm"), npmCache(mapOf("HOME" to "/Users/me")))
     assertNull(npmCache(emptyMap()))
+  }
+
+  @Test
+  fun `AG1 - Antigravity is an agent like Codex - its catalogue command, checked by a handshake, found on the agents' PATH`(@TempDir dir: Path) = kotlinx.coroutines.runBlocking {
+    val agy = AgentDefinitions.byId("antigravity")
+    assertEquals("Antigravity", agy?.name)
+    val way = agy!!.probe as ProbeWay.Handshake
+    val bin = dir.resolve("bin")
+    val program = program(bin, "agy")
+    assertEquals(listOf(program.toString(), "acp"), way.command(mapOf("PATH" to bin.toString())))
+    assertNull(way.command(mapOf("PATH" to dir.resolve("none").toString())))
+    assertEquals("Antigravity was not found on your PATH.", way.missing)
+    // Its modes come from its session, as for an agent the user added; it is no agent of the user's.
+    assertEquals(true, agy.learnsModes)
+    assertNull(agy.custom)
   }
 }
