@@ -177,4 +177,70 @@ class ToolServerTest {
       assertTrue(reply.containsKey("error"))
     }
   }
+
+  @Test
+  fun `closing a thread's socket stops a call that waits in the host`() {
+    val waiting = java.util.concurrent.CountDownLatch(1)
+    val stopped = java.util.concurrent.CompletableFuture<Boolean>()
+    val slow = object : TalkHost by host {
+      override fun send(from: ThreadFacts, to: ThreadFacts, text: String): String {
+        waiting.countDown()
+        try {
+          Thread.sleep(30_000)
+          stopped.complete(false)
+        }
+        catch (e: InterruptedException) {
+          stopped.complete(true)
+          throw e
+        }
+        return "Delivered."
+      }
+    }
+    val server = ToolServer(home, slow)
+    try {
+      val path = server.open("a")
+      Client(path).use { client ->
+        client.tell(call(1, TOOL_SEND, """{"to":"b","text":"x"}"""))
+        assertTrue(waiting.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        server.close("a")
+        assertTrue(stopped.get(10, java.util.concurrent.TimeUnit.SECONDS))
+      }
+    }
+    finally {
+      server.close()
+    }
+  }
+
+  @Test
+  fun `opens and closes of one thread's socket at once leave one socket or none`() {
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+    try {
+      repeat(5) {
+        val go = java.util.concurrent.CountDownLatch(1)
+        val tasks = List(16) { i -> pool.submit { go.await(); if (i % 2 == 0) runCatching { server.open("a") } else server.close("a") } }
+        go.countDown()
+        tasks.forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+        server.close("a")
+        assertThrows<IOException> { Client(talkSocket(home, "a")).close() }
+      }
+    }
+    finally {
+      pool.shutdownNow()
+    }
+  }
+
+  @Test
+  fun `more connections than the limit are closed at once`() {
+    val path = server.open("a")
+    val clients = List(CONNECTIONS_MAX) { Client(path) }
+    try {
+      clients.last().ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""")
+      Client(path).use { extra ->
+        assertThrows<Exception> { extra.ask("""{"jsonrpc":"2.0","id":2,"method":"ping"}""") }
+      }
+    }
+    finally {
+      clients.forEach { it.close() }
+    }
+  }
 }

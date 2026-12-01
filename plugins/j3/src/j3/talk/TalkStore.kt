@@ -96,7 +96,10 @@ class TalkStore(private val file: Path = talkFile()) {
     if ((now[project] ?: Level.OFF) == level) return@synchronized true
     val next = if (level == Level.OFF) now - project else now + (project to level)
     if (next.size > PROJECTS_MAX) return@synchronized false
-    write(levelsJson(next))
+    val text = levelsJson(next)
+    // What could not be read back is not written.
+    if (text.toByteArray(StandardCharsets.UTF_8).size > FILE_MAX) return@synchronized false
+    write(text)
   }
 
   private fun write(text: String): Boolean {

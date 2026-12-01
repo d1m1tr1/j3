@@ -44,4 +44,16 @@ class TalkStoreTest {
     assertFalse(store.setLevel("", Level.ALLOWED))
     assertFalse(store.setLevel("/a\nb", Level.ALLOWED))
   }
+
+  @Test
+  fun `a level that would make the file too big to read is not kept, and the file stays readable`() = withTempHome {
+    val store = TalkStore()
+    var refused = false
+    for (i in 0 until 200) {
+      if (!store.setLevel("/" + "\u20ac".repeat(4_000) + i, Level.ALLOWED)) { refused = true; break }
+    }
+    assertTrue(refused)
+    assertTrue(store.readable())
+    assertTrue(Files.size(talkFile()) <= 1 shl 20)
+  }
 }

@@ -45,7 +45,10 @@ interface TalkHost {
   /** Every thread as it is now. */
   fun all(): List<ThreadFacts>
 
-  /** The reply to [from]'s message [text] for [to]: delivered, queued, refused, paused. May wait for the user's answer. */
+  /**
+   * The reply to [from]'s message [text] for [to]: delivered, queued, refused, paused. May wait for the user's
+   * answer; it is then interrupted when the sender's socket closes, and must deliver nothing after that.
+   */
   fun send(from: ThreadFacts, to: ThreadFacts, text: String): String
 
   /** [of]'s last [last] messages as `readThread` gives them. */
@@ -69,6 +72,12 @@ private const val SOCKET_PATH_MAX = 103
 
 /** The longest line that is read; a longer one ends the connection. A message of 20,000 characters, escaped, fits. */
 internal const val LINE_MAX = 256 * 1024
+
+/** The most connections a thread's socket serves at once; one more is closed at once. */
+internal const val CONNECTIONS_MAX = 8
+
+/** The reply to a call that came in as the thread's socket closed. */
+private const val CLOSED = "This thread's tools are closed."
 
 private const val PROTOCOL = "2025-06-18"
 
@@ -114,7 +123,7 @@ private fun toolResult(text: String, isError: Boolean): JsonObject = buildJsonOb
  * The reply line to one [line] of thread [threadId], or null for none (a notification). The thread's facts and the
  * others' are asked of [host] at each call.
  */
-internal fun answerLine(line: String, threadId: String, host: TalkHost): String? {
+internal fun answerLine(line: String, threadId: String, host: TalkHost, stillOpen: () -> Boolean = { true }): String? {
   val message = try { JSON.parseToJsonElement(line) } catch (_: Exception) { return error(JsonNull, -32700, "Parse error") }
   if (message !is JsonObject) return error(JsonNull, -32600, "Invalid Request")
   val id = message["id"]
@@ -138,20 +147,20 @@ internal fun answerLine(line: String, threadId: String, host: TalkHost): String?
     "tools/call" -> {
       val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return error(id, -32602, "Invalid params")
       val arguments = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
-      reply(id, call(name, arguments, threadId, host))
+      reply(id, call(name, arguments, threadId, host, stillOpen))
     }
     else -> error(id, -32601, "Method not found")
   }
 }
 
-private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost): JsonObject {
+private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, stillOpen: () -> Boolean): JsonObject {
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
     when (val answer = toolAnswer(name, arguments, self, host.all())) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)
-      is ToolReply.Send -> toolResult(host.send(self, answer.to, answer.text), false)
-      is ToolReply.Read -> toolResult(host.read(answer.of, answer.last), false)
+      is ToolReply.Send -> if (stillOpen()) toolResult(host.send(self, answer.to, answer.text), false) else toolResult(CLOSED, true)
+      is ToolReply.Read -> if (stillOpen()) toolResult(host.read(answer.of, answer.last), false) else toolResult(CLOSED, true)
     }
   }
   catch (e: InterruptedException) {
@@ -182,9 +191,16 @@ private class TooLong : IOException("line too long")
  * for the UI thread: it touches files.
  */
 class ToolServer(private val home: Path, private val host: TalkHost) : AutoCloseable {
-  private class Open(val path: Path, val server: ServerSocketChannel, val clients: MutableSet<SocketChannel>)
+  private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel) {
+    /** The connections being served, each with the thread that serves it. */
+    val clients: MutableMap<SocketChannel, Thread> = ConcurrentHashMap()
+    @Volatile var closed = false
+  }
 
   private val open = ConcurrentHashMap<String, Open>()
+
+  /** Opening and closing are one step each: a socket is never bound but not known, nor known but closed. */
+  private val lock = Any()
 
   /** The run folder, made when missing and kept to its user only. Refused when it is not a plain folder. */
   private fun folder(): Path {
@@ -204,7 +220,7 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
    * Opens the socket of thread [threadId] and answers on it; its path. An earlier socket of the thread is closed
    * first. Throws for an id that cannot name a socket, a path too long for one, or a run folder that is wrong.
    */
-  fun open(threadId: String): Path {
+  fun open(threadId: String): Path = synchronized(lock) {
     require(SOCKET_ID.matches(threadId)) { "not a thread id" }
     folder()
     val path = talkSocket(home, threadId)
@@ -221,30 +237,34 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
       server.close()
       throw e
     }
-    val opened = Open(path, server, ConcurrentHashMap.newKeySet())
+    val opened = Open(threadId, path, server)
     open[threadId] = opened
-    val accepting = Thread({ accept(threadId, opened) }, "j3-talk-$threadId")
+    val accepting = Thread({ accept(opened) }, "j3-talk-$threadId")
     accepting.isDaemon = true
     accepting.start()
-    return path
+    path
   }
 
-  private fun accept(threadId: String, opened: Open) {
+  private fun accept(opened: Open) {
     while (true) {
       val client = try { opened.server.accept() } catch (_: IOException) { return }
-      opened.clients += client
-      // Closed meanwhile: the client is not served.
-      if (open[threadId] !== opened) {
-        runCatching { client.close() }
-        return
+      synchronized(opened) {
+        // Closed meanwhile, or as many served as may be: the client is not served.
+        if (opened.closed || opened.clients.size >= CONNECTIONS_MAX) {
+          runCatching { client.close() }
+        }
+        else {
+          val serving = Thread({ serve(opened, client) }, "j3-talk-call")
+          serving.isDaemon = true
+          opened.clients[client] = serving
+          serving.start()
+        }
       }
-      val serving = Thread({ serve(threadId, opened, client) }, "j3-talk-call-$threadId")
-      serving.isDaemon = true
-      serving.start()
     }
   }
 
-  private fun serve(threadId: String, opened: Open, client: SocketChannel) {
+  private fun serve(opened: Open, client: SocketChannel) {
+    val threadId = opened.threadId
     try {
       val input = Channels.newInputStream(client).buffered()
       val output = Channels.newOutputStream(client)
@@ -256,13 +276,15 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
         } ?: return
         if (line.isBlank()) continue
         // Answered only while the thread's socket is open.
-        if (open[threadId] !== opened) return
-        val answer = answerLine(line, threadId, host) ?: continue
+        if (opened.closed) return
+        val answer = answerLine(line, threadId, host) { !opened.closed } ?: continue
         output.write((answer + "\n").toByteArray(Charsets.UTF_8))
         output.flush()
       }
     }
     catch (_: IOException) {
+    }
+    catch (_: InterruptedException) {
     }
     catch (e: Exception) {
       LOG.warn("A talk connection ended: ${e.javaClass.simpleName}")
@@ -277,10 +299,15 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
   fun isOpen(threadId: String): Boolean = open.containsKey(threadId)
 
   /** Closes thread [threadId]'s socket and its connections, and removes the socket. Nothing happens when none is open. */
-  fun close(threadId: String) {
+  fun close(threadId: String): Unit = synchronized(lock) {
     val opened = open.remove(threadId) ?: return
+    synchronized(opened) { opened.closed = true }
     runCatching { opened.server.close() }
-    for (client in opened.clients.toList()) runCatching { client.close() }
+    // A call that waits in the host (an approval asked of the user) is stopped: nothing is delivered after the close.
+    for ((client, serving) in opened.clients.entries.toList()) {
+      serving.interrupt()
+      runCatching { client.close() }
+    }
     runCatching { Files.deleteIfExists(opened.path) }
   }
 
