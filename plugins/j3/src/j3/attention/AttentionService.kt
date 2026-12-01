@@ -38,11 +38,13 @@ private val LOG = logger<AttentionService>()
 data class AttentionDelivery(val event: AttentionEvent, val channel: AttentionChannel?)
 
 /**
- * Tells the user about threads that need them: a notification for each event, and the count on the Dock icon.
- * It starts with the j3 window and knows the threads as they are then, so nothing from before is told.
+ * Tells the user about threads that need them: a notification for each event, and the count on the Dock icon. The
+ * app's one, over every open j3 window: one tracker, one notification per event, one badge, and events keep being
+ * told while no j3 window is open. It starts with the first j3 window and knows the threads as they are then, so
+ * nothing from before is told. "In front" is the thread in front of any open j3 window ([watch]).
  */
-@Service(Service.Level.PROJECT)
-internal class AttentionService(private val project: Project, private val scope: CoroutineScope) {
+@Service(Service.Level.APP)
+internal class AttentionService(private val scope: CoroutineScope) {
   // Everything the coroutines started in `init` use is declared above it.
   private val sessions = ThreadSessions.getInstance()
   private val tracker = AttentionTracker(sessions.store.list())
@@ -65,10 +67,40 @@ internal class AttentionService(private val project: Project, private val scope:
   /** The last events and where each went, oldest first. For looking at from a dev command. */
   val delivered: StateFlow<List<AttentionDelivery>> = _delivered
 
+  /** The j3 windows open now, each with when it was last in front. */
+  private val windows = java.util.concurrent.ConcurrentHashMap<Project, Long>()
+
+  /** A thread `Open thread` asked for while no window showed it: opened by the first window that does. */
+  @Volatile
+  private var pending: String? = null
+
+  /** The thread in front of each open j3 window. */
+  private fun visible(): Set<String> = windows.keys.filter { !it.isDisposed }.mapNotNull { it.service<ThreadPanelController>().visible.value }.toSet()
+
+  /**
+   * Takes [project]'s window into account while it is open: the thread in front of it is seen; a thread asked for
+   * while no window showed it is opened there.
+   */
+  fun watch(project: Project) {
+    windows[project] = System.currentTimeMillis()
+    val job = scope.launch {
+      project.service<ThreadPanelController>().visible.collect { nudge.update { it + 1 } }
+    }
+    com.intellij.openapi.util.Disposer.register(project) {
+      job.cancel()
+      windows.remove(project)
+    }
+    pending?.let { threadId ->
+      if (shows(project, threadId)) {
+        pending = null
+        ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) project.service<ThreadsController>().actions.open(threadId) }, project.disposed)
+      }
+    }
+  }
+
   init {
     scope.launch(Dispatchers.IO) {
-      val visible = project.service<ThreadPanelController>().visible
-      combine(sessions.store.revision, visible, nudge) { _, _, _ -> }.collect {
+      combine(sessions.store.revision, nudge) { _, _ -> }.collect {
         try {
           look()
         }
@@ -91,7 +123,10 @@ internal class AttentionService(private val project: Project, private val scope:
       // The platform ignores a badge while the app is active and clears it on activation. The count is set again
       // once the app is no longer active. `applicationDeactivated` is too early: the app still counts as active in it.
       // Coming back to j3 and leaving it both count as having seen the thread in front up to now.
-      override fun applicationActivated(ideFrame: IdeFrame) = sawVisible()
+      override fun applicationActivated(ideFrame: IdeFrame) {
+        ideFrame.project?.let { if (windows.containsKey(it)) windows[it] = System.currentTimeMillis() }
+        sawVisible()
+      }
 
       override fun applicationDeactivated(ideFrame: IdeFrame) = sawVisible()
 
@@ -103,11 +138,12 @@ internal class AttentionService(private val project: Project, private val scope:
   }
 
   private fun sawVisible() {
-    val visible = project.service<ThreadPanelController>().visible.value ?: return
+    val visible = visible()
+    if (visible.isEmpty()) return
     // The store writes the thread's file.
     scope.launch(Dispatchers.IO) {
-      // Only if it is still in front when this runs: a tab left meanwhile may have made the thread unread.
-      sessions.store.markRead(visible) { project.service<ThreadPanelController>().visible.value == visible }
+      // Only if it is still in front of a window when this runs: a tab left meanwhile may have made the thread unread.
+      for (id in visible) sessions.store.markRead(id) { id in visible() }
       nudge.update { it + 1 }
     }
   }
@@ -115,14 +151,14 @@ internal class AttentionService(private val project: Project, private val scope:
   private suspend fun look() {
     val store = sessions.store
     val threads = store.list()
-    val visible = project.service<ThreadPanelController>().visible.value
+    val visible = visible()
     val now = System.currentTimeMillis()
     val events = tracker.changed(threads, { openAsks(store.transcript(it.id)) }, now)
     for (event in events) deliver(event, visible)
     showBadge(badgeCount(threads, visible, ApplicationManager.getApplication().isActive, now))
   }
 
-  private suspend fun deliver(event: AttentionEvent, visible: String?) {
+  private suspend fun deliver(event: AttentionEvent, visible: Set<String>) {
     val settings = J3SettingsService.getInstance().loaded()
     val active = ApplicationManager.getApplication().isActive
     val channel = if (shouldNotify(event, visible, active, settings)) attentionChannel(active) else null
@@ -137,17 +173,38 @@ internal class AttentionService(private val project: Project, private val scope:
       AttentionChannel.BALLOON -> NotificationGroupManager.getInstance().getNotificationGroup(GROUP)
         .createNotification(StringUtil.escapeXmlEntities(event.title), StringUtil.escapeXmlEntities(event.text), NotificationType.INFORMATION)
         .addAction(NotificationAction.createSimpleExpiring("Open thread") { open(event.threadId) })
-        .notify(project)
+        .notify(windows.keys.firstOrNull { !it.isDisposed })
       null -> return
     }
     if (settings.sound) Toolkit.getDefaultToolkit().beep()
   }
 
-  /** Brings the j3 window forward on the thread. Runs on the UI thread. */
+  /** Whether [project]'s window shows the thread [threadId] ([j3.workspaces.shownIn]). */
+  private fun shows(project: Project, threadId: String): Boolean {
+    val workspaces = j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list()
+    val id = j3.workspace.J3Workspace.workspaceIdOf(project) ?: return false
+    val workspace = workspaces.firstOrNull { it.id == id } ?: return false
+    return j3.workspaces.shownIn(sessions.store.get(threadId)?.projectPath, workspace, workspaces)
+  }
+
+  /**
+   * Opens the thread where [openThreadIn] says: the front j3 window that shows it, else the open one used last that
+   * does, else the workspace used last that shows it. Runs on the UI thread.
+   */
   private fun open(threadId: String) {
-    if (project.isDisposed) return
-    project.service<ThreadsController>().actions.open(threadId)
-    ProjectUtil.focusProjectWindow(project, true)
+    val open = windows.keys.filter { !it.isDisposed }
+    val front = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project
+    val seen = open.map { AttentionWindow(it.locationHash, it == front, windows[it] ?: 0, shows(it, threadId)) }
+    when (val where = openThreadIn(seen, sessions.store.get(threadId)?.projectPath, j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list())) {
+      is OpenThreadIn.Window -> open.firstOrNull { it.locationHash == where.key }?.let { project ->
+        project.service<ThreadsController>().actions.open(threadId)
+        ProjectUtil.focusProjectWindow(project, true)
+      }
+      is OpenThreadIn.Workspace -> {
+        pending = threadId
+        j3.workspace.J3Workspace.openWorkspace(where.id)
+      }
+    }
   }
 
   private suspend fun showBadge(count: Int) {
@@ -156,13 +213,15 @@ internal class AttentionService(private val project: Project, private val scope:
     if (!again && shownBadge == count) return
     badgeLost = false
     shownBadge = count
-    withContext(Dispatchers.EDT) { AppIcon.getInstance().setErrorBadge(project, if (count == 0) null else count.toString()) }
+    withContext(Dispatchers.EDT) { AppIcon.getInstance().setErrorBadge(windows.keys.firstOrNull { !it.isDisposed }, if (count == 0) null else count.toString()) }
     LOG.info("j3 attention: badge=$count")
   }
 
-  private companion object {
-    const val GROUP = "j3.threads"
-    const val EVERY_MS = 30_000L
-    const val KEPT = 20
+  companion object {
+    fun getInstance(): AttentionService = ApplicationManager.getApplication().getService(AttentionService::class.java)
+
+    private const val GROUP = "j3.threads"
+    private const val EVERY_MS = 30_000L
+    private const val KEPT = 20
   }
 }

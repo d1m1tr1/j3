@@ -32,6 +32,14 @@ object J3Workspace {
     val base = project.basePath ?: return false
     return Path.of(base).normalize() == J3Paths.workspace().normalize()
   }
+
+  /** The id of the workspace whose window [project] is; null for a project that is no workspace's window. */
+  fun workspaceIdOf(project: Project): String? = if (isWorkspace(project)) j3.workspaces.DEFAULT_ID else null
+
+  /** Opens the window of the workspace [id], or brings it to the front. */
+  fun openWorkspace(@Suppress("UNUSED_PARAMETER") id: String) {
+    service<J3WorkspaceOpener>().open()
+  }
 }
 
 /** Opens the workspace when the app starts with nothing else to open. */
@@ -112,8 +120,8 @@ internal class J3WorkspaceOpenedMarker : ProjectActivity {
     // Files are read until the user asks to edit one: j3's rule, and no second question from the platform.
     j3.ui.files.ownWriteRule(project)
     project.service<RootAttacher>().start()
-    // From here on the user is told about threads that need them. What happened before the window opened is not told.
-    project.service<j3.attention.AttentionService>()
+    // From here on the user is told about threads that need them, the thread in front of this window seen as it is.
+    j3.attention.AttentionService.getInstance().watch(project)
     // The tool windows get their places once; after that the user's layout is kept.
     project.service<j3.ui.windows.J3WindowShell>().start()
     project.service<j3.ui.windows.PlanWindowFollow>().start()

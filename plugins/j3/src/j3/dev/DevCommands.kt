@@ -2846,7 +2846,7 @@ internal class DevCommands : ProjectActivity {
    */
   private suspend fun notify(project: Project) {
     val sessions = ThreadSessions.getInstance()
-    val attention = project.service<j3.attention.AttentionService>()
+    val attention = j3.attention.AttentionService.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
     rememberDevThread(thread.id)
     sessions.get(thread.id).start("showcase")

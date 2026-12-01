@@ -124,20 +124,17 @@ fun attentionDetail(thread: J3Thread, items: List<TranscriptItem>): String? = op
 
 /** The number for the Dock icon. While j3 is not active nobody looks at the thread in front, so it counts too. */
 fun badgeCount(threads: List<J3Thread>, visibleThreadId: String?, appActive: Boolean, nowMs: Long = System.currentTimeMillis()): Int =
-  needsYouCount(threads, if (appActive) visibleThreadId else null, nowMs)
+  badgeCount(threads, setOfNotNull(visibleThreadId), appActive, nowMs)
 
 /** Whether an event is shown, given what is in front and the settings. */
-fun shouldNotify(event: AttentionEvent, visibleThreadId: String?, appActive: Boolean, settings: NotifySettings): Boolean {
-  val wanted = when (event.kind) {
-    AttentionKind.APPROVAL, AttentionKind.QUESTION -> settings.approval
-    AttentionKind.FINISHED -> settings.finished
-    AttentionKind.FAILED -> settings.failed
-    AttentionKind.LIMITED -> settings.limited
-  }
-  if (!wanted) return false
-  // The user is looking at this thread right now.
-  if (appActive && event.threadId == visibleThreadId) return settings.whileActive
-  return true
+fun shouldNotify(event: AttentionEvent, visibleThreadId: String?, appActive: Boolean, settings: NotifySettings): Boolean =
+  shouldNotify(event, setOfNotNull(visibleThreadId), appActive, settings)
+
+private fun wanted(kind: AttentionKind, settings: NotifySettings): Boolean = when (kind) {
+  AttentionKind.APPROVAL, AttentionKind.QUESTION -> settings.approval
+  AttentionKind.FINISHED -> settings.finished
+  AttentionKind.FAILED -> settings.failed
+  AttentionKind.LIMITED -> settings.limited
 }
 
 enum class AttentionChannel {
@@ -155,10 +152,8 @@ fun attentionChannel(appActive: Boolean): AttentionChannel = if (appActive) Atte
  * The threads that need the user: an open approval or question, and a failure or a limit they have not looked at.
  * The thread in front ([visibleThreadId]) is seen as it happens.
  */
-fun needsYou(threads: List<J3Thread>, visibleThreadId: String?, nowMs: Long = System.currentTimeMillis()): List<J3Thread> = threads.filter {
-  it.state == ThreadState.WAITING ||
-  (it.state == ThreadState.IDLE && (it.outcome == TurnOutcome.FAILED || isLimited(it, nowMs / 1000)) && it.id != visibleThreadId && (it.finishedAt ?: 0) > it.readAt)
-}
+fun needsYou(threads: List<J3Thread>, visibleThreadId: String?, nowMs: Long = System.currentTimeMillis()): List<J3Thread> =
+  needsYou(threads, setOfNotNull(visibleThreadId), nowMs)
 
 fun needsYouCount(threads: List<J3Thread>, visibleThreadId: String?, nowMs: Long = System.currentTimeMillis()): Int = needsYou(threads, visibleThreadId, nowMs).size
 
@@ -199,4 +194,41 @@ class AttentionTracker(initial: List<J3Thread>) {
     told.keys.retainAll(ids)
     return events
   }
+}
+
+/** [badgeCount] over every open window: [visible] is the thread in front of each. */
+fun badgeCount(threads: List<J3Thread>, visible: Set<String>, appActive: Boolean, nowMs: Long = System.currentTimeMillis()): Int =
+  needsYou(threads, if (appActive) visible else emptySet(), nowMs).size
+
+/** [shouldNotify] over every open window: [visible] is the thread in front of each. */
+fun shouldNotify(event: AttentionEvent, visible: Set<String>, appActive: Boolean, settings: NotifySettings): Boolean {
+  if (!wanted(event.kind, settings)) return false
+  if (appActive && event.threadId in visible) return settings.whileActive
+  return true
+}
+
+/** [needsYou] over every open window: a thread in front of any of them ([visible]) is seen as it happens. */
+fun needsYou(threads: List<J3Thread>, visible: Set<String>, nowMs: Long = System.currentTimeMillis()): List<J3Thread> = threads.filter {
+  it.state == ThreadState.WAITING ||
+  (it.state == ThreadState.IDLE && (it.outcome == TurnOutcome.FAILED || isLimited(it, nowMs / 1000)) && it.id !in visible && (it.finishedAt ?: 0) > it.readAt)
+}
+
+/** An open j3 window as `Open thread` sees it: whether it is in [front], when it was [lastUsed], and whether it [shows] the thread. */
+data class AttentionWindow(val key: String, val front: Boolean, val lastUsed: Long, val shows: Boolean)
+
+/** Where `Open thread` of a notification opens it. */
+sealed interface OpenThreadIn {
+  data class Window(val key: String) : OpenThreadIn
+  data class Workspace(val id: String) : OpenThreadIn
+}
+
+/**
+ * Where a thread of [threadProject] opens: the front window that shows it, else the open window used last that
+ * shows it, else the workspace used last that shows it ([j3.workspaces.shownIn]: Default for a project in none).
+ */
+fun openThreadIn(windows: List<AttentionWindow>, threadProject: String?, workspaces: List<j3.workspaces.Workspace>): OpenThreadIn {
+  val showing = windows.filter { it.shows }
+  (showing.firstOrNull { it.front } ?: showing.maxByOrNull { it.lastUsed })?.let { return OpenThreadIn.Window(it.key) }
+  val workspace = workspaces.filter { j3.workspaces.shownIn(threadProject, it, workspaces) }.maxByOrNull { it.lastUsed ?: 0 }
+  return OpenThreadIn.Workspace(workspace?.id ?: j3.workspaces.DEFAULT_ID)
 }
