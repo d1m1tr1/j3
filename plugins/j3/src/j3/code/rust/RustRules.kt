@@ -367,7 +367,7 @@ private const val CARGO_MAX = 500
 object RustRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
-    return rustAnswer(views, from, symbols, use, RustShared(views))
+    return rustAnswer(views, from, symbols, use, RustShared(views), RustBudget(RUST_STEPS_MAX))
   }
 
   override fun session(): CrossFile = RustSession()
@@ -377,11 +377,14 @@ object RustRules : CrossFile {
  * The answer for [use], and where its file belongs to both the library and the binary of a package (both declare
  * its module), the answer in either crate: one place when both agree, else what both give as a list.
  */
-private fun rustAnswer(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use, shared: RustShared): Resolution? {
-  val first = RustContext(views, from, symbols, shared, preferMain = false)
+private fun rustAnswer(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use, shared: RustShared, budget: RustBudget): Resolution? {
+  val first = RustContext(views, from, symbols, shared, budget, preferMain = false)
   val one = first.ask(use)
+  // One budget for the click: when it ran out anywhere, nothing found is said, whatever either crate gave.
+  if (budget.spent) return Resolution.Nothing
   if (!first.ambiguous) return one
-  val other = RustContext(views, from, symbols, shared, preferMain = true).ask(use)
+  val other = RustContext(views, from, symbols, shared, budget, preferMain = true).ask(use)
+  if (budget.spent) return Resolution.Nothing
   if (one == other) return one
   fun targets(found: Resolution?): List<Target> = when (found) {
     is Resolution.Exact -> listOf(found.target)
@@ -402,7 +405,7 @@ private class RustSession : CrossFile {
       known = RustShared(views)
       shared = known
     }
-    return rustAnswer(views, from, symbols, use, known)
+    return rustAnswer(views, from, symbols, use, known, RustBudget(RUST_STEPS_MAX))
   }
 }
 
@@ -464,6 +467,13 @@ private class RustShared(val views: List<IndexView>) {
       .map { it to rustMeta(it) }.filter { it.second.body != null }
   }
 
+  private val members = java.util.IdentityHashMap<FileSymbols, Map<Int, List<Decl>>>()
+
+  /** A file's members by the offset of the name of what they belong to (a type, trait or `impl`). */
+  fun membersAt(file: RFile): Map<Int, List<Decl>> = members.getOrPut(file.symbols) {
+    file.symbols.decls.filter { it.owner != null }.groupBy { rustMeta(it).at }
+  }
+
   /** A file's imports by the inline module they stand in ([moduleAt] gives it for an offset). */
   fun importsByModule(file: RFile, moduleAt: (Int) -> String): Map<String, List<j3.code.Import>> = importsBy.getOrPut(file.symbols) {
     file.symbols.imports.groupBy { moduleAt(it.start) }
@@ -499,6 +509,7 @@ private class RustContext(
   private val from: String,
   private val symbols: FileSymbols,
   private val shared: RustShared,
+  private val budget: RustBudget,
   private val preferMain: Boolean = false,
 ) {
   /** Set when a file met belongs to both the library and the binary of its package. */
@@ -513,11 +524,14 @@ private class RustContext(
   /** What a name in a module was found to be in this click: looked up once, not again through every glob that leads there. */
   private val known = HashMap<String, Found>()
 
-  /** The lookups this click took; past [RUST_STEPS_MAX] nothing is said to be found. */
-  var steps = 0
-    private set
+  private val spent: Boolean get() = budget.spent
 
-  private val spent: Boolean get() = steps > RUST_STEPS_MAX
+  /** One step of the click's work; false once the budget is spent, and then every loop stops. */
+  private fun take(): Boolean {
+    if (budget.spent) return false
+    budget.steps++
+    return !budget.spent
+  }
 
   fun ask(use: Use): Resolution? {
     val found = askOnce(use)
@@ -790,9 +804,10 @@ private class RustContext(
   }
 
   private fun lookupIn(mod: Mod, name: String, ns: Int, depth: Int): Found {
-    val key = "${shared.index(mod.file.view)}:${mod.file.path}:${mod.inlinePath}:$name:$ns"
+    val key = "${mod.crate?.root}:${shared.index(mod.file.view)}:${mod.file.path}:${mod.inlinePath}:$name:$ns"
+    // Counted also when it was found before: a click's every look costs.
+    if (!take()) return Found.UNSURE
     known[key]?.let { return it }
-    if (++steps > RUST_STEPS_MAX) return Found.UNSURE
     if (!visiting.add(key)) return Found.UNSURE
     try {
       val found = lookupNow(mod, name, ns, depth)
@@ -810,10 +825,12 @@ private class RustContext(
       val refs = ArrayList<Ref>()
       var unsure = false
       for (decl in itemsNamed(mod, name, ns)) {
+        if (spent) return Found.UNSURE
         refs += if (rustModuleDecl(decl)) childMod(mod, decl) else ItemRef(target(mod.file, decl), mod.file)
       }
       val imports = importsOf(mod)
       for (import in imports) {
+        if (spent) return Found.UNSURE
         if (import.alias == "*") continue
         val imported = import.names[name] ?: continue
         val found = resolvePath(segments(import.target) + imported, mod, -1, ns, depth + 1)
@@ -823,6 +840,7 @@ private class RustContext(
       if (refs.isNotEmpty() || unsure) return distinct(refs).let { Found(it.take(REFS_MAX), unsure || it.size > REFS_MAX) }
       var outside: String? = null
       for (import in imports) {
+        if (spent) return Found.UNSURE
         if (import.alias != "*") continue
         val found = glob(segments(import.target), mod, name, ns, depth + 1)
         refs += found.refs
@@ -844,13 +862,14 @@ private class RustContext(
 
   /** What a glob `use path::*` written in [mod] brings under [name]. */
   private fun glob(path: List<String>, mod: Mod, name: String, ns: Int, depth: Int): Found {
-    if (++steps > RUST_STEPS_MAX) return Found.UNSURE
+    if (!take()) return Found.UNSURE
     val into = resolvePath(path, mod, -1, NS_ANY, depth)
     val refs = ArrayList<Ref>()
     var unsure = into.unsure
     var outside: String? = into.outside
     if (into.refs.isEmpty() && !into.unsure && into.outside == null) unsure = true
     for (ref in into.refs) {
+      if (spent) return Found.UNSURE
       when (ref) {
         is ModRef -> {
           val inner = ref.mod
@@ -921,6 +940,7 @@ private class RustContext(
       val segment = path[i]
       val next = ArrayList<Ref>()
       for (ref in refs.take(REFS_MAX)) {
+        if (spent) return Found.UNSURE
         when (ref) {
           is OutsideRef -> next += ref
           is ModRef -> {
@@ -959,7 +979,11 @@ private class RustContext(
   private fun name(name: String, mod: Mod, at: Int, ns: Int, depth: Int): Found {
     if (at >= 0 && mod.file === here && ns == NS_MACRO) {
       // A macro's name is brought into a block only by a `use`.
-      blockImport(name, at)?.let { decl -> return resolvePath(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), -1, NS_MACRO, depth + 1) }
+      blockImport(name, at)?.let { decl ->
+        // Under a build condition it may not be there at all.
+        if (decl.labels == CONDITIONAL) return Found.UNSURE
+        return resolvePath(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), -1, NS_MACRO, depth + 1)
+      }
     }
     if (at >= 0 && mod.file === here && ns != NS_MACRO) {
       local(name, at)?.let { return it }
@@ -1016,6 +1040,7 @@ private class RustContext(
     for ((_, level) in levels) {
       val refs = ArrayList<Ref>()
       for (decl in level) {
+        if (spent) return Found.UNSURE
         val found = glob(segments(decl.type!!.removePrefix(USE_OF)), around, name, ns, depth + 1)
         refs += found.refs
         if (found.unsure || found.outside != null) unsure = true
@@ -1146,6 +1171,7 @@ private class RustContext(
 
   /** The type [type] names, written in [file] at [at]: a struct, enum, union or trait; an alias followed. */
   private fun typeOf(file: RFile, type: String?, at: Int, depth: Int = 0): Found {
+    if (!take()) return Found.UNSURE
     if (type == null || depth > 4) return Found.UNSURE
     if (type == "Self") return selfType(file, at)
     val mod = modAt(file, at)
@@ -1186,6 +1212,7 @@ private class RustContext(
     val written = impl.type!!.removePrefix(IMPL_OF)
     if (written.isEmpty()) return Found.UNSURE
     blockType(file, written, impl)?.let { return Found(listOf(ItemRef(target(file, it), file)), false) }
+    if (impl.scope != null && blockNames(file, impl)) return Found.UNSURE
     return typeOf(file, written, impl.start)
   }
 
@@ -1194,8 +1221,8 @@ private class RustContext(
   /** The members a type, trait or variant declares in its own body: fields, variants, a trait's items. */
   private fun ownMembers(container: ItemRef, name: String, role: SymbolKind?): List<Pair<Target, RFile>> {
     val decl = container.target.decl
-    return container.file.symbols.decls.filter {
-      it.name == name && it.owner == decl.name && rustMeta(it).at == decl.start && fits(it, role)
+    return (shared.membersAt(container.file)[decl.start] ?: emptyList()).filter {
+      it.name == name && it.owner == decl.name && fits(it, role)
     }.map { target(container.file, it) to container.file }
   }
 
@@ -1207,6 +1234,12 @@ private class RustContext(
       .minByOrNull { it.scope!!.last - it.scope!!.first }
   }
 
+  /** Whether the blocks around an `impl` inside a function bring names by `use` or declare types. */
+  private fun blockNames(file: RFile, impl: Decl): Boolean = file.symbols.decls.any {
+    it.scope?.contains(impl.start) == true && it.owner == null &&
+    ((it.kind == SymbolKind.IMPORT && it.type?.startsWith(USE_OF) == true) || it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE)
+  }
+
   /** Whether two references are one declaration. */
   private fun same(a: Target, b: Target): Boolean = a.root == b.root && a.relative == b.relative && a.decl.start == b.decl.start && a.decl.name == b.decl.name
 
@@ -1215,6 +1248,7 @@ private class RustContext(
     val out = ArrayList<Pair<RFile, Decl>>()
     var unsure = false
     for ((file, impl) in shared.impls[type.target.decl.name] ?: emptyList()) {
+      if (!take()) return out to true
       if (depth > DEPTH_MAX) {
         unsure = true
         break
@@ -1224,6 +1258,11 @@ private class RustContext(
       val local = blockType(file, written, impl)
       if (local != null) {
         if (same(target(file, local), type.target)) out += file to impl
+        continue
+      }
+      // A block that imports or declares types may name another type so: not followed, and nothing certain beside it.
+      if (impl.scope != null && blockNames(file, impl)) {
+        unsure = true
         continue
       }
       val found = typeOf(file, written, impl.start)
@@ -1247,7 +1286,8 @@ private class RustContext(
     val ofTraits = ArrayList<Ref>()
     val traits = ArrayList<Triple<RFile, Decl, Boolean>>()
     for ((file, impl) in impls) {
-      val defined = file.symbols.decls.filter { it.name == name && it.owner == impl.name && rustMeta(it).at == impl.start && fits(it, role) }
+      if (spent) return Found.UNSURE
+      val defined = (shared.membersAt(file)[impl.start] ?: emptyList()).filter { it.name == name && it.owner == impl.name && fits(it, role) }
       val trait = rustMeta(impl).trait
       for (member in defined) (if (trait == null) inherent else ofTraits) += ItemRef(target(file, member), file)
       if (trait != null) traits += Triple(file, impl, defined.isNotEmpty())
@@ -1285,8 +1325,14 @@ private class RustContext(
 /** The most lookups one click may take; past it nothing is said to be found. */
 internal const val RUST_STEPS_MAX = 20_000
 
-/** For tests: the rules' answer for [use] and the lookups it took. */
+/** The work one click may take, shared by the crates it is answered in. */
+internal class RustBudget(val max: Int) {
+  var steps = 0
+  val spent: Boolean get() = steps > max
+}
+
+/** For tests: the rules' answer for [use], in both crates where its file belongs to both, and the steps it took. */
 internal fun rustTargetsCounting(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Pair<Resolution?, Int> {
-  val context = RustContext(views, from, symbols, RustShared(views))
-  return context.ask(use) to context.steps
+  val budget = RustBudget(RUST_STEPS_MAX)
+  return rustAnswer(views, from, symbols, use, RustShared(views), budget) to budget.steps
 }

@@ -46,6 +46,9 @@ internal const val MACRO = j3.code.RUST_MACRO
 /** [Use.labels] of a macro's call (`name!(…)`). */
 internal const val MACRO_CALL = j3.code.RUST_MACRO_CALL
 
+/** [Decl.labels] of a name a block's `use` brings under `#[cfg]` or `#[cfg_attr]`. */
+internal const val CONDITIONAL = "cfg"
+
 /** Whether [decl] is a module: `mod x;` or `mod x { … }`. */
 fun rustModuleDecl(decl: Decl): Boolean = decl.kind == SymbolKind.IMPORT && decl.type?.startsWith(MOD_FILE) == true
 
@@ -145,6 +148,7 @@ private class RustFile(private val text: String) {
   private val attrStart = HashMap<Int, Int>()
   private val pathAttr = HashSet<Int>()
   private val macroUseAttr = HashSet<Int>()
+  private val cfgAttr = HashSet<Int>()
   private val registered = HashMap<Int, Registered>()
 
   /** Keys of struct literals and patterns: the token to the path of the struct, "" when that is not known. */
@@ -264,6 +268,7 @@ private class RustFile(private val text: String) {
         if (word == "path" && p(k + 1, '=')) pathAttr += stop - 1
         if (word == "macro_use") macroUseAttr += stop - 1
       }
+      if (ident(open + 1) && (w(open + 1) == "cfg" || w(open + 1) == "cfg_attr")) cfgAttr += stop - 1
       attrStart[stop - 1] = i
       skipTo[i] = stop
       i = stop
@@ -809,11 +814,12 @@ private class RustFile(private val text: String) {
     declared[k] = true
     val inBlock = ctx?.kind == BLOCK
     val scope = itemScope(ctx)
+    val conditional = if (attributeBefore(k, cfgAttr)) CONDITIONAL else null
     val grouped = LinkedHashMap<String, LinkedHashMap<String, String>>()
     val globs = ArrayList<String>()
     fun bring(target: String, local: String, imported: String, at: Int) {
       if (inBlock) {
-        if (scope != null) add(local, at, SymbolKind.IMPORT, null, scope, USE_OF + if (target.isEmpty()) imported else "$target::$imported", null)
+        if (scope != null) add(local, at, SymbolKind.IMPORT, null, scope, USE_OF + if (target.isEmpty()) imported else "$target::$imported", conditional)
       }
       else grouped.getOrPut(target) { LinkedHashMap() }[local] = imported
     }

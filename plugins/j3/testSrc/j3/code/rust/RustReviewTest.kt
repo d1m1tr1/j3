@@ -231,4 +231,68 @@ class RustReviewTest {
     assertTrue(steps < 5_000, "$steps steps: what is looked up once is not looked up again")
     assertTrue(found is Resolution.Exact && found.target.decl.name == "pick" && found.target.decl.line == text.lines().indexOfFirst { "pub fn pick" in it } + 1, "$found")
   }
+
+  // ---- the fourth review (of 3dbfb96702)
+
+  private fun counting(texts: Map<String, String>, file: String, at: String, on: String): Pair<Resolution?, Int> {
+    val index = indexOfTexts("/r", mapOf("Cargo.toml" to cargo) + texts) { RustParser }
+    val text = texts.getValue(file)
+    val symbols = RustParser.parse(text, file)
+    val offset = offsetOf(text, at, on)
+    val use = symbols.uses.first { offset >= it.start && offset <= it.start + it.name.length }
+    return rustTargetsCounting(listOf(index), file, symbols, use)
+  }
+
+  @Test
+  fun `a module of both crates is not answered from the other crate's lookups`() {
+    val texts = mapOf(
+      "src/lib.rs" to "mod shared;\npub fn pick() {}\n",
+      "src/main.rs" to "mod shared;\nfn main() {}\n",
+      "src/shared.rs" to "use super::*;\npub fn run() { pick(); }\n",
+    )
+    val found = click(texts, "src/shared.rs", "pick(); }", "pick")
+    assertTrue(found !is Resolution.Exact, "the binary's crate has no pick: $found")
+  }
+
+  @Test
+  fun `an impl inside a block that imports is no module type's`() {
+    val text = "mod other { pub struct B; }\nstruct B;\nfn hidden() { use other::B; impl B { fn pick() {} } }\nfn f() { B::pick(); }\n"
+    assertTrue(click(mapOf("src/lib.rs" to text), "src/lib.rs", "B::pick(); }", "pick") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `a use under cfg that brings a macro name makes the call a list`() {
+    val text = "#[macro_export]\nmacro_rules! a { () => {} }\nfn f() {\n    #[cfg(any())]\n    use crate::a as ping;\n    ping!();\n}\n"
+    assertTrue(click(mapOf("src/lib.rs" to text), "src/lib.rs", "ping!();", "ping") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `one budget for both crates, and running out is the sentence`() {
+    val globs = "use crate::x::*;\n".repeat(30_000)
+    val texts = mapOf(
+      "src/lib.rs" to "mod shared;\nmod x {}\n",
+      "src/main.rs" to "mod shared;\nmod x {}\nfn main() {}\n",
+      "src/shared.rs" to "${globs}pub fn run() { pick(); }\n",
+    )
+    val (found, steps) = counting(texts, "src/shared.rs", "pick(); }", "pick")
+    assertEquals(Resolution.Nothing, found)
+    assertTrue(steps <= RUST_STEPS_MAX + 8, "$steps steps")
+  }
+
+  @Test
+  fun `thousands of impls of one type are counted and stay under the budget`() {
+    val text = "struct B;\nimpl B { fn pick() {} }\n" + "impl B {}\n".repeat(5_000) + "fn f() { B::pick(); }\n"
+    val (found, steps) = counting(mapOf("src/lib.rs" to text), "src/lib.rs", "B::pick(); }", "pick")
+    assertTrue(steps >= 5_000, "every impl is a step: $steps")
+    assertTrue(steps <= RUST_STEPS_MAX + 8, "$steps steps")
+    assertTrue(found == Resolution.Nothing || (found is Resolution.Exact && found.target.decl.line == 2), "$found")
+  }
+
+  @Test
+  fun `a module of thirty thousand globs stops at the budget`() {
+    val text = "mod x {}\n" + "use crate::x::*;\n".repeat(30_000) + "fn f() { pick(); }\n"
+    val (found, steps) = counting(mapOf("src/lib.rs" to text), "src/lib.rs", "pick(); }", "pick")
+    assertEquals(Resolution.Nothing, found)
+    assertTrue(steps <= RUST_STEPS_MAX + 8, "$steps steps")
+  }
 }
