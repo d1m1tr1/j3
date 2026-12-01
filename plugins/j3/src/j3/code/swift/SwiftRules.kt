@@ -374,13 +374,15 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val shown = fitting.ifEmpty { rivals }.map { Target(home.root, from, it) }
     if (!conditional) return Resolution.Candidates(use.name, shown, shown.size, byName = false)
     // Without the condition the name is what it would be with no local one: a member of the type around it, a name of the modules.
-    val beyond = when (val other = implicit(use)) {
+    val other = implicit(use)
+    val beyond = when (other) {
       is Resolution.Exact -> listOf(other.target)
       is Resolution.Candidates -> other.targets
       else -> emptyList()
     }
     val all = (shown + beyond).distinctBy { Triple(it.root, it.relative, it.decl.start) }
-    return if (all.size == 1) Resolution.Exact(all[0]) else Resolution.Candidates(use.name, all, all.size, byName = false, variants = beyond.isEmpty() && rivals.all { SWIFT_CONDITIONAL in marks(it) })
+    // A name from outside the roots (Swift's own `print`) is what it is without the condition: the local one is offered, not opened.
+    return if (all.size == 1 && other !is Resolution.Outside) Resolution.Exact(all[0]) else Resolution.Candidates(use.name, all, all.size, byName = false, variants = all.size > 1 && beyond.isEmpty() && rivals.all { SWIFT_CONDITIONAL in marks(it) })
   }
 
   private fun unknown(): List<Ref> {
@@ -630,9 +632,12 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
         var inside = top(named, parts[1]).filter { isType(it.decl.kind) && (all || it.decl.exported) }
         var walked = parts[1]
         for (part in parts.drop(2)) {
-          inside = owned(TypeRef(walked, named, emptyList()), part).filter { isType(it.decl.kind) }
+          if (inside.isEmpty()) break
+          inside = owned(TypeRef(walked, named, emptyList()), part).filter { isType(it.decl.kind) && (all || it.decl.exported) }
           walked += ".$part"
         }
+        // A type the module does not make public, or does not have: nothing found through it is certain.
+        if (inside.isEmpty()) lost = true
         return TypeRef(parts.drop(1).joinToString("."), named, inside)
       }
     }

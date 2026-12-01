@@ -397,4 +397,22 @@ class SwiftRulesTest {
     assertEquals("Sources/Core/S.swift:3", place(click(qualified, "Sources/App/e.swift", "func deep() { _ = self }", "self")))
     assertTrue(click(qualified, "Sources/App/e.swift", "func none() { _ = self }", "self") !is Resolution.Exact)
   }
+
+  @Test
+  fun `Codex on b8e6ade0d4 - a local under a condition over a name of Swift's own is not opened`() {
+    val files = mapOf("a.swift" to "func demo() {\n#if CUSTOM_PRINT\n    func print(_ value: String) {}\n#endif\n    print(\"hello\")\n}\n")
+    val found = click(files, "a.swift", "print(\"hello\")", "print")
+    assertTrue(found is Resolution.Candidates && found.total == 1, "without the condition it is Swift's own: $found")
+  }
+
+  @Test
+  fun `Codex on b8e6ade0d4 - a type another module does not make public is not reached through an extension named with the module`() {
+    val files = mapOf(
+      "Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"Core\"), .target(name: \"App\")])\n",
+      "Sources/Core/T.swift" to "struct Hidden {\n    public struct Inner {}\n    public var value: Int { 1 }\n}\n",
+      "Sources/App/e.swift" to "import Core\n\nextension Core.Hidden.Inner {\n    func inspect() { _ = self }\n}\nextension Core.Hidden {\n    func inspectValue() { _ = self.value }\n}\n",
+    )
+    assertTrue(click(files, "Sources/App/e.swift", "func inspect() { _ = self }", "self") !is Resolution.Exact)
+    assertTrue(click(files, "Sources/App/e.swift", "self.value }", "value") !is Resolution.Exact)
+  }
 }
