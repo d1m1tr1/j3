@@ -43,9 +43,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.ui.component.Text
 
-/** A command longer than this is not looked for among the declared ones: no file declares such a command. */
-private const val COMMAND_MAX = 4_000
-
 /**
  * The declared command of [scripts] that the agent's call [tool] ran; null for a call that is no command, and for
  * a command the project did not declare with a kind. The command is what the agent handed to its own tool
@@ -54,7 +51,7 @@ private const val COMMAND_MAX = 4_000
  * the agent reported.
  */
 fun declaredFor(tool: TranscriptItem.ToolCall, scripts: List<ProjectScript>): ProjectCommand? {
-  if (tool.kind != "execute" || tool.title.length > COMMAND_MAX || scripts.none { it.kind != null }) return null
+  if (tool.kind != "execute" || scripts.none { it.kind != null }) return null
   // The command the agent really ran, or no card: what a call is titled is the agent's own words about it.
   return tool.command?.let { declaredCommand(scripts, it) }
 }

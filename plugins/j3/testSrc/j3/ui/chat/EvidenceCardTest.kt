@@ -33,6 +33,8 @@ class EvidenceCardTest {
     assertNull(declaredFor(call("a", "`make all`").copy(command = null), scripts))
     // No card, and no row of Now, from a title.
     assertEquals(emptyList<String>(), evidenceRows(listOf(user(1), titled), scripts, 0, false).mapNotNull { it.evidence?.let { _ -> it.kind.label } })
+    // Codex on Z.4: what a call is called does not count either way: a title of any length leaves the card of its command.
+    assertEquals(CommandKind.BUILD, declaredFor(titled.copy(title = "x".repeat(5_000), command = "make all"), scripts)?.kind)
     // The same call with the command the agent ran: its card.
     assertEquals(CommandKind.BUILD, declaredFor(titled.copy(command = "make all"), scripts)?.kind)
   }

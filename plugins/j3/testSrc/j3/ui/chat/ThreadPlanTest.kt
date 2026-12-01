@@ -82,6 +82,13 @@ class ThreadPlanTest {
     // The same list written again after the draft came keeps its place in the conversation, and is the draft's: the agent ticks it as it builds.
     val ticked = listOf(user(1), steps(1, "One" to true, "Two" to false, at = 5_000)) + review(1, replayText, chosen = "exit-plan-default", resolved = true)
     assertEquals(listOf("One", "Two") to true, threadPlan(ticked)!!.let { it.steps.map { step -> step.text } to it.ticked })
+    // Codex on Z.8: the list was first written before a draft that was sent back, and is written again after the
+    // second draft of the same turn came: it stands before both reviews, and is the second draft's.
+    val rewritten = listOf(user(1), steps(1, "A" to true, "B" to false, at = 9_000)) + review(1, chosen = "keep-planning", resolved = true) + review(2, "1. B one\n2. B two")
+    assertEquals(listOf("A", "B") to true, threadPlan(rewritten)!!.let { it.steps.map { step -> step.text } to it.ticked })
+    // Written after the first draft and before the second came, it is older than the second.
+    val between = listOf(user(1), steps(1, "A" to false, at = 1_500)) + review(1, chosen = "keep-planning", resolved = true) + review(2, "1. B one\n2. B two")
+    assertEquals(listOf("B one", "B two") to false, threadPlan(between)!!.let { it.steps.map { step -> step.text } to it.ticked })
     // A draft that does not say when it came has no list from before it.
     val untimed = listOf(user(1), steps(1, "One" to true, at = 5_000)) + review(1, replayText, at = null)
     assertEquals(fromText, threadPlan(untimed)!!.let { it.steps.map { step -> step.text } to it.ticked })

@@ -59,10 +59,9 @@ fun threadPlan(items: List<TranscriptItem>): ThreadPlan? {
   val draft = planDrafts(items).lastOrNull { it.state == DraftState.OPEN || it.state == DraftState.APPROVED }
   val reviewAt = draft?.let { d -> items.indexOfFirst { it.key == d.key } } ?: -1
   // A step list is the draft's when it is not older than the draft: it came after the review, or stands in the
-  // turn of the review (after the review of the draft before, whose list it would be) and was written since.
-  val from = if (reviewAt < 0) 0 else items.subList(0, reviewAt).indexOfLast { item ->
-    (item is TranscriptItem.UserMessage && !item.steer) || (item is TranscriptItem.Permission && planCard(item, toolOf(items, item)) != null)
-  }.coerceAtLeast(0)
+  // turn of the review and was written since the draft came. One that was written for a draft before, which was
+  // sent back, is older than this draft by its time, wherever it stands.
+  val from = if (reviewAt < 0) 0 else items.subList(0, reviewAt).indexOfLast { item -> item is TranscriptItem.UserMessage && !item.steer }.coerceAtLeast(0)
   // A list that stands before the review is older than the draft, and is not its steps: unless the agent wrote it
   // again after the draft came, which it does to tick it (a list keeps its place when it is written again).
   val since = draft?.at
