@@ -26,6 +26,8 @@ fun continueOnLimit(choice: j3.settings.OnLimit, limitedUntil: Long?): Long? =
  */
 fun noteOnLimit(store: ThreadStore, written: J3Thread, choice: j3.settings.OnLimit) {
   if (written.outcome != TurnOutcome.LIMITED) return
+  // The user already took back a wish on this very limit, written or not: noting one now would bring it back.
+  if (store.continueWithdrawn(written.id, written.updatedAt)) return
   continueOnLimit(choice, written.limitedUntil)?.let { store.setContinueAt(written.id, it, seenUpdatedAt = written.updatedAt) }
 }
 

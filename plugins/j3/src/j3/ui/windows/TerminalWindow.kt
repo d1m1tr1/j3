@@ -205,7 +205,7 @@ internal class TerminalWindow(
     message = when {
       problem != null -> problem
       state != null -> noTerminalText(state.folder, state.ownFolder)
-      front != null -> ownerProject(front).let { noTerminalText(it, it != null && j3.threads.Scratch.isOwnFolder(it)) }
+      front != null -> ownerProject(front).let { noTerminalText(it, it != null && writtenIn(it, j3.J3Paths.workspace().toString())) }
       else -> "Open a thread to use a terminal in its folder, or press + to start one in a project."
     }
     // The colour dot of the project, when the terminals that are open are of more than one.

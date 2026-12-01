@@ -352,6 +352,8 @@ open class ThreadStore(
   fun cancelContinue(id: String) {
     settled(id) {
       val current = threads[id] ?: return
+      // Written late: a wish asked after the press is a later limit's, and the Cancel was not pressed on it.
+      if (current.continueAskedAt != null && withdrawn[id] != null && !continueWithdrawn(id, current.continueAskedAt)) return
       val cancelled = if (current.continueAt != null || current.continueAskedAt != null) current.copy(continueAt = null, continueAskedAt = null)
                       else current.copy(updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1))
       write(cancelled)
@@ -374,6 +376,20 @@ open class ThreadStore(
   fun withdrawContinue(id: String) {
     val seen = get(id)?.updatedAt ?: return
     withdrawn.merge(id, seen, ::maxOf)
+  }
+
+  /**
+   * The user's Dismiss of the note about a limit, written: the note is closed and a wish to go on goes with it.
+   * Written late, after a later turn changed the thread, it closes nothing: that limit's note is not the one the
+   * user dismissed ([withdrawContinue] holds the moment of the press).
+   */
+  fun dismissLimit(id: String) {
+    if (get(id) == null) return
+    update(id) { current ->
+      val pressedOn = withdrawn[id]
+      if (pressedOn != null && current.updatedAt > pressedOn) current
+      else current.copy(limitDismissed = true, continueAt = null, continueAskedAt = null)
+    }
   }
 
   /** The user pressed "Continue at reset" again: that is a new wish, and what [withdrawContinue] took back no longer holds it. */

@@ -323,4 +323,43 @@ class ContinueAtResetTest {
     k.scheduler.tick()
     assertEquals(listOf(k.id), k.sent)
   }
+
+  @Test
+  fun `Codex on 25e4222f3d - a Cancel or Dismiss written late takes back only the wish it was pressed on`() = withTempHome {
+    // Cancel pressed, its writing delayed past a later limit whose wish was noted: that wish stays.
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.store.withdrawContinue(f.id)
+    f.store.update(f.id) { it.copy(finishedAt = 500) }
+    f.store.setContinueAt(f.id, reset + 60)
+    f.store.cancelContinue(f.id)
+    assertEquals(reset + 60, f.thread().continueAt)
+    // The same with Dismiss: the later limit's note is not closed and its wish stays.
+    val g = fixture()
+    g.store.setContinueAt(g.id, reset)
+    g.store.withdrawContinue(g.id)
+    g.store.update(g.id) { it.copy(finishedAt = 500) }
+    g.store.setContinueAt(g.id, reset + 60)
+    g.store.dismissLimit(g.id)
+    assertEquals(false to (reset + 60), g.thread().let { it.limitDismissed to it.continueAt })
+    // Written in time, they act as before.
+    val h = fixture()
+    h.store.setContinueAt(h.id, reset)
+    h.store.withdrawContinue(h.id)
+    h.store.dismissLimit(h.id)
+    assertEquals(true to null, h.thread().let { it.limitDismissed to it.continueAt })
+  }
+
+  @Test
+  fun `Codex on 25e4222f3d - a wish noted late for a limit the user already cancelled on is not noted, also after a restart`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x/alpha", "replay", null, "T").id
+    val written = store.update(id) { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 400, limitedUntil = reset) }
+    store.setContinueAt(id, reset)
+    store.withdrawContinue(id)
+    store.cancelContinue(id)
+    noteOnLimit(store, written, j3.settings.OnLimit.RESUME_AT_RESET)
+    assertNull(store.get(id)!!.continueAt)
+    assertNull(ThreadStore().get(id)!!.continueAt)
+  }
 }

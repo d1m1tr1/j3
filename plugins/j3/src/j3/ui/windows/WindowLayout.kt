@@ -257,6 +257,13 @@ fun projectOwner(project: String): String = PROJECT_OWNER + project
 fun noTerminalText(folder: String?, ownFolder: Boolean): String =
   if (folder == null || ownFolder) "No terminal yet. Press + to start a shell." else "No terminal yet. Press + to start a shell in $folder."
 
+/** Whether [path] is [folder] or in it, by how both are written: the disk is not asked (for the UI thread). */
+fun writtenIn(path: String, folder: String): Boolean {
+  val p = path.trimEnd('/')
+  val f = folder.trimEnd('/')
+  return f.isNotEmpty() && (p == f || p.startsWith("$f/"))
+}
+
 fun ownerProject(owner: String): String? = owner.takeIf { it.startsWith(PROJECT_OWNER) }?.removePrefix(PROJECT_OWNER)
 
 /**

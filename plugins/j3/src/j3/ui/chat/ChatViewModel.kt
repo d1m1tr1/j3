@@ -1522,9 +1522,7 @@ class ChatViewModel(
   /** Closes the note about the limit. A wish to continue at reset goes with it. */
   fun dismissLimit() {
     store.withdrawContinue(threadId)
-    scope.launch(limitActions) {
-      if (store.get(threadId) != null) store.update(threadId) { it.copy(limitDismissed = true, continueAt = null, continueAskedAt = null) }
-    }
+    scope.launch(limitActions) { store.dismissLimit(threadId) }
   }
 
   private fun now() = System.currentTimeMillis() / 1000
