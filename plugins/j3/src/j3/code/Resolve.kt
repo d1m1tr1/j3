@@ -68,6 +68,7 @@ fun declAt(symbols: FileSymbols, offset: Int): Decl? =
  */
 fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (use.member) return null
+  if (symbols.lang == Lang.RUST && use.labels == RUST_MACRO_CALL) return null
   var best: Decl? = null
   var ofFile = 0
   // PHP meets a class or a function in any case: two of the file that differ only in that are either of them.
@@ -76,6 +77,8 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   for (decl in symbols.decls) {
     if (anyCase && decl.scope == null && decl.owner == null && fitsRole(decl.kind, use.role) && sameAsciiCase(decl.name, use.name)) inAnyCase++
     if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
+    // Rust keeps macros apart from every other name: `ping` is never a macro (a macro's call is the rules', by textual order).
+    if (symbols.lang == Lang.RUST && decl.type == RUST_MACRO) continue
     val scope = decl.scope
     if (scope != null && use.start !in scope) continue
     if (scope == null) ofFile++
@@ -88,10 +91,28 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
   // In Rust a name of the file level is its module's, which may be an inline module that sees nothing of the file around it: the rules say.
   if (best != null && best.scope == null && symbols.lang == Lang.RUST) return null
+  // Two items of one name in one block stand under build conditions: either may be meant, the rules list both.
+  if (best != null && symbols.lang == Lang.RUST && rustBlockRivals(symbols, best).size > 1) return null
   // And a local one that stands beside another with nothing here to choose by is the rules' too.
   // One under a build condition may not be there at all: what the name is without it, the rules look for.
   if (best != null && symbols.lang == Lang.SWIFT && (underCondition(best) || swiftRivalsOf(symbols, use, best).isNotEmpty())) return null
   return best
+}
+
+/** How Rust's parser marks a macro's call ([Use.labels]) and a macro's definition ([Decl.type]). */
+internal const val RUST_MACRO_CALL = "!"
+internal const val RUST_MACRO = "macro!"
+
+private val RUST_ITEMS = setOf(SymbolKind.FUNCTION, SymbolKind.TYPE, SymbolKind.INTERFACE, SymbolKind.CONSTANT)
+
+/**
+ * For Rust's rules: the items of a block that stand beside [item] under its name in the same block (functions,
+ * types, traits, constants; a `let` shadows instead). One alone, [item] itself, when it has no rival.
+ */
+internal fun rustBlockRivals(symbols: FileSymbols, item: Decl): List<Decl> {
+  val scope = item.scope ?: return listOf(item)
+  if (item.kind !in RUST_ITEMS || item.type == RUST_MACRO) return listOf(item)
+  return symbols.decls.filter { it.name == item.name && it.scope == scope && it.owner == null && it.kind in RUST_ITEMS && it.type != RUST_MACRO }
 }
 
 /** The mark Swift's parser puts before the labels of a declaration that stands under a build condition. */

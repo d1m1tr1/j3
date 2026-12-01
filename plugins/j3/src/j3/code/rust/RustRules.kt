@@ -5,7 +5,6 @@ import j3.code.Decl
 import j3.code.FileSymbols
 import j3.code.IndexView
 import j3.code.Lang
-import j3.code.OverlayIndex
 import j3.code.Resolution
 import j3.code.SymbolKind
 import j3.code.Target
@@ -13,6 +12,7 @@ import j3.code.Use
 import j3.code.langOf
 import j3.code.nearestFirst
 import j3.code.resolveLocal
+import j3.code.rustBlockRivals
 
 // ---- Cargo.toml: the little of TOML a manifest's names need.
 
@@ -64,7 +64,15 @@ private fun tomlEntries(text: String): List<TomlEntry> {
     i++
     while (i < n && s[i] != quote && s[i] != '\n') {
       if (quote == '"' && s[i] == '\\' && i + 1 < n) {
-        out.append(s[i + 1])
+        val e = s[i + 1]
+        val digits = if (e == 'u') 4 else if (e == 'U') 8 else 0
+        if (digits > 0) {
+          val code = s.substring(i + 2, minOf(n, i + 2 + digits)).takeIf { it.length == digits }?.toIntOrNull(16)
+          if (code != null && Character.isValidCodePoint(code)) out.appendCodePoint(code) else out.append('\uFFFD')
+          i += 2 + digits
+          continue
+        }
+        out.append(when (e) { 'n' -> '\n'; 't' -> '\t'; 'r' -> '\r'; 'b' -> '\b'; 'f' -> '\u000C'; '"', '\\' -> e; else -> '\uFFFD' })
         i += 2
       }
       else out.append(s[i++])
@@ -359,10 +367,29 @@ private const val CARGO_MAX = 500
 object RustRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
-    return RustContext(views, from, symbols, RustShared(views)).ask(use)
+    return rustAnswer(views, from, symbols, use, RustShared(views))
   }
 
   override fun session(): CrossFile = RustSession()
+}
+
+/**
+ * The answer for [use], and where its file belongs to both the library and the binary of a package (both declare
+ * its module), the answer in either crate: one place when both agree, else what both give as a list.
+ */
+private fun rustAnswer(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use, shared: RustShared): Resolution? {
+  val first = RustContext(views, from, symbols, shared, preferMain = false)
+  val one = first.ask(use)
+  if (!first.ambiguous) return one
+  val other = RustContext(views, from, symbols, shared, preferMain = true).ask(use)
+  if (one == other) return one
+  fun targets(found: Resolution?): List<Target> = when (found) {
+    is Resolution.Exact -> listOf(found.target)
+    is Resolution.Candidates -> found.targets
+    else -> emptyList()
+  }
+  val all = (targets(one) + targets(other)).distinctBy { Triple(it.root, it.relative, it.decl.start) }
+  return if (all.isEmpty()) null else Resolution.Candidates(use.name, nearestFirst(from, all, views[0].root), all.size)
 }
 
 private class RustSession : CrossFile {
@@ -375,7 +402,7 @@ private class RustSession : CrossFile {
       known = RustShared(views)
       shared = known
     }
-    return RustContext(views, from, symbols, known).ask(use)
+    return rustAnswer(views, from, symbols, use, known)
   }
 }
 
@@ -451,7 +478,16 @@ private class Found(val refs: List<Ref>, val unsure: Boolean, val outside: Strin
 private const val NS_ANY = 0
 private const val NS_MACRO = 1
 
-private class RustContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols, private val shared: RustShared) {
+private class RustContext(
+  private val views: List<IndexView>,
+  private val from: String,
+  private val symbols: FileSymbols,
+  private val shared: RustShared,
+  private val preferMain: Boolean = false,
+) {
+  /** Set when a file met belongs to both the library and the binary of its package. */
+  var ambiguous = false
+
   private val home = views[0]
   private val here: RFile = RFile(home, from, symbols)
 
@@ -535,7 +571,13 @@ private class RustContext(private val views: List<IndexView>, private val from: 
     val main = under(dir, "src/main.rs")
     if (root != main && root == under(dir, pkg?.libPath ?: "src/lib.rs") && path != root && exists(main)) {
       val first = rustModulePath(root, path)?.firstOrNull()
-      if (first != null && !declaresMod(view, root, first) && declaresMod(view, main, first)) root = main
+      val inLib = first != null && declaresMod(view, root, first)
+      val inMain = first != null && declaresMod(view, main, first)
+      if (inLib && inMain) {
+        ambiguous = true
+        if (preferMain) root = main
+      }
+      else if (!inLib && inMain) root = main
     }
     return shared.crates.getOrPut(shared.index(view) to root) { Crate(view, dir, root, pkg) }
   }
@@ -581,10 +623,10 @@ private class RustContext(private val views: List<IndexView>, private val from: 
     locate(absolute)?.let { return it }
     // A worktree stands elsewhere than its main checkout: a path that leaves it is read as from the main checkout,
     // and leads to another root of the project, never into the main checkout itself (ruling 10).
-    val base = (view as? OverlayIndex)?.base ?: return null
-    val fromBase = normalized(base.root.trimEnd('/') + "/" + under(dir, path)) ?: return null
+    val base = view.mainCheckout ?: return null
+    val fromBase = normalized(base.trimEnd('/') + "/" + under(dir, path)) ?: return null
     val found = locate(fromBase) ?: return null
-    return found.takeIf { it.first.root != base.root && it.first !== view }
+    return found.takeIf { it.first.root != base && it.first !== view }
   }
 
   /** A workspace's manifest above [dir]: the nearest folder whose `Cargo.toml` declares `[workspace]`. */
@@ -842,7 +884,9 @@ private class RustContext(private val views: List<IndexView>, private val from: 
                 val found = lookup(inner, segment, lastNs(i), depth + 1)
                 next += found.refs
                 unsure = unsure || found.unsure
-                if (found.refs.isEmpty() && found.outside != null) next += OutsideRef(found.outside)
+                if (found.outside != null) {
+                  if (found.refs.isEmpty()) next += OutsideRef(found.outside) else unsure = true
+                }
               }
             }
           }
@@ -877,6 +921,8 @@ private class RustContext(private val views: List<IndexView>, private val from: 
 
   /** A name a block of this file brings by `use` (its declaration stands in the block): the path it was brought by. */
   private fun local(name: String, at: Int): Found? {
+    val rivals = blockItems(name, at)
+    if (rivals.size > 1) return Found(rivals.map { ItemRef(target(here, it), here) }, true)
     val decl = resolveLocal(symbols, Use(name, at, null, false)) ?: return null
     return when {
       decl.kind == SymbolKind.IMPORT && decl.type?.startsWith(USE_OF) == true ->
@@ -886,15 +932,31 @@ private class RustContext(private val views: List<IndexView>, private val from: 
     }
   }
 
+  /** The items of the innermost block around [at] that declare [name], when it declares more than one (build variants). */
+  private fun blockItems(name: String, at: Int): List<Decl> {
+    var inner: Decl? = null
+    for (decl in symbols.decls) {
+      val scope = decl.scope ?: continue
+      if (decl.name != name || at !in scope || decl.owner != null || decl.type == MACRO) continue
+      if (inner == null || scope.last - scope.first < inner.scope!!.last - inner.scope!!.first) inner = decl
+    }
+    return inner?.let { rustBlockRivals(symbols, it) } ?: emptyList()
+  }
+
   /** What the globs of the blocks around [at] bring under [name], the innermost block first; null when none of them is about it. */
   private fun blockGlobs(name: String, at: Int, ns: Int, depth: Int): Found? {
     val globs = symbols.decls.filter { it.name == "*" && it.kind == SymbolKind.IMPORT && it.scope?.contains(at) == true && it.type?.startsWith(USE_OF) == true }
-      .sortedBy { it.scope!!.last - it.scope!!.first }
+    // The globs of one block are one level: what any of them brings stands beside what the others bring. An inner block's come first.
+    val levels = globs.groupBy { it.scope!! }.entries.sortedBy { it.key.last - it.key.first }
     var unsure = false
-    for (decl in globs) {
-      val found = glob(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), name, ns, depth + 1)
-      if (found.refs.isNotEmpty()) return Found(found.refs, unsure || found.unsure)
-      if (found.unsure || found.outside != null) unsure = true
+    for ((_, level) in levels) {
+      val refs = ArrayList<Ref>()
+      for (decl in level) {
+        val found = glob(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), name, ns, depth + 1)
+        refs += found.refs
+        if (found.unsure || found.outside != null) unsure = true
+      }
+      if (refs.isNotEmpty()) return Found(refs, unsure)
     }
     return if (unsure) Found.UNSURE else null
   }
@@ -925,7 +987,14 @@ private class RustContext(private val views: List<IndexView>, private val from: 
       it.type == MACRO && it.name == use.name && it.start < use.start &&
       (it.scope?.contains(use.start) ?: rustMeta(it).mod.let { mod -> mod.isEmpty() || inline == mod || inline.startsWith("$mod::") })
     }
-    if (textual != null) return Resolution.Exact(target(here, textual))
+    // A module with #[macro_use] declared after the definition and before the call may bring one that hides it.
+    val hidden = textual != null && symbols.decls.any { rustModuleDecl(it) && it.start > textual.start && it.start < use.start && rustMeta(it).macroUse }
+    if (textual != null && !hidden) return Resolution.Exact(target(here, textual))
+    if (hidden) {
+      val all = (views.flatMap { it.named(use.name) }.filter { it.decl.type == MACRO && langOf(it.relative) == Lang.RUST } + target(here, textual!!))
+        .distinctBy { Triple(it.root, it.relative, it.decl.start) }
+      return Resolution.Candidates(use.name, nearestFirst(from, all, home.root), all.size, byName = true)
+    }
     val mod = modAt(here, use.start)
     val found = name(use.name, mod, use.start, NS_MACRO, 0)
     val answered = answer(use.name, found)

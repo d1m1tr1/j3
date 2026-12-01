@@ -41,10 +41,10 @@ internal const val MOD_MOVED = "mod#"
 /** [Decl.type] of an `impl` block, before the type it is for; of a name a `use` brings into a block, before its path; of a macro. */
 internal const val IMPL_OF = "impl:"
 internal const val USE_OF = "use:"
-internal const val MACRO = "macro!"
+internal const val MACRO = j3.code.RUST_MACRO
 
 /** [Use.labels] of a macro's call (`name!(…)`). */
-internal const val MACRO_CALL = "!"
+internal const val MACRO_CALL = j3.code.RUST_MACRO_CALL
 
 /** Whether [decl] is a module: `mod x;` or `mod x { … }`. */
 fun rustModuleDecl(decl: Decl): Boolean = decl.kind == SymbolKind.IMPORT && decl.type?.startsWith(MOD_FILE) == true
@@ -54,7 +54,7 @@ fun rustModuleDecl(decl: Decl): Boolean = decl.kind == SymbolKind.IMPORT && decl
  * level), the offset of the name of the type, trait or `impl` a member belongs to ([at], -1 for none), the body of an
  * inline module or `impl` ([body]), the trait an `impl` is of ([trait]).
  */
-internal class RustMeta(val mod: String, val at: Int, val body: IntRange?, val trait: String?)
+internal class RustMeta(val mod: String, val at: Int, val body: IntRange?, val trait: String?, val macroUse: Boolean = false)
 
 private val NO_META = RustMeta("", -1, null, null)
 
@@ -64,6 +64,7 @@ internal fun rustMeta(decl: Decl): RustMeta {
   var at = -1
   var body: IntRange? = null
   var trait: String? = null
+  var macroUse = false
   for (part in labels.split(';')) {
     val eq = part.indexOf('=')
     if (eq < 0) continue
@@ -73,13 +74,15 @@ internal fun rustMeta(decl: Decl): RustMeta {
       "at" -> at = value.toIntOrNull() ?: -1
       "b" -> body = value.split("..").takeIf { it.size == 2 }?.let { (a, b) -> val x = a.toIntOrNull(); val y = b.toIntOrNull(); if (x != null && y != null && x <= y) x..y else null }
       "tr" -> trait = value
+      "mu" -> macroUse = true
     }
   }
-  return RustMeta(mod, at, body, trait)
+  return RustMeta(mod, at, body, trait, macroUse)
 }
 
-private fun labelsOf(mod: String, at: Int = -1, body: IntRange? = null, trait: String? = null): String? {
+private fun labelsOf(mod: String, at: Int = -1, body: IntRange? = null, trait: String? = null, macroUse: Boolean = false): String? {
   val parts = ArrayList<String>(3)
+  if (macroUse) parts += "mu=1"
   if (mod.isNotEmpty()) parts += "m=$mod"
   if (at >= 0) parts += "at=$at"
   if (body != null) parts += "b=${body.first}..${body.last}"
@@ -103,12 +106,14 @@ private const val BAR_SEARCH = 200
 private const val CONDITION_LETS = 16
 private const val ANGLE_BACK = 64
 private const val ANGLE_MAX = 2_048
+private const val MOD_DEPTH_MAX = 16
+private const val MOD_PATH_MAX = 256
 
-private class Frame(val kind: Int, val close: Int, val scopeStart: Int, val scopeEnd: Int, val modPath: String, val owner: String?, val ownerAt: Int, val litPath: String?) {
+private class Frame(val kind: Int, val close: Int, val scopeStart: Int, val scopeEnd: Int, val modPath: String, val owner: String?, val ownerAt: Int, val litPath: String?, val moved: Boolean = false) {
   val container: Boolean get() = kind == MOD || kind == IMPL || kind == TRAIT || kind == BLOCK || kind == EXTERN
 }
 
-private class Registered(val kind: Int, val modPath: String, val owner: String?, val ownerAt: Int)
+private class Registered(val kind: Int, val modPath: String, val owner: String?, val ownerAt: Int, val moved: Boolean = false)
 
 private class RustFile(private val text: String) {
   private val lexed = rustLex(text)
@@ -133,6 +138,7 @@ private class RustFile(private val text: String) {
   /** Attributes by the index of their `]`: where they start, and whether they name a `path`. */
   private val attrStart = HashMap<Int, Int>()
   private val pathAttr = HashSet<Int>()
+  private val macroUseAttr = HashSet<Int>()
   private val registered = HashMap<Int, Registered>()
 
   /** Keys of struct literals and patterns: the token to the path of the struct, "" when that is not known. */
@@ -167,19 +173,32 @@ private class RustFile(private val text: String) {
     return FileSymbols(Lang.RUST, null, decls, uses(), imports, broken)
   }
 
-  /** Pairs the brackets as Go's parser does: a bracket left open ends at a declaration that starts a line, or at the end. */
+  /**
+   * Pairs the brackets. Where they do not pair, as Go's parser does: a bracket left open ends at a declaration that
+   * starts a line, or at the end. A file whose brackets pair is read as written, however it is indented.
+   */
   private fun match() {
+    if (pair(cut = false)) return
+    end.fill(-1)
+    closed.fill(false)
+    pair(cut = true)
+    broken = true
+  }
+
+  /** One pairing of the brackets; true when every bracket found its partner. */
+  private fun pair(cut: Boolean): Boolean {
+    var balanced = true
     val stack = IntArray(n)
     var top = 0
     val counts = IntArray(3)
     fun slot(c: Char): Int = when (c) { '(', ')' -> 0; '[', ']' -> 1; else -> 2 }
     for (i in 0 until n) {
       val tok = t[i]
-      if (tok.kind == TokKind.IDENT && top > 0 && (tok.start == 0 || text[tok.start - 1] == '\n') &&
+      if (cut && tok.kind == TokKind.IDENT && top > 0 && (tok.start == 0 || text[tok.start - 1] == '\n') &&
           (kw(i, "fn") || kw(i, "pub") || kw(i, "struct") || kw(i, "enum") || kw(i, "impl") || kw(i, "trait") || kw(i, "mod") || kw(i, "use"))) {
         while (top > 0) end[stack[--top]] = i
         counts.fill(0)
-        broken = true
+        balanced = false
       }
       if (tok.kind != TokKind.PUNCT || tok.end - tok.start != 1) continue
       when (val c = text[tok.start]) {
@@ -196,7 +215,7 @@ private class RustFile(private val text: String) {
             counts[slot(c)]--
           }
           else {
-            broken = true
+            balanced = false
             if (counts[slot(c)] > 0) {
               while (top > 0 && text[t[stack[top - 1]].start] != want) {
                 val cut = stack[--top]
@@ -212,8 +231,10 @@ private class RustFile(private val text: String) {
         }
       }
     }
-    if (top > 0) broken = true
+    if (top > 0) balanced = false
     while (top > 0) end[stack[--top]] = n
+    if (!balanced) broken = true
+    return balanced
   }
 
   /** Attributes (`#[…]`, `#![…]`) are no code: passed over, and noted where one names a `path`. */
@@ -230,7 +251,13 @@ private class RustFile(private val text: String) {
         declared[k] = true
         consumed[k] = true
       }
-      if (kw(open + 1, "path") || (ident(open + 1) && w(open + 1) == "path")) pathAttr += stop - 1
+      for (k in open + 1 until stop) {
+        if (!ident(k)) continue
+        val word = w(k)
+        // `#[path = …]`, also inside `#[cfg_attr(…, path = …)]`: the file is not where the name says.
+        if (word == "path" && p(k + 1, '=')) pathAttr += stop - 1
+        if (word == "macro_use") macroUseAttr += stop - 1
+      }
       attrStart[stop - 1] = i
       skipTo[i] = stop
       i = stop
@@ -305,7 +332,10 @@ private class RustFile(private val text: String) {
   }
 
   /** Whether a module declared at [k] carries `#[path = …]`: then its file is not where its name says. */
-  private fun movedBefore(k: Int): Boolean {
+  private fun movedBefore(k: Int): Boolean = attributeBefore(k, pathAttr)
+
+  /** Whether an item at [k] carries one of the attributes whose ends are [ends]. */
+  private fun attributeBefore(k: Int, ends: Set<Int>): Boolean {
     var j = k - 1
     var guard = 0
     while (j >= 0 && guard++ < 32) {
@@ -317,7 +347,7 @@ private class RustFile(private val text: String) {
         j = o - 1
       }
       else if (j in attrStart) {
-        if (j in pathAttr) return true
+        if (j in ends) return true
         j = attrStart.getValue(j) - 1
       }
       else return false
@@ -676,12 +706,11 @@ private class RustFile(private val text: String) {
     val range = t[k].start..maxOf(t[k].start, if (body >= 0) endOffset(body) else startOf(stop))
     val owner = path?.substringAfterLast("::") ?: "_"
     val start = if (last >= 0 && path != null) t[last].start else t[k].start
-    if (ctx?.kind != BLOCK) {
-      val bodyRange = if (body >= 0) t[body].start..maxOf(t[body].start, endOffset(body)) else null
-      add(owner, start, SymbolKind.IMPORT, null, null, IMPL_OF + (path ?: ""), labelsOf(modOf(ctx), -1, bodyRange, trait))
-    }
+    // Declared also inside a function: `Self` in its body is its own type, not that of an `impl` around it.
+    val bodyRange = if (body >= 0) t[body].start..maxOf(t[body].start, endOffset(body)) else null
+    add(owner, start, SymbolKind.IMPORT, null, null, IMPL_OF + (path ?: ""), labelsOf(modOf(ctx), -1, bodyRange, trait))
     if (generics >= 0) genericParameters(generics, next, range)
-    if (body >= 0) registered[body] = Registered(IMPL, modOf(ctx), if (ctx?.kind == BLOCK) "_" else owner, start)
+    if (body >= 0) registered[body] = Registered(IMPL, modOf(ctx), owner, start)
   }
 
   private fun typeItem(k: Int, ctx: Frame?) {
@@ -723,17 +752,30 @@ private class RustFile(private val text: String) {
     val nameAt = k + 1
     consume(k, k + 2)
     val parent = modOf(ctx)
+    val moved = movedBefore(k) || ctx?.moved == true
+    val macroUse = attributeBefore(k, macroUseAttr)
     if (p(k + 2, '{')) {
       val brace = k + 2
       val inner = if (parent.isEmpty()) w(nameAt) else parent + "::" + w(nameAt)
       val body = t[brace].start..maxOf(t[brace].start, endOffset(brace))
-      if (ctx?.kind == BLOCK) declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), MOD_INLINE, null)
-      else declare(nameAt, SymbolKind.IMPORT, null, null, MOD_INLINE, labelsOf(parent, -1, body), exportedBefore(k))
-      registered[brace] = Registered(MOD, inner, null, -1)
+      if (ctx?.kind == BLOCK) {
+        // A module inside a function is not followed: what it holds is seen inside it only.
+        declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), MOD_INLINE, null)
+        registered[brace] = Registered(BLOCK, parent, null, -1)
+        return
+      }
+      else if (inner.length > MOD_PATH_MAX || parent.count { it == ':' } >= 2 * MOD_DEPTH_MAX) {
+        // Deeper than any real module: not followed, and what it holds is seen only inside it.
+        declare(nameAt, SymbolKind.IMPORT, null, null, MOD_MOVED, labelsOf(parent), exportedBefore(k))
+        registered[brace] = Registered(BLOCK, parent, null, -1)
+        return
+      }
+      else declare(nameAt, SymbolKind.IMPORT, null, null, MOD_INLINE, labelsOf(parent, -1, body, macroUse = macroUse), exportedBefore(k))
+      registered[brace] = Registered(MOD, inner, null, -1, moved)
     }
     else {
-      val type = if (movedBefore(k)) MOD_MOVED else MOD_FILE
-      declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), type, if (ctx?.kind == BLOCK) null else labelsOf(parent), exportedBefore(k))
+      val type = if (moved) MOD_MOVED else MOD_FILE
+      declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), type, if (ctx?.kind == BLOCK) null else labelsOf(parent, macroUse = macroUse), exportedBefore(k))
     }
   }
 
@@ -1082,7 +1124,7 @@ private class RustFile(private val text: String) {
           val reg = registered[i]
           val start = tok.start
           val frame = when {
-            reg != null -> Frame(reg.kind, end[i], start, endOffset(i), if (reg.kind == BLOCK) modOf(ctx) else reg.modPath, reg.owner, reg.ownerAt, null)
+            reg != null -> Frame(reg.kind, end[i], start, endOffset(i), if (reg.kind == BLOCK) modOf(ctx) else reg.modPath, reg.owner, reg.ownerAt, null, reg.moved || (reg.kind != MOD && ctx?.moved == true))
             else -> {
               val path = if (p(i - 1, '!')) null else pathBefore(i)
               if (path != null) Frame(LITERAL, end[i], start, endOffset(i), modOf(ctx), null, -1, path.ifEmpty { null })

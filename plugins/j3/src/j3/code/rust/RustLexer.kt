@@ -93,8 +93,8 @@ internal fun rustLex(text: String): Lexed {
         out += Tok(TokKind.STRING, start, i)
       }
       c == 'b' && i + 1 < n && text[i + 1] == '\'' && (i == 0 || !identPart(text[i - 1])) -> {
-        val close = quoted(text, i + 1, '\'')
-        i = if (close < 0 || close - i > 16) i + 2 else close
+        val close = character(text, i + 1)
+        i = if (close < 0) i + 2 else close
         out += Tok(TokKind.STRING, start, i)
       }
       identStart(c) -> {
@@ -130,8 +130,8 @@ internal fun rustLex(text: String): Lexed {
         }
         else {
           // A character: closed on its line and short, else the quote stands alone and is passed over.
-          val close = quoted(text, i, '\'')
-          i = if (close < 0 || close - i > 16) i + 1 else close
+          val close = character(text, i)
+          i = if (close < 0) i + 1 else close
           out += Tok(TokKind.STRING, start, i)
         }
       }
@@ -169,6 +169,22 @@ private fun rawString(text: String, i: Int): Boolean {
   }
   return j < text.length && text[j] == '"'
 }
+
+/** The index after a character literal whose quote is at [at]: closed within a few characters on its line, else -1. Never looks further. */
+private fun character(text: String, at: Int): Int {
+  var i = at + 1
+  val stop = minOf(text.length, at + CHARACTER_MAX)
+  while (i < stop) {
+    val c = text[i]
+    if (c == '\\') i += 2
+    else if (c == '\'') return i + 1
+    else if (c == '\n') return -1
+    else i++
+  }
+  return -1
+}
+
+private const val CHARACTER_MAX = 16
 
 /** The index after the closing [quote] of the literal whose opening quote is at [at], or -1 when it is not closed (a character: on its line). */
 private fun quoted(text: String, at: Int, quote: Char): Int {

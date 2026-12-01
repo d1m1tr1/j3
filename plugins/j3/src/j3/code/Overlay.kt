@@ -51,4 +51,6 @@ class OverlayIndex(override val root: String, val base: RepoIndex, val own: Repo
   override fun find(fileName: String): List<String> = own.find(fileName)
 
   override fun vendored(relative: String): FileSymbols? = own.vendored(relative)
+
+  override val mainCheckout: String get() = base.root
 }

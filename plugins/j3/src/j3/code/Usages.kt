@@ -68,6 +68,7 @@ private class SearchView(val inner: IndexView, private val wanted: Target, priva
   override fun paths(): Collection<String> = inner.paths()
   override fun inFolder(folder: String): Collection<String> = inner.inFolder(folder)
   override fun vendored(relative: String): FileSymbols? = inner.vendored(relative)
+  override val mainCheckout: String? get() = inner.mainCheckout
 
   private fun kept(all: List<Target>): List<Target> {
     if (all.size <= MEMBERS_KEPT) return all
