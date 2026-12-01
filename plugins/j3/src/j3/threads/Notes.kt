@@ -55,6 +55,17 @@ catch (_: IOException) {
  */
 fun saveNotes(folder: Path, text: String, beforeMove: (() -> Unit)? = null): Boolean = saveNotes(folder, text.toByteArray(), beforeMove)
 
+/**
+ * [text], which has `\n` at its line ends, as the bytes its file is to hold: with the line ends [separator], in
+ * [charset], after the mark of byte order [bom] when the file has one. Null when [charset] cannot say every
+ * character of the text: such a text is not written by j3, which would put other characters in their place.
+ */
+fun notesBytes(text: String, separator: String, charset: java.nio.charset.Charset, bom: ByteArray?): ByteArray? {
+  val lines = if (separator == "\n") text else text.replace("\n", separator)
+  if (!charset.newEncoder().canEncode(lines)) return null
+  return (bom ?: ByteArray(0)) + lines.toByteArray(charset)
+}
+
 /** [saveNotes] of the bytes of the text, as the file is to hold them. The new file may be read and written by whom the notes could. */
 fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null): Boolean {
   try {
@@ -68,16 +79,20 @@ fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null):
         val now = Files.readAttributes(folder, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
         return now.isDirectory && now.fileKey() == key
       }
-      val notes = Path.of(NOTES_FILE)
+      // Names of the folder's own file system: a folder that is held open takes no other.
+      val notes = folder.fileSystem.getPath(NOTES_FILE)
       fun plainOrAbsent(): Boolean = try {
         held.getFileAttributeView(notes, java.nio.file.attribute.BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().isRegularFile
       }
       catch (_: java.nio.file.NoSuchFileException) { true }
       if (!stillThere() || !plainOrAbsent()) return false
-      val temp = Path.of(".notes-${java.util.UUID.randomUUID()}.tmp")
+      val temp = folder.fileSystem.getPath(".notes-${java.util.UUID.randomUUID()}.tmp")
       var moved = false
       try {
-        held.newByteChannel(temp, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+        // Made for its owner alone, before a byte of the text is in it: nobody else reads the notes from the new file meanwhile.
+        val closed = try { arrayOf<java.nio.file.attribute.FileAttribute<*>>(java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))) }
+                     catch (_: UnsupportedOperationException) { emptyArray() }
+        held.newByteChannel(temp, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), *closed).use { channel ->
           val left = java.nio.ByteBuffer.wrap(bytes)
           while (left.hasRemaining()) channel.write(left)
         }

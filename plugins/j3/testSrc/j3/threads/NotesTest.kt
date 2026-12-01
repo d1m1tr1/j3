@@ -201,6 +201,11 @@ class NotesTest {
     assertTrue(saveNotes(own, bytes))
     assertEquals(closed, java.nio.file.Files.getPosixFilePermissions(own.resolve(NOTES_FILE)))
     assertEquals(bytes.toList(), java.nio.file.Files.readAllBytes(own.resolve(NOTES_FILE)).toList())
+    // Codex on the fix: the bytes are the text with the file's line ends, in its encoding, after its mark; and a text the encoding cannot say is not j3's to write.
+    assertEquals("a\r\nb\r\n".toByteArray().toList(), notesBytes("a\nb\n", "\r\n", Charsets.UTF_8, null)!!.toList())
+    assertEquals(bytes.toList(), notesBytes("a\nb\n", "\r\n", Charsets.UTF_8, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))!!.toList())
+    assertNull(notesBytes("caf\u00e9 \ud83d\ude00", "\n", Charsets.ISO_8859_1, null))
+    assertEquals(listOf(0x63, 0x61, 0x66, 0xE9).map { it.toByte() }, notesBytes("caf\u00e9", "\n", Charsets.ISO_8859_1, null)!!.toList())
     // No folder: nothing is made.
     assertFalse(saveNotes(root.resolve("threads/none"), "typed"))
     assertFalse(java.nio.file.Files.exists(root.resolve("threads/none")))

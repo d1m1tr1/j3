@@ -149,12 +149,12 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
       val above = ArrayList<String>()
       for (step in steps) {
         val next = try {
-          current.newDirectoryStream(Path.of(step), LinkOption.NOFOLLOW_LINKS)
+          current.newDirectoryStream(root.fileSystem.getPath(step), LinkOption.NOFOLLOW_LINKS)
         }
         catch (_: NoSuchFileException) {
           // Made in the folder that is open, and opened from it: not where a path leads by now.
           try { ops.makeFolder(above.toList(), step, keyOf(current)) } catch (_: FileAlreadyExistsException) {}
-          current.newDirectoryStream(Path.of(step), LinkOption.NOFOLLOW_LINKS)
+          current.newDirectoryStream(root.fileSystem.getPath(step), LinkOption.NOFOLLOW_LINKS)
         }
         @Suppress("UNCHECKED_CAST")
         current = (next as? SecureDirectoryStream<Path>) ?: run { next.close(); return PlanSaved.NotSaved(PLAN_NOT_WRITABLE) }
@@ -174,7 +174,7 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
       } catch (_: IOException) { false }
       if (!reached) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
       seams.afterCheck?.invoke()
-      val file = Path.of(name)
+      val file = root.fileSystem.getPath(name)
       // A new file only, in the folder that is open, and never through a link at its name.
       val channel = try {
         current.newByteChannel(file, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))

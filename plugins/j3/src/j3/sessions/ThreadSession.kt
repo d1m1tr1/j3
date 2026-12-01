@@ -1735,7 +1735,9 @@ class ThreadSession(
   private suspend fun savePlanOf(key: String, plan: PlanToSave) = withContext(NonCancellable) {
     planSaveStarts?.invoke()
     val saved = try {
-      if (plan.text.isEmpty()) PlanSaved.NotSaved(PLAN_EMPTY) else savePlanNamed(java.nio.file.Path.of(plan.folder), planDay(), plan.title, plan.text)
+      if (plan.text.isEmpty()) PlanSaved.NotSaved(PLAN_EMPTY) else 
+        // Through the file system of the JDK itself: a folder opened through the app's own cannot be held open, and no plan would be saved in the app.
+        savePlanNamed(j3.checkpoints.jdkFileSystem().getPath(plan.folder), planDay(), plan.title, plan.text)
     }
     catch (_: Exception) {
       // Whatever went wrong: the conversation says that nothing was saved, never nothing at all.

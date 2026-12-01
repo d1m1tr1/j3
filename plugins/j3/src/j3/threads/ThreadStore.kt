@@ -231,12 +231,16 @@ open class ThreadStore(
   fun appendFlushed(id: String, item: TranscriptItem): Boolean {
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
+      // A thread whose folder is gone has nowhere to be written: nothing is said to be on the disk.
+      if (!folder(id).isDirectory()) return false
       try {
         if (id in stale) rewrite(id) else unwritten[id]?.let { writeLine(id, it) }
         unwritten.remove(id)
         writeLine(id, item)
       }
       catch (_: java.io.IOException) {
+        // A write that failed may have left a part of a line: the end of the file is looked at again before the next line.
+        tailChecked.remove(id)
         return false
       }
       loaded(id).let {

@@ -86,16 +86,16 @@ internal class NotesTabs(project: Project, private val scope: kotlinx.coroutines
     if (!file.isInLocalFileSystem || file.name != NOTES_FILE || notesThread(file.path, threadsFolder() ?: return null) == null) return null
     val documents = FileDocumentManager.getInstance()
     val document = documents.getCachedDocument(file)?.takeIf { documents.isDocumentUnsaved(it) } ?: return null
-    val folder = java.nio.file.Path.of(file.path).parent ?: return null
-    val separator = documents.getLineSeparator(file, null)
-    val text = document.text.let { if (separator == "\n") it else it.replace("\n", separator) }
-    val bytes = (file.bom ?: ByteArray(0)) + text.toByteArray(file.charset)
+    // Through the file system of the JDK itself: a folder opened through the app's own cannot be held open, and nothing would be saved.
+    val folder = j3.checkpoints.jdkFileSystem().getPath(file.path).parent ?: return null
+    // A text the file's encoding cannot say is left to the platform, which asks the user about it.
+    val bytes = j3.threads.notesBytes(document.text, documents.getLineSeparator(file, null), file.charset, file.bom) ?: return null
     val stamp = document.modificationStamp
     // Held from here until the platform has looked at the file, and let go whatever happens in between, at the latest with the window.
     val keep = com.intellij.openapi.util.Disposer.newDisposable(this, "j3 notes being saved")
     documents.overrideConflictResolution(FileDocumentManager.ConflictResolution.KEEP_MEMORY_CHANGES, keep)
     return scope.launch(writes) {
-      try {
+      run {
         // Saved by the platform since the text was taken: what is on the disk is newer than this text.
         if (!kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { documents.isDocumentUnsaved(document) }) return@launch
         val onUi = com.intellij.openapi.application.ApplicationManager.getApplication().isDispatchThread
@@ -111,9 +111,9 @@ internal class NotesTabs(project: Project, private val scope: kotlinx.coroutines
           lastSave = NotesSaved(saved, onUi, documents.isDocumentUnsaved(document))
         }
       }
-      finally {
-        com.intellij.openapi.util.Disposer.dispose(keep)
-      }
+    }.also { job ->
+      // Let go when the save is over, however it ended, also when it never began.
+      job.invokeOnCompletion { com.intellij.openapi.util.Disposer.dispose(keep) }
     }
   }
 }

@@ -896,5 +896,10 @@ class ThreadStoreTest {
     // The disk takes it again: what waited was not lost, and what was refused is not written after all.
     store.flush(id)
     assertEquals(listOf("n1", "n2", "n3"), onDisk())
+    // Codex on the fix: a thread whose folder is gone has nothing written, and is not told that it has.
+    val gone = store.create("/tmp/p", "replay", null, "gone").id
+    j3.J3Paths.threads().resolve(gone).toFile().deleteRecursively()
+    assertFalse(store.appendFlushed(gone, TranscriptItem.Notice("n1", "one", isError = false)))
+    assertEquals(emptyList<String>(), store.transcript(gone).map { it.key })
   }
 }
