@@ -82,27 +82,40 @@ private fun isOwn(system: FileSystem): Boolean = system.provider().javaClass.nam
 
 private const val WRAPPERS_MAX = 8
 
+/** The file system [system] stands around, as the platform's wrappers say it: the one [path] is sent to (`getDelegate(String)`) where it says that, else the one for all (`getDelegate()`). */
+private fun delegateOf(system: FileSystem, path: String?): FileSystem? = try {
+  val type = system.javaClass
+  val sent = if (path == null) null else try {
+    type.getMethod("getDelegate", String::class.java)
+  }
+  catch (_: NoSuchMethodException) {
+    null
+  }
+  (if (sent != null) sent.invoke(system, path) else type.getMethod("getDelegate").invoke(system)) as? FileSystem
+}
+catch (_: ReflectiveOperationException) {
+  null
+}
+catch (_: RuntimeException) {
+  null
+}
+
 /**
  * The JDK's own file system behind [given], or [given] itself when it is that one; null when none is found. An
  * app may install a file system of its own as the default, put around the JDK's: the folders that one opens are
  * plain streams, which cannot open their children step by step, and its paths are not taken by a stream of the
- * JDK's. Such a file system is asked for the one it stands around (`getDelegate()`, as the platform's do), one
- * after the other; failing that the JDK's own provider is asked directly.
+ * JDK's. Such a file system is asked for the one it stands around, one after the other, and with a [path] for the
+ * one that path is sent to: a path sent to another file system altogether has none of the JDK's behind it. Only
+ * the default file system, when it does not say, is taken to stand around the JDK's own; an archive or a file
+ * system in memory never is.
  */
-internal fun ownFileSystem(given: FileSystem = FileSystems.getDefault()): FileSystem? {
+internal fun ownFileSystem(given: FileSystem = FileSystems.getDefault(), path: String? = null): FileSystem? {
   var system = given
   for (step in 0..WRAPPERS_MAX) {
     if (isOwn(system)) return system
-    system = try {
-      system.javaClass.getMethod("getDelegate").invoke(system) as? FileSystem ?: break
-    }
-    catch (_: ReflectiveOperationException) {
-      break
-    }
-    catch (_: RuntimeException) {
-      break
-    }
+    system = delegateOf(system, path) ?: break
   }
+  if (given !== FileSystems.getDefault() || delegateOf(given, path) != null) return null
   return try {
     val provider = Class.forName("sun.nio.fs.DefaultFileSystemProvider").getMethod("instance").invoke(null) as? java.nio.file.spi.FileSystemProvider
     provider?.getFileSystem(URI.create("file:///"))?.takeIf { isOwn(it) }
@@ -115,21 +128,38 @@ internal fun ownFileSystem(given: FileSystem = FileSystems.getDefault()): FileSy
   }
 }
 
+/** What the system knows the folder at [path] by, read without following a link; null where it gives no key or the folder cannot be looked at. */
+private fun keyOf(path: Path): Any? = try {
+  Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+}
+catch (_: IOException) {
+  null
+}
+catch (_: RuntimeException) {
+  null
+}
+
 /**
  * [given], whole and without `.` and `..`, as a path of the JDK's own file system when [given] is of that one or of
- * one put around it; as it is for any other file system (one in memory, an archive).
+ * one put around it; as it is for any other file system (an archive, one in memory) and for a path that is sent to
+ * another one. The path is made from its text, and a text can name another folder than the path did (a name the
+ * text cannot say): it is taken only when the system knows both by the same key. A folder that cannot be looked
+ * at is left as it was given, and then nothing of it is read.
  */
 internal fun ownPath(given: Path): Path {
   val whole = given.toAbsolutePath().normalize()
   val system = whole.fileSystem
   if (isOwn(system)) return whole
-  val own = ownFileSystem(system) ?: return whole
-  return try {
-    own.getPath(whole.toString())
+  val text = whole.toString()
+  val own = ownFileSystem(system, text) ?: return whole
+  val made = try {
+    own.getPath(text)
   }
   catch (_: java.nio.file.InvalidPathException) {
-    whole
+    return whole
   }
+  val key = keyOf(whole)
+  return if (key != null && key == keyOf(made)) made else whole
 }
 
 private fun relativeOf(root: Path, file: Path): String = root.relativize(file).joinToString("/") { it.toString() }

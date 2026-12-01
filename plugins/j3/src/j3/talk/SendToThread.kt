@@ -25,7 +25,7 @@ fun quoteFor(fromTitle: String, turn: Int?, text: String, maxChars: Int = 20_000
   // Blanks before the text are no part of it: they must not use up what is read.
   var from = 0
   while (from < text.length && text[from].isWhitespace()) from++
-  val taken = text.substring(from, minOf(text.length, from + max))
+  val taken = text.substring(from, minOf(text.length.toLong(), from.toLong() + max).toInt())
   val body = quoted(taken.trim())
   if (taken.isBlank()) return head + "> (nothing)"
   if (text.length - from <= max && head.length + body.length <= max) return head + body

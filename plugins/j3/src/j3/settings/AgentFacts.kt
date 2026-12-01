@@ -41,7 +41,7 @@ fun versionIn(output: String): String? {
     while (end < n && !text[end].isWhitespace()) end++
     // A word that goes on past what is read is not whole; a number alone can be a code, so a version has a dot.
     if (end > i && end - i <= 40 && !(end == n && output.length > n)) {
-      val word = text.substring(i, end).trim('(', ')', ',', ';', ':').removePrefix("v")
+      val word = text.substring(i, end).trim('(', ')', '[', ']', ',', ';', ':').removePrefix("v")
       if ('.' in word && VERSION.matches(word)) return word
     }
     i = end

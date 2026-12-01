@@ -33,11 +33,14 @@ import java.nio.file.spi.FileSystemProvider
  * A file system put around the JDK's own, as an app may install one as its default: its paths are its own, and a
  * folder it opens is a plain stream, not one that opens its children step by step.
  */
-class WrappingFileSystem(private val inner: FileSystem) : FileSystem() {
+class WrappingFileSystem(private val inner: FileSystem, private val routed: Map<String, FileSystem> = emptyMap()) : FileSystem() {
   private val provider = WrappingProvider(this)
 
   /** How such a file system is asked for the one it stands around. */
   fun getDelegate(): FileSystem = inner
+
+  /** And for the one a path is sent to: some paths go to another file system altogether. */
+  fun getDelegate(path: String): FileSystem = routed.entries.firstOrNull { path == it.key || path.startsWith(it.key + "/") }?.value ?: inner
 
   fun wrap(path: Path): Path = WrappedPath(path, this)
   override fun provider(): FileSystemProvider = provider
@@ -54,10 +57,10 @@ class WrappingFileSystem(private val inner: FileSystem) : FileSystem() {
   override fun newWatchService(): WatchService = inner.newWatchService()
 }
 
-class WrappedPath(val inner: Path, private val system: WrappingFileSystem) : Path by inner {
+class WrappedPath(val inner: Path, private val system: WrappingFileSystem, private val said: String? = null) : Path by inner {
   override fun getFileSystem(): FileSystem = system
-  override fun toAbsolutePath(): Path = system.wrap(inner.toAbsolutePath())
-  override fun normalize(): Path = system.wrap(inner.normalize())
+  override fun toAbsolutePath(): Path = if (said != null) this else system.wrap(inner.toAbsolutePath())
+  override fun normalize(): Path = if (said != null) this else system.wrap(inner.normalize())
   override fun getFileName(): Path? = inner.fileName?.let { system.wrap(it) }
   override fun getParent(): Path? = inner.parent?.let { system.wrap(it) }
   override fun resolve(other: String): Path = system.wrap(inner.resolve(other))
@@ -66,7 +69,7 @@ class WrappedPath(val inner: Path, private val system: WrappingFileSystem) : Pat
   override fun toRealPath(vararg options: LinkOption): Path = system.wrap(inner.toRealPath(*options))
   override fun equals(other: Any?): Boolean = other is WrappedPath && other.inner == inner
   override fun hashCode(): Int = inner.hashCode()
-  override fun toString(): String = inner.toString()
+  override fun toString(): String = said ?: inner.toString()
 }
 
 private fun unwrapped(path: Path): Path = (path as? WrappedPath)?.inner ?: path
@@ -128,15 +131,18 @@ class WrappedRootTest {
   }
 
   @Test
-  fun `the JDK's own file system is found behind one or more put around it, and nothing is made up where there is none`() {
+  fun `the JDK's own file system is found behind one or more put around it, and nothing is made up where there is none`(@TempDir temp: Path) {
     val own = FileSystems.getDefault()
     assertSame(own, ownFileSystem(own))
     assertSame(own, ownFileSystem(WrappingFileSystem(own)))
     assertSame(own, ownFileSystem(WrappingFileSystem(WrappingFileSystem(WrappingFileSystem(own)))))
     assertTrue(own.provider().javaClass.name.startsWith("sun.nio.fs."), "the test runs on the JDK's own file system")
-    val path = ownPath(WrappingFileSystem(own).getPath("/x/../y/z"))
+    Files.createDirectories(temp.resolve("y/z"))
+    val path = ownPath(WrappingFileSystem(own).getPath("$temp/x/../y/z"))
     assertSame(own, path.fileSystem)
-    assertEquals("/y/z", path.toString())
+    assertEquals(temp.resolve("y/z").toString(), path.toString())
+    val none = ownPath(WrappingFileSystem(own).getPath("$temp/none"))
+    assertFalse(none.fileSystem === own, "a folder that is not there is left as it was given: nothing of it is read")
   }
 
   @Test
@@ -147,5 +153,34 @@ class WrappedRootTest {
     assertEquals("This file cannot be read and is not indexed: names here are not followed.", FILE_UNREADABLE_LINE)
     assertEquals("Names in the rest are not followed.", CAP_NOTICE_BODY)
     for (skip in Skip.entries) assertFalse(fileNotIndexedLine(skip).orEmpty().contains("text"), "$skip")
+  }
+
+  @Test
+  fun `Codex on 8ef48e0 - a root of another file system, or one sent elsewhere, is never taken for a folder of this machine`(@TempDir temp: Path) {
+    Files.createDirectories(temp.resolve("project"))
+    Files.writeString(temp.resolve("project/a.go"), "the machine's own file\n")
+    FileSystems.newFileSystem(temp.resolve("other.zip"), mapOf("create" to "true")).use { zip ->
+      val inZip = zip.getPath(temp.resolve("project").toString())
+      Files.createDirectories(inZip)
+      Files.writeString(inZip.resolve("a.go"), "the archive's file\n")
+      assertSame(zip, ownPath(inZip).fileSystem, "an archive's path stays the archive's")
+      assertNull(DiskReader(inZip, listOf("a.go")).read("a.go"), "and where folders cannot be opened step by step nothing is read, never the machine's file of that name")
+      // A wrapper that sends this folder to the archive: the machine's folder of the same name is not what is meant.
+      val routing = WrappingFileSystem(temp.fileSystem, mapOf(temp.resolve("project").toString() to zip))
+      val sent = routing.wrap(temp.resolve("project"))
+      assertFalse(ownPath(sent).fileSystem === temp.fileSystem && ownPath(sent).toString() == temp.resolve("project").toString())
+      assertNull(DiskReader(sent, listOf("a.go")).read("a.go"))
+      // What is not sent elsewhere is still read.
+      Files.createDirectories(temp.resolve("plain"))
+      Files.writeString(temp.resolve("plain/b.go"), "plain\n")
+      assertEquals("plain\n", DiskReader(routing.wrap(temp.resolve("plain")), listOf("b.go")).read("b.go"))
+    }
+    // A wrapper whose path names another folder than its text does (a name the text cannot say): the folder is not guessed.
+    Files.createDirectories(temp.resolve("said"))
+    Files.writeString(temp.resolve("said/c.go"), "the folder the text names\n")
+    Files.createDirectories(temp.resolve("meant"))
+    val wrapping = WrappingFileSystem(temp.fileSystem)
+    val odd = WrappedPath(temp.resolve("meant"), wrapping, said = temp.resolve("said").toString())
+    assertNull(DiskReader(odd, listOf("c.go")).read("c.go"))
   }
 }

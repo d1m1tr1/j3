@@ -78,4 +78,9 @@ class SendToThreadTest {
     assertEquals("> From \"T\"\n> \n> answer", quoteFor("T", null, " ".repeat(400) + "answer", 400))
     assertTrue(quoteFor("T", null, "\n".repeat(1_000) + "a".repeat(1_000), 400).endsWith("a\n> [cut]"))
   }
+
+  @Test
+  fun `Codex on 0e6a6dc - a limit as large as a number gets`() {
+    assertEquals("> From \"T\"\n> \n> answer", quoteFor("T", null, " answer", Int.MAX_VALUE))
+  }
 }

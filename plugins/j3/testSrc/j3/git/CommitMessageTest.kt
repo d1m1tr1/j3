@@ -169,4 +169,12 @@ class CommitMessageTest {
       assertEquals(own, commitMessageFrom(own))
     }
   }
+
+  @Test
+  fun `Codex on 1c83aaa - the word message, and a lead-in of one word`() {
+    assertEquals("The messagepack decoder:\n\nHandle empty maps.", commitMessageFrom("The messagepack decoder:\n\nHandle empty maps."))
+    assertEquals("Fix parsing", commitMessageFrom("Sure:\n\nFix parsing"))
+    assertEquals("Fix parsing", commitMessageFrom("Certainly:\nFix parsing"))
+    assertEquals("Fix parsing", commitMessageFrom("The message:\nFix parsing"))
+  }
 }

@@ -121,6 +121,7 @@ class AgentFactsTest {
     assertEquals("1.2.3", versionIn(" ".repeat(4_090) + "1.2.3"))
     assertEquals("1.2.3", versionIn("v1.2.3,"))
     assertEquals("2.4.1", versionIn("claude (2.4.1)"))
+    assertEquals("1.2.3", versionIn("[1.2.3],"))
     assertEquals("0.71.0", versionIn("codex-cli 0.71.0;"))
     val odd = program(Files.createDirectories(dir.resolve("a:b"))).toString()
     val env = mapOf("PATH" to "/usr/bin")
