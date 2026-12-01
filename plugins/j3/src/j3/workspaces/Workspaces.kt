@@ -5,6 +5,9 @@ import java.util.Locale
 /** The id of the workspace of today's j3 window: its folder is `<j3 home>/workspace`, and it cannot be deleted. */
 const val DEFAULT_ID: String = "default"
 
+/** The name the migration gives [DEFAULT_ID]. */
+const val DEFAULT_NAME: String = "Default"
+
 /** The longest id j3 makes. */
 private const val ID_MAX = 40
 
@@ -42,3 +45,6 @@ fun nameProblem(name: String, others: List<String>): String? {
   val same = others.firstOrNull { it.trim().equals(wanted, ignoreCase = true) } ?: return null
   return "There is already a workspace named ${same.trim()}."
 }
+
+/** The workspaces of a j3 home of before workspaces: one, [DEFAULT_NAME], with every project. */
+fun migrated(projects: List<String>): List<Workspace> = listOf(Workspace(DEFAULT_ID, DEFAULT_NAME, projects.distinct(), null))

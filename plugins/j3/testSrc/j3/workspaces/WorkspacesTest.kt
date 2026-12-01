@@ -46,4 +46,10 @@ class WorkspacesTest {
     assertNull(nameProblem("w".repeat(60), emptyList()))
     assertEquals("Keep the name to 60 characters.", nameProblem("w".repeat(61), emptyList()))
   }
+
+  @Test
+  fun `the migration makes one Default with every project`() {
+    val projects = listOf("/x/alpha", "/x/beta", "/x/gamma")
+    assertEquals(listOf(Workspace(DEFAULT_ID, "Default", projects, null)), migrated(projects))
+  }
 }
