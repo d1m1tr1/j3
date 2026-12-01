@@ -8,6 +8,9 @@ const val DEFAULT_ID: String = "default"
 /** The longest id j3 makes. */
 private const val ID_MAX = 40
 
+/** The longest name a workspace may have. */
+const val NAME_MAX: Int = 60
+
 /**
  * A named set of the user's projects, with a window of its own. [projects] are absolute folders; [lastUsed] is when
  * its window was last opened or brought to the front, in milliseconds, null before that.
@@ -29,4 +32,13 @@ fun workspaceId(name: String, taken: Set<String>): String {
     if (id !in taken) return id
     number++
   }
+}
+
+/** What is wrong with [name] for a workspace among [others] (the names of the other workspaces); null when nothing is. */
+fun nameProblem(name: String, others: List<String>): String? {
+  val wanted = name.trim()
+  if (wanted.isEmpty()) return "Give the workspace a name."
+  if (wanted.length > NAME_MAX) return "Keep the name to $NAME_MAX characters."
+  val same = others.firstOrNull { it.trim().equals(wanted, ignoreCase = true) } ?: return null
+  return "There is already a workspace named ${same.trim()}."
 }
