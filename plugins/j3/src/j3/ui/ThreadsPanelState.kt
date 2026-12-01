@@ -679,6 +679,7 @@ fun threadsPanelState(
       },
       kind = kind,
       label = labelNamed(thread.label),
+      unread = isUnread(thread, inFront = thread.id == selectedId),
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // How long the turn that waits has run.

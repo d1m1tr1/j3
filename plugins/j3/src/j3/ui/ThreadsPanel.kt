@@ -411,9 +411,11 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         if (closed) "▸" else "▾", color = dim,
         modifier = Modifier.semantics { contentDescription = if (closed) "Show subagents" else "Hide subagents"; role = Role.Button }.clickable(onClick = onToggleChildren),
       )
+      // Unread: a dot before the title, and the title heavier (board `RowMenu`, 2).
+      if (row.unread) Box(Modifier.size(7.dp).background(shadeColor(J3Palette.link), androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = "Unread" })
       Text(
         row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = TITLE, lineHeight = TITLE_LINE,
-        color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (oneLine) null else FontWeight.Medium,
+        color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (row.unread) FontWeight.SemiBold else if (oneLine) null else FontWeight.Medium,
       )
       if (oneLine) {
         if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }

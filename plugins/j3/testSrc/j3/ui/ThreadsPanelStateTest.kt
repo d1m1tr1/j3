@@ -994,4 +994,14 @@ class ThreadsPanelStateTest {
     assertEquals("Green", rows.getValue("A").label)
     assertEquals(null, rows.getValue("B").label)
   }
+
+  @Test
+  fun `a row is unread when its thread is, and the thread in front only when the user asked for it`() {
+    fun done(id: String) = thread(id, "/x/alpha", ThreadState.IDLE).copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = 40)
+    val threads = listOf(done("A"), done("B"), done("C").copy(readAt = 60), done("D").copy(readAt = 60, unreadWhenLeft = true), done("E").copy(state = ThreadState.SETTLED))
+    val rows = threadsPanelState(threads, nowMs = now, selectedId = "B").groups.flatMap { it.rows }.associateBy { it.threadId }
+    assertEquals(mapOf("A" to true, "B" to false, "C" to false, "D" to true, "E" to false), rows.mapValues { it.value.unread })
+    // Marked unread while in front: said at once.
+    assertEquals(true, threadsPanelState(threads, nowMs = now, selectedId = "D").groups.flatMap { it.rows }.first { it.threadId == "D" }.unread)
+  }
 }

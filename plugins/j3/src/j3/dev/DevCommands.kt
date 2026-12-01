@@ -6066,7 +6066,8 @@ internal class DevCommands : ProjectActivity {
       throw e
     }
     catch (e: Exception) {
-      "failed: ${e.javaClass.simpleName}"
+      // Where in j3 it failed: a place in the code, and no word of what it worked on.
+      "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p9 $name: $line")
   }
