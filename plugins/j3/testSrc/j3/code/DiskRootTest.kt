@@ -355,4 +355,27 @@ class DiskRootTest {
     assertEquals(emptyList<String>(), plain.list("sub"))
     assertEquals(listOf("top.go"), plain.find("top.go"), "what the listing gave is still answered")
   }
+
+  // --- Codex on N0.7 ----------------------------------------------------------------------------------------------
+
+  @Test
+  fun `a root that is another folder by the time it was read gives nothing of the folder that was there`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("shop"))
+    Files.createDirectories(root.resolve("store"))
+    Files.writeString(root.resolve("store/store.go"), "package store\n")
+    assertEquals("package store\n", DiskReader(root, emptyList()).read("store/store.go"))
+    assertEquals(listOf("store.go"), DiskReader(root, emptyList()).list("store"))
+    // The folder is moved away and another one of the same shape put at its path, after the root was opened.
+    var swaps = 0
+    fun swap() {
+      val aside = dir.resolve("aside${swaps++}")
+      Files.move(root, aside)
+      Files.createDirectories(root.resolve("store"))
+      Files.writeString(root.resolve("store/store.go"), "package other\n")
+    }
+    assumeTrue(Files.newDirectoryStream(root).use { it is java.nio.file.SecureDirectoryStream<*> })
+    assertNull(DiskReader(root, emptyList(), afterOpen = ::swap).read("store/store.go"))
+    assertEquals(emptyList<String>(), DiskReader(root, emptyList(), afterOpen = ::swap).list("store"))
+    assertEquals(2, swaps)
+  }
 }

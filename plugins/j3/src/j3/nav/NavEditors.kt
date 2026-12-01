@@ -220,14 +220,17 @@ private class VendoredChipAction : com.intellij.openapi.project.DumbAwareAction(
   override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {}
 }
 
+/** On the UI thread: the rows' parts of every tab of the window and of the editor windows taken out of it. */
+private fun tabLabels(project: Project): List<com.intellij.ui.tabs.impl.TabLabel> =
+  com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).windows.flatMap { com.intellij.util.ui.UIUtil.findComponentsOfType(it.component, com.intellij.ui.tabs.impl.TabLabel::class.java) }
+
 /**
  * On the UI thread: the tabs of [file] carry the `vendored` mark, or carry it no longer ([marked]). The mark stands
  * first among what the row of a tab holds after its name, so the cross stays last. True when a tab of the file was found.
  */
 internal fun markVendoredTabs(project: Project, file: VirtualFile, marked: Boolean): Boolean {
-  val area = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).component ?: return false
   var found = false
-  for (label in com.intellij.util.ui.UIUtil.findComponentsOfType(area, com.intellij.ui.tabs.impl.TabLabel::class.java)) {
+  for (label in tabLabels(project)) {
     val info = label.info
     if (info.`object` != file) continue
     found = true
@@ -245,8 +248,7 @@ internal fun markVendoredTabs(project: Project, file: VirtualFile, marked: Boole
 
 /** For a dev command: whether a tab of [file] carries the mark. On the UI thread. */
 internal fun vendoredTabMarked(project: Project, file: VirtualFile): Boolean {
-  val area = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).component ?: return false
-  return com.intellij.util.ui.UIUtil.findComponentsOfType(area, com.intellij.ui.tabs.impl.TabLabel::class.java).any { label ->
+  return tabLabels(project).any { label ->
     label.info.`object` == file && (label.info.tabLabelActions as? com.intellij.openapi.actionSystem.DefaultActionGroup)?.childActionsOrStubs?.any { it is VendoredChipAction } == true
   }
 }

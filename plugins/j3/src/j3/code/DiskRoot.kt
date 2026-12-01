@@ -190,6 +190,8 @@ class DiskReader(
   given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits(), private val stepwise: Boolean = true,
   /** What the root was when it was attached; null for the root as it is when this reader is made. Another folder at its path is then not read, nor the same one reached through a link put above it. */
   private val expected: RootIdentity? = null,
+  /** For a test: runs when the root was opened, before anything of it is read. */
+  private val afterOpen: (() -> Unit)? = null,
 ) : RootReader {
   /**
    * However it was spelled (`link/.` is the link all the same), and of the JDK's own file system ([ownPath]): only
@@ -253,6 +255,7 @@ class DiskReader(
       var at = if (stepwise) opened as? SecureDirectoryStream<Path> else null
       // The folder that was opened must be the root as it was first seen: a root swapped for a link meanwhile is another folder, and nothing of it is read.
       if (at != null && rootKey != null && at.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != rootKey) throw IOException("the root is no longer the folder it was")
+      afterOpen?.invoke()
       if (at != null && folder.isNotEmpty()) {
         for (part in folder.split('/')) {
           val next = at!!.newDirectoryStream(name(part), LinkOption.NOFOLLOW_LINKS)
@@ -276,7 +279,8 @@ class DiskReader(
    */
   private fun stillInside(file: Path, relative: String): Boolean = try {
     val real = realRoot
-    real != null && !Files.isSymbolicLink(root) && file.toRealPath() == (if (relative.isEmpty()) real else real.resolve(relative))
+    // The folder at the root's path is still the folder that was opened: another one put there meanwhile, of the same shape, is not what was read.
+    real != null && !Files.isSymbolicLink(root) && (rootKey == null || keyOf(root) == rootKey) && file.toRealPath() == (if (relative.isEmpty()) real else real.resolve(relative))
   }
   catch (_: IOException) {
     false

@@ -338,8 +338,12 @@ private suspend fun codeDiff(project: Project, nav: CodeNav, root: String, remem
   val sessions = j3.sessions.ThreadSessions.getInstance()
   val thread = sessions.store.create(root, j3.agents.AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
   remember(thread.id)
+  // A worktree is made, and a file written in it, in the dev home only: the setting of the dev home can name any folder.
+  val home = J3Paths.home().toString()
+  if (!withContext(Dispatchers.IO) { j3.dev.liesIn(j3.worktrees.WorktreeRoot.current().toString(), home) }) return "not run: worktrees are not made in the dev home"
   sessions.get(thread.id).send("pwd")
   val folder = sessions.store.get(thread.id)?.worktreePath ?: return "not run: the thread got no worktree"
+  if (!withContext(Dispatchers.IO) { j3.dev.liesIn(folder, home) }) return "not run: the worktree is not in the dev home"
   withContext(Dispatchers.IO) { Files.writeString(Path.of(folder, "go/cmd/main.go"), GO_MAIN + "\n// changed in the worktree\n") }
   withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<j3.ui.chat.ThreadFiles>().file(thread.id), true) }
   delay(1500)
