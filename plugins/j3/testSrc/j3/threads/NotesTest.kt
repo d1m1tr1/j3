@@ -190,6 +190,15 @@ class NotesTest {
     assertEquals("mine", java.nio.file.Files.readString(moved.resolve(NOTES_FILE)))
     assertEquals(listOf(NOTES_FILE), names(other))
     assertEquals(listOf(NOTES_FILE), names(moved))
+    // Codex on Z.5: the notes keep who may read them, and what is written is the bytes that were given.
+    val own = java.nio.file.Files.createDirectories(root.resolve("threads/d"))
+    java.nio.file.Files.writeString(own.resolve(NOTES_FILE), "old")
+    val closed = setOf(java.nio.file.attribute.PosixFilePermission.OWNER_READ, java.nio.file.attribute.PosixFilePermission.OWNER_WRITE)
+    java.nio.file.Files.setPosixFilePermissions(own.resolve(NOTES_FILE), closed)
+    val bytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "a\r\nb\r\n".toByteArray()
+    assertTrue(saveNotes(own, bytes))
+    assertEquals(closed, java.nio.file.Files.getPosixFilePermissions(own.resolve(NOTES_FILE)))
+    assertEquals(bytes.toList(), java.nio.file.Files.readAllBytes(own.resolve(NOTES_FILE)).toList())
     // No folder: nothing is made.
     assertFalse(saveNotes(root.resolve("threads/none"), "typed"))
     assertFalse(java.nio.file.Files.exists(root.resolve("threads/none")))

@@ -53,7 +53,10 @@ catch (_: IOException) {
  * still gets the text, under its new place: whoever can do that in j3's own home can write there anyway. The new
  * file is taken away when it did not become the notes. True when the notes hold [text] now. Writes files: not for the UI thread.
  */
-fun saveNotes(folder: Path, text: String, beforeMove: (() -> Unit)? = null): Boolean {
+fun saveNotes(folder: Path, text: String, beforeMove: (() -> Unit)? = null): Boolean = saveNotes(folder, text.toByteArray(), beforeMove)
+
+/** [saveNotes] of the bytes of the text, as the file is to hold them. The new file may be read and written by whom the notes could. */
+fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null): Boolean {
   try {
     if (Files.isSymbolicLink(folder)) return false
     Files.newDirectoryStream(folder).use { opened ->
@@ -75,9 +78,16 @@ fun saveNotes(folder: Path, text: String, beforeMove: (() -> Unit)? = null): Boo
       var moved = false
       try {
         held.newByteChannel(temp, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use { channel ->
-          val bytes = java.nio.ByteBuffer.wrap(text.toByteArray())
-          while (bytes.hasRemaining()) channel.write(bytes)
+          val left = java.nio.ByteBuffer.wrap(bytes)
+          while (left.hasRemaining()) channel.write(left)
         }
+        // Who could read and write the notes can read and write the new file, and nobody else: where the system says so.
+        try {
+          val was = held.getFileAttributeView(notes, java.nio.file.attribute.PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)?.readAttributes()?.permissions()
+          if (was != null) held.getFileAttributeView(temp, java.nio.file.attribute.PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)?.setPermissions(was)
+        }
+        catch (_: java.nio.file.NoSuchFileException) {}
+        catch (_: UnsupportedOperationException) {}
         beforeMove?.invoke()
         if (!stillThere() || !plainOrAbsent()) return false
         held.move(temp, held, notes)
