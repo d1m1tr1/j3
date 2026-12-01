@@ -165,6 +165,11 @@ class NavEngineTest {
     Files.writeString(root.resolve("cmd/main.go"), main.replace("s := store.New()", "s := store.Other()"))
     assertNull(m.engine.hitLine(hit))
     Files.writeString(root.resolve("cmd/main.go"), main)
+    // A row of a long line shows a piece of the line, and is found by that piece.
+    val long = "\ts := store.New() // " + "y".repeat(300)
+    Files.writeString(root.resolve("cmd/main.go"), main.replace("\ts := store.New()", long))
+    assertEquals(hit.line, m.engine.hitLine(hit.copy(text = long.trim().take(200))))
+    Files.writeString(root.resolve("cmd/main.go"), main)
     // Several declarations: chosen first.
     assertTrue(m.engine.usagesAt(file, main, main.indexOf("Save(\"b\")")) is UsagesAnswer.Choose)
     assertEquals("fmt is defined outside the project", said(m.engine.usagesAt(file, main, main.indexOf("Println"))))

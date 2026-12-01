@@ -124,33 +124,40 @@ internal class NavEditor(private val project: Project, private val editor: Edito
     }
     val offset = event.offset
     if (under?.let { offset in it.first..it.last + 1 } == true) return
-    // One asking at a time: what is asked while the pointer moves on is asked when the answer is there, if it is still wanted.
-    if (pending) return
+    // One asking at a time. The pointer moved on while one runs: its answer is for a place the pointer has left, and is not shown.
+    if (pending) {
+      asked++
+      return
+    }
     clear()
     val mine = asked
     pending = true
     val snapshot = editor.document.immutableCharSequence
     val nav = CodeNav.of(project)
     nav.scope.launch(Dispatchers.Default) {
-      val text = snapshot.toString()
-      val range = nav.engine.nameAt(file.path, text, offset)
-      if (range == null) {
-        withContext(ui) { pending = false }
-        return@launch
+      var range: IntRange? = null
+      var parts: List<j3.code.ui.Part>? = null
+      try {
+        val text = snapshot.toString()
+        range = nav.engine.nameAt(file.path, text, offset)
+        if (range != null) parts = nav.engine.hover(file.path, text, offset)
       }
-      val parts = nav.engine.hover(file.path, text, offset)
-      withContext(ui) {
-        pending = false
-        if (mine != asked || editor.isDisposed || range.last >= editor.document.textLength) return@withContext
-        under = range
-        val look = appLook()
-        val attributes = TextAttributes(look.color(NavShades.link), null, look.color(NavShades.link), EffectType.LINE_UNDERSCORE, java.awt.Font.PLAIN)
-        underline = (editor as Editor).markupModel.addRangeHighlighter(range.first, range.last + 1, HighlighterLayer.HYPERLINK, attributes, HighlighterTargetArea.EXACT_RANGE)
-        editor.setCustomCursor(NavEditor::class.java, Cursor.getPredefinedCursor(Cursor.HAND_CURSOR))
-        if (parts != null) {
-          // Under the line of the name, at its start.
-          val at = editor.offsetToXY(range.first).let { Point(it.x, it.y + editor.lineHeight + 2) }
-          hover = showNavPopup(editor, hoverContent(parts, look), RelativePoint(editor.contentComponent, at), focus = false)
+      finally {
+        // Whatever became of the asking, the next one may be made.
+        withContext(kotlinx.coroutines.NonCancellable + ui) {
+          pending = false
+          val found = range
+          if (found == null || mine != asked || editor.isDisposed || found.last >= editor.document.textLength) return@withContext
+          under = found
+          val look = appLook()
+          val attributes = TextAttributes(look.color(NavShades.link), null, look.color(NavShades.link), EffectType.LINE_UNDERSCORE, java.awt.Font.PLAIN)
+          underline = (editor as Editor).markupModel.addRangeHighlighter(found.first, found.last + 1, HighlighterLayer.HYPERLINK, attributes, HighlighterTargetArea.EXACT_RANGE)
+          editor.setCustomCursor(NavEditor::class.java, Cursor.getPredefinedCursor(Cursor.HAND_CURSOR))
+          parts?.let { line ->
+            // Under the line of the name, at its start.
+            val at = editor.offsetToXY(found.first).let { Point(it.x, it.y + editor.lineHeight + 2) }
+            hover = showNavPopup(editor, hoverContent(line, look), RelativePoint(editor.contentComponent, at), focus = false)
+          }
         }
       }
     }

@@ -170,9 +170,11 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
     if (roots().none { it.root == hit.root }) return null
     val text = index.view(hit.root)?.read(hit.relative) ?: return null
     val lines = text.lines()
+    // What was shown of a long line is a piece of it: such a line is known by that piece.
     val wanted = hit.text.trim()
-    if (lines.getOrNull(hit.line - 1)?.trim() == wanted) return hit.line
-    return lines.indices.filter { lines[it].trim() == wanted }.minByOrNull { kotlin.math.abs(it + 1 - hit.line) }?.let { it + 1 }
+    fun same(line: String): Boolean = line.trim() == wanted || (wanted.length >= 40 && line.contains(wanted))
+    if (lines.getOrNull(hit.line - 1)?.let(::same) == true) return hit.line
+    return lines.indices.filter { same(lines[it]) }.minByOrNull { kotlin.math.abs(it + 1 - hit.line) }?.let { it + 1 }
   }
 
   /** The structure of the file at [path] from its [text]; null for a language with no parser. */

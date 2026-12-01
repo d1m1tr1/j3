@@ -44,9 +44,11 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
     // A turn that ended may have changed any file of its folder: the roots of that thread are read again.
     scope.launch(Dispatchers.Default) {
       val store = ThreadSessions.getInstance().store
-      // The turn each thread was last seen in, by when it began. A turn that began and ended between two looks is
-      // seen by its new time; a thread seen for the first time when it rests counts as one whose turn has ended.
-      val seen = HashMap<String, Pair<Long?, Boolean>>()
+      // Each thread as it was last seen: when it was last changed, and whether a turn ran. A turn that began and
+      // ended between two looks is seen by the change (the time a turn began is taken away when it ends); a thread
+      // seen for the first time when it rests counts as one whose turn has ended. A change of a resting thread that
+      // was no turn reads its roots once more than was needed.
+      val seen = HashMap<String, Pair<Long, Boolean>>()
       store.changes.collect { id ->
         val thread = store.get(id)
         if (thread == null) {
@@ -54,8 +56,8 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
           return@collect
         }
         val now = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-        val before = seen.put(id, thread.turnStartedAt to now)
-        val ended = !now && (before == null || before.second || before.first != thread.turnStartedAt)
+        val before = seen.put(id, thread.updatedAt to now)
+        val ended = !now && (before == null || before.second || before.first != thread.updatedAt)
         if (ended) {
           val folder = J3Projects.normalise(thread.projectPath)
           readAgain { root -> if (thread.worktreePath != null) root.threadId == id else root.threadId == null && root.project == folder }
