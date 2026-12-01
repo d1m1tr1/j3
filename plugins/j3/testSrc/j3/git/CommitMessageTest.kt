@@ -162,4 +162,11 @@ class CommitMessageTest {
     assertEquals("Explain the example\n\n```kotlin\nval x = 1\n```", commitMessageFrom("````text\nExplain the example\n\n```kotlin\nval x = 1\n```\n````"))
     assertEquals("a\n\n~~~\nb\n~~~", commitMessageFrom("```\na\n\n~~~\nb\n~~~\n```\nbye"))
   }
+
+  @Test
+  fun `Codex on 3c6a113 - a subject that only holds the words of a lead-in stays`() {
+    for (own in listOf("fix: preserve the commit message:\n\nKeep the subject when it ends with a colon.", "Heredoc parsing:\n\n- one", "Sureties are checked:\n\nx", "Belowground cables:\n\nx", "OK button:\n\nits label")) {
+      assertEquals(own, commitMessageFrom(own))
+    }
+  }
 }

@@ -118,13 +118,17 @@ private fun closes(line: String, fence: String): Boolean {
   return text.length >= fence.length && text.all { it == fence[0] }
 }
 
-private val LEAD_INS = listOf("here", "sure", "certainly", "ok", "suggested", "proposed", "based on", "below", "i've", "i have", "i would", "i'd", "the commit message", "commit message")
+/** First words of a line an agent says before the message, and first words that are such a line only with the word `message` in it. */
+private val LEAD_WORDS = setOf("here", "here's", "sure", "certainly", "below", "based")
+private val LEAD_WORDS_OF_MESSAGE = setOf("suggested", "proposed", "the", "commit", "i", "i've", "i'd", "my")
 
-/** Whether a first line is an agent's words before the message (`Here is the message:`), not a subject that ends in a colon. */
+/** Whether a first line is an agent's words before the message (`Here is the message:`), not a subject that ends in a colon: told by its first word. */
 private fun leadIn(line: String): Boolean {
   if (!line.endsWith(":")) return false
   val text = line.trim().lowercase()
-  return "commit message" in text || LEAD_INS.any { text.startsWith(it) }
+  val word = text.takeWhile { it in 'a'..'z' || it == '\'' || it == '’' }.replace('’', '\'')
+  if (word.length == text.length - 1 && word != "here") return false
+  return word in LEAD_WORDS || (word in LEAD_WORDS_OF_MESSAGE && "message" in text)
 }
 
 /**
