@@ -187,6 +187,10 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control shift P"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift P" replace-all="true"/>
     </action>
+    <action id="j3.MarkUnread" class="j3.ui.MarkUnreadAction" text="Mark Thread Unread or Read" description="Mark the thread in front unread, or read again">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift U"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift U" replace-all="true"/>
+    </action>
     <action id="j3.Diff.NextFile" class="j3.ui.diff.NextFileAction" text="Next Changed File"
             description="Show the next changed file in the diff tab that has the focus">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift CLOSE_BRACKET"/>

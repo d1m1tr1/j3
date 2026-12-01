@@ -411,6 +411,18 @@ open class ThreadStore(
     return true
   }
 
+  /** Mark Read: the thread is read as of [at], and a wish to be unread when its tab is left ([markUnread]) is taken back. Not counted as the thread's last update. */
+  fun markSeen(id: String, at: Long = System.currentTimeMillis()) {
+    settled(id) {
+      val current = threads[id] ?: return
+      val read = current.copy(readAt = maxOf(current.readAt, at), unreadWhenLeft = false)
+      if (read == current) return
+      write(read)
+      threads[id] = read
+    }
+    changed(id)
+  }
+
   /**
    * Makes a finished thread ask to be looked at again. A thread that is [visible], in front of the user, cannot be
    * unread while it is: the wish is kept and applied when its tab stops being in front ([markRead] with `leaving`).

@@ -212,8 +212,14 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
   Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
     for (part in shown) {
       when (part) {
-        // A link is followed only when it is clicked, and then only a web link, in the browser.
-        is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url -> if (opensInBrowser(url)) BrowserUtil.browse(url) })
+        // A link is followed only when it is clicked: a web link in the browser, a thread link to its thread in this j3, nothing else.
+        is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url ->
+          when (val act = j3.ui.linkAct(url)) {
+            is j3.ui.LinkAct.Browse -> BrowserUtil.browse(act.url)
+            is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
+            j3.ui.LinkAct.Nothing -> {}
+          }
+        })
         is MarkdownPart.Code -> CodeBlock(part)
       }
     }

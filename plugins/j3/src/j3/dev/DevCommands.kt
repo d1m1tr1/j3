@@ -6057,6 +6057,7 @@ internal class DevCommands : ProjectActivity {
         "palette" -> p9Palette(project, command.removePrefix("palette").trim())
         "palette-frame" -> p9PaletteFrame(project, command.removePrefix("palette-frame").trim())
         "palette-keys" -> p9PaletteKeys(project)
+        "row-menu" -> p9RowMenu(project)
         else -> "no such command"
       }
     }
@@ -6458,5 +6459,103 @@ internal class DevCommands : ProjectActivity {
     return "addOnThread[did=$addOnThread paletteStays=$stays] addOnFile[did=$addOnFile closed=$closed mentionInBox=$mentioned nothingSent=$nothingSent] " +
            "beside[columns=$before file=$afterFile thread=$afterThread] linkOut[listed=$linkListed refusedAndSaid=$refused picture=$linkPicture] " +
            "textRow[found=${row != null} line=${row?.line} caretLine=$atLine]"
+  }
+
+  /** A window of a popup drawn at twice its size to `p9c-<name>.png` in the dev home; the file's name, or `none`. On any thread. */
+  private suspend fun p9cDraw(name: String, component: java.awt.Component?): String {
+    val image = withContext(Dispatchers.EDT) {
+      val drawn = component?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
+      BufferedImage(drawn.width * 2, drawn.height * 2, BufferedImage.TYPE_INT_RGB).also {
+        val graphics = it.createGraphics()
+        graphics.scale(2.0, 2.0)
+        drawn.paint(graphics)
+        graphics.dispose()
+      }
+    } ?: return "none"
+    val file = "p9c-$name.png"
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(file).toFile()) }
+    return file
+  }
+
+  /** The two threads the row menu is tried on, of the dev repository: one that is done, with a branch and a session id made up here, in front; and another. Null outside the dev repository. */
+  private suspend fun p9cThreads(project: Project): Pair<String, String>? {
+    p9cMade?.let { return it }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return null
+    val sessions = ThreadSessions.getInstance()
+    val other = p7lThread(project, "Tidy routes")
+    sessions.store.update(other.id) { it.copy(finishedAt = System.currentTimeMillis() - 3_600_000, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p9c-session-2") }
+    val done = p7lThread(project, "Fix paste into the composer")
+    sessions.store.update(done.id) { it.copy(finishedAt = System.currentTimeMillis() - 720_000, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p9c-session-1", branch = "main") }
+    delay(1500)
+    return (done.id to other.id).also { p9cMade = it }
+  }
+
+  private var p9cMade: Pair<String, String>? = null
+
+  /**
+   * `p9 row-menu` (A.1): the menu of a thread's row, drawn to `p9c-row-menu.png`, and its `Copy` list to
+   * `p9c-row-menu-copy.png`. The line says the rows of the menu (the menu's own words), what `Copy` would give as
+   * yes or no, that Mark Unread and Mark Read turn the row, and that a thread link opens its thread and a link
+   * with more in it nothing.
+   */
+  private suspend fun p9RowMenu(project: Project): String {
+    val (done, other) = p9cThreads(project) ?: return "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    val controller = project.service<j3.ui.ThreadsController>()
+    val panel = project.service<j3.ui.panel.ThreadPanelController>()
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(done), true) }
+    delay(1200)
+    suspend fun menu(name: String, sub: String? = null): Pair<List<String>, String> {
+      val popup = withContext(Dispatchers.EDT) {
+        controller.rowMenuPopup(done)?.also { it.showCenteredInCurrentWindow(project) }
+      } ?: return emptyList<String>() to "none"
+      delay(900)
+      var shown: com.intellij.openapi.ui.popup.JBPopup = popup
+      if (sub != null) {
+        withContext(Dispatchers.EDT) {
+          @Suppress("UNCHECKED_CAST") val step = popup.listStep as com.intellij.openapi.ui.popup.ListPopupStep<Any?>
+          val at = step.values.indexOfFirst { step.getTextFor(it) == sub }
+          if (at >= 0) {
+            (popup as? com.intellij.ui.popup.list.ListPopupImpl)?.list?.selectedIndex = at
+            popup.handleSelect(false)
+          }
+        }
+        delay(900)
+        shown = withContext(Dispatchers.EDT) { com.intellij.ui.popup.WizardPopup::class.java.let { _ -> generateSequence(popup as com.intellij.ui.popup.WizardPopup) { p -> childPopup(p) }.last() } }
+      }
+      val rows = withContext(Dispatchers.EDT) { (shown as? com.intellij.openapi.ui.popup.ListPopup)?.let { j3.ui.popupRowsSaid(it) }.orEmpty() }
+      val picture = p9cDraw(name, withContext(Dispatchers.EDT) { shown.content.let { javax.swing.SwingUtilities.getWindowAncestor(it) ?: it } })
+      withContext(Dispatchers.EDT) { popup.cancel() }
+      delay(300)
+      return rows to picture
+    }
+    val (rows, picture) = menu("row-menu")
+    val (copyRows, copyPicture) = menu("row-menu-copy", "Copy")
+    val thread = sessions.store.get(done) ?: return "the thread is gone"
+    val copies = "link=${j3.ui.copyValue(thread, j3.ui.RowAct.COPY_LINK) == "j3://thread/$done"} folder=${j3.ui.copyValue(thread, j3.ui.RowAct.COPY_FOLDER) == thread.workDir} " +
+                 "branch=${j3.ui.copyValue(thread, j3.ui.RowAct.COPY_BRANCH) == thread.branch} sessionIdAlone=${j3.ui.copyValue(thread, j3.ui.RowAct.COPY_SESSION) == thread.sessionId}"
+    // Mark Unread on the thread in front says so at once; Mark Read takes it back.
+    withContext(Dispatchers.EDT) { controller.toggleUnread(done) }
+    delay(800)
+    val unread = sessions.store.get(done)?.let { j3.ui.isUnread(it, inFront = panel.visible.value == done) }
+    withContext(Dispatchers.EDT) { controller.toggleUnread(done) }
+    delay(800)
+    val readAgain = sessions.store.get(done)?.let { !j3.ui.isUnread(it, inFront = panel.visible.value == done) }
+    // A thread link opens its thread; a link with more in it opens nothing.
+    j3.ui.ThreadLinks.open(other)
+    delay(1200)
+    val linkOpens = panel.visible.value == other
+    val more = j3.ui.linkAct("j3://thread/$done?do=delete") == j3.ui.LinkAct.Nothing && j3.ui.linkAct("j3://settings/$done") == j3.ui.LinkAct.Nothing
+    return "rows=$rows copyRows=$copyRows copy[$copies] markUnread=$unread markRead=$readAgain linkOpensThread=$linkOpens linkWithMoreOpensNothing=$more pictures=$picture,$copyPicture"
+  }
+
+  /** The popup that [parent] has opened beside itself, as the platform keeps it; null for none. */
+  private fun childPopup(parent: com.intellij.ui.popup.WizardPopup): com.intellij.ui.popup.WizardPopup? = try {
+    val field = com.intellij.ui.popup.WizardPopup::class.java.getDeclaredField("myChild").also { it.isAccessible = true }
+    field.get(parent) as? com.intellij.ui.popup.WizardPopup
+  }
+  catch (_: ReflectiveOperationException) {
+    null
   }
 }

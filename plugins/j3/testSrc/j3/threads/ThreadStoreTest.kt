@@ -902,4 +902,23 @@ class ThreadStoreTest {
     assertFalse(store.appendFlushed(gone, TranscriptItem.Notice("n1", "one", isError = false)))
     assertEquals(emptyList<String>(), store.transcript(gone).map { it.key })
   }
+
+  @Test
+  fun `Mark Read reads a thread now and takes back a wish to be unread when its tab is left`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE) }
+    val updatedAt = store.get(id)!!.updatedAt
+    store.markSeen(id, at = 70)
+    assertEquals(70L to false, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    // In front, marked unread, then marked read again: leaving the tab leaves it read.
+    store.markUnread(id, visible = true)
+    store.markSeen(id, at = 80)
+    store.markRead(id, at = 90, leaving = true)
+    assertEquals(90L to false, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    assertEquals(90L to false, ThreadStore().get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    // Not a change of the thread itself.
+    assertEquals(updatedAt, store.get(id)!!.updatedAt)
+    store.markSeen("gone", at = 1)
+  }
 }

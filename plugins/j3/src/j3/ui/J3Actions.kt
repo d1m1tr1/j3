@@ -82,7 +82,8 @@ enum class J3Key(val actionId: String) {
   TOGGLE_TERMINAL("j3.ToggleTerminal"),
   TOGGLE_GIT_LOG("j3.ToggleGitLog"),
   PIN("j3.PinThread"),
-  MODEL_PICKER("j3.ModelPicker");
+  MODEL_PICKER("j3.ModelPicker"),
+  MARK_UNREAD("j3.MarkUnread");
 
   companion object {
     fun of(actionId: String?): J3Key? = entries.firstOrNull { it.actionId == actionId }
@@ -252,6 +253,14 @@ internal class PinThreadAction : J3WindowAction() {
   override fun enabled(controller: ThreadsController) = controller.frontNow() != null
   override fun perform(project: Project, controller: ThreadsController) {
     controller.frontNow()?.let { controller.togglePin(it.threadId) }
+  }
+}
+
+/** Marks the thread in front unread, or read again when it was marked so. */
+internal class MarkUnreadAction : J3WindowAction() {
+  override fun enabled(controller: ThreadsController) = controller.frontNow() != null
+  override fun perform(project: Project, controller: ThreadsController) {
+    controller.frontNow()?.let { controller.toggleUnread(it.threadId) }
   }
 }
 

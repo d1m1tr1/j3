@@ -540,39 +540,68 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { sessions.store.togglePin(threadId) }
   }
 
-  /** Everything that can be done with a thread, at the pointer. */
+  /** Everything that can be done with a thread (board `RowMenu`), at the pointer. */
   fun showRowMenu(threadId: String) {
-    val thread = sessions.store.get(threadId) ?: return
-    val group = DefaultActionGroup()
-    fun item(text: String, run: () -> Unit) = group.add(object : DumbAwareAction(text) {
-      override fun actionPerformed(e: AnActionEvent) = run()
-    })
-    item("Rename…") {
-      val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)?.trim()
-      // The store writes the thread's file: off the UI thread. A thread that was deleted meanwhile has no name to change.
-      if (!name.isNullOrEmpty()) scope.launch(Dispatchers.IO) {
-        try { sessions.store.update(threadId) { it.copy(title = name) } } catch (_: IllegalStateException) {}
-      }
-    }
-    // What the menu said is what is done, off the UI thread: the store writes a file.
-    item(if (thread.pinned) "Unpin" else "Pin") { scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, !thread.pinned) } }
-    item("Mark Unread") {
-      // The thread in front is seen while it is in front: it becomes unread when its tab is left.
-      // Asked when the store writes, not now: the tab may be left between this click and the write.
-      project.service<ThreadPanelController>().markUnread(threadId)
-    }
-    item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
-    thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }
-    // Any thread of a project that has a conversation can be continued, not only the one updated last. By the path alone: no file system here.
-    if (j3.projects.threadStarted(thread) && !java.nio.file.Path.of(thread.projectPath).startsWith(j3.J3Paths.scratch())) item("Continue in New Thread") { continueInNew(threadId) }
-    group.addSeparator()
-    if (thread.state == ThreadState.SETTLED) item("Reopen") { settle(threadId, false) }
-    else if (thread.state == ThreadState.IDLE) item("Settle") { settle(threadId, true) }
-    item("Delete…") { delete(threadId) }
-    val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return
-    val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
+    val popup = rowMenuPopup(threadId) ?: return
     java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
   }
+
+  /** The menu of the row of the thread [threadId], as [rowMenu] lists it; null for a thread that is gone. On the UI thread. */
+  fun rowMenuPopup(threadId: String): com.intellij.openapi.ui.popup.ListPopup? {
+    val thread = sessions.store.get(threadId) ?: return null
+    // By the path alone: no file system here.
+    val scratch = java.nio.file.Path.of(thread.projectPath).startsWith(j3.J3Paths.scratch())
+    val entries = rowMenu(thread, isUnread(thread, inFront = visibleId() == threadId), scratch)
+    fun run(act: RowAct) {
+      when (act) {
+        RowAct.RENAME -> {
+          val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)?.trim()
+          // The store writes the thread's file: off the UI thread. A thread that was deleted meanwhile has no name to change.
+          if (!name.isNullOrEmpty()) scope.launch(Dispatchers.IO) {
+            try { sessions.store.update(threadId) { it.copy(title = name) } } catch (_: IllegalStateException) {}
+          }
+        }
+        // What the menu said is what is done, off the UI thread: the store writes a file.
+        RowAct.PIN, RowAct.UNPIN -> scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, act == RowAct.PIN) }
+        // The thread in front is seen while it is in front: it becomes unread when its tab is left.
+        // Asked when the store writes, not now: the tab may be left between this click and the write.
+        RowAct.MARK_UNREAD -> project.service<ThreadPanelController>().markUnread(threadId)
+        RowAct.MARK_READ -> project.service<ThreadPanelController>().markRead(threadId)
+        RowAct.COPY_LINK, RowAct.COPY_FOLDER, RowAct.COPY_BRANCH, RowAct.COPY_SESSION -> copyValue(thread, act)?.let { j3.ui.chat.copyToClipboard(it) }
+        RowAct.SETTLE -> settle(threadId, true)
+        RowAct.REOPEN -> settle(threadId, false)
+        RowAct.NEW_ON_BRANCH -> newFrom(threadId, continues = false)
+        RowAct.CONTINUE -> newFrom(threadId, continues = true)
+        RowAct.DELETE -> delete(threadId)
+        RowAct.COPY, RowAct.LABEL -> {}
+      }
+    }
+    // The key of an entry is the key of the action that does the same for the thread in front.
+    val keys = mapOf(RowAct.MARK_UNREAD to "j3.MarkUnread", RowAct.MARK_READ to "j3.MarkUnread", RowAct.SETTLE to "j3.SettleThread")
+    fun fill(group: DefaultActionGroup, list: List<RowMenuEntry>) {
+      for (entry in list) {
+        if (entry.lineAbove) group.addSeparator()
+        if (entry.sub.isNotEmpty()) group.add(DefaultActionGroup(entry.text, true).also { fill(it, entry.sub) })
+        else group.add(object : DumbAwareAction(entry.text) {
+          init {
+            keys[entry.act]?.let { id -> com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(id)?.let { copyShortcutFrom(it) } }
+          }
+          override fun actionPerformed(e: AnActionEvent) = run(entry.act)
+        })
+      }
+    }
+    val group = DefaultActionGroup().also { fill(it, entries) }
+    val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return null
+    return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
+  }
+
+  /** Marks the thread unread, or read when its row is drawn unread: what the key of the menu's entry does for the thread in front. */
+  fun toggleUnread(threadId: String) {
+    val thread = sessions.store.get(threadId) ?: return
+    val panel = project.service<ThreadPanelController>()
+    if (isUnread(thread, inFront = visibleId() == threadId)) panel.markRead(threadId) else panel.markUnread(threadId)
+  }
+
   private val _state = MutableStateFlow(read())
 
   // The store, the clock and the tab selection all ask for a refresh, on different threads. Reading and publishing is
@@ -630,6 +659,8 @@ internal class ThreadsController(private val project: Project, private val scope
         }
       }
     }
+    // A click on a thread link in a message: that thread's tab, in this window, and nothing else.
+    scope.launch(Dispatchers.EDT) { ThreadLinks.asked.collect { id -> if (!project.isDisposed) open(id) } }
     // Which thread is in front decides what counts as seen.
     scope.launch { project.service<ThreadPanelController>().visible.collect { refresh() } }
   }
@@ -678,11 +709,11 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   /**
-   * A new thread in the project of the thread [sourceId], set to start from that thread's conversation: its card
-   * is chosen in the form, and the worktree starts from its branch while the repository has it. Nothing is sent to
-   * an agent: the user writes the first message and presses Start.
+   * A new thread in the project of the thread [sourceId]. Its worktree starts from that thread's branch while the
+   * repository has it. With [continues] it is set to start from that thread's conversation: its card is chosen in
+   * the form. Nothing is sent to an agent: the user writes the first message and presses Start.
    */
-  fun continueInNew(sourceId: String) {
+  fun newFrom(sourceId: String, continues: Boolean) {
     scope.launch(Dispatchers.IO) {
       val source = sessions.store.get(sourceId) ?: return@launch
       val folder = source.projectPath.trimEnd('/').ifEmpty { "/" }
@@ -690,14 +721,19 @@ internal class ThreadsController(private val project: Project, private val scope
       val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
       val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
       val branch = source.branch?.takeIf { runCatching { WorktreeManager().branchExists(folder, it) }.getOrDefault(false) }
+      // On this branch, and the branch is gone: no thread is made on another one in its name.
+      if (!continues && branch == null) return@launch
       val created = sessions.store.create(
         folder, defaults.agentId, defaults.modelId, "New thread", wantsWorktree = branch != null,
         effortId = defaults.effortId, permissionMode = defaults.permissionMode, baseBranch = branch,
       )
-      sessions.store.update(created.id) { it.copy(continues = source.id, continuesTitle = source.title) }
+      if (continues) sessions.store.update(created.id) { it.copy(continues = source.id, continuesTitle = source.title) }
       withContext(Dispatchers.EDT) { open(created.id) }
     }
   }
+
+  /** [newFrom] with the conversation: `Continue in New Thread`. */
+  fun continueInNew(sourceId: String) = newFrom(sourceId, continues = true)
 
   /** [newThread] in the project with this folder; null is "where the last thread was". [then] is told the new thread, on the UI thread. */
   fun newThreadIn(inFront: String?, /** Told the new thread where it is made, off the UI thread, before [then] and before its tab is drawn. */ made: (String) -> Unit = {}, then: (String) -> Unit = {}) {
@@ -836,6 +872,16 @@ internal class ThreadsController(private val project: Project, private val scope
     // Once the thread is gone, its worktree is cleaned up when the settings say so.
     sessions.closeAndDelete(threadId)?.invokeOnCompletion { j3.worktrees.WorktreeCleanupService.getInstance().auto(j3.worktrees.CleanupCause.DELETED) }
     refresh()
+  }
+}
+
+/** The thread links that were clicked ([linkAct]): the window opens the tab of each thread that is there. */
+internal object ThreadLinks {
+  private val _asked = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+  val asked: kotlinx.coroutines.flow.SharedFlow<String> = _asked
+
+  fun open(threadId: String) {
+    _asked.tryEmit(threadId)
   }
 }
 

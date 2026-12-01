@@ -31,4 +31,7 @@ class ThreadLooks(private val store: ThreadStore, private val scope: CoroutineSc
     val visible = inFront() == threadId
     return scope.launch(queue) { store.markUnread(threadId) { visible } }
   }
+
+  /** Marks [threadId] read, in the order of the clicks and the changes of the tab. */
+  fun markSeen(threadId: String): Job = scope.launch(queue) { store.markSeen(threadId) }
 }

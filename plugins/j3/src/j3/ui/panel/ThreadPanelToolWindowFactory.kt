@@ -481,6 +481,11 @@ internal class ThreadPanelController(private val project: Project, private val s
     looks.markUnread(threadId)
   }
 
+  /** Marks the thread [threadId] read, in the order of the changes of the tab and the clicks of Mark Unread. */
+  fun markRead(threadId: String) {
+    looks.markSeen(threadId)
+  }
+
   /**
    * The user answered the request [key] of the thread [threadId] from the Details window, with the choice [choiceId]:
    * the answer goes the way the thread's own row sends it ([j3.sessions.answerRequest]). [seenRevision] is the

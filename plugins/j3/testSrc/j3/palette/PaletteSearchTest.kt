@@ -535,4 +535,18 @@ class PaletteSearchTest {
     assertEquals(true, folderHeld(wasRoot = false, isRoot = false, identity = was) { true })
     assertEquals(false, folderHeld(wasRoot = false, isRoot = false, identity = was) { false })
   }
+
+  @Test
+  fun `a thread link in the field finds its thread, of whatever project, and nothing else`() {
+    val here = PaletteWhere("A", "/x/postplan", "/x/postplan")
+    val from = PaletteSources(listOf(thread("A", "Fix paste"), thread("B", "Tidy routes", project = "/x/other"), thread("C", "j3://thread/B said in a title")),
+                              commands = listOf(PaletteItem.CommandItem("j3.NewThread", "New Thread", "")))
+    val found = searchPalette(PaletteAsk(" j3://thread/B "), here, from, 0) { it.projectPath.substringAfterLast('/') }
+    assertEquals(listOf("thread:B"), found.all.map { it.key })
+    assertEquals(listOf("thread:B"), searchPalette(PaletteAsk("j3://thread/B", PaletteScope.THREADS), here, from, 0) { "p" }.all.map { it.key })
+    // A link to a thread that is not there finds nothing; a link is never searched as words.
+    assertEquals(emptyList<String>(), searchPalette(PaletteAsk("j3://thread/gone"), here, from, 0) { "p" }.all.map { it.key })
+    // Anything that is not exactly a link is words, as before.
+    assertEquals(listOf("thread:C"), searchPalette(PaletteAsk("j3://thread/B said", allProjects = true), here, from, 0) { "p" }.threads.map { it.key })
+  }
 }
