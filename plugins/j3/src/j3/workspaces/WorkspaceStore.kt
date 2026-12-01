@@ -5,13 +5,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.nio.file.FileAlreadyExistsException
-import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 
 @Serializable
@@ -44,6 +43,8 @@ class WorkspaceStore(
   private val home: Path,
   private val projects: () -> List<String> = { J3Projects(home.resolve("projects.json")).list() },
   private val clock: () -> Long = System::currentTimeMillis,
+  /** Runs after a delete has checked the folder and before it removes anything: for a test to swap a folder in between. */
+  private val beforeRemoval: () -> Unit = {},
 ) {
   private val lock = LOCK
   private val workspaces: Path = home.resolve("workspaces")
@@ -137,19 +138,41 @@ class WorkspaceStore(
     if (id == DEFAULT_ID) return false
     val folder = folderOf(home, id) ?: return false
     if (!ownFolder(folder) || read(folder.resolve(RECORD), id) !is Read.Ok) return false
-    Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
-      override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-        Files.delete(file)
-        return FileVisitResult.CONTINUE
-      }
+    beforeRemoval()
+    removeTree(id)
+  }
 
-      override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-        if (exc != null) throw exc
-        Files.delete(dir)
-        return FileVisitResult.CONTINUE
+  /**
+   * Removes `workspaces/<id>` with what is in it, each folder opened from the one above it without following a link,
+   * so a folder swapped for a link after the checks is not walked through. False, with nothing removed, where the
+   * JDK's own file system or its stepwise folders are not there, or `workspaces/` or the folder is no longer a folder;
+   * false too when an error stops it part way, with what was removed by then gone.
+   */
+  private fun removeTree(id: String): Boolean {
+    val system = j3.code.ownFileSystem(path = home.toAbsolutePath().toString()) ?: return false
+    return try {
+      Files.newDirectoryStream(system.getPath(home.toAbsolutePath().toString())).use { top ->
+        val homeStream = top as? SecureDirectoryStream<Path> ?: return false
+        homeStream.newDirectoryStream(system.getPath("workspaces"), LinkOption.NOFOLLOW_LINKS).use { all ->
+          removeIn(all, system.getPath(id))
+        }
       }
-    })
-    true
+      true
+    }
+    catch (_: IOException) {
+      false
+    }
+  }
+
+  /** Removes the folder [name] of [parent] and what is in it; a link inside is removed as a link. */
+  private fun removeIn(parent: SecureDirectoryStream<Path>, name: Path) {
+    parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { folder ->
+      for (entry in folder.map { it.fileName }) {
+        val attributes = folder.getFileAttributeView(entry, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes()
+        if (attributes.isDirectory) removeIn(folder, entry) else folder.deleteFile(entry)
+      }
+    }
+    parent.deleteDirectory(name)
   }
 
   /** Applies [edit] to [id] and writes the result; [edit] gives null for no change. False when nothing was written. */

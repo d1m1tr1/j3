@@ -257,6 +257,31 @@ class WorkspaceStoreTest {
   }
 
   @Test
+  fun `a workspaces folder swapped for a link while a delete runs takes nothing outside`() = withTempHome { home ->
+    val outside = Files.createTempDirectory("j3-outside")
+    try {
+      Files.createDirectories(outside.resolve("home"))
+      Files.writeString(outside.resolve("home/workspace.json"), "outside")
+      Files.writeString(outside.resolve("home/keep.txt"), "kept")
+      val swap = {
+        Files.move(home.resolve("workspaces"), home.resolve("moved-workspaces"))
+        Files.createSymbolicLink(home.resolve("workspaces"), outside)
+        Unit
+      }
+      val store = WorkspaceStore(home, beforeRemoval = swap)
+      store.create("Home")
+      assertFalse(store.delete("home"))
+      assertEquals("kept", Files.readString(outside.resolve("home/keep.txt")))
+      assertEquals("outside", Files.readString(outside.resolve("home/workspace.json")))
+    }
+    finally {
+      Files.deleteIfExists(home.resolve("workspaces"))
+      for (name in listOf("home/workspace.json", "home/keep.txt", "home")) Files.deleteIfExists(outside.resolve(name))
+      Files.deleteIfExists(outside)
+    }
+  }
+
+  @Test
   fun `delete of Default is refused`() = withTempHome { home ->
     projectsFile(home, "/x/alpha")
     val store = WorkspaceStore(home)
