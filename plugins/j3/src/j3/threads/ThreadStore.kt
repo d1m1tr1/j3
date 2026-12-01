@@ -344,6 +344,23 @@ open class ThreadStore(
   }
 
   /**
+   * The user's Cancel of a wish to go on at the reset. A wish still on the thread is taken off, as [setContinueAt]
+   * with null does: no change to the thread. A wish the scheduler already took ([takeContinue]) may be on its way:
+   * then the Cancel counts as the user's act on the thread, and the look before the turn starts ([j3.usage.asFound])
+   * sends nothing.
+   */
+  fun cancelContinue(id: String) {
+    settled(id) {
+      val current = threads[id] ?: return
+      val cancelled = if (current.continueAt != null || current.continueAskedAt != null) current.copy(continueAt = null, continueAskedAt = null)
+                      else current.copy(updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1))
+      write(cancelled)
+      threads[id] = cancelled
+    }
+    changed(id)
+  }
+
+  /**
    * What is to be done at [now] about the thread's wish to go on by itself, decided and noted in one step: when the
    * answer is to send or to forget, the wish is gone from the thread before this returns, so it is acted on once.
    */

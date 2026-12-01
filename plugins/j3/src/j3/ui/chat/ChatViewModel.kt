@@ -1512,7 +1512,7 @@ class ChatViewModel(
 
   /** Takes [continueAtReset] back. */
   fun cancelContinue() {
-    scope.launch(limitActions) { store.setContinueAt(threadId, null) }
+    scope.launch(limitActions) { store.cancelContinue(threadId) }
   }
 
   /** Closes the note about the limit. A wish to continue at reset goes with it. */

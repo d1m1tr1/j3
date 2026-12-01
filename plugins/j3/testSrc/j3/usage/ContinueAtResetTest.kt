@@ -273,4 +273,20 @@ class ContinueAtResetTest {
     noteOnLimit(store, alone, j3.settings.OnLimit.PAUSE)
     assertEquals(reset, store.get(plain)!!.continueAt)
   }
+
+  @Test
+  fun `Codex on bc023e1785 - Cancel pressed between the decision and the sending still comes first`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.meanwhile = { f.store.cancelContinue(f.id) }
+    f.scheduler.tick()
+    assertEquals(emptyList<String>(), f.sent)
+    // Cancel with a wish still on the thread takes it off without counting as a change to the thread.
+    val g = fixture()
+    g.store.setContinueAt(g.id, reset)
+    val before = g.thread().updatedAt
+    g.store.cancelContinue(g.id)
+    assertEquals(listOf(null, null, before), g.thread().let { listOf(it.continueAt, it.continueAskedAt, it.updatedAt) })
+  }
 }
