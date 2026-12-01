@@ -301,11 +301,13 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
       var name = programName(head)
       // One that starts with `*` after the first is most often a file's (`ls *.kt`): it is not tried as it stands, where it could be anything, but by its last
       // name without the wildcards before it (`*/bin/git`, `*git`). Behind a program that runs another, what it becomes is not followed.
-      val starred = k > program && head[0] == ANY_RUN
-      if (starred) {
-        if (runsText) into.followed = false
+      val leading = head[0] == ANY_RUN
+      val starred = leading && k > program
+      if (leading) {
+        if (starred && runsText) into.followed = false
+        // The program's own name with a wildcard before it (`*git`, `*/sh`) is told by the rest of it.
         name = name.trimStart(ANY_RUN)
-        if (name.isEmpty()) continue
+        if (starred && name.isEmpty()) continue
       }
       if (into.tried.size > TRIED_MAX) {
         into.followed = false

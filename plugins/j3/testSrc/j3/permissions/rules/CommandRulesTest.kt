@@ -599,4 +599,15 @@ class CommandRulesTest {
       assertEquals(RuleVerdict.None, atHome("ls ~/src", never = listOf("rm -rf /tmp/.j3*"), home = home), "$home")
     }
   }
+
+  @Test
+  fun `Codex on 8970d21 - a program written with a leading wildcard is told by the rest of its name`() {
+    val exact = listOf("git push")
+    for (command in listOf("X=1 *git -C /tmp push", "*git -C /tmp push", "X=1 *sh -c 'git push'", "*sh -c 'git push'", "*/bash -c 'git push'", "X=1 */env git push", "*sudo git push")) {
+      assertEquals(RuleVerdict.Never("git push"), verdict(command, never = exact), command)
+    }
+    assertEquals(RuleVerdict.Ask(""), verdict("*sh", never = listOf("docker ps")), "a shell fed on its input")
+    assertEquals(RuleVerdict.Ask(""), verdict("X=1 *python -c 'x'", never = exact))
+    assertEquals(RuleVerdict.None, verdict("X=1 ls *sh", never = exact))
+  }
 }
