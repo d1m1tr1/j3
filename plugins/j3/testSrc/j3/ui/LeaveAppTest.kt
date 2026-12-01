@@ -47,6 +47,32 @@ class LeaveAppTest {
   }
 
   @Test
+  fun `a popup that opens while j3 is left and no window of j3 is active closes`() {
+    // No new leave comes for it: j3 was left before it opened.
+    assertTrue(closesWhenOpened(PopupKind.PLATFORM_POPUP, away = true, activeWindowNow = false))
+    assertTrue(closesWhenOpened(PopupKind.SWING_MENU, away = true, activeWindowNow = false))
+    // In j3, or back in it meanwhile: the popup stays.
+    assertFalse(closesWhenOpened(PopupKind.PLATFORM_POPUP, away = false, activeWindowNow = false))
+    assertFalse(closesWhenOpened(PopupKind.PLATFORM_POPUP, away = true, activeWindowNow = true))
+    // Windows and dialogs stay, as on a leave.
+    assertFalse(closesWhenOpened(PopupKind.DIALOG, away = true, activeWindowNow = false))
+    assertFalse(closesWhenOpened(PopupKind.FRAME, away = true, activeWindowNow = false))
+  }
+
+  @Test
+  fun `the state says whether j3 is left now`() {
+    val state = LeaveState()
+    assertFalse(state.away)
+    state.left()
+    assertTrue(state.away)
+    // A second word of the same leave changes nothing.
+    state.left()
+    assertTrue(state.away)
+    state.back()
+    assertFalse(state.away)
+  }
+
+  @Test
   fun `one leave per time away, and its sweep only while still away`() {
     val state = LeaveState()
     val first = state.left()

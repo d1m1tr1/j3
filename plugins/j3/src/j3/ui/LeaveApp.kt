@@ -71,27 +71,37 @@ fun stayingAfterLeave(windows: List<SeenWindow>): List<String> = windows.mapNotN
 fun leaveConfirmed(activeWindowNow: Boolean): Boolean = !activeWindowNow
 
 /**
+ * Whether a window of [kind] that opened a moment ago closes at once: j3 was left before it opened, so no new leave
+ * comes for it.
+ */
+fun closesWhenOpened(kind: PopupKind, away: Boolean, activeWindowNow: Boolean): Boolean =
+  away && !activeWindowNow && onLeave(kind) == OnLeave.CLOSE
+
+/**
  * The times j3 was left and came back. [left] says the generation of a leave, or null when j3 is already left (the
  * window's event and the platform's word on one switch close things once); [back] ends it; a sweep belongs to its
  * leave and runs only while that leave lasts ([sweepNow]).
  */
 class LeaveState {
   private var generation = 0
-  private var away = false
+  private var isAway = false
+
+  /** Whether j3 is left now. */
+  val away: Boolean get() = isAway
 
   fun left(): Int? {
-    if (away) return null
-    away = true
+    if (isAway) return null
+    isAway = true
     return ++generation
   }
 
   fun back() {
-    if (!away) return
-    away = false
+    if (!isAway) return
+    isAway = false
     generation++
   }
 
-  fun sweepNow(of: Int): Boolean = away && generation == of
+  fun sweepNow(of: Int): Boolean = isAway && generation == of
 }
 
 /**
@@ -118,7 +128,13 @@ class LeaveApp : Disposable {
   /** What a window event does: a window that opens is taken off "on top"; going to another app closes the popups. On the UI thread. */
   fun windowEvent(event: WindowEvent) {
     when {
-      event.id == WindowEvent.WINDOW_OPENED -> offTop(event.window)
+      event.id == WindowEvent.WINDOW_OPENED -> {
+        offTop(event.window)
+        // j3 was left before this window opened: no leave comes for it. Looked at a moment later, once what it
+        // shows is in it and its kind can be told.
+        val window = event.window
+        if (state.away) Timer(CONFIRM_MS) { closeIfLeft(window) }.apply { isRepeats = false }.start()
+      }
       event.id == WindowEvent.WINDOW_ACTIVATED -> state.back()
       // Confirmed a moment later: a window of j3 that was opening may have taken the focus.
       leavesApp(event.id, event.oppositeWindow != null) -> Timer(CONFIRM_MS) {
@@ -167,6 +183,22 @@ class LeaveApp : Disposable {
     // Compose closes its popups on its next frame; what is still up after that is hidden here.
     Timer(SWEEP_MS) { if (state.sweepNow(generation)) sweep() }.apply { isRepeats = false }.start()
   }
+
+  /** Closes [window] when it is a popup and j3 is still left with no window of it active ([closesWhenOpened]). On the UI thread. */
+  private fun closeIfLeft(window: Window) {
+    if (!window.isShowing) return
+    val active = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null
+    if (!closesWhenOpened(kindOf(window), state.away, active)) return
+    popupOf(window)?.cancel()
+    if (window.isShowing) window.isVisible = false
+    LOG.info("j3 leave: closed a ${kindOf(window)} that opened while j3 was left")
+  }
+
+  /** Whether j3 is left now. On the UI thread. */
+  val isLeft: Boolean get() = state.away
+
+  /** j3 is in front again, as the platform says when the user comes back. For a dev command that acts as the user in j3. On the UI thread. */
+  fun cameBack() = state.back()
 
   /** Hides what no closer above reached; returns how many it hid. */
   fun sweep(): Int {

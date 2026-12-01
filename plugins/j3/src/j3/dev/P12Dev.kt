@@ -122,7 +122,8 @@ internal suspend fun p12PopupsDeactivate(project: Project, thread: String?, pict
     },
   )
   for ((name, open) in kinds) {
-    val undo = withContext(Dispatchers.EDT) { open() }
+    // In j3, as the user who opens the popup is: a leave of the real app before this does not count for it.
+    val undo = withContext(Dispatchers.EDT) { LeaveApp.getInstance().cameBack(); open() }
     delay(900)
     val shown = withContext(Dispatchers.EDT) { popupsShowing().size }
     val composeOpen = name == "composeSelect" && !composeClosed
@@ -131,7 +132,6 @@ internal suspend fun p12PopupsDeactivate(project: Project, thread: String?, pict
     // The platform's word that the app was left, as it says it when the user goes to another app. (A window event
     // sent through the focus manager is dropped while the frame is not the active window, and is confirmed only
     // when no window of j3 is active, which a dev command cannot bring about without taking the user's focus.)
-    val leavesBefore = LeaveApp.getInstance().leaves
     val bus = com.intellij.openapi.application.ApplicationManager.getApplication().messageBus
     val ideFrame = frame as com.intellij.openapi.wm.IdeFrame
     withContext(Dispatchers.EDT) { bus.syncPublisher(com.intellij.openapi.application.ApplicationActivationListener.TOPIC).applicationDeactivated(ideFrame) }
@@ -140,7 +140,7 @@ internal suspend fun p12PopupsDeactivate(project: Project, thread: String?, pict
       after += composite(frame)
       val left = stayingAfterLeave(LeaveApp.getInstance().seen())
       if (left.isNotEmpty()) staying += "$name:$left"
-      if (LeaveApp.getInstance().leaves == leavesBefore) staying += "$name:notLeft"
+      if (!LeaveApp.getInstance().isLeft) staying += "$name:notLeft"
       if (name == "composeSelect" && !composeClosed) staying += "composeSelect:open"
       undo?.invoke()
       // Back in j3 before the next kind opens.

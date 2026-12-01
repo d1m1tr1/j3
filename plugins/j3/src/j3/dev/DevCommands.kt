@@ -82,6 +82,8 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev ${command.substringBefore(' ')}: not run: $it")
           return@watched
         }
+        // Each command acts as the user in j3: a popup it opens is not closed for a leave of the app before it.
+        withContext(Dispatchers.EDT) { j3.ui.LeaveApp.getInstance().cameBack() }
         if (command.startsWith("settings ")) return@watched settings(project, command.removePrefix("settings ").trim())
         // `frame <name>` writes `dev-frame-<name>.png`, so one run can keep several pictures.
         if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
