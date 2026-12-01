@@ -36,7 +36,7 @@ private val SCP_FORM = Regex("^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):([^/\\s?#:]
 
 private fun nameOk(name: String): Boolean = NAME.matches(name) && name != "." && name != ".." && name.length <= 100
 
-private fun slugOk(slug: String): Boolean {
+internal fun slugOk(slug: String): Boolean {
   val parts = slug.split('/')
   return parts.size == 2 && nameOk(parts[0]) && nameOk(parts[1])
 }
@@ -65,7 +65,7 @@ private const val TITLE_MAX = 300
 private const val REF_MAX = 250
 
 /** A text of `gh`'s on one line: control characters and line breaks made blanks, cut at [max]. */
-private fun oneLine(text: String, max: Int): String {
+internal fun oneLine(text: String, max: Int): String {
   val out = StringBuilder(minOf(text.length, max))
   var gap = false
   for (c in text) {
