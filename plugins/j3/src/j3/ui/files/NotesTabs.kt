@@ -41,29 +41,49 @@ internal class NotesTabTitleProvider : EditorTabTitleProvider, DumbAware {
   }
 }
 
-/** How the last save of notes went, for a dev command: whether the notes hold the text, whether the file was written on the UI thread, and whether the document still counts as unsaved. */
-internal class NotesSaved(val saved: Boolean, val onUiThread: Boolean, val unsavedAfter: Boolean)
+/** How the last save of notes went, for a dev command: whether the notes hold the text, whether the file was written on the UI thread, whether the document still counts as unsaved, and whether other notes were found on the disk than the editor took its text from. */
+internal class NotesSaved(val saved: Boolean, val onUiThread: Boolean, val unsavedAfter: Boolean, val changedOnDisk: Boolean = false)
 
 /**
  * Saves what the user typed into the notes of a thread when their tab is left or closed: the agent reads the file
  * from the disk, and must not read it older than the user sees it. The text is taken on the UI thread, as the bytes
  * the file is to hold (its line ends, its encoding and its mark of byte order kept), and written off it
- * ([j3.threads.saveNotes]: a new file beside the notes that takes their name in one move). Then the platform is told
+ * ([j3.threads.saveNotesIfSame]: a new file beside the notes that takes their name in one move). Then the platform is told
  * to look at the file, off the UI thread too, and a document that still holds the text that was written counts as
  * saved, so that the platform does not write it once more on the UI thread.
  *
- * From the moment the text is taken until the platform has looked at the file, a difference between a file and
- * words in memory is settled for the words, with no question to the user ([FileDocumentManager.overrideConflictResolution]):
- * the file j3 wrote is older than anything typed since. That holds for every file of the window for those moments.
- * Words typed while the text was being written stay unsaved, and go with the next leave, or when the platform saves
- * what is open. Notes that the platform saved itself meanwhile are not written over with the older text. Left as it
- * is: the platform's own save between that last look and the write (a few instructions apart) would be written over
- * by the older text until the next save. j3 writes no word of its own. Made when notes are first opened.
+ * A save never writes over notes the editor did not take its text from. What the notes held when the editor took
+ * them is remembered ([bases]: when the document was loaded or loaded again, saved by the platform, or written by
+ * this save), and compared with the notes on the disk right before the move. Other notes there, the agent's: nothing
+ * is written; a tab with nothing of the user's in it shows the disk again, and any other gets a strip
+ * ([j3.threads.NOTES_CHANGED]) with `Keep mine` (the text is written over the notes as they are then) and `Take the
+ * agent's` (the tab shows the disk). Until the user has answered, the platform saves these notes neither
+ * ([NotesSaveVetoer]): when the app quits meanwhile, the agent's text stands. Notes whose file holds line ends of
+ * two kinds read as changed at their first save: the strip then asks once.
+ *
+ * From the moment the text is taken until the platform has looked at the file, and while a strip waits for its
+ * answer, a difference between a file and words in memory is settled for the words, with no question of the
+ * platform's ([FileDocumentManager.overrideConflictResolution]). That holds for every file of the window for those
+ * moments. Words typed while the text was being written stay unsaved, and go with the next leave. Left as it is: the
+ * platform's own save of notes that no save of j3's has looked at yet does not compare. j3 writes no word of its
+ * own. Made when notes are first opened.
  */
 @Service(Service.Level.PROJECT)
-internal class NotesTabs(project: Project, private val scope: kotlinx.coroutines.CoroutineScope) : com.intellij.openapi.Disposable {
+internal class NotesTabs(private val project: Project, private val scope: kotlinx.coroutines.CoroutineScope) : com.intellij.openapi.Disposable {
   /** One save after the other: the later text is the one that stands. */
   private val writes = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
+
+  /** What notes held when their editor took its text; [seen] is null for a text taken from no file. */
+  private class Base(val seen: j3.threads.NotesSeen?)
+
+  /** By the path of the notes. Written where the platform loads a document, which is any thread. */
+  private val bases = java.util.concurrent.ConcurrentHashMap<String, Base>()
+
+  /** The notes whose user has not answered the strip yet, with what holds the platform's own question back meanwhile. */
+  private val asked = java.util.concurrent.ConcurrentHashMap<String, com.intellij.openapi.Disposable>()
+
+  /** The strips that are shown, by the editor each is in. On the UI thread. */
+  private val strips = java.util.WeakHashMap<com.intellij.openapi.fileEditor.FileEditor, javax.swing.JComponent>()
 
   @Volatile
   internal var lastSave: NotesSaved? = null
@@ -73,24 +93,136 @@ internal class NotesTabs(project: Project, private val scope: kotlinx.coroutines
       override fun selectionChanged(event: FileEditorManagerEvent) {
         event.oldFile?.let(::save)
       }
+
+      // Notes that are opened again while their strip waits show it again.
+      override fun fileOpened(source: FileEditorManager, file: VirtualFile) {
+        if (!isNotes(file)) return
+        took(file)
+        if (asked.containsKey(file.path)) strip(file)
+      }
     })
     project.messageBus.connect(this).subscribe(FileEditorManagerListener.Before.FILE_EDITOR_MANAGER, object : FileEditorManagerListener.Before {
       override fun beforeFileClosed(source: FileEditorManager, file: VirtualFile) { save(file) }
+    })
+    // Whenever the platform says a document is as its file: that is what the editor took its text from.
+    com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(this).subscribe(com.intellij.openapi.fileEditor.FileDocumentManagerListener.TOPIC, object : com.intellij.openapi.fileEditor.FileDocumentManagerListener {
+      override fun fileContentLoaded(file: VirtualFile, document: com.intellij.openapi.editor.Document) = asFile(file, document)
+      override fun fileContentReloaded(file: VirtualFile, document: com.intellij.openapi.editor.Document) = asFile(file, document)
+      override fun afterDocumentSaved(document: com.intellij.openapi.editor.Document) {
+        FileDocumentManager.getInstance().getFile(document)?.let { asFile(it, document) }
+      }
     })
   }
 
   override fun dispose() {}
 
-  /** On the UI thread: takes the text, and has it written off it. The job, or null when there is nothing to save. */
-  internal fun save(file: VirtualFile): kotlinx.coroutines.Job? {
-    if (!file.isInLocalFileSystem || file.name != NOTES_FILE || notesThread(file.path, threadsFolder() ?: return null) == null) return null
+  private fun isNotes(file: VirtualFile): Boolean = file.isInLocalFileSystem && file.name == NOTES_FILE && notesThread(file.path, threadsFolder() ?: return false) != null
+
+  /** What the text of [document] is as the notes [file]; null for a text the file's encoding cannot say. Reads nothing. */
+  private fun seenOf(document: com.intellij.openapi.editor.Document, file: VirtualFile): j3.threads.NotesSeen? =
+    j3.threads.notesBytes(document.text, FileDocumentManager.getInstance().getLineSeparator(file, null), file.charset, file.bom)?.let { j3.threads.notesSeenOf(it) }
+
+  /** The platform says [document] holds what [file] holds: remembered, and a strip about these notes is over. */
+  private fun asFile(file: VirtualFile, document: com.intellij.openapi.editor.Document) {
+    if (!isNotes(file)) return
+    bases[file.path] = Base(seenOf(document, file) ?: return)
+    val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+    if (application.isDispatchThread) settled(file) else application.invokeLater({ settled(file) }, com.intellij.openapi.application.ModalityState.any())
+  }
+
+  /** On the UI thread: notes whose document nothing was typed into are known as their editor took them, when nothing is known of them yet. */
+  internal fun took(file: VirtualFile) {
+    if (!isNotes(file) || bases.containsKey(file.path)) return
+    val documents = FileDocumentManager.getInstance()
+    val document = documents.getCachedDocument(file)?.takeIf { !documents.isDocumentUnsaved(it) } ?: return
+    seenOf(document, file)?.let { bases.putIfAbsent(file.path, Base(it)) }
+  }
+
+  /** Whether the user has not answered yet what is to become of the notes at [path]: the platform does not save them meanwhile. */
+  internal fun waits(path: String): Boolean = asked.containsKey(path)
+
+  /** For a dev command: how many strips are shown for [file]. On the UI thread. */
+  internal fun stripsOf(file: VirtualFile): Int = FileEditorManager.getInstance(project).getAllEditors(file).count { strips[it]?.isShowing == true }
+
+  /** On the UI thread: the strip in every tab of [file], with its two answers. */
+  private fun strip(file: VirtualFile) {
+    val manager = FileEditorManager.getInstance(project)
+    for (editor in manager.getAllEditors(file)) {
+      if (strips.containsKey(editor)) continue
+      val panel = com.intellij.ui.EditorNotificationPanel(com.intellij.ui.EditorNotificationPanel.Status.Warning).text(j3.threads.NOTES_CHANGED)
+      panel.createActionLabel(j3.threads.NOTES_KEEP_MINE) { save(file, keepMine = true) }
+      panel.createActionLabel(j3.threads.NOTES_TAKE_AGENTS) { takeFromDisk(file) }
+      strips[editor] = panel
+      manager.addTopComponent(editor, panel)
+    }
+  }
+
+  /** On the UI thread: nothing is asked about [file] any more. */
+  private fun settled(file: VirtualFile) {
+    asked.remove(file.path)?.let { com.intellij.openapi.util.Disposer.dispose(it) }
+    if (project.isDisposed) return
+    val manager = FileEditorManager.getInstance(project)
+    for (editor in manager.getAllEditors(file)) strips.remove(editor)?.let { manager.removeTopComponent(editor, it) }
+  }
+
+  /** On the UI thread: the user is asked about [file], once, and the platform asks nothing of its own meanwhile. */
+  private fun ask(file: VirtualFile) {
+    asked.computeIfAbsent(file.path) {
+      com.intellij.openapi.util.Disposer.newDisposable(this, "j3 notes changed on the disk").also {
+        FileDocumentManager.getInstance().overrideConflictResolution(FileDocumentManager.ConflictResolution.KEEP_MEMORY_CHANGES, it)
+      }
+    }
+    strip(file)
+  }
+
+  /**
+   * On the UI thread: the tab of [file] shows the notes of the disk, read off it; what was typed is given up, by
+   * the user's `Take the agent's` or because nothing was typed. The job.
+   */
+  internal fun takeFromDisk(file: VirtualFile): kotlinx.coroutines.Job? {
+    if (!isNotes(file)) return null
+    val documents = FileDocumentManager.getInstance()
+    val document = documents.getCachedDocument(file) ?: return null
+    val folder = j3.checkpoints.jdkFileSystem().getPath(file.path).parent ?: return null
+    val charset = file.charset
+    val keep = com.intellij.openapi.util.Disposer.newDisposable(this, "j3 notes taken from the disk")
+    documents.overrideConflictResolution(FileDocumentManager.ConflictResolution.KEEP_MEMORY_CHANGES, keep)
+    return scope.launch(writes) {
+      val bytes = try { java.nio.file.Files.newInputStream(folder.resolve(NOTES_FILE), java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(j3.threads.NOTES_MAX_BYTES + 1) } } catch (_: java.io.IOException) { null }
+      // Notes that are gone, or are no notes any more, are not taken: the strip stays.
+      if (bytes == null || bytes.size > j3.threads.NOTES_MAX_BYTES || java.nio.file.Files.isSymbolicLink(folder)) return@launch
+      if (file.isValid) com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, file)
+      val bom = file.bom?.takeIf { mark -> bytes.size >= mark.size && bytes.copyOf(mark.size).contentEquals(mark) }
+      val text = com.intellij.openapi.util.text.StringUtil.convertLineSeparators(String(bytes, bom?.size ?: 0, bytes.size - (bom?.size ?: 0), charset))
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+        if (!file.isValid || project.isDisposed) return@withContext
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { document.setText(text) }
+        bases[file.path] = Base(j3.threads.notesSeenOf(bytes))
+        // As new as its file: the platform lets it go with nothing written.
+        (document as? com.intellij.openapi.editor.ex.DocumentEx)?.setModificationStamp(file.modificationStamp)
+        documents.saveDocument(document)
+        settled(file)
+      }
+    }.also { job -> job.invokeOnCompletion { com.intellij.openapi.util.Disposer.dispose(keep) } }
+  }
+
+  /**
+   * On the UI thread: takes the text, and has it written off it, over the notes its editor took it from and no
+   * others; with [keepMine], the user's answer to the strip, over the notes as they are at that moment. The job, or
+   * null when there is nothing to save.
+   */
+  internal fun save(file: VirtualFile, keepMine: Boolean = false): kotlinx.coroutines.Job? {
+    if (!isNotes(file)) return null
     val documents = FileDocumentManager.getInstance()
     val document = documents.getCachedDocument(file)?.takeIf { documents.isDocumentUnsaved(it) } ?: return null
+    // The user has not answered the strip: leaving the tab once more writes nothing and asks nothing new.
+    if (!keepMine && asked.containsKey(file.path)) return null
     // Through the file system of the JDK itself: a folder opened through the app's own cannot be held open, and nothing would be saved.
     val folder = j3.checkpoints.jdkFileSystem().getPath(file.path).parent ?: return null
     // A text the file's encoding cannot say is left to the platform, which asks the user about it.
     val bytes = j3.threads.notesBytes(document.text, documents.getLineSeparator(file, null), file.charset, file.bom) ?: return null
     val stamp = document.modificationStamp
+    val known = bases[file.path]
     // Held from here until the platform has looked at the file, and let go whatever happens in between, at the latest with the window.
     val keep = com.intellij.openapi.util.Disposer.newDisposable(this, "j3 notes being saved")
     documents.overrideConflictResolution(FileDocumentManager.ConflictResolution.KEEP_MEMORY_CHANGES, keep)
@@ -99,21 +231,43 @@ internal class NotesTabs(project: Project, private val scope: kotlinx.coroutines
         // Saved by the platform since the text was taken: what is on the disk is newer than this text.
         if (!kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { documents.isDocumentUnsaved(document) }) return@launch
         val onUi = com.intellij.openapi.application.ApplicationManager.getApplication().isDispatchThread
-        val saved = j3.threads.saveNotes(folder, bytes)
+        // `Keep mine`: over the notes as they are now, which the user was told of. Nothing known of what the editor took: other notes, as far as j3 can tell.
+        val base = if (keepMine) Base(j3.threads.notesSeen(folder)) else known
+        val result = if (base == null) j3.threads.NotesSave.Changed else j3.threads.saveNotesIfSame(folder, bytes, base.seen)
+        val saved = result is j3.threads.NotesSave.Saved
         // Said to be changed, and looked at now: the platform knows the file as it is before the document is touched.
         if (saved && file.isValid) com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, file)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
-          if (saved && file.isValid && document.modificationStamp == stamp && documents.isDocumentUnsaved(document)) {
-            // As new as its file: the platform lets it go with nothing written.
-            (document as? com.intellij.openapi.editor.ex.DocumentEx)?.setModificationStamp(file.modificationStamp)
-            documents.saveDocument(document)
+          when (result) {
+            is j3.threads.NotesSave.Saved -> {
+              bases[file.path] = Base(result.now)
+              settled(file)
+              if (file.isValid && document.modificationStamp == stamp && documents.isDocumentUnsaved(document)) {
+                // As new as its file: the platform lets it go with nothing written.
+                (document as? com.intellij.openapi.editor.ex.DocumentEx)?.setModificationStamp(file.modificationStamp)
+                documents.saveDocument(document)
+              }
+            }
+            j3.threads.NotesSave.Changed -> if (file.isValid && !project.isDisposed) {
+              // Nothing of the user's in the tab: it shows the disk again. Else both texts are somebody's, and the user says which stands.
+              if (j3.threads.notesConflict(seenOf(document, file), known?.seen) == j3.threads.NotesConflict.RELOAD) takeFromDisk(file) else ask(file)
+            }
+            j3.threads.NotesSave.Failed -> {}
           }
-          lastSave = NotesSaved(saved, onUi, documents.isDocumentUnsaved(document))
+          lastSave = NotesSaved(saved, onUi, documents.isDocumentUnsaved(document), result == j3.threads.NotesSave.Changed)
         }
       }
     }.also { job ->
       // Let go when the save is over, however it ended, also when it never began.
       job.invokeOnCompletion { com.intellij.openapi.util.Disposer.dispose(keep) }
     }
+  }
+}
+
+/** While the user has not said which text of a thread's notes stands ([NotesTabs]), the platform does not write them either. */
+internal class NotesSaveVetoer : com.intellij.openapi.fileEditor.FileDocumentSynchronizationVetoer() {
+  override fun maySaveDocument(document: com.intellij.openapi.editor.Document, isSaveExplicit: Boolean): Boolean {
+    val file = FileDocumentManager.getInstance().getFile(document)?.takeIf { it.isInLocalFileSystem && it.name == NOTES_FILE } ?: return true
+    return com.intellij.openapi.project.ProjectManager.getInstance().openProjects.none { it.getServiceIfCreated(NotesTabs::class.java)?.waits(file.path) == true }
   }
 }

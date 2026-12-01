@@ -56,6 +56,7 @@
     <fileEditorProvider implementation="j3.ui.files.MarkdownFileEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
     <editorTabTitleProvider implementation="j3.ui.files.NotesTabTitleProvider" order="first"/>
+    <fileDocumentSynchronizationVetoer implementation="j3.ui.files.NotesSaveVetoer"/>
     <!-- Code navigation: the click that follows a name in a file j3 parses, and the mark of a vendored file's tab. -->
     <editorFactoryListener implementation="j3.nav.NavEditorListener"/>
     <editorTabTitleProvider implementation="j3.nav.VendoredTabTitleProvider" order="first"/>

@@ -99,6 +99,8 @@ internal class DevCommands : ProjectActivity {
         // `states <family>` draws every control of the family in each of its states to `dev-states-<family>.png`.
         if (command.startsWith("states ")) return@watched states(project, command.removePrefix("states ").trim())
         // Code navigation: each says one line, at its end.
+        // The dev commands of phase 9, `p9 <name> …`: each says one line, at its end.
+        if (command.startsWith("p9 ")) return@watched p9(project, command.removePrefix("p9 ").trim())
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
@@ -6042,5 +6044,101 @@ internal class DevCommands : ProjectActivity {
              "blocksInAskersBox=${boxes.of(asker.id).size} stateNow=${sessions.store.transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().firstOrNull()?.state} " +
              "sentToAskersAgentSince=${sent.size - before}")
     boxes.forget(asker.id)
+  }
+
+  /** The dev commands of phase 9: `p9 <name> …`. Each runs in the dev home only and says one line, at its end; no word of a file, a note or a query is in it. */
+  private suspend fun p9(project: Project, command: String) {
+    val name = command.substringBefore(' ')
+    val line = try {
+      when (name) {
+        "notes" -> p9Notes(project)
+        else -> "no such command"
+      }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      "failed: ${e.javaClass.simpleName}"
+    }
+    LOG.info("j3 dev p9 $name: $line")
+  }
+
+  /**
+   * `p9 notes` (N0.1): the notes of a Replay thread of the dev repository in their tab. A line is typed and the tab
+   * left: it is on the disk. A line is typed, the dev command writes the file as an agent would, and the tab is
+   * left: the agent's text stays, the strip is shown (`dev-frame-p9a-notes-strip.png`) and the platform's own save
+   * writes nothing. `Keep mine` is pressed: the user's text stands. The same again with `Take the agent's`: the tab
+   * shows the agent's text. The line says each as yes or no.
+   */
+  private suspend fun p9Notes(project: Project): String {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Notes the agent writes too")
+    val notes = sessions.store.notesFile(thread.id)
+    withContext(Dispatchers.IO) { j3.threads.makeNotes(notes.parent) }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    val documents = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+    suspend fun toNotes() { controller.openNotes(thread.id); delay(2000) }
+    suspend fun leave() {
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      delay(1800)
+    }
+    toNotes()
+    val tabs = project.service<j3.ui.files.NotesTabs>()
+    val file = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.takeIf { it.path == notes.toString() } } ?: return "the notes did not open"
+    suspend fun type(text: String) = withContext(Dispatchers.EDT) {
+      documents.getDocument(file)?.let { document -> com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { document.insertString(document.textLength, text) } }
+    }
+    suspend fun disk(): String = withContext(Dispatchers.IO) { Files.readString(notes) }
+    suspend fun agent(text: String) = withContext(Dispatchers.IO) { Files.writeString(notes, text) }
+    // Nobody else wrote: what was typed is on the disk when the tab is left.
+    type("- typed first\n")
+    leave()
+    val plain = disk().endsWith("- typed first\n") && tabs.lastSave?.saved == true && tabs.lastSave?.onUiThread == false
+    // The agent wrote while the user typed: nothing is written, and the tab asks.
+    toNotes()
+    type("- typed second\n")
+    agent("## Decisions\n\n- written by the agent\n")
+    leave()
+    val kept = disk() == "## Decisions\n\n- written by the agent\n"
+    val found = tabs.lastSave?.let { !it.saved && it.changedOnDisk && !it.onUiThread } == true
+    toNotes()
+    val strips = withContext(Dispatchers.EDT) { tabs.stripsOf(file) }
+    frame(project, "p9a-notes-strip", quiet = true)
+    // The platform's own save, as its Save All: held back while the strip waits.
+    withContext(Dispatchers.EDT) { documents.saveAllDocuments() }
+    delay(500)
+    val platformHeld = disk() == "## Decisions\n\n- written by the agent\n" && tabs.waits(file.path)
+    // Leaving the tab again asks nothing new and writes nothing.
+    leave()
+    toNotes()
+    val once = withContext(Dispatchers.EDT) { tabs.stripsOf(file) } == 1 && disk() == "## Decisions\n\n- written by the agent\n"
+    // `Keep mine`.
+    withContext(Dispatchers.EDT) { tabs.save(file, keepMine = true) }?.join()
+    delay(1200)
+    val mine = disk().endsWith("- typed second\n") && !tabs.waits(file.path) && withContext(Dispatchers.EDT) { tabs.stripsOf(file) == 0 && documents.getDocument(file)?.let { !documents.isDocumentUnsaved(it) } == true }
+    // Once more, and `Take the agent's`.
+    type("- typed third\n")
+    agent("## Decisions\n\n- the agent again\n")
+    leave()
+    toNotes()
+    val asked = withContext(Dispatchers.EDT) { tabs.stripsOf(file) } == 1
+    withContext(Dispatchers.EDT) { tabs.takeFromDisk(file) }?.join()
+    delay(1200)
+    val theirs = disk() == "## Decisions\n\n- the agent again\n" && withContext(Dispatchers.EDT) {
+      val document = documents.getDocument(file)
+      document?.text == "## Decisions\n\n- the agent again\n" && !documents.isDocumentUnsaved(document) && tabs.stripsOf(file) == 0
+    } && !tabs.waits(file.path)
+    // The agent writes while nothing is typed: the next thing typed is saved over what the tab then shows.
+    agent("## Decisions\n\n- the agent, a third time\n")
+    withContext(Dispatchers.IO) { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, file) }
+    delay(1500)
+    type("- typed fourth\n")
+    leave()
+    val after = disk() == "## Decisions\n\n- the agent, a third time\n- typed fourth\n"
+    frame(project, "p9a-notes-after", quiet = true)
+    return "savedOnLeave=$plain agentsTextKept=$kept foundChanged=$found strips=$strips platformSaveHeld=$platformHeld askedOnce=$once keepMine=$mine askedAgain=$asked takeTheAgents=$theirs afterAReload=$after"
   }
 }

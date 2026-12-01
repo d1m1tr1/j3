@@ -67,14 +67,78 @@ fun notesBytes(text: String, separator: String, charset: java.nio.charset.Charse
 }
 
 /** [saveNotes] of the bytes of the text, as the file is to hold them. The new file may be read and written by whom the notes could. */
-fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null): Boolean {
+fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null): Boolean = writeNotes(folder, bytes, null, beforeMove) is NotesSave.Saved
+
+/**
+ * What a notes file held when it was looked at: how many bytes, and the SHA-256 of them. Two looks that say the
+ * same are the same notes; the time of the last change is not asked, for the same bytes written again lose nothing.
+ */
+data class NotesSeen(val size: Long, val hash: String)
+
+/** What [bytes] are as notes. */
+fun notesSeenOf(bytes: ByteArray): NotesSeen =
+  NotesSeen(bytes.size.toLong(), java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+
+/**
+ * What the notes in [folder] hold now, read as [readNotes] reads (no link, bounded); null when there are none, or
+ * they cannot be read. Reads a file: not for the UI thread.
+ */
+fun notesSeen(folder: Path): NotesSeen? = try {
+  val file = folder.resolve(NOTES_FILE)
+  if (Files.isSymbolicLink(folder) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
+  else Files.newByteChannel(file, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { seenIn(it) }
+}
+catch (_: IOException) {
+  null
+}
+
+/** What the open notes [channel] hold; null for notes too large to be notes. */
+private fun seenIn(channel: java.nio.channels.ReadableByteChannel): NotesSeen? =
+  java.nio.channels.Channels.newInputStream(channel).readNBytes(NOTES_MAX_BYTES + 1).takeIf { it.size <= NOTES_MAX_BYTES }?.let(::notesSeenOf)
+
+/** How a save of the notes ended. */
+sealed interface NotesSave {
+  /** The notes hold the text now; [now] is what they hold. */
+  data class Saved(val now: NotesSeen) : NotesSave
+
+  /** The notes on the disk are not the ones the editor took its text from: nothing was written. */
+  data object Changed : NotesSave
+
+  /** Nothing was written, for a reason that is none of the text's. */
+  data object Failed : NotesSave
+}
+
+/**
+ * [saveNotes] for an editor that remembers what the notes held when it took its text ([base]; null for no notes at
+ * all): right before the new file takes the notes' name, the notes in the folder that is held open are read again,
+ * and when they are not [base] nothing is written ([NotesSave.Changed]): somebody else, the agent, wrote them
+ * since, and the newer text stays. A write that lands in the instants between that reading and the move is not
+ * seen: no system offers a move that compares. Reads and writes files: not for the UI thread.
+ */
+fun saveNotesIfSame(folder: Path, bytes: ByteArray, base: NotesSeen?, beforeMove: (() -> Unit)? = null): NotesSave = writeNotes(folder, bytes, { it == base }, beforeMove)
+
+/** What the tab of the notes does when a save found other notes on the disk than the editor took its text from. */
+enum class NotesConflict { RELOAD, ASK }
+
+/**
+ * [NotesConflict.RELOAD] when the editor holds nothing of the user's ([editor], what its text would be as a file,
+ * is the [base] it took): the tab shows the disk again. Else the user is asked ([NOTES_CHANGED]): both texts are somebody's.
+ */
+fun notesConflict(editor: NotesSeen?, base: NotesSeen?): NotesConflict = if (editor != null && editor == base) NotesConflict.RELOAD else NotesConflict.ASK
+
+/** The strip in the tab of the notes when the agent wrote them while the user typed, and its two answers. */
+const val NOTES_CHANGED = "The agent changed the notes while you were editing"
+const val NOTES_KEEP_MINE = "Keep mine"
+const val NOTES_TAKE_AGENTS = "Take the agent's"
+
+private fun writeNotes(folder: Path, bytes: ByteArray, check: ((NotesSeen?) -> Boolean)?, beforeMove: (() -> Unit)?): NotesSave {
   try {
-    if (Files.isSymbolicLink(folder)) return false
+    if (Files.isSymbolicLink(folder)) return NotesSave.Failed
     Files.newDirectoryStream(folder).use { opened ->
       // The folder is held open, and every name below is a name in that folder, whatever is put at its path meanwhile.
       // Where the system cannot hold a folder so, nothing is written.
-      @Suppress("UNCHECKED_CAST") val held = opened as? java.nio.file.SecureDirectoryStream<Path> ?: return false
-      val key = held.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return false
+      @Suppress("UNCHECKED_CAST") val held = opened as? java.nio.file.SecureDirectoryStream<Path> ?: return NotesSave.Failed
+      val key = held.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return NotesSave.Failed
       fun stillThere(): Boolean {
         val now = Files.readAttributes(folder, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
         return now.isDirectory && now.fileKey() == key
@@ -85,7 +149,7 @@ fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null):
         held.getFileAttributeView(notes, java.nio.file.attribute.BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().isRegularFile
       }
       catch (_: java.nio.file.NoSuchFileException) { true }
-      if (!stillThere() || !plainOrAbsent()) return false
+      if (!stillThere() || !plainOrAbsent()) return NotesSave.Failed
       val temp = folder.fileSystem.getPath(".notes-${java.util.UUID.randomUUID()}.tmp")
       var moved = false
       try {
@@ -104,10 +168,18 @@ fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null):
         catch (_: java.nio.file.NoSuchFileException) {}
         catch (_: UnsupportedOperationException) {}
         beforeMove?.invoke()
-        if (!stillThere() || !plainOrAbsent()) return false
+        if (!stillThere() || !plainOrAbsent()) return NotesSave.Failed
+        if (check != null) {
+          // The notes as they are in the held folder at this moment: other notes than the editor's are not written over.
+          val now = try {
+            held.newByteChannel(notes, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { seenIn(it) ?: return NotesSave.Changed }
+          }
+          catch (_: java.nio.file.NoSuchFileException) { null }
+          if (!check(now)) return NotesSave.Changed
+        }
         held.move(temp, held, notes)
         moved = true
-        return true
+        return NotesSave.Saved(notesSeenOf(bytes))
       }
       finally {
         // What did not become the notes is taken away again, from the folder it was made in.
@@ -116,7 +188,7 @@ fun saveNotes(folder: Path, bytes: ByteArray, beforeMove: (() -> Unit)? = null):
     }
   }
   catch (_: IOException) {
-    return false
+    return NotesSave.Failed
   }
 }
 

@@ -211,3 +211,95 @@ class NotesTest {
     assertFalse(java.nio.file.Files.exists(root.resolve("threads/none")))
   }
 }
+
+class NotesSaveIfSameTest {
+  private fun folderWith(tmp: Path, text: String?): Path {
+    val folder = Files.createDirectories(tmp.resolve("thread"))
+    if (text != null) Files.writeString(folder.resolve(NOTES_FILE), text)
+    return folder
+  }
+
+  private fun left(folder: Path): List<String> = Files.list(folder).use { all -> all.map { it.fileName.toString() }.sorted().toList() }
+
+  @Test
+  fun `what the notes hold is their size and the hash of their bytes`(@TempDir tmp: Path) {
+    val folder = folderWith(tmp, "## Open\n- one\n")
+    val seen = notesSeen(folder)
+    assertEquals(14L, seen?.size)
+    assertEquals(64, seen!!.hash.length)
+    assertEquals(seen, notesSeenOf("## Open\n- one\n".toByteArray()))
+    assertFalse(seen == notesSeenOf("## Open\n- two\n".toByteArray()))
+    // No notes, notes that are a link, and notes too large to be notes are not seen.
+    assertNull(notesSeen(Files.createDirectories(tmp.resolve("none"))))
+    val linked = Files.createDirectories(tmp.resolve("linked"))
+    Files.writeString(tmp.resolve("outside.md"), "outside")
+    Files.createSymbolicLink(linked.resolve(NOTES_FILE), tmp.resolve("outside.md"))
+    assertNull(notesSeen(linked))
+    val big = Files.createDirectories(tmp.resolve("big"))
+    Files.write(big.resolve(NOTES_FILE), ByteArray(NOTES_MAX_BYTES + 1) { 'a'.code.toByte() })
+    assertNull(notesSeen(big))
+  }
+
+  @Test
+  fun `a save writes over the notes the editor took its text from`(@TempDir tmp: Path) {
+    val folder = folderWith(tmp, "agent, first\n")
+    val base = notesSeen(folder)
+    val mine = "agent, first\n- typed\n".toByteArray()
+    assertEquals(NotesSave.Saved(notesSeenOf(mine)), saveNotesIfSame(folder, mine, base))
+    assertEquals("agent, first\n- typed\n", Files.readString(folder.resolve(NOTES_FILE)))
+    assertEquals(listOf(NOTES_FILE), left(folder))
+    // The same bytes written again by somebody else, at a later time, are the same notes.
+    Files.writeString(folder.resolve(NOTES_FILE), "agent, first\n- typed\n")
+    Files.setLastModifiedTime(folder.resolve(NOTES_FILE), java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 60_000))
+    assertTrue(saveNotesIfSame(folder, "more\n".toByteArray(), notesSeenOf(mine)) is NotesSave.Saved)
+    assertEquals("more\n", Files.readString(folder.resolve(NOTES_FILE)))
+  }
+
+  @Test
+  fun `a save never writes over newer text on the disk`(@TempDir tmp: Path) {
+    val folder = folderWith(tmp, "agent, first\n")
+    val base = notesSeen(folder)
+    // The agent wrote while the user typed.
+    Files.writeString(folder.resolve(NOTES_FILE), "agent, second\n")
+    assertEquals(NotesSave.Changed, saveNotesIfSame(folder, "mine\n".toByteArray(), base))
+    assertEquals("agent, second\n", Files.readString(folder.resolve(NOTES_FILE)))
+    assertEquals(listOf(NOTES_FILE), left(folder))
+    // Also when it wrote while the new file was being written, up to the look right before the move.
+    val again = notesSeen(folder)
+    assertEquals(NotesSave.Changed, saveNotesIfSame(folder, "mine\n".toByteArray(), again) { Files.writeString(folder.resolve(NOTES_FILE), "agent, third\n") })
+    assertEquals("agent, third\n", Files.readString(folder.resolve(NOTES_FILE)))
+    assertEquals(listOf(NOTES_FILE), left(folder))
+  }
+
+  @Test
+  fun `notes that came or went since are other notes`(@TempDir tmp: Path) {
+    // The editor took its text from no file, and one is there now.
+    val folder = folderWith(tmp, "agent\n")
+    assertEquals(NotesSave.Changed, saveNotesIfSame(folder, "mine\n".toByteArray(), null))
+    assertEquals("agent\n", Files.readString(folder.resolve(NOTES_FILE)))
+    // The editor took its text from a file that is gone.
+    val base = notesSeen(folder)
+    Files.delete(folder.resolve(NOTES_FILE))
+    assertEquals(NotesSave.Changed, saveNotesIfSame(folder, "mine\n".toByteArray(), base))
+    assertEquals(emptyList<String>(), left(folder))
+    // None then and none now: the notes are made.
+    assertTrue(saveNotesIfSame(folder, "mine\n".toByteArray(), null) is NotesSave.Saved)
+    assertEquals("mine\n", Files.readString(folder.resolve(NOTES_FILE)))
+    // A folder that is a link gets nothing, as before.
+    val linked = Files.createSymbolicLink(tmp.resolve("link"), folder)
+    assertEquals(NotesSave.Failed, saveNotesIfSame(linked, "typed\n".toByteArray(), notesSeen(folder)))
+    assertEquals("mine\n", Files.readString(folder.resolve(NOTES_FILE)))
+  }
+
+  @Test
+  fun `the tab reloads when nothing of the user's is in it, and asks otherwise`() {
+    val base = notesSeenOf("loaded".toByteArray())
+    assertEquals(NotesConflict.RELOAD, notesConflict(notesSeenOf("loaded".toByteArray()), base))
+    assertEquals(NotesConflict.ASK, notesConflict(notesSeenOf("loaded, and typed".toByteArray()), base))
+    // What the editor took its text from is not known: its text may be the user's.
+    assertEquals(NotesConflict.ASK, notesConflict(notesSeenOf("loaded".toByteArray()), null))
+    assertEquals(NotesConflict.ASK, notesConflict(null, base))
+    assertEquals("The agent changed the notes while you were editing", NOTES_CHANGED)
+    assertEquals(listOf("Keep mine", "Take the agent's"), listOf(NOTES_KEEP_MINE, NOTES_TAKE_AGENTS))
+  }
+}
