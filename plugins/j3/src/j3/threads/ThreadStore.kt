@@ -331,10 +331,12 @@ open class ThreadStore(
    * With [seenUpdatedAt], the wish is noted only if the thread has not changed since it was seen so: a change made
    * between pressing the button and this call came first too.
    */
-  fun setContinueAt(id: String, at: Long?, seenUpdatedAt: Long? = null) {
+  fun setContinueAt(id: String, at: Long?, seenUpdatedAt: Long? = null, unlessWithdrawn: Boolean = false) {
     settled(id) {
       val current = threads[id] ?: return
       if (at != null && seenUpdatedAt != null && current.updatedAt != seenUpdatedAt) return
+      // In the step that writes: a Cancel or Dismiss pressed on this limit comes first, also one pressed a moment ago.
+      if (at != null && unlessWithdrawn && continueWithdrawn(id, seenUpdatedAt ?: current.updatedAt)) return
       val asked = current.copy(continueAt = at, continueAskedAt = if (at == null) null else current.updatedAt)
       if (asked == current) return
       write(asked)

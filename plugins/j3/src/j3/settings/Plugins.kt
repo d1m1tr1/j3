@@ -35,6 +35,12 @@ const val MARKETPLACE_BROWSE: String = "Browse plugins…"
 
 const val ARCHIVE_OUTSIDE: String = "Nothing was installed: the archive holds a file outside its own folder."
 const val ARCHIVE_EMPTY: String = "This is not a plugin: the archive is empty."
+const val ARCHIVE_ROOT: String = "Nothing was installed: the archive does not hold one plugin folder."
+const val ARCHIVE_TOO_LARGE: String = "Nothing was installed: the archive holds more files than j3 reads of a plugin."
+const val ARCHIVE_ENTRIES_MAX: Int = 200_000
+
+/** Whether the platform's own plugin browser may open: only with the marketplace switch stored on, whoever asks for it. */
+fun pluginBrowserAllowed(isPluginBrowser: Boolean, marketplace: Boolean): Boolean = !isPluginBrowser || marketplace
 
 /**
  * Why the archive whose entries are named [entries] is refused before it is read; null when every entry stays in
@@ -42,10 +48,16 @@ const val ARCHIVE_EMPTY: String = "This is not a plugin: the archive is empty."
  * name from the top, a drive, a backslash that some systems take for a separator).
  */
 fun archiveProblem(entries: List<String>): String? {
+  if (entries.size > ARCHIVE_ENTRIES_MAX) return ARCHIVE_TOO_LARGE
   var files = 0
+  var root: String? = null
   for (entry in entries) {
     if (entry.startsWith("/") || entry.startsWith("\\") || (entry.length > 1 && entry[1] == ':')) return ARCHIVE_OUTSIDE
-    if (entry.split('/', '\\').any { it == ".." }) return ARCHIVE_OUTSIDE
+    val parts = entry.split('/', '\\')
+    if (parts.any { it == ".." }) return ARCHIVE_OUTSIDE
+    // The platform replaces the folder named by the first part of the archive: it is one plain name for all of it.
+    if (parts.dropLastWhile { it.isEmpty() }.any { it == "." || it.isEmpty() }) return ARCHIVE_ROOT
+    if (root == null) root = parts[0] else if (parts[0] != root) return ARCHIVE_ROOT
     if (!entry.endsWith("/")) files++
   }
   return if (files == 0) ARCHIVE_EMPTY else null
@@ -56,12 +68,13 @@ private const val PLATFORM_MODULES = "com.intellij.modules."
 private const val NEEDS_NAMED = 6
 
 /**
- * What the plugin that [requires] these ids needs, by the [names] j3 has for them (an id j3 has no name for as
- * written): `Needs: Terminal, YAML`. The platform's own modules are left out; null when nothing else is left.
+ * What the plugin that [requires] these ids needs, by the [names] j3 has for its plugins: `Needs: Terminal, YAML`.
+ * An id without a name is a part of the platform (whatever j3 lacks refuses the plugin before this is said), and
+ * its module name is not shown; null when nothing is left.
  */
 fun needsLine(requires: List<String>, names: Map<String, String>): String? {
   val needed = requires.asSequence().filter { !it.startsWith(PLATFORM_MODULES) && it.isNotBlank() }.distinct()
-    .map { id -> lineOf((names[id]?.takeIf { it.isNotBlank() } ?: id).take(400), 80) }.toList()
+    .mapNotNull { id -> names[id]?.takeIf { it.isNotBlank() }?.let { lineOf(it.take(400), 80) } }.toList()
   if (needed.isEmpty()) return null
   val shown = needed.take(if (needed.size > NEEDS_NAMED) 1 else NEEDS_NAMED)
   return "Needs: " + shown.joinToString(", ") + if (needed.size > shown.size) " and ${needed.size - shown.size} more" else ""

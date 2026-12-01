@@ -261,10 +261,13 @@ internal class J3PluginsConfigurable(private val project: Project? = null) : Sea
   private val changes = PluginChanges.getInstance()
   private val model = PageModel({ PluginsEdited(PlatformPlugins.disabled(), service.values.value.pluginMarketplace) }, { service.isLoaded }) { held ->
     val added = PlatformPlugins.added().map { it.id }.toSet()
-    for (id in added) {
-      val plugin = com.intellij.openapi.extensions.PluginId.getId(id)
-      val off = id in held.disabled
-      if (off != PluginManagerCore.isDisabled(plugin)) if (off) PluginManagerCore.disablePlugin(plugin) else PluginManagerCore.enablePlugin(plugin)
+    // The list of plugins that are off is a file: written off the UI thread.
+    offUiThread("Saving which plugins are on") {
+      for (id in added) {
+        val plugin = com.intellij.openapi.extensions.PluginId.getId(id)
+        val off = id in held.disabled
+        if (off != PluginManagerCore.isDisabled(plugin)) if (off) PluginManagerCore.disablePlugin(plugin) else PluginManagerCore.enablePlugin(plugin)
+      }
     }
     if (held.marketplace != service.values.value.pluginMarketplace) service.change { it.copy(pluginMarketplace = held.marketplace) }
     bump()
@@ -309,7 +312,12 @@ internal class J3PluginsConfigurable(private val project: Project? = null) : Sea
     if (!question.showAndGet()) return
     try {
       val existing = PlatformPlugins.descriptor(facts.id)?.pluginPath
-      com.intellij.ide.plugins.PluginInstaller.installAfterRestart(plugin, file, existing, false)
+      offUiThread("Installing the plugin") {
+        com.intellij.ide.plugins.PluginInstaller.installAfterRestart(plugin, file, existing, false)
+        // A plugin installed again over one that was turned off is on after the restart, as its row says.
+        val id = com.intellij.openapi.extensions.PluginId.getId(facts.id)
+        if (PluginManagerCore.isDisabled(id)) PluginManagerCore.enablePlugin(id)
+      }
       changes.installing.value = changes.installing.value.filter { it.id != facts.id } + facts
       LOG.info("j3 plugins: one plugin is installed at the next start")
     }
@@ -324,7 +332,7 @@ internal class J3PluginsConfigurable(private val project: Project? = null) : Sea
     val answer = com.intellij.openapi.ui.Messages.showYesNoDialog(project, "Remove ${row.name}? It goes when j3 restarts.", "Remove Plugin", "Remove", "Cancel", null)
     if (answer != com.intellij.openapi.ui.Messages.YES) return
     try {
-      com.intellij.ide.plugins.PluginInstaller.uninstallAfterRestart(descriptor)
+      offUiThread("Removing the plugin") { com.intellij.ide.plugins.PluginInstaller.uninstallAfterRestart(descriptor) }
       changes.removing.value = changes.removing.value + row.id
       LOG.info("j3 plugins: one plugin is removed at the next start")
     }
@@ -332,6 +340,11 @@ internal class J3PluginsConfigurable(private val project: Project? = null) : Sea
       refuse("${row.name} was not removed", e.message ?: e.javaClass.simpleName)
     }
     bump()
+  }
+
+  /** Runs [work], which reads or writes files, off the UI thread under a modal progress; its I/O error comes back here. */
+  private fun offUiThread(title: String, work: () -> Unit) {
+    com.intellij.openapi.progress.ProgressManager.getInstance().runProcessWithProgressSynchronously<Unit, java.io.IOException>({ work() }, title, false, project)
   }
 
   private fun browse() {
@@ -396,7 +409,7 @@ internal class J3PluginsConfigurable(private val project: Project? = null) : Sea
 /** Reads the plugin in [file] off the UI thread: its descriptor, or why it is no plugin j3 can read. */
 private fun readPlugin(file: Path): Pair<IdeaPluginDescriptor?, String?> {
   val names = try {
-    java.util.zip.ZipFile(file.toFile()).use { zip -> zip.entries().asSequence().take(ARCHIVE_ENTRIES_READ).map { it.name }.toList() }
+    java.util.zip.ZipFile(file.toFile()).use { zip -> zip.entries().asSequence().take(ARCHIVE_ENTRIES_MAX + 1).map { it.name }.toList() }
   }
   catch (_: java.io.IOException) {
     return null to NOT_A_PLUGIN
@@ -412,7 +425,6 @@ private fun readPlugin(file: Path): Pair<IdeaPluginDescriptor?, String?> {
   return if (descriptor == null) null to NOT_A_PLUGIN else descriptor to null
 }
 
-private const val ARCHIVE_ENTRIES_READ = 200_000
 
 /** The question before anything is installed, as the board's second part draws it. */
 private class InstallPluginDialog(parent: JComponent?, private val facts: PluginFacts, private val from: String, private val needs: String?) :

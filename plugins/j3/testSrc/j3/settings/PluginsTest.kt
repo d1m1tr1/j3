@@ -99,8 +99,9 @@ class PluginsTest {
     assertEquals("Needs: Terminal, YAML", needsLine(listOf("com.intellij.modules.platform", "org.jetbrains.plugins.terminal", "org.jetbrains.plugins.yaml", "org.jetbrains.plugins.yaml"), names))
     assertNull(needsLine(listOf("com.intellij.modules.platform", "com.intellij.modules.lang"), names))
     assertNull(needsLine(emptyList(), names))
-    assertEquals("Needs: com.example.x", needsLine(listOf("com.example.x"), names))
-    assertEquals("Needs: Terminal and 30 more", needsLine(listOf("org.jetbrains.plugins.terminal") + List(30) { "m$it" }, names))
+    // What j3 has no name for is a part of the platform: anything j3 lacks refuses the plugin before this is said.
+    assertNull(needsLine(listOf("com.example.x"), names))
+    assertEquals("Needs: Terminal and 30 more", needsLine(listOf("org.jetbrains.plugins.terminal") + List(30) { "m$it" }, names + List(30) { "m$it" to "M$it" }))
     assertEquals("all present", NEEDS_PRESENT)
   }
 
@@ -163,5 +164,28 @@ class PluginsTest {
   fun `j3's own part lists the plugins a person knows, not the platform's core or a part that names another product`() {
     val bundled = listOf(plugin("com.intellij", "IDEA CORE"), plugin("com.intellij.customization", "IntelliJ IDEA Customization"), plugin("Git4Idea", "Git"), plugin("j3", "j3"))
     assertEquals(listOf("Git", "j3"), shownBundled(bundled).map { it.name })
+  }
+
+  @Test
+  fun `Codex on e9c22cebc6 - an archive is one plugin folder by a plain name, and not too many entries to read`() {
+    assertEquals(ARCHIVE_ROOT, archiveProblem(listOf("./Tool/lib/tool.jar")))
+    assertEquals(ARCHIVE_ROOT, archiveProblem(listOf("Tool/lib/a.jar", "Other/lib/b.jar")))
+    assertEquals(ARCHIVE_ROOT, archiveProblem(listOf("Tool/./lib/a.jar")))
+    assertNull(archiveProblem(listOf("Tool/", "Tool/lib/a.jar")))
+    assertEquals(ARCHIVE_TOO_LARGE, archiveProblem(List(ARCHIVE_ENTRIES_MAX + 1) { "Tool/f$it" }))
+    assertEquals("Nothing was installed: the archive does not hold one plugin folder.", ARCHIVE_ROOT)
+  }
+
+  @Test
+  fun `Codex on e9c22cebc6 - what a plugin needs never names the platform's own modules`() {
+    assertNull(needsLine(listOf("intellij.platform.execution.dashboard", "com.intellij.modules.lang"), emptyMap()))
+    assertEquals("Needs: YAML", needsLine(listOf("intellij.platform.execution.dashboard", "org.jetbrains.plugins.yaml"), mapOf("org.jetbrains.plugins.yaml" to "YAML")))
+  }
+
+  @Test
+  fun `Codex on e9c22cebc6 - the platform's plugin browser opens only with the marketplace switch on, whoever asks`() {
+    assertTrue(!pluginBrowserAllowed(isPluginBrowser = true, marketplace = false))
+    assertTrue(pluginBrowserAllowed(isPluginBrowser = true, marketplace = true))
+    assertTrue(pluginBrowserAllowed(isPluginBrowser = false, marketplace = false))
   }
 }

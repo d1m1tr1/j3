@@ -362,4 +362,17 @@ class ContinueAtResetTest {
     assertNull(store.get(id)!!.continueAt)
     assertNull(ThreadStore().get(id)!!.continueAt)
   }
+
+  @Test
+  fun `Codex on c97329f2f8 - a wish noted for a limit is refused in the very step that writes it once the user took one back`() = withTempHome {
+    val f = fixture()
+    val seen = f.thread().updatedAt
+    f.store.withdrawContinue(f.id)
+    f.store.setContinueAt(f.id, reset, seenUpdatedAt = seen, unlessWithdrawn = true)
+    assertNull(f.thread().continueAt)
+    // The button's own wish is not held back: it clears the claim first.
+    f.store.allowContinue(f.id)
+    f.store.setContinueAt(f.id, reset, seenUpdatedAt = seen, unlessWithdrawn = true)
+    assertEquals(reset, f.thread().continueAt)
+  }
 }

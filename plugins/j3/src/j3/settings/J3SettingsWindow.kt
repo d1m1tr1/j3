@@ -565,6 +565,26 @@ internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
     showJ3Settings(project?.takeIf { !it.isDefault }, wanted(project, toSelect))
   }
 
+  /** The platform's plugin browser, asked for by any of its own links: j3's Plugins page instead while the marketplace switch is off. */
+  private fun refusedBrowser(configurable: Configurable): Boolean =
+    !pluginBrowserAllowed(configurable is com.intellij.ide.plugins.PluginManagerConfigurable, J3SettingsService.getInstance().values.value.pluginMarketplace)
+
+  override fun editConfigurable(project: Project?, configurable: Configurable, advancedInitialization: Runnable?): Boolean {
+    if (!refusedBrowser(configurable)) return super.editConfigurable(project, configurable, advancedInitialization)
+    showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
+    return false
+  }
+
+  override fun editConfigurable(parent: java.awt.Component?, configurable: Configurable, advancedInitialization: Runnable?): Boolean {
+    if (!refusedBrowser(configurable)) return super.editConfigurable(parent, configurable, advancedInitialization)
+    showJ3Settings(null, SettingsPage.PLUGINS)
+    return false
+  }
+
+  override fun editConfigurable(project: Project?, configurable: Configurable): Boolean = editConfigurable(project, configurable, null)
+
+  override fun editConfigurable(parent: java.awt.Component?, configurable: Configurable): Boolean = editConfigurable(parent, configurable, null)
+
   override suspend fun showSettingsDialog(project: Project, groups: List<ConfigurableGroup>) {
     if (!isJ3s(project)) return super.showSettingsDialog(project, groups)
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
