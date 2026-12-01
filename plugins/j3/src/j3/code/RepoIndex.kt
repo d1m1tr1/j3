@@ -70,6 +70,9 @@ interface IndexView {
 
   /** The symbols of a file in a vendored folder, parsed when first asked for (ruling 6); null for any other path. */
   fun vendored(relative: String): FileSymbols? = null
+
+  /** For a worktree's view: the root of its main checkout, which its own relative paths in configuration files were written from; else null. */
+  val mainCheckout: String? get() = null
 }
 
 /** Whether a declaration is a name of the file level that other files can mean. */

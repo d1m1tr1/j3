@@ -1,0 +1,374 @@
+package j3.talk
+
+import com.intellij.openapi.diagnostic.Logger
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.channels.Channels
+import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.ConcurrentHashMap
+
+/*
+ * The agents' messaging tools reach j3 here (plan phase 11 section 7c, ruling 19): one Unix socket per thread in
+ * `<j3 home>/run/` (a folder only its user may enter, `0700`), no network port, no token. The socket says which
+ * thread calls. The agent starts the bridge `/usr/bin/nc -U <socket>` as a stdio tool server of its session, so what
+ * comes over the socket is that protocol: JSON-RPC, one message a line (`initialize`, `tools/list`, `tools/call`,
+ * `ping`). A tool call is answered by `toolAnswer`; what it asks of j3 (to deliver, to read) is the [TalkHost]'s.
+ *
+ * Everything that comes in is the agent's: a line is bounded, a parameter is checked by `toolAnswer`, and nothing
+ * of it is logged.
+ */
+
+/** What the server asks of j3: the threads as they are now, and the two things a tool call can ask for. */
+interface TalkHost {
+  /** The thread [id] as it is now; null when it is gone. */
+  fun facts(id: String): ThreadFacts?
+
+  /** Every thread as it is now. */
+  fun all(): List<ThreadFacts>
+
+  /**
+   * The reply to [from]'s message [text] for [to]: delivered, queued, refused, paused. May wait for the user's
+   * answer; it is then interrupted when the sender's socket closes, and must deliver nothing after that.
+   */
+  fun send(from: ThreadFacts, to: ThreadFacts, text: String): String
+
+  /** [of]'s last [last] messages as `readThread` gives them. */
+  fun read(of: ThreadFacts, last: Int): String
+}
+
+/** The folder of the sockets in [home]. */
+fun runFolder(home: Path): Path = home.resolve("run")
+
+/** The socket of thread [threadId] in [home]. */
+fun talkSocket(home: Path, threadId: String): Path = runFolder(home).resolve("talk-$threadId.sock")
+
+/** The argv of the bridge a session of thread [threadId] is given as its tool server. */
+fun bridgeCommand(home: Path, threadId: String): List<String> = listOf("/usr/bin/nc", "-U", talkSocket(home, threadId).toString())
+
+/** A thread id that may name a socket: letters, digits, `-`, `_`, `.`, not starting with `.`; at most 80. */
+private val SOCKET_ID = Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}")
+
+/** The longest path of a Unix socket the system takes, in bytes. */
+private const val SOCKET_PATH_MAX = 103
+
+/** The longest line that is read; a longer one ends the connection. A message of 20,000 characters, escaped, fits. */
+internal const val LINE_MAX = 256 * 1024
+
+/** The most connections a thread's socket serves at once; one more is closed at once. */
+internal const val CONNECTIONS_MAX = 8
+
+/** How long a close waits for a call that is in the host: one that ignores the interruption is not waited for beyond it. */
+private const val CLOSE_WAIT_NANOS = 5_000_000_000L
+
+/** The reply to a call that came in as the thread's socket closed. */
+private const val CLOSED = "This thread's tools are closed."
+
+private const val PROTOCOL = "2025-06-18"
+
+private val JSON = Json { ignoreUnknownKeys = true }
+
+/** The three tools as they are listed to the agent. */
+private val TOOLS: JsonElement = buildJsonArray {
+  add(tool(TOOL_LIST, "List the other open threads of this project in j3: id, title, agent, state, branch.") {})
+  add(tool(TOOL_SEND, "Send a message to another thread of this project in j3. The user's settings decide whether it is delivered.") {
+    putJsonObject("to") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
+    putJsonObject("text") { put("type", "string"); put("description", "The message, at most 20,000 characters.") }
+  })
+  add(tool(TOOL_READ, "Read the last messages of another thread of this project in j3.") {
+    putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
+    putJsonObject("last") { put("type", "integer"); put("description", "How many of its last messages, 1 to 20.") }
+  })
+}
+
+private fun tool(name: String, description: String, properties: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject {
+  put("name", name)
+  put("description", description)
+  putJsonObject("inputSchema") {
+    put("type", "object")
+    putJsonObject("properties", properties)
+    when (name) {
+      TOOL_SEND -> putJsonArray("required") { add("to"); add("text") }
+      TOOL_READ -> putJsonArray("required") { add("id") }
+    }
+  }
+}
+
+private fun reply(id: JsonElement, result: JsonElement): String = buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("result", result) }.toString()
+
+private fun error(id: JsonElement, code: Int, message: String): String =
+  buildJsonObject { put("jsonrpc", "2.0"); put("id", id); putJsonObject("error") { put("code", code); put("message", message) } }.toString()
+
+private fun toolResult(text: String, isError: Boolean): JsonObject = buildJsonObject {
+  putJsonArray("content") { add(buildJsonObject { put("type", "text"); put("text", text) }) }
+  put("isError", isError)
+}
+
+/**
+ * The reply line to one [line] of thread [threadId], or null for none (a notification). The thread's facts and the
+ * others' are asked of [host] at each call.
+ */
+internal fun answerLine(line: String, threadId: String, host: TalkHost, gate: CallGate = CallGate.OPEN): String? {
+  val message = try { JSON.parseToJsonElement(line) } catch (_: Exception) { return error(JsonNull, -32700, "Parse error") }
+  if (message !is JsonObject) return error(JsonNull, -32600, "Invalid Request")
+  val id = message["id"]
+  val method = (message["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  // A notification is not answered; nor is a reply to something j3 never asked.
+  if (id == null || id is JsonNull) return null
+  if (id !is JsonPrimitive) return error(JsonNull, -32600, "Invalid Request")
+  if (method == null) return error(id, -32600, "Invalid Request")
+  val params = message["params"] as? JsonObject ?: JsonObject(emptyMap())
+  return when (method) {
+    "initialize" -> {
+      val asked = (params["protocolVersion"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.length <= 20 }
+      reply(id, buildJsonObject {
+        put("protocolVersion", asked ?: PROTOCOL)
+        putJsonObject("capabilities") { putJsonObject("tools") {} }
+        putJsonObject("serverInfo") { put("name", "j3"); put("version", "1") }
+      })
+    }
+    "ping" -> reply(id, JsonObject(emptyMap()))
+    "tools/list" -> reply(id, buildJsonObject { put("tools", TOOLS) })
+    "tools/call" -> {
+      val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return error(id, -32602, "Invalid params")
+      val arguments = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
+      reply(id, call(name, arguments, threadId, host, gate))
+    }
+    else -> error(id, -32601, "Method not found")
+  }
+}
+
+/**
+ * What lets a call into the host: [enter] is false once the socket is closed, and then the host is not called; a
+ * call that entered [leave]s when it is done, so that a close can wait for it.
+ */
+internal interface CallGate {
+  fun enter(): Boolean
+  fun leave()
+
+  companion object {
+    val OPEN: CallGate = object : CallGate {
+      override fun enter() = true
+      override fun leave() {}
+    }
+  }
+}
+
+private inline fun gated(gate: CallGate, block: () -> JsonObject): JsonObject {
+  if (!gate.enter()) return toolResult(CLOSED, true)
+  try {
+    return block()
+  }
+  finally {
+    gate.leave()
+  }
+}
+
+private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, gate: CallGate): JsonObject {
+  return try {
+    val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
+    when (val answer = toolAnswer(name, arguments, self, host.all())) {
+      is ToolReply.Text -> toolResult(answer.text, false)
+      is ToolReply.Error -> toolResult(answer.message, true)
+      is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text), false) }
+      is ToolReply.Read -> gated(gate) { toolResult(host.read(answer.of, answer.last), false) }
+    }
+  }
+  catch (e: InterruptedException) {
+    Thread.currentThread().interrupt()
+    toolResult("j3 could not do that.", true)
+  }
+  catch (_: Exception) {
+    toolResult("j3 could not do that.", true)
+  }
+}
+
+/** One line of [input], at most [LINE_MAX] bytes, without its line break; null at the end; [TooLong] for a longer one. */
+private fun readLine(input: InputStream): String? {
+  val bytes = ByteArrayOutputStream()
+  while (true) {
+    val b = input.read()
+    if (b < 0) return if (bytes.size() == 0) null else bytes.toString(Charsets.UTF_8)
+    if (b == '\n'.code) return bytes.toString(Charsets.UTF_8).removeSuffix("\r")
+    if (bytes.size() >= LINE_MAX) throw TooLong()
+    bytes.write(b)
+  }
+}
+
+private class TooLong : IOException("line too long")
+
+/**
+ * The sockets of the threads of one j3 [home]. [open] makes a thread's socket and answers on it until [close]. Not
+ * for the UI thread: it touches files.
+ */
+class ToolServer(private val home: Path, private val host: TalkHost) : AutoCloseable {
+  private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel) {
+    /** The connections being served, each with the thread that serves it. */
+    val clients: MutableMap<SocketChannel, Thread> = ConcurrentHashMap()
+    @Volatile var closed = false
+
+    /** Calls in the host now; guarded by this object. */
+    var calls = 0
+
+    val gate: CallGate = object : CallGate {
+      override fun enter(): Boolean = synchronized(this@Open) {
+        if (closed) false else { calls++; true }
+      }
+
+      override fun leave() = synchronized(this@Open) {
+        calls--
+        (this@Open as java.lang.Object).notifyAll()
+      }
+    }
+  }
+
+  private val open = ConcurrentHashMap<String, Open>()
+
+  /** Opening and closing are one step each: a socket is never bound but not known, nor known but closed. */
+  private val lock = Any()
+
+  /** The run folder, made when missing and kept to its user only. Refused when it is not a plain folder. */
+  private fun folder(): Path {
+    val dir = runFolder(home)
+    if (Files.isSymbolicLink(dir)) throw IOException("The run folder of j3 is a link.")
+    if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+      Files.createDirectories(dir.parent)
+      try { Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))) }
+      catch (_: java.nio.file.FileAlreadyExistsException) {}
+    }
+    if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw IOException("The run folder of j3 is not a folder.")
+    Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
+    return dir
+  }
+
+  /**
+   * Opens the socket of thread [threadId] and answers on it; its path. An earlier socket of the thread is closed
+   * first. Throws for an id that cannot name a socket, a path too long for one, or a run folder that is wrong.
+   */
+  fun open(threadId: String): Path = synchronized(lock) {
+    require(SOCKET_ID.matches(threadId)) { "not a thread id" }
+    folder()
+    val path = talkSocket(home, threadId)
+    require(path.toString().toByteArray().size <= SOCKET_PATH_MAX) { "The path of the socket is too long." }
+    close(threadId)
+    // A socket left from an earlier run of j3 is in the way.
+    Files.deleteIfExists(path)
+    val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+    try {
+      server.bind(UnixDomainSocketAddress.of(path))
+      Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"))
+    }
+    catch (e: Exception) {
+      server.close()
+      throw e
+    }
+    val opened = Open(threadId, path, server)
+    open[threadId] = opened
+    val accepting = Thread({ accept(opened) }, "j3-talk-$threadId")
+    accepting.isDaemon = true
+    accepting.start()
+    path
+  }
+
+  private fun accept(opened: Open) {
+    while (true) {
+      val client = try { opened.server.accept() } catch (_: IOException) { return }
+      synchronized(opened) {
+        // Closed meanwhile, or as many served as may be: the client is not served.
+        if (opened.closed || opened.clients.size >= CONNECTIONS_MAX) {
+          runCatching { client.close() }
+        }
+        else {
+          val serving = Thread({ serve(opened, client) }, "j3-talk-call")
+          serving.isDaemon = true
+          opened.clients[client] = serving
+          serving.start()
+        }
+      }
+    }
+  }
+
+  private fun serve(opened: Open, client: SocketChannel) {
+    val threadId = opened.threadId
+    try {
+      val input = Channels.newInputStream(client).buffered()
+      val output = Channels.newOutputStream(client)
+      while (true) {
+        val line = try { readLine(input) } catch (_: TooLong) {
+          output.write((error(JsonNull, -32600, "The message is too long.") + "\n").toByteArray())
+          output.flush()
+          return
+        } ?: return
+        if (line.isBlank()) continue
+        // Answered only while the thread's socket is open.
+        if (opened.closed) return
+        val answer = answerLine(line, threadId, host, opened.gate) ?: continue
+        output.write((answer + "\n").toByteArray(Charsets.UTF_8))
+        output.flush()
+      }
+    }
+    catch (_: IOException) {
+    }
+    catch (_: InterruptedException) {
+    }
+    catch (e: Exception) {
+      LOG.warn("A talk connection ended: ${e.javaClass.simpleName}")
+    }
+    finally {
+      opened.clients -= client
+      runCatching { client.close() }
+    }
+  }
+
+  /** Whether thread [threadId]'s socket is open. */
+  fun isOpen(threadId: String): Boolean = open.containsKey(threadId)
+
+  /** Closes thread [threadId]'s socket and its connections, removes the socket, and waits up to 5 s for a call in the host to end. Nothing happens when none is open. */
+  fun close(threadId: String): Unit = synchronized(lock) {
+    val opened = open.remove(threadId) ?: return
+    synchronized(opened) { opened.closed = true }
+    runCatching { opened.server.close() }
+    // A call that waits in the host (an approval asked of the user) is stopped: nothing is delivered after the close.
+    for ((client, serving) in opened.clients.entries.toList()) {
+      serving.interrupt()
+      runCatching { client.close() }
+    }
+    runCatching { Files.deleteIfExists(opened.path) }
+    // A call that was in the host before the close is waited for, at most 5 s (less when this thread is interrupted): a host that ignores the interruption longer can still deliver after the close.
+    synchronized(opened) {
+      val until = System.nanoTime() + CLOSE_WAIT_NANOS
+      while (opened.calls > 0) {
+        val left = until - System.nanoTime()
+        if (left <= 0) break
+        try { (opened as java.lang.Object).wait(maxOf(1L, left / 1_000_000)) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+      }
+    }
+  }
+
+  /** Closes every socket. */
+  override fun close(): Unit = synchronized(lock) {
+    for (id in open.keys.toList()) close(id)
+  }
+
+  private companion object {
+    val LOG = Logger.getInstance(ToolServer::class.java)
+  }
+}

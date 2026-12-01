@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 /** A symbol of a usages table: the name [on] inside the first [at] of [file], which must click to one declaration; and how many usages of it are [certain] and how many [byName]. */
 internal data class U(val file: String, val at: String, val on: String, val certain: Int, val byName: Int)
 
-private val INSIDE_WORDS = setOf("this", "\$this", "self", "static", "parent")
+private val INSIDE_WORDS = setOf("this", "\$this", "self", "Self", "static", "parent")
 
 /** The offset of the [column] (from 1) of the [line] (from 1) of [text]. */
 internal fun offsetAt(text: String, line: Int, column: Int): Int {

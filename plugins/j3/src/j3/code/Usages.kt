@@ -68,6 +68,7 @@ private class SearchView(val inner: IndexView, private val wanted: Target, priva
   override fun paths(): Collection<String> = inner.paths()
   override fun inFolder(folder: String): Collection<String> = inner.inFolder(folder)
   override fun vendored(relative: String): FileSymbols? = inner.vendored(relative)
+  override val mainCheckout: String? get() = inner.mainCheckout
 
   private fun kept(all: List<Target>): List<Target> {
     if (all.size <= MEMBERS_KEPT) return all
@@ -158,7 +159,9 @@ fun usages(
   val lang = langOf(wanted.relative)
   val budget = intArrayOf(READ_CHARS_KEPT)
   val seen = views.map { SearchView(it, wanted, budget) }
-  val local = decl.scope != null || decl.kind == SymbolKind.IMPORT || decl.kind == SymbolKind.PARAMETER
+  // A Rust module is declared as an import (`mod x;`) and is used from other files as well.
+  val module = lang == Lang.RUST && decl.kind == SymbolKind.IMPORT && decl.scope == null && decl.type?.startsWith("mod") == true
+  val local = decl.scope != null || (decl.kind == SymbolKind.IMPORT && !module) || decl.kind == SymbolKind.PARAMETER
   val folds = foldsCase(lang, decl.kind)
   val names = HashSet<String>()
   names += decl.name
