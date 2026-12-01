@@ -24,6 +24,17 @@ fun signInOf(agentId: String): SignIn? = when (agentId) {
   else -> null
 }
 
+/**
+ * The line typed into the terminal for [signIn]: the agent's own command, started as the program the user
+ * [located] for the agent when that is a program that is there ([exists]), written as one word of the shell.
+ */
+fun signInLine(signIn: SignIn, located: String?, exists: (String) -> Boolean = { j3.settings.programProblem(it) == null }): String {
+  if (located == null || !exists(located)) return signIn.command
+  // The first word of the command is the program: the located one stands in its place, in quotes no path can end.
+  val rest = signIn.command.substringAfter(' ', "")
+  return "'" + located.replace("'", "'\\''") + "'" + if (rest.isEmpty()) "" else " $rest"
+}
+
 enum class WelcomeAction(val label: String) { SIGN_IN("Sign in…"), USE("Use") }
 
 /**

@@ -182,7 +182,24 @@ fun agentRow(agent: AgentShown, check: AgentCheck?, cli: CliInfo?, home: String)
 
 /** The agents the page lists: the built-in ones of [all] in their order, then the user's as the page holds them ([held]), not as they are set up. */
 fun agentsShown(all: List<AgentShown>, held: List<CustomAgent>): List<AgentShown> =
-  all.filter { it.command == null } + held.map { AgentShown(it.id, it.name, it.command) }
+  all.filter { it.command == null } + shownCustom(held).map { (id, entry) -> AgentShown(id, entry.name.trim(), entry.command) }
+
+/**
+ * The entries of [held] that are agents, each under the id it is set up with ([j3.agents.mergedAgents]): `custom:`
+ * before its own id, so never a built-in agent's; of two with one id the first; none without an id, a name or a command.
+ */
+private fun shownCustom(held: List<CustomAgent>): List<Pair<String, CustomAgent>> {
+  val taken = HashSet<String>()
+  return held.mapNotNull { entry ->
+    val own = entry.id.trim().removePrefix(CUSTOM_ID)
+    if (own.isBlank() || entry.name.isBlank() || entry.command.isEmpty() || !taken.add(CUSTOM_ID + own)) null else (CUSTOM_ID + own) to entry
+  }
+}
+
+private const val CUSTOM_ID = "custom:"
+
+/** The entry among [held] that the row with the id [rowId] stands for ([agentsShown]); null for the row of a built-in agent. */
+fun customOf(held: List<CustomAgent>, rowId: String): CustomAgent? = shownCustom(held).firstOrNull { it.first == rowId }?.second
 
 /** The path of the program the user located for the agent [agentId] among [programs]; null for none. */
 fun programOf(programs: List<AgentProgram>, agentId: String): String? = programs.firstOrNull { it.id == agentId }?.path

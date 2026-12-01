@@ -49,6 +49,18 @@ fun versionIn(output: String): String? {
   return null
 }
 
+/**
+ * What was [read] of a program's output as text, when at most [limit] bytes of it are kept: with more read than
+ * that, the output went on, and the word the limit cuts is dropped whole. A part of a word is no word of the output.
+ */
+fun wholeWords(read: ByteArray, limit: Int): String {
+  if (read.size <= limit) return String(read, Charsets.UTF_8)
+  // The byte after the limit says whether the last word ended there.
+  var end = limit.coerceAtLeast(0)
+  if (!read[end].toInt().toChar().isWhitespace()) while (end > 0 && !read[end - 1].toInt().toChar().isWhitespace()) end--
+  return String(read, 0, end, Charsets.UTF_8)
+}
+
 /** Why the file at [path] cannot be an agent's program; null when it can: a whole path of a file that is there and can be started. */
 fun programProblem(path: String): String? {
   val shown = lineOf(path.take(2_000), 500)

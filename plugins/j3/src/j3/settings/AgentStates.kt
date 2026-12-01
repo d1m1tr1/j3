@@ -87,7 +87,8 @@ class AgentStates(
     catch (_: Exception) {
       null
     }
-    if (found != null) _clis.update { it + (definition.id to found) }
+    // Kept only for the agent as it is set up now: one that went, or was set up anew meanwhile, gets no entry from this look.
+    if (found != null && agents().any { it === definition }) _clis.update { it + (definition.id to found) }
     val state = try {
       probe(definition)
     }
@@ -132,7 +133,7 @@ class AgentStatesService(scope: CoroutineScope) {
 
   private fun located(agentId: String): String? = programOf(held ?: J3SettingsService.getInstance().values.value.agentPrograms, agentId)
 
-  val states = AgentStates(scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, com.intellij.util.EnvironmentUtil.getEnvironmentMap(), located(it.id)) })
+  val states = AgentStates(scope, { AgentProbe().probe(it, located = held?.let { programs -> programOf(programs, it.id) }) }, cli = { AgentProbe().cli(it.id, com.intellij.util.EnvironmentUtil.getEnvironmentMap(), located(it.id)) })
 
   companion object {
     fun getInstance(): AgentStatesService = service()

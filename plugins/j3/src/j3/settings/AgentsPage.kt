@@ -298,9 +298,10 @@ internal class J3AgentsConfigurable(
   }
 
   private fun press(row: AgentRowView, button: AgentButton) {
-    val custom = model.edited.custom.firstOrNull { it.id == row.id }
+    // The entry the row stands for, by the id the row has ([agentsShown]): never an entry for a built-in agent's row.
+    val custom = customOf(model.edited.custom, row.id)
     when (button) {
-      AgentButton.REMOVE -> if (custom != null) set(model.edited.copy(custom = model.edited.custom.filterNot { it.id == row.id }))
+      AgentButton.REMOVE -> if (custom != null) set(model.edited.copy(custom = model.edited.custom.filterNot { it === custom }))
       AgentButton.INSTALL -> installPage(row.id)?.let { com.intellij.ide.BrowserUtil.browse(it) }
       AgentButton.LOCATE -> {
         val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor().withTitle("Locate ${row.name}")
@@ -322,7 +323,8 @@ internal class J3AgentsConfigurable(
             statesService.held = withProgramOf(model.edited.programs, row.id, typed)
             states.refresh(row.id, anew = true)
           },
-          signIn = signIn?.let { how -> { project?.let { j3.welcome.openSignIn(it, how) } } },
+          // With the program that is stored: the terminal is the user's own, and a held edit is not theirs yet.
+          signIn = signIn?.let { how -> { project?.let { j3.welcome.openSignIn(it, how, programOf(service.values.value.agentPrograms, row.id)) } } },
         )
         if (dialog.showAndGet()) locate(row.id, dialog.located)
         else {
@@ -386,15 +388,22 @@ internal class J3AgentsConfigurable(
     states.refresh(anew = true)
   }
 
+  /** What the page held and did not store is dropped: the agents that were looked for with it are asked again with what is stored. */
+  private fun dropHeld() {
+    if (statesService.held == null) return
+    statesService.held = null
+    states.refresh(anew = true)
+  }
+
   override fun reset() {
     model.reset()
     edited.value = model.edited
-    statesService.held = null
+    dropHeld()
   }
 
   override fun disposeUIResources() {
     open = false
     component = null
-    statesService.held = null
+    dropHeld()
   }
 }

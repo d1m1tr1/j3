@@ -168,6 +168,35 @@ class SettingsPagesTest {
   }
 
   @Test
+  fun `Codex on b0788fc268 - an agent of the user's is listed under the id it is set up with, never under a built-in agent's`() {
+    val all = listOf(AgentShown("claude", "Claude Code"))
+    val held = listOf(CustomAgent("claude", "Mine", listOf("mine")), CustomAgent("custom:b", "B", listOf("b")), CustomAgent("b", "B again", listOf("b2")), CustomAgent(" ", "No id", listOf("x")), CustomAgent("custom:c", " ", listOf("c")), CustomAgent("custom:d", "D", emptyList()))
+    assertEquals(
+      listOf(AgentShown("claude", "Claude Code"), AgentShown("custom:claude", "Mine", listOf("mine")), AgentShown("custom:b", "B", listOf("b"))),
+      agentsShown(all, held),
+    )
+    // The entry a row of the page stands for: found by the row's id, and never for a built-in agent's row.
+    assertEquals(held[0], customOf(held, "custom:claude"))
+    assertNull(customOf(held, "claude"))
+    assertEquals(held[1], customOf(held, "custom:b"))
+  }
+
+  @Test
+  fun `Codex on b0788fc268 - Sign In starts the program the user located, and the one on PATH when there is none or it has gone`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val program = java.nio.file.Files.createDirectories(dir.resolve("my bin")).resolve("codex").also {
+      java.nio.file.Files.writeString(it, "#!/bin/sh\n")
+      it.toFile().setExecutable(true)
+    }.toString()
+    val codex = j3.welcome.signInOf("codex")!!
+    assertEquals("codex login", j3.welcome.signInLine(codex, null))
+    assertEquals("'$program' login", j3.welcome.signInLine(codex, program))
+    assertEquals("codex login", j3.welcome.signInLine(codex, dir.resolve("gone/codex").toString()))
+    assertEquals("'$program'", j3.welcome.signInLine(j3.welcome.signInOf("claude")!!, program))
+    // A quote in the path cannot end the word the shell reads.
+    assertEquals("'/a'\\''b/codex' login", j3.welcome.signInLine(codex, "/a'b/codex", exists = { true }))
+  }
+
+  @Test
   fun `the program the user located for an agent - looked up, set, changed and taken out`() {
     val none = emptyList<AgentProgram>()
     assertNull(programOf(none, "claude"))

@@ -164,7 +164,7 @@ private fun EmptyArea(project: Project) {
           rows, values.defaults.agentId, signInNote,
           WelcomeActions(
             use = { id -> settings.change { it.copy(defaults = j3.settings.withAgent(it.defaults, id, AgentDefinitions.byId(id)?.modes)) } },
-            signIn = { id -> signInOf(id)?.let { signInNote = it.note; openSignIn(project, it) } },
+            signIn = { id -> signInOf(id)?.let { signInNote = it.note; openSignIn(project, it, j3.settings.programOf(values.agentPrograms, id)) } },
             addAgent = { showJ3Settings(project, SettingsPage.AGENTS) },
             addProject = { leave(); controller.addProject() },
             startWithoutProject = { leave(); controller.actions.startWithoutProject() },
@@ -180,11 +180,11 @@ private fun EmptyArea(project: Project) {
  * the welcome page or in `Configure` of the Agents page. j3
  * reads nothing of what happens in the terminal.
  */
-internal fun openSignIn(project: Project, signIn: SignIn) {
+internal fun openSignIn(project: Project, signIn: SignIn, located: String? = null) {
   @Suppress("DEPRECATION")
   val terminal = org.jetbrains.plugins.terminal.TerminalToolWindowManager.getInstance(project)
     .createShellWidget(System.getProperty("user.home"), "Sign in", true, true)
-  terminal.sendCommandToExecute(signIn.command)
+  terminal.sendCommandToExecute(signInLine(signIn, located))
 }
 
 /** Puts [EmptyArea] where the j3 window has no thread open. Any other project keeps the platform's empty area. */

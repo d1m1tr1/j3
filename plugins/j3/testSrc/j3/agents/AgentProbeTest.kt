@@ -78,12 +78,34 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `Codex on b0788fc268 - what a program started before it printed its version and ended is stopped too`(@TempDir dir: Path) {
+    val pids = dir.resolve("pids")
+    val wrapper = program(dir.resolve("bin"), "claude", "#!/bin/sh\nsleep 60 >/dev/null 2>&1 &\necho $! >> '$pids'\nsleep 0.4\necho 2.0.0\n")
+    assertEquals(j3.settings.CliInfo(wrapper.toString(), "2.0.0", located = true), cli("claude", mapOf("PATH" to "/usr/bin:/bin"), wrapper.toString()))
+    assertEquals(1, pids(pids))
+    assertEquals(emptyList<Long>(), alive(pids))
+  }
+
+  @Test
+  fun `Codex on b0788fc268 - the handshake of a check runs with the folder of the program that is held first on PATH`(@TempDir dir: Path) {
+    val held = program(dir.resolve("held"), "claude", "#!/bin/sh\n")
+    var seen: String? = null
+    val definition = agent { env -> seen = env["PATH"]; null }
+    runBlocking { withTimeout(30_000) { AgentProbe().probe(definition, located = held.toString()) } }
+    assertEquals("${dir.resolve("held")}:/usr/bin:/bin", seen)
+    runBlocking { withTimeout(30_000) { AgentProbe().probe(definition) } }
+    assertEquals("/usr/bin:/bin", seen)
+  }
+
+  @Test
   fun `a program that does not answer in time is stopped with what it started, and is found with no version`(@TempDir dir: Path) {
     val pids = dir.resolve("pids")
     val slow = program(dir.resolve("bin"), "claude", "#!/bin/sh\necho $$ >> '$pids'\nsleep 60 &\necho $! >> '$pids'\nwait\n")
     val began = System.nanoTime()
-    val info = runBlocking { withTimeout(30_000) { AgentProbe().cli("claude", mapOf("PATH" to "/usr/bin:/bin"), slow.toString(), limitMs = 700) } }
+    val info = runBlocking { withTimeout(30_000) { AgentProbe().cli("claude", mapOf("PATH" to "/usr/bin:/bin"), slow.toString(), limitMs = 3_000) } }
     assertEquals(j3.settings.CliInfo(slow.toString(), null, located = true), info)
+    // Both were there to be stopped: the program and what it started.
+    assertEquals(2, pids(pids))
     assertTrue((System.nanoTime() - began) / 1_000_000 < 15_000)
     assertEquals(emptyList<Long>(), alive(pids))
   }

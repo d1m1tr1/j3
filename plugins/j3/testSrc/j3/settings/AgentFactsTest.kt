@@ -65,6 +65,20 @@ class AgentFactsTest {
   }
 
   @Test
+  fun `Codex on b0788fc268 - a word that is cut where the reading stopped is no word of the output`() {
+    val cut = (" ".repeat(4_091) + "1.2.3-secretvalue").toByteArray()
+    // 4,096 bytes are kept of 4,097 read: the last word goes on past them, and is dropped whole.
+    assertEquals("", wholeWords(cut.copyOf(4_097), 4_096).trim())
+    assertNull(versionIn(wholeWords(cut.copyOf(4_097), 4_096)))
+    // Output that ends within what is read is whole, and so is one that ends in a blank where the reading stopped.
+    assertEquals("claude 2.4.1\n", wholeWords("claude 2.4.1\n".toByteArray(), 4_096))
+    assertEquals("2.4.1", versionIn(wholeWords(("2.4.1 " + "x".repeat(5_000)).toByteArray().copyOf(4_097), 4_096)))
+    assertEquals("ab ", wholeWords("ab cd".toByteArray(), 3))
+    assertEquals("ab", wholeWords("ab cd".toByteArray(), 2).trim())
+    assertEquals("", wholeWords("abcdef".toByteArray(), 3))
+  }
+
+  @Test
   fun `the row of a built-in agent`(@TempDir dir: Path) {
     val home = dir.toString()
     val path = program(Files.createDirectories(dir.resolve(".local/bin"))).toString()

@@ -65,9 +65,13 @@ sealed interface ProbeWay {
  * an error. Such words could hold a key.
  */
 class AgentProbe(private val limitMs: Long = 20_000) {
-  suspend fun probe(definition: AgentDefinition): AgentState = when (val way = definition.probe) {
+  /**
+   * [located] is the program a page of the settings holds for the agent and has not stored yet: its folder is
+   * first on the `PATH` of this handshake, as it will be for the agent once the page is applied.
+   */
+  suspend fun probe(definition: AgentDefinition, located: String? = null): AgentState = when (val way = definition.probe) {
     ProbeWay.BuiltIn -> AgentState(true, null, null, "part of j3")
-    is ProbeWay.Handshake -> handshake(way)
+    is ProbeWay.Handshake -> handshake(way, located)
     is ProbeWay.Program -> withContext(Dispatchers.IO) {
       val problem = way.problem()
       if (problem == null) AgentState(true, null, null, "not started until a thread uses it") else AgentState(false, null, null, problem)
@@ -109,12 +113,25 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
     // Nothing is sent to it: its input ends at once.
     try { process.outputStream.close() } catch (_: IOException) {}
+    // What the program starts is noted while it runs, as in the handshake: once it has ended, nothing says whose a process is.
+    val watching = java.util.concurrent.atomic.AtomicBoolean(true)
+    val watcher = thread(isDaemon = true, name = "j3-probe-family") {
+      var pause = FIRST_LOOK_MS
+      try {
+        while (watching.get() && process.isAlive) {
+          family.members()
+          Thread.sleep(pause)
+          pause = minOf(pause * 2, LOOK_MAX_MS)
+        }
+      }
+      catch (_: InterruptedException) {
+      }
+    }
     val read = java.util.concurrent.atomic.AtomicReference<String?>(null)
     val reader = thread(isDaemon = true, name = "j3-probe-version") {
       try {
-        // The first 4 KiB and no more: the rest is not read, and nothing of it is kept but a version.
-        val bytes = process.inputStream.readNBytes(CLI_OUTPUT_READ)
-        read.set(String(bytes, Charsets.UTF_8))
+        // The first 4 KiB and one byte more, which says whether the output went on: nothing of it is kept but a version.
+        read.set(j3.settings.wholeWords(process.inputStream.readNBytes(CLI_OUTPUT_READ + 1), CLI_OUTPUT_READ))
       }
       catch (_: IOException) {
       }
@@ -126,16 +143,20 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       Thread.currentThread().interrupt()
     }
     finally {
-      // The program and what it started are stopped in any case: it may print and go on.
+      // The program and what it started are stopped in any case: it may print and go on, or have ended and left something.
       family.members()
+      watching.set(false)
+      watcher.interrupt()
       stop(family)
+      // What the program left in its group when it ended by itself: only what was seen while it ran, or began with it.
+      family.killGroup()
     }
     return read.get()?.let { j3.settings.versionIn(it) }
   }
 
-  private suspend fun handshake(way: ProbeWay.Handshake): AgentState = withContext(Dispatchers.IO) {
+  private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null): AgentState = withContext(Dispatchers.IO) {
     val until = System.nanoTime() + limitMs * 1_000_000
-    val env = way.env()
+    val env = j3.settings.withProgram(way.env(), located)
     val command = try {
       withTimeoutOrNull(limitMs) { Result.success(way.command(env)) } ?: return@withContext AgentState(false, null, null, "was not found in time")
     }
