@@ -181,9 +181,6 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
   /** What was last written beside notes as the user's text ([keepTyped]), by the notes. */
   private val yours = java.util.concurrent.ConcurrentHashMap<String, j3.threads.NotesSeen>()
 
-  /** The names of the files [keepTyped] wrote, newest last: for a dev command. */
-  internal val keptAs = java.util.concurrent.CopyOnWriteArrayList<String>()
-
   /**
    * The window or the app closes. For each notes whose strip still waits, what the user typed is written into a
    * file of its own beside them ([j3.threads.saveYours]: `notes (yours).md`, never over a file), once for a text
@@ -200,9 +197,8 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
       val seen = bytes?.let { j3.threads.notesSeenOf(it) }
       if (!j3.threads.writesYours(waiting = true, unsaved = documents.isDocumentUnsaved(document), text = seen, written = yours[path]) || bytes == null || seen == null) continue
       val folder = j3.checkpoints.jdkFileSystem().getPath(path).parent ?: continue
-      val name = j3.threads.saveYours(folder, bytes) ?: continue
+      j3.threads.saveYours(folder, bytes) ?: continue
       yours[path] = seen
-      keptAs += name
     }
   }
 

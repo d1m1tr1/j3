@@ -305,12 +305,13 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
  * until the project is attached again, and then the click opens. The line says each in a word and a number.
  */
 private suspend fun codeMoved(project: Project, nav: CodeNav, folder: Path, root: String): String {
-  suspend fun click(needle: String): String {
+  // With [keep] the line that was said stays up for a picture; whoever asked for that closes it.
+  suspend fun click(needle: String, keep: Boolean = false): String {
     val (editor, file) = open(project, root, "go/cmd/main.go") ?: return "no tab"
     val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.indexOf(needle) }
     withContext(Dispatchers.EDT) { goToDefinition(project, editor, file, offset, null) }.join()
     delay(700)
-    return NavShown.last.also { closePopup() }
+    return NavShown.last.also { if (!keep) closePopup() }
   }
   val plain = click("New()")
   // Typed in the tab of the target, not saved: the place is found in what the tab holds.
@@ -326,9 +327,12 @@ private suspend fun codeMoved(project: Project, nav: CodeNav, folder: Path, root
   text { it.replace("func New()", "// typed\n// above\nfunc New()") }
   val typed = click("New()")
   text { it.replace("func New()", "func Other()") }
-  val gone = click("New()")
+  val gone = click("New()", keep = true)
   val top = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedTextEditor?.caretModel?.logicalPosition?.line }
+  // Drawn while the one-line answer is still up.
+  val answerUp = withContext(Dispatchers.EDT) { NavShown.content?.isShowing == true }
   val gonePicture = picture(project, "moved-gone")
+  closePopup()
   text { was }
   withContext(Dispatchers.EDT) { documents.getDocument(store)?.let { documents.saveDocument(it) } }
   // Another folder at the root's path.
@@ -352,7 +356,7 @@ private suspend fun codeMoved(project: Project, nav: CodeNav, folder: Path, root
     delay(600)
     withContext(Dispatchers.EDT) { open(project, root, "go/cmd/main.go") }
     delay(1200)
-    bar = IndexLineShown.last
+    bar = IndexLineShown.last + " marked=" + nav.moved(root)
     movedPicture = picture(project, "moved-root")
   }
   finally {
@@ -367,6 +371,10 @@ private suspend fun codeMoved(project: Project, nav: CodeNav, folder: Path, root
   nav.readAgain { it.root == root }
   delay(1500)
   back = click("New()")
+  // The mark is gone, and the status line says nothing of a move any more.
+  withContext(Dispatchers.EDT) { open(project, root, "go/cmd/main.go") }
+  delay(1200)
+  back += " bar=" + IndexLineShown.last.ifEmpty { "-" } + " marked=" + nav.moved(root)
   // Detached and attached again: whatever folder is there then is the root.
   withContext(Dispatchers.IO) {
     J3Projects().remove(root)
@@ -385,5 +393,5 @@ private suspend fun codeMoved(project: Project, nav: CodeNav, folder: Path, root
   withContext(Dispatchers.IO) { runCatching { nav.index.ready(root).get(60, TimeUnit.SECONDS) } }
   delay(500)
   again = click("New()")
-  return "plain[$plain] typedAbove[$typed] typedAway[$gone caretLine=$top] otherFolder[$moved bar=$bar] putBack[$back] detached=$detached attachedAgain[$again]; pictures $gonePicture $movedPicture"
+  return "plain[$plain] typedAbove[$typed] typedAway[$gone caretLine=$top answerUp=$answerUp] otherFolder[$moved bar=$bar] putBack[$back] detached=$detached attachedAgain[$again]; pictures $gonePicture $movedPicture"
 }

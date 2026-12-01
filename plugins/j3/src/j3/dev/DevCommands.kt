@@ -6201,7 +6201,6 @@ internal class DevCommands : ProjectActivity {
     val (file, notes, type) = p9Conflict(project, "Notes at a close") ?: return "the notes did not open"
     val tabs = project.service<j3.ui.files.NotesTabs>()
     val strips = withContext(Dispatchers.EDT) { tabs.stripsOf(file) }
-    val names = tabs.keptAs.size
     suspend fun close() = withContext(Dispatchers.EDT) { tabs.keepTyped() }
     suspend fun beside() = withContext(Dispatchers.IO) { Files.list(notes.parent).use { all -> all.map { it.fileName.toString() }.filter { it.startsWith("notes (yours)") }.sorted().toList() } }
     close()
@@ -6217,6 +6216,6 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.EDT) { tabs.takeFromDisk(file) }?.join()
     delay(800)
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(file) }
-    return "strips=$strips written=${tabs.keptAs.drop(names)} typedTextBeside=$holds notesStillTheAgents=$agents onceForAText=$once afterMoreTyped=$second stillWaits=${tabs.waits(notes.toString())}"
+    return "strips=$strips written=$first typedTextBeside=$holds notesStillTheAgents=$agents onceForAText=$once afterMoreTyped=$second stillWaits=${tabs.waits(notes.toString())}"
   }
 }
