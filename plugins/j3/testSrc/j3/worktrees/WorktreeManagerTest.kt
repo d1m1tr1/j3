@@ -29,6 +29,20 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `a new worktree's branch starts with the prefix of the settings as it is when the worktree is made`() = withRepo { home, repo ->
+    var prefix = "team/"
+    val manager = WorktreeManager({ home.resolve("worktrees") }, { prefix })
+    assertEquals("team/add-share-links", manager.create(repo.toString(), "Add share links").branch)
+    prefix = "j3/"
+    assertEquals("j3/fix-paste", manager.create(repo.toString(), "Fix paste").branch)
+    // A prefix that cannot start a branch is not used: j3's own is.
+    assertEquals("j3/", branchPrefixOf("bad..prefix"))
+    assertEquals("j3/", branchPrefixOf(null))
+    assertEquals("j3/", branchPrefixOf("  "))
+    assertEquals("me/", branchPrefixOf(" me/ "))
+  }
+
+  @Test
   fun `a worktree names the branch it started from, and a branch whose name reads as an option is neither named nor looked up`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     assertEquals("main", manager.currentBranch(repo.toString()))

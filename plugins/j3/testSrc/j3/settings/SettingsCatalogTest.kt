@@ -17,7 +17,7 @@ class SettingsCatalogTest {
         "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Permissions", "Settings › Agents › Works in", "Settings › Agents › Start in",
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
-        "Settings › Worktrees › Folder",
+        "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
         "Settings › Quick actions (j3.json)",
@@ -58,7 +58,9 @@ class SettingsCatalogTest {
     assertEquals("off", value("Play a sound", SettingsPage.NOTIFICATIONS))
     assertEquals("on", value("Finishes", SettingsPage.NOTIFICATIONS))
     assertEquals("off", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES))
-    assertEquals(home.resolve("worktrees").toString(), value("Folder", SettingsPage.WORKTREES))
+    assertEquals(home.resolve("worktrees").toString(), value("Worktree folder", SettingsPage.WORKTREES))
+    assertEquals("j3/", value("Branch prefix", SettingsPage.WORKTREES))
+    assertEquals("team/", value("Branch prefix", SettingsPage.WORKTREES, SettingsValues(worktrees = WorktreeSettings(branchPrefix = "team/"))))
     for (page in listOf(SettingsPage.AGENTS, SettingsPage.QUICK_ACTIONS, SettingsPage.KEYS, SettingsPage.APPEARANCE, SettingsPage.PLUGINS)) assertEquals("", value(null, page))
     assertEquals("off", value(MARKETPLACE_SWITCH, SettingsPage.PLUGINS))
     assertEquals("on", value(MARKETPLACE_SWITCH, SettingsPage.PLUGINS, SettingsValues(pluginMarketplace = true)))
@@ -80,7 +82,7 @@ class SettingsCatalogTest {
     assertEquals("off", value("Finishes", SettingsPage.NOTIFICATIONS, stored))
     assertEquals("on", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES, stored))
     assertEquals("off", value(CLEAN_DELETED_SETTING, SettingsPage.WORKTREES, stored))
-    assertEquals("/tmp/elsewhere", value("Folder", SettingsPage.WORKTREES, stored))
+    assertEquals("/tmp/elsewhere", value("Worktree folder", SettingsPage.WORKTREES, stored))
     // An agent that is chosen and no longer set up says so, as its page does.
     assertEquals("gone (not set up)", value("Agent and model", SettingsPage.AGENTS, stored.copy(defaults = NewThreadDefaults(agentId = "gone"))))
   }
@@ -94,7 +96,7 @@ class SettingsCatalogTest {
     assertEquals("on", settingItems(SettingsValues(notify = NotifySettings(sound = true)), "SOUND ", 50).single().value)
     // The page's name is part of the name.
     assertEquals(listOf("Settings › Keymap"), names("keymap"))
-    assertEquals(3, names("worktrees ›").size)
+    assertEquals(4, names("worktrees ›").size)
     // The name is searched, not what the entry is set to ("The agent's own" finds nothing); the section's name is part of it.
     assertEquals(SETTING_ENTRIES.filter { it.page == SettingsPage.AGENTS }.map(::settingName), names("agent"))
     assertEquals(emptyList<String>(), names("agent's own"))

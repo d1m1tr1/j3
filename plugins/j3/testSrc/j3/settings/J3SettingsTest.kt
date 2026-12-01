@@ -784,4 +784,11 @@ class J3SettingsTest {
     assertEquals(NewThreadDefaults("claude", permissionMode = j3.permissions.PermissionMode.SUPERVISED, startInPlan = false), again)
     assertEquals(j3.permissions.PermissionMode.SUPERVISED, j3.ui.chat.newThreadDefaults(emptyList(), null, setOf("claude"), isScratch = { false }, chosen = again, modesOf = { j3.permissions.PermissionMode.entries }).permissionMode)
   }
+
+  @Test
+  fun `the branch prefix of thread branches is kept with the worktree settings, and a file without one has none`() = j3.withTempHome {
+    assertEquals(null, WorktreeSettings().branchPrefix)
+    J3Settings().also { it.load() }.updateAll { it.copy(worktrees = it.worktrees.copy(branchPrefix = "team/")) }
+    assertEquals("team/", J3Settings().also { it.load() }.values.value.worktrees.branchPrefix)
+  }
 }

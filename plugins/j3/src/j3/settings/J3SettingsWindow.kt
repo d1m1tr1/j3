@@ -12,7 +12,6 @@ import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.options.ex.ConfigurableWrapper
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
-import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.ui.CollectionComboBoxModel
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
@@ -259,38 +258,66 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
   }
 }
 
-/** The page "Worktrees": where they are made, and which are removed without a question. */
+/**
+ * The page "Worktrees" as the board `SignIn` (state 4) draws its top: `Worktree folder` with `Choose…`, `Branch
+ * prefix` with what a new thread branch is then called, and the line that both apply to worktrees made from now
+ * on; under them which worktrees are removed without a question.
+ */
 internal class J3WorktreesConfigurable(private val project: Project? = null) : J3Page<WorktreeSettings>(
   SettingsPage.WORKTREES, { J3SettingsService.getInstance().values.value.worktrees },
   { worktrees -> J3SettingsService.getInstance().change { it.copy(worktrees = worktrees) } },
 ) {
-  private val root = TextFieldWithBrowseButton()
+  private val root = com.intellij.ui.components.JBTextField().apply { emptyText.text = worktreeFolderShown(null, System.getProperty("user.home"), J3Paths.worktrees().toString()) }
+  private val prefix = com.intellij.ui.components.JBTextField(10)
+  private val sample = JBLabel()
   private val note = JBLabel()
   private val settled = JBCheckBox(CLEAN_SETTLED_SETTING)
   private val deleted = JBCheckBox(CLEAN_DELETED_SETTING)
 
   private var wired = false
 
-  private fun wire() {
-    wired = true
-    root.addBrowseFolderListener(project, FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Folder for Worktrees"))
-    root.textField.document.addDocumentListener(object : DocumentListener {
+  /** The projects' repositories, read when the page is filled: a worktree folder is never inside one. */
+  private var repositories: List<String> = emptyList()
+
+  private fun listen(field: javax.swing.JTextField, typed: () -> Unit) {
+    field.document.addDocumentListener(object : DocumentListener {
       override fun insertUpdate(e: DocumentEvent) = typed()
       override fun removeUpdate(e: DocumentEvent) = typed()
       override fun changedUpdate(e: DocumentEvent) = typed()
     })
+  }
+
+  private fun wire() {
+    wired = true
+    root.font = com.intellij.util.ui.JBFont.create(java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, root.font.size - 1))
+    prefix.font = root.font
+    listen(root, ::typed)
+    listen(prefix, ::typedPrefix)
     settled.addActionListener { if (!showing) model.edited = model.edited.copy(cleanSettled = settled.isSelected) }
     deleted.addActionListener { if (!showing) model.edited = model.edited.copy(cleanDeleted = deleted.isSelected) }
+  }
+
+  private fun choose() {
+    val descriptor = FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Folder for Worktrees")
+    val chosen = com.intellij.openapi.fileChooser.FileChooser.chooseFile(descriptor, root, project, null) ?: return
+    root.text = chosen.path
   }
 
   override fun build(): JComponent {
     if (!wired) wire()
     note.foreground = com.intellij.util.ui.NamedColorUtil.getInactiveTextColor()
+    sample.foreground = com.intellij.util.ui.NamedColorUtil.getInactiveTextColor()
     return panel {
-      group("Where worktrees are made") {
-        row("Folder:") { cell(root).align(AlignX.FILL) }
-        row { cell(note) }
-      }
+      row("Worktree folder") {
+        cell(root).align(AlignX.FILL).resizableColumn()
+        button("Choose…") { choose() }
+      }.layout(com.intellij.ui.dsl.builder.RowLayout.LABEL_ALIGNED)
+      row("") { cell(note) }
+      row("Branch prefix") {
+        cell(prefix)
+        cell(sample)
+      }.layout(com.intellij.ui.dsl.builder.RowLayout.LABEL_ALIGNED)
+      row { comment(WORKTREES_NOTE, 80) }
       group("Clean-up") {
         row { cell(settled) }
         row { cell(deleted) }
@@ -306,21 +333,42 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   }
 
   private fun typed() {
-    note.text = rootNote(root.text)
+    note.text = folderProblem() ?: rootNote(root.text)
     // A text that is no path is not kept: the page then cannot be applied.
     if (!showing && rootProblem(root.text) == null) model.edited = model.edited.copy(root = rootSetting(root.text))
   }
 
-  override fun problem(): String? = rootProblem(root.text)
+  private fun typedPrefix() {
+    val problem = branchPrefixProblem(prefix.text.ifBlank { DEFAULT_BRANCH_PREFIX })
+    sample.text = problem ?: ("new thread branches: " + branchSample(prefix.text.ifBlank { DEFAULT_BRANCH_PREFIX }))
+    if (!showing && problem == null) model.edited = model.edited.copy(branchPrefix = branchPrefixSetting(prefix.text))
+  }
 
-  override fun isModified(): Boolean = super.isModified() || rootProblem(root.text) != null
+  /** Why the folder cannot be the one worktrees are made in: no path, inside a project's repository, or not writable. */
+  private fun folderProblem(): String? = rootProblem(root.text) ?: worktreeFolderProblem(
+    root.text, System.getProperty("user.home"), repositories,
+  ) { folder -> folderWritable(java.nio.file.Path.of(folder)) }
+
+  override fun problem(): String? = folderProblem() ?: branchPrefixProblem(prefix.text.ifBlank { DEFAULT_BRANCH_PREFIX })
+
+  override fun isModified(): Boolean = super.isModified() || rootProblem(root.text) != null || (prefix.text.isNotBlank() && branchPrefixProblem(prefix.text) != null)
 
   override fun show() {
+    repositories = runCatching { j3.projects.J3Projects().list() }.getOrDefault(emptyList())
     root.text = model.edited.root.orEmpty()
-    note.text = rootNote(root.text)
+    prefix.text = model.edited.branchPrefix ?: DEFAULT_BRANCH_PREFIX
+    typed()
+    typedPrefix()
     settled.isSelected = model.edited.cleanSettled
     deleted.isSelected = model.edited.cleanDeleted
   }
+}
+
+/** Whether j3 can make and write folders at [folder]: the folder itself, or the nearest one above it that is there. */
+private fun folderWritable(folder: java.nio.file.Path): Boolean {
+  var at: java.nio.file.Path? = folder
+  while (at != null && !java.nio.file.Files.exists(at)) at = at.parent
+  return at != null && java.nio.file.Files.isDirectory(at) && java.nio.file.Files.isWritable(at)
 }
 
 /**

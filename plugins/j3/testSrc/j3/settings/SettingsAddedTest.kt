@@ -122,4 +122,12 @@ class SettingsAddedTest {
     assertEquals("/deep/repo/t is inside the repository /deep/repo. Worktrees are made outside every project.", worktreeFolderProblem("/deep/repo/t", "/home/u", many) { true })
     assertNull(worktreeFolderProblem("/deep/trees", "/home/u", many) { true })
   }
+
+  @Test
+  fun `the branch prefix as the field holds it is kept only when it is not j3's own`() {
+    assertEquals("j3/", DEFAULT_BRANCH_PREFIX)
+    assertEquals(null, branchPrefixSetting(""))
+    assertEquals(null, branchPrefixSetting(" j3/ "))
+    assertEquals("team/", branchPrefixSetting(" team/ "))
+  }
 }

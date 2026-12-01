@@ -52,6 +52,8 @@ data class WorktreeSettings(
   val cleanSettled: Boolean = false,
   /** The same for a deleted thread. */
   val cleanDeleted: Boolean = false,
+  /** What the names of new thread branches start with; null for `j3/`. */
+  val branchPrefix: String? = null,
 )
 
 /**

@@ -63,7 +63,8 @@ const val WHERE_CHECKOUT_IS = "where the checkout is"
  * The branch a new worktree gets for [prompt], as [j3.worktrees.WorktreeManager.create] names it. Git is not asked:
  * a name that is taken gets `-2`, `-3` at Start, and the branch widget then says the real name.
  */
-fun branchPreview(prompt: String): String = if (prompt.isBlank()) BRANCH_NAMED_LATER else "j3/" + j3.worktrees.slug(prompt)
+fun branchPreview(prompt: String, prefix: String = j3.worktrees.branchPrefixOf(j3.worktrees.WorktreeRoot.prefix)): String =
+  if (prompt.isBlank()) prefix + BRANCH_NAMED_LATER.removePrefix("j3/") else prefix + j3.worktrees.slug(prompt)
 
 /**
  * The text a new worktree is named from: what the session is handed as the message, which is the review comments

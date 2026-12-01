@@ -42,6 +42,8 @@ class NewThreadFormTest {
     // The first line only.
     assertEquals("j3/drop-images", branchPreview("Drop images\nonto the composer"))
     assertEquals("j3/thread", branchPreview("?!…"))
+    assertEquals("team/fix", branchPreview("Fix", "team/"))
+    assertEquals("team/…named from the prompt", branchPreview("", "team/"))
   }
 
   @Test

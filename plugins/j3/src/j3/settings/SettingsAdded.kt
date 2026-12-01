@@ -113,6 +113,11 @@ fun branchPrefixProblem(prefix: String): String? {
   return if (bad) "A branch cannot start with ${branchPrefixShown(prefix)}." else null
 }
 
+const val DEFAULT_BRANCH_PREFIX: String = "j3/"
+
+/** The prefix as it is stored for what the field holds: null for j3's own, or for nothing. */
+fun branchPrefixSetting(text: String): String? = text.trim().takeIf { it.isNotEmpty() && it != DEFAULT_BRANCH_PREFIX }
+
 /** The line under the field: what a new thread's branch is called with [prefix]. */
 fun branchSample(prefix: String): String = prefix.trim().take(PREFIX_MAX) + "fix-paste"
 

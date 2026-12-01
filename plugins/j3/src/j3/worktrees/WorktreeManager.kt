@@ -90,7 +90,17 @@ object WorktreeRoot {
   @Volatile
   var configured: String? = null
 
+  /** What new thread branches start with, as the settings say it. */
+  @Volatile
+  var prefix: String? = null
+
   fun current(): Path = worktreesRoot(configured)
+}
+
+/** What new thread branches start with for the [setting]: the setting when git allows it there, else `j3/`. */
+fun branchPrefixOf(setting: String?): String {
+  val trimmed = setting?.trim()?.takeIf { it.isNotEmpty() } ?: return j3.settings.DEFAULT_BRANCH_PREFIX
+  return if (j3.settings.branchPrefixProblem(trimmed) == null) trimmed else j3.settings.DEFAULT_BRANCH_PREFIX
 }
 
 /**
@@ -118,7 +128,7 @@ fun worktreesRootFor(setting: String?, userHome: String, test: Boolean): Path {
 
 /**
  * Makes and removes git worktrees for threads, under `<root>/<repository folder name>/<slug>`, each on a new branch
- * `j3/<slug>` cut from the repository's current HEAD. The user's main checkout is never changed, nothing is pushed and
+ * `<prefix><slug>` (`j3/` unless the settings say another) cut from the repository's current HEAD. The user's main checkout is never changed, nothing is pushed and
  * no branch is ever deleted: removing a worktree removes its folder and leaves its branch.
  *
  * Plain git on the command line, so it works the same with or without a window open.
@@ -126,6 +136,8 @@ fun worktreesRootFor(setting: String?, userHome: String, test: Boolean): Path {
 class WorktreeManager(
   /** Asked each time a worktree is made: the settings can be read, or changed, after this was made. */
   private val rootNow: () -> Path = WorktreeRoot::current,
+  /** The same for what the new branch's name starts with. */
+  private val prefixNow: () -> String = { branchPrefixOf(WorktreeRoot.prefix) },
 ) {
   constructor(root: Path) : this({ root })
 
@@ -292,7 +304,7 @@ class WorktreeManager(
     for (attempt in 1..MAX_ATTEMPTS) {
       val candidate = if (attempt == 1) name else "$name-$attempt"
       val path = parent.resolve(candidate)
-      val branch = "j3/$candidate"
+      val branch = prefixNow() + candidate
       if (Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) || read(repository, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok) continue
       Files.createDirectories(parent)
       // j3 makes the empty folder itself and notes at once which folder it is: git puts the checkout into that one.
