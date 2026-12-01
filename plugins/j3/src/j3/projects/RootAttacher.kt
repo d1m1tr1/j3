@@ -56,8 +56,12 @@ class RootAttacher(private val project: Project, private val scope: CoroutineSco
     // remembered from an earlier run. Leaving those alone left roots behind whose folders no longer existed.
     val attached = mappings.map { it.directory }.filter { it.isNotEmpty() }.map(J3Projects::normalise)
     val plan = rootPlan(wanted, attached, exists = { Files.isDirectory(Path.of(it)) }, isGitRepo = { Files.exists(Path.of(it, ".git")) })
-    if (plan.attach.isEmpty() && plan.detach.isEmpty()) return
     val detach = plan.detach.toSet()
+    // The same folders are what navigation may read: told at every look, also when nothing changed here, since a
+    // thread's tab may have opened or closed. A folder that is detached is forgotten there, and its reading ended.
+    val standing = (attached.filter { it !in detach } + plan.attach).toSet()
+    j3.nav.CodeNav.of(project).attached(j3.nav.codeRoots(projects, threads, repos.lists(), open, repos.worktreeRepos.value, standing))
+    if (plan.attach.isEmpty() && plan.detach.isEmpty()) return
     val kept = mappings.filter { it.directory.isEmpty() || J3Projects.normalise(it.directory) !in detach }
     manager.setDirectoryMappings(kept + plan.attach.map { VcsDirectoryMapping(it, "Git") })
     LOG.info("j3 roots: attached ${plan.attach.size}, detached ${plan.detach.size}")

@@ -1,0 +1,98 @@
+package j3.nav
+
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationActivationListener
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.IdeFrame
+import com.intellij.util.concurrency.AppExecutorUtil
+import j3.code.CodeIndexService
+import j3.code.CodeRoot
+import j3.code.GitFiles
+import j3.code.IndexPhase
+import j3.projects.J3Projects
+import j3.sessions.ThreadSessions
+import j3.threads.ThreadState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * The code index of the j3 window and what asks it. Its roots are the folders the window has attached
+ * ([codeRoots], told by [j3.projects.RootAttacher] at every sync): nothing else is ever listed or read. Roots are
+ * read on a bounded pool of their own, never on the thread that asks: a root is read for the first time when a tab
+ * of a language j3 parses comes in front in it, and again when a turn of a thread in it has ended, when the window
+ * gets the focus, and at most every ten seconds while such a tab is in front. Indexes are kept in memory only.
+ * Counts are logged, never a name or a line of a file.
+ */
+@Service(Service.Level.PROJECT)
+internal class CodeNav(private val project: Project, internal val scope: CoroutineScope) : Disposable {
+  private val roots = AtomicReference<List<CodeRoot>>(emptyList())
+  private val pool = AppExecutorUtil.createBoundedApplicationPoolExecutor("J3 Code Index", 2)
+
+  val index = CodeIndexService({ roots.get() }, System::currentTimeMillis, pool, GitFiles(fallback = JdkRootFiles))
+  val engine = NavEngine(index, { roots.get() })
+
+  fun roots(): List<CodeRoot> = roots.get()
+
+  init {
+    // A turn that ended may have changed any file of its folder: the roots of that thread are read again.
+    scope.launch(Dispatchers.Default) {
+      val store = ThreadSessions.getInstance().store
+      val live = HashMap<String, Boolean>()
+      store.changes.collect { id ->
+        val thread = store.get(id)
+        val now = thread != null && (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING)
+        val was = live.put(id, now) ?: false
+        if (thread == null) live.remove(id)
+        if (was && !now && thread != null) {
+          val folder = J3Projects.normalise(thread.projectPath)
+          readAgain { root -> if (thread.worktreePath != null) root.threadId == id else root.threadId == null && root.project == folder }
+        }
+      }
+    }
+    // The user comes back from another program, where files may have been changed.
+    ApplicationManager.getApplication().messageBus.connect(this).subscribe(ApplicationActivationListener.TOPIC, object : ApplicationActivationListener {
+      override fun applicationActivated(ideFrame: IdeFrame) = readAgain { true }
+    })
+    // While a tab of a parsed language is in front its root is looked at again, not sooner than the index allows.
+    scope.launch(Dispatchers.Default) {
+      while (true) {
+        delay(FRONT_TAB_MS)
+        val path = frontFile() ?: continue
+        engine.tabShown(path)
+      }
+    }
+  }
+
+  private fun frontFile(): String? = try {
+    if (project.isDisposed) null else FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }?.path
+  }
+  catch (_: Exception) { null }
+
+  /** The folders the window has attached now, as roots. Told off the UI thread. What is no root any more is dropped, and its reading ended. */
+  fun attached(now: List<CodeRoot>) {
+    if (roots.getAndSet(now) != now) index.prune()
+  }
+
+  /** Reads again, at once, the roots [which] says yes to that were read before: a root nobody asked about yet is not read for this. */
+  fun readAgain(which: (CodeRoot) -> Boolean) {
+    for (root in roots.get()) if (which(root) && index.status(root.root).phase != IndexPhase.NONE) index.refresh(root.root, force = true)
+  }
+
+  override fun dispose() {
+    val were = roots.getAndSet(emptyList())
+    for (root in were) index.forget(root.root)
+    pool.shutdownNow()
+  }
+
+  companion object {
+    private const val FRONT_TAB_MS = 10_000L
+    fun of(project: Project): CodeNav = project.service()
+  }
+}
