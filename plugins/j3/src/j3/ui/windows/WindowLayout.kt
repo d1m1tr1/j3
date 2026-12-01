@@ -28,6 +28,9 @@ enum class J3Window(val id: String, val title: String, val anchor: Anchor, val s
 
   /** The platform's Version Control window. */
   GIT_LOG("Version Control", "Git log", Anchor.BOTTOM, false, 1),
+
+  /** The usages of a name (board `Usages`): beside Terminal and Git log. On its stripe once there is a result to show. */
+  USAGES("j3.Usages", "Usages", Anchor.BOTTOM, false, 2),
   CHANGES("Changes", "Changes", Anchor.RIGHT, false, 0, visible = true),
 
   /** The plan of the thread in front. On its stripe only while that thread has a plan, and never opened by j3. */

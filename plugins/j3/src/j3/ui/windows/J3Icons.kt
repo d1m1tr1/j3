@@ -61,6 +61,7 @@ internal object J3Icons {
     J3Window.FILES -> Files
     J3Window.TERMINAL -> Terminal
     J3Window.GIT_LOG -> GitLog
+    J3Window.USAGES -> Search
     J3Window.CHANGES -> Changes
     J3Window.PLAN -> Plan
     J3Window.DETAILS -> Details

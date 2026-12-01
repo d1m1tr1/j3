@@ -42,7 +42,7 @@ class WindowLayoutTest {
 
   @Test
   fun `the windows have the titles of the boards`() {
-    assertEquals(listOf("Threads", "Files", "Terminal", "Git log", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
+    assertEquals(listOf("Threads", "Files", "Terminal", "Git log", "Usages", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
     assertEquals("j3.Terminal", J3Window.TERMINAL.id)
     assertEquals(J3Window.GIT_LOG, J3Window.of("Version Control"))
     assertNull(J3Window.of("Project"))
@@ -53,7 +53,7 @@ class WindowLayoutTest {
     assertEquals(listOf(0, 1), listOf(J3Window.THREADS, J3Window.FILES).map(::platformOrder))
     assertEquals(listOf(0, 1, 2), listOf(J3Window.CHANGES, J3Window.PLAN, J3Window.DETAILS).map(::platformOrder))
     // Terminal is drawn above Git log.
-    assertEquals(listOf(1, 0), listOf(J3Window.TERMINAL, J3Window.GIT_LOG).map(::platformOrder))
+    assertEquals(listOf(2, 1, 0), listOf(J3Window.TERMINAL, J3Window.GIT_LOG, J3Window.USAGES).map(::platformOrder))
     assertEquals(0, platformOrder(J3Window.NOTIFICATIONS))
   }
 

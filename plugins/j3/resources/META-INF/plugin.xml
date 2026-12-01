@@ -95,6 +95,7 @@
     <toolWindow id="Files" anchor="left" secondary="false" icon="/icons/j3/files.svg" factoryClass="j3.ui.windows.FilesWindowFactory"/>
     <toolWindow id="j3.Terminal" anchor="bottom" secondary="false" icon="/icons/j3/terminal.svg" canCloseContents="true"
                 factoryClass="j3.ui.windows.TerminalWindowFactory"/>
+    <toolWindow id="j3.Usages" anchor="bottom" secondary="false" icon="/icons/j3/search.svg" canCloseContents="false" factoryClass="j3.nav.UsagesWindowFactory"/>
     <toolWindow id="Changes" anchor="right" secondary="false" icon="/icons/j3/changes.svg" factoryClass="j3.ui.windows.ChangesWindowFactory"/>
     <toolWindow id="Plan" anchor="right" secondary="false" icon="/icons/j3/plan.svg" factoryClass="j3.ui.windows.PlanWindowFactory"/>
     <toolWindow id="Details" anchor="right" secondary="false" icon="/icons/j3/details.svg" factoryClass="j3.ui.windows.DetailsWindowFactory"/>
