@@ -108,7 +108,9 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 internal fun projectFilterGroup(controller: ThreadsController): DefaultActionGroup {
   val group = DefaultActionGroup()
   for (choice in controller.projectChoices()) {
-    group.add(object : com.intellij.openapi.project.DumbAwareToggleAction("${choice.name}   ${choice.threads}") {
+    group.add(object : com.intellij.openapi.project.DumbAwareToggleAction(choice.name), RowNote {
+      // How many threads the project has, right after its name, dim.
+      override val note: String get() = choice.threads.toString()
       override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
       override fun isSelected(e: AnActionEvent) = controller.projectFilter.value == choice.path
       override fun setSelected(e: AnActionEvent, state: Boolean) = controller.showProject(choice.path)

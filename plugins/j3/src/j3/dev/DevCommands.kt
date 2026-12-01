@@ -6957,7 +6957,7 @@ internal class DevCommands : ProjectActivity {
         graphics.dispose()
         ImageIO.write(image, "png", J3Paths.home().resolve("p9d-project-menu.png").toFile())
         val projects = controller.projectChoices().size
-        val said = texts.mapIndexed { index, text -> if (index < projects) "project${index + 1}(${text.substringAfterLast(' ')})" else text }
+        val said = texts.mapIndexed { index, text -> if (index < projects) "project${index + 1}(${((step.values[index] as? com.intellij.ui.popup.PopupFactoryImpl.ActionItem)?.action as? j3.ui.RowNote)?.note})" else text }
         val padding = list.insets.let { "${it.top},${it.left},${it.bottom},${it.right}" }
         popup.cancel()
         "rows=$said wordsBeginAt=$starts listPadding=$padding size=${drawn.width}x${drawn.height} renderer=${renderer.javaClass.simpleName} picture=p9d-project-menu.png"

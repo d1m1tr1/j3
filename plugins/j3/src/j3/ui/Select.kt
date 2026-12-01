@@ -122,10 +122,40 @@ fun popupRowLook(chosen: Boolean, under: Boolean, enabled: Boolean, dark: Boolea
   return when {
     !enabled -> PopupRowLook(null, if (dark) J3Palette.disabledText.dark else J3Palette.disabledText.light)
     chosen -> PopupRowLook(list.chosenGround, list.chosenText)
-    under -> PopupRowLook(list.hoverGround, list.text)
+    // As the board's menus: the row under the pointer or the keys is filled as the chosen one is.
+    under -> PopupRowLook(list.chosenGround, list.chosenText)
     else -> PopupRowLook(null, list.text)
   }
 }
+
+/**
+ * A row of a menu as the board `RowMenu` draws it: [padX] and [padY] inside the row, corners of [rowRadius]; a
+ * separator is a [line] with [linePad] above and below it, as wide as the rows.
+ */
+data class MenuLook(val padX: Int, val padY: Int, val rowRadius: Int, val linePad: Int, val line: Int) {
+  /** How high a separator is above the row it belongs to. */
+  val above: Int get() = linePad + line + linePad
+}
+
+val MENU_LOOK = MenuLook(padX = 10, padY = 4, rowRadius = 6, linePad = 3, line = 1)
+
+/** What stands before the words of a row. */
+enum class RowPicture { NONE, OWN, TICK, TICK_ROOM }
+
+/**
+ * The picture before a row's words. Where several rows can be ticked ([multi]) a tick says which, and the others
+ * keep its room. Elsewhere a row that can be ticked ([toggle]) has none: its ground says that it is chosen. Any
+ * other row has its [own] picture, when it has one that is a picture: the platform gives a row beside rows that
+ * can be ticked an empty one as wide as a tick ([ownEmpty]), which would set its words in from the others'.
+ */
+fun rowPicture(multi: Boolean, chosen: Boolean, toggle: Boolean, own: Boolean, ownEmpty: Boolean): RowPicture = when {
+  multi -> if (chosen) RowPicture.TICK else RowPicture.TICK_ROOM
+  toggle || !own || ownEmpty -> RowPicture.NONE
+  else -> RowPicture.OWN
+}
+
+/** Where the ground of a row stands in its cell, as top and height: under what is [above] it, to the cell's end. */
+fun rowGround(cellHeight: Int, above: Int): IntArray = intArrayOf(above, maxOf(cellHeight - above, 0))
 
 /** The key of a row of a popup, at its end: readable on the ground, on the hover colour and on the chosen row. */
 val POPUP_KEY = J3Palette.soft

@@ -122,6 +122,13 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
     // The rows stand in the list's padding; the line is drawn round all of it.
     list.border = JBUI.Borders.empty(look.padding)
     content.background = ground
+    // The whole of the popup's bounds has the ground, the corners outside the rounded line too: nothing behind shows.
+    (content as? JComponent)?.isOpaque = true
+    // The list's own drawing fills the whole cell of the row under the keys or the pointer, square and edge to edge,
+    // the line above the row with it, before a row is drawn. A row's ground is the row's own ([SelectPopupRenderer]):
+    // the list's fill is made the list's ground, and its hover fill is switched off.
+    com.intellij.ui.ClientProperty.put(list, com.intellij.ui.render.RenderingUtil.CUSTOM_SELECTION_BACKGROUND, java.util.function.Supplier { ground })
+    com.intellij.ui.ClientProperty.put(list, com.intellij.ui.render.RenderingUtil.PAINT_HOVERED_BACKGROUND, false)
     content.border = PopupLine(look.line, look.radius)
     generateSequence(list.parent) { it.parent }.takeWhile { it !== content.parent }.forEach { it.background = ground }
   }
@@ -175,17 +182,18 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
     val multi = popup.multi
     // Several rows can be ticked: the tick says which, and no row is "the chosen one".
     val look = popupRowLook(chosen = chosen && !multi, under = isSelected, enabled = enabled, dark = dark)
-    val list2 = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
     fun shade(of: Shade) = Color(if (dark) of.dark else of.light)
 
+    val own = item?.getIcon(false)
     val words = JLabel(step.getTextFor(value)).apply {
       font = list.font
       foreground = Color(look.text)
       isOpaque = false
-      icon = when {
-        multi -> if (chosen) AllIcons.Actions.Checked else TICK_ROOM
-        item?.action is Toggleable -> null
-        else -> item?.getIcon(false)
+      icon = when (rowPicture(multi, chosen, toggle = item?.action is Toggleable, own = own != null, ownEmpty = own is com.intellij.util.ui.EmptyIcon)) {
+        RowPicture.TICK -> AllIcons.Actions.Checked
+        RowPicture.TICK_ROOM -> TICK_ROOM
+        RowPicture.OWN -> own
+        RowPicture.NONE -> null
       }
       iconTextGap = JBUI.scale(6)
     }
@@ -199,49 +207,71 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
       }
     }
     val ground = look.ground
-    val row = object : JPanel(BorderLayout(JBUI.scale(16), 0)) {
+    val separator = step.getSeparatorAbove(value)
+    val headings = headingsAbove(index, popup.heading, separator?.text)
+    val menu = MENU_LOOK
+    // The headings above the row, when it has any: captions as the section labels of the boards.
+    val captions = if (headings.isEmpty()) null else JPanel().apply {
+      layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+      isOpaque = false
+      for ((place, heading) in headings.withIndex()) add(JLabel(heading).apply {
+        font = list.font.deriveFont(JBUI.scaleFontSize(11f).toFloat())
+        foreground = shade(J3Palette.dim)
+        alignmentX = Component.LEFT_ALIGNMENT
+        border = JBUI.Borders.empty(if (index == 0 && place == 0) 2 else 8, menu.padX, 2, menu.padX)
+      })
+    }
+    // What stands above the row in its cell: its headings, or the line of a bare separator; nothing above the first row.
+    val above = captions?.preferredSize?.height ?: if (separator != null && index != 0) JBUI.scale(menu.above) else 0
+    // One component is the whole cell, and draws the line and the ground itself, each where it belongs in the cell.
+    return object : JPanel(BorderLayout(JBUI.scale(16), 0)) {
       override fun paintComponent(g: Graphics) {
-        if (ground == null) return
         val g2 = g.create() as Graphics2D
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        g2.color = Color(ground)
-        val arc = JBUI.scale(list2.rowRadius * 2).toFloat()
-        g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), arc, arc))
+        if (captions == null && above > 0) {
+          // As wide as the rows' grounds.
+          g2.color = shade(J3Palette.line)
+          g2.fillRect(0, JBUI.scale(menu.linePad), width, JBUI.scale(menu.line))
+        }
+        if (ground != null) {
+          val (top, tall) = rowGround(height, above)
+          g2.color = Color(ground)
+          val arc = JBUI.scale(menu.rowRadius * 2).toFloat()
+          g2.fill(RoundRectangle2D.Float(0f, top.toFloat(), width.toFloat(), tall.toFloat(), arc, arc))
+        }
         g2.dispose()
+      }
+
+      override fun doLayout() {
+        super.doLayout()
+        // The captions stand in the room above the row, whatever lays this cell out.
+        captions?.setBounds(0, 0, width, above)
       }
     }.apply {
       isOpaque = false
-      border = JBUI.Borders.empty(4, 8)
-      add(words, BorderLayout.CENTER)
-      end?.let { add(it, BorderLayout.EAST) }
-    }
-    val separator = step.getSeparatorAbove(value)
-    val headings = headingsAbove(index, popup.heading, separator?.text)
-    if (separator == null && headings.isEmpty()) return row
-    return JPanel(BorderLayout()).apply {
-      isOpaque = false
-      add(object : JPanel() {
-        override fun paintComponent(g: Graphics) {
-          // A heading stands for itself; a bare separator is a line. Neither is drawn above the first row.
-          if (headings.isNotEmpty() || index == 0) return
-          g.color = shade(J3Palette.line)
-          g.fillRect(JBUI.scale(8), height / 2, width - JBUI.scale(16), 1)
-        }
-      }.apply {
-        layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+      border = JBUI.Borders.empty(menu.padY, menu.padX).let { inner -> javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createEmptyBorder(if (captions == null) above else 0, 0, 0, 0), inner) }
+      // A note stands right after the words, dim: the count of a project's threads.
+      val note = (item?.action as? RowNote)?.note?.takeIf { it.isNotEmpty() }
+      if (note == null) add(words, BorderLayout.CENTER)
+      else add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
         isOpaque = false
-        for ((place, heading) in headings.withIndex()) add(JLabel(heading).apply {
-          // A caption as the section labels of the boards: 11 px, dim, on the ground of the list.
-          font = list.font.deriveFont(JBUI.scaleFontSize(11f).toFloat())
-          foreground = shade(J3Palette.dim)
-          alignmentX = Component.LEFT_ALIGNMENT
-          border = JBUI.Borders.empty(if (index == 0 && place == 0) 2 else 8, 8, 2, 8)
+        add(words)
+        add(JLabel(note).apply {
+          font = list.font
+          foreground = shade(if (!enabled) J3Palette.disabledText else if (ground != null) J3Palette.onSelection else J3Palette.dim)
+          border = JBUI.Borders.emptyLeft(8)
         })
-        if (headings.isEmpty() && index != 0) preferredSize = java.awt.Dimension(0, JBUI.scale(9))
-      }.also { above -> putClientProperty(ABOVE_ROW, above.preferredSize.height) }, BorderLayout.NORTH)
-      add(row, BorderLayout.CENTER)
+      }, BorderLayout.CENTER)
+      end?.let { add(it, BorderLayout.EAST) }
+      captions?.let { add(it, BorderLayout.NORTH) }
+      if (above > 0) putClientProperty(ABOVE_ROW, above)
     }
   }
+}
+
+/** An action of a popup whose row says a little more after its words, dim: `j3  1`. */
+internal interface RowNote {
+  val note: String
 }
 
 /** An action of a popup that opens a list of its own when it is chosen: its row has the mark of a row that opens. */
