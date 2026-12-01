@@ -130,10 +130,15 @@ class AgentStatesService(scope: CoroutineScope) {
    */
   @Volatile
   var held: List<AgentProgram>? = null
+    set(value) {
+      field = value
+      // The handshake of a check runs with the same programs as the look for the vendor's program.
+      j3.agents.AgentDefinitions.heldPrograms = value
+    }
 
   private fun located(agentId: String): String? = programOf(held ?: J3SettingsService.getInstance().values.value.agentPrograms, agentId)
 
-  val states = AgentStates(scope, { AgentProbe().probe(it, located = held?.let { programs -> programOf(programs, it.id) }) }, cli = { AgentProbe().cli(it.id, com.intellij.util.EnvironmentUtil.getEnvironmentMap(), located(it.id)) })
+  val states = AgentStates(scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, com.intellij.util.EnvironmentUtil.getEnvironmentMap(), located(it.id)) })
 
   companion object {
     fun getInstance(): AgentStatesService = service()

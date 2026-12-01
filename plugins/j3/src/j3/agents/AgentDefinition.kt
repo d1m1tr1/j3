@@ -110,6 +110,17 @@ object AgentDefinitions {
    */
   fun envFor(agentId: String): Map<String, String> = j3.settings.withProgram(EnvironmentUtil.getEnvironmentMap(), j3.settings.programOf(programs, agentId))
 
+  /** The located programs a page of the settings holds and has not stored yet; null while no page holds any. Only a check of an agent looks at them. */
+  @Volatile
+  var heldPrograms: List<j3.settings.AgentProgram>? = null
+
+  /**
+   * The environment the agent [agentId] is checked in ([j3.settings.probeEnv]): as [envFor], but with the program a
+   * page of the settings holds in place of the stored one, so that the handshake and the look for the vendor's
+   * program are of one installation. A thread never runs in it.
+   */
+  fun probeEnvFor(agentId: String): Map<String, String> = j3.settings.probeEnv(EnvironmentUtil.getEnvironmentMap(), programs, heldPrograms, agentId)
+
   /**
    * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`, read 2026-11-26).
    * Only the Apple-silicon macOS build is listed here because that is the only platform j3 is built for so far.
@@ -146,7 +157,7 @@ object AgentDefinitions {
     ),
     // The adapter as it lies on the disk. A probe downloads nothing.
     probe = ProbeWay.Handshake(
-      { envFor("claude") }, "The ${claudePackage.name} is downloaded when the first thread starts.",
+      { probeEnvFor("claude") }, "The ${claudePackage.name} is downloaded when the first thread starts.",
     ) { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
@@ -176,7 +187,7 @@ object AgentDefinitions {
     usageCommand = "/status",
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
-    probe = ProbeWay.Handshake({ envFor("codex") }, "Codex needs Node.js: npx was not found on your PATH.") { env -> codexCommand(env) },
+    probe = ProbeWay.Handshake({ probeEnvFor("codex") }, "Codex needs Node.js: npx was not found on your PATH.") { env -> codexCommand(env) },
   ) { scope ->
     val env = envFor("codex")
     ProcessAgentConnection(scope, env) { _, onStatus ->

@@ -201,6 +201,14 @@ private const val CUSTOM_ID = "custom:"
 /** The entry among [held] that the row with the id [rowId] stands for ([agentsShown]); null for the row of a built-in agent. */
 fun customOf(held: List<CustomAgent>, rowId: String): CustomAgent? = shownCustom(held).firstOrNull { it.first == rowId }?.second
 
+/**
+ * The environment an agent is checked in: [base] with the folder of its located program first on `PATH`
+ * ([withProgram]). The program is the one a page of the settings [held] and has not stored yet, when a page holds
+ * any (also none for this agent: the page took it out), else the [stored] one.
+ */
+fun probeEnv(base: Map<String, String>, stored: List<AgentProgram>, held: List<AgentProgram>?, agentId: String): Map<String, String> =
+  withProgram(base, programOf(held ?: stored, agentId))
+
 /** The path of the program the user located for the agent [agentId] among [programs]; null for none. */
 fun programOf(programs: List<AgentProgram>, agentId: String): String? = programs.firstOrNull { it.id == agentId }?.path
 

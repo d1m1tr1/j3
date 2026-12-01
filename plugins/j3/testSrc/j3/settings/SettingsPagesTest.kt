@@ -197,6 +197,24 @@ class SettingsPagesTest {
   }
 
   @Test
+  fun `Codex on c29bd89be3 - a check runs with the program the page holds, and with none when the page took the stored one out`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    fun program(folder: String) = java.nio.file.Files.createDirectories(dir.resolve(folder)).resolve("codex").also {
+      java.nio.file.Files.writeString(it, "#!/bin/sh\n")
+      it.toFile().setExecutable(true)
+    }.toString()
+    val old = program("old")
+    val other = program("other")
+    val base = mapOf("PATH" to "/new/bin:/usr/bin")
+    val stored = listOf(AgentProgram("codex", old))
+    // No page holds anything: the stored program's folder is first.
+    assertEquals("${dir.resolve("old")}:/new/bin:/usr/bin", probeEnv(base, stored, null, "codex")["PATH"])
+    // The page holds another program, or none: the stored one's folder is not on the PATH of the check at all.
+    assertEquals("${dir.resolve("other")}:/new/bin:/usr/bin", probeEnv(base, stored, listOf(AgentProgram("codex", other)), "codex")["PATH"])
+    assertEquals("/new/bin:/usr/bin", probeEnv(base, stored, emptyList(), "codex")["PATH"])
+    assertEquals("/new/bin:/usr/bin", probeEnv(base, stored, null, "claude")["PATH"])
+  }
+
+  @Test
   fun `the program the user located for an agent - looked up, set, changed and taken out`() {
     val none = emptyList<AgentProgram>()
     assertNull(programOf(none, "claude"))
