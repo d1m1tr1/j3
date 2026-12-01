@@ -134,4 +134,35 @@ class TextSearchTest {
     search(root, listOf("x".repeat(100_000), "a/".repeat(50_000), "\n", "..", "/", "~"), "aaab")
     assertTrue(real() < 12_000, "took ${real()} ms")
   }
+
+  @Test
+  fun `Codex on 484babc - no file behind a linked folder is read, though the link stays inside, and no path that steps up`(@TempDir temp: Path) {
+    val root = Files.createDirectories(temp.resolve("root"))
+    write(root, "real/a.txt", "needle in a real folder\n")
+    Files.createSymbolicLink(root.resolve("alias"), root.resolve("real"))
+    Files.createDirectories(root.resolve("deep/er"))
+    Files.createSymbolicLink(root.resolve("deep/er/back"), root.resolve("real"))
+    val found = search(root, listOf("alias/a.txt", "deep/er/back/a.txt", "../root/real/a.txt", "real/../real/a.txt", "./real/a.txt", "real//a.txt", "real/a.txt"), "needle")
+    assertEquals(listOf("real/a.txt"), found.hits.map { it.path })
+  }
+
+  @Test
+  fun `Codex on 484babc - limits that are none or beyond all sense, bytes counted as they are read, a row that is whole characters`(@TempDir root: Path) {
+    val a = write(root, "a.txt", "needle one\nneedle two\n")
+    assertEquals(emptyList<TextHit>(), search(root, listOf(a), "needle", TextLimits(maxPerFile = 0)).hits)
+    assertEquals(emptyList<TextHit>(), search(root, listOf(a), "needle", TextLimits(maxPerFile = -3)).hits)
+    assertEquals(2, search(root, listOf(a), "needle", TextLimits(maxFileBytes = Long.MAX_VALUE, maxTotalBytes = Long.MAX_VALUE, maxMs = Long.MAX_VALUE)).hits.size)
+    assertEquals(emptyList<TextHit>(), search(root, listOf(a), "needle", TextLimits(maxFileBytes = -1)).hits)
+    val big = write(root, "big.txt", "needle\n" + "x".repeat(20 * 1_048_576))
+    assertEquals(emptyList<TextHit>(), search(root, listOf(big), "needle", TextLimits(maxFileBytes = Long.MAX_VALUE, maxTotalBytes = Long.MAX_VALUE)).hits, "no file over 16 MiB is read, whatever the limit says")
+    val face = write(root, "face.txt", "abc😀 and 😀needle😀\n")
+    for (max in 1..12) for (query in listOf("abc", "needle", "and")) for (hit in search(root, listOf(face), query, TextLimits(maxLineChars = max)).hits) {
+      assertTrue(hit.text.length <= max && hit.at.first >= 0 && hit.at.last < hit.text.length && hit.at.first <= hit.at.last, "$max $query $hit")
+      assertFalse(hit.text.first().isLowSurrogate() || hit.text.last().isHighSurrogate(), "$max $query: half a character")
+    }
+    // What was read counts, whether it was searched or not.
+    val zero = (1..4).map { k -> "z$k.bin".also { Files.write(root.resolve(it), ByteArray(1_000)) } }
+    val counted = search(root, zero + a, "needle", TextLimits(maxTotalBytes = 2_500))
+    assertEquals(TextFound(emptyList(), true), counted)
+  }
 }

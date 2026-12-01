@@ -67,4 +67,16 @@ class ArtifactRowsTest {
     artifactChips(all)
     assertTrue((System.nanoTime() - began) / 1_000_000 < 5_000)
   }
+
+  @Test
+  fun `Codex on 484babc - a row keeps the path and the thread as they are, and a file written in several turns is one row`() {
+    val long = "d/" + "p".repeat(400) + ".md"
+    val rows = artifactsOf(listOf(ArtifactFacts("t  1", "T", documents = listOf(FileFacts("a  b.md", "A", 1), FileFacts(long, "L", 1), FileFacts("report.md", "R", 1), FileFacts("report.md", "R again", 2), FileFacts("a b.md", "Other", 1)))))
+    assertEquals(listOf("a  b.md", long, "report.md", "a b.md"), rows.map { it.path })
+    assertEquals(listOf("t  1"), rows.map { it.threadId }.distinct())
+    assertEquals(rows.size, rows.map { it.id }.distinct().size)
+    assertEquals("R again" to "turn 2", rows[2].title to rows[2].tail, "the latest turn's")
+    assertEquals("a b.md", rows[0].detail, "what is shown is on one line")
+    assertTrue(rows[1].detail.length <= 300)
+  }
 }

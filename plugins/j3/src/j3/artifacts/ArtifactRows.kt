@@ -63,13 +63,14 @@ private fun plural(count: Int, one: String): String = "${grouped(count)} $one${i
 /**
  * The rows of [threads], thread by thread in the order given, and in a thread: its notes, its plans, its documents,
  * its test and build results, its checks. A file that was removed stays as a dim row that says `· removed`. Notes
- * that hold nothing give no row. At most 500 of a kind for a thread and 5,000 rows in all.
+ * that hold nothing give no row. At most 500 documents, plans, test results and checks each for a thread, and 5,000 rows in all.
  */
 fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
   val out = ArrayList<ArtifactRow>()
   for (thread in threads) {
     if (out.size >= ARTIFACT_ROWS_MAX) break
-    val id = line(thread.threadId, 120)
+    // The thread's id and a file's path are kept as they are: actions go by them. What is shown is on one line.
+    val id = thread.threadId
     val name = line(thread.threadTitle, 120)
     fun add(key: String, kind: ArtifactKind, mark: String, title: String, detail: String, tail: String, turn: Int, path: String?, dim: Boolean) {
       if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim)
@@ -80,10 +81,19 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
       val path = line(file.path)
       val title = line(file.title).ifEmpty { path.substringAfterLast('/') }
-      add("$key:$path", kind, mark, title, if (file.removed) "$path · removed" else path, turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, path, file.removed)
+      add("$key:${file.path}", kind, mark, title, if (file.removed) "$path · removed" else path, turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
     }
-    for (plan in thread.plans.take(PER_THREAD)) file(plan, ArtifactKind.PLAN, "plan", "Plan")
-    for (document in thread.documents.take(PER_THREAD)) file(document, ArtifactKind.DOCUMENT, "doc", "Doc")
+    // A file written in several turns is one row, with its latest turn, where it first stood.
+    fun once(files: List<FileFacts>): Collection<FileFacts> {
+      val byPath = LinkedHashMap<String, FileFacts>()
+      for (fact in files.take(PER_THREAD)) {
+        val known = byPath[fact.path]
+        if (known == null || fact.turn >= known.turn) byPath[fact.path] = fact
+      }
+      return byPath.values
+    }
+    for (plan in once(thread.plans)) file(plan, ArtifactKind.PLAN, "plan", "Plan")
+    for (document in once(thread.documents)) file(document, ArtifactKind.DOCUMENT, "doc", "Doc")
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
       add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, "Test", "${grouped(test.passing)} passing · ${grouped(test.failing)} failing", line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false)
     }

@@ -44,7 +44,9 @@ data class MarksFilter(val projects: Set<String> = emptySet(), val labels: Set<S
   /** With the swatch of [name] switched [on] or off; a name that is no label changes nothing. */
   fun withLabel(name: String, on: Boolean): MarksFilter {
     val label = labelNamed(name) ?: return this
-    return copy(labels = if (on) labels + label else labels - label)
+    // Every spelling of it goes; switched on, it is kept as it is named.
+    val others = labels.filterTo(LinkedHashSet()) { labelNamed(it) != label }
+    return copy(labels = if (on) others + label else others)
   }
 }
 

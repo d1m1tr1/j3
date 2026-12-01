@@ -78,6 +78,8 @@ class ThreadMarksTest {
     assertEquals(MarksFilter(labels = setOf("Red")), MarksFilter().withLabel("Red", on = true))
     assertEquals(MarksFilter(), MarksFilter(labels = setOf("Red")).withLabel("red", on = false))
     assertEquals(MarksFilter(), MarksFilter().withLabel("Mauve", on = true))
+    assertEquals(MarksFilter(), MarksFilter(labels = setOf("red", " RED ")).withLabel("Red", on = false), "Codex on 484babc: every spelling of it goes")
+    assertEquals(MarksFilter(labels = setOf("Red")), MarksFilter(labels = setOf("red")).withLabel("Red", on = true))
     val began = System.nanoTime()
     val many = List(300_000) { facts("t$it", "/w/p${it % 50}", LABELS[it % 8], it % 3 == 0) }
     assertEquals(1_000, filterByMarks(many, MarksFilter(setOf("/w/p0", "/w/p8"), setOf("Red"), unreadOnly = true)) { it }.size)
