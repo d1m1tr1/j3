@@ -38,9 +38,9 @@ internal val NextOpening = Opening()
 
 /**
  * A popup that lists the actions of [group], with the look of a select's list ([selectLook]): the ground, the
- * rounded line, the padding, rows with rounded corners, the chosen row filled. Keys, the search by typing and
- * submenus are the platform's. In a list where several rows can be ticked ([multi]) a chosen row has a tick and no
- * fill. [showDisabled] keeps the actions that are off in the list.
+ * rounded line, the padding, rows with rounded corners. Only the row under the pointer or the keys is filled; the
+ * chosen row has a tick at its end ([endTick]). Keys, the search by typing and submenus are the platform's. In a
+ * list where several rows can be ticked ([multi]) the tick stands before the words. [showDisabled] keeps the actions that are off in the list.
  */
 fun selectPopup(title: String?, group: ActionGroup, context: DataContext, showDisabled: Boolean = false, multi: Boolean = false): ListPopup {
   val options = ActionPopupOptions.forAid(JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, showDisabled, -1, null)
@@ -165,8 +165,8 @@ private class PopupLine(private val rgb: Int, private val radius: Int) : Abstrac
 }
 
 /**
- * A row of a popup, drawn from [popupRowLook]: rounded, the chosen row filled, the row under the pointer or the
- * keys with the hover colour. A separator, and its heading when it has one, stand above the row they belong to.
+ * A row of a popup, drawn from [popupRowLook]: rounded, the row under the pointer or the keys filled, the chosen
+ * row with a tick at its end. A separator, and its heading when it has one, stand above the row they belong to.
  */
 private class SelectPopupRenderer(private val popup: SelectActionPopup, private val platform: ListCellRenderer<*>) : ListCellRenderer<Any?> {
   override fun getListCellRendererComponent(list: JList<out Any?>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean): Component {
@@ -197,13 +197,24 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
       }
       iconTextGap = JBUI.scale(6)
     }
-    val end: JComponent? = when {
+    val mark: JComponent? = when {
       step.hasSubstep(value) || item?.action is OpensList -> JLabel(AllIcons.Icons.Ide.MenuArrow)
       else -> item?.shortcut?.let { KeymapUtil.getFirstKeyboardShortcutText(it) }?.takeIf { it.isNotEmpty() }?.let { key ->
         JLabel(key).apply {
           font = JBUI.Fonts.smallFont()
           foreground = shade(if (enabled) POPUP_KEY else J3Palette.disabledText)
         }
+      }
+    }
+    // The chosen row of a list of which one is chosen: a tick at its end, after its key when it has one. No ground says it.
+    val tick = if (endTick(multi, chosen)) JLabel(AllIcons.Actions.Checked).apply { accessibleContext.accessibleName = "chosen" } else null
+    val end: JComponent? = when {
+      tick == null -> mark
+      mark == null -> tick
+      else -> JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
+        isOpaque = false
+        add(mark)
+        add(tick)
       }
     }
     val ground = look.ground
