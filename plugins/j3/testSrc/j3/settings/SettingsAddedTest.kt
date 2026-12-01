@@ -139,4 +139,11 @@ class SettingsAddedTest {
     assertEquals("/elsewhere/a", resolvedFolder("/elsewhere/a") { null })
     assertEquals("~/trees", resolvedFolder("~/trees") { null })
   }
+
+  @Test
+  fun `Codex on 9fca06e7d9 - a folder is read with its dot-dots taken out as worktrees are made there, and the top stays the top`() {
+    val real = mapOf("/repo" to "/repo", "/repo/link" to "/outside/child", "/" to "/")
+    assertEquals("/repo/trees", resolvedFolder("/repo/link/../trees") { real[it] })
+    assertEquals("/", resolvedFolder("/") { real[it] })
+  }
 }

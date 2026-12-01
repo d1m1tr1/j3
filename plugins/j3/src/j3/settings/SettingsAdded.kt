@@ -91,16 +91,19 @@ fun worktreeFolderProblem(text: String, home: String, repositories: List<String>
 
 /**
  * Where [path] really is: the nearest folder of it that is there, as [realOf] finds it through its links, with the
- * rest of the path after it. A path that is no whole path, or with nothing of it there, stays as written.
+ * rest of the path after it, its `..` taken out first as the folder for worktrees takes them out. A path that is no
+ * whole path, or with nothing of it there, stays as written.
  */
 fun resolvedFolder(path: String, realOf: (String) -> String?): String {
   if (!path.startsWith("/")) return path
-  var at = path.trimEnd('/').ifEmpty { "/" }
+  // As worktrees are made there: the dot-dots are taken out first, by how the path is written.
+  val written = normal(path) ?: return path
+  var at = written.trimEnd('/').ifEmpty { "/" }
   var rest = ""
   while (true) {
-    realOf(at)?.let { real -> return real.trimEnd('/') + rest }
+    realOf(at)?.let { real -> return (real.trimEnd('/') + rest).ifEmpty { "/" } }
     val cut = at.lastIndexOf('/')
-    if (cut <= 0) return path
+    if (cut <= 0) return written
     rest = at.substring(cut) + rest
     at = at.substring(0, cut)
   }

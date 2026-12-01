@@ -207,4 +207,13 @@ class PluginsTest {
     val own = Class.forName("j3.settings.J3ShowSettingsUtil").declaredMethods.filter { it.name == "editConfigurable" }.map { it.parameterTypes.toList() }
     for (types in asked) assertTrue(types in own, types.joinToString { it.simpleName })
   }
+
+  @Test
+  fun `Codex on 9fca06e7d9 - a jar is what the installer copies, by its exact ending, and a zip has no backslash in a name`() {
+    assertTrue(copiedAsJar("Tool.jar"))
+    assertTrue(!copiedAsJar("Tool.JAR"))
+    assertTrue(!copiedAsJar("Tool.zip"))
+    assertEquals(ARCHIVE_ROOT, archiveProblem(listOf("Tool\\lib/plugin.jar")))
+    assertNull(archiveProblem(listOf("Tool/lib/plugin.jar")))
+  }
 }

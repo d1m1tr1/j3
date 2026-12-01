@@ -416,7 +416,7 @@ private fun readPlugin(file: Path): Pair<IdeaPluginDescriptor?, String?> {
   catch (_: java.io.IOException) {
     return null to NOT_A_PLUGIN
   }
-  archiveProblem(names, zip = !file.fileName.toString().endsWith(".jar", ignoreCase = true))?.let { return null to it }
+  archiveProblem(names, zip = !copiedAsJar(file.fileName.toString()))?.let { return null to it }
   val descriptor = try {
     com.intellij.ide.plugins.loadDescriptorFromArtifact(file, null)
   }

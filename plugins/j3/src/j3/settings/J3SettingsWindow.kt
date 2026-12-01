@@ -618,6 +618,9 @@ internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
   }
 
   override fun doShow(project: Project?, groups: () -> List<ConfigurableGroup>, toSelect: (List<ConfigurableGroup>) -> Configurable?, filter: String?) {
+    // The platform's plugin browser, asked for by its class: j3's Plugins page while the marketplace is off.
+    val browser = runCatching { toSelect(groups()) }.getOrNull()
+    if (browser != null && refusedBrowser(browser)) return showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
     if (!isJ3s(project)) return super.doShow(project, groups, toSelect, filter)
     showJ3Settings(project?.takeIf { !it.isDefault }, wanted(project, toSelect))
   }

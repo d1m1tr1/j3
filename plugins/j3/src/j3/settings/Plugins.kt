@@ -39,6 +39,9 @@ const val ARCHIVE_ROOT: String = "Nothing was installed: the archive does not ho
 const val ARCHIVE_TOO_LARGE: String = "Nothing was installed: the archive holds more files than j3 reads of a plugin."
 const val ARCHIVE_ENTRIES_MAX: Int = 200_000
 
+/** Whether the platform's installer copies the file [fileName] as it is: a `.jar`, by that exact ending. Anything else it unpacks. */
+fun copiedAsJar(fileName: String): Boolean = fileName.endsWith(".jar")
+
 /** Whether the platform's own plugin browser may open: only with the marketplace switch stored on, whoever asks for it. */
 fun pluginBrowserAllowed(isPluginBrowser: Boolean, marketplace: Boolean): Boolean = !isPluginBrowser || marketplace
 
@@ -59,6 +62,8 @@ fun archiveProblem(entries: List<String>, zip: Boolean = true): String? {
     if (parts.any { it == ".." }) return ARCHIVE_OUTSIDE
     // The platform replaces the folder named by the first part of the archive: it is one plain name for all of it.
     if (zip) {
+      // The installer names the folder it replaces by the name as written, and unpacks a backslash as a separator.
+      if ('\\' in entry) return ARCHIVE_ROOT
       if (parts.dropLastWhile { it.isEmpty() }.any { it == "." || it.isEmpty() }) return ARCHIVE_ROOT
       if (root == null) root = parts[0] else if (parts[0] != root) return ARCHIVE_ROOT
     }
