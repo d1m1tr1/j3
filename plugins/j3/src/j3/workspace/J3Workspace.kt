@@ -24,21 +24,25 @@ import java.nio.file.Path
 private val LOG = logger<J3Workspace>()
 
 /**
- * j3 shows every project's threads in one window. That window is a single internal project opened on an empty folder;
- * the user's repositories are attached to it as version-control roots instead of being opened as projects of their own.
+ * Each workspace of j3 has a window of its own: a single internal project opened on an empty folder of the j3 home
+ * ([j3.workspaces.folderOf]). The user's repositories are attached to it as version-control roots instead of being
+ * opened as projects of their own.
  */
 object J3Workspace {
-  fun isWorkspace(project: Project): Boolean {
-    val base = project.basePath ?: return false
-    return Path.of(base).normalize() == J3Paths.workspace().normalize()
+  fun isWorkspace(project: Project): Boolean = workspaceIdOf(project) != null
+
+  /** The id of the workspace whose window [project] is; null for a project that is no workspace's window. By the path alone. */
+  fun workspaceIdOf(project: Project): String? {
+    val base = project.basePath ?: return null
+    return j3.workspaces.idOfFolder(J3Paths.home(), runCatching { Path.of(base) }.getOrNull() ?: return null)
   }
 
-  /** The id of the workspace whose window [project] is; null for a project that is no workspace's window. */
-  fun workspaceIdOf(project: Project): String? = if (isWorkspace(project)) j3.workspaces.DEFAULT_ID else null
-
-  /** Opens the window of the workspace [id], or brings it to the front. */
-  fun openWorkspace(@Suppress("UNUSED_PARAMETER") id: String) {
-    service<J3WorkspaceOpener>().open()
+  /**
+   * Opens the window of the workspace [id] and makes it the current one, or brings its window to the front when it
+   * is open. With [replacing], that window is closed and the workspace opens in its place.
+   */
+  fun openWorkspace(id: String, replacing: Project? = null) {
+    service<J3WorkspaceOpener>().open(id, replacing)
   }
 }
 
@@ -91,7 +95,11 @@ private fun windowLook() {
 
 @Service(Service.Level.APP)
 internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
-  fun open() {
+  /**
+   * Opens the workspace [id]; null is the current one ([j3.workspaces.WorkspaceStore.current]), as at the start. A
+   * workspace whose window is open has it brought to the front.
+   */
+  fun open(id: String? = null, replacing: Project? = null) {
     scope.launch {
       // Threads are watched from before the window opens: nothing that happens is lost to a late start. Off the UI
       // thread: the threads are read from the disk.
@@ -116,12 +124,44 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
       catch (e: Exception) {
         LOG.warn("j3: the look of the window was not set", e)
       }
-      val workspace = J3Paths.workspace()
-      Files.createDirectories(workspace)
+      val (wanted, folder) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { folderToOpen(id) }
+      val open = com.intellij.openapi.project.ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed && J3Workspace.workspaceIdOf(it) == wanted }
+      if (open != null) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { ProjectUtil.focusProjectWindow(open, true) }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
+        return@launch
+      }
       // Without this the platform blocks on a "trust this folder?" dialog for a folder the user never chose.
       TrustedPathsSettings.getInstance().addTrustedPath(J3Paths.home().toString())
-      ProjectUtil.openOrImportAsync(workspace)
+      // A second workspace gets a window of its own; the platform never asks where to open it.
+      val task = com.intellij.ide.impl.OpenProjectTask(forceOpenInNewFrame = replacing == null, projectToClose = replacing)
+      ProjectUtil.openOrImportAsync(folder, task)
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
     }
+  }
+
+  /**
+   * The workspace to open for [id] and its folder: the current one for null; Default for a workspace that cannot be
+   * opened ([j3.workspaces.WorkspaceStore.folder]). Default's record is kept from the first start on. Off the UI thread.
+   */
+  private fun folderToOpen(id: String?): Pair<String, Path> {
+    val workspaces = j3.workspaces.WorkspacesService.getInstance()
+    val store = workspaces.store
+    store.keepDefault()
+    val wanted = id ?: store.current().id
+    val folder = store.folder(wanted)
+    val default = store.folder(j3.workspaces.DEFAULT_ID) ?: J3Paths.workspace()
+    if (wanted == j3.workspaces.DEFAULT_ID || folder == null) {
+      Files.createDirectories(default)
+      return j3.workspaces.DEFAULT_ID to default
+    }
+    return wanted to folder
+  }
+
+  private fun setCurrent(id: String) {
+    val workspaces = j3.workspaces.WorkspacesService.getInstance()
+    workspaces.store.setCurrent(id)
+    workspaces.reload()
   }
 }
 

@@ -169,6 +169,16 @@ class WorkspaceStore(
     }
   }
 
+  /**
+   * Writes Default's record as [migrated] gives it now, when it has none yet: from then on a project added to
+   * `projects.json` from another workspace does not come into Default. False when the record was there or could
+   * not be written.
+   */
+  fun keepDefault(): Boolean = synchronized(lock) {
+    if (Files.exists(recordOf(DEFAULT_ID), LinkOption.NOFOLLOW_LINKS)) return false
+    change(DEFAULT_ID) { it }
+  }
+
   /** Notes that [id] was used at [now]. */
   fun touch(id: String, now: Long): Boolean = change(id) { it.copy(lastUsed = now) }
 

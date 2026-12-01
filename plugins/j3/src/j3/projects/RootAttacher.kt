@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 private val LOG = logger<RootAttacher>()
 
 /**
- * Keeps the workspace window's git roots equal to the repositories of the j3 projects and the worktrees of the threads whose tabs are open. The user's repositories are not opened as
+ * Keeps the workspace window's git roots equal to the repositories of its workspace's projects and the worktrees of the threads whose tabs are open. The user's repositories are not opened as
  * projects; they are attached to the one workspace project as version-control roots, which is what lets the diff
  * viewer, commit and git log work on all of them in one window.
  */
@@ -44,8 +44,11 @@ class RootAttacher(private val project: Project, private val scope: CoroutineSco
   fun sync() {
     val manager = ProjectLevelVcsManager.getInstance(project)
     val mappings = manager.getDirectoryMappings()
-    val projects = J3Projects().list()
-    val threads = ThreadSessions.getInstance().store.list()
+    // The projects of this window's workspace, and the threads it shows.
+    val id = j3.workspace.J3Workspace.workspaceIdOf(project) ?: return
+    val workspaces = j3.workspaces.WorkspacesService.getInstance()
+    val projects = workspaces.projectsOf(id)
+    val threads = workspaces.threadsOf(id, ThreadSessions.getInstance().store.list())
     val repos = j3.repos.RepoService.getInstance()
     // A project that is new is scanned once, off this thread: its repositories are attached at a later sync.
     repos.ensure(projects)

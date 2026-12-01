@@ -139,7 +139,7 @@ internal class TerminalWindow(
         e.presentation.isEnabled = offered.isNotEmpty()
         e.presentation.description = when {
           offered.isEmpty() -> "New terminal: open a thread or add a project first"
-          offered.size == 1 -> offered.single().folder.let { newTerminalTip(it, writtenIn(it, j3.J3Paths.workspace().toString())) }
+          offered.size == 1 -> offered.single().folder.let { newTerminalTip(it, (writtenIn(it, j3.J3Paths.workspace().toString()) || writtenIn(it, j3.J3Paths.home().resolve("workspaces").toString()))) }
           else -> "New terminal: choose the folder"
         }
       }
@@ -205,7 +205,7 @@ internal class TerminalWindow(
     message = when {
       problem != null -> problem
       state != null -> noTerminalText(state.folder, state.ownFolder)
-      front != null -> ownerProject(front).let { noTerminalText(it, it != null && writtenIn(it, j3.J3Paths.workspace().toString())) }
+      front != null -> ownerProject(front).let { noTerminalText(it, it != null && (writtenIn(it, j3.J3Paths.workspace().toString()) || writtenIn(it, j3.J3Paths.home().resolve("workspaces").toString()))) }
       else -> "Open a thread to use a terminal in its folder, or press + to start one in a project."
     }
     // The colour dot of the project, when the terminals that are open are of more than one.

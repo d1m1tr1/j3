@@ -207,3 +207,75 @@ internal suspend fun p12ImportHosts(): String = withContext(Dispatchers.IO) {
   root.toFile().deleteRecursively()
   "recorder=${HostsAsked.installed} marketplace=$marketplace hostsDuringImport=${during.size}$during askedDuringImport=$linesDuring migrated=$migrated failed=$failed tookMs=$took"
 }
+
+/**
+ * `p12 two-workspaces` (workspaces Task 3): two workspaces that share a git folder outside the dev home, a Replay
+ * thread in that folder, and a window for each beside the window of this command. The line says, for each window,
+ * its roots, its rows and whether the thread is among them; and whether the thread is one. The two windows are
+ * closed, the two workspaces deleted and the folder removed at the end; Default is the current workspace again.
+ */
+internal suspend fun p12TwoWorkspaces(project: Project, remember: (String) -> Unit, pictures: Path): String {
+  val workspaces = j3.workspaces.WorkspacesService.getInstance()
+  val store = workspaces.store
+  val shared = withContext(Dispatchers.IO) {
+    // Left by a run that stopped part way.
+    for (old in store.list().filter { it.name == "p12 Work" || it.name == "p12 Home" }) store.delete(old.id)
+    val folder = Files.createTempDirectory("j3-p12-shared")
+    ProcessBuilder("git", "init", "-q", "-b", "main").directory(folder.toFile()).redirectErrorStream(true).start().waitFor()
+    folder.toRealPath()
+  }
+  val ids = mutableListOf<String>()
+  try {
+    val (work, home, thread) = withContext(Dispatchers.IO) {
+      val work = store.create("p12 Work")
+      val home = store.create("p12 Home")
+      ids += work.id
+      ids += home.id
+      store.addProject(work.id, shared.toString())
+      store.addProject(home.id, shared.toString())
+      workspaces.reload()
+      val thread = j3.sessions.ThreadSessions.getInstance().store.create(shared.toString(), j3.agents.AgentDefinitions.replay.id, null, "Shared")
+      remember(thread.id)
+      Triple(work, home, thread.id)
+    }
+    j3.workspace.J3Workspace.openWorkspace(work.id)
+    j3.workspace.J3Workspace.openWorkspace(home.id)
+    fun windowOf(id: String): Project? = com.intellij.openapi.project.ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed && j3.workspace.J3Workspace.workspaceIdOf(it) == id }
+    var waited = 0
+    while ((windowOf(work.id) == null || windowOf(home.id) == null) && waited < 60) { delay(500); waited++ }
+    // The windows build their lists and attach their roots.
+    delay(6000)
+    val windows = listOfNotNull(windowOf(j3.workspaces.DEFAULT_ID), windowOf(work.id), windowOf(home.id))
+    val seen = windows.map { window ->
+      val id = j3.workspace.J3Workspace.workspaceIdOf(window)
+      val roots = withContext(Dispatchers.IO) { window.service<j3.projects.RootAttacher>().let { it.sync(); it.attached().size } }
+      val state = window.service<j3.ui.ThreadsController>().state.value
+      "$id[roots=$roots rows=${state.threadIds.size} thread=${if (thread in state.threadIds) "yes" else "no"}]"
+    }
+    windowOf(work.id)?.let { window ->
+      withContext(Dispatchers.EDT) {
+        WindowManager.getInstance().getFrame(window)?.let { frame ->
+          val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+          image.createGraphics().apply { frame.paint(this); dispose() }
+          withContext(Dispatchers.IO) { ImageIO.write(image, "png", pictures.resolve("p12-two-workspaces.png").toFile()) }
+        }
+      }
+    }
+    val threads = j3.sessions.ThreadSessions.getInstance().store.list().count { it.id == thread }
+    return "windows=${windows.size} ${seen.joinToString(" ")} threadsWithThatId=$threads picture=p12-two-workspaces.png"
+  }
+  finally {
+    withContext(Dispatchers.EDT) {
+      for (window in com.intellij.openapi.project.ProjectManager.getInstance().openProjects) {
+        if (j3.workspace.J3Workspace.workspaceIdOf(window) in ids) com.intellij.openapi.project.ProjectManager.getInstance().closeAndDispose(window)
+      }
+    }
+    withContext(Dispatchers.IO) {
+      for (id in ids) store.delete(id)
+      store.setCurrent(j3.workspaces.DEFAULT_ID)
+      workspaces.reload()
+      shared.toFile().deleteRecursively()
+    }
+  }
+}
+

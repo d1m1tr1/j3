@@ -387,4 +387,17 @@ class WorkspaceStoreTest {
     assertTrue(store.current().projects.isEmpty())
     assertNull(store.list().single { it.id == DEFAULT_ID }.lastUsed)
   }
+  @Test
+  fun `Default is kept as it was at the first start with workspaces, so a project added later goes only where it was added`() = withTempHome { home ->
+    projectsFile(home, "/x/alpha")
+    val store = WorkspaceStore(home)
+    assertTrue(store.keepDefault())
+    // Kept once: a second call writes nothing.
+    assertFalse(store.keepDefault())
+    // A project added in another workspace is in `projects.json` too, and does not come into Default.
+    projectsFile(home, "/x/alpha", "/x/beta")
+    assertEquals(listOf("/x/alpha"), store.list().single { it.id == DEFAULT_ID }.projects)
+    // Nothing else was written: no folder of a workspace, no current workspace.
+    assertEquals(listOf("default.json"), Files.list(home.resolve("workspaces")).use { s -> s.map { it.fileName.toString() }.toList() })
+  }
 }

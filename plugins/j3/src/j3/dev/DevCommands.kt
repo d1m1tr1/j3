@@ -66,7 +66,19 @@ private val LOG = logger<DevCommands>()
 internal class DevCommands : ProjectActivity {
   override suspend fun execute(project: Project) {
     if (!ApplicationManager.getApplication().isInternal || !J3Workspace.isWorkspace(project)) return
-    coroutineScope { read(project, J3Paths.home().resolve("dev-command.txt")) }
+    // One window reads the commands: the first workspace window that opens, until it closes.
+    if (!READER.compareAndSet(null, project)) return
+    try {
+      coroutineScope { read(project, J3Paths.home().resolve("dev-command.txt")) }
+    }
+    finally {
+      READER.compareAndSet(project, null)
+    }
+  }
+
+  private companion object {
+    /** The window whose commands are read. */
+    val READER = java.util.concurrent.atomic.AtomicReference<Project?>(null)
   }
 
   /** Runs the commands written to [file], one at a time. A command that hangs is left behind after a minute, with a line in the log. */
@@ -6878,6 +6890,7 @@ internal class DevCommands : ProjectActivity {
           p12PopupsDeactivate(project, thread.id, J3Paths.home())
         }
         "import-hosts" -> p12ImportHosts()
+        "two-workspaces" -> p12TwoWorkspaces(project, ::rememberDevThread, J3Paths.home())
         "sign-in" -> p12SignIn(project)
         else -> "no such command"
       }

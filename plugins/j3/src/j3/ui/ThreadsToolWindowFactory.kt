@@ -317,7 +317,7 @@ internal class ThreadsController(private val project: Project, private val scope
 
   private fun read(): ThreadsPanelState {
     // A thread that is being deleted is gone for the user, although its session is still being closed.
-    val all = sessions.store.list().filter { !sessions.isDeleting(it.id) }
+    val all = threads().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(all.firstOrNull { it.id == selected })
     val marked = marks.value
@@ -335,7 +335,22 @@ internal class ThreadsController(private val project: Project, private val scope
   /** The switcher's entries. Worked out off the UI thread (it asks the file system about every thread's folder) and kept. */
   fun projectChoices(): List<ProjectChoice> = _choices.value
 
-  private fun readChoices() = projectChoices(sessions.store.list(), J3Projects().list())
+  private fun readChoices() = projectChoices(threads(), workspaces.projectsOf(workspaceId))
+
+  private val workspaces get() = j3.workspaces.WorkspacesService.getInstance()
+
+  /** The workspace whose window this is. */
+  val workspaceId: String get() = j3.workspace.J3Workspace.workspaceIdOf(project) ?: j3.workspaces.DEFAULT_ID
+
+  /** The threads this window shows ([j3.workspaces.threadsIn]): of its workspace's projects, and those with no project. */
+  private fun threads(): List<j3.threads.J3Thread> = workspaces.threadsOf(workspaceId, sessions.store.list())
+
+  /** Makes [folder] a project of j3 and of this window's workspace. Off the UI thread. True when it was new to j3. */
+  private fun addToWorkspace(folder: String): Boolean {
+    val new = J3Projects().add(folder)
+    workspaces.addProject(workspaceId, J3Projects.normalise(folder))
+    return new
+  }
 
   fun currentProjectName(): String {
     val picked = projectFilter.value ?: return "All projects"
@@ -359,7 +374,7 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
     if (bring && chosen != null) scope.launch(Dispatchers.IO) {
       // A project that has had no thread opens its new-thread tab; any other brings its thread forward.
-      if (chosen != j3.repos.NO_PROJECT_FILTER && firstSteps.hasNoThreadYet(chosen, sessions.store.list())) {
+      if (chosen != j3.repos.NO_PROJECT_FILTER && firstSteps.hasNoThreadYet(chosen, threads())) {
         // Asked again on the UI thread just before the tab opens: a newer pick wins.
         // Still the newest pick, and no tab came to the front since: asked again in the step that opens the tab.
         val panel = project.service<ThreadPanelController>()
@@ -477,7 +492,7 @@ internal class ThreadsController(private val project: Project, private val scope
   /** An empty thread in [folder] with what a new thread starts with; in this checkout. Not on the UI thread. */
   private suspend fun createThreadIn(folder: String): j3.threads.J3Thread {
     val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
-    val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+    val defaults = newThreadDefaults(threads(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
     return sessions.store.create(folder, defaults.agentId, defaults.modelId, "New thread", effortId = defaults.effortId, permissionMode = defaults.permissionMode, modeBeforePlan = defaults.modeBeforePlan)
   }
 
@@ -563,7 +578,7 @@ internal class ThreadsController(private val project: Project, private val scope
       target, clone = { cloneProject(target, command = command, progress = { cloneTabs.progress(folder, it) }) },
       onFailed = { cloneTabs.failed(folder, it) },
     ) { done ->
-      J3Projects().add(done.toString())
+      addToWorkspace(done.toString())
       project.service<RootAttacher>().sync()
       cloneTabs.done(folder)
       // The chooser went to the folder when the tab opened, if the user was still there; it is not moved again now.
@@ -599,7 +614,7 @@ internal class ThreadsController(private val project: Project, private val scope
     // The chooser and the tab in front as they are at the ask: a pick or a tab change made meanwhile wins over this tab.
     val asked = firstOpener.asked()
     scope.launch(Dispatchers.IO) {
-      val new = J3Projects().add(folder)
+      val new = addToWorkspace(folder)
       project.service<RootAttacher>().sync()
       val path = J3Projects.normalise(folder)
       // The time of this add. A folder that was a project already is not added again, and keeps its time.
@@ -707,6 +722,8 @@ internal class ThreadsController(private val project: Project, private val scope
       readKept()
     }
     scope.launch(Dispatchers.IO) { followFront() }
+    // A workspace changed, in this window or another: the list and the chooser's entries are read again.
+    scope.launch(Dispatchers.IO) { workspaces.changes.collect { if (it != null) { refresh(); _choices.value = readChoices() } } }
     scope.launch {
       sessions.store.revision.collect {
         // Before the list is read: a thread that began to wait is shown with what it waits for.
@@ -837,7 +854,7 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) {
       // Once the settings file was read: a thread must not start on the defaults by accident.
       val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
-      val defaults = newThreadDefaults(sessions.store.list(), inFront, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+      val defaults = newThreadDefaults(threads(), inFront, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
       // A project whose folder is gone cannot hold a new thread; such a thread starts with no project.
       val folder = defaults.project?.takeIf { java.nio.file.Files.isDirectory(java.nio.file.Path.of(it)) && !Scratch.isScratch(it) }
       val created = if (folder == null) {
@@ -847,7 +864,7 @@ internal class ThreadsController(private val project: Project, private val scope
         )
       }
       else {
-        J3Projects().add(folder)
+        addToWorkspace(folder)
         project.service<RootAttacher>().sync()
         // What is carried over from the last thread is checked against the folder as it is now.
         val manager = WorktreeManager()

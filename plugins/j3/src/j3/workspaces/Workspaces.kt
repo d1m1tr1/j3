@@ -1,5 +1,6 @@
 package j3.workspaces
 
+import j3.threads.J3Thread
 import java.nio.file.Path
 import java.util.Locale
 
@@ -71,6 +72,40 @@ fun shownIn(threadProject: String?, workspace: Workspace, all: List<Workspace>):
 fun folderOf(home: Path, id: String): Path? {
   if (!isWorkspaceId(id)) return null
   return if (id == DEFAULT_ID) home.resolve("workspace") else home.resolve("workspaces").resolve(id)
+}
+
+/**
+ * The id of the workspace whose internal folder is [folder] in the j3 home [home] ([folderOf]); null for any other
+ * folder. By the path alone: nothing is read.
+ */
+fun idOfFolder(home: Path, folder: Path): String? {
+  val written = folder.toString()
+  if (written.split('/').any { it == ".." || it == "." }) return null
+  val root = home.toAbsolutePath().normalize()
+  val place = folder.toAbsolutePath().normalize()
+  if (place == root.resolve("workspace")) return DEFAULT_ID
+  if (place.parent != root.resolve("workspaces")) return null
+  val id = place.fileName.toString()
+  return id.takeIf { isWorkspaceId(it) && it != DEFAULT_ID }
+}
+
+/**
+ * The threads of [threads] that the window of [workspace] shows ([shownIn]). A thread whose folder [noProject] says is
+ * no project (a scratch folder, a workspace's folder) is a thread with no project.
+ */
+fun threadsIn(threads: List<J3Thread>, workspace: Workspace, all: List<Workspace>, noProject: (String) -> Boolean): List<J3Thread> =
+  threads.filter { shownIn(it.projectPath.takeIf { path -> !noProject(path) }, workspace, all) }
+
+/**
+ * The projects the window of [workspace] has: its own; for [DEFAULT_ID] also each of [registered] (`projects.json`)
+ * that is in no workspace of [all] and that [noProject] does not take for j3's own folder. Their threads show there
+ * too ([shownIn]).
+ */
+fun projectsOf(workspace: Workspace, all: List<Workspace>, registered: List<String>, noProject: (String) -> Boolean): List<String> {
+  if (workspace.id != DEFAULT_ID) return workspace.projects
+  val inSome = all.flatMap { it.projects }.map(::samePlace).toSet()
+  val loose = registered.map(::samePlace).filter { it !in inSome && !noProject(it) }
+  return (workspace.projects.map(::samePlace) + loose).distinct()
 }
 
 /** Whether [id] has the form of the ids j3 makes. */

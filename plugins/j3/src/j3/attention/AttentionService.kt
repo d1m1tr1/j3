@@ -189,9 +189,13 @@ internal class AttentionService(private val scope: CoroutineScope) {
     return j3.workspaces.shownIn(threadProject, workspace, workspaces)
   }
 
+  /** The project of the thread [threadId] as the workspaces see it: null for a thread with no project. Off the UI thread. */
+  private fun threadProject(threadId: String): String? =
+    sessions.store.get(threadId)?.projectPath?.takeIf { !j3.threads.Scratch.isScratch(it) }
+
   /** [shows], reading the workspaces and the thread. Off the UI thread. */
   private fun shows(project: Project, threadId: String): Boolean =
-    shows(project, sessions.store.get(threadId)?.projectPath, j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list())
+    shows(project, threadProject(threadId), j3.workspaces.WorkspacesService.getInstance().all())
 
   /**
    * Opens the thread where [openThreadIn] says: the front j3 window that shows it, else the open one used last that
@@ -201,8 +205,8 @@ internal class AttentionService(private val scope: CoroutineScope) {
     val open = windows.keys.filter { !it.isDisposed }
     val front = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project
     scope.launch(Dispatchers.IO) {
-      val workspaces = j3.workspaces.WorkspaceStore(j3.J3Paths.home()).list()
-      val threadProject = sessions.store.get(threadId)?.projectPath
+      val workspaces = j3.workspaces.WorkspacesService.getInstance().all()
+      val threadProject = threadProject(threadId)
       val seen = open.map { AttentionWindow(it.locationHash, it == front, windows[it] ?: 0, shows(it, threadProject, workspaces)) }
       val where = openThreadIn(seen, threadProject, workspaces)
       withContext(Dispatchers.EDT) {
