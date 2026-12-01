@@ -216,4 +216,14 @@ class PluginsTest {
     assertEquals(ARCHIVE_ROOT, archiveProblem(listOf("Tool\\lib/plugin.jar")))
     assertNull(archiveProblem(listOf("Tool/lib/plugin.jar")))
   }
+
+  @Test
+  fun `Codex on d1ef9a5a62 - the plugin browser asked for by its class or as a page to select goes past j3's check too`() {
+    val util = Class.forName("com.intellij.openapi.options.ShowSettingsUtil")
+    val asked = util.methods.filter { it.name == "showSettingsDialog" && it.parameterTypes.size >= 2 && (it.parameterTypes[1] == Class::class.java || it.parameterTypes[1].name == "com.intellij.openapi.options.Configurable") }
+      .map { it.parameterTypes.toList() }
+    assertEquals(3, asked.size)
+    val own = Class.forName("j3.settings.J3ShowSettingsUtil").declaredMethods.filter { it.name == "showSettingsDialog" }.map { it.parameterTypes.toList() }
+    for (types in asked) assertTrue(types in own, types.joinToString { it.simpleName })
+  }
 }

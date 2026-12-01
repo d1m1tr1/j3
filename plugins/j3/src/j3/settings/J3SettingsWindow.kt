@@ -618,16 +618,35 @@ internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
   }
 
   override fun doShow(project: Project?, groups: () -> List<ConfigurableGroup>, toSelect: (List<ConfigurableGroup>) -> Configurable?, filter: String?) {
-    // The platform's plugin browser, asked for by its class: j3's Plugins page while the marketplace is off.
-    val browser = runCatching { toSelect(groups()) }.getOrNull()
-    if (browser != null && refusedBrowser(browser)) return showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
     if (!isJ3s(project)) return super.doShow(project, groups, toSelect, filter)
     showJ3Settings(project?.takeIf { !it.isDefault }, wanted(project, toSelect))
   }
 
   /** The platform's plugin browser, asked for by any of its own links: j3's Plugins page instead while the marketplace switch is off. */
-  private fun refusedBrowser(configurable: Configurable): Boolean =
-    !pluginBrowserAllowed(configurable is com.intellij.ide.plugins.PluginManagerConfigurable, J3SettingsService.getInstance().values.value.pluginMarketplace)
+  private fun refusedBrowser(configurable: Configurable): Boolean {
+    // Also as the page the platform declared: then it is a wrapper that names the class, and nothing is made to tell.
+    val browser = configurable is com.intellij.ide.plugins.PluginManagerConfigurable ||
+                  (configurable as? com.intellij.openapi.options.ex.ConfigurableWrapper)?.extensionPoint?.instanceClass == com.intellij.ide.plugins.PluginManagerConfigurable::class.java.name
+    return !pluginBrowserAllowed(browser, J3SettingsService.getInstance().values.value.pluginMarketplace)
+  }
+
+  private fun refusedBrowser(configurableClass: Class<*>): Boolean =
+    !pluginBrowserAllowed(com.intellij.ide.plugins.PluginManagerConfigurable::class.java.isAssignableFrom(configurableClass), J3SettingsService.getInstance().values.value.pluginMarketplace)
+
+  override fun <T : Configurable?> showSettingsDialog(project: Project?, configurableClass: Class<T>) {
+    if (!refusedBrowser(configurableClass)) return super.showSettingsDialog(project, configurableClass)
+    showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
+  }
+
+  override fun <T : Configurable?> showSettingsDialog(project: Project?, configurableClass: Class<T>, additionalConfiguration: java.util.function.Consumer<in T>?) {
+    if (!refusedBrowser(configurableClass)) return super.showSettingsDialog(project, configurableClass, additionalConfiguration)
+    showJ3Settings(project?.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
+  }
+
+  override fun showSettingsDialog(project: Project, toSelect: Configurable?) {
+    if (toSelect == null || !refusedBrowser(toSelect)) return super.showSettingsDialog(project, toSelect)
+    showJ3Settings(project.takeIf { !it.isDefault }, SettingsPage.PLUGINS)
+  }
 
   override fun editConfigurable(project: Project?, configurable: Configurable, advancedInitialization: Runnable?): Boolean {
     if (!refusedBrowser(configurable)) return super.editConfigurable(project, configurable, advancedInitialization)
