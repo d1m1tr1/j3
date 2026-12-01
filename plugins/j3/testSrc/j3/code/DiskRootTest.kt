@@ -378,4 +378,19 @@ class DiskRootTest {
     assertEquals(emptyList<String>(), DiskReader(root, emptyList(), afterOpen = ::swap).list("store"))
     assertEquals(2, swaps)
   }
+
+  @Test
+  fun `a read in steps asks before each step, and is given up when the answer is no`(@TempDir root: Path) {
+    Files.write(root.resolve("big.txt"), ByteArray(300 * 1_024) { 'x'.code.toByte() })
+    val reader = DiskReader(root, emptyList())
+    var asks = 0
+    assertEquals(300 * 1_024, reader.read("big.txt") { asks++; true }?.length)
+    assertTrue(asks >= 5, "asked $asks times for 300 KiB in steps of 64")
+    asks = 0
+    assertNull(reader.read("big.txt") { ++asks < 2 })
+    assertEquals(2, asks, "nothing more is read after the no")
+    // The limit holds for a read in steps too.
+    assertNull(DiskReader(root, emptyList(), IndexLimits(maxFileBytes = 100_000)).read("big.txt") { true })
+    assertNull(reader.read("gone.txt") { true })
+  }
 }

@@ -220,7 +220,12 @@ class DiskReader(
     null
   }
 
-  override fun read(relative: String): String? {
+  /** [read], in steps of 64 KiB: [goOn] is asked before each, and false gives the read up with null. */
+  fun read(relative: String, goOn: () -> Boolean): String? = readSteps(relative, goOn)
+
+  override fun read(relative: String): String? = readSteps(relative, null)
+
+  private fun readSteps(relative: String, goOn: (() -> Boolean)?): String? {
     if (relative.isEmpty()) return null
     val file = inside(root, relative, file = true) ?: return null
     return try {
@@ -231,7 +236,23 @@ class DiskReader(
         // Without folders opened step by step a folder on the way could be swapped for a link between the check and the read: nothing is read then.
         if (folder == null) null
         else if (!folder.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().isRegularFile) null
-        else Channels.newInputStream(folder.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))).use { it.readNBytes(cap) }
+        else Channels.newInputStream(folder.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))).use { stream ->
+          if (goOn == null) stream.readNBytes(cap)
+          else {
+            val out = java.io.ByteArrayOutputStream(minOf(cap, READ_STEP))
+            var given = false
+            while (out.size() < cap) {
+              if (!goOn()) {
+                given = true
+                break
+              }
+              val piece = stream.readNBytes(minOf(READ_STEP, cap - out.size()))
+              if (piece.isEmpty()) break
+              out.write(piece)
+            }
+            if (given) null else out.toByteArray()
+          }
+        }
       } ?: return null
       if (bytes.size > limits.maxFileBytes || !stillInside(file, relative)) null else String(bytes, Charsets.UTF_8)
     }
@@ -313,6 +334,7 @@ class DiskReader(
 
   private companion object {
     const val LIST_MAX = 5_000
+    const val READ_STEP = 65_536
   }
 }
 

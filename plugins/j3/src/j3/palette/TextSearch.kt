@@ -57,8 +57,8 @@ private fun blank(c: Char): Boolean = c <= ' ' || c == '\u007f' || c.isWhitespac
  *
  * The search stops with `stoppedEarly` at [TextLimits.maxHits], [TextLimits.maxFiles], [TextLimits.maxTotalBytes]
  * or [TextLimits.maxMs] (by [nowMs]) when more was left to do. With [expected], a folder that is no longer the one
- * that was attached is not read, and the answer says it moved ([TextFound.moved]). [goOn] is asked before each file and after each
- * file read and each 64 KiB compared; false ends the search with what was found and no word of stopping early. Never throws
+ * that was attached is not read, and the answer says it moved ([TextFound.moved]).
+ * [goOn] is asked before each file, before each 64 KiB read of it, after the read, and after each 64 KiB compared; false ends the search with what was found and no word of stopping early. Never throws
  * for what a path or a file holds.
  */
 fun searchText(
@@ -97,7 +97,8 @@ fun searchText(
       null
     }
   }
-  val found = searchTextIn(paths, query, limits, nowMs, goOn, sizeOf) { reader.read(it) }
+  // The read of one file is given up between two of its steps when the palette asks something else.
+  val found = searchTextIn(paths, query, limits, nowMs, goOn, sizeOf) { reader.read(it, goOn) }
   // Replaced while it was searched: the reader gave up each file from then on, and the palette says why rows are missing.
   return if (expected != null && !sameRoot(folder, expected)) found.copy(moved = true) else found
 }

@@ -231,4 +231,13 @@ class TextSearchTest {
     // Without a record of what was attached the folder is read as it is.
     assertFalse(searchText(temp.resolve("shop-old"), listOf("a.txt"), "needle", TextLimits(), { 0 }, { true }).moved)
   }
+
+  @Test
+  fun `the read of a file asks whether to go on, as the comparing does`(@TempDir root: Path) {
+    Files.write(root.resolve("big.txt"), ByteArray(600 * 1_024) { 'x'.code.toByte() })
+    var asks = 0
+    search(root, listOf("big.txt"), "needle", goOn = { asks++; true })
+    // Before the file, between the steps of its read (64 KiB each), after it, and between the steps of the comparing.
+    assertTrue(asks >= 19, "asked $asks times")
+  }
 }
