@@ -6580,7 +6580,10 @@ internal class DevCommands : ProjectActivity {
     controller.setLabel(other, "green")
     project.service<j3.ui.panel.ThreadPanelController>().markUnread(other)
     delay(1500)
-    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Details")?.show() }
+    withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Details")?.show()
+      ToolWindowManager.getInstance(project).getToolWindow("Threads")?.show()
+    }
     delay(1500)
     val kept = listOf(done, other).map { sessions.store.get(it)?.label }
     val rows = controller.state.value.groups.flatMap { it.rows }.filter { it.threadId == done || it.threadId == other }.map { "${it.label}${if (it.unread) "+unread" else ""}" }

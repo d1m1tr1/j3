@@ -45,7 +45,7 @@ internal class SwatchRow(on: Set<String>, private val onPick: (String) -> Unit) 
   init {
     isFocusable = true
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-    accessibleContext.accessibleName = "Colour label"
+    javax.swing.ToolTipManager.sharedInstance().registerComponent(this)
     addMouseListener(object : MouseAdapter() {
       override fun mousePressed(e: MouseEvent) {
         val label = swatchAt((e.x / JBUI.scale(1f)).toInt()) ?: return
@@ -63,6 +63,17 @@ internal class SwatchRow(on: Set<String>, private val onPick: (String) -> Unit) 
     key(KeyEvent.VK_SPACE) { onPick(LABELS[at]) }
     key(KeyEvent.VK_ENTER) { onPick(LABELS[at]) }
   }
+
+  /** The row says what it is, and which labels are on. */
+  override fun getAccessibleContext(): javax.accessibility.AccessibleContext {
+    if (accessibleContext == null) accessibleContext = object : AccessibleJComponent() {
+      override fun getAccessibleRole(): javax.accessibility.AccessibleRole = javax.accessibility.AccessibleRole.LIST
+      override fun getAccessibleName(): String = "Colour label" + if (on.isEmpty()) "" else ": " + LABELS.filter { it in on }.joinToString(", ")
+    }
+    return accessibleContext
+  }
+
+  override fun getToolTipText(event: MouseEvent): String? = swatchAt((event.x / JBUI.scale(1f)).toInt())
 
   override fun getPreferredSize(): Dimension =
     Dimension(JBUI.scale(2 * SWATCH_PAD + LABELS.size * SWATCH + (LABELS.size - 1) * SWATCH_GAP), JBUI.scale(SWATCH + 12))
