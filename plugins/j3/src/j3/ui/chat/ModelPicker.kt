@@ -74,7 +74,7 @@ fun chosen(choices: List<ModelChoice>, id: String?): ModelChoice? = if (id == nu
  * found out: j3 does not claim what it did not check.
  */
 fun signInText(check: j3.settings.AgentCheck?): String? = when (check) {
-  null, j3.settings.AgentCheck.Checking -> "checking…"
+  null, j3.settings.AgentCheck.Checking, is j3.settings.AgentCheck.Fetching -> "checking…"
   is j3.settings.AgentCheck.Known -> when {
     !check.state.found || check.state.signedIn == false -> SET_UP
     check.state.signedIn == true -> "signed in"

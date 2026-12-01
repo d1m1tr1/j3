@@ -34,6 +34,8 @@ fun agentStateLine(state: AgentState): String {
 
 const val SIGN_IN_NOT_CHECKED = "sign-in not checked"
 
+const val FETCH_LIMIT_MS: Long = 300_000
+
 /** How the state of an agent is found out. */
 sealed interface ProbeWay {
   /** The agent is part of j3: there is nothing to look for. */
@@ -44,7 +46,11 @@ sealed interface ProbeWay {
    * environment [env], or null when the agent is not on this machine. It installs and downloads nothing.
    * [missing] is what the user is told then.
    */
-  class Handshake(val env: () -> Map<String, String>, val missing: String, val command: suspend (env: Map<String, String>) -> List<String>?) : ProbeWay
+  class Handshake(
+    val env: () -> Map<String, String>, val missing: String, val command: suspend (env: Map<String, String>) -> List<String>?,
+    /** What the check says while the agent's adapter is fetched first: null when it is on the disk. The handshake then has [fetchLimitMs]. */
+    val fetching: (env: Map<String, String>) -> String? = { null }, val fetchLimitMs: Long = FETCH_LIMIT_MS,
+  ) : ProbeWay
 
   /**
    * The agent's program is looked for and never started: an agent the user added runs only for a thread.
@@ -69,9 +75,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * [located] is the program a page of the settings holds for the agent and has not stored yet: its folder is
    * first on the `PATH` of this handshake, as it will be for the agent once the page is applied.
    */
-  suspend fun probe(definition: AgentDefinition, located: String? = null): AgentState = when (val way = definition.probe) {
+  suspend fun probe(definition: AgentDefinition, located: String? = null, onNote: (String) -> Unit = {}): AgentState = when (val way = definition.probe) {
     ProbeWay.BuiltIn -> AgentState(true, null, null, "part of j3")
-    is ProbeWay.Handshake -> handshake(way, located)
+    is ProbeWay.Handshake -> handshake(way, located, onNote)
     is ProbeWay.Program -> withContext(Dispatchers.IO) {
       val problem = way.problem()
       if (problem == null) AgentState(true, null, null, "not started until a thread uses it") else AgentState(false, null, null, problem)
@@ -154,9 +160,13 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     return read.get()?.let { j3.settings.versionIn(it) }
   }
 
-  private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null): AgentState = withContext(Dispatchers.IO) {
-    val until = System.nanoTime() + limitMs * 1_000_000
+  private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null, onNote: (String) -> Unit = {}): AgentState = withContext(Dispatchers.IO) {
     val env = j3.settings.withProgram(way.env(), located)
+    // An adapter that is fetched first gets the long limit: a fetch cut off by the short one is cut off again next time.
+    val fetching = try { way.fetching(env) } catch (_: Exception) { null }
+    fetching?.let(onNote)
+    val limitMs = if (fetching != null) maxOf(limitMs, way.fetchLimitMs) else limitMs
+    val until = System.nanoTime() + limitMs * 1_000_000
     val command = try {
       withTimeoutOrNull(limitMs) { Result.success(way.command(env)) } ?: return@withContext AgentState(false, null, null, "was not found in time")
     }

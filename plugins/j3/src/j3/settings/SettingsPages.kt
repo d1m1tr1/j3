@@ -168,6 +168,8 @@ fun rootNote(text: String): String =
 /** What j3 knows of an agent at this moment. */
 sealed interface AgentCheck {
   data object Checking : AgentCheck
+  /** Checked, and the agent's adapter is fetched first: [note] says so. */
+  data class Fetching(val note: String) : AgentCheck
   data class Known(val state: AgentState) : AgentCheck
 }
 
@@ -178,6 +180,7 @@ data class WelcomeAgentRow(val id: String, val name: String, val dot: AgentDot, 
 
 fun welcomeAgentRow(id: String, name: String, check: AgentCheck?): WelcomeAgentRow = when (check) {
   null, AgentCheck.Checking -> WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…")
+  is AgentCheck.Fetching -> WelcomeAgentRow(id, name, AgentDot.OFF, check.note)
   is AgentCheck.Known -> {
     val state = check.state
     val dot = when {
@@ -212,6 +215,7 @@ data class AgentRowView(
 fun agentRow(agent: AgentShown, check: AgentCheck?, cli: CliInfo?, home: String, after: SignedIn? = null): AgentRowView {
   val mark = agentMark(agent.id, agent.name)
   fun row(facts: AgentRowFacts, mono: Boolean = false) = AgentRowView(agent.id, agent.name, mark, facts.line, facts.status, facts.buttons, mono)
+  if (check is AgentCheck.Fetching) return row(AgentRowFacts(check.note, null, emptyList()))
   val state = (check as? AgentCheck.Known)?.state ?: return row(agentRowFacts(null, null, home))
   val command = agent.command
   return when {

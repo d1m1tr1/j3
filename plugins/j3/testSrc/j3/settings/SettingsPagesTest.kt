@@ -159,6 +159,24 @@ class SettingsPagesTest {
   }
 
   @Test
+  fun `AG3 - an agent whose adapter is being fetched says so while it is checked`() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val answer = CompletableDeferred<AgentState>()
+      val a = agent("a")
+      val states = AgentStates(scope, { answer.await() }, { listOf(a) }, note = { "Getting the Codex adapter…" })
+      states.refresh()
+      withTimeout(10_000) { states.checks.first { it["a"] == AgentCheck.Fetching("Getting the Codex adapter…") } }
+      answer.complete(AgentState(true, null, null, ""))
+      withTimeout(10_000) { states.checks.first { it["a"] is AgentCheck.Known } }
+    }
+    finally {
+      scope.cancel()
+    }
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Getting the Codex adapter…"), welcomeAgentRow("a", "A", AgentCheck.Fetching("Getting the Codex adapter…")))
+  }
+
+  @Test
   fun `the welcome page's row of an agent says what is known - checking, ready, not signed in, not found with the reason`() {
     // The row the Agents page had before phase 10, which the welcome page keeps: the same cases under its new name.
     assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Checking…"), welcomeAgentRow("a", "A", null))

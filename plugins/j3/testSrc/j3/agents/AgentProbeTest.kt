@@ -356,4 +356,17 @@ class AgentProbeTest {
     assertEquals(AgentState(false, null, null, "was not found in time"), state)
     assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
   }
+  @Test
+  fun `AG3 - an agent whose adapter is first fetched gets the long limit, and the check says so while it waits`(@TempDir folder: Path) {
+    // Answers after 1.5 s: past the short limit, inside the long one.
+    val slow = script(folder, "sleep 1.5\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\nsleep 30\n")
+    val notes = java.util.concurrent.CopyOnWriteArrayList<String>()
+    fun fetching(note: String?) = AgentDefinition(
+      "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to "/usr/bin:/bin") }, "Fake is not on this machine.", { slow }, fetching = { note }, fetchLimitMs = 10_000),
+    ) { error("a probe makes no connection") }
+    assertEquals(AgentState(true, null, null, "did not answer in time"), probe(fetching(null), limitMs = 500))
+    val state = runBlocking { withTimeout(30_000) { AgentProbe(500).probe(fetching("Getting the Codex adapter…"), onNote = { notes += it }) } }
+    assertEquals(AgentState(true, null, null, "sign-in not checked"), state)
+    assertEquals(listOf("Getting the Codex adapter…"), notes)
+  }
 }

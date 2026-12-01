@@ -65,7 +65,7 @@ class AgentCommandTest {
   @Test
   fun `the codex command runs the pinned adapter through npx`(@TempDir dir: Path) {
     val npx = program(dir, "npx")
-    assertEquals(listOf(npx.toString(), "-y", "@agentclientprotocol/codex-acp@2.12.1"), codexCommand(mapOf("PATH" to dir.toString())))
+    assertEquals(listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.12.1"), codexCommand(mapOf("PATH" to dir.toString())))
   }
 
   @Test
@@ -87,5 +87,50 @@ class AgentCommandTest {
     )
     assertEquals(listOf("claude", "codex", "replay"), AgentDefinitions.all().map { it.id })
     assertEquals("Codex", AgentDefinitions.byId("codex")?.name)
+  }
+  /** The adapter as npx leaves it in [cache] once it has fetched it whole. */
+  private fun fetched(cache: Path, version: String = "2.12.1"): Path {
+    // npx's folder for one package is the first 16 hex digits of the SHA-512 of its spec.
+    val folder = cache.resolve("_npx/223c26cc8f48a740")
+    val pkg = Files.createDirectories(folder.resolve("node_modules/@agentclientprotocol/codex-acp/dist"))
+    Files.writeString(pkg.parent.resolve("package.json"), """{"name":"@agentclientprotocol/codex-acp","version":"$version","bin":{"codex-acp":"dist/index.js"}}""")
+    Files.writeString(pkg.resolve("index.js"), "")
+    Files.writeString(folder.resolve("node_modules/.package-lock.json"), "{}")
+    return pkg.resolve("index.js")
+  }
+
+  @Test
+  fun `AG3 - an adapter that npx fetched whole is started by node itself, with no npm and no network`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    program(bin, "npx")
+    val node = program(bin, "node")
+    val script = fetched(dir.resolve("cache"))
+    val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to dir.resolve("cache").toString())
+    assertEquals(listOf(node.toString(), script.toString()), codexCommand(env))
+    assertNull(codexFetchNote(env))
+  }
+
+  @Test
+  fun `AG3 - an adapter that is not fetched, half fetched or of another version goes through npx, and the check says it is being fetched`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val npx = program(bin, "npx")
+    program(bin, "node")
+    val cache = dir.resolve("cache")
+    val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to cache.toString())
+    val viaNpx = listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.12.1")
+    assertEquals(viaNpx, codexCommand(env))
+    assertEquals("Getting the Codex adapter…", codexFetchNote(env))
+    fetched(cache, version = "2.11.0")
+    assertEquals(viaNpx, codexCommand(env))
+    fetched(cache)
+    // npx holds its lock while it installs: the tree is not whole yet.
+    Files.createDirectories(cache.resolve("_npx/223c26cc8f48a740/concurrency.lock"))
+    assertEquals(viaNpx, codexCommand(env))
+    Files.delete(cache.resolve("_npx/223c26cc8f48a740/concurrency.lock"))
+    Files.delete(cache.resolve("_npx/223c26cc8f48a740/node_modules/.package-lock.json"))
+    assertEquals(viaNpx, codexCommand(env))
+    // The cache of npm is the home's `.npm` when nothing else is said.
+    assertEquals(Path.of("/Users/me/.npm"), npmCache(mapOf("HOME" to "/Users/me")))
+    assertNull(npmCache(emptyMap()))
   }
 }

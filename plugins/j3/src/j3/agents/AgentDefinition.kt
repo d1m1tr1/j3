@@ -79,11 +79,57 @@ private val SYSTEM_PATH = listOf("/usr/bin", "/bin")
 
 const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.12.1"
 
-/** How the Codex adapter is started in the environment [env]. Fails with what to do when Node.js is not there. */
+private const val CODEX_ADAPTER_NAME = "@agentclientprotocol/codex-acp"
+private const val CODEX_ADAPTER_VERSION = "2.12.1"
+
+/** What the check and the thread say while npx fetches the Codex adapter the first time. */
+const val CODEX_FETCHING = "Getting the Codex adapter…"
+
+/** npm's cache folder in [env]: `npm_config_cache` when it is set, else `~/.npm`; null with neither. */
+fun npmCache(env: Map<String, String>): Path? {
+  val folder = env["npm_config_cache"]?.takeIf { it.startsWith("/") } ?: env["HOME"]?.takeIf { it.startsWith("/") }?.let { "${it.trimEnd('/')}/.npm" }
+  return folder?.let { runCatching { Path.of(it) }.getOrNull() }
+}
+
+/**
+ * The script of the Codex adapter when npx fetched it whole into the cache of [env]: npx's folder for the spec
+ * (the first 16 hex digits of its SHA-512), the adapter of the pinned version in it, npm's record of a finished
+ * install, and no lock of an install that runs. Null otherwise. Only names and the version are read.
+ */
+internal fun cachedCodexAdapter(env: Map<String, String>): Path? = try {
+  val digest = java.security.MessageDigest.getInstance("SHA-512").digest(CODEX_ADAPTER.toByteArray()).joinToString("") { "%02x".format(it) }
+  val folder = npmCache(env)?.resolve("_npx")?.resolve(digest.take(16))
+  val pkg = folder?.resolve("node_modules/$CODEX_ADAPTER_NAME")
+  val script = pkg?.resolve("dist/index.js")
+  when {
+    folder == null || pkg == null || script == null -> null
+    Files.exists(folder.resolve("concurrency.lock")) || !Files.isRegularFile(folder.resolve("node_modules/.package-lock.json")) -> null
+    !Files.isRegularFile(script) -> null
+    else -> {
+      val manifest = Files.readString(pkg.resolve("package.json")).take(64 * 1024)
+      val version = Regex("\"version\"\\s*:\\s*\"([^\"]*)\"").find(manifest)?.groupValues?.get(1)
+      script.takeIf { version == CODEX_ADAPTER_VERSION }
+    }
+  }
+}
+catch (_: Exception) {
+  null
+}
+
+/** [CODEX_FETCHING] when the Codex adapter is not fetched whole yet; null when it is. */
+fun codexFetchNote(env: Map<String, String>): String? = if (cachedCodexAdapter(env) != null && resolveCommand("node", env["PATH"]) != null) null else CODEX_FETCHING
+
+/**
+ * How the Codex adapter is started in the environment [env]: once npx has fetched it whole, by node itself, with no
+ * npm, no lock of npm and no network; else through npx, which uses what it has without asking the registry again.
+ * Fails with what to do when Node.js is not there.
+ */
 fun codexCommand(env: Map<String, String>): List<String> {
+  val node = resolveCommand("node", env["PATH"])
+  cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
   val npx = resolveCommand("npx", env["PATH"])
             ?: throw IllegalStateException("Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again.")
-  return listOf(npx, "-y", CODEX_ADAPTER)
+  return listOf(npx, "--prefer-offline", "-y", CODEX_ADAPTER)
 }
 
 object AgentDefinitions {
@@ -157,7 +203,8 @@ object AgentDefinitions {
     // The adapter as it lies on the disk. A probe downloads nothing.
     probe = ProbeWay.Handshake(
       { probeEnvFor("claude") }, "The ${claudePackage.name} is downloaded when the first thread starts.",
-    ) { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
+      { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
+    ),
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
     ProcessAgentConnection(scope, envFor("claude")) { _, onStatus ->
@@ -186,12 +233,13 @@ object AgentDefinitions {
     usageCommand = "/status",
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
-    probe = ProbeWay.Handshake({ probeEnvFor("codex") }, "Codex needs Node.js: npx was not found on your PATH.") { env -> codexCommand(env) },
+    probe = ProbeWay.Handshake({ probeEnvFor("codex") }, "Codex needs Node.js: npx was not found on your PATH.", { env -> codexCommand(env) }, fetching = ::codexFetchNote),
   ) { scope ->
     val env = envFor("codex")
     ProcessAgentConnection(scope, env) { _, onStatus ->
+      val fetching = codexFetchNote(env)
       val command = codexCommand(env)
-      onStatus("Starting Codex. The first start downloads its adapter with npx.")
+      onStatus(fetching ?: "Starting Codex.")
       command
     }
   }

@@ -24,6 +24,7 @@ class AgentStates(
   private val agents: () -> List<AgentDefinition> = AgentDefinitions::all,
   /** Looks for the vendor's program of an agent; null for an agent that has none of its own. It sends nothing. */
   private val cli: suspend (AgentDefinition) -> CliInfo? = { null },
+  private val note: (AgentDefinition) -> String? = { null },
 ) {
   private val _clis = MutableStateFlow<Map<String, CliInfo>>(emptyMap())
 
@@ -89,6 +90,10 @@ class AgentStates(
     }
     // Kept only for the agent as it is set up now: one that went, or was set up anew meanwhile, gets no entry from this look.
     if (found != null && agents().any { it === definition }) _clis.update { it + (definition.id to found) }
+    // An adapter that is fetched first: the row says so while the check waits for it.
+    try { note(definition) } catch (_: Exception) { null }?.let { said ->
+      synchronized(lock) { if (running[definition.id] === asking) _checks.update { it + (definition.id to AgentCheck.Fetching(said)) } }
+    }
     val state = try {
       probe(definition)
     }
@@ -147,7 +152,10 @@ class AgentStatesService(scope: CoroutineScope) {
     _signIns.update { it + (agentId to before) }
   }
 
-  val states = AgentStates(scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, j3.agents.agentEnv(), located(it.id)) })
+  val states = AgentStates(
+    scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, j3.agents.agentEnv(), located(it.id)) },
+    note = { definition -> (definition.probe as? j3.agents.ProbeWay.Handshake)?.let { way -> way.fetching(way.env()) } },
+  )
 
   companion object {
     fun getInstance(): AgentStatesService = service()
