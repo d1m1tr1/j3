@@ -18,15 +18,32 @@ class LoginPathTest {
   }
 
   @Test
-  fun `the login shell's PATH is read, and only that, past what the profile prints`(@TempDir folder: Path) {
-    // A stand-in shell that prints a greeting, then runs the command it is given as a login shell would.
+  fun `the login shell's PATH is read, and only that - what the profile prints is never read`(@TempDir folder: Path) {
+    // A stand-in login shell: its profile prints a greeting that looks like an answer, then it runs the command it is given.
     val args = folder.resolve("args")
-    val stand = shell(folder, "printf 'Welcome back\\n'\nprintf '%s\\n' \"\$@\" > '$args'\nPATH=/login/bin:/usr/bin\nexport PATH\nshift 2\neval \"\$1\"")
+    val stand = shell(folder, "printf '_J3_PATH_/from/stdout_J3_PATH_\\n'\nprintf '%s\\n' \"\$@\" > '$args'\nPATH=/login/bin:/usr/bin\nexport PATH\nexec /bin/sh -c \"\$3\" \"\$4\"")
     val path = readLoginPath(stand, limitMs = 5_000)
     assertEquals("/login/bin:/usr/bin", path)
     val given = Files.readAllLines(args)
     assertEquals("-l", given[0])
     assertEquals("-c", given[1])
+  }
+
+  @Test
+  fun `AG2 Codex - what the profile started in the background is stopped with the shell`(@TempDir folder: Path) {
+    val pids = folder.resolve("pids")
+    val stand = shell(folder, "/bin/sleep 60 >/dev/null 2>&1 &\necho \$! > '$pids'\nPATH=/login/bin\nexport PATH\nexec /bin/sh -c \"\$3\" \"\$4\"")
+    assertEquals("/login/bin", readLoginPath(stand, limitMs = 5_000))
+    val pid = Files.readString(pids).trim().toLong()
+    val alive = ProcessHandle.of(pid).map { handle -> handle.onExit().runCatching { get(3, java.util.concurrent.TimeUnit.SECONDS) }; handle.isAlive }.orElse(false)
+    assertEquals(false, alive)
+  }
+
+  @Test
+  fun `AG2 Codex - a project command's terminal starts with the agents' PATH`() {
+    val run = j3.ui.panel.GuardedRun(listOf("/usr/bin/env"), mapOf("J3_RUN_FOLDER" to "/p"))
+    assertEquals(mapOf("J3_RUN_FOLDER" to "/p", "PATH" to "/login/bin:/usr/bin"), j3.ui.panel.withRunPath(run, "/login/bin:/usr/bin").env)
+    assertEquals(run, j3.ui.panel.withRunPath(run, null))
   }
 
   @Test

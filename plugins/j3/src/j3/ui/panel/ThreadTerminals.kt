@@ -209,7 +209,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         if (start !is StartFolder.Start) return@withContext started((start as StartFolder.Refused).reason)
         val written = file ?: return@withContext started("the command could not be handed to a terminal")
         val entry = try {
-          startWith = guardedRun(System.getenv("SHELL"), start.folder, inode.orEmpty(), written.toString())
+          startWith = j3.ui.panel.withRunPath(guardedRun(System.getenv("SHELL"), start.folder, inode.orEmpty(), written.toString()), j3.agents.LoginPath.env(System.getenv())["PATH"])
           book.open(threadId, start.folder, runTabName(command))
         }
         catch (e: Exception) {

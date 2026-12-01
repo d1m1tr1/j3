@@ -227,3 +227,6 @@ class RunFileOnce(private val file: Path?) {
  * process that came in between is waited for, and says its own end.
  */
 fun processNeverCame(atTimer: Boolean, askedAgain: Boolean): Boolean = !atTimer && !askedAgain
+
+/** [run] with [path] as the PATH its terminal starts with; [run] itself for none. */
+fun withRunPath(run: GuardedRun, path: String?): GuardedRun = if (path.isNullOrEmpty()) run else GuardedRun(run.argv, run.env + ("PATH" to path))
