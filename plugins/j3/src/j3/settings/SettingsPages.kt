@@ -184,7 +184,7 @@ fun welcomeAgentRow(id: String, name: String, check: AgentCheck?): WelcomeAgentR
   is AgentCheck.Known -> {
     val state = check.state
     val dot = when {
-      !state.found -> AgentDot.OFF
+      !state.found || j3.agents.handshakeFailed(state) -> AgentDot.OFF
       state.signedIn == false -> AgentDot.ATTENTION
       else -> AgentDot.READY
     }

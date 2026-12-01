@@ -44,6 +44,8 @@ enum class WelcomeAction(val label: String) { SIGN_IN("Sign in…"), USE("Use"),
  */
 fun welcomeActions(agentId: String, check: AgentCheck?): List<WelcomeAction> {
   val state = (check as? AgentCheck.Known)?.state ?: return emptyList()
+  // A program that did not answer as an agent does cannot be used or signed in to from here: its row says why.
+  if (j3.agents.handshakeFailed(state)) return emptyList()
   // An agent that is not on this machine cannot be used yet: its vendor's page says how to install it.
   if (!state.found && j3.settings.installPage(agentId) != null) return listOf(WelcomeAction.INSTALL)
   val signIn = state.found && state.signedIn != true && signInOf(agentId) != null

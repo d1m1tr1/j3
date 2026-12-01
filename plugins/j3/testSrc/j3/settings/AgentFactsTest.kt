@@ -141,4 +141,21 @@ class AgentFactsTest {
     val env = mapOf("PATH" to "/usr/bin")
     assertSame(env, withProgram(env, odd), "a folder that would be read as two entries is put on no PATH")
   }
+
+  @Test
+  fun `AG1 - a program that is there and did not answer the handshake is not ready, and its rows say so`() {
+    val home = "/Users/me"
+    val path = "$home/.local/bin/agy"
+    val exited = AgentState(true, null, null, "exited before it answered (code 2)")
+    assertEquals(true, j3.agents.handshakeFailed(exited))
+    assertEquals(true, j3.agents.handshakeFailed(AgentState(true, null, null, "did not answer in time")))
+    assertEquals(false, j3.agents.handshakeFailed(AgentState(true, "1.0", null, "sign-in not checked")))
+    assertEquals(false, j3.agents.handshakeFailed(AgentState(true, null, null, "its adapter is downloaded when the first thread starts")))
+    assertEquals(false, j3.agents.handshakeFailed(AgentState(false, null, null, "did not answer in time")))
+    assertEquals(AgentRowFacts("1.2.6 · ~/.local/bin/agy · did not answer as an agent does", null, listOf(AgentButton.CONFIGURE)),
+                 agentRowFacts(CliInfo(path, "1.2.6", false), exited, home))
+    assertEquals(WelcomeAgentRow("antigravity", "Antigravity", AgentDot.OFF, "Found · exited before it answered (code 2)"),
+                 welcomeAgentRow("antigravity", "Antigravity", AgentCheck.Known(exited)))
+    assertEquals(emptyList<j3.welcome.WelcomeAction>(), j3.welcome.welcomeActions("antigravity", AgentCheck.Known(exited)))
+  }
 }

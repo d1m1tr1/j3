@@ -108,6 +108,7 @@ const val SIGNED_IN: String = "signed in"
 const val NOT_SIGNED_IN: String = "not signed in"
 const val SIGN_IN_UNCHECKED: String = "sign-in not checked"
 const val ADAPTER_NOT_STARTED: String = "the adapter did not start"
+const val DID_NOT_ANSWER_AS_AGENT: String = "did not answer as an agent does"
 
 /**
  * What the row says of the sign-in: one of three phrases, or that the adapter did not start. Never a name, and
@@ -117,6 +118,7 @@ const val ADAPTER_NOT_STARTED: String = "the adapter did not start"
 fun signInPhrase(state: AgentState?): String? = when {
   state == null -> null
   !state.found -> ADAPTER_NOT_STARTED
+  j3.agents.handshakeFailed(state) -> DID_NOT_ANSWER_AS_AGENT
   state.signedIn == true -> SIGNED_IN
   state.signedIn == false -> NOT_SIGNED_IN
   else -> SIGN_IN_UNCHECKED
@@ -137,7 +139,7 @@ fun agentRowFacts(cli: CliInfo?, state: AgentState?, home: String): AgentRowFact
   if (path == null) return AgentRowFacts("Not found on PATH", null, listOf(AgentButton.LOCATE, AgentButton.INSTALL))
   if (cli.located && programProblem(path) != null) return AgentRowFacts("Not found at ${shortPath(path, home)}", null, listOf(AgentButton.LOCATE, AgentButton.INSTALL))
   val line = listOfNotNull(cli.version?.takeIf { VERSION.matches(it) }, shortPath(path, home), signInPhrase(state)).joinToString(" · ")
-  val status = if (state != null && !state.found) null else if (state?.signedIn == false) AgentDot.ATTENTION else AgentDot.READY
+  val status = if (state != null && (!state.found || j3.agents.handshakeFailed(state))) null else if (state?.signedIn == false) AgentDot.ATTENTION else AgentDot.READY
   return AgentRowFacts(line, status, listOf(AgentButton.CONFIGURE))
 }
 

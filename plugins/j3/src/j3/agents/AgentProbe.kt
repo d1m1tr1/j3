@@ -34,6 +34,16 @@ fun agentStateLine(state: AgentState): String {
 
 const val SIGN_IN_NOT_CHECKED = "sign-in not checked"
 
+/** Whether [state] is of a program that is there and did not answer the handshake as an agent does. */
+fun handshakeFailed(state: AgentState): Boolean =
+  state.found && (state.detail in HANDSHAKE_FAILURES || state.detail.startsWith(EXITED_BEFORE) || state.detail.startsWith(ANSWERED_ERROR))
+
+private const val DID_NOT_ANSWER = "did not answer in time"
+private const val STOPPED_ANSWERING = "stopped answering"
+private const val EXITED_BEFORE = "exited before it answered"
+private const val ANSWERED_ERROR = "answered with an error"
+private val HANDSHAKE_FAILURES = setOf(DID_NOT_ANSWER, STOPPED_ANSWERING, "did not answer as an agent does")
+
 const val FETCH_LIMIT_MS: Long = 300_000
 
 /** How the state of an agent is found out. */
@@ -253,11 +263,11 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       fun left() = ((until - System.nanoTime()) / 1_000_000).coerceAtLeast(1)
       val message = withTimeoutOrNull(left()) { Result.success(answer.await()) }?.getOrNull()
       if (message == null) {
-        if (!answer.isCompleted) return AgentState(true, null, null, "did not answer in time")
+        if (!answer.isCompleted) return AgentState(true, null, null, DID_NOT_ANSWER)
         if (tooMuch.get()) return AgentState(true, null, null, NOT_AN_AGENT)
         // The program stopped talking: its exit code tells how, when it comes at once.
         val code = withContext(NonCancellable) { if (process.waitFor(EXIT_NOTICED_MS, TimeUnit.MILLISECONDS)) process.exitValue() else null }
-        return AgentState(true, null, null, if (code == null) "stopped answering" else "exited before it answered (code $code)")
+        return AgentState(true, null, null, if (code == null) STOPPED_ANSWERING else "$EXITED_BEFORE (code $code)")
       }
       // What is left of the time is for the sign-in. Without an answer the agent is there all the same.
       val signIn = withTimeoutOrNull(left()) { status.await() }
@@ -395,7 +405,7 @@ internal fun stateOf(answer: JsonObject, signIn: JsonObject? = null): AgentState
   if (error != null) {
     // The code and not the words: the words are the program's own.
     val code = (error["code"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
-    return AgentState(true, null, null, "answered with an error" + if (code == null) "" else " (code $code)")
+    return AgentState(true, null, null, ANSWERED_ERROR + if (code == null) "" else " (code $code)")
   }
   val result = answer["result"] as? JsonObject
   if (result == null || "protocolVersion" !in result) return AgentState(true, null, null, NOT_AN_AGENT)
