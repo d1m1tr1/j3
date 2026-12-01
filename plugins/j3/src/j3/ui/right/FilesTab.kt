@@ -86,7 +86,11 @@ internal suspend fun openInEditor(
 /** The column of tabs a tab opens in: one that is there ([window]), or a new one split off to the right of the tab in front. */
 internal class TabColumn(val window: com.intellij.openapi.fileEditor.impl.EditorWindow?)
 
-/** How [openPlaced] ended: nothing opened because the file is not one of the folder ([REFUSED]) or is not wanted any more ([NOT_WANTED]); a tab opened, at the place asked for ([OPENED]) or, that place not being in its text, at its top ([AT_TOP]). */
+/**
+ * How [openPlaced] ended: nothing opened because the file is not one of the folder ([REFUSED]) or is not wanted any
+ * more ([NOT_WANTED]); a tab opened, at the place asked for or left where the user put it meanwhile ([OPENED]); or,
+ * that place not being in its text, left where it was ([AT_TOP]: a tab that just opened is at its top).
+ */
 internal enum class Placed { REFUSED, NOT_WANTED, OPENED, AT_TOP }
 
 /**
@@ -94,8 +98,9 @@ internal enum class Placed { REFUSED, NOT_WANTED, OPENED, AT_TOP }
  * as the last thing before the tab opens: false opens nothing ([Placed.REFUSED]). [stillWanted] is asked on the UI
  * thread right before the opening and reads only what is kept in memory. [place] finds the line to show, counted
  * from 1, in the text the tab holds once it is open, off the UI thread: the place is looked for in what is shown,
- * not in what was read before; null from it, or a text that changed meanwhile, leaves the tab at its top
- * ([Placed.AT_TOP]). Call on the UI thread.
+ * not in what was read before; null from it, or a text that changed under every look, moves nothing
+ * ([Placed.AT_TOP]), and a caret the user moved or a text the user typed in since the tab opened is never moved
+ * ([findPlace]). Call on the UI thread.
  */
 internal suspend fun openPlaced(
   project: Project, folder: String, path: String, preview: Boolean = false, editable: Boolean = false, owner: j3.ui.files.Owner? = null,
@@ -124,30 +129,51 @@ internal suspend fun openPlaced(
     else -> manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
   }
   val editor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor
-  fun show(at: Int) {
-    editor?.caretModel?.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(at, 0))
-    editor?.scrollingModel?.scrollToCaret(com.intellij.openapi.editor.ScrollType.CENTER)
-  }
-  if (line != null && editor != null) j3.nav.caretLineFor(line, editor.document.lineCount)?.let(::show)
   // A file that was in the tab of a click and is now opened to stay keeps its tab.
   if (!preview) (manager.getComposite(file) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
-  if (place == null || editor == null) return Placed.OPENED
-  // The place is found in the text the tab shows, which may be newer than what was read to find the file.
-  val document = editor.document
-  var at: Int? = null
-  // A text that changed while the place was looked for is looked at again, a few times: a tab that just opened may
-  // take its file's newer text from the disk in that moment, and the place is in that text, not gone from it.
-  for (look in 1..PLACE_LOOKS) {
-    val stamp = document.modificationStamp
-    val text = document.immutableCharSequence.toString()
-    val found = withContext(Dispatchers.Default) { place(text) }
-    if (editor.isDisposed) return Placed.NOT_WANTED
-    if (document.modificationStamp != stamp) continue
-    at = j3.nav.caretLineFor(found, document.lineCount)
-    break
+  if (editor == null) return Placed.OPENED
+  // What the user does in the tab from here on: a caret they moved and a text they typed in are theirs, and stay.
+  var ours = false
+  var touched = false
+  fun seen() {
+    val input = com.intellij.ide.IdeEventQueue.getInstance().trueCurrentEvent is java.awt.event.InputEvent
+    val external = com.intellij.psi.ExternalChangeActionUtil.isExternalChangeInProgress() || com.intellij.psi.ExternalChangeActionUtil.isExternalDocumentChangeInProgress()
+    if (userTouched(input, external, ours)) touched = true
   }
-  show(at ?: 0)
-  return if (at == null) Placed.AT_TOP else Placed.OPENED
+  val watch = com.intellij.openapi.util.Disposer.newDisposable("j3 place of a tab")
+  val document = editor.document
+  try {
+    editor.caretModel.addCaretListener(object : com.intellij.openapi.editor.event.CaretListener {
+      override fun caretPositionChanged(event: com.intellij.openapi.editor.event.CaretEvent) = seen()
+    }, watch)
+    document.addDocumentListener(object : com.intellij.openapi.editor.event.DocumentListener {
+      override fun documentChanged(event: com.intellij.openapi.editor.event.DocumentEvent) = seen()
+    }, watch)
+    fun show(at: Int) {
+      ours = true
+      try {
+        editor.caretModel.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(at, 0))
+        editor.scrollingModel.scrollToCaret(com.intellij.openapi.editor.ScrollType.CENTER)
+      }
+      finally {
+        ours = false
+      }
+    }
+    if (line != null) j3.nav.caretLineFor(line, document.lineCount)?.let(::show)
+    if (place == null) return Placed.OPENED
+    // The place is found in the text the tab shows, which may be newer than what was read to find the file.
+    val tab = TabText({ document.modificationStamp }, { document.immutableCharSequence.toString() }, { touched }, { editor.isDisposed })
+    return when (val found = findPlace(tab, PLACE_LOOKS) { text -> withContext(Dispatchers.Default) { place(text) } }) {
+      is PlaceFound.Put -> j3.nav.caretLineFor(found.line, document.lineCount)?.let { show(it); Placed.OPENED } ?: Placed.AT_TOP
+      // The user is at work in the tab: it is theirs, and nothing is said of a place.
+      PlaceFound.Touched -> Placed.OPENED
+      PlaceFound.NotFound -> Placed.AT_TOP
+      PlaceFound.Gone -> Placed.NOT_WANTED
+    }
+  }
+  finally {
+    com.intellij.openapi.util.Disposer.dispose(watch)
+  }
 }
 
 /** How often the place of a tab is looked for in its text when the text changed under the look. */
