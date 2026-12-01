@@ -809,8 +809,11 @@ internal class ThreadsController(private val project: Project, private val scope
       val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
       val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
       val branch = source.branch?.takeIf { runCatching { WorktreeManager().branchExists(folder, it) }.getOrDefault(false) }
-      // On this branch, and the branch is gone: no thread is made on another one in its name.
-      if (!continues && branch == null) return@launch
+      // On this branch, and the branch is gone: no thread is made on another one in its name, and the list's bar says why.
+      if (!continues && branch == null) {
+        source.branch?.let { bars.say(branchGoneBar(source.id, it)) }
+        return@launch
+      }
       val created = sessions.store.create(
         folder, defaults.agentId, defaults.modelId, "New thread", wantsWorktree = branch != null,
         effortId = defaults.effortId, permissionMode = defaults.permissionMode, baseBranch = branch,

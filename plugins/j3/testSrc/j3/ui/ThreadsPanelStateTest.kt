@@ -557,6 +557,16 @@ class ThreadsPanelStateTest {
   // --- undo after settling --------------------------------------------------------------------------------------------
 
   @Test
+  fun `a thread asked for on a branch that is gone - the bar says so, and offers no undo`() {
+    assertEquals(SettleBar("A", "Branch j3/draft-links is no longer there.", canUndo = false), branchGoneBar("A", "j3/draft-links"))
+    val long = "j3/" + "x".repeat(200)
+    assertEquals("Branch j3/" + "x".repeat(37) + "\u2026 is no longer there.", branchGoneBar("A", long).text)
+    assertEquals("Branch $long is no longer there.", branchGoneBar("A", long).full)
+    // A name is one line of plain text in the bar, whatever a ref can hold.
+    assertEquals("Branch a b is no longer there.", branchGoneBar("A", "a\nb").text)
+  }
+
+  @Test
   fun `settling offers undo`() {
     assertEquals(SettleBar("A", "Settled \u201cReserve package name\u201d", canUndo = true), settleBar("A", "Reserve package name", worktreeRemoved = false))
   }
@@ -646,6 +656,24 @@ class ThreadsPanelStateTest {
       assertEquals(newer, bars.bar.value)
       cleanedAfterSettle(bars, second, "B", "Second", removed = true, stillSettled = true)
       assertEquals(settleBar("B", "Second", worktreeRemoved = true), bars.bar.value)
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `a line the bar only says is no settling - news of the thread's settling still comes after it`() {
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val bars = SettleBars(scope, 60_000)
+      val settlement = bars.show(settleBar("A", "First", worktreeRemoved = false))
+      val gone = branchGoneBar("A", "j3/first")
+      bars.say(gone)
+      assertEquals(gone, bars.bar.value)
+      val removed = settleBar("A", "First", worktreeRemoved = true)
+      bars.showLater(removed, settlement)
+      assertEquals(removed, bars.bar.value)
     }
     finally {
       scope.cancel()

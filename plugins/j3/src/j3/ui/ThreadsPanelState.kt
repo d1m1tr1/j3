@@ -467,6 +467,14 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: S
   return SettleBar(threadId, "Settled \u201c$shown\u201d$worktree", canUndo = !worktreeRemoved, full = "Settled \u201c$title\u201d$worktree")
 }
 
+/** The bar after `New Thread on This Branch` for a thread whose [branch] is gone: it says so, and nothing was made. */
+fun branchGoneBar(threadId: String, branch: String): SettleBar {
+  // A branch's name is the repository's own text: one line of it, and cut in the bar.
+  val name = j3.git.lineOf(branch.take(4_000), 1_000)
+  val shown = if (name.length > 40) name.take(40).trimEnd() + "\u2026" else name
+  return SettleBar(threadId, "Branch $shown is no longer there.", canUndo = false, full = "Branch $name is no longer there.")
+}
+
 /**
  * The bar after news of a settling that came some time after it, [update]. The news is shown while the bar is still
  * of that thread, or gone. A bar of a thread that was settled meanwhile stays: its Undo is the newer offer.
@@ -504,6 +512,9 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
     }
     return settlement
   }
+
+  /** Shows a bar that only says something, for as long as any bar: it is no settling, and the news of one still comes after it. */
+  fun say(bar: SettleBar) = put { bar }
 
   /**
    * News of the settling [settlement] of a thread that comes some time after it: see [barAfter]. News of a settling
