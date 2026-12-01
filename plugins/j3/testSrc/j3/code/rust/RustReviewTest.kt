@@ -320,4 +320,24 @@ class RustReviewTest {
     assertTrue(steps <= RUST_STEPS_MAX + 8, "$steps steps")
     assertTrue(found == Resolution.Nothing || found !is Resolution.Exact, "$found")
   }
+
+  // ---- Codex on 852b9b5aab
+
+  @Test
+  fun `R1 Codex - a glob under cfg in an inner block leaves an outer block's named use of a macro uncertain`() {
+    val text = "#[macro_export]\nmacro_rules! original { () => {} }\nfn f() {\n    use crate::original as ping;\n    {\n        #[cfg(feature = \"x\")]\n        use external::*;\n        ping!();\n    }\n}\n"
+    assertTrue(click(mapOf("src/lib.rs" to text), "src/lib.rs", "ping!();", "ping") !is Resolution.Exact)
+    // The named use in the same block as the glob wins over it, as a named import beats a glob.
+    val same = "#[macro_export]\nmacro_rules! original { () => {} }\nfn f() {\n    #[cfg(feature = \"x\")]\n    use external::*;\n    use crate::original as ping;\n    ping!();\n}\n"
+    assertEquals(2, exactLine(click(mapOf("src/lib.rs" to same), "src/lib.rs", "ping!();", "ping")))
+  }
+
+  @Test
+  fun `R2 Codex - every inherent impl looked at for a member is a step`() {
+    val text = "struct B;\nimpl B { fn pick(&self) {} }\n" + "impl B {}\n".repeat(6_000) + "fn f(b: B) { b.pick(); }\n"
+    val (found, steps) = counting(mapOf("src/lib.rs" to text), "src/lib.rs", "b.pick(); }", "pick")
+    assertTrue(steps <= RUST_STEPS_MAX + 8, "$steps steps")
+    assertTrue(steps >= 12_000, "both looks at the impls are counted: $steps")
+    assertTrue(found == Resolution.Nothing || found !is Resolution.Exact || steps > 12_000, "$found")
+  }
 }

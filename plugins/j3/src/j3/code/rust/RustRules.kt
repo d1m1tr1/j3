@@ -978,14 +978,15 @@ private class RustContext(
   /** A path's first name written in [mod]: a block's own names first (at [at] in this file), then the module's, a crate, the prelude. */
   private fun name(name: String, mod: Mod, at: Int, ns: Int, depth: Int): Found {
     if (at >= 0 && mod.file === here && ns == NS_MACRO) {
-      // A macro's name is brought into a block only by a `use`.
-      blockImport(name, at)?.let { decl ->
+      // A macro's name is brought into a block only by a `use`. A glob under a build condition in a block inside the
+      // one of the named `use` (or with none) may bring another of that name: the call is a list (R.1).
+      val named = blockImport(name, at)
+      if (conditionalBlockGlob(at, inside = named?.scope)) return Found.UNSURE
+      named?.let { decl ->
         // Under a build condition it may not be there at all.
         if (decl.labels == CONDITIONAL) return Found.UNSURE
         return resolvePath(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), -1, NS_MACRO, depth + 1)
       }
-      // A glob of a block under a build condition may bring a macro of this name, or not: the call is a list (R.1).
-      if (conditionalBlockGlob(at)) return Found.UNSURE
     }
     if (at >= 0 && mod.file === here && ns != NS_MACRO) {
       local(name, at)?.let { return it }
@@ -1014,9 +1015,14 @@ private class RustContext(
     }
   }
 
-  /** Whether a block around [at] has a glob `use` under a build condition: it may bring any name, a macro's too. */
-  private fun conditionalBlockGlob(at: Int): Boolean = symbols.decls.any {
-    it.name == "*" && it.kind == SymbolKind.IMPORT && it.labels == CONDITIONAL && it.scope?.contains(at) == true && it.type?.startsWith(USE_OF) == true
+  /**
+   * Whether a block around [at] has a glob `use` under a build condition: it may bring any name, a macro's too. With
+   * [inside], only a block strictly inside that one counts: a named `use` beats a glob of its own block or of one around it.
+   */
+  private fun conditionalBlockGlob(at: Int, inside: IntRange? = null): Boolean = symbols.decls.any {
+    val scope = it.scope
+    it.name == "*" && it.kind == SymbolKind.IMPORT && it.labels == CONDITIONAL && scope != null && at in scope && it.type?.startsWith(USE_OF) == true &&
+    (inside == null || (scope.last - scope.first < inside.last - inside.first && scope.first >= inside.first && scope.last <= inside.last))
   }
 
   /** The innermost `use` of a block around [at] that brings [name]. */
@@ -1296,7 +1302,8 @@ private class RustContext(
     val ofTraits = ArrayList<Ref>()
     val traits = ArrayList<Triple<RFile, Decl, Boolean>>()
     for ((file, impl) in impls) {
-      if (spent) return Found.UNSURE
+      // Every impl looked at here is a step too (Codex on 852b9b5aab).
+      if (!take()) return Found.UNSURE
       val defined = (shared.membersAt(file)[impl.start] ?: emptyList()).filter { it.name == name && it.owner == impl.name && fits(it, role) }
       val trait = rustMeta(impl).trait
       for (member in defined) (if (trait == null) inherent else ofTraits) += ItemRef(target(file, member), file)
