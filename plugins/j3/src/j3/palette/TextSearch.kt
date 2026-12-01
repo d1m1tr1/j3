@@ -56,9 +56,7 @@ private fun blank(c: Char): Boolean = c <= ' ' || c == '\u007f' || c.isWhitespac
  * for what a path or a file holds.
  */
 fun searchText(folder: Path, paths: List<String>, query: String, limits: TextLimits = TextLimits(), nowMs: () -> Long, goOn: () -> Boolean): TextFound {
-  val asked = if (query.length > 4 * QUERY_MAX) "" else query.trim()
-  if (asked.length < 3 || asked.length > QUERY_MAX || asked.any { it == '\n' || it == '\r' }) return TextFound(emptyList(), false)
-  val needle = CharArray(asked.length) { folded(asked[it]) }
+  if (askedOf(query) == null) return TextFound(emptyList(), false)
   val real = try {
     folder.toRealPath()
   }
@@ -68,42 +66,85 @@ fun searchText(folder: Path, paths: List<String>, query: String, limits: TextLim
   catch (_: SecurityException) {
     return TextFound(emptyList(), false)
   }
+  // The folder's own reader: it opens folder after folder from the root and passes through no link, so a folder
+  // swapped for a link between a look and the read leads nowhere. It reads nothing over the size it is given.
+  val reader = DiskReader(real, emptyList(), IndexLimits(maxFileBytes = maxOf(fileMaxOf(limits), 0)))
+  val sizeOf = { path: String ->
+    try {
+      val facts = Files.readAttributes(real.resolve(path), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      if (facts.isRegularFile) facts.size() else null
+    }
+    catch (_: IOException) {
+      null
+    }
+    catch (_: InvalidPathException) {
+      null
+    }
+    catch (_: SecurityException) {
+      null
+    }
+  }
+  return searchTextIn(paths, query, limits, nowMs, goOn, sizeOf) { reader.read(it) }
+}
+
+/** How many bytes [text] takes as UTF-8. */
+private fun utf8Bytes(text: String): Long {
+  var bytes = 0L
+  var i = 0
+  val n = text.length
+  while (i < n) {
+    val c = text[i]
+    if (c.code < 0x80) bytes += 1
+    else if (c.code < 0x800) bytes += 2
+    else if (c.isHighSurrogate() && i + 1 < n && text[i + 1].isLowSurrogate()) {
+      bytes += 4
+      i++
+    }
+    else bytes += 3
+    i++
+  }
+  return bytes
+}
+
+/** The query as it is searched: trimmed; null for one under 3 characters, too long, or with a line break in it. */
+private fun askedOf(query: String): String? {
+  val asked = if (query.length > 4 * QUERY_MAX) "" else query.trim()
+  return if (asked.length < 3 || asked.length > QUERY_MAX || asked.any { it == '\n' || it == '\r' }) null else asked
+}
+
+private fun fileMaxOf(limits: TextLimits): Long = minOf(limits.maxFileBytes, FILE_MAX)
+
+/**
+ * [searchText] over what [sizeOf] and [read] give for a path: the size in bytes of the regular file it names (null
+ * for anything else), and its text when it could be read within the file limit (null otherwise).
+ */
+internal fun searchTextIn(paths: List<String>, query: String, limits: TextLimits, nowMs: () -> Long, goOn: () -> Boolean, sizeOf: (String) -> Long?, read: (String) -> String?): TextFound {
+  val asked = askedOf(query) ?: return TextFound(emptyList(), false)
+  val needle = CharArray(asked.length) { folded(asked[it]) }
   val hits = ArrayList<TextHit>()
   val began = nowMs()
   var files = 0
   var total = 0L
   val shown = maxOf(limits.maxLineChars, 1)
-  // The folder's own reader: it opens folder after folder from the root and passes through no link, so a folder
-  // swapped for a link between a look and the read leads nowhere. It reads nothing over the size it is given.
-  val fileMax = minOf(limits.maxFileBytes, FILE_MAX)
-  if (limits.maxPerFile <= 0 || fileMax < 0) return TextFound(emptyList(), false)
-  val reader = DiskReader(real, emptyList(), IndexLimits(maxFileBytes = fileMax))
+  val fileMax = fileMaxOf(limits)
+  if (limits.maxPerFile <= 0 || fileMax < 0) return TextFound(hits, false)
   for (path in paths) {
     if (!goOn()) return TextFound(hits, false)
     if (nowMs() - began > limits.maxMs) return TextFound(hits, true)
     // A path as the listing writes it: no `..`, no `.`, nothing from the top.
     if (path.isEmpty() || path.length > PATH_MAX || !safeRelative(path)) continue
-    val size = try {
-      val facts = Files.readAttributes(real.resolve(path), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-      if (!facts.isRegularFile) continue
-      facts.size()
-    }
-    catch (_: IOException) {
-      continue
-    }
-    catch (_: InvalidPathException) {
-      continue
-    }
-    catch (_: SecurityException) {
-      continue
-    }
+    val size = sizeOf(path) ?: continue
     if (size > fileMax) continue
     // Another file is there to read: at a limit, this is where the search says it stopped.
     if (files >= limits.maxFiles || total + size > limits.maxTotalBytes) return TextFound(hits, true)
     files++
-    val text = reader.read(path)
-    // What was read counts, whether it is searched or not.
-    total += maxOf(size, (text?.length ?: 0).toLong())
+    val text = read(path)
+    // What was read counts, whether it is searched or not, and in bytes: a file can have grown since it was looked
+    // at. Of a text, the bytes it is written in (never more than the reader reads of one file: a byte that was no
+    // text became a character of three). Of a file the reader gave up: what was seen when it is still as it was
+    // (the reader passes through no link and read nothing of it, or no more than that); all the reader takes of one
+    // file when it changed or went meanwhile, since how much was taken is then not known.
+    total += maxOf(size, if (text != null) minOf(utf8Bytes(text), fileMax) else if (sizeOf(path) == size) size else fileMax + 1)
     if (!goOn()) return TextFound(hits, false)
     if (text == null) continue
     var zero = false

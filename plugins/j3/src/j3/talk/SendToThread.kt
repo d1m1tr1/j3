@@ -2,7 +2,10 @@ package j3.talk
 
 import j3.git.lineOf
 import j3.git.quoted
+import j3.threads.J3Thread
+import j3.threads.ThreadState
 import j3.threads.TranscriptItem
+import j3.threads.TurnOutcome
 
 /*
  * What one thread hands to another by the user's hand: a quote for the other thread's message box. Nothing here
@@ -56,7 +59,11 @@ fun lastAnswer(given: List<TranscriptItem>): String? {
       break
     }
   }
-  if (start < 0) return null
+  return if (start < 0) null else answerAfter(items, start)
+}
+
+/** All the agent said in the turn that the message at [start] of [items] began, as [lastAnswer] gives it. */
+private fun answerAfter(items: List<TranscriptItem>, start: Int): String? {
   val out = StringBuilder()
   for (k in start + 1 until items.size) {
     val item = items[k]
@@ -77,4 +84,57 @@ fun lastAnswer(given: List<TranscriptItem>): String? {
     }
   }
   return out.toString().ifEmpty { null }
+}
+
+/** One row of the `Send to thread…` list: a thread ([threadId]; null for the last row, a new thread), its [title] and the word of its state ([line]). */
+data class Target(val threadId: String?, val title: String, val line: String)
+
+const val NEW_THREAD_TARGET: String = "New thread…"
+
+private const val TARGETS_MAX = 200
+
+private fun stateWord(thread: J3Thread): String = when (thread.state) {
+  ThreadState.WORKING -> "working"
+  ThreadState.WAITING -> "waiting"
+  ThreadState.SETTLED -> "settled"
+  ThreadState.IDLE -> when (thread.outcome) {
+    TurnOutcome.DONE -> "done"
+    TurnOutcome.FAILED -> "failed"
+    TurnOutcome.STOPPED -> "stopped"
+    TurnOutcome.LIMITED -> "limit reached"
+    null -> "idle"
+  }
+}
+
+/**
+ * Where a piece of the thread [self] can be sent by the user's hand: the threads of the same project that are not
+ * settled or [archived] and not [self], newest first (at most 200), then `New thread…`. Threads of other projects
+ * are not listed.
+ */
+fun sendTargets(threads: List<J3Thread>, self: J3Thread, archived: (J3Thread) -> Boolean = { false }): List<Target> =
+  threads.asSequence()
+    .filter { it.id != self.id && it.projectPath == self.projectPath && it.state != ThreadState.SETTLED && !archived(it) }
+    .sortedByDescending { it.updatedAt }.take(TARGETS_MAX)
+    .map { Target(it.id, lineOf(it.title.take(4 * TITLE_SHOWN), TITLE_SHOWN), stateWord(it)) }.toList() + Target(null, NEW_THREAD_TARGET, "")
+
+/** A question the user sent from thread [from] to thread [to], which had [sinceTurn] turns then: the question is its next one. */
+data class Asked(val from: String, val to: String, val sinceTurn: Int)
+
+/**
+ * What `Send answer back` offers for [asked]: all the other thread's agent said in the turn the question began,
+ * once that turn ended ([toItems] is that thread's transcript). Null while that turn runs or was not begun, when
+ * it ended without words, with nothing asked, and for a thread that is gone ([toItems] null; `goneNotice` has its
+ * line). A later turn is never offered in its place.
+ */
+fun answerOffer(asked: Asked?, toItems: List<TranscriptItem>?): String? {
+  if (asked == null || toItems == null) return null
+  val items = if (toItems is RandomAccess) toItems else ArrayList(toItems)
+  val wanted = maxOf(asked.sinceTurn, 0).toLong() + 1
+  var turn = 0L
+  for (k in items.indices) {
+    val item = items[k]
+    if (item !is TranscriptItem.UserMessage || item.steer) continue
+    if (++turn == wanted) return if (item.seconds == null) null else answerAfter(items, k)
+  }
+  return null
 }

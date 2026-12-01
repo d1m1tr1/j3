@@ -165,4 +165,44 @@ class TextSearchTest {
     val counted = search(root, zero + a, "needle", TextLimits(maxTotalBytes = 2_500))
     assertEquals(TextFound(emptyList(), true), counted)
   }
+
+  @Test
+  fun `Codex on N7 - a file that grew between the look and the read counts for the bytes that were read`() {
+    val limits = TextLimits(maxTotalBytes = 5_000)
+    fun run(sizes: (String, Int) -> Long?, texts: Map<String, String?>, limits: TextLimits): Pair<TextFound, List<String>> {
+      val read = ArrayList<String>()
+      val asked = HashMap<String, Int>()
+      val found = searchTextIn(listOf("a.txt", "b.txt"), "needle", limits, { 0 }, { true }, { path -> sizes(path, asked.merge(path, 1, Int::plus)!!) }) { path -> read += path; texts[path] }
+      return found to read
+    }
+    // Ten bytes at the look, 9,007 at the read: characters of three bytes each are not one byte each.
+    val grown = run({ _, _ -> 10 }, mapOf("a.txt" to "\u20ac".repeat(3_000) + " needle", "b.txt" to "needle b"), limits)
+    assertEquals(listOf("a.txt"), grown.second, "the second file is over what may be read in all")
+    assertEquals(listOf("a.txt"), grown.first.hits.map { it.path })
+    assertTrue(grown.first.stoppedEarly)
+    // Grown past the file limit: the reader read up to the limit and one byte before it gave the file up.
+    val over = run({ path, time -> if (path == "a.txt" && time > 1) 2_000_000 else 10 }, mapOf("a.txt" to null, "b.txt" to "needle b"), TextLimits(maxTotalBytes = 1_000_000))
+    assertEquals(TextFound(emptyList(), true), over.first)
+    assertEquals(listOf("a.txt"), over.second)
+    // A file that changed or went between the look and the read: how much the reader took is not known, so it counts for all the reader takes of one file.
+    val gone = run({ path, time -> if (path == "a.txt" && time > 1) null else 1 }, mapOf("a.txt" to null, "b.txt" to "needle b"), TextLimits(maxFileBytes = 100, maxTotalBytes = 100))
+    assertEquals(TextFound(emptyList(), true), gone.first)
+    assertEquals(listOf("a.txt"), gone.second)
+    val shrunk = run({ path, time -> if (path == "a.txt" && time > 1) 0 else 1 }, mapOf("a.txt" to null, "b.txt" to "needle b"), TextLimits(maxFileBytes = 100, maxTotalBytes = 100))
+    assertEquals(listOf("a.txt"), shrunk.second)
+    // A file the reader does not read (behind a linked folder) and that is as it was counts as it was seen.
+    val passed = run({ _, _ -> 10 }, mapOf("a.txt" to null, "b.txt" to "needle b"), limits)
+    assertEquals(listOf("b.txt"), passed.first.hits.map { it.path })
+    assertFalse(passed.first.stoppedEarly)
+    val same = run({ _, _ -> 4_000 }, mapOf("a.txt" to "x".repeat(3_990) + " needle a", "b.txt" to "needle b"), TextLimits(maxTotalBytes = 8_000))
+    assertEquals(listOf("a.txt", "b.txt"), same.first.hits.map { it.path })
+    assertFalse(same.first.stoppedEarly)
+    // Bytes that were no text became a character of three bytes each: a file is never counted for more than the reader reads of one.
+    val bad = run({ _, _ -> 1_000 }, mapOf("a.txt" to "\ufffd".repeat(1_000), "b.txt" to "needle b"), TextLimits(maxFileBytes = 1_000, maxTotalBytes = 2_500))
+    assertEquals(listOf("b.txt"), bad.first.hits.map { it.path })
+    assertFalse(bad.first.stoppedEarly)
+    val pair = run({ _, _ -> 1 }, mapOf("a.txt" to "\ud83d\ude00".repeat(1_000) + "\ud83d", "b.txt" to "needle b"), TextLimits(maxTotalBytes = 4_004))
+    assertEquals(listOf("a.txt", "b.txt"), pair.second, "a character of two places is four bytes, half a one three")
+    assertTrue(run({ _, _ -> 1 }, mapOf("a.txt" to "\ud83d\ude00".repeat(1_000) + "\ud83d", "b.txt" to "needle b"), TextLimits(maxTotalBytes = 4_003)).first.stoppedEarly)
+  }
 }

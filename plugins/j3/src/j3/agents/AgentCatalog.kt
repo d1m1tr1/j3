@@ -1,0 +1,255 @@
+package j3.agents
+
+import j3.git.lineOf
+import j3.settings.AgentMark
+import j3.settings.CustomAgent
+import j3.settings.SIGNED_IN
+import j3.settings.SIGN_IN_UNCHECKED
+import j3.settings.installPage
+
+/*
+ * The agents j3 knows by name, and what a row of Settings › Agents says of each: the pure parts. j3 installs none
+ * of them and starts one only to ask whether it is an agent. An entry has a command only when the vendor's own
+ * documentation names it: the page and the day it was read stand beside it. An agent whose command j3 could not
+ * read there is a row without a command, never a guess.
+ *
+ * A row says `signed in`, never as whom, and nothing a program printed but a version.
+ */
+
+/**
+ * One agent of the catalogue. [mark] and [colour] (`0xRRGGBB`) are j3's own letter mark: no vendor's logo.
+ * [commands] are the ways to start the agent speaking ACP on its standard input and output, each an argv whose
+ * first word is looked for on `PATH`; empty when none is confirmed. [loginCommand] is the argv of the vendor's
+ * sign-in, run in a terminal the user sees; null when none is confirmed. [docsSource] is the vendor's page the
+ * commands were read from on [checkedOn]. [installUrl] is the vendor's page on installing; empty when none was
+ * read. [minVersion] is the oldest version that will do, when a vendor's page names one. A [builtIn] agent is
+ * started by j3's own definition and has no command here.
+ */
+data class AgentCatalogEntry(
+  val id: String, val name: String, val mark: String, val colour: Int, val commands: List<List<String>>, val loginCommand: List<String>?,
+  val installUrl: String, val docsSource: String, val checkedOn: String, val minVersion: String?, val builtIn: Boolean = false,
+)
+
+private const val CHECKED = "2026-12-01"
+
+/**
+ * The catalogue, in the order of the pickers. Each command was read on 2026-12-01 on the page beside it:
+ * - OpenCode: "`opencode acp` runs OpenCode as an Agent Client Protocol agent"; "Sign in from a terminal before
+ *   you start the ACP client: `opencode auth login`".
+ * - Gemini CLI: "To start Gemini CLI in ACP mode, use the `--acp` flag: `gemini --acp`". No sign-in command is
+ *   named there.
+ * - GitHub Copilot CLI: "`copilot --acp --stdio`" (stdio "the recommended setup for IDE integration"; "in public
+ *   preview and subject to change"). Its sign-in is the `/login` command inside the program: no argv.
+ * - Grok Build: "`grok agent stdio`" "runs Grok as an ACP agent over JSON-RPC on stdin/stdout"; "Run `grok login`
+ *   first". The page is xAI's: docs.x.ai sends its readers there.
+ * - Antigravity: "`agy acp [flags]`", registered as command `agy` with the argument `acp`; "Sign in once with an
+ *   interactive `agy` session, or run `agy acp --login`".
+ * - Cursor: no command. Every page of its documentation that was asked for on that day answered with a redirect
+ *   to another vendor's pages, so nothing could be read from Cursor itself.
+ * No page names a version that is needed.
+ */
+val AGENT_CATALOG: List<AgentCatalogEntry> = listOf(
+  AgentCatalogEntry("claude", "Claude", "C", 0xE08855, emptyList(), null, installPage("claude").orEmpty(), "", CHECKED, null, builtIn = true),
+  AgentCatalogEntry("codex", "Codex", "X", 0x6B9BFA, emptyList(), null, installPage("codex").orEmpty(), "", CHECKED, null, builtIn = true),
+  AgentCatalogEntry(
+    "opencode", "OpenCode", "O", 0x5FAD65, listOf(listOf("opencode", "acp")), listOf("opencode", "auth", "login"),
+    "https://opencode.ai/docs/", "https://opencode.ai/docs/acp/", CHECKED, null,
+  ),
+  AgentCatalogEntry("cursor", "Cursor", "U", 0xC8CCD4, emptyList(), null, "", "https://cursor.com/docs/cli/acp", CHECKED, null),
+  AgentCatalogEntry(
+    "gemini", "Gemini CLI", "G", 0x4FB3A9, listOf(listOf("gemini", "--acp")), null,
+    "https://github.com/google-gemini/gemini-cli#readme", "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/acp-mode.md", CHECKED, null,
+  ),
+  AgentCatalogEntry(
+    "copilot", "GitHub Copilot CLI", "P", 0xA571E6, listOf(listOf("copilot", "--acp", "--stdio")), null,
+    "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+    "https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server", CHECKED, null,
+  ),
+  AgentCatalogEntry(
+    "grok", "Grok Build", "K", 0xD6AE58, listOf(listOf("grok", "agent", "stdio")), listOf("grok", "login"),
+    "https://docs.grok.com/build/overview", "https://docs.grok.com/build/cli/headless-scripting", CHECKED, null,
+  ),
+  AgentCatalogEntry(
+    "antigravity", "Antigravity", "A", 0xD571B5, listOf(listOf("agy", "acp")), listOf("agy", "acp", "--login"),
+    "https://antigravity.google/docs/install?tab=cli", "https://antigravity.google/docs/cli/acp.md", CHECKED, null,
+  ),
+)
+
+private const val MARK_INK = 0x1E1F22L
+
+/** The letter mark of [entry] as the board draws it: the letter in dark ink on the agent's colour. */
+fun catalogMark(entry: AgentCatalogEntry): AgentMark = AgentMark(entry.mark, entry.colour.toLong(), MARK_INK)
+
+/** What a row of the catalogue is in. */
+sealed interface AgentRowState {
+  /** The program is not on `PATH`. */
+  data object NotInstalled : AgentRowState
+
+  /** The program is there; whether it is signed in was not found out (or it was not asked yet). */
+  data class Found(val version: String?) : AgentRowState
+
+  data object NeedsSignIn : AgentRowState
+
+  data class Ready(val version: String?) : AgentRowState
+
+  data class TooOld(val version: String, val min: String) : AgentRowState
+
+  /** The program is there and did not answer as an agent does. [reason] is for a log's reader; the row does not show it. */
+  data class Failed(val reason: String) : AgentRowState
+
+  /** No command is confirmed for the agent; [checkedOn] is the day the vendor's pages were read. */
+  data class NotSupported(val checkedOn: String) : AgentRowState
+}
+
+private fun version(word: String?): String? = word?.takeIf { it.length <= 40 && VERSION.matches(it) }
+
+/**
+ * The state of [entry]'s row from where its program was found ([path]; null when it was not) and what the
+ * handshake said ([probe]; null while it was not asked). An entry without a command is not supported, wherever a
+ * program of its name lies. A program that is too old says so before anything of the sign-in. Of the version
+ * only a word that is one is kept.
+ */
+fun catalogState(entry: AgentCatalogEntry, path: String?, probe: AgentState?): AgentRowState {
+  if (entry.commands.isEmpty() && !entry.builtIn) return AgentRowState.NotSupported(entry.checkedOn)
+  if (path == null) return AgentRowState.NotInstalled
+  if (probe == null) return AgentRowState.Found(null)
+  if (!probe.found) return AgentRowState.Failed(probe.detail)
+  val version = version(probe.version)
+  val min = entry.minVersion
+  if (version != null && min != null && !versionAtLeast(version, min)) return AgentRowState.TooOld(version, min)
+  return when (probe.signedIn) {
+    true -> AgentRowState.Ready(version)
+    false -> AgentRowState.NeedsSignIn
+    null -> AgentRowState.Found(version)
+  }
+}
+
+private const val VERSION_READ = 64
+private const val PART_DIGITS = 9
+
+/** The numbers a version starts with (`1.0.0-beta.1` → 1, 0, 0; a leading `v` aside); null when it starts with none, or one of them or the whole word is beyond sense. */
+private fun numbers(version: String): List<Long>? {
+  if (version.length > VERSION_READ) return null
+  val text = version.trim().removePrefix("v")
+  val out = ArrayList<Long>()
+  var i = 0
+  while (i < text.length) {
+    val start = i
+    while (i < text.length && text[i] in '0'..'9') i++
+    if (i == start || i - start > PART_DIGITS) return if (i == start && out.isNotEmpty()) out else null
+    out += text.substring(start, i).toLong()
+    if (i < text.length && text[i] == '.') i++ else break
+  }
+  return out.ifEmpty { null }
+}
+
+/**
+ * Whether [version] is [min] or newer: the numbers decide, part by part, a missing part counting as 0; what
+ * follows the numbers (`-beta.1`) is not looked at. False for a version without numbers; true when [min] has none:
+ * nothing is asked for then.
+ */
+fun versionAtLeast(version: String, min: String): Boolean {
+  val wanted = numbers(min) ?: return true
+  val have = numbers(version) ?: return false
+  for (k in 0 until maxOf(wanted.size, have.size)) {
+    val a = have.getOrElse(k) { 0 }
+    val b = wanted.getOrElse(k) { 0 }
+    if (a != b) return a > b
+  }
+  return true
+}
+
+private const val NOT_AN_AGENT = "Did not answer as an agent does"
+
+/**
+ * The words of a row, as the Agents board writes them: `Ready · 2.1.4 · signed in`, `Needs sign-in`, `Too old:
+ * 0.3.1, needs 0.4`, `Not found on PATH`, `Did not answer as an agent does`, `Not supported yet: has no ACP mode ·
+ * checked 2026-12-01`. A program that failed gets that one sentence whatever it said; a version is shown only
+ * when it is a version.
+ */
+fun rowWords(state: AgentRowState): String = when (state) {
+  is AgentRowState.Ready -> listOfNotNull("Ready", version(state.version), SIGNED_IN).joinToString(" · ")
+  is AgentRowState.Found -> listOfNotNull("Found", version(state.version), SIGN_IN_UNCHECKED).joinToString(" · ")
+  AgentRowState.NeedsSignIn -> "Needs sign-in"
+  is AgentRowState.TooOld -> "Too old" + (version(state.version)?.let { ": $it" } ?: "") + (version(state.min)?.let { ", needs $it" } ?: "")
+  AgentRowState.NotInstalled -> "Not found on PATH"
+  is AgentRowState.Failed -> NOT_AN_AGENT
+  is AgentRowState.NotSupported -> "Not supported yet: has no ACP mode · checked " + lineOf(state.checkedOn.take(40), 10)
+}
+
+/** The colour of a row's words: green, amber, dim or red. */
+enum class RowTone { GOOD, ATTENTION, DIM, BAD }
+
+fun rowTone(state: AgentRowState): RowTone = when (state) {
+  is AgentRowState.Ready, is AgentRowState.Found -> RowTone.GOOD
+  AgentRowState.NeedsSignIn, is AgentRowState.TooOld -> RowTone.ATTENTION
+  AgentRowState.NotInstalled, is AgentRowState.NotSupported -> RowTone.DIM
+  is AgentRowState.Failed -> RowTone.BAD
+}
+
+/** What a row offers; a [link] is drawn as a link (it opens the vendor's page), the others as buttons. */
+enum class RowControl(val label: String, val link: Boolean) {
+  CONFIGURE("Configure", false), SIGN_IN("Sign in in terminal", false), UPDATE("How to update", true),
+  LOCATE("Locate…", false), INSTALL("How to install", true), RETRY("Try again", false),
+}
+
+/** The controls of a row in [state]. `Sign in in terminal` only when a sign-in command is confirmed for the agent ([canSignIn]). */
+fun rowControls(state: AgentRowState, canSignIn: Boolean): List<RowControl> = when (state) {
+  is AgentRowState.Ready, is AgentRowState.Found -> listOf(RowControl.CONFIGURE)
+  AgentRowState.NeedsSignIn -> if (canSignIn) listOf(RowControl.SIGN_IN) else emptyList()
+  is AgentRowState.TooOld -> listOf(RowControl.UPDATE)
+  AgentRowState.NotInstalled -> listOf(RowControl.LOCATE, RowControl.INSTALL)
+  is AgentRowState.Failed -> listOf(RowControl.RETRY)
+  is AgentRowState.NotSupported -> emptyList()
+}
+
+const val SHOW_IN_PICKERS: String = "Show in pickers"
+const val MORE_AGENTS: String = "More agents…"
+
+/** Whether [entry]'s row has the `Show in pickers` switch: only an agent that could run. */
+fun hasSwitch(entry: AgentCatalogEntry): Boolean = entry.builtIn || entry.commands.isNotEmpty()
+
+/**
+ * The catalogue's entry that an agent the user added stands for: its command is one of the entry's, word for
+ * word, the program by its file's name. Such an agent is kept and shown once, under the built-in's name. Null for
+ * any other command, one more word included.
+ */
+fun asBuiltIn(custom: CustomAgent, catalog: List<AgentCatalogEntry>): AgentCatalogEntry? {
+  val program = custom.command.firstOrNull()?.substringAfterLast('/') ?: return null
+  if (program.isEmpty()) return null
+  val command = listOf(program) + custom.command.drop(1)
+  return catalog.firstOrNull { entry -> entry.commands.any { it == command } }
+}
+
+private fun runs(state: AgentRowState?): Boolean = state is AgentRowState.Ready || state is AgentRowState.Found
+
+/**
+ * The agents of a picker: those that can run now (ready, or found with the sign-in not checked) and are [shown],
+ * in the catalogue's [order]; and whether `More agents…` is drawn under them: only when an agent exists that is
+ * not in the list.
+ */
+fun pickerAgents(states: Map<String, AgentRowState>, shown: Set<String>, order: List<String>): Pair<List<String>, Boolean> {
+  val ids = order.distinct()
+  val listed = ids.filter { it in shown && runs(states[it]) }
+  return listed to (listed.size < ids.size)
+}
+
+/** What stands beside `More agents…`: `1 needs sign-in`, `2 need sign-in`; null when none does. */
+fun moreAgentsHint(states: Map<String, AgentRowState>): String? = when (val count = states.values.count { it == AgentRowState.NeedsSignIn }) {
+  0 -> null
+  1 -> "1 needs sign-in"
+  else -> "$count need sign-in"
+}
+
+/** The notice in a thread of an agent that cannot take a session up again, after a restart. */
+fun cannotResumeNotice(agent: String): String = lineOf(agent.take(400), 100) + " cannot resume a session; the next message starts a fresh one."
+
+/**
+ * [entry] as an agent j3 can start: its first command, started as an agent the user added is (no shell, the
+ * program looked for on the `PATH` of [env], the modes learned from its session). Null for an entry without a
+ * command and for a built-in agent, which has j3's own definition.
+ */
+fun catalogDefinition(entry: AgentCatalogEntry, env: () -> Map<String, String>): AgentDefinition? {
+  val command = entry.commands.firstOrNull()
+  return if (entry.builtIn || command.isNullOrEmpty()) null else customDefinition(CustomAgent(entry.id, entry.name, command), env)
+}
