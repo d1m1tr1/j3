@@ -216,7 +216,7 @@ internal fun rowMenuPopup(project: Project, reader: ArtifactsReader, row: Artifa
     })
   }
   val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return null
-  return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
+  return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component), icons = true)
 }
 
 private fun showRowMenu(project: Project, reader: ArtifactsReader, row: ArtifactRow, shown: (ArtifactRow) -> Boolean) {

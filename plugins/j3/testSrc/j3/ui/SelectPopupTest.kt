@@ -44,6 +44,10 @@ class SelectPopupTest {
     assertEquals(RowPicture.NONE, rowPicture(multi = false, chosen = true, toggle = true, own = true, ownEmpty = false))
     assertEquals(RowPicture.NONE, rowPicture(multi = false, chosen = false, toggle = false, own = false, ownEmpty = false))
     assertEquals(RowPicture.OWN, rowPicture(multi = false, chosen = false, toggle = false, own = true, ownEmpty = false))
+    // A menu with line icons: each row has its icon, a toggle too; ticks of a list of several still win.
+    assertEquals(RowPicture.LINE, rowPicture(multi = false, chosen = true, toggle = true, own = true, ownEmpty = false, line = true))
+    assertEquals(RowPicture.LINE, rowPicture(multi = false, chosen = false, toggle = false, own = false, ownEmpty = false, line = true))
+    assertEquals(RowPicture.TICK, rowPicture(multi = true, chosen = true, toggle = true, own = false, ownEmpty = false, line = true))
     // Where several rows can be ticked, the tick says which, and the others keep its room.
     assertEquals(RowPicture.TICK, rowPicture(multi = true, chosen = true, toggle = true, own = false, ownEmpty = false))
     assertEquals(RowPicture.TICK_ROOM, rowPicture(multi = true, chosen = false, toggle = true, own = false, ownEmpty = false))

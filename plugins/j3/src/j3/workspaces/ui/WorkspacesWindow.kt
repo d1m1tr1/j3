@@ -1,0 +1,327 @@
+package j3.workspaces.ui
+
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.wm.IdeFrame
+import com.intellij.openapi.wm.WelcomeFrameProvider
+import com.intellij.openapi.wm.WelcomeScreen
+import com.intellij.openapi.wm.WelcomeScreenProvider
+import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
+import com.intellij.util.ui.JBUI
+import j3.ui.J3Palette
+import j3.ui.Shade
+import j3.workspace.J3Workspace
+import j3.workspaces.DEFAULT_ID
+import j3.workspaces.WorkspaceRow
+import j3.workspaces.WorkspacesService
+import j3.workspaces.workingNote
+import j3.workspaces.workspaceRows
+import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Component
+import java.awt.Cursor
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import javax.swing.BorderFactory
+import javax.swing.Box
+import javax.swing.BoxLayout
+import javax.swing.JComponent
+import javax.swing.JFrame
+import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.JRootPane
+import javax.swing.Timer
+
+/*
+ * The Workspaces window (board `Workspaces`, 1): what j3 shows when its last window is closed. It takes the place of
+ * the platform's welcome window: j3 gives the platform's frame of welcome ([WelcomeFrame], found through the
+ * extension point `com.intellij.welcomeFrameProvider`, put first) a screen of its own (`com.intellij.welcomeScreen`).
+ * The platform's `New Project` / `Open` / `Clone Repository` / `Customize` are never shown.
+ */
+
+/** The platform's frame of welcome, which shows j3's screen ([WorkspacesScreenProvider]) in place of its own. */
+internal class WorkspacesFrameProvider : WelcomeFrameProvider {
+  override fun createFrame(): IdeFrame = WelcomeFrame()
+}
+
+internal class WorkspacesScreenProvider : WelcomeScreenProvider {
+  override fun createWelcomeScreen(rootPane: JRootPane): WelcomeScreen = WorkspacesScreen()
+
+  override fun isAvailable(): Boolean = true
+}
+
+private class WorkspacesScreen : WelcomeScreen {
+  private val panel = WorkspacesPanel()
+
+  override fun getWelcomePanel(): JComponent = panel
+
+  override fun setupFrame(frame: JFrame) {
+    frame.size = JBUI.size(760, 520)
+    frame.minimumSize = JBUI.size(520, 360)
+    frame.setLocationRelativeTo(null)
+  }
+
+  override fun dispose() = panel.stop()
+}
+
+private fun shade(of: Shade): Color = com.intellij.ui.JBColor(Color(of.light), Color(of.dark))
+
+/** The window's content: the head with `New Workspace…`, a row for each workspace, and the foot. */
+internal class WorkspacesPanel : JPanel(BorderLayout()) {
+  private val list = JPanel().apply {
+    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+    isOpaque = false
+    border = JBUI.Borders.empty(8)
+  }
+  private val foot = JLabel()
+  private val timer = Timer(2_000) { reload() }
+
+  /** The rows as drawn last; for a dev command. */
+  @Volatile
+  var shown: List<WorkspaceRow> = emptyList()
+    private set
+
+  init {
+    background = shade(J3Palette.panel)
+    val head = JPanel(BorderLayout()).apply {
+      isOpaque = false
+      border = BorderFactory.createCompoundBorder(JBUI.Borders.customLineBottom(shade(J3Palette.line)), JBUI.Borders.empty(12, 16))
+      add(JLabel("Workspaces").apply { font = JBUI.Fonts.label(15f).asBold() }, BorderLayout.CENTER)
+      add(j3.ui.diff.OutlineButton("New Workspace…", main = true).apply { addActionListener { newWorkspace(this) } }, BorderLayout.EAST)
+    }
+    add(head, BorderLayout.NORTH)
+    add(com.intellij.ui.components.JBScrollPane(list).apply {
+      border = null
+      isOpaque = false
+      viewport.isOpaque = false
+    }, BorderLayout.CENTER)
+    add(JPanel(BorderLayout()).apply {
+      isOpaque = false
+      border = BorderFactory.createCompoundBorder(JBUI.Borders.customLineTop(shade(J3Palette.line)), JBUI.Borders.empty(8, 16))
+      add(foot.apply {
+        font = JBUI.Fonts.label(12f)
+        foreground = shade(J3Palette.dim)
+      }, BorderLayout.CENTER)
+      add(iconButton(j3.ui.windows.J3Icons.Settings, "Settings") {
+        com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("ShowSettings")?.let { settings ->
+          com.intellij.openapi.actionSystem.ex.ActionUtil.invokeAction(settings, this, com.intellij.openapi.actionSystem.ActionPlaces.WELCOME_SCREEN, null, null)
+        }
+      }, BorderLayout.EAST)
+    }, BorderLayout.SOUTH)
+    reload()
+    timer.start()
+  }
+
+  fun stop() = timer.stop()
+
+  /** Reads the workspaces and the threads off the UI thread, and draws the rows. */
+  fun reload() {
+    ApplicationManager.getApplication().executeOnPooledThread {
+      val workspaces = WorkspacesService.getInstance().reload()
+      val threads = j3.sessions.ThreadSessions.getInstance().store.list()
+      val open = ProjectManager.getInstance().openProjects.mapNotNull { if (it.isDisposed) null else J3Workspace.workspaceIdOf(it) }.toSet()
+      val rows = workspaceRows(workspaces, threads, open, System.currentTimeMillis(), j3.threads.Scratch::isScratch)
+      val version = com.intellij.openapi.application.ApplicationInfo.getInstance().fullVersion
+      val note = listOfNotNull("j3 $version", workingNote(threads)).joinToString(" · ")
+      ApplicationManager.getApplication().invokeLater({ show(rows, note) }, com.intellij.openapi.application.ModalityState.any())
+    }
+  }
+
+  private fun show(rows: List<WorkspaceRow>, note: String) {
+    foot.text = note
+    if (rows == shown) return
+    shown = rows
+    list.removeAll()
+    for (row in rows) {
+      list.add(RowPanel(row).apply { alignmentX = Component.LEFT_ALIGNMENT })
+      list.add(Box.createVerticalStrut(JBUI.scale(2)))
+    }
+    list.revalidate()
+    list.repaint()
+  }
+
+  private fun newWorkspace(near: JComponent) {
+    val made = NewWorkspaceDialog(null).takeIf { it.showAndGet() }?.made ?: return
+    J3Workspace.openWorkspace(made.id)
+    reload()
+  }
+
+  /** A row: mark, name with `open`, projects, counts, `Open` or `Show`, and `⋮`. */
+  private inner class RowPanel(private val row: WorkspaceRow) : JPanel(BorderLayout(JBUI.scale(12), 0)) {
+    private var hovered = false
+
+    init {
+      isOpaque = false
+      border = JBUI.Borders.empty(10, 12)
+      add(Mark(row.mark, row.name), BorderLayout.WEST)
+      val words = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        isOpaque = false
+        add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+          isOpaque = false
+          alignmentX = Component.LEFT_ALIGNMENT
+          add(JLabel(row.name).apply { font = JBUI.Fonts.label().asBold() })
+          if (row.open) add(JLabel("open").apply {
+            font = JBUI.Fonts.label(11f)
+            foreground = shade(J3Palette.dim)
+            border = BorderFactory.createCompoundBorder(JBUI.Borders.emptyLeft(6), LabelLine(shade(J3Palette.strongLine)))
+          })
+        })
+        add(JLabel(row.projects).apply {
+          foreground = shade(J3Palette.dim)
+          alignmentX = Component.LEFT_ALIGNMENT
+        })
+        add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+          isOpaque = false
+          alignmentX = Component.LEFT_ALIGNMENT
+          val small = JBUI.Fonts.label(12f)
+          if (row.working > 0) {
+            add(JLabel("${row.working} working").apply { font = small; foreground = shade(J3Palette.green) })
+            add(JLabel(" · ").apply { font = small; foreground = shade(J3Palette.dim) })
+          }
+          add(JLabel(row.rest).apply { font = small; foreground = shade(J3Palette.dim) })
+        })
+      }
+      add(words, BorderLayout.CENTER)
+      add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
+        isOpaque = false
+        add(j3.ui.diff.OutlineButton(row.button).apply { addActionListener { J3Workspace.openWorkspace(row.id) } })
+        add(textButton("⋮", "More for ${row.name}") { more(it) })
+      }, BorderLayout.EAST)
+      addMouseListener(object : MouseAdapter() {
+        override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
+        override fun mouseExited(e: MouseEvent) {
+          if (!contains(e.point)) { hovered = false; repaint() }
+        }
+      })
+    }
+
+    override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
+
+    override fun paintComponent(g: Graphics) {
+      if (!hovered && !row.open) return
+      val g2 = g.create() as Graphics2D
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+      g2.color = shade(J3Palette.hover)
+      g2.fillRoundRect(0, 0, width, height, JBUI.scale(16), JBUI.scale(16))
+      g2.dispose()
+    }
+
+    /** `⋮`: Open in New Window, Rename…, Delete Workspace… (not for Default, which cannot be deleted). */
+    private fun more(at: JComponent) {
+      val group = DefaultActionGroup()
+      group.add(action("Open in New Window") { J3Workspace.openWorkspace(row.id) })
+      group.add(action("Rename…") { rename() })
+      if (row.id != DEFAULT_ID) {
+        group.addSeparator()
+        group.add(action("Delete Workspace…") { delete() })
+      }
+      j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(at), icons = true).showUnderneathOf(at)
+    }
+
+    private fun rename() {
+      val workspaces = WorkspacesService.getInstance()
+      val others = shown.filter { it.id != row.id }.map { it.name }
+      val name = Messages.showInputDialog(this, "Name of the workspace:", "Rename Workspace", null, row.name, object : com.intellij.openapi.ui.InputValidatorEx {
+        override fun getErrorText(inputString: String): String? = j3.workspaces.nameProblem(inputString, others)
+        override fun checkInput(inputString: String): Boolean = getErrorText(inputString) == null
+        override fun canClose(inputString: String): Boolean = checkInput(inputString)
+      }) ?: return
+      ApplicationManager.getApplication().executeOnPooledThread {
+        runCatching { workspaces.store.rename(row.id, name) }
+        reload()
+      }
+    }
+
+    private fun delete() {
+      if (row.open) {
+        Messages.showInfoMessage(this, "Close the window of ${row.name} first.", "Delete Workspace")
+        return
+      }
+      val sure = Messages.showOkCancelDialog(
+        this, "Delete the workspace ${row.name}?\n\nOnly the set is removed: its projects, threads and worktrees stay, and stay reachable from Default or any other workspace that has the project.",
+        "Delete Workspace", "Delete", "Cancel", null,
+      ) == Messages.OK
+      if (!sure) return
+      ApplicationManager.getApplication().executeOnPooledThread {
+        WorkspacesService.getInstance().let { it.store.delete(row.id); it.reload() }
+        reload()
+      }
+    }
+  }
+}
+
+private fun action(words: String, run: () -> Unit) = object : DumbAwareAction(words) {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+  override fun actionPerformed(e: AnActionEvent) = run()
+}
+
+/** Words that act on a click, dim: the `⋮` of a row. */
+private fun textButton(words: String, name: String, onClick: (JComponent) -> Unit): JComponent = JLabel(words).apply {
+  foreground = shade(J3Palette.dim)
+  border = JBUI.Borders.empty(0, 4)
+  cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+  accessibleContext.accessibleName = name
+  toolTipText = name
+  addMouseListener(object : MouseAdapter() {
+    override fun mousePressed(e: MouseEvent) = onClick(this@apply)
+  })
+}
+
+private fun iconButton(icon: javax.swing.Icon, name: String, onClick: () -> Unit): JComponent = JLabel(icon).apply {
+  cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+  accessibleContext.accessibleName = name
+  toolTipText = name
+  addMouseListener(object : MouseAdapter() {
+    override fun mousePressed(e: MouseEvent) = onClick()
+  })
+}
+
+/** The mark of a workspace: its first letter on a rounded square of the colour its name gives. */
+private class Mark(private val letter: Char, name: String) : JComponent() {
+  private val ground: Color = J3Palette.projects[j3.ui.projectColor(name)].let { com.intellij.ui.JBColor(Color(it.light), Color(it.dark)) }
+
+  override fun getPreferredSize(): Dimension = JBUI.size(28, 28)
+  override fun getMinimumSize(): Dimension = preferredSize
+  override fun getMaximumSize(): Dimension = preferredSize
+
+  override fun paintComponent(g: Graphics) {
+    val g2 = g.create() as Graphics2D
+    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+    val size = JBUI.scale(28)
+    val top = (height - size) / 2
+    g2.color = ground
+    g2.fillRoundRect(0, top, size, size, JBUI.scale(10), JBUI.scale(10))
+    g2.font = JBUI.Fonts.label(14f).deriveFont(Font.BOLD)
+    g2.color = shade(J3Palette.panel)
+    val metrics = g2.fontMetrics
+    val text = letter.toString()
+    g2.drawString(text, (size - metrics.stringWidth(text)) / 2, top + (size - metrics.height) / 2 + metrics.ascent)
+    g2.dispose()
+  }
+}
+
+/** The rounded line round the `open` label of a row. */
+private class LabelLine(private val color: Color) : javax.swing.border.AbstractBorder() {
+  override fun paintBorder(c: Component, g: Graphics, x: Int, y: Int, width: Int, height: Int) {
+    val g2 = g.create() as Graphics2D
+    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    g2.color = color
+    g2.drawRoundRect(x, y, width - 1, height - 1, JBUI.scale(16), JBUI.scale(16))
+    g2.dispose()
+  }
+
+  override fun getBorderInsets(c: Component) = JBUI.insets(0, 6)
+}

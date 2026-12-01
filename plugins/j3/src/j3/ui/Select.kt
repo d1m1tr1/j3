@@ -144,7 +144,7 @@ data class MenuLook(val padX: Int, val padY: Int, val rowRadius: Int, val linePa
 val MENU_LOOK = MenuLook(padX = 10, padY = 4, rowRadius = 6, linePad = 3, line = 1)
 
 /** What stands before the words of a row. */
-enum class RowPicture { NONE, OWN, TICK, TICK_ROOM }
+enum class RowPicture { NONE, OWN, TICK, TICK_ROOM, LINE }
 
 /**
  * The picture before a row's words. Where several rows can be ticked ([multi]) a tick says which, and the others
@@ -152,8 +152,9 @@ enum class RowPicture { NONE, OWN, TICK, TICK_ROOM }
  * other row has its [own] picture, when it has one that is a picture: the platform gives a row beside rows that
  * can be ticked an empty one as wide as a tick ([ownEmpty]), which would set its words in from the others'.
  */
-fun rowPicture(multi: Boolean, chosen: Boolean, toggle: Boolean, own: Boolean, ownEmpty: Boolean): RowPicture = when {
+fun rowPicture(multi: Boolean, chosen: Boolean, toggle: Boolean, own: Boolean, ownEmpty: Boolean, line: Boolean = false): RowPicture = when {
   multi -> if (chosen) RowPicture.TICK else RowPicture.TICK_ROOM
+  line -> RowPicture.LINE
   toggle || !own || ownEmpty -> RowPicture.NONE
   else -> RowPicture.OWN
 }

@@ -279,3 +279,134 @@ internal suspend fun p12TwoWorkspaces(project: Project, remember: (String) -> Un
   }
 }
 
+/** Lays [component] out at [width] × [height] with all it holds, as a window would, and draws it at twice the size. */
+private fun drawn(component: java.awt.Component, width: Int, height: Int): BufferedImage {
+  component.setSize(width, height)
+  fun lay(c: java.awt.Component) {
+    c.doLayout()
+    if (c is java.awt.Container) c.components.forEach(::lay)
+  }
+  lay(component)
+  val image = BufferedImage(width * 2, height * 2, BufferedImage.TYPE_INT_RGB)
+  val graphics = image.createGraphics()
+  graphics.scale(2.0, 2.0)
+  component.paint(graphics)
+  graphics.dispose()
+  return image
+}
+
+/** Two projects outside the dev home, each a git folder, for the workspaces of the pictures; removed by the caller. */
+private fun picturedProjects(): Pair<Path, List<String>> {
+  val root = Files.createTempDirectory("j3-p12-ws")
+  val projects = listOf("alpha", "beta").map { name ->
+    val folder = Files.createDirectories(root.resolve(name))
+    ProcessBuilder("git", "init", "-q", "-b", "main").directory(folder.toFile()).redirectErrorStream(true).start().waitFor()
+    folder.toRealPath().toString()
+  }
+  return root to projects
+}
+
+/**
+ * `p12 workspaces` (workspaces Task 4, board `Workspaces`, 1): two workspaces `p12 Work` (two projects, a Replay
+ * thread) and `p12 Home` (none), and the Workspaces window's content drawn to `p12-workspaces.png` at the board's
+ * size. The line says the rows as the window has them. The workspaces and the folders are removed at the end.
+ */
+internal suspend fun p12Workspaces(remember: (String) -> Unit, pictures: Path): String {
+  val workspaces = j3.workspaces.WorkspacesService.getInstance()
+  val store = workspaces.store
+  val (root, projects) = withContext(Dispatchers.IO) {
+    for (old in store.list().filter { it.name.startsWith("p12 ") }) store.delete(old.id)
+    picturedProjects()
+  }
+  val ids = mutableListOf<String>()
+  try {
+    withContext(Dispatchers.IO) {
+      val work = store.create("p12 Work").also { ids += it.id }
+      ids += store.create("p12 Home").id
+      for (project in projects) store.addProject(work.id, project)
+      store.touch(ids[1], System.currentTimeMillis() - 86_400_000L)
+      remember(j3.sessions.ThreadSessions.getInstance().store.create(projects[0], j3.agents.AgentDefinitions.replay.id, null, "Pictured").id)
+      workspaces.reload()
+    }
+    val panel = withContext(Dispatchers.EDT) { j3.workspaces.ui.WorkspacesPanel() }
+    delay(2500)
+    val rows = withContext(Dispatchers.EDT) {
+      val image = drawn(panel, 760, 520)
+      panel.stop()
+      withContext(Dispatchers.IO) { ImageIO.write(image, "png", pictures.resolve("p12-workspaces.png").toFile()) }
+      panel.shown
+    }
+    return "rows=${rows.map { "${it.name}[${it.projects}|${if (it.working > 0) "${it.working} working · " else ""}${it.rest}|${it.button}]" }} picture=p12-workspaces.png"
+  }
+  finally {
+    withContext(Dispatchers.IO) {
+      for (id in ids) store.delete(id)
+      workspaces.reload()
+      root.toFile().deleteRecursively()
+    }
+  }
+}
+
+/** `p12 new-workspace` (board `WorkspaceNew`, 1): `New Workspace…` with `Home` written, drawn to `p12-new-workspace.png`; nothing is made. */
+internal suspend fun p12NewWorkspace(project: Project, pictures: Path): String = withContext(Dispatchers.EDT) {
+  val dialog = j3.workspaces.ui.NewWorkspaceDialog(project)
+  try {
+    val field = com.intellij.util.ui.UIUtil.uiTraverser(dialog.contentPane).filter(com.intellij.ui.components.JBTextField::class.java).first()
+    field?.text = "Home"
+    val pane = dialog.rootPane
+    val size = pane.preferredSize
+    val image = drawn(pane, maxOf(size.width, 400), size.height)
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", pictures.resolve("p12-new-workspace.png").toFile()) }
+    val buttons = com.intellij.util.ui.UIUtil.uiTraverser(pane).filter(javax.swing.JButton::class.java).map { it.text }.toList()
+    "title=${dialog.title} buttons=$buttons field=${field?.text} picture=p12-new-workspace.png"
+  }
+  finally {
+    dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+  }
+}
+
+/**
+ * `p12 project-menu` (board `ProjectMenuIcons`, 1 and 2): with `p12 Home` there too, the project menu and its
+ * workspace submenu, drawn with the window to `p12-project-menu.png`. The line says the rows of both and whether
+ * each row has an icon.
+ */
+internal suspend fun p12ProjectMenu(project: Project, pictures: Path): String {
+  val workspaces = j3.workspaces.WorkspacesService.getInstance()
+  val store = workspaces.store
+  val home = withContext(Dispatchers.IO) {
+    for (old in store.list().filter { it.name.startsWith("p12 ") }) store.delete(old.id)
+    store.create("p12 Home").also { workspaces.reload() }
+  }
+  val frame = withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project) } ?: return "no window"
+  try {
+    delay(500)
+    val said = withContext(Dispatchers.EDT) {
+      val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.Project") as com.intellij.openapi.wm.impl.ExpandableComboAction
+      val combo = com.intellij.util.ui.UIUtil.uiTraverser(frame).filter(com.intellij.openapi.wm.impl.ToolbarComboButton::class.java).firstOrNull()
+      val event = com.intellij.openapi.actionSystem.AnActionEvent.createFromDataContext("j3.dev", null, com.intellij.ide.DataManager.getInstance().getDataContext(combo ?: frame))
+      val popup = action.createPopup(event) as com.intellij.openapi.ui.popup.ListPopup
+      if (combo != null) popup.showUnderneathOf(combo) else popup.showInCenterOf(frame)
+      popup
+    }
+    delay(700)
+    val main = withContext(Dispatchers.EDT) { j3.ui.popupRowsSaid(said) }
+    // The workspace's row opens its submenu.
+    withContext(Dispatchers.EDT) {
+      val list = (said as com.intellij.ui.popup.list.ListPopupImpl).list
+      list.selectedIndex = 0
+      said.handleSelect(true)
+    }
+    delay(900)
+    withContext(Dispatchers.EDT) {
+      ImageIO.write(composite(frame), "png", pictures.resolve("p12-project-menu.png").toFile())
+      said.cancel()
+    }
+    return "rows=$main picture=p12-project-menu.png"
+  }
+  finally {
+    withContext(Dispatchers.IO) {
+      store.delete(home.id)
+      workspaces.reload()
+    }
+  }
+}

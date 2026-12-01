@@ -1,0 +1,60 @@
+package j3.workspaces.ui
+
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.ValidationInfo
+import com.intellij.ui.components.JBTextField
+import com.intellij.util.ui.JBUI
+import j3.workspaces.Workspace
+import j3.workspaces.WorkspacesService
+import j3.workspaces.nameProblem
+import javax.swing.BoxLayout
+import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JPanel
+
+/**
+ * `New Workspace…` (board `WorkspaceNew`, 1): a name only. `Create` makes the workspace with no project; [made] is
+ * it then. The caller opens it.
+ */
+internal class NewWorkspaceDialog(project: Project?) : DialogWrapper(project, true) {
+  private val nameField = JBTextField(24)
+
+  /** The workspace made by `Create`; null before. */
+  var made: Workspace? = null
+    private set
+
+  init {
+    title = "New Workspace"
+    setOKButtonText("Create")
+    init()
+  }
+
+  override fun createCenterPanel(): JComponent = JPanel().apply {
+    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+    border = JBUI.Borders.empty(4, 0)
+    add(JLabel("Name").apply {
+      font = JBUI.Fonts.label(12f)
+      foreground = com.intellij.util.ui.UIUtil.getContextHelpForeground()
+      alignmentX = java.awt.Component.LEFT_ALIGNMENT
+      border = JBUI.Borders.emptyBottom(3)
+    })
+    add(nameField.apply { alignmentX = java.awt.Component.LEFT_ALIGNMENT })
+  }
+
+  override fun getPreferredFocusedComponent(): JComponent = nameField
+
+  override fun doValidate(): ValidationInfo? =
+    nameProblem(nameField.text, WorkspacesService.getInstance().all().map { it.name })?.let { ValidationInfo(it, nameField) }
+
+  override fun doOKAction() {
+    made = try {
+      WorkspacesService.getInstance().let { service -> service.store.create(nameField.text).also { service.reload() } }
+    }
+    catch (e: IllegalArgumentException) {
+      setErrorText(e.message, nameField)
+      return
+    }
+    super.doOKAction()
+  }
+}

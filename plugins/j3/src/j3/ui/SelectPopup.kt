@@ -41,10 +41,11 @@ internal val NextOpening = Opening()
  * rounded line, the padding, rows with rounded corners. Only the row under the pointer or the keys is filled; the
  * chosen row has a tick at its end ([endTick]). Keys, the search by typing and submenus are the platform's. In a
  * list where several rows can be ticked ([multi]) the tick stands before the words. [showDisabled] keeps the actions that are off in the list.
+ * With [icons] each row has j3's line icon before its words ([RowIcon], else [menuIcon]), its submenus too.
  */
-fun selectPopup(title: String?, group: ActionGroup, context: DataContext, showDisabled: Boolean = false, multi: Boolean = false): ListPopup {
+fun selectPopup(title: String?, group: ActionGroup, context: DataContext, showDisabled: Boolean = false, multi: Boolean = false, icons: Boolean = false): ListPopup {
   val options = ActionPopupOptions.forAid(JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, showDisabled, -1, null)
-  val popup = SelectActionPopup(title, group, context, options, multi)
+  val popup = SelectActionPopup(title, group, context, options, multi, icons)
   NextOpening.take()?.let { popup.openAt(it) }
   return popup
 }
@@ -64,21 +65,26 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
   private val context: DataContext
   val multi: Boolean
 
+  /** Whether each row has a line icon before its words. */
+  val icons: Boolean
+
   /** The title, drawn as a heading above the first row ([headingsAbove]): the platform's own title is a band of another ground. */
   val heading: String?
 
-  constructor(title: String?, group: ActionGroup, context: DataContext, options: ActionPopupOptions, multi: Boolean) :
+  constructor(title: String?, group: ActionGroup, context: DataContext, options: ActionPopupOptions, multi: Boolean, icons: Boolean) :
     super(null, null, group, context, ActionPlaces.POPUP, PresentationFactory(), options, null) {
     this.context = context
     this.multi = multi
+    this.icons = icons
     this.heading = title
     dress()
   }
 
   /** A submenu of a popup: the same look. */
-  constructor(parent: WizardPopup?, step: ListPopupStep<*>, context: DataContext, multi: Boolean) : super(parent, step, null, context, -1) {
+  constructor(parent: WizardPopup?, step: ListPopupStep<*>, context: DataContext, multi: Boolean, icons: Boolean) : super(parent, step, null, context, -1) {
     this.context = context
     this.multi = multi
+    this.icons = icons
     this.heading = null
     dress()
   }
@@ -113,7 +119,7 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
   }
 
   override fun createPopup(parent: WizardPopup?, step: PopupStep<*>?, parentValue: Any?): WizardPopup =
-    if (step is ListPopupStep<*>) SelectActionPopup(parent, step, context, multi) else super.createPopup(parent, step, parentValue)
+    if (step is ListPopupStep<*>) SelectActionPopup(parent, step, context, multi, icons) else super.createPopup(parent, step, parentValue)
 
   private fun dress() {
     val look = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = darkTheme()).list
@@ -185,17 +191,22 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
     fun shade(of: Shade) = Color(if (dark) of.dark else of.light)
 
     val own = item?.getIcon(false)
-    val words = JLabel(step.getTextFor(value)).apply {
-      font = list.font
+    val text = step.getTextFor(value)
+    val named = item?.action as? RowIcon
+    // The line icon of the row in a menu with icons; the room of one for a row that has none.
+    val line = if (!popup.icons) null else named?.rowIcon ?: menuIcon(text)?.let { MenuIcons.of(it) } ?: MenuIcons.room
+    val words = JLabel(text).apply {
+      font = if (named?.bold == true) list.font.deriveFont(java.awt.Font.BOLD) else list.font
       foreground = Color(look.text)
       isOpaque = false
-      icon = when (rowPicture(multi, chosen, toggle = item?.action is Toggleable, own = own != null, ownEmpty = own is com.intellij.util.ui.EmptyIcon)) {
+      icon = when (rowPicture(multi, chosen, toggle = item?.action is Toggleable, own = own != null, ownEmpty = own is com.intellij.util.ui.EmptyIcon, line = line != null)) {
         RowPicture.TICK -> AllIcons.Actions.Checked
         RowPicture.TICK_ROOM -> TICK_ROOM
         RowPicture.OWN -> own
+        RowPicture.LINE -> line
         RowPicture.NONE -> null
       }
-      iconTextGap = JBUI.scale(6)
+      iconTextGap = JBUI.scale(if (line != null) 10 else 6)
     }
     val mark: JComponent? = when {
       step.hasSubstep(value) || item?.action is OpensList -> JLabel(AllIcons.Icons.Ide.MenuArrow)
@@ -283,6 +294,12 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
 /** An action of a popup whose row says a little more after its words, dim: `j3  1`. */
 internal interface RowNote {
   val note: String
+}
+
+/** An action of a popup with icons that gives its own line icon, a project's dot or a workspace's mark; and words in bold. */
+internal interface RowIcon {
+  val rowIcon: javax.swing.Icon?
+  val bold: Boolean get() = false
 }
 
 /** An action of a popup that opens a list of its own when it is chosen: its row has the mark of a row that opens. */

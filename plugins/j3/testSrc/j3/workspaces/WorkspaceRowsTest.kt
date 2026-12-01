@@ -1,0 +1,61 @@
+package j3.workspaces
+
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+/** Task 4 of the workspaces plan: what a row of the Workspaces window says (board `Workspaces`, 1). */
+class WorkspaceRowsTest {
+  private val day = 86_400_000L
+  private val now = 100 * day + 3_600_000
+
+  private fun thread(id: String, project: String, state: ThreadState = ThreadState.IDLE) =
+    J3Thread(id, "Title $id", project, "replay", null, state, null, 0, 0)
+
+  private val noProject = { path: String -> path.startsWith("/s/") }
+
+  @Test
+  fun `a row says its projects, its threads and, for a window that is open, what works and waits`() {
+    val work = Workspace("work", "Work", listOf("/p/sintick-platform", "/p/sintick-deploy/", "/q/billing"), now - day)
+    val home = Workspace("home", "Home", listOf("/p/j3", "/p/MarstekBar"), now - day)
+    val scratch = Workspace("scratch", "Scratch", emptyList(), now - 4 * day)
+    val all = listOf(Workspace(DEFAULT_ID, DEFAULT_NAME, emptyList(), null), work, home, scratch)
+    val threads = listOf(
+      thread("a", "/p/sintick-platform", ThreadState.WORKING), thread("b", "/p/sintick-platform", ThreadState.WAITING),
+      thread("c", "/q/billing"), thread("d", "/p/j3"), thread("e", "/s/one"),
+    )
+    val rows = workspaceRows(all, threads, open = setOf("work"), now = now, noProject = noProject)
+    assertEquals(listOf("Default", "Work", "Home", "Scratch"), rows.map { it.name })
+    val workRow = rows[1]
+    assertEquals("sintick-platform · sintick-deploy · billing", workRow.projects)
+    assertEquals(1, workRow.working)
+    assertEquals("1 waiting for you · 4 threads", workRow.rest)
+    assertEquals("Show", workRow.button)
+    assertEquals(true, workRow.open)
+    assertEquals('W', workRow.mark)
+    val homeRow = rows[2]
+    assertEquals("j3 · MarstekBar", homeRow.projects)
+    assertEquals(0, homeRow.working)
+    assertEquals("2 threads · last used yesterday", homeRow.rest)
+    assertEquals("Open", homeRow.button)
+    val scratchRow = rows[3]
+    assertEquals("no projects · threads without a project", scratchRow.projects)
+    assertEquals("1 thread · last used 4d ago", scratchRow.rest)
+  }
+
+  @Test
+  fun `the time of last use is said in words`() {
+    assertEquals("last used today", lastUsedWords(now - 3_000, now))
+    assertEquals("last used yesterday", lastUsedWords(now - day, now))
+    assertEquals("last used 4d ago", lastUsedWords(now - 4 * day - 5, now))
+    assertNull(lastUsedWords(null, now))
+  }
+
+  @Test
+  fun `the foot says agents keep working only while one works`() {
+    assertEquals("agents keep working while this window is the only one open", workingNote(listOf(thread("a", "/p", ThreadState.WORKING))))
+    assertNull(workingNote(listOf(thread("a", "/p", ThreadState.WAITING), thread("b", "/p"))))
+  }
+}

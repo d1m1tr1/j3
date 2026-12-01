@@ -108,7 +108,13 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 internal fun projectFilterGroup(controller: ThreadsController): DefaultActionGroup {
   val group = DefaultActionGroup()
   for (choice in controller.projectChoices()) {
-    group.add(object : com.intellij.openapi.project.DumbAwareToggleAction(choice.name), RowNote {
+    group.add(object : com.intellij.openapi.project.DumbAwareToggleAction(choice.name), RowNote, RowIcon {
+      // In a menu with icons: the grid for all projects, a project's own dot otherwise.
+      override val rowIcon: javax.swing.Icon = when (choice.path) {
+        null -> MenuIcons.of("grid")
+        SCRATCH_PROJECT -> MenuIcons.of("folder")
+        else -> ProjectDotIcon(choice.name)
+      }
       // How many threads the project has, right after its name, dim.
       override val note: String get() = choice.threads.toString()
       override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
@@ -338,6 +344,42 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun readChoices() = projectChoices(threads(), workspaces.projectsOf(workspaceId))
 
   private val workspaces get() = j3.workspaces.WorkspacesService.getInstance()
+
+  /** The name of this window's workspace, for the title bar; null while Default is the only workspace. */
+  fun workspaceName(): String? {
+    val all = workspaces.changes.value ?: return null
+    if (all.size < 2) return null
+    return all.firstOrNull { it.id == workspaceId }?.name
+  }
+
+  /** The projects of the other workspaces that this one has not, each with the name of a workspace that has it. As read last. */
+  fun otherWorkspacesProjects(): List<Pair<String, String>> {
+    val all = workspaces.changes.value ?: return emptyList()
+    val mine = all.firstOrNull { it.id == workspaceId }?.projects.orEmpty().map { it.trimEnd('/') }.toSet()
+    return all.filter { it.id != workspaceId }.flatMap { other -> other.projects.map { it.trimEnd('/') to other.name } }
+      .filter { it.first !in mine }.distinctBy { it.first }
+  }
+
+  /**
+   * The projects Remove from Workspace offers: the workspace's own. Default offers only those another workspace
+   * has too: a project in no workspace is Default's anyway ([j3.workspaces.projectsOf]), and its threads must stay in reach.
+   */
+  fun removableProjects(): List<String> {
+    val all = workspaces.changes.value ?: return emptyList()
+    val mine = all.firstOrNull { it.id == workspaceId }?.projects.orEmpty()
+    if (workspaceId != j3.workspaces.DEFAULT_ID) return mine
+    val elsewhere = all.filter { it.id != workspaceId }.flatMap { it.projects }.map { it.trimEnd('/') }.toSet()
+    return mine.filter { it.trimEnd('/') in elsewhere }
+  }
+
+  /** Takes [path] out of this window's workspace; the folder, its threads and `projects.json` stay. */
+  fun removeFromWorkspace(path: String) {
+    if (projectFilter.value?.trimEnd('/') == path.trimEnd('/')) showProject(null, bring = false)
+    scope.launch(Dispatchers.IO) {
+      workspaces.removeProject(workspaceId, path)
+      project.service<RootAttacher>().sync()
+    }
+  }
 
   /** The workspace whose window this is. */
   val workspaceId: String get() = j3.workspace.J3Workspace.workspaceIdOf(project) ?: j3.workspaces.DEFAULT_ID
@@ -685,7 +727,7 @@ internal class ThreadsController(private val project: Project, private val scope
     }
     val group = DefaultActionGroup().also { fill(it, entries) }
     val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return null
-    return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
+    return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component), icons = true)
   }
 
   /** The swatches of the colour labels for the thread [threadId], at the pointer: a pick is kept with the thread. On the UI thread. */

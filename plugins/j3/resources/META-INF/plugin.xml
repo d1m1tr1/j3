@@ -44,6 +44,9 @@
   </content>
 
   <extensions defaultExtensionNs="com.intellij">
+    <!-- The Workspaces window in place of the platform's welcome window: its frame, with j3's screen in it. -->
+    <welcomeFrameProvider implementation="j3.workspaces.ui.WorkspacesFrameProvider" order="first"/>
+    <welcomeScreen implementation="j3.workspaces.ui.WorkspacesScreenProvider"/>
     <postStartupActivity implementation="j3.J3Startup"/>
     <postStartupActivity implementation="j3.workspace.J3WorkspaceOpenedMarker"/>
     <postStartupActivity implementation="j3.dev.DevCommands"/>

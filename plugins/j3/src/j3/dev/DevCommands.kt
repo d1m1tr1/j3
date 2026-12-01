@@ -6896,6 +6896,9 @@ internal class DevCommands : ProjectActivity {
         }
         "import-hosts" -> p12ImportHosts()
         "two-workspaces" -> p12TwoWorkspaces(project, ::rememberDevThread, J3Paths.home())
+        "workspaces" -> p12Workspaces(::rememberDevThread, J3Paths.home())
+        "new-workspace" -> p12NewWorkspace(project, J3Paths.home())
+        "project-menu" -> p12ProjectMenu(project, J3Paths.home())
         "sign-in" -> p12SignIn(project)
         else -> "no such command"
       }
