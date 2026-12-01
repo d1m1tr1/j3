@@ -43,6 +43,7 @@ private sealed interface Read {
 class WorkspaceStore(
   private val home: Path,
   private val projects: () -> List<String> = { J3Projects(home.resolve("projects.json")).list() },
+  private val clock: () -> Long = System::currentTimeMillis,
 ) {
   private val lock = LOCK
   private val workspaces: Path = home.resolve("workspaces")
@@ -56,8 +57,24 @@ class WorkspaceStore(
   /** The workspace used last; Default when none was used yet. */
   fun current(): Workspace = list().filter { it.lastUsed != null }.maxByOrNull { it.lastUsed!! } ?: default()
 
-  /** Makes [id] the workspace used last. False when there is no such workspace, or its record cannot be written. */
-  fun setCurrent(id: String): Boolean = touch(id, System.currentTimeMillis())
+  /**
+   * Makes [id] the workspace used last: its time is later than every other's, even within one millisecond or with a
+   * clock that went back. False when there is no such workspace, or its record cannot be written.
+   */
+  fun setCurrent(id: String): Boolean = synchronized(lock) {
+    val latest = list().filter { it.id != id }.mapNotNull { it.lastUsed }.maxOrNull()
+    touch(id, if (latest == null) clock() else maxOf(clock(), latest + 1))
+  }
+
+  /**
+   * The internal folder to open for [id] ([folderOf]): null for an id j3 does not make, a workspace with no readable
+   * record, and a folder that is a link or is reached through one. Default's folder may not exist yet.
+   */
+  fun folder(id: String): Path? = synchronized(lock) {
+    val folder = folderOf(home, id) ?: return null
+    if (id == DEFAULT_ID) return folder.takeIf { !Files.isSymbolicLink(it) && (!Files.exists(it, LinkOption.NOFOLLOW_LINKS) || Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS)) }
+    folder.takeIf { ownFolder(it) && read(it.resolve(RECORD), id) is Read.Ok }
+  }
 
   /**
    * Makes a workspace named [name] with no project, its folder and its record. [IllegalArgumentException] with the
@@ -76,7 +93,7 @@ class WorkspaceStore(
       id = workspaceId(name.trim(), taken)
     }
     val made = Workspace(id, name.trim(), emptyList(), null)
-    write(workspaces.resolve(id).resolve(RECORD), made)
+    check(write(workspaces.resolve(id).resolve(RECORD), made)) { "the record of a new workspace is too large" }
     made
   }
 
@@ -148,7 +165,6 @@ class WorkspaceStore(
     val changed = edit(current) ?: return false
     Files.createDirectories(workspaces)
     write(file, changed)
-    true
   }
 
   private fun default(): Workspace =
@@ -184,8 +200,10 @@ class WorkspaceStore(
     }
   }
 
-  private fun write(file: Path, workspace: Workspace) {
+  /** Writes the record of [workspace]; false, with the file as it was, when it would be too large to be read again. */
+  private fun write(file: Path, workspace: Workspace): Boolean {
     val text = FORMAT.encodeToString(Record.serializer(), Record(workspace.id, workspace.name, workspace.projects, workspace.lastUsed))
+    if (text.toByteArray(Charsets.UTF_8).size > RECORD_MAX) return false
     val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
     try {
       Files.writeString(temp, text)
@@ -194,6 +212,7 @@ class WorkspaceStore(
     finally {
       Files.deleteIfExists(temp)
     }
+    return true
   }
 
   /** [path] as a project of a workspace: absolute and normalised; null when it is not, or is in the j3 home. */
@@ -203,12 +222,20 @@ class WorkspaceStore(
     val normal = written.normalize()
     if (inside(normal, home.toAbsolutePath().normalize())) return null
     val realHome = runCatching { home.toRealPath() }.getOrNull()
-    val real = runCatching { normal.toRealPath() }.getOrNull()
+    val real = realOf(normal)
     if (realHome != null && real != null && inside(real, realHome)) return null
     return samePlace(normal.toString())
   }
 
   private fun inside(path: Path, folder: Path): Boolean = path.startsWith(folder)
+
+  /** Where [path] really is: its nearest folder that exists, its links followed, with the missing rest after it. */
+  private fun realOf(path: Path): Path? {
+    var existing: Path = path
+    while (!Files.exists(existing)) existing = existing.parent ?: return null
+    val real = runCatching { existing.toRealPath() }.getOrNull() ?: return null
+    return real.resolve(existing.relativize(path)).normalize()
+  }
 
   private companion object {
     /** One lock for every store of the process: two stores of one home do not write over each other. */

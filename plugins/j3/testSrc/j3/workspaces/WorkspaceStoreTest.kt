@@ -194,6 +194,69 @@ class WorkspaceStoreTest {
   }
 
   @Test
+  fun `the folder to open is never reached through a link`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    store.create("Home")
+    assertEquals(home.resolve("workspaces/home"), store.folder("home"))
+    assertEquals(home.resolve("workspace"), store.folder(DEFAULT_ID))
+    assertNull(store.folder("../x"))
+    assertNull(store.folder("gone"))
+    val outside = Files.createTempDirectory("j3-outside")
+    try {
+      Files.createSymbolicLink(home.resolve("workspaces/away"), outside)
+      Files.createSymbolicLink(home.resolve("workspace"), outside)
+      assertNull(store.folder("away"))
+      assertNull(store.folder(DEFAULT_ID))
+    }
+    finally {
+      Files.deleteIfExists(home.resolve("workspaces/away"))
+      Files.deleteIfExists(home.resolve("workspace"))
+      Files.deleteIfExists(outside)
+    }
+  }
+
+  @Test
+  fun `an update that would make the record over 1 MB is refused and the record kept`() = withTempHome { home ->
+    val store = WorkspaceStore(home)
+    val id = store.create("Home").id
+    assertTrue(store.addProject(id, "/x/beta"))
+    val record = home.resolve("workspaces/home/workspace.json")
+    val before = Files.readString(record)
+    assertFalse(store.addProject(id, "/x/" + "b".repeat(1_100_000)))
+    assertEquals(before, Files.readString(record))
+    assertEquals(listOf("/x/beta"), store.list().single { it.id == id }.projects)
+  }
+
+  @Test
+  fun `a missing folder reached through a link to the j3 home is no project`() = withTempHome { home ->
+    val outside = Files.createTempDirectory("j3-outside")
+    try {
+      val alias = Files.createSymbolicLink(outside.resolve("alias"), home)
+      val store = WorkspaceStore(home)
+      val id = store.create("Home").id
+      assertFalse(store.addProject(id, alias.resolve("missing/deeper").toString()))
+      assertFalse(store.addProject(id, alias.toString()))
+    }
+    finally {
+      Files.deleteIfExists(outside.resolve("alias"))
+      Files.deleteIfExists(outside)
+    }
+  }
+
+  @Test
+  fun `the workspace set current last is current, whatever the clock says`() = withTempHome { home ->
+    val store = WorkspaceStore(home, clock = { 1000L })
+    val a = store.create("A").id
+    val b = store.create("B").id
+    assertTrue(store.setCurrent(b))
+    assertTrue(store.setCurrent(a))
+    assertEquals(a, store.current().id)
+    // Another store of the same home, and a clock behind what was written.
+    assertTrue(WorkspaceStore(home, clock = { 5L }).setCurrent(b))
+    assertEquals(b, store.current().id)
+  }
+
+  @Test
   fun `delete of Default is refused`() = withTempHome { home ->
     projectsFile(home, "/x/alpha")
     val store = WorkspaceStore(home)
