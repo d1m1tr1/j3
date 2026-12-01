@@ -43,6 +43,8 @@ sealed interface OneOffAnswer {
 const val ONE_OFF_NO_MODE: String = "the agent has no mode in which it asks first"
 const val ONE_OFF_NOTHING: String = "the agent answered with nothing"
 const val ONE_OFF_NO_FOLDER: String = "no empty folder could be made for it"
+const val ONE_OFF_NOT_STARTED: String = "the agent could not be started"
+const val ONE_OFF_AGENT_FAILED: String = "the agent failed"
 const val ONE_OFF_LEFT_MODE: String = "the agent left the mode it was asked in"
 
 /** The most of an answer that is kept. A commit message is far shorter. */
@@ -65,9 +67,6 @@ fun noAnswerIn(limitMs: Long): String = "the agent did not answer in ${limitWord
 internal fun askingMode(agent: AgentDefinition, info: SessionInfo): String? =
   if (agent.learnsModes) info.modeIds.firstOrNull { it == "plan" } ?: customModeIds(info.modeIds)[PermissionMode.SUPERVISED]
   else agent.modeIds[PermissionMode.PLAN] ?: agent.modeIds[PermissionMode.SUPERVISED]
-
-/** The first line of [text] that says something, as j3 shows it; null when none does. */
-private fun firstLine(text: String?): String? = text?.take(8_000)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { shownLine(it.trim()) }
 
 /**
  * Asks [agent] [prompt] once, in a session of its own, and gives its answer; at most [limitMs] from the start of
@@ -92,7 +91,8 @@ suspend fun askOnce(
     throw e
   }
   catch (e: Exception) {
-    OneOffAnswer.Failed(firstLine(e.message) ?: "the agent could not be started")
+    // What the agent said is not passed on: it can name the account.
+    OneOffAnswer.Failed(ONE_OFF_NOT_STARTED)
   }
   finally {
     withContext(NonCancellable) {
@@ -135,7 +135,7 @@ private class Run {
         }
         is AgentEvent.Failed -> {
           turnOpen = false
-          answer = OneOffAnswer.Failed(firstLine(event.message) ?: "the agent failed")
+          answer = OneOffAnswer.Failed(ONE_OFF_AGENT_FAILED)
         }
         else -> {}
       }

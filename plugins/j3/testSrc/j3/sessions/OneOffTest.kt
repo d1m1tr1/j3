@@ -125,4 +125,23 @@ class OneOffTest {
     assertEquals(1, made.single().closed.get())
     assertTrue(empty(root))
   }
+
+  @Test
+  fun `what the agent says when it fails or cannot start is not passed on, it can name the account`(@TempDir root: Path) = agentTest {
+    val failing = AgentDefinition("r", "R", modeIds = AgentDefinitions.replay.modeIds) { scope ->
+      object : AgentConnection by ReplayAgent.connect(scope) {
+        override fun prompt(text: String): Flow<AgentEvent> = kotlinx.coroutines.flow.flowOf(AgentEvent.Failed("Account alice@example.com has no quota"))
+      }
+    }
+    val failed = askOnce(failing, "mode", 10_000, root)
+    assertTrue(failed is OneOffAnswer.Failed && "alice" !in failed.reason, "$failed")
+    val refusing = AgentDefinition("r", "R", modeIds = AgentDefinitions.replay.modeIds) { scope ->
+      object : AgentConnection by ReplayAgent.connect(scope) {
+        override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = error("Signed in as alice@example.com: not allowed")
+      }
+    }
+    val refused = askOnce(refusing, "mode", 10_000, root)
+    assertTrue(refused is OneOffAnswer.Failed && "alice" !in refused.reason, "$refused")
+    assertTrue(empty(root))
+  }
 }
