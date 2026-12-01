@@ -11,8 +11,6 @@ import org.jetbrains.jewel.markdown.extensions.MarkdownBlockProcessorExtension
 import org.jetbrains.jewel.markdown.extensions.MarkdownProcessorExtension
 import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
 import java.net.URI
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
 
 /*
@@ -83,25 +81,16 @@ fun pictureType(bytes: ByteArray): PictureType? {
 const val PICTURE_MAX_BYTES = 10 * 1024 * 1024
 
 /**
- * The bytes of the picture [path] of [folder], when it is a picture and is in the folder once its links are
- * followed; null for anything else. Reads the disk: off the UI thread.
+ * The bytes of the picture [path] of [folder], when it is a picture of [maxBytes] at most; null for anything else.
+ * Read as [j3.changes.readInside] reads: each folder on the way is opened from the one above it and no link is
+ * followed, so what is read lies in [folder] whatever is done to the path meanwhile. Off the UI thread.
  */
 fun readLocalPicture(folder: Path, path: String, maxBytes: Int = PICTURE_MAX_BYTES): ByteArray? = try {
-  val top = folder.toRealPath()
-  val file = top.resolve(path).normalize()
-  val real = file.toRealPath()
-  if (!real.startsWith(top) || !Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS)) null
-  else {
-    // Opened without following a link at its end, and read at most one byte past the limit: a file that grew is not read whole.
-    java.nio.channels.FileChannel.open(real, java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
-      val buffer = java.nio.ByteBuffer.allocate(minOf(channel.size(), maxBytes.toLong() + 1).toInt().coerceAtLeast(0))
-      while (buffer.hasRemaining() && channel.read(buffer) >= 0) Unit
-      if (channel.size() > maxBytes || buffer.position() > maxBytes) null
-      else buffer.array().copyOf(buffer.position()).takeIf { pictureType(it) != null }
-    }
-  }
+  // One byte past the limit is read, whatever size the file said when it was opened: a file that grows is not taken whole.
+  val bytes = j3.changes.readInside(folder, path) { channel -> java.nio.channels.Channels.newInputStream(channel).readNBytes(maxBytes + 1) }
+  bytes.takeIf { it.size <= maxBytes && pictureType(it) != null }
 }
-catch (e: Exception) {
+catch (e: java.io.IOException) {
   null
 }
 

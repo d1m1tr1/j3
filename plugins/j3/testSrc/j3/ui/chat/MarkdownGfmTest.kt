@@ -257,4 +257,11 @@ class MarkdownGfmTest {
     val first = all((all.first() as MarkdownBlock.Paragraph).inlineContent).filterIsInstance<HtmlSpan>()
     assertEquals(listOf("1"), first.map { words(it.inlineContent) })
   }
+
+  @Test
+  fun `a tag past the deepest nesting keeps its own close (Codex on e2f9414b41)`() {
+    val text = "<sup>".repeat(SPAN_DEPTH_MAX + 1) + "x" + "</sup>".repeat(SPAN_DEPTH_MAX) + "y</sup>"
+    val outer = inlines(text).filterIsInstance<HtmlSpan>().single()
+    assertTrue(words(listOf(outer)).endsWith("y"), words(listOf(outer)))
+  }
 }

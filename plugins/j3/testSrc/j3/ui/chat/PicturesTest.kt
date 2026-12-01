@@ -243,4 +243,15 @@ class PicturesTest {
     assertEquals(null, cache.get("huge"))
     assertTrue(cache.held <= 10)
   }
+
+  @Test
+  fun `a picture behind a folder that is a link is not read, wherever the link leads (Codex on e2f9414b41)`() {
+    val folder = Files.createDirectories(dir.resolve("proj"))
+    Files.createDirectories(folder.resolve("real"))
+    Files.write(folder.resolve("real/a.png"), png)
+    Files.createSymbolicLink(folder.resolve("linked"), folder.resolve("real"))
+    assertTrue(readLocalPicture(folder, "real/a.png")!!.contentEquals(png))
+    // Each folder on the way is opened from the one above it, and a link is never followed: so no swap can lead out.
+    assertNull(readLocalPicture(folder, "linked/a.png"))
+  }
 }

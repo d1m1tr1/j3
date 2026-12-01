@@ -492,12 +492,19 @@ private fun inlineHtml(parent: Node) {
   // Which opening tag each closing one pairs with.
   val partner = HashMap<Node, Node>()
   val open = ArrayList<Pair<String, Node>>()
+  // Tags opened past the deepest nesting, by name: each takes the next close of its name, which stays text with it.
+  val past = HashMap<String, Int>()
   for (child in children) {
     if (child !is HtmlInline) continue
     val tag = tagOf(child.literal.orEmpty()) ?: continue
     if (tag.name !in SPAN_TAGS) continue
     if (!tag.closing) {
-      if (open.size < SPAN_DEPTH_MAX) open += tag.name to child
+      if (open.size < SPAN_DEPTH_MAX) open += tag.name to child else past.merge(tag.name, 1, Int::plus)
+      continue
+    }
+    val skipped = past[tag.name] ?: 0
+    if (skipped > 0) {
+      past[tag.name] = skipped - 1
       continue
     }
     val at = open.indexOfLast { it.first == tag.name }
