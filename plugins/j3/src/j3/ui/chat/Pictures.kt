@@ -85,9 +85,12 @@ const val PICTURE_MAX_BYTES = 10 * 1024 * 1024
  * Read as [j3.changes.readInside] reads: each folder on the way is opened from the one above it and no link is
  * followed, so what is read lies in [folder] whatever is done to the path meanwhile. Off the UI thread.
  */
-fun readLocalPicture(folder: Path, path: String, maxBytes: Int = PICTURE_MAX_BYTES): ByteArray? = try {
+fun readLocalPicture(folder: Path, path: String, maxBytes: Int = PICTURE_MAX_BYTES, secure: Boolean = true): ByteArray? = try {
   // One byte past the limit is read, whatever size the file said when it was opened: a file that grows is not taken whole.
-  val bytes = j3.changes.readInside(folder, path) { channel -> java.nio.channels.Channels.newInputStream(channel).readNBytes(maxBytes + 1) }
+  val read = { channel: java.nio.channels.SeekableByteChannel -> java.nio.channels.Channels.newInputStream(channel).readNBytes(maxBytes + 1) }
+  // Strict: a system that cannot open a folder from the one above it reads no picture, rather than one by its path.
+  // Without [secure] (a test) it is read as such a system reads.
+  val bytes = if (secure) j3.changes.readInside(folder, path, strict = true, block = read) else j3.changes.readInsideNow(folder, path, strict = true, secure = false, block = read)
   bytes.takeIf { it.size <= maxBytes && pictureType(it) != null }
 }
 catch (e: java.io.IOException) {

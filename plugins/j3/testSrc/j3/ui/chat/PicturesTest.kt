@@ -254,4 +254,12 @@ class PicturesTest {
     // Each folder on the way is opened from the one above it, and a link is never followed: so no swap can lead out.
     assertNull(readLocalPicture(folder, "linked/a.png"))
   }
+
+  @Test
+  fun `a picture of the folder is never read by its path, also where folders cannot be opened one from another (Codex on 3255a8edce)`() {
+    val folder = Files.createDirectories(dir.resolve("proj"))
+    Files.write(folder.resolve("a.png"), png)
+    assertTrue(readLocalPicture(folder, "a.png")!!.contentEquals(png))
+    assertNull(readLocalPicture(folder, "a.png", secure = false))
+  }
 }
