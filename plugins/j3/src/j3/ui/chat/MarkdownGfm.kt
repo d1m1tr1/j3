@@ -285,9 +285,71 @@ private fun gfmPostProcess(document: Node) {
 
 // --- HTML ---------------------------------------------------------------------------------------------------------
 
-private val COMMENT = Regex("<!--[\\s\\S]*?-->")
-private val ONLY_COMMENTS = Regex("^\\s*(<!--[\\s\\S]*?-->\\s*)+$")
-private val TAG = Regex("<!--[\\s\\S]*?-->|<[^<>]*>")
+/**
+ * The tags and comments of [literal], in order: each a range of it. Read in one pass: a comment ends at the first
+ * `-->` after it (one with no end runs to the end), a tag at the first `>` with no `<` before it.
+ */
+private fun tagRanges(literal: String): List<IntRange> {
+  val ranges = ArrayList<IntRange>()
+  var at = 0
+  while (at < literal.length) {
+    val open = literal.indexOf('<', at)
+    if (open < 0) break
+    if (literal.startsWith("<!--", open)) {
+      val end = literal.indexOf("-->", open + 4)
+      val last = if (end < 0) literal.length - 1 else end + 2
+      ranges += open..last
+      at = last + 1
+      continue
+    }
+    var close = open + 1
+    while (close < literal.length && literal[close] != '>' && literal[close] != '<') close++
+    if (close < literal.length && literal[close] == '>') {
+      ranges += open..close
+      at = close + 1
+    }
+    else at = close
+  }
+  return ranges
+}
+
+private fun isComment(literal: String, range: IntRange): Boolean = literal.startsWith("<!--", range.first)
+
+/** Whether [literal] holds only comments and space. */
+private fun onlyComments(literal: String): Boolean {
+  if (literal.isBlank()) return false
+  var plain = 0
+  var at = 0
+  for (range in tagRanges(literal)) {
+    if (!isComment(literal, range)) return false
+    if (literal.substring(at, range.first).isNotBlank()) return false
+    plain++
+    at = range.last + 1
+  }
+  return plain > 0 && literal.substring(at).isBlank()
+}
+
+/** [literal] without its comments. */
+private fun withoutComments(literal: String): String {
+  val out = StringBuilder()
+  var at = 0
+  for (range in tagRanges(literal)) if (isComment(literal, range)) {
+    out.append(literal, at, range.first)
+    at = range.last + 1
+  }
+  return out.append(literal.substring(at)).toString()
+}
+
+/** [literal] without its tags and comments. */
+private fun withoutTags(literal: String): String {
+  val out = StringBuilder()
+  var at = 0
+  for (range in tagRanges(literal)) {
+    out.append(literal, at, range.first)
+    at = range.last + 1
+  }
+  return out.append(literal.substring(at)).toString()
+}
 private val TAG_PARTS = Regex("^<(/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(/?)>$")
 private val ATTRIBUTE = Regex("([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+)))?")
 private val DETAILS_OPEN = Regex("^\\s*<details(\\s[^>]*)?>", RegexOption.IGNORE_CASE)
@@ -332,10 +394,10 @@ private fun inlineNodes(literal: String): List<Node> {
     }
   }
   var at = 0
-  for (tag in TAG.findAll(literal)) {
-    words(literal.substring(at, tag.range.first))
-    nodes += HtmlInline().apply { this.literal = tag.value }
-    at = tag.range.last + 1
+  for (range in tagRanges(literal)) {
+    words(literal.substring(at, range.first))
+    nodes += HtmlInline().apply { this.literal = literal.substring(range) }
+    at = range.last + 1
   }
   words(literal.substring(at))
   return nodes
@@ -361,10 +423,10 @@ private fun htmlBlocks(parent: Node) {
     val literal = node.literal.orEmpty()
     val opening = DETAILS_OPEN.find(literal)
     node = when {
-      ONLY_COMMENTS.matches(literal) -> next.also { node.unlink() }
+      onlyComments(literal) -> next.also { node.unlink() }
       opening != null -> details(node, literal, opening).next
       else -> {
-        paragraphOf(COMMENT.replace(literal, ""))?.let { node.insertBefore(it) }
+        paragraphOf(withoutComments(literal))?.let { node.insertBefore(it) }
         node.unlink()
         next
       }
@@ -377,7 +439,7 @@ private fun details(start: HtmlBlock, literal: String, opening: MatchResult): No
   val open = opening.groups[1]?.value.orEmpty().let { attributes -> Regex("(^|\\s)open(\\s|=|$)", RegexOption.IGNORE_CASE).containsMatchIn(attributes) }
   var rest = literal.substring(opening.range.last + 1)
   val summary = SUMMARY.find(rest)
-  val words = summary?.groupValues?.get(2)?.let { decodeEntities(TAG.replace(it, "")) }?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() } ?: "Details"
+  val words = summary?.groupValues?.get(2)?.let { decodeEntities(withoutTags(it)) }?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() } ?: "Details"
   if (summary != null) rest = rest.substring(summary.range.last + 1)
   val node = DetailsNode(words, open)
   start.insertBefore(node)
@@ -416,69 +478,62 @@ private fun details(start: HtmlBlock, literal: String, opening: MatchResult): No
   return node
 }
 
-/** The inline HTML under [parent]: `br`, `img`, `sub`, `sup` and `kbd` are kept, a comment goes, any other tag is text. */
+/**
+ * The inline HTML under [parent]: `br`, `img`, `sub`, `sup` and `kbd` are kept, a comment goes, any other tag is
+ * text. The tags among one parent's children are paired in one pass: a close pairs with the nearest open of its name
+ * that is still open, at most [SPAN_DEPTH_MAX] deep; a tag left without a partner is text.
+ */
 private fun inlineHtml(parent: Node) {
-  var node = parent.firstChild
-  while (node != null) {
-    var next = node.next
-    if (node is HtmlInline) {
-      val literal = node.literal.orEmpty()
-      val tag = tagOf(literal)
-      when {
-        literal.startsWith("<!--") -> node.unlink()
-        tag != null && !tag.closing && tag.name == "br" -> replace(node, HardLineBreak())
-        tag != null && !tag.closing && tag.name == "img" && !tag.attributes["src"].isNullOrBlank() ->
-          replace(node, Image(tag.attributes["src"]!!.trim(), null).apply { tag.attributes["alt"]?.takeIf { it.isNotEmpty() }?.let { appendChild(Text(it)) } })
-        tag != null && !tag.closing && tag.name in SPAN_TAGS -> {
-          val close = closingOf(node, tag.name)
-          if (close == null) replace(node, Text(literal))
-          else {
-            val span = SpanNode(SPAN_TAGS.getValue(tag.name))
-            node.insertBefore(span)
-            var inside = node.next
-            while (inside != null && inside !== close) {
-              val after = inside.next
-              span.appendChild(inside)
-              inside = after
-            }
-            node.unlink()
-            next = close.next
-            close.unlink()
-            inlineHtml(span)
-          }
-        }
-        else -> replace(node, Text(literal))
-      }
+  val children = children(parent)
+  if (children.none { it is HtmlInline }) {
+    for (child in children) if (child.firstChild != null) inlineHtml(child)
+    return
+  }
+  // Which opening tag each closing one pairs with.
+  val partner = HashMap<Node, Node>()
+  val open = ArrayList<Pair<String, Node>>()
+  for (child in children) {
+    if (child !is HtmlInline) continue
+    val tag = tagOf(child.literal.orEmpty()) ?: continue
+    if (tag.name !in SPAN_TAGS) continue
+    if (!tag.closing) {
+      if (open.size < SPAN_DEPTH_MAX) open += tag.name to child
+      continue
     }
-    else if (node.firstChild != null) inlineHtml(node)
-    node = next
+    val at = open.indexOfLast { it.first == tag.name }
+    if (at < 0) continue
+    partner[open[at].second] = child
+    partner[child] = open[at].second
+    // The tags opened after it and not closed are left as text.
+    while (open.size > at) open.removeAt(open.size - 1)
+  }
+  for (child in children) child.unlink()
+  val into = ArrayList<Node>().apply { add(parent) }
+  for (child in children) {
+    val here = into.last()
+    if (child !is HtmlInline) {
+      if (child.firstChild != null) inlineHtml(child)
+      here.appendChild(child)
+      continue
+    }
+    val literal = child.literal.orEmpty()
+    val tag = tagOf(literal)
+    when {
+      literal.startsWith("<!--") -> {}
+      tag != null && tag.name in SPAN_TAGS && partner.containsKey(child) ->
+        if (!tag.closing) SpanNode(SPAN_TAGS.getValue(tag.name)).also { here.appendChild(it); into += it } else into.removeAt(into.size - 1)
+      tag != null && !tag.closing && tag.name == "br" -> here.appendChild(HardLineBreak())
+      tag != null && !tag.closing && tag.name == "img" && !tag.attributes["src"].isNullOrBlank() ->
+        here.appendChild(Image(tag.attributes["src"]!!.trim(), null).apply { tag.attributes["alt"]?.takeIf { it.isNotEmpty() }?.let { appendChild(Text(it)) } })
+      else -> here.appendChild(Text(literal))
+    }
   }
 }
+
+/** The deepest kept inline tags go in one another; deeper ones are shown as text. */
+const val SPAN_DEPTH_MAX = 16
 
 private val SPAN_TAGS = mapOf("sub" to SpanKind.SUB, "sup" to SpanKind.SUP, "kbd" to SpanKind.KBD)
-
-/** The tag after [open] among its neighbours that closes a [name] it opens; null when none does. */
-private fun closingOf(open: Node, name: String): Node? {
-  var depth = 0
-  var node = open.next
-  while (node != null) {
-    if (node is HtmlInline) {
-      val tag = tagOf(node.literal.orEmpty())
-      if (tag != null && tag.name == name) {
-        if (!tag.closing) depth++
-        else if (depth == 0) return node
-        else depth--
-      }
-    }
-    node = node.next
-  }
-  return null
-}
-
-private fun replace(old: Node, new: Node) {
-  old.insertBefore(new)
-  old.unlink()
-}
 
 // --- Footnotes ----------------------------------------------------------------------------------------------------
 
@@ -497,7 +552,7 @@ private fun footnotes(document: Node) {
   val order = ArrayList<FootnoteNode>()
   fun mention(node: Node) {
     for (child in children(node)) {
-      if (child is FootnoteNode && notes[child.label] !== child) continue
+      if (child is FootnoteNode) continue
       if (child is Text && child.parent !is Link) {
         val literal = child.literal
         var at = 0
@@ -522,6 +577,9 @@ private fun footnotes(document: Node) {
     }
   }
   mention(document)
+  // A note's own mentions count once the note is mentioned, in the order the notes got their numbers.
+  var next = 0
+  while (next < order.size) mention(order[next++])
   // Every footnote leaves its place, also one that is never mentioned, and one written twice.
   fun drop(node: Node) {
     for (child in children(node)) if (child is FootnoteNode) child.unlink() else if (child is Block) drop(child)

@@ -256,7 +256,8 @@ private object DetailsRenderer : MarkdownBlockRendererExtension {
     block: MarkdownBlock.CustomBlock, blockRenderer: MarkdownBlockRenderer, inlineRenderer: InlineMarkdownRenderer, enabled: Boolean, modifier: Modifier, onUrlClick: (String) -> Unit,
   ) {
     val details = block as DetailsBlock
-    var open by remember(details) { mutableStateOf(details.open) }
+    // Kept while the message grows: what it folds changes as it arrives, its summary does not.
+    var open by remember(details.summary, details.open) { mutableStateOf(details.open) }
     val shape = RoundedCornerShape(6.dp)
     val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
     Column(modifier.fillMaxWidth().border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), shape).padding(horizontal = 10.dp, vertical = 6.dp)) {

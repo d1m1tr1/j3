@@ -210,6 +210,10 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
       // Text the parser cannot take is shown as it is. Never an earlier version of the message in its place.
       null
     }
+    catch (e: StackOverflowError) {
+      // Nesting too deep for the parser: the text as it is, too.
+      null
+    }
   }
   val place = LocalMarkdownPlace.current
   val shown = parts

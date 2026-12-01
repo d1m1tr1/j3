@@ -231,4 +231,30 @@ class MarkdownGfmTest {
     assertTrue(spans.filterIsInstance<HtmlSpan>().map { it.kind }.containsAll(SpanKind.entries), "${spans.filterIsInstance<HtmlSpan>()}")
     assertTrue(words(spans).contains("🚀"))
   }
+
+  /** Parses [text] and says how long it took, failing past [ms]. */
+  private fun parsedWithin(ms: Long, text: String): List<MarkdownBlock> =
+    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofMillis(ms), org.junit.jupiter.api.function.ThrowingSupplier { blocks(text) })
+
+  @Test
+  fun `hostile HTML is read in time and without running out of stack (Codex on b1cdaa43b3)`() {
+    // Many comments then a word: a regular expression that backtracks takes for ever here.
+    parsedWithin(2_000, "<div>" + "<!--x-->".repeat(4_000) + "x</div>")
+    parsedWithin(2_000, "<!--x-->".repeat(4_000) + "x")
+    parsedWithin(2_000, "<div>" + "<!--".repeat(4_000) + "</div>")
+    // Many tags that open and never close, and tags nested very deep.
+    parsedWithin(2_000, "a " + "<sub>".repeat(20_000) + "x")
+    val deep = parsedWithin(3_000, "a " + "<sup>".repeat(5_000) + "x" + "</sup>".repeat(5_000))
+    val spans = all((deep.single() as MarkdownBlock.Paragraph).inlineContent).filterIsInstance<HtmlSpan>()
+    assertTrue(spans.size <= SPAN_DEPTH_MAX, "${spans.size}")
+  }
+
+  @Test
+  fun `a mention inside a note that is never mentioned numbers nothing (Codex on b1cdaa43b3)`() {
+    val all = blocks("[^unused]: hidden [^b]\n\nVisible[^a].\n\n[^a]: A, see[^b].\n[^b]: B.")
+    val notes = all.last() as FootnotesBlock
+    assertEquals(listOf("A, see2.", "B."), notes.entries.map { words((it.blocks.single() as MarkdownBlock.Paragraph).inlineContent) })
+    val first = all((all.first() as MarkdownBlock.Paragraph).inlineContent).filterIsInstance<HtmlSpan>()
+    assertEquals(listOf("1"), first.map { words(it.inlineContent) })
+  }
 }
