@@ -78,4 +78,33 @@ class DiffLoadTest {
     org.junit.jupiter.api.Assertions.assertNotEquals(beforePlace(inParent), beforePlace(inNested))
     assertEquals(beforePlace(inParent), beforePlace(inParent.copy(reads = 9)))
   }
+
+  private fun png(width: Int): ByteArray {
+    val image = java.awt.image.BufferedImage(width, 4, java.awt.image.BufferedImage.TYPE_INT_RGB)
+    val out = java.io.ByteArrayOutputStream()
+    javax.imageio.ImageIO.write(image, "png", out)
+    return out.toByteArray()
+  }
+
+  @Test
+  fun `M3 - a changed picture is read as two pictures, Before and After`() = withTempHome { home ->
+    val folder = gitRepo(home.toRealPath().resolve("app"))
+    val before = png(8)
+    Files.write(folder.resolve("shot.png"), before)
+    git(folder, "add", "shot.png")
+    git(folder, "commit", "-q", "-m", "shot")
+    val head = git(folder, "rev-parse", "HEAD")
+    val after = png(16)
+    Files.write(folder.resolve("shot.png"), after)
+    val change = FileChange("shot.png", ChangeKind.MODIFIED, 0, 0, binary = true, committed = false)
+    val read = loadDiff(DiffKey("t", folder.toString(), head, change, 0, ChangeScope.SINCE_START), beforeKnown = false, beforeText = null)
+    assertNull(read.problem)
+    assertEquals(before.toList(), read.pictures?.before?.toList())
+    assertEquals(after.toList(), read.pictures?.after?.toList())
+    // A picture the thread added has no Before.
+    Files.write(folder.resolve("new.png"), after)
+    val added = loadDiff(DiffKey("t", folder.toString(), head, change.copy(path = "new.png", kind = ChangeKind.ADDED), 0, ChangeScope.SINCE_START), false, null)
+    assertNull(added.pictures?.before)
+    assertEquals(after.toList(), added.pictures?.after?.toList())
+  }
 }

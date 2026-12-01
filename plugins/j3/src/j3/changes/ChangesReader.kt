@@ -423,6 +423,20 @@ class ChangesReader(
     beforeNow(workDir, baseCommit, path, maxBytes)
   }
 
+  /** The bytes of the file as it was at [baseCommit], whatever they are; null when it did not exist then or is larger than [maxBytes]. */
+  fun beforeBytes(workDir: String, baseCommit: String, path: String, maxBytes: Int): ByteArray? = oneGitAtATime(workDir) {
+    try {
+      if (!worktrees.isRepository(workDir)) return@oneGitAtATime null
+      val spec = "$baseCommit:$path"
+      val size = showGit(workDir, "cat-file", "-s", spec).takeIf { it.ok }?.output?.toLongOrNull() ?: return@oneGitAtATime null
+      if (size > maxBytes) return@oneGitAtATime null
+      showGit(workDir, "show", "--no-ext-diff", "--no-textconv", spec).takeIf { it.ok }?.stdout
+    }
+    catch (_: GitUnavailable) {
+      null
+    }
+  }
+
   /** With no [path], [baseCommit] is the id of the bytes themselves. */
   private fun beforeNow(workDir: String, baseCommit: String, path: String?, maxBytes: Int): String? {
     try {

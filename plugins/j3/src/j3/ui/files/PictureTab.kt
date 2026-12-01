@@ -1,0 +1,227 @@
+package j3.ui.files
+
+import androidx.compose.ui.graphics.toAwtImage
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.fileEditor.FileEditorPolicy
+import com.intellij.openapi.fileEditor.FileEditorProvider
+import com.intellij.openapi.fileEditor.FileEditorState
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.UserDataHolderBase
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
+import j3.ui.J3Palette
+import j3.ui.chat.PictureType
+import j3.workspace.J3Workspace
+import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Cursor
+import java.awt.FlowLayout
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.image.BufferedImage
+import java.beans.PropertyChangeListener
+import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.SwingConstants
+
+/*
+ * A picture in a tab of its own (board `Viewers`, 1): Fit and 100 % as underlined tabs, − zoom + at the right of
+ * the bar above, the picture on a checkered ground, and its size, kind and bytes in the bar under it. Drawn by j3;
+ * nothing is sent anywhere. A changed picture in Changes shows its two sides with the same pane ([PicturePane]).
+ */
+
+private val PICTURE_ENDINGS = setOf("png", "jpg", "jpeg", "gif", "webp", "svg")
+
+/** Whether a file of [name] opens in j3's picture tab: PNG, JPEG, GIF, WebP, SVG by its ending. */
+fun isPictureName(name: String): Boolean {
+  val dot = name.lastIndexOf('.')
+  return dot > 0 && name.substring(dot + 1).lowercase() in PICTURE_ENDINGS
+}
+
+/** The bar under a picture: `1440 × 620 · PNG · 84 KB`. */
+fun pictureSizeLine(width: Int, height: Int, type: PictureType, bytes: Long): String {
+  val size = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${Math.round(bytes / 1024.0)} KB"
+    else -> String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+  }
+  return "$width × $height · ${type.label} · $size"
+}
+
+fun pictureSizeLine(width: Int, height: Int, type: PictureType, bytes: Int): String = pictureSizeLine(width, height, type, bytes.toLong())
+
+/** The zoom, in percent, at which a picture of [width] × [height] fits a box of [boxWidth] × [boxHeight]; never above 100. */
+fun fitPercent(width: Int, height: Int, boxWidth: Int, boxHeight: Int): Int {
+  if (width <= 0 || height <= 0 || boxWidth <= 0 || boxHeight <= 0) return 100
+  val scale = minOf(boxWidth.toDouble() / width, boxHeight.toDouble() / height, 1.0)
+  return (scale * 100).toInt().coerceAtLeast(1)
+}
+
+private val ZOOM_STEPS = listOf(10, 25, 33, 50, 67, 75, 100, 125, 150, 200, 300, 400, 800)
+
+/** The next zoom step above or below [percent]: from wherever it stands, a Fit of 42 % too. Stays at the ends. */
+fun zoomStep(percent: Int, up: Boolean): Int =
+  if (up) ZOOM_STEPS.firstOrNull { it > percent } ?: ZOOM_STEPS.last() else ZOOM_STEPS.lastOrNull { it < percent } ?: ZOOM_STEPS.first()
+
+/** [bytes] as a picture j3 draws, with what the bar says of it; null when they are no picture j3 reads. */
+internal fun pictureImage(bytes: ByteArray): Pair<BufferedImage, j3.ui.chat.Picture>? {
+  val picture = j3.ui.chat.decodePicture(bytes) ?: return null
+  return picture.bitmap.toAwtImage() to picture
+}
+
+private fun shade(shade: j3.ui.Shade): Color = Color(if (com.intellij.ui.JBColor.isBright()) shade.light else shade.dark)
+
+/** A picture on a checkered ground, at [percent] of its size or fitted ([fit]), in the middle of the pane. */
+internal class PicturePane(private val image: BufferedImage?, private val missing: String = "") : JComponent() {
+  var fit = true
+    set(value) { field = value; revalidate(); repaint() }
+  var percent = 100
+    set(value) { field = value; revalidate(); repaint() }
+
+  /** The zoom the picture is drawn at now. */
+  fun shownPercent(): Int = if (fit && image != null) fitPercent(image.width, image.height, width - 2 * PAD, height - 2 * PAD) else percent
+
+  override fun getPreferredSize(): java.awt.Dimension {
+    if (image == null || fit) return java.awt.Dimension(JBUI.scale(200), JBUI.scale(120))
+    return java.awt.Dimension(image.width * percent / 100 + 2 * PAD, image.height * percent / 100 + 2 * PAD)
+  }
+
+  override fun paintComponent(g: Graphics) {
+    val g2 = g.create() as Graphics2D
+    try {
+      // The checkered ground of the board: 16 px squares in two shades.
+      val square = JBUI.scale(8)
+      val dark = !com.intellij.ui.JBColor.isBright()
+      val a = if (dark) Color(0x26272B) else Color(0xF0F0F2)
+      val b = if (dark) Color(0x1E1F22) else Color(0xFFFFFF)
+      for (y in 0 until height step square) for (x in 0 until width step square) {
+        g2.color = if (((x / square) + (y / square)) % 2 == 0) a else b
+        g2.fillRect(x, y, square, square)
+      }
+      if (image == null) {
+        g2.color = shade(J3Palette.dim)
+        g2.font = UIUtil.getLabelFont()
+        val words = g2.fontMetrics.stringWidth(missing)
+        g2.drawString(missing, (width - words) / 2, height / 2)
+        return
+      }
+      val scale = shownPercent() / 100.0
+      val w = (image.width * scale).toInt().coerceAtLeast(1)
+      val h = (image.height * scale).toInt().coerceAtLeast(1)
+      g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, if (scale < 1) RenderingHints.VALUE_INTERPOLATION_BILINEAR else RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR)
+      g2.drawImage(image, ((width - w) / 2).coerceAtLeast(PAD), ((height - h) / 2).coerceAtLeast(PAD), w, h, null)
+    }
+    finally {
+      g2.dispose()
+    }
+  }
+
+  private companion object {
+    val PAD = JBUI.scale(12)
+  }
+}
+
+/** A word of the bar that is pressed: `−`, `+`. */
+private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = JLabel(text).apply {
+  foreground = shade(J3Palette.dim)
+  font = JBUI.Fonts.smallFont()
+  toolTipText = tip
+  cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+  addMouseListener(object : MouseAdapter() {
+    override fun mouseClicked(e: MouseEvent) = onPress()
+  })
+}
+
+/** The picture tab's panel: the bar with Fit / 100 % and the zoom, the picture, and the size line under it. */
+internal class PictureTabPanel(bytes: ByteArray?, name: String) : JPanel(BorderLayout()) {
+  private val read = bytes?.let { pictureImage(it) }
+  val pane = PicturePane(read?.first, if (bytes == null) "$name cannot be read." else "$name is no picture j3 can draw.")
+  private val tabs = j3.ui.J3Tabs { pick(it) }
+  private val zoom = JLabel("100 %").apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont() }
+
+  init {
+    background = shade(J3Palette.panel)
+    val bar = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(10), JBUI.scale(4))).apply {
+      isOpaque = false
+      border = JBUI.Borders.customLineBottom(shade(J3Palette.hover))
+      add(tabs)
+      add(pressWord("−", "Zoom out") { step(up = false) })
+      add(zoom)
+      add(pressWord("+", "Zoom in") { step(up = true) })
+    }
+    val size = JLabel(read?.second?.let { pictureSizeLine(it.width, it.height, it.type, it.bytes) } ?: "").apply {
+      foreground = shade(J3Palette.dim)
+      font = JBUI.Fonts.smallFont()
+      horizontalAlignment = SwingConstants.LEFT
+      border = JBUI.Borders.compound(JBUI.Borders.customLineTop(shade(J3Palette.hover)), JBUI.Borders.empty(4, 10))
+    }
+    add(bar, BorderLayout.NORTH)
+    add(com.intellij.ui.components.JBScrollPane(pane).apply { border = JBUI.Borders.empty() }, BorderLayout.CENTER)
+    add(size, BorderLayout.SOUTH)
+    pick(0)
+    pane.addComponentListener(object : java.awt.event.ComponentAdapter() {
+      override fun componentResized(e: java.awt.event.ComponentEvent) = said()
+    })
+  }
+
+  /** Fit (0) or 100 % (1). */
+  fun pick(index: Int) {
+    pane.fit = index == 0
+    if (index == 1) pane.percent = 100
+    said()
+  }
+
+  fun step(up: Boolean) {
+    val next = zoomStep(pane.shownPercent(), up)
+    pane.fit = false
+    pane.percent = next
+    said()
+  }
+
+  private fun said() {
+    tabs.show(listOf(j3.ui.TabWord("Fit"), j3.ui.TabWord("100 %")), if (pane.fit) 0 else if (pane.percent == 100) 1 else -1)
+    zoom.text = "${pane.shownPercent()} %"
+  }
+}
+
+/** The tab of a picture file: read off the UI thread at most [j3.ui.chat.PICTURE_MAX_BYTES]. */
+internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolderBase(), FileEditor {
+  private val panel: PictureTabPanel = PictureTabPanel(
+    try {
+      file.toNioPath().let { path -> java.nio.file.Files.newInputStream(path).use { it.readNBytes(j3.ui.chat.PICTURE_MAX_BYTES + 1) } }.takeIf { it.size <= j3.ui.chat.PICTURE_MAX_BYTES }
+    }
+    catch (_: Exception) {
+      null
+    },
+    file.name,
+  )
+
+  override fun getComponent(): JComponent = panel
+  override fun getPreferredFocusedComponent(): JComponent = panel
+  override fun getName(): String = "Picture"
+  override fun getFile(): VirtualFile = file
+  override fun setState(state: FileEditorState) {}
+  override fun isModified(): Boolean = false
+  override fun isValid(): Boolean = file.isValid
+  override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
+  override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
+  override fun getTabActions() = fileTabActions()
+  override fun dispose() {}
+}
+
+/** PNG, JPEG, GIF, WebP and SVG files of the j3 window open in [PictureFileEditor]. */
+internal class PictureFileEditorProvider : FileEditorProvider, DumbAware {
+  override fun accept(project: Project, file: VirtualFile): Boolean =
+    file.isInLocalFileSystem && !file.isDirectory && isPictureName(file.name) && J3Workspace.isWorkspace(project)
+
+  override fun acceptRequiresReadAction(): Boolean = false
+  override fun createEditor(project: Project, file: VirtualFile): FileEditor = PictureFileEditor(file)
+  override fun getEditorTypeId(): String = "J3PictureEditor"
+  override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
+}

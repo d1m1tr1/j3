@@ -201,6 +201,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private val message = plainText().apply { border = JBUI.Borders.empty(14); foreground = UIUtil.getContextHelpForeground() }
   private val diffHolder = JPanel(BorderLayout())
 
+  /** A changed picture: Before and After side by side (board `Viewers`). */
+  private val picturesHolder = JPanel(BorderLayout())
+
   private val commentTitle = JBLabel().apply { foreground = J3Colors.markText; font = JBUI.Fonts.smallFont() }
   private val commentText = JBTextArea(2, 20).apply {
     lineWrap = true
@@ -464,6 +467,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     makePanel()
     center.add(message, MESSAGE)
     center.add(diffHolder, DIFF)
+    center.add(picturesHolder, PICTURES)
     add(JPanel(BorderLayout()).apply {
       add(toolbar, BorderLayout.NORTH)
       add(labels, BorderLayout.SOUTH)
@@ -718,6 +722,20 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     if (wanted.value != key) return
     if (read.problem != null) {
       clearDiff(read.problem)
+      return
+    }
+    read.pictures?.let { pair ->
+      closeComment()
+      if (shown != null) panel?.setRequest(null)
+      shown = null
+      loaded = read
+      viewer = null
+      picturesHolder.removeAll()
+      picturesHolder.add(beforeAfter(pair, key.change.path.substringAfterLast('/')), BorderLayout.CENTER)
+      cards.show(center, PICTURES)
+      refreshToolbar()
+      revalidate()
+      repaint()
       return
     }
     val current = shown
@@ -1195,6 +1213,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private companion object {
     const val MESSAGE = "message"
     const val DIFF = "diff"
+    const val PICTURES = "pictures"
     const val LAYOUT_KEY = "j3.diff.layout"
     const val COMMENT_FOR_AGENT = "j3.CommentForAgent"
   }
@@ -1247,4 +1266,18 @@ internal fun coloursOf(highlighter: com.intellij.openapi.editor.highlighter.Edit
     iterator.advance()
   }
   return colours.size
+}
+
+/** Before and After of a changed picture, side by side, each with its words over it and its size line under it. */
+internal fun beforeAfter(pair: PicturePair, name: String): JComponent = JPanel(GridLayout(1, 2, JBUI.scale(10), 0)).apply {
+  isOpaque = false
+  border = JBUI.Borders.empty(8)
+  for ((words, bytes) in listOf("Before" to pair.before, "After" to pair.after)) {
+    add(JPanel(BorderLayout()).apply {
+      isOpaque = false
+      add(JBLabel(words).apply { foreground = UIUtil.getContextHelpForeground(); border = JBUI.Borders.empty(0, 2, 4, 0) }, BorderLayout.NORTH)
+      val missing = if (words == "Before") "Not there before" else "Removed"
+      add(if (bytes == null) j3.ui.files.PicturePane(null, missing) else j3.ui.files.PictureTabPanel(bytes, name), BorderLayout.CENTER)
+    })
+  }
 }

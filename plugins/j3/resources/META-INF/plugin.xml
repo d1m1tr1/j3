@@ -60,6 +60,8 @@
     <fileEditorProvider implementation="j3.ui.files.J3TextEditorProvider"/>
     <!-- A Markdown file: its source beside a preview that j3 draws as it draws a message. -->
     <fileEditorProvider implementation="j3.ui.files.MarkdownFileEditorProvider"/>
+    <!-- A picture (PNG, JPEG, GIF, WebP, SVG): j3's own tab with Fit, 100 % and the zoom. -->
+    <fileEditorProvider implementation="j3.ui.files.PictureFileEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
     <editorTabTitleProvider implementation="j3.ui.files.NotesTabTitleProvider" order="first"/>
     <fileDocumentSynchronizationVetoer implementation="j3.ui.files.NotesSaveVetoer"/>

@@ -104,3 +104,71 @@ internal suspend fun p13Pictures(project: com.intellij.openapi.project.Project, 
     withContext(Dispatchers.IO) { folder.toFile().deleteRecursively() }
   }
 }
+
+/** [component] drawn at [width] × [height]; one that is in no window is laid out at that size first. On the UI thread. */
+private fun drawnAt(component: javax.swing.JComponent, width: Int, height: Int): java.awt.image.BufferedImage {
+  if (component.parent == null) {
+    component.setSize(width, height)
+    com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
+  }
+  val image = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB)
+  val graphics = image.createGraphics()
+  graphics.color = java.awt.Color(j3.ui.J3Palette.panel.dark)
+  graphics.fillRect(0, 0, width, height)
+  graphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+  component.paint(graphics)
+  graphics.dispose()
+  return image
+}
+
+/** A picture for `p13 picture-tab`: [width] × [height], a gradient of the board with words on it. */
+private fun boardPicture(width: Int, height: Int, words: String, from: Int, to: Int): ByteArray {
+  val image = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB)
+  val graphics = image.createGraphics()
+  graphics.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(from), width.toFloat(), height.toFloat(), java.awt.Color(to))
+  graphics.fillRect(0, 0, width, height)
+  graphics.color = java.awt.Color(0xDFE1E5)
+  graphics.font = graphics.font.deriveFont(48f)
+  graphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+  graphics.drawString(words, width / 3, height / 2)
+  graphics.dispose()
+  return java.io.ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
+}
+
+/**
+ * `p13 picture-tab` (M.3, board `Viewers`, 1): `paste-flow.png` (1440 × 620) of a folder of the dev home opens in
+ * the window as a tab, which is drawn 760 × 360 to `p13b-picture-tab.png`; then a changed picture as Changes shows
+ * it, Before and After, drawn 760 × 320 to `p13b-picture-diff.png`. The tab is closed and the folder removed
+ * afterwards. The line says the tab's editor, its zoom, its size line and the sides.
+ */
+internal suspend fun p13PictureTab(project: com.intellij.openapi.project.Project, pictures: Path): String {
+  val folder = pictures.resolve("p13-picture-tab")
+  val after = boardPicture(1440, 620, "paste flow", 0x2B3A55, 0x3B2B55)
+  val before = boardPicture(1440, 620, "old flow", 0x553A2B, 0x2B3B55)
+  val file = withContext(Dispatchers.IO) {
+    java.nio.file.Files.createDirectories(folder)
+    java.nio.file.Files.write(folder.resolve("paste-flow.png"), after)
+    com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(folder.resolve("paste-flow.png"))
+  } ?: return "not run: the picture was not found"
+  val manager = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+  val editor = withContext(Dispatchers.EDT) { manager.openFile(file, true).firstOrNull() }
+  kotlinx.coroutines.delay(1200)
+  val (tab, line) = withContext(Dispatchers.EDT) {
+    val panel = editor?.component as? j3.ui.files.PictureTabPanel
+    // As it stands in the window, at its own size.
+    val image = panel?.takeIf { it.width > 0 && it.height > 0 }?.let { drawnAt(it, it.width, it.height) }
+    if (image != null) ImageIO.write(image, "png", pictures.resolve("p13b-picture-tab.png").toFile())
+    val words = panel?.let { "fit=${it.pane.fit} zoom=${it.pane.shownPercent()}%" }
+    (editor?.javaClass?.simpleName to words)
+  }
+  val sides = withContext(Dispatchers.EDT) {
+    val pair = j3.ui.diff.PicturePair(before, after)
+    val shown = j3.ui.diff.beforeAfter(pair, "paste-flow.png")
+    ImageIO.write(drawnAt(shown, 760, 320), "png", pictures.resolve("p13b-picture-diff.png").toFile())
+    (shown as java.awt.Container).componentCount
+  }
+  withContext(Dispatchers.EDT) { manager.closeFile(file) }
+  withContext(Dispatchers.IO) { folder.toFile().deleteRecursively() }
+  val size = j3.ui.files.pictureSizeLine(1440, 620, j3.ui.chat.PictureType.PNG, after.size)
+  return "tab=$tab $line size='$size' sides=$sides pictures=p13b-picture-tab.png,p13b-picture-diff.png"
+}

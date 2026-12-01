@@ -6923,6 +6923,7 @@ internal class DevCommands : ProjectActivity {
       else when (name) {
         "markdown" -> p13Markdown(J3Paths.home())
         "pictures" -> p13Pictures(project, J3Paths.home())
+        "picture-tab" -> p13PictureTab(project, J3Paths.home())
         else -> "no such command"
       }
     }

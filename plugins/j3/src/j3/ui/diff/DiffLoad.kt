@@ -22,7 +22,10 @@ internal data class DiffKey(
 
 /** The two sides of a diff as read, or why there is none to show. */
 /** [afterFrom] is what the disk knew the file by when [after] was read; null when it is not known. */
-internal class LoadedDiff(val key: DiffKey, val before: String, val after: String, val problem: String?, val afterFrom: Any? = null)
+internal class LoadedDiff(val key: DiffKey, val before: String, val after: String, val problem: String?, val afterFrom: Any? = null, val pictures: PicturePair? = null)
+
+/** A changed picture as its two sides: [before] is null for a picture the thread added, [after] for one it removed. */
+internal class PicturePair(val before: ByteArray?, val after: ByteArray?)
 
 /**
  * Reads both sides of the diff of [key]. [beforeText] is the file as it was when it is [beforeKnown] already. Both
@@ -39,6 +42,14 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
     val below = key.root.removePrefix(key.workDir.trimEnd('/') + "/")
     val inside = below != key.root && below.isNotEmpty() && j3.changes.namesOf(below) != null && j3.repos.reachedWithoutLink(key.workDir, below)
     if (!inside) return problem("${change.path} is not inside the thread's folder, so it is not shown.")
+  }
+  // A picture is shown as two pictures, Before and After (M.3).
+  if (j3.ui.files.isPictureName(name)) {
+    val max = j3.ui.chat.PICTURE_MAX_BYTES
+    val before = if (change.kind == ChangeKind.ADDED) null else ChangesReader().beforeBytes(key.root, key.base, key.rel, max)
+    val after = if (change.kind == ChangeKind.DELETED) null else j3.ui.chat.readLocalPicture(Path.of(key.workDir), change.path, max)
+    if (before == null && after == null) return problem("$name cannot be read as a picture.")
+    return LoadedDiff(key, "", "", null, pictures = PicturePair(before, after))
   }
   if (change.binary) return problem("$name is a binary file, so it cannot be shown as a text diff.")
   val before = when {

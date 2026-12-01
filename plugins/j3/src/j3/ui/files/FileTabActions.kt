@@ -167,7 +167,7 @@ internal class J3TextEditorProvider : com.intellij.openapi.fileEditor.FileEditor
   private val text get() = com.intellij.openapi.fileEditor.impl.text.TextEditorProvider.getInstance()
 
   override fun accept(project: Project, file: VirtualFile): Boolean =
-    file.isInLocalFileSystem && !file.isDirectory && !isMarkdown(file.name) && J3Workspace.isWorkspace(project) && text.accept(project, file)
+    file.isInLocalFileSystem && !file.isDirectory && !isMarkdown(file.name) && !isPictureName(file.name) && J3Workspace.isWorkspace(project) && text.accept(project, file)
 
   override fun createEditor(project: Project, file: VirtualFile): com.intellij.openapi.fileEditor.FileEditor =
     J3TextEditor(text.createEditor(project, file) as com.intellij.openapi.fileEditor.TextEditor)
