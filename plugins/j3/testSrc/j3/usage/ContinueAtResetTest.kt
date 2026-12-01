@@ -243,4 +243,12 @@ class ContinueAtResetTest {
     assertEquals(ContinueStep.None, continueStep(thread, now))
     assertNull(limitBanner(thread, "Claude", now))
   }
+
+  @Test
+  fun `a limit continues at its reset only with Resume at reset chosen and a reset that is known`() {
+    assertEquals(reset, continueOnLimit(j3.settings.OnLimit.RESUME_AT_RESET, reset))
+    assertNull(continueOnLimit(j3.settings.OnLimit.RESUME_AT_RESET, null))
+    assertNull(continueOnLimit(j3.settings.OnLimit.PAUSE, reset))
+    assertNull(continueOnLimit(j3.settings.OnLimit.PAUSE, null))
+  }
 }

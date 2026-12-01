@@ -760,4 +760,12 @@ class J3SettingsTest {
     val settings = J3Settings().also { it.load() }
     assertEquals(NewThreadDefaults("claude", permissionMode = j3.permissions.PermissionMode.SUPERVISED, startInPlan = true), settings.values.value.defaults)
   }
+
+  @Test
+  fun `the choice for a reached limit is Pause and ask until Resume at reset is stored, and is read back`() = withTempHome { home ->
+    assertEquals(OnLimit.PAUSE, J3Settings().also { it.load() }.values.value.onLimit)
+    J3Settings().also { it.load() }.updateAll { it.copy(onLimit = OnLimit.RESUME_AT_RESET) }
+    assertTrue(Files.readString(home.resolve("settings.json")).contains("RESUME_AT_RESET"))
+    assertEquals(OnLimit.RESUME_AT_RESET, J3Settings().also { it.load() }.values.value.onLimit)
+  }
 }

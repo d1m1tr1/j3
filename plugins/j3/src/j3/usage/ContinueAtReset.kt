@@ -11,6 +11,13 @@ import java.time.ZoneId
 /** The word sent into a thread that the user asked to go on at reset. */
 const val CONTINUE = "continue"
 
+/**
+ * When a thread a limit just stopped goes on by itself: at the reset ([limitedUntil], seconds since 1970) when the
+ * user chose "Resume at reset" and the reset is known; null for "Pause and ask" or an unknown reset.
+ */
+fun continueOnLimit(choice: j3.settings.OnLimit, limitedUntil: Long?): Long? =
+  if (choice == j3.settings.OnLimit.RESUME_AT_RESET) limitedUntil else null
+
 /** The note over the composer of a thread whose last turn a limit ended. */
 data class LimitBanner(val text: String, val canContinueAtReset: Boolean, val scheduled: Boolean)
 

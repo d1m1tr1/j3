@@ -18,6 +18,9 @@ data class SettingEntry(
 /** The label of the setting that picks the agent and the model of a new thread together. */
 const val AGENT_AND_MODEL = "Agent and model"
 
+/** The head of the choice for a thread whose turn a usage limit ends. */
+const val LIMIT_SETTING = "When a limit is reached"
+
 /** The words of the two boxes of the page Worktrees. */
 const val CLEAN_SETTLED_SETTING = "Remove the worktree of a settled thread when nothing in it would be lost"
 const val CLEAN_DELETED_SETTING = "Remove the worktree of a deleted thread when nothing in it would be lost"
@@ -39,6 +42,7 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.AGENTS, "agents.mode", "Permissions", words = j3.permissions.PermissionMode.entries.filter { it != j3.permissions.PermissionMode.PLAN }.map { it.label }) { it.defaults.permissionMode.label },
   SettingEntry(SettingsPage.AGENTS, "agents.worktree", "Workspace", words = WORKTREE_CHOICES.map { it.label }) { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
   SettingEntry(SettingsPage.AGENTS, "agents.start", "Start in", words = START_CHOICES.map { it.label }) { values -> START_CHOICES.first { it.value == values.defaults.startInPlan }.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.limit", LIMIT_SETTING, words = OnLimit.entries.map { it.label }) { it.onLimit.label },
   SettingEntry(SettingsPage.AGENTS, "agents.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.folder", "Folder") { worktreesRoot(it.worktrees.root).toString() },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.settled", CLEAN_SETTLED_SETTING) { box(it.worktrees.cleanSettled) },

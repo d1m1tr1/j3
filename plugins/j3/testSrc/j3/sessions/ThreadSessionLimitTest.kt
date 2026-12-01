@@ -206,4 +206,45 @@ class ThreadSessionLimitTest {
       assertEquals(listOf("count", "long"), f.users())
     }
   }
+
+  @Test
+  fun `with Resume at reset chosen, a limited turn notes the wish on the thread as the button does, and Cancel takes it back for good`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, onLimit = { j3.settings.OnLimit.RESUME_AT_RESET })
+      session.send("limit")
+      val thread = store.get(id)!!
+      val now = System.currentTimeMillis() / 1000
+      val until = thread.limitedUntil!!
+      assertEquals(until, thread.continueAt)
+      assertEquals(thread.updatedAt, thread.continueAskedAt)
+      assertTrue(j3.usage.limitBanner(thread, "Replay", now)!!.scheduled)
+      assertEquals(j3.usage.ContinueStep.Wait(until), j3.usage.continueStep(thread, now))
+      // Cancel on the note, as the chat does it.
+      store.setContinueAt(id, null)
+      assertEquals(j3.usage.ContinueStep.None, j3.usage.continueStep(store.get(id)!!, until + 5))
+      val sent = ArrayList<String>()
+      j3.usage.ContinueAtReset(store, { until + 5 }) { threadId, _ -> sent += threadId; true }.tick()
+      assertEquals(emptyList<String>(), sent)
+    }
+  }
+
+  @Test
+  fun `with Pause and ask a limited turn notes no wish, and choosing Resume at reset later leaves that thread alone`() = withTempHome {
+    agentTest { background ->
+      var choice = j3.settings.OnLimit.PAUSE
+      val store = ThreadStore()
+      val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, onLimit = { choice })
+      session.send("limit")
+      assertEquals(TurnOutcome.LIMITED, store.get(id)!!.outcome)
+      assertEquals(null, store.get(id)!!.continueAt)
+      choice = j3.settings.OnLimit.RESUME_AT_RESET
+      val sent = ArrayList<String>()
+      j3.usage.ContinueAtReset(store, { store.get(id)!!.limitedUntil!! + 5 }) { threadId, _ -> sent += threadId; true }.tick()
+      assertEquals(null, store.get(id)!!.continueAt)
+      assertEquals(emptyList<String>(), sent)
+    }
+  }
 }

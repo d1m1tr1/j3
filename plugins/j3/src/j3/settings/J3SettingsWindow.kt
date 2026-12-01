@@ -129,8 +129,9 @@ private fun settingCell(label: String, control: JComponent): JComponent = javax.
 
 /**
  * "Defaults for a new thread", the lower part of the section Agents ([J3AgentsSection]) as the board `Settings`
- * draws it: a grid of two columns, `Agent and model` | `Effort`, `Permissions` | `Workspace`, `Start in`. Under it
- * the composer's own setting, which the board does not draw and which stays reachable here.
+ * draws it: a grid of two columns, `Agent and model` | `Effort`, `Permissions` | `Workspace`, `Start in`; then "When a
+ * limit is reached" with its two choices. Under them the composer's own setting, which the board does not draw and
+ * which stays reachable here.
  */
 internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
   SettingsPage.AGENTS, { J3SettingsService.getInstance().values.value.defaults },
@@ -148,18 +149,26 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     { J3SettingsService.getInstance().values.value.selectionWithMessage }, { J3SettingsService.getInstance().isLoaded },
   ) { on -> J3SettingsService.getInstance().change { it.copy(selectionWithMessage = on) } }
 
+  /** "When a limit is reached": Pause and ask, or Resume at reset. Its own setting, stored with the page. */
+  private val limitButtons = OnLimit.entries.associateWith { com.intellij.ui.components.JBRadioButton(it.label) }
+  private val limitModel = PageModel(
+    { J3SettingsService.getInstance().values.value.onLimit }, { J3SettingsService.getInstance().isLoaded },
+  ) { choice -> J3SettingsService.getInstance().change { it.copy(onLimit = choice) } }
+
   /** The names the model picker gives the models, as each agent listed them last. Read off the UI thread when the page opens. */
   @Volatile private var modelNames: Map<String, Map<String, String>> = emptyMap()
 
-  override fun isModified(): Boolean = super.isModified() || selectionModel.isModified
+  override fun isModified(): Boolean = super.isModified() || selectionModel.isModified || limitModel.isModified
 
   override fun apply() {
     super.apply()
     selectionModel.apply()
+    limitModel.apply()
   }
 
   override fun reset() {
     selectionModel.reset()
+    limitModel.reset()
     super.reset()
   }
 
@@ -184,6 +193,17 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
       isOpaque = false
       add(settingsHead("Defaults for a new thread"))
       add(grid)
+      // The board's 18 between two blocks: 10 of the layout and 8 more above the head.
+      add(settingsHead(LIMIT_SETTING).apply {
+        border = com.intellij.util.ui.JBUI.Borders.emptyTop(8)
+        // The palette's entry puts the keyboard on the choice.
+        labelFor = limitButtons.values.first()
+      })
+      val group = javax.swing.ButtonGroup()
+      for (button in limitButtons.values) {
+        group.add(button)
+        add(button)
+      }
       add(selection)
     }
   }
@@ -201,6 +221,7 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     worktree.addActionListener { if (!showing) change { it.copy(worktree = worktree.chosen()) } }
     start.addActionListener { if (!showing) change { it.copy(startInPlan = start.chosen()) } }
     selection.addActionListener { if (!showing) selectionModel.edited = selection.isSelected }
+    for ((choice, button) in limitButtons) button.addActionListener { if (!showing && button.isSelected) limitModel.edited = choice }
     // What each agent listed last, for the names of the models: a small file, read once off the UI thread.
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
       val names = runCatching {
@@ -223,6 +244,8 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     // What is stored, unless the user changed it on the page.
     selectionModel.follow()
     selection.isSelected = selectionModel.edited
+    limitModel.follow()
+    limitButtons[limitModel.edited]?.isSelected = true
     // The threads j3 has in memory. Not made here: making the store reads the disk, and this is the UI thread.
     val threads = com.intellij.openapi.application.ApplicationManager.getApplication().getServiceIfCreated(ThreadSessions::class.java)?.store?.list().orEmpty()
     val names = modelNames

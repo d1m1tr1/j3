@@ -15,6 +15,7 @@ class SettingsCatalogTest {
       listOf(
         "Settings › Agents",
         "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Permissions", "Settings › Agents › Workspace", "Settings › Agents › Start in",
+        "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Worktrees › Folder",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
@@ -42,6 +43,7 @@ class SettingsCatalogTest {
     assertEquals("Supervised", value("Permissions", SettingsPage.AGENTS))
     assertEquals("As the last thread of the project", value("Workspace", SettingsPage.AGENTS))
     assertEquals("Normal mode", value("Start in", SettingsPage.AGENTS))
+    assertEquals("Pause and ask", value("When a limit is reached", SettingsPage.AGENTS))
     assertEquals("on", value(SELECTION_SETTING, SettingsPage.AGENTS))
     assertEquals("off", value("Play a sound", SettingsPage.NOTIFICATIONS))
     assertEquals("on", value("Finishes", SettingsPage.NOTIFICATIONS))
@@ -60,6 +62,7 @@ class SettingsCatalogTest {
     assertEquals("Auto", value("Permissions", SettingsPage.AGENTS, stored))
     assertEquals("New worktree", value("Workspace", SettingsPage.AGENTS, stored))
     assertEquals("Plan mode", value("Start in", SettingsPage.AGENTS, stored))
+    assertEquals("Resume at reset", value("When a limit is reached", SettingsPage.AGENTS, stored.copy(onLimit = OnLimit.RESUME_AT_RESET)))
     assertEquals("off", value(SELECTION_SETTING, SettingsPage.AGENTS, stored))
     assertEquals("on", value("Play a sound", SettingsPage.NOTIFICATIONS, stored))
     assertEquals("off", value("Finishes", SettingsPage.NOTIFICATIONS, stored))

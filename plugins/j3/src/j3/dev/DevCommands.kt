@@ -6853,6 +6853,7 @@ internal class DevCommands : ProjectActivity {
         "changes-tabs" -> p10ChangesTabs(project)
         "project-menu" -> p9ProjectMenu(project, "p10b-project-menu.png")
         "workspace-menu" -> p10WorkspaceMenu(project)
+        "limit-resume" -> p10LimitResume(project)
         else -> "no such command"
       }
     }
@@ -6889,6 +6890,39 @@ internal class DevCommands : ProjectActivity {
     delay(2000)
     frame(project, "p10c-workspace-thread", quiet = true)
     return "picture2=dev-frame-p10c-workspace-thread.png workspaceRow=$listed workspaceKept=$kept noProjectThreads=$noProject titleSaysNoProject=$title projects=${choices.count { it.path != null && it.path != j3.ui.SCRATCH_PROJECT }} menu[$menu]"
+  }
+
+  /**
+   * `p10 limit-resume` (Task 4): with "Resume at reset" chosen, a Replay turn that a limit ends. The line says whether
+   * the wish was noted on the thread as the button notes it, whether the note says so, what the scheduler would do
+   * now, and that nothing was sent; the window with the note is drawn to `dev-frame-p10c-limit.png`. The choice the
+   * dev home had is put back at the end.
+   */
+  private suspend fun p10LimitResume(project: Project): String {
+    val service = j3.settings.J3SettingsService.getInstance()
+    val before = service.values.value.onLimit
+    service.change { it.copy(onLimit = j3.settings.OnLimit.RESUME_AT_RESET) }
+    try {
+      // As `say` does, without its own line: one line of this command only.
+      val sessions = ThreadSessions.getInstance()
+      val made = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+      rememberDevThread(made.id)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(made.id), true) }
+      sessions.get(made.id).send("limit")
+      delay(2300)
+      val id = made.id
+      val thread = sessions.store.get(id) ?: return "no thread"
+      val now = System.currentTimeMillis() / 1000
+      val banner = j3.usage.limitBanner(thread, "Replay", now)
+      val step = j3.usage.continueStep(thread, now)
+      val asButton = thread.continueAt != null && thread.continueAt == thread.limitedUntil && thread.continueAskedAt == thread.updatedAt
+      val messages = sessions.store.transcript(id).count { it is TranscriptItem.UserMessage }
+      frame(project, "p10c-limit", quiet = true)
+      return "outcome=${thread.outcome} notedAsButton=$asButton scheduled=${banner?.scheduled} canContinue=${banner?.canContinueAtReset} step=${step.javaClass.simpleName} userMessages=$messages picture=dev-frame-p10c-limit.png"
+    }
+    finally {
+      service.change { it.copy(onLimit = before) }
+    }
   }
 
   /**

@@ -69,6 +69,9 @@ data class CustomAgent(val id: String, val name: String, val command: List<Strin
 @Serializable
 data class AgentProgram(val id: String, val path: String)
 
+/** What happens to a thread whose turn a usage limit ends: the note asks the user, or the thread goes on at the reset. */
+enum class OnLimit(val label: String) { PAUSE("Pause and ask"), RESUME_AT_RESET("Resume at reset") }
+
 /** Everything this version knows of `settings.json`. */
 @Serializable
 data class SettingsValues(
@@ -91,6 +94,8 @@ data class SettingsValues(
   val windowKeysSaid: Boolean = false,
   /** The vendors' programs the user located, by agent; an agent without an entry is looked for on `PATH`. */
   val agentPrograms: List<AgentProgram> = emptyList(),
+  /** The user's standing choice for each thread a limit stops from the moment it is stored. */
+  val onLimit: OnLimit = OnLimit.PAUSE,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

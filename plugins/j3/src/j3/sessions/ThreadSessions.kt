@@ -48,6 +48,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       folders = folders,
       knownModels = knownModels,
       keepsNotes = true,
+      // The user's standing choice for a limit, as stored at the moment a turn ends; Pause and ask until the settings were read.
+      onLimit = { j3.settings.J3SettingsService.getInstance().let { if (it.isLoaded) it.values.value.onLimit else j3.settings.OnLimit.PAUSE } },
     )
   }
 

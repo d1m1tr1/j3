@@ -135,6 +135,8 @@ class ThreadSession(
   private val knownModels: j3.agents.KnownModels? = null,
   /** The message boxes of the threads: told when a quoted block was taken out of a message at its send. */
   private val quoteBoxes: ThreadQuotes = ThreadQuotes.shared,
+  /** What the user chose for a turn a limit ends: asked as the turn ends. A thread limited before stays as it is. */
+  private val onLimit: () -> j3.settings.OnLimit = { j3.settings.OnLimit.PAUSE },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -1143,6 +1145,14 @@ class ThreadSession(
         limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,
         continueAt = null, continueAskedAt = null, limitDismissed = false,
       )
+    }
+    // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
+    // the thread as this step left it. Anything that changed the thread since came first, and nothing is noted.
+    val ended = store.get(threadId)
+    if (ended != null && ended.outcome == TurnOutcome.LIMITED) {
+      j3.usage.continueOnLimit(runCatching { onLimit() }.getOrDefault(j3.settings.OnLimit.PAUSE), ended.limitedUntil)?.let { at ->
+        store.setContinueAt(threadId, at, seenUpdatedAt = ended.updatedAt)
+      }
     }
     countChangedLines()
     if (snapshot) snapshotAfter(turn)

@@ -260,7 +260,7 @@ internal class J3SettingsDialog(private val project: Project?, private val first
 internal fun controlOf(page: JComponent, label: String): JComponent? {
   val all = com.intellij.util.ui.UIUtil.uiTraverser(page).filter(JComponent::class.java).toList()
   all.firstOrNull { it is javax.swing.AbstractButton && it.text == label }?.let { return it }
-  val named = all.firstOrNull { it is javax.swing.JLabel && it.text?.trim()?.removeSuffix(":") == label } as? javax.swing.JLabel
+  val named = all.firstOrNull { it is javax.swing.JLabel && it.text?.trim()?.removeSuffix(":").equals(label, ignoreCase = true) } as? javax.swing.JLabel
   return named?.labelFor as? JComponent
 }
 
