@@ -55,4 +55,16 @@ class J3ProjectsTest {
     assertEquals(false, J3Projects().add("$workspace/"))
     assertEquals(listOf("/x/alpha"), J3Projects().list())
   }
+
+  @Test
+  fun `projects added at once from two windows are all kept`() = withTempHome {
+    val threads = (0 until 8).map { window ->
+      Thread { repeat(25) { J3Projects().add("/x/w$window-$it") } }
+    }
+    val failed = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+    threads.forEach { it.setUncaughtExceptionHandler { _, e -> failed.set(e) }; it.start() }
+    threads.forEach { it.join() }
+    assertEquals(null, failed.get()?.javaClass?.simpleName)
+    assertEquals(200, J3Projects().list().size)
+  }
 }

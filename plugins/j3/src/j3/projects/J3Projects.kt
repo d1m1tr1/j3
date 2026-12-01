@@ -16,7 +16,8 @@ import kotlin.io.path.readText
  * listed and never added, even when the file names it.
  */
 class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json")) {
-  private val lock = Any()
+  /** One lock for every list of the process: two windows that add at once do not write over each other. */
+  private val lock = LOCK
 
   fun list(): List<String> = synchronized(lock) { read() }.filterNot { j3.threads.Scratch.isScratch(it) }
 
@@ -48,12 +49,20 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
 
   private fun write(paths: List<String>) {
     Files.createDirectories(file.parent)
-    val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
-    Files.writeString(temp, Json.encodeToString(ListSerializer(String.serializer()), paths))
-    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    // A temporary file of its own: another process that writes at the same moment does not take it away.
+    val temp = Files.createTempFile(file.parent, file.fileName.toString(), ".tmp")
+    try {
+      Files.writeString(temp, Json.encodeToString(ListSerializer(String.serializer()), paths))
+      Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+    finally {
+      Files.deleteIfExists(temp)
+    }
   }
 
   companion object {
+    private val LOCK = Any()
+
     /** Absolute, without `..` segments or a trailing slash, so the same folder is never listed twice. */
     fun normalise(path: String): String = Path.of(path).toAbsolutePath().normalize().toString()
   }

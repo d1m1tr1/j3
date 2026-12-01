@@ -104,4 +104,28 @@ class WorkspaceWindowsTest {
     assertTrue(Scratch.isScratch(folder.resolve("inner").toString()))
     assertFalse(Scratch.isScratch(home.resolve("workspacesX").toString()))
   }
+
+  @Test
+  fun `a window is a workspace's only when the store opens that very folder for its id`() {
+    val work = home.resolve("workspaces/work")
+    assertEquals("work", windowWorkspace(home, work) { if (it == "work") work else null })
+    // A folder named right whose record is missing or that is a link: the store does not open it, nor is it a window.
+    assertNull(windowWorkspace(home, work) { null })
+    assertNull(windowWorkspace(home, work) { Path.of("/elsewhere") })
+    assertEquals(DEFAULT_ID, windowWorkspace(home, home.resolve("workspace")) { home.resolve("workspace") })
+    assertNull(windowWorkspace(home, Path.of("/x/project")) { error("not asked") })
+  }
+
+  @Test
+  fun `the folder to open is the store's, an unknown workspace opens Default, and a Default the store refuses opens nothing`() {
+    val default = home.resolve("workspace")
+    val work = home.resolve("workspaces/work")
+    val folders = mapOf(DEFAULT_ID to default, "work" to work)
+    assertEquals("work" to work, openTarget("work", folders::get))
+    assertEquals(DEFAULT_ID to default, openTarget("gone", folders::get))
+    assertEquals(DEFAULT_ID to default, openTarget(DEFAULT_ID, folders::get))
+    // `workspace` is a link out of the home: refused, and never opened in its place.
+    assertNull(openTarget(DEFAULT_ID) { null })
+    assertNull(openTarget("gone") { null })
+  }
 }

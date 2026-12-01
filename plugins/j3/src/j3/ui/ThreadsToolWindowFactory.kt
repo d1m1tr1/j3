@@ -809,7 +809,13 @@ internal class ThreadsController(private val project: Project, private val scope
       }
     }
     // A click on a thread link in a message: that thread's tab, in this window, and nothing else.
-    scope.launch(Dispatchers.EDT) { ThreadLinks.asked.collect { id -> if (!project.isDisposed) open(id) } }
+    // A link opens its thread in the window that was in front, not in every window.
+    scope.launch(Dispatchers.EDT) {
+      ThreadLinks.asked.collect { id ->
+        val front = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project
+        if (!project.isDisposed && (front == null || front == project || !j3.workspace.J3Workspace.isWorkspace(front))) open(id)
+      }
+    }
     // Which thread is in front decides what counts as seen.
     scope.launch { project.service<ThreadPanelController>().visible.collect { refresh() } }
   }

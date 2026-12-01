@@ -336,4 +336,11 @@ class WindowLayoutTest {
     assertEquals(LaterPlace(Anchor.BOTTOM, false, mapOf("j3.Terminal" to platformOrder(J3Window.TERMINAL))),
                  laterPlace(J3Window.TERMINAL, mapOf("Version Control" to Standing(Anchor.BOTTOM, false, 0), "Changes" to right(0))))
   }
+
+  @Test
+  fun `the windows of a workspace other than Default keep their layout each, Default the one it had`() {
+    org.junit.jupiter.api.Assertions.assertTrue(layoutPerWindow("work"))
+    org.junit.jupiter.api.Assertions.assertFalse(layoutPerWindow(j3.workspaces.DEFAULT_ID))
+    org.junit.jupiter.api.Assertions.assertFalse(layoutPerWindow(null))
+  }
 }

@@ -73,7 +73,7 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
         }
       }
     }
-    val properties = PropertiesComponent.getInstance()
+    val properties = if (layoutPerWindow(j3.workspace.J3Workspace.workspaceIdOf(project))) PropertiesComponent.getInstance(project) else PropertiesComponent.getInstance()
     val saved = properties.getInt(VERSION_KEY, 0).takeIf { it > 0 }
     val placed = properties.getList(PLACED_KEY).orEmpty().toSet()
     val now = toPlace(saved, placed, ids)

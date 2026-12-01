@@ -50,10 +50,14 @@ class RootAttacher(private val project: Project, private val scope: CoroutineSco
     val projects = workspaces.projectsOf(id)
     val threads = workspaces.threadsOf(id, ThreadSessions.getInstance().store.list())
     val repos = j3.repos.RepoService.getInstance()
-    // A project that is new is scanned once, off this thread: its repositories are attached at a later sync.
-    repos.ensure(projects)
+    // A project that is new is scanned once, off this thread: its repositories are attached at a later sync. The
+    // scan is the app's, for every window: it is asked about every project of j3, not only this window's.
+    repos.ensure((J3Projects().list() + projects).distinct())
     val open = openThreads()
-    repos.readWorktrees(threads.filter { it.id in open && it.state != j3.threads.ThreadState.SETTLED }.mapNotNull { thread -> thread.worktreePath?.let { Triple(thread.id, it, thread.projectPath) } })
+    // Also the worktrees of the threads open in other windows: what one window forgets, another would read again.
+    val openAnywhere = com.intellij.openapi.project.ProjectManager.getInstance().openProjects
+      .filter { !it.isDisposed && j3.workspace.J3Workspace.isWorkspace(it) }.flatMapTo(HashSet(open)) { openThreadsOf(it) }
+    repos.readWorktrees(ThreadSessions.getInstance().store.list().filter { it.id in openAnywhere && it.state != j3.threads.ThreadState.SETTLED }.mapNotNull { thread -> thread.worktreePath?.let { Triple(thread.id, it, thread.projectPath) } })
     val wanted = wantedRoots(projects, threads, repos.lists(), open, repos.worktreeRepos.value)
     // The workspace project is j3's own, so every git root in it is j3's to manage, including ones the platform
     // remembered from an earlier run. Leaving those alone left roots behind whose folders no longer existed.
@@ -71,8 +75,10 @@ class RootAttacher(private val project: Project, private val scope: CoroutineSco
   }
 
   /** The ids of the threads whose tabs are open. */
-  private fun openThreads(): Set<String> =
-    com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.mapNotNull { (it as? j3.ui.chat.ThreadVirtualFile)?.threadId }.toSet()
+  private fun openThreads(): Set<String> = openThreadsOf(project)
+
+  private fun openThreadsOf(window: Project): Set<String> =
+    com.intellij.openapi.fileEditor.FileEditorManager.getInstance(window).openFiles.mapNotNull { (it as? j3.ui.chat.ThreadVirtualFile)?.threadId }.toSet()
 
   /** The folders that are attached as git roots now. */
   fun attached(): Set<String> =

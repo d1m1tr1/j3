@@ -34,8 +34,17 @@ object J3Workspace {
   /** The id of the workspace whose window [project] is; null for a project that is no workspace's window. By the path alone. */
   fun workspaceIdOf(project: Project): String? {
     val base = project.basePath ?: return null
-    return j3.workspaces.idOfFolder(J3Paths.home(), runCatching { Path.of(base) }.getOrNull() ?: return null)
+    val folder = runCatching { Path.of(base) }.getOrNull() ?: return null
+    // A folder that is no workspace's by its name is not asked about further.
+    if (j3.workspaces.idOfFolder(J3Paths.home(), folder) == null) return null
+    // Asked of the store once for each window: the folder must be the very one the store opens for the id.
+    return checked.computeIfAbsent(base) {
+      java.util.Optional.ofNullable(j3.workspaces.windowWorkspace(J3Paths.home(), folder) { id -> j3.workspaces.WorkspacesService.getInstance().store.folder(id) })
+    }.orElse(null)
   }
+
+  /** What the store said of each window's folder ([workspaceIdOf]). */
+  private val checked = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<String>>()
 
   /**
    * Opens the window of the workspace [id] and makes it the current one, or brings its window to the front when it
@@ -124,7 +133,10 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
       catch (e: Exception) {
         LOG.warn("j3: the look of the window was not set", e)
       }
-      val (wanted, folder) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { folderToOpen(id) }
+      val (wanted, folder) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { folderToOpen(id) } ?: run {
+        LOG.warn("j3: the folder of the workspace Default is not j3's own; nothing was opened")
+        return@launch
+      }
       val open = com.intellij.openapi.project.ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed && J3Workspace.workspaceIdOf(it) == wanted }
       if (open != null) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { ProjectUtil.focusProjectWindow(open, true) }
@@ -133,10 +145,14 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
       }
       // Without this the platform blocks on a "trust this folder?" dialog for a folder the user never chose.
       TrustedPathsSettings.getInstance().addTrustedPath(J3Paths.home().toString())
-      // A second workspace gets a window of its own; the platform never asks where to open it.
-      val task = com.intellij.ide.impl.OpenProjectTask(forceOpenInNewFrame = replacing == null, projectToClose = replacing)
-      ProjectUtil.openOrImportAsync(folder, task)
-      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
+      // A second workspace gets a window of its own, or takes the place of [replacing]: the platform never asks where.
+      val task = com.intellij.ide.impl.OpenProjectTask {
+        forceOpenInNewFrame = replacing == null
+        forceReuseFrame = replacing != null
+        projectToClose = replacing
+      }
+      // Current only once it is open: an open that was cancelled or failed changes nothing.
+      if (ProjectUtil.openOrImportAsync(folder, task) != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
     }
   }
 
@@ -144,18 +160,14 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
    * The workspace to open for [id] and its folder: the current one for null; Default for a workspace that cannot be
    * opened ([j3.workspaces.WorkspaceStore.folder]). Default's record is kept from the first start on. Off the UI thread.
    */
-  private fun folderToOpen(id: String?): Pair<String, Path> {
+  private fun folderToOpen(id: String?): Pair<String, Path>? {
     val workspaces = j3.workspaces.WorkspacesService.getInstance()
     val store = workspaces.store
     store.keepDefault()
-    val wanted = id ?: store.current().id
-    val folder = store.folder(wanted)
-    val default = store.folder(j3.workspaces.DEFAULT_ID) ?: J3Paths.workspace()
-    if (wanted == j3.workspaces.DEFAULT_ID || folder == null) {
-      Files.createDirectories(default)
-      return j3.workspaces.DEFAULT_ID to default
-    }
-    return wanted to folder
+    val target = j3.workspaces.openTarget(id ?: store.current().id) { store.folder(it) } ?: return null
+    // Default's folder may not be there yet; the store has checked it is no link.
+    if (target.first == j3.workspaces.DEFAULT_ID) Files.createDirectories(target.second)
+    return target
   }
 
   private fun setCurrent(id: String) {

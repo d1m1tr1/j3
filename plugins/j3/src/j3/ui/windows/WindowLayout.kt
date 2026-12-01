@@ -96,6 +96,12 @@ fun windowRule(id: String): WindowRule = when {
 const val LAYOUT_VERSION = 2
 
 /** Whether the layout was not applied yet to a window layout saved under the version [saved]. */
+/**
+ * Whether the window of the workspace [workspaceId] keeps its own record of the windows placed: every workspace but
+ * Default, whose record stays the app's, as it was before workspaces.
+ */
+fun layoutPerWindow(workspaceId: String?): Boolean = workspaceId != null && workspaceId != j3.workspaces.DEFAULT_ID
+
 fun needsLayout(saved: Int?): Boolean = saved == null || saved < LAYOUT_VERSION
 
 /**

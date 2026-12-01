@@ -29,6 +29,7 @@ class WorkspacesService {
   val changes: StateFlow<List<Workspace>?> = _all
 
   /** Reads the store again. Off the UI thread. */
+  @Synchronized
   fun reload(): List<Workspace> = store.list().also { _all.value = it }
 
   /** The workspace [id] as read last. */

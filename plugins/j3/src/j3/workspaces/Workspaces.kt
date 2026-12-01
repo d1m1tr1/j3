@@ -108,6 +108,25 @@ fun projectsOf(workspace: Workspace, all: List<Workspace>, registered: List<Stri
   return (workspace.projects.map(::samePlace) + loose).distinct()
 }
 
+/**
+ * The id of the workspace whose window is opened on [folder]: [idOfFolder], and only when [folderOf] (the store's
+ * [WorkspaceStore.folder]) gives that very folder for the id. A folder named right but with no record, or a link, is
+ * no window of j3.
+ */
+fun windowWorkspace(home: Path, folder: Path, folderOf: (String) -> Path?): String? {
+  val id = idOfFolder(home, folder) ?: return null
+  return id.takeIf { folderOf(id)?.toAbsolutePath()?.normalize() == folder.toAbsolutePath().normalize() }
+}
+
+/**
+ * The workspace to open for [wanted] and its folder, as [folderOf] (the store's) gives them: Default for a workspace
+ * that cannot be opened; null when Default cannot be opened either. No other folder is ever put in its place.
+ */
+fun openTarget(wanted: String, folderOf: (String) -> Path?): Pair<String, Path>? {
+  if (wanted != DEFAULT_ID) folderOf(wanted)?.let { return wanted to it }
+  return folderOf(DEFAULT_ID)?.let { DEFAULT_ID to it }
+}
+
 /** Whether [id] has the form of the ids j3 makes. */
 fun isWorkspaceId(id: String): Boolean = ID.matches(id)
 
