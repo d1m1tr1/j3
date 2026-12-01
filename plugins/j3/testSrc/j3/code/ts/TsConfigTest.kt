@@ -144,5 +144,12 @@ class TsConfigTest {
     val nested = setOf("src/use.ts", "node_modules/dep/index.d.ts", "src/node_modules/dep/index.d.ts", "src/node_modules/dep/package.json", "node_modules/dep/package.json")
     val broken = mapOf("src/node_modules/dep/package.json" to "{\"types\":", "node_modules/dep/package.json" to "{\"types\": \"./index.d.ts\"}")
     assertNull(moduleFile("src/use.ts", "dep", null, emptyMap(), { it in nested }, { broken[it] }), "a half-written nearer package hides the outer one")
+    // The nearer package.json is written meanwhile: whole at the first read, half at the next.
+    var reads = 0
+    val changing = { path: String ->
+      if (path == "src/node_modules/dep/package.json") (if (reads++ == 0) "{\"types\": \"./local.d.ts\"}" else "{\"types\":") else broken[path]
+    }
+    assertEquals("src/node_modules/dep/index.d.ts", moduleFile("src/use.ts", "dep", null, emptyMap(), { it in nested }, changing),
+                 "a package.json read once: the nearer package answers as that reading says, the outer one never")
   }
 }

@@ -83,6 +83,32 @@ class PhpRulesTest {
   private fun place(found: Resolution): String? = (found as? Resolution.Exact)?.target?.let { "${it.relative}:${it.decl.line}" }
 
   @Test
+  fun `a real member a class inherits wins over its doc comment's, and two doc members of one name are a list`() {
+    val inherited = "<?php\nclass Base { public function run() {} }\ntrait T { public function go() {} }\n/**\n * @method void run()\n * @method void go()\n */\nclass Child extends Base { use T; }\n" +
+      "function test(Child ${d}c) { ${d}c->run(); ${d}c->go(); }\n"
+    assertEquals("a.php:2", place(click(mapOf("a.php" to inherited), "a.php", "${d}c->run()", "run")), "the parent's real method")
+    assertEquals("a.php:3", place(click(mapOf("a.php" to inherited), "a.php", "${d}c->go()", "go")), "the trait's real method")
+    val twice = "<?php\n/**\n * @method A make(int ${d}x)\n * @method B make(string ${d}x)\n */\nclass Factory {}\nfunction test(Factory ${d}f) { ${d}f->make(\"x\"); }\n"
+    assertTrue(click(mapOf("a.php" to twice), "a.php", "${d}f->make(", "make") !is Resolution.Exact, "two doc members of one name")
+  }
+
+  @Test
+  fun `doc members of many classes take time in proportion`() {
+    fun text(count: Int) = "<?php\n" + (0 until count).joinToString("") { "/** @property int ${d}value */ class C$it {}\n" }
+    fun measure(count: Int): Long {
+      val source = text(count)
+      PhpParser.parse(source, "a.php")
+      val started = System.nanoTime()
+      val symbols = PhpParser.parse(source, "a.php")
+      assertEquals(count, symbols.decls.count { it.name == "value" })
+      return (System.nanoTime() - started) / 1_000_000
+    }
+    val small = measure(2_500)
+    val large = measure(10_000)
+    assertTrue(large <= maxOf(400, small * 12), "four times the classes took $large ms against $small ms")
+  }
+
+  @Test
   fun `a class's doc comment gives members to that class alone, never beside a real one`() {
     val twoNamespaces = "<?php\nnamespace A;\nclass C {}\nnamespace B;\n/** @method void magic() */\nclass C {}\n" +
       "function test(\\A\\C ${d}a, \\B\\C ${d}b) {\n  ${d}a->magic();\n  ${d}b->magic();\n}\n"

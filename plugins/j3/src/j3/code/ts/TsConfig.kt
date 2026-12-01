@@ -259,8 +259,8 @@ private fun probe(path: String, exists: (String) -> Boolean, read: ((String) -> 
 }
 
 /** The file of [subpath] of the package in [folder], through its `package.json` when [read] gives one. */
-private fun inPackage(folder: String, subpath: String, exists: (String) -> Boolean, read: (String) -> String?, require: Boolean): String? {
-  val text = read("$folder/package.json")
+private fun inPackage(folder: String, subpath: String, exists: (String) -> Boolean, read: (String) -> String?, require: Boolean, manifest: String? = read("$folder/package.json")): String? {
+  val text = manifest
   if (text != null) {
     if (jsonObject(text) == null) return null
     val entry = packageEntry(text, subpath, require)
@@ -347,9 +347,10 @@ fun moduleFile(
   while (true) {
     val home = if (above.isEmpty()) "node_modules/$name" else "$above/node_modules/$name"
     if (exists("$home/package.json")) {
-      // A half-written package.json of the nearer package hides the outer ones: nothing is certain there.
-      if (read("$home/package.json")?.let { jsonObject(it) } == null && read("$home/package.json") != null) return null
-      inPackage(home, subpath, exists, read, require)?.let { return it }
+      // Read once: a half-written package.json of the nearer package hides the outer ones, nothing is certain there.
+      val manifest = read("$home/package.json")
+      if (manifest != null && jsonObject(manifest) == null) return null
+      inPackage(home, subpath, exists, read, require, manifest)?.let { return it }
     }
     else if (subpath != ".") probe("$home/${subpath.substring(2)}", exists)?.let { return it }
     else probe(home, exists)?.let { return it }

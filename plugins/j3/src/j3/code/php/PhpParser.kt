@@ -43,6 +43,9 @@ object PhpParser : LanguageParser {
 internal fun phpParse(text: String): FileSymbols = PhpFile(text).parse()
 
 /** The alias of the [Import] that stands for a `namespace` statement. */
+/** [Decl.labels] of a member a class's doc comment declares (`@property`, `@method`): a real member the class has or inherits comes first. */
+internal const val PHP_DOC_MEMBER = "@doc"
+
 internal const val PHP_NAMESPACE = "namespace"
 
 /** The name an anonymous class is declared under. */
@@ -229,13 +232,20 @@ private class PhpFile(private val text: String) {
    * member of that name and kind: the real one is the member.
    */
   private fun addDocMembers() {
+    if (docMembers.isEmpty()) return
+    // Counted and keyed once, from the real declarations alone: a doc member added is never taken for a real one.
+    val types = HashMap<String, Int>()
+    val real = HashSet<Triple<String, SymbolKind, String>>()
+    for (decl in decls) {
+      if (decl.owner == null && decl.scope == null && (decl.kind == SymbolKind.TYPE || decl.kind == SymbolKind.INTERFACE)) types.merge(decl.name.lowercase(), 1, Int::plus)
+      val owner = decl.owner ?: continue
+      if (decl.scope == null) real += Triple(owner, decl.kind, if (decl.kind == SymbolKind.METHOD) decl.name.lowercase() else decl.name)
+    }
     for ((owner, members) in docMembers) {
-      if (decls.count { it.name.equals(owner, ignoreCase = true) && it.owner == null && it.scope == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) } != 1) continue
+      if (types[owner.lowercase()] != 1) continue
       for (member in members) {
-        val real = decls.any {
-          it.owner == owner && it.kind == member.kind && (if (member.kind == SymbolKind.METHOD) it.name.equals(member.name, ignoreCase = true) else it.name == member.name)
-        }
-        if (!real) add(member.name, member.start, member.kind, owner, null, member.type)
+        if (Triple(owner, member.kind, if (member.kind == SymbolKind.METHOD) member.name.lowercase() else member.name) in real) continue
+        decls += Decl(member.name, member.kind, owner, member.start, lines.lineOf(member.start), null, true, lines.head(member.start), member.type, PHP_DOC_MEMBER)
       }
     }
   }

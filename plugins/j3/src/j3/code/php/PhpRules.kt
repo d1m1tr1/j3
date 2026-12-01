@@ -508,7 +508,28 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
       }
       else if (sameName(decl.kind, decl.name, name) && fitsRole(decl.kind, role) && !topLevel(file, decl)) own += Found(of.view, of.path, file, decl)
     }
-    if (own.isNotEmpty()) return own
+    // A member only the doc comment declares is the class's when nothing real is found through its traits and parents.
+    val onlyDoc = own.isNotEmpty() && own.all { it.decl.labels == PHP_DOC_MEMBER }
+    if (own.isNotEmpty() && !onlyDoc) return own
+    if (onlyDoc) {
+      val wasLost = lost
+      var unknown = false
+      for (group in listOf(traits, extended, implemented)) {
+        val through = ArrayList<Found>()
+        for (from in group.take(SUPERS_MAX)) {
+          // Traits whose methods are renamed may bring a real one: then the doc member is not certain.
+          val written = from.type ?: run {
+            unknown = true
+            null
+          } ?: continue
+          for (type in types(written, of, from.start, of)) through += members(type, name, role, depth + 1, seen)
+        }
+        val real = through.filter { it.decl.labels != PHP_DOC_MEMBER }
+        if (real.isNotEmpty()) return real
+      }
+      lost = wasLost || unknown
+      return own
+    }
     for (group in listOf(traits, extended, implemented)) {
       val through = ArrayList<Found>()
       for (from in group.take(SUPERS_MAX)) {
