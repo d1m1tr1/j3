@@ -302,4 +302,37 @@ class NotesSaveIfSameTest {
     assertEquals("The agent changed the notes while you were editing", NOTES_CHANGED)
     assertEquals(listOf("Keep mine", "Take the agent's"), listOf(NOTES_KEEP_MINE, NOTES_TAKE_AGENTS))
   }
+
+  @Test
+  fun `a save counts as saved only while the disk holds what it wrote`() {
+    val mine = notesSeenOf("mine".toByteArray())
+    val agents = notesSeenOf("the agent's".toByteArray())
+    val saved = NotesSave.Saved(mine)
+    assertEquals(NotesStep.MARK_SAVED, notesAfterSave(saved, mine, typedSince = false, editor = mine, base = mine))
+    // Typed on while it was written: that stays unsaved.
+    assertEquals(NotesStep.LEAVE, notesAfterSave(saved, mine, typedSince = true, editor = null, base = mine))
+    // The agent wrote right behind the save: the document is not what the disk holds, and never counts as saved.
+    assertEquals(NotesStep.RELOAD, notesAfterSave(saved, agents, typedSince = false, editor = mine, base = mine))
+    assertEquals(NotesStep.ASK, notesAfterSave(saved, agents, typedSince = true, editor = null, base = mine))
+    assertEquals(NotesStep.ASK, notesAfterSave(saved, null, typedSince = true, editor = null, base = mine))
+    // Other notes were found: the disk again when nothing is the user's, else the question.
+    assertEquals(NotesStep.RELOAD, notesAfterSave(NotesSave.Changed, agents, typedSince = false, editor = mine, base = mine))
+    assertEquals(NotesStep.ASK, notesAfterSave(NotesSave.Changed, agents, typedSince = false, editor = notesSeenOf("typed".toByteArray()), base = mine))
+    assertEquals(NotesStep.ASK, notesAfterSave(NotesSave.Changed, agents, typedSince = false, editor = mine, base = null))
+    assertEquals(NotesStep.LEAVE, notesAfterSave(NotesSave.Failed, mine, typedSince = false, editor = mine, base = mine))
+  }
+
+  @Test
+  fun `what was read for the tab is shown only when nothing was typed meanwhile and the disk still holds it`() {
+    assertEquals(NotesStep.RELOAD, notesAfterRead(typedSince = false, diskStill = true))
+    assertEquals(NotesStep.ASK, notesAfterRead(typedSince = true, diskStill = true))
+    assertEquals(NotesStep.ASK, notesAfterRead(typedSince = false, diskStill = false))
+  }
+
+  @Test
+  fun `the platform saves no notes while j3 compares them or the strip waits`() {
+    assertTrue(platformMaySaveNotes(saving = false, waiting = false))
+    assertFalse(platformMaySaveNotes(saving = true, waiting = false))
+    assertFalse(platformMaySaveNotes(saving = false, waiting = true))
+  }
 }

@@ -308,3 +308,46 @@ fun notesFor(text: String, path: String, told: Boolean, due: Boolean): String? =
   due -> notesAgain(path)
   else -> null
 }
+
+/** What the tab of the notes does once a save of j3's, or a reading of the disk for the tab, has ended. */
+enum class NotesStep {
+  /** The document holds what the disk holds: it counts as saved. */
+  MARK_SAVED,
+
+  /** Nothing: what was typed since stays unsaved, and goes with the next save. */
+  LEAVE,
+
+  /** The tab shows the disk again: nothing of the user's is lost by it. */
+  RELOAD,
+
+  /** Both texts are somebody's: the strip asks. */
+  ASK,
+}
+
+/**
+ * What follows a save that ended as [result]. [diskAfter] is what the notes hold once the platform has looked at
+ * the file again, [typedSince] whether the document was typed into since its text was taken, [editor] what the
+ * document would be as a file now and [base] what it took its text from. A save whose text is no longer what the
+ * disk holds (the agent wrote right behind it) never counts as saved.
+ */
+fun notesAfterSave(result: NotesSave, diskAfter: NotesSeen?, typedSince: Boolean, editor: NotesSeen?, base: NotesSeen?): NotesStep = when (result) {
+  is NotesSave.Saved -> when {
+    diskAfter == result.now -> if (typedSince) NotesStep.LEAVE else NotesStep.MARK_SAVED
+    typedSince -> NotesStep.ASK
+    else -> NotesStep.RELOAD
+  }
+  NotesSave.Changed -> if (notesConflict(editor, base) == NotesConflict.RELOAD) NotesStep.RELOAD else NotesStep.ASK
+  NotesSave.Failed -> NotesStep.LEAVE
+}
+
+/**
+ * What follows a reading of the disk for the tab: the text read is shown ([NotesStep.RELOAD]) only when nothing was
+ * typed while it was read ([typedSince]) and the disk still holds what was read ([diskStill]); else the strip asks.
+ */
+fun notesAfterRead(typedSince: Boolean, diskStill: Boolean): NotesStep = if (typedSince || !diskStill) NotesStep.ASK else NotesStep.RELOAD
+
+/**
+ * Whether the platform may save the notes itself now: never while a save of j3's is under way for them ([saving]:
+ * its comparison with the disk has not ended) and never while the strip waits for its answer ([waiting]).
+ */
+fun platformMaySaveNotes(saving: Boolean, waiting: Boolean): Boolean = !saving && !waiting
