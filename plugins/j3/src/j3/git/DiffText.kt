@@ -45,8 +45,9 @@ fun quoted(text: String, prefix: String = "> "): String {
  */
 fun diffWithin(diff: String, maxChars: Int, prefix: String = ""): CutDiff {
   val n = diff.length
-  val room = maxChars - NOTE_ROOM - prefix.length
-  if (n == 0 || diff.isBlank() || room <= 0) return CutDiff("", 0, false)
+  // In long numbers: a limit near the smallest number there is must not come out as room.
+  val room = maxChars.toLong() - NOTE_ROOM - prefix.length
+  if (n == 0 || maxChars <= 0 || room <= 0 || diff.isBlank()) return CutDiff("", 0, false)
   val out = StringBuilder(minOf(n + n / 8, maxOf(maxChars, 16)))
   var files = 0
   var kept = 0
@@ -66,11 +67,11 @@ fun diffWithin(diff: String, maxChars: Int, prefix: String = ""): CutDiff {
       files++
       binary = false
     }
-    if (!full) {
+    // What is left out takes no room: the bytes of a binary patch.
+    if (!full && !(binary && !start)) {
       val patch = diff.startsWith(BINARY_PATCH, i)
       val cost = prefix.length + (end - i) + 1 + if (patch) prefix.length + BINARY_NOTE.length + 1 else 0
       if (out.length + cost > room) full = true
-      else if (binary && !start) Unit
       else {
         out.append(prefix)
         for (k in i until end) out.append(if (diff[k].isISOControl()) ' ' else diff[k])

@@ -87,4 +87,19 @@ class PullsTest {
     }
     assertTrue((System.nanoTime() - began) / 1_000_000 < 5_000)
   }
+
+  @Test
+  fun `Codex on db1f455 - a body is cut to the prompt's size too, and a title of blanks alone is none`() {
+    for (max in listOf(2_000, 4_000, 6_000, Int.MIN_VALUE)) {
+      val prompt = pullReviewPrompt(pull.copy(title = "t".repeat(5_000), head = "h".repeat(5_000), base = "b".repeat(5_000)), "x".repeat(8_000), file("a.kt", 9_000), folderAtHead = true, maxChars = max)
+      assertTrue(prompt.length <= maxOf(max, 4_000), "${prompt.length} for $max")
+      assertTrue(prompt.endsWith("\n$last"))
+      assertTrue("> [cut]" in prompt.lines(), "the body says it was cut")
+      assertTrue("> diff --git a/a.kt b/a.kt" in prompt.lines(), "some of the diff is always shown")
+    }
+    assertTrue("> " + "x".repeat(8_000) in pullReviewPrompt(pull, "x".repeat(8_000), "", true).lines(), "with room the body is whole")
+    assertEquals("Fix paste" to "", pullDraft(" ", "", "Fix paste"))
+    assertEquals("Fix paste" to "", pullDraft("    ", "", " Fix paste "))
+    assertEquals("" to "", pullDraft(" ", "", " "))
+  }
 }
