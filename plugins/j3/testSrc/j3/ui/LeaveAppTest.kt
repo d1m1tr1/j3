@@ -38,4 +38,29 @@ class LeaveAppTest {
     // A popup that is hidden but still marked on top counts: it comes back over other apps when shown.
     assertEquals(listOf("SWING_MENU on top"), stayingAfterLeave(listOf(SeenWindow(PopupKind.SWING_MENU, showing = false, onTop = true))))
   }
+
+  @Test
+  fun `a deactivation by a window event counts only once no window of j3 is active after it`() {
+    assertTrue(leaveConfirmed(activeWindowNow = false))
+    // A popup or another window of j3 that was opening took the focus meanwhile: j3 was not left.
+    assertFalse(leaveConfirmed(activeWindowNow = true))
+  }
+
+  @Test
+  fun `one leave per time away, and its sweep only while still away`() {
+    val state = LeaveState()
+    val first = state.left()
+    assertTrue(first != null)
+    // The window's event and the platform's word on the same switch: closed once.
+    assertEquals(null, state.left())
+    assertTrue(state.sweepNow(first!!))
+    // Back in j3 before the sweep: popups opened since then stay.
+    state.back()
+    assertFalse(state.sweepNow(first))
+    // Left again at once: a leave of its own, whatever the time since the last one.
+    val second = state.left()
+    assertTrue(second != null && second != first)
+    assertTrue(state.sweepNow(second!!))
+    assertFalse(state.sweepNow(first))
+  }
 }

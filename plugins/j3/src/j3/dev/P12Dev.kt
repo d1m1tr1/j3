@@ -128,10 +128,13 @@ internal suspend fun p12PopupsDeactivate(project: Project, thread: String?, pict
     val composeOpen = name == "composeSelect" && !composeClosed
     opened += "$name:${if (name == "composeSelect") (if (composeOpen) "open" else "closed") else shown}"
     withContext(Dispatchers.EDT) { before += composite(frame) }
-    // The deactivation the frame gets when the user goes to another app: no window of j3 takes the focus. Given to
-    // j3's rule as AWT gives it; sent through the focus manager it would be dropped, the frame not being active then.
+    // The platform's word that the app was left, as it says it when the user goes to another app. (A window event
+    // sent through the focus manager is dropped while the frame is not the active window, and is confirmed only
+    // when no window of j3 is active, which a dev command cannot bring about without taking the user's focus.)
     val leavesBefore = LeaveApp.getInstance().leaves
-    withContext(Dispatchers.EDT) { LeaveApp.getInstance().windowEvent(WindowEvent(frame, WindowEvent.WINDOW_DEACTIVATED, null, 0, 0)) }
+    val bus = com.intellij.openapi.application.ApplicationManager.getApplication().messageBus
+    val ideFrame = frame as com.intellij.openapi.wm.IdeFrame
+    withContext(Dispatchers.EDT) { bus.syncPublisher(com.intellij.openapi.application.ApplicationActivationListener.TOPIC).applicationDeactivated(ideFrame) }
     delay(1200)
     withContext(Dispatchers.EDT) {
       after += composite(frame)
@@ -140,6 +143,8 @@ internal suspend fun p12PopupsDeactivate(project: Project, thread: String?, pict
       if (LeaveApp.getInstance().leaves == leavesBefore) staying += "$name:notLeft"
       if (name == "composeSelect" && !composeClosed) staying += "composeSelect:open"
       undo?.invoke()
+      // Back in j3 before the next kind opens.
+      bus.syncPublisher(com.intellij.openapi.application.ApplicationActivationListener.TOPIC).applicationActivated(ideFrame)
       // Whatever a kind left behind is closed before the next one opens.
       for (window in popupsShowing()) window.isVisible = false
     }

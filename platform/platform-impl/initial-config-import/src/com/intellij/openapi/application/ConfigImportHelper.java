@@ -1322,13 +1322,32 @@ public final class ConfigImportHelper {
     var home = System.getProperty("j3.home");
     var settings = (home == null || home.isBlank() ? Path.of(System.getProperty("user.home"), ".j3") : Path.of(home)).resolve("settings.json");
     try {
-      var on = Files.isRegularFile(settings) && Files.size(settings) <= 1_048_576 &&
-               java.util.regex.Pattern.compile("\"pluginMarketplace\"\\s*:\\s*true\\b").matcher(Files.readString(settings)).find();
+      var on = Files.isRegularFile(settings) && Files.size(settings) <= 1_048_576 && j3TopLevelTrue(Files.readString(settings), "pluginMarketplace");
       if (!on) options.log.info("j3: the plugin host is not asked: the marketplace is off");
       return on;
     }
     catch (IOException | RuntimeException e) {
       options.log.info("j3: the plugin host is not asked: the settings could not be read");
+      return false;
+    }
+  }
+
+  /// j3: whether [json] is an object whose own field [name] (not one of an object inside it) is `true`. Anything
+  /// that is not such an object, or that cannot be read, is false.
+  static boolean j3TopLevelTrue(String json, String name) {
+    try (var parser = new tools.jackson.core.json.JsonFactory().createParser(tools.jackson.core.ObjectReadContext.empty(), json)) {
+      if (parser.nextToken() != tools.jackson.core.JsonToken.START_OBJECT) return false;
+      var found = false;
+      tools.jackson.core.JsonToken token;
+      while ((token = parser.nextToken()) == tools.jackson.core.JsonToken.PROPERTY_NAME) {
+        var field = parser.currentName();
+        var value = parser.nextToken();
+        if (name.equals(field)) found = value == tools.jackson.core.JsonToken.VALUE_TRUE;
+        else if (value == tools.jackson.core.JsonToken.START_OBJECT || value == tools.jackson.core.JsonToken.START_ARRAY) parser.skipChildren();
+      }
+      return token == tools.jackson.core.JsonToken.END_OBJECT && found;
+    }
+    catch (RuntimeException e) {
       return false;
     }
   }

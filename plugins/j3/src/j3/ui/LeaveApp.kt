@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import java.awt.AWTEvent
 import java.awt.Dialog
 import java.awt.Frame
+import java.awt.KeyboardFocusManager
 import java.awt.Toolkit
 import java.awt.Window
 import java.awt.event.AWTEventListener
@@ -64,6 +65,36 @@ fun stayingAfterLeave(windows: List<SeenWindow>): List<String> = windows.mapNotN
 }
 
 /**
+ * Whether a window's deactivation with no window of j3 taking it was the user going to another app: only when no
+ * window of j3 is active a moment later. A popup or window that was opening may take the focus in between.
+ */
+fun leaveConfirmed(activeWindowNow: Boolean): Boolean = !activeWindowNow
+
+/**
+ * The times j3 was left and came back. [left] says the generation of a leave, or null when j3 is already left (the
+ * window's event and the platform's word on one switch close things once); [back] ends it; a sweep belongs to its
+ * leave and runs only while that leave lasts ([sweepNow]).
+ */
+class LeaveState {
+  private var generation = 0
+  private var away = false
+
+  fun left(): Int? {
+    if (away) return null
+    away = true
+    return ++generation
+  }
+
+  fun back() {
+    if (!away) return
+    away = false
+    generation++
+  }
+
+  fun sweepNow(of: Int): Boolean = away && generation == of
+}
+
+/**
  * Closes j3's popups when the user goes to another app, and keeps every window of j3 off "always on top". Started once
  * at app start. Compose popups close themselves on [left] through [CloseWhenAppLeft].
  */
@@ -79,21 +110,29 @@ class LeaveApp : Disposable {
   var leaves = 0
     private set
 
-  /** When [leave] last ran: the window's event and the platform's word on the same switch close things once. */
-  private var lastLeave = 0L
+  /** Whether j3 is left now, and the generation of each leave. On the UI thread. */
+  private val state = LeaveState()
 
   private val listener = AWTEventListener { event -> if (event is WindowEvent) windowEvent(event) }
 
   /** What a window event does: a window that opens is taken off "on top"; going to another app closes the popups. On the UI thread. */
   fun windowEvent(event: WindowEvent) {
-    if (event.id == WindowEvent.WINDOW_OPENED) offTop(event.window)
-    else if (leavesApp(event.id, event.oppositeWindow != null)) leave()
+    when {
+      event.id == WindowEvent.WINDOW_OPENED -> offTop(event.window)
+      event.id == WindowEvent.WINDOW_ACTIVATED -> state.back()
+      // Confirmed a moment later: a window of j3 that was opening may have taken the focus.
+      leavesApp(event.id, event.oppositeWindow != null) -> Timer(CONFIRM_MS) {
+        if (leaveConfirmed(KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null)) leave()
+      }.apply { isRepeats = false }.start()
+    }
   }
 
   init {
     Toolkit.getDefaultToolkit().addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
     // The platform's own word that the app is no longer active, for a switch whose window events went elsewhere.
     ApplicationManager.getApplication().messageBus.connect(this).subscribe(ApplicationActivationListener.TOPIC, object : ApplicationActivationListener {
+      override fun applicationActivated(ideFrame: IdeFrame) = state.back()
+
       override fun applicationDeactivated(ideFrame: IdeFrame) = leave()
     })
     // Windows made before this service started.
@@ -106,9 +145,7 @@ class LeaveApp : Disposable {
 
   /** Closes everything that [onLeave] says closes. On the UI thread. */
   fun leave() {
-    val now = System.currentTimeMillis()
-    if (now - lastLeave < AGAIN_MS) return
-    lastLeave = now
+    val generation = state.left() ?: return
     leaves++
     _left.tryEmit(Unit)
     MenuSelectionManager.defaultManager().clearSelectedPath()
@@ -128,7 +165,7 @@ class LeaveApp : Disposable {
     // Turning the shared tooltips off and on again hides the one shown.
     ToolTipManager.sharedInstance().let { it.isEnabled = false; it.isEnabled = true }
     // Compose closes its popups on its next frame; what is still up after that is hidden here.
-    Timer(SWEEP_MS) { sweep() }.apply { isRepeats = false }.start()
+    Timer(SWEEP_MS) { if (state.sweepNow(generation)) sweep() }.apply { isRepeats = false }.start()
   }
 
   /** Hides what no closer above reached; returns how many it hid. */
@@ -154,7 +191,7 @@ class LeaveApp : Disposable {
 
   companion object {
     private const val SWEEP_MS = 400
-    private const val AGAIN_MS = 300L
+    private const val CONFIRM_MS = 150
 
     fun getInstance(): LeaveApp = ApplicationManager.getApplication().getService(LeaveApp::class.java)
 
