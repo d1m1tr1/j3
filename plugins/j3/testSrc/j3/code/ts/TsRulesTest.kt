@@ -19,6 +19,12 @@ class TsRulesTest {
   private fun place(found: Resolution): String? = (found as? Resolution.Exact)?.target?.let { "${it.relative}:${it.decl.line}" }
 
   @Test
+  fun `a package's own name that leads nowhere is nothing, also through a re-export`() {
+    val files = mapOf("package.json" to "{}", "barrel.ts" to "export { f } from '#missing'\n", "use.ts" to "import { f } from './barrel'\nf()\n")
+    assertEquals(Resolution.Nothing, click(files, "use.ts", "f()", "f"))
+  }
+
+  @Test
   fun `a default export in each of its forms`() {
     val files = mapOf(
       "named.ts" to "export default function run() {}\n",

@@ -172,6 +172,13 @@ class GoRulesTest {
   }
 
   @Test
+  fun `a receiver's type parameter is no package type inside its method`() {
+    val files = mapOf("a.go" to "package p\n\ntype T struct{}\n\nfunc (T) Save() {}\n\ntype B struct{}\n\nfunc (B) Save() {}\n\n" +
+      "type Box[T interface{ Save() }] struct{}\n\nfunc (b Box[T]) Use(xs []T, one T) {\n\tfor _, x := range xs {\n\t\tx.Save()\n\t}\n\tone.Save()\n}\n")
+    for (at in listOf("x.Save()", "one.Save()")) assertTrue(click(files, "a.go", at, "Save") !is Resolution.Exact, "$at is of the receiver's type parameter")
+  }
+
+  @Test
   fun `a named result of a slice is a slice`() {
     val files = mapOf("a.go" to "package p\n\ntype A struct{}\n\nfunc (A) Save() {}\n\ntype B struct{}\n\nfunc (B) Save() {}\n\n" +
       "func items() (out []A) { return nil }\n\nfunc use() {\n\txs := items()\n\tfor _, x := range xs {\n\t\tx.Save()\n\t}\n}\n")

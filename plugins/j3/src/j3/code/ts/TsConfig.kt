@@ -185,7 +185,9 @@ private fun keyedEntry(map: Map<*, *>, subpath: String, order: Set<String>): Str
   var bestLength = -1
   var count = 0
   for ((key, value) in map) {
-    if (key !is String || count++ > PATHS_MAX) continue
+    // Past the entries read a more fitting one may stand: then nothing is certain.
+    if (count++ > PATHS_MAX) return null
+    if (key !is String) continue
     val star = key.indexOf('*')
     if (star < 0 || key.indexOf('*', star + 1) >= 0) continue
     val prefix = key.substring(0, star)
@@ -245,7 +247,10 @@ private fun probe(path: String, exists: (String) -> Boolean, read: ((String) -> 
   for (extension in EXTENSIONS) if (exists(path + extension)) return path + extension
   // A folder with a `package.json` is the file its `types`, `typings` or `main` names, before its index (the compiler's `loadNodeModuleFromDirectory`).
   if (read != null) {
-    val fields = read("$path/package.json")?.let { jsonObject(it) }
+    val manifest = read("$path/package.json")
+    val fields = manifest?.let { jsonObject(it) }
+    // A package.json that cannot be read (half-written) may name another file: its folder is not answered by its index.
+    if (manifest != null && fields == null) return null
     val entry = listOf("types", "typings", "main").firstNotNullOfOrNull { fields?.get(it) as? String }
     if (entry != null) joinInside(path, entry)?.let { inside -> probe(inside, exists)?.let { return it } }
   }
@@ -257,6 +262,7 @@ private fun probe(path: String, exists: (String) -> Boolean, read: ((String) -> 
 private fun inPackage(folder: String, subpath: String, exists: (String) -> Boolean, read: (String) -> String?, require: Boolean): String? {
   val text = read("$folder/package.json")
   if (text != null) {
+    if (jsonObject(text) == null) return null
     val entry = packageEntry(text, subpath, require)
     if (entry != null) joinInside(folder, entry)?.let { inside -> probe(inside, exists)?.let { return it } }
     if (jsonObject(text)?.containsKey("exports") == true) return null
@@ -296,7 +302,8 @@ fun moduleFile(
         if (entry.startsWith("./")) return joinInside(above, entry)?.let { probe(it, exists, read) }
         // Another package's name, as Node allows; never another `#` name or a path out of the package.
         if (entry.startsWith("#") || entry.startsWith("/") || entry.startsWith(".")) return null
-        return moduleFile(from, entry, config, packages, exists, read, require)
+        // Looked for from the package that maps it, not from the file that imports it.
+        return moduleFile(if (above.isEmpty()) "package.json" else "$above/package.json", entry, config, packages, exists, read, require)
       }
       if (above.isEmpty()) return null
       above = folderOf(above)

@@ -828,11 +828,15 @@ private class GoFile(private val text: String) {
     // The function's own type parameters, and those its receiver names (`func (b *Box[T])`).
     val own = HashSet<String>()
     if (typeParams >= 0) for ((index, _) in parameterNames(typeParams)) own += w(index)
-    if (receiver >= 0) {
+    val receiverParams = ArrayList<Int>()
+    if (receiver >= 0 && closed[receiver]) {
       var r = receiver + 1
       while (r < end[receiver]) {
         if (p(r, '[') && closed[r]) {
-          for (x in r + 1 until end[r]) if (name(x)) own += w(x)
+          for (x in r + 1 until end[r]) if (name(x) && !p(x - 1, '.') && !p(x + 1, '.')) {
+            own += w(x)
+            receiverParams += x
+          }
           r = after(r)
         }
         else r++
@@ -858,6 +862,11 @@ private class GoFile(private val text: String) {
     val scope = t[i].start..maxOf(t[i].start, scopeEnd)
     if (nameAt >= 0) declare(nameAt, kind, owner, null, results)
     val names = HashSet<String>()
+    // The receiver's type parameters are types of the method's own, as the function's are: no package type of that name.
+    for (index in receiverParams) {
+      declare(index, SymbolKind.TYPE, null, scope, null)
+      names += w(index)
+    }
     for (group in intArrayOf(receiver, typeParams, params, resultGroup)) {
       if (group < 0) continue
       for ((index, type) in parameterNames(group)) {

@@ -248,7 +248,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
       if (next != null) out += exports(next, imported, depth + 1, seen)
       else {
         lost = true
-        if (!relative(specifier) && passedFrom == null) passedFrom = specifier
+        if (!relative(specifier) && !specifier.startsWith("#") && passedFrom == null) passedFrom = specifier
       }
     }
     if (out.isNotEmpty() || said) return out
