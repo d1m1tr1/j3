@@ -71,10 +71,13 @@ import javax.swing.tree.TreeSelectionModel
  * [stillWanted] says so after the disk was read. With [preview] it opens in the one tab that the next such file
  * uses again, and the focus stays where it is. The tab is read-only unless [editable]: then this file, and no
  * other, can be changed until its last tab closes. [owner] is whom the tab is opened for; the tab remembers it.
+ * With [line] the caret goes to that line, which is brought into the middle of the tab.
  * Called on the UI thread; the disk is read off it.
  */
 internal suspend fun openInEditor(
   project: Project, folder: String, path: String, preview: Boolean = false, editable: Boolean = false, owner: j3.ui.files.Owner? = null,
+  /** The line the tab is to show, counted from 1; null for wherever the tab is. */
+  line: Int? = null,
   stillWanted: () -> Boolean = { true },
 ): Boolean {
   val file = withContext(Dispatchers.IO) {
@@ -88,7 +91,13 @@ internal suspend fun openInEditor(
   if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
   if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
   val manager = FileEditorManagerEx.getInstanceEx(project)
-  manager.openFile(file, null, FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview))
+  val opened = manager.openFile(file, null, FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview))
+  if (line != null) opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor?.let { editor ->
+    j3.nav.caretLineFor(line, editor.document.lineCount)?.let { at ->
+      editor.caretModel.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(at, 0))
+      editor.scrollingModel.scrollToCaret(com.intellij.openapi.editor.ScrollType.CENTER)
+    }
+  }
   // A file that was in the tab of a click and is now opened to stay keeps its tab.
   if (!preview) (manager.getComposite(file) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
   return true
