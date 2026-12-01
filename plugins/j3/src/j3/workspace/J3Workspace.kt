@@ -38,9 +38,18 @@ object J3Workspace {
     // A folder that is no workspace's by its name is not asked about further.
     if (j3.workspaces.idOfFolder(J3Paths.home(), folder) == null) return null
     // Asked of the store once for each window: the folder must be the very one the store opens for the id.
-    return checked.computeIfAbsent(base) {
-      java.util.Optional.ofNullable(j3.workspaces.windowWorkspace(J3Paths.home(), folder) { id -> j3.workspaces.WorkspacesService.getInstance().store.folder(id) })
-    }.orElse(null)
+    return checked.computeIfAbsent(base) { asked(folder) }.orElse(null)
+  }
+
+  private fun asked(folder: Path): java.util.Optional<String> =
+    java.util.Optional.ofNullable(j3.workspaces.windowWorkspace(J3Paths.home(), folder) { id -> j3.workspaces.WorkspacesService.getInstance().store.folder(id) })
+
+  /**
+   * Asks the store about [folder] now, before its window opens, and keeps the answer: the window's own asks then read
+   * nothing on the UI thread, and a folder opened again is asked again. Off the UI thread.
+   */
+  internal fun checkBeforeOpen(folder: Path) {
+    checked[com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(folder.toString())] = asked(folder)
   }
 
   /** What the store said of each window's folder ([workspaceIdOf]). */
@@ -48,7 +57,7 @@ object J3Workspace {
 
   /**
    * Opens the window of the workspace [id] and makes it the current one, or brings its window to the front when it
-   * is open. With [replacing], that window is closed and the workspace opens in its place.
+   * is open. With [replacing], that window is closed once the workspace's window is open.
    */
   fun openWorkspace(id: String, replacing: Project? = null) {
     service<J3WorkspaceOpener>().open(id, replacing)
@@ -145,14 +154,15 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
       }
       // Without this the platform blocks on a "trust this folder?" dialog for a folder the user never chose.
       TrustedPathsSettings.getInstance().addTrustedPath(J3Paths.home().toString())
-      // A second workspace gets a window of its own, or takes the place of [replacing]: the platform never asks where.
-      val task = com.intellij.ide.impl.OpenProjectTask {
-        forceOpenInNewFrame = replacing == null
-        forceReuseFrame = replacing != null
-        projectToClose = replacing
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { J3Workspace.checkBeforeOpen(folder) }
+      // A workspace gets a window of its own: the platform never asks where. A window it replaces is closed only once
+      // the new one is open, and becomes current then: an open that was cancelled or failed changes nothing.
+      val task = com.intellij.ide.impl.OpenProjectTask { forceOpenInNewFrame = true }
+      if (ProjectUtil.openOrImportAsync(folder, task) == null) return@launch
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
+      if (replacing != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+        if (!replacing.isDisposed) com.intellij.openapi.project.ProjectManager.getInstance().closeAndDispose(replacing)
       }
-      // Current only once it is open: an open that was cancelled or failed changes nothing.
-      if (ProjectUtil.openOrImportAsync(folder, task) != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
     }
   }
 
