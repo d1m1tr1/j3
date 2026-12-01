@@ -123,7 +123,11 @@ internal fun showSendPopup(project: Project, model: ChatViewModel, text: String,
  * its tab is drawn. Nothing is sent. The list opens only while the tab of [from] is still the one in front: it was
  * asked for there, and the threads are read off the UI thread meanwhile. On the UI thread.
  */
-internal fun showSendPopup(project: Project, from: SendFrom, text: String, itemKey: String?, ask: Boolean) {
+internal fun showSendPopup(
+  project: Project, from: SendFrom, text: String, itemKey: String?, ask: Boolean,
+  /** Whether the place the press was made in still shows the thread, asked when the list is ready; null for a tab of the thread: its tab is still in front. */
+  stillShown: (() -> Boolean)? = null,
+) {
   val threads = project.service<j3.ui.ThreadsController>()
   val pointer = java.awt.MouseInfo.getPointerInfo()?.location
   val ui = com.intellij.openapi.application.ApplicationManager.getApplication()
@@ -146,7 +150,7 @@ internal fun showSendPopup(project: Project, from: SendFrom, text: String, itemK
     val place = from.project() ?: j3.ui.SCRATCH_PROJECT
     ui.invokeLater {
       // The user went on to another tab while the threads were read: a list about a thread that is not in front is not opened.
-      if (project.isDisposed || !j3.sessions.sendListOpens(threads.visibleId(), from.threadId)) return@invokeLater
+      if (project.isDisposed || !(stillShown?.invoke() ?: j3.sessions.sendListOpens(threads.visibleId(), from.threadId))) return@invokeLater
       val frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project) ?: return@invokeLater
       val group = DefaultActionGroup()
       for (target in targets) {

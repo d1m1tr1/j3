@@ -1624,6 +1624,11 @@ class ChatViewModelTest {
       val text = model.liveSelectionText()
       assertEquals(j3.sessions.withSelections(listOf(j3.sessions.SelectionPayload("src/a.kt", 3, 3, "val a = 1")), ""), text)
       assertTrue("val a = 1" in text!!)
+      // Codex on Z.9: the chip that was pressed names its selection; another selection that took its place meanwhile is not sent for it.
+      assertEquals(text, model.liveSelectionText(sel.key))
+      held.set("editor", sel.copy(startLine = 9, endLine = 9), folder = "/tmp") { "val other = 2" }
+      assertNull(model.liveSelectionText(sel.key))
+      held.set("editor", sel, folder = "/tmp") { "val a = 1" }
       // Nothing was taken: the selection is still the one that goes with the next message.
       assertEquals(sel.key, held.shown(f.id)?.key)
     }

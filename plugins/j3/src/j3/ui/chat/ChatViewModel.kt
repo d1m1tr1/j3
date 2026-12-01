@@ -385,9 +385,11 @@ class ChatViewModel(
   /**
    * What is selected in a file of this thread now, as it would go with a message: for `Send to thread…` on the chip
    * of the live selection. Nothing is taken: the selection stays the one of the next message. Null for none, and
-   * for one whose text cannot go. Reads the text: not for the UI thread.
+   * for one whose text cannot go, and for a selection that is no longer the one with [key]. Reads the text: not for the UI thread.
    */
-  fun liveSelectionText(): String? = selections.preview(threadId)?.takeIf { it.text != null }?.let { j3.sessions.withSelections(listOf(it), "") }
+  fun liveSelectionText(key: String? = null): String? =
+    // The selection whose chip was pressed ([key]), and no other that took its place since the press.
+    selections.preview(threadId)?.takeIf { it.text != null && (key == null || it.key == key) }?.let { j3.sessions.withSelections(listOf(it), "") }
 
   /** The cross of a pinned selection. */
   fun unpinSelection(key: String) = selections.unpin(threadId, key)

@@ -113,7 +113,10 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         copyText = ::copyText,
         openDocument = { path -> facts.threadId?.let { controller.openDocument(it, path, facts.workspace?.folder) { again++ } } },
         openNotes = { facts.threadId?.let { controller.openNotes(it) } },
-        sendDocument = facts.threadId?.let { id -> { row, ask -> j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) } },
+        sendDocument = facts.threadId?.let { id -> { row, ask -> 
+          // Details shows a thread also behind the tab of one of its files: the list opens while Details is still about this thread.
+          j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) { DetailsDev.about.value == id }
+        } },
         openSetupFile = setupFiles.openSetupFile,
         openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
         manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },

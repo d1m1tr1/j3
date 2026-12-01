@@ -712,7 +712,7 @@ fun Composer(
           SelectionChip(j3.ui.files.chipParts(live.path, live.startLine, live.endLine, live.sentLines), j3.ui.files.selectionTip(live.path, live.startLine, live.endLine, live.sentLines),
                         "Do not send this selection", pinned = false, onClick = showSelection,
                         // The lines as they are selected at the press, read off the UI thread: nothing is taken, and the selection stays live.
-                        sendText = { model.liveSelectionText() }) { model.dismissSelection() }
+                        sendText = live.key.let { pressed -> { model.liveSelectionText(pressed) } }) { model.dismissSelection() }
         }
         for (attachment in attachments) AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
       }
