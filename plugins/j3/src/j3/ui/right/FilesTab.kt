@@ -134,14 +134,24 @@ internal suspend fun openPlaced(
   if (place == null || editor == null) return Placed.OPENED
   // The place is found in the text the tab shows, which may be newer than what was read to find the file.
   val document = editor.document
-  val stamp = document.modificationStamp
-  val text = document.immutableCharSequence.toString()
-  val found = withContext(Dispatchers.Default) { place(text) }
-  if (editor.isDisposed) return Placed.NOT_WANTED
-  val at = if (document.modificationStamp == stamp) j3.nav.caretLineFor(found, document.lineCount) else null
+  var at: Int? = null
+  // A text that changed while the place was looked for is looked at again, a few times: a tab that just opened may
+  // take its file's newer text from the disk in that moment, and the place is in that text, not gone from it.
+  for (look in 1..PLACE_LOOKS) {
+    val stamp = document.modificationStamp
+    val text = document.immutableCharSequence.toString()
+    val found = withContext(Dispatchers.Default) { place(text) }
+    if (editor.isDisposed) return Placed.NOT_WANTED
+    if (document.modificationStamp != stamp) continue
+    at = j3.nav.caretLineFor(found, document.lineCount)
+    break
+  }
   show(at ?: 0)
   return if (at == null) Placed.AT_TOP else Placed.OPENED
 }
+
+/** How often the place of a tab is looked for in its text when the text changed under the look. */
+private const val PLACE_LOOKS = 3
 
 /**
  * What was read of a folder for the tree. [notes] are the branches of the repositories in it, by their folders, and
