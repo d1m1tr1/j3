@@ -71,8 +71,7 @@ internal class AttentionService(private val scope: CoroutineScope) {
   private val windows = java.util.concurrent.ConcurrentHashMap<Project, Long>()
 
   /** A thread `Open thread` asked for while no window showed it: opened by the first window that does. */
-  @Volatile
-  private var pending: String? = null
+  private val pending = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
   /** The thread in front of each open j3 window. */
   private fun visible(): Set<String> = windows.keys.filter { !it.isDisposed }.mapNotNull { it.service<ThreadPanelController>().visible.value }.toSet()
@@ -90,12 +89,15 @@ internal class AttentionService(private val scope: CoroutineScope) {
       job.cancel()
       windows.remove(project)
     }
-    pending?.let { threadId ->
-      scope.launch(Dispatchers.IO) {
-        if (!shows(project, threadId)) return@launch
-        pending = null
-        ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) project.service<ThreadsController>().actions.open(threadId) }, project.disposed)
-      }
+    claimPending(project)
+  }
+
+  /** Opens the pending thread in [project]'s window when that window shows it; one window takes it, once. */
+  private fun claimPending(project: Project) {
+    val threadId = pending.get() ?: return
+    scope.launch(Dispatchers.IO) {
+      if (project.isDisposed || !shows(project, threadId) || !pending.compareAndSet(threadId, null)) return@launch
+      ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) project.service<ThreadsController>().actions.open(threadId) }, project.disposed)
     }
   }
 
@@ -210,7 +212,9 @@ internal class AttentionService(private val scope: CoroutineScope) {
             ProjectUtil.focusProjectWindow(project, true)
           }
           is OpenThreadIn.Workspace -> {
-            pending = threadId
+            pending.set(threadId)
+            // A window that opened while the workspaces were read takes it too.
+            for (project in windows.keys) claimPending(project)
             j3.workspace.J3Workspace.openWorkspace(where.id)
           }
         }

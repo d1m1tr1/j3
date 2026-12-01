@@ -38,8 +38,6 @@ object J3Workspace {
 
   /** Opens the window of the workspace [id], or brings it to the front. */
   fun openWorkspace(@Suppress("UNUSED_PARAMETER") id: String) {
-    // Threads are watched from the start of the app, before any window: nothing that happens is lost to a late start.
-    j3.attention.AttentionService.getInstance()
     service<J3WorkspaceOpener>().open()
   }
 }
@@ -95,6 +93,9 @@ private fun windowLook() {
 internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
   fun open() {
     scope.launch {
+      // Threads are watched from before the window opens: nothing that happens is lost to a late start. Off the UI
+      // thread: the threads are read from the disk.
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.attention.AttentionService.getInstance() }
       // The look of the window is set on the UI thread, before the window is built. The window opens whether or
       // not that worked.
       try {
