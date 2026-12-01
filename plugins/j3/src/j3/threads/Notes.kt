@@ -351,3 +351,14 @@ fun notesAfterRead(typedSince: Boolean, diskStill: Boolean): NotesStep = if (typ
  * its comparison with the disk has not ended) and never while the strip waits for its answer ([waiting]).
  */
 fun platformMaySaveNotes(saving: Boolean, waiting: Boolean): Boolean = !saving && !waiting
+
+/**
+ * The notes among [held] (paths of notes whose strip waits, and for which the platform's own question is held
+ * back) that are no notes any more once the file or folder at [gone] was renamed, moved or deleted: the notes at
+ * that path, and those in a folder at or under it. What is held back for them is given back, as when their tab closes.
+ */
+fun notesNoLonger(held: Set<String>, gone: String): Set<String> {
+  val path = gone.trimEnd('/')
+  if (path.isEmpty()) return emptySet()
+  return held.filterTo(LinkedHashSet()) { it == path || it.startsWith("$path/") }
+}

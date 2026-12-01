@@ -335,4 +335,20 @@ class NotesSaveIfSameTest {
     assertFalse(platformMaySaveNotes(saving = true, waiting = false))
     assertFalse(platformMaySaveNotes(saving = false, waiting = true))
   }
+
+  // --- N0b.3 ------------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `notes that are renamed, moved or deleted, or whose folder is, hold nothing back any more`() {
+    val held = setOf("/home/threads/a/notes.md", "/home/threads/b/notes.md")
+    assertEquals(setOf("/home/threads/a/notes.md"), notesNoLonger(held, "/home/threads/a/notes.md"))
+    // The folder of the thread, or one above it, went: so did its notes.
+    assertEquals(setOf("/home/threads/a/notes.md"), notesNoLonger(held, "/home/threads/a"))
+    assertEquals(held, notesNoLonger(held, "/home/threads/"))
+    // Another file, and a folder whose name only begins the same, are nothing of these notes.
+    assertEquals(emptySet<String>(), notesNoLonger(held, "/home/threads/a/notes.md.bak"))
+    assertEquals(emptySet<String>(), notesNoLonger(held, "/home/threads/a/other.md"))
+    assertEquals(emptySet<String>(), notesNoLonger(held, "/home/threads/ab"))
+    assertEquals(emptySet<String>(), notesNoLonger(held, ""))
+  }
 }

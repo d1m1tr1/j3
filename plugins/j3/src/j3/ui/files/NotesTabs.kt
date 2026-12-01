@@ -65,7 +65,7 @@ internal class NotesSaved(val saved: Boolean, val onUiThread: Boolean, val unsav
  * From the moment the text is taken until the platform has looked at the file, and while a strip is shown in an
  * open tab, a difference between a file and words in memory is settled for the words, with no question of the
  * platform's ([FileDocumentManager.overrideConflictResolution]). That holds for every file of the window for those
- * moments. Words typed while the text was being written stay unsaved, and go with the next leave. Left as it is: the
+ * moments, and is given back when the notes are renamed, moved or deleted meanwhile ([noLonger]). Words typed while the text was being written stay unsaved, and go with the next leave. Left as it is: the
  * platform's own save of notes that no save of j3's has looked at yet does not compare. j3 writes no word of its
  * own. Made when notes are first opened.
  */
@@ -127,9 +127,47 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
         FileDocumentManager.getInstance().getFile(document)?.let { asFile(it, document) }
       }
     })
+    // Notes that are renamed, moved or deleted while their strip waits are no notes any more: what was held back for them is given back.
+    com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(this).subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES, object : com.intellij.openapi.vfs.newvfs.BulkFileListener {
+      override fun before(events: List<com.intellij.openapi.vfs.newvfs.events.VFileEvent>) {
+        if (asked.isEmpty() && held.isEmpty()) return
+        val gone = events.mapNotNull { event ->
+          when (event) {
+            is com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent, is com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent -> event.file
+            is com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent -> event.file.takeIf { event.isRename }
+            else -> null
+          }?.takeIf { it.isInLocalFileSystem }
+        }
+        if (gone.isEmpty()) return
+        val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+        // Asked before the change: the paths are the ones the notes had.
+        val paths = gone.map { it.path }
+        if (application.isDispatchThread) paths.forEach(::noLonger) else application.invokeLater({ paths.forEach(::noLonger) }, com.intellij.openapi.application.ModalityState.any())
+      }
+    })
   }
 
   override fun dispose() {}
+
+  /**
+   * On the UI thread: the file or folder at [path] is renamed, moved or deleted. Notes at or under it whose strip
+   * waits are no notes any more ([j3.threads.notesNoLonger]): the platform's own question is held back for them no
+   * longer, their strip goes, and nothing is asked about them: notes that come to that path later are other notes.
+   */
+  internal fun noLonger(path: String) {
+    for (notes in j3.threads.notesNoLonger(asked + held.keys, path)) {
+      held.remove(notes)?.let { com.intellij.openapi.util.Disposer.dispose(it) }
+      asked.remove(notes)
+      bases.remove(notes)
+      if (project.isDisposed) continue
+      val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(notes) ?: continue
+      val manager = FileEditorManager.getInstance(project)
+      for (editor in manager.getAllEditors(file)) strips.remove(editor)?.let { manager.removeTopComponent(editor, it) }
+    }
+  }
+
+  /** Whether the platform's own question is held back for the notes at [path]: for a dev command. On the UI thread. */
+  internal fun holdsBack(path: String): Boolean = path in held
 
   private fun isNotes(file: VirtualFile): Boolean = file.isInLocalFileSystem && file.name == NOTES_FILE && notesThread(file.path, threadsFolder() ?: return false) != null
 
