@@ -70,11 +70,18 @@ fun languageFor(fence: String): String? {
   return if (word.all { it in 'a'..'z' || it in '0'..'9' }) "a.$word" else null
 }
 
-/** What the head of a block says its language is: its name where j3 has one, else the word as written; `Text` for none. */
+/**
+ * What the head of a block says its language is: its name where j3 has one, else the word as written; `Text` for
+ * none. A `mermaid` block says `diagram` and a `math` block `math`: they are shown as their source for now.
+ */
 fun languageLabel(fence: String): String {
+  SOURCE_LABELS[fenceWord(fence)]?.let { return it }
   val file = languageFor(fence) ?: return "Text"
   return LABEL_OF_FILE[file] ?: fenceWord(fence)
 }
+
+/** The blocks that are drawn as pictures on GitHub, shown as their source here, by their word. */
+private val SOURCE_LABELS = mapOf("mermaid" to "diagram", "math" to "math")
 
 /** Whether a block is small enough to be highlighted at all. */
 fun highlightable(code: String): Boolean {

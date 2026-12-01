@@ -101,13 +101,16 @@ class MarkdownPartsTest {
     assertEquals(emptyList<Any>(), all.filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Image>())
     val links = all.filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Link>()
     assertEquals(
-      listOf("http://example.invalid/a.png" to "the web", "file:///etc/hosts" to "the disk", "https://example.invalid/c.png" to "https://example.invalid/c.png", "x.png" to "bold code"),
+      listOf("http://example.invalid/a.png" to "the web", "file:///etc/hosts" to "the disk", "https://example.invalid/c.png" to "https://example.invalid/c.png", "x.png" to "bold code",
+        // An img tag is a picture as GitHub keeps it (plan 2026-12-01, ruling 2), so it is a link too.
+        "http://example.invalid/b.png" to "http://example.invalid/b.png"),
       links.map { it.destination to words(it) },
     )
-    assertEquals("said", links.last().title)
+    assertEquals("said", links[3].title)
     // And should a picture reach the renderer all the same, it draws one only through an extension made for it. j3 gives it none, in a message, a card or a page.
     val drawn = chatRendererExtensions(object : org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension {})
-    assertEquals(2, drawn.size)
+    // The table, struck text, and j3's alerts, details, footnotes and kept tags.
+    assertEquals(6, drawn.size)
     assertTrue(drawn.all { it.imageRendererExtension == null })
     // A link is followed only by a click, and then only one to the web ([opensInBrowser]).
     assertTrue(opensInBrowser("https://example.invalid/x") && opensInBrowser("http://example.invalid/x"))

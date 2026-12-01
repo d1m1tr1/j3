@@ -1,0 +1,235 @@
+package j3.ui.chat
+
+import org.jetbrains.jewel.markdown.InlineMarkdown
+import org.jetbrains.jewel.markdown.MarkdownBlock
+import org.jetbrains.jewel.markdown.WithInlineMarkdown
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+
+class MarkdownGfmTest {
+  private val processor = chatMarkdownProcessor()
+  private fun blocks(text: String): List<MarkdownBlock> = parseMessage(text, processor).flatMap { if (it is MarkdownPart.Blocks) it.blocks else emptyList() }
+  private fun inlines(text: String): List<InlineMarkdown> = (blocks(text).single() as MarkdownBlock.Paragraph).inlineContent.toList()
+
+  /** Every inline node of [nodes], depth first. */
+  private fun all(nodes: Iterable<InlineMarkdown>): List<InlineMarkdown> = nodes.flatMap { listOf(it) + if (it is WithInlineMarkdown) all(it.inlineContent) else emptyList() }
+
+  private fun words(nodes: Iterable<InlineMarkdown>): String = all(nodes).joinToString("") {
+    when (it) {
+      is InlineMarkdown.Text -> it.content
+      is InlineMarkdown.Code -> it.content
+      InlineMarkdown.HardLineBreak -> "\n"
+      else -> ""
+    }
+  }
+
+  @Test
+  fun `the five alerts of GitHub are read, also inside a list, and an ordinary quote stays a quote`() {
+    val kinds = listOf("NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION").map { alertOf(blocks("> [!$it]\n> words").single())?.kind }
+    assertEquals(AlertKind.entries.toList(), kinds)
+    assertTrue(blocks("> just a quote").single() is MarkdownBlock.BlockQuote)
+    val list = blocks("- item\n\n  > [!WARNING]\n  > careful").single() as MarkdownBlock.ListBlock
+    assertTrue(list.children.single().children.any { alertOf(it)?.kind == AlertKind.WARNING }, "${list.children}")
+  }
+
+  @Test
+  fun `each alert has its own colour, readable on a panel in both themes, and its own icon`() {
+    val kinds = AlertKind.entries
+    for (dark in listOf(true, false)) {
+      val ground = if (dark) j3.ui.J3Palette.panel.dark else j3.ui.J3Palette.panel.light
+      for (kind in kinds) assertTrue(contrast(alertColor(kind, dark), ground) >= 4.5) { "$kind dark=$dark" }
+      assertEquals(kinds.size, kinds.map { alertColor(it, dark) }.toSet().size)
+    }
+    // The colours of the board, in the dark.
+    assertEquals(0x6B9BFA, alertColor(AlertKind.NOTE, dark = true))
+    assertEquals(0xE0A84A, alertColor(AlertKind.WARNING, dark = true))
+    assertEquals(kinds.size, kinds.map { alertIcon(it) }.toSet().size)
+    assertEquals(listOf("Note", "Tip", "Important", "Warning", "Caution"), kinds.map { it.title })
+  }
+
+  @Test
+  fun `footnotes are numbered by their first mention and gathered at the end, once each`() {
+    val all = blocks("Second[^b] and first[^a], again[^b].\n\n[^a]: The a note.\n[^b]: The b note.\n\n[^unused]: Never named.\n\nAfter.")
+    val notes = all.last() as FootnotesBlock
+    assertEquals(listOf(1, 2), notes.entries.map { it.number })
+    assertEquals(listOf("The b note.", "The a note."), notes.entries.map { words((it.blocks.single() as MarkdownBlock.Paragraph).inlineContent) })
+    val refs = all(all.first().let { (it as MarkdownBlock.Paragraph).inlineContent }).filterIsInstance<HtmlSpan>().filter { it.kind == SpanKind.NOTE }
+    assertEquals(listOf("1", "2", "1"), refs.map { words(it.inlineContent) })
+    assertTrue(all.none { it is MarkdownBlock.Paragraph && words(it.inlineContent).contains("[^") }, "$all")
+  }
+
+  @Test
+  fun `a mention of a note that does not exist stays as it was written`() {
+    assertEquals("See [^nope].", words(inlines("See [^nope].")))
+    assertTrue(blocks("See [^nope].").none { it is FootnotesBlock })
+  }
+
+  @Test
+  fun `a note whose text is one address is still a note, not a link definition`() {
+    val all = blocks("Read[^1].\n\n[^1]: https://example.com/x")
+    assertTrue(all.last() is FootnotesBlock, "$all")
+    val first = all((all.first() as MarkdownBlock.Paragraph).inlineContent)
+    assertFalse(first.any { it is InlineMarkdown.Link }, "$first")
+    assertTrue(first.any { it is HtmlSpan && it.kind == SpanKind.NOTE }, "$first")
+  }
+
+  @Test
+  fun `emoji shortcodes become emoji, outside code only, and an unknown one stays`() {
+    assertEquals("Ship it 🚀 now :not-an-emoji: 👍 👍", words(inlines("Ship it :rocket: now :not-an-emoji: :+1: :thumbsup:")))
+    assertEquals(":rocket:", (inlines("`:rocket:`").single() as InlineMarkdown.Code).content)
+    assertEquals("🚀", emojiFor("rocket"))
+    assertNull(emojiFor("nothing-like-this"))
+    assertTrue(EMOJI_COUNT >= 150) { "$EMOJI_COUNT" }
+  }
+
+  @Test
+  fun `details folds what stands between its tags, with its summary, open when it says so`() {
+    val text = "<details open>\n<summary>The <b>title</b></summary>\n\nInside **here**.\n\n- a list\n\n</details>\n\nAfter."
+    val all = blocks(text)
+    val details = all.first() as DetailsBlock
+    assertEquals("The title", details.summary)
+    assertTrue(details.open)
+    assertEquals(2, details.children.size, "${details.children}")
+    assertTrue(details.children[1] is MarkdownBlock.ListBlock)
+    assertEquals("After.", words((all[1] as MarkdownBlock.Paragraph).inlineContent))
+    assertFalse((blocks("<details><summary>S</summary>\n\nx\n\n</details>").single() as DetailsBlock).open)
+    assertEquals("<details> & \"it\"", (blocks("<details><summary>&lt;details&gt; &amp; &quot;it&quot;</summary>\n\nx\n\n</details>").single() as DetailsBlock).summary)
+  }
+
+  @Test
+  fun `details with no end folds the rest, and one written on a single line keeps its words`() {
+    val open = blocks("<details>\n<summary>S</summary>\n\nx\n\ny").single() as DetailsBlock
+    assertEquals(2, open.children.size)
+    val single = blocks("<details><summary>Short</summary>Body words</details>").single() as DetailsBlock
+    assertEquals("Short", single.summary)
+    assertEquals("Body words", words((single.children.single() as MarkdownBlock.Paragraph).inlineContent))
+  }
+
+  @Test
+  fun `br, sub, sup and kbd are kept, as GitHub keeps them`() {
+    val nodes = inlines("H<sub>2</sub>O, x<sup>2</sup>, <kbd>⌘</kbd><kbd>K</kbd> and<br>a break")
+    val spans = all(nodes).filterIsInstance<HtmlSpan>()
+    assertEquals(listOf(SpanKind.SUB, SpanKind.SUP, SpanKind.KBD, SpanKind.KBD), spans.map { it.kind })
+    assertEquals(listOf("2", "2", "⌘", "K"), spans.map { words(it.inlineContent) })
+    assertTrue(nodes.contains(InlineMarkdown.HardLineBreak), "$nodes")
+    assertTrue(all(nodes).none { it is InlineMarkdown.HtmlInline }, "$nodes")
+  }
+
+  @Test
+  fun `any other tag is shown as the text it is, and a comment is not shown`() {
+    assertEquals("a <span style=\"x\">b</span> c", words(inlines("a <span style=\"x\">b</span> c")))
+    assertEquals("an unclosed <sub>tag", words(inlines("an unclosed <sub>tag")))
+    val block = blocks("<div align=\"center\">\n<script>alert(1)</script>\n</div>").single() as MarkdownBlock.Paragraph
+    assertEquals("<div align=\"center\">\n<script>alert(1)</script>\n</div>", words(block.inlineContent))
+    assertEquals("before  after", words(inlines("before <!-- hidden --> after")))
+    assertTrue(blocks("<!-- a comment\nover lines -->").isEmpty())
+  }
+
+  @Test
+  fun `an img tag is a picture like one written in markdown`() {
+    val html = all(inlines("<img src=\"docs/a.png\" alt=\"The flow\" width=\"200\">"))
+    val markdown = all(inlines("![The flow](docs/a.png)"))
+    assertEquals(markdown, html)
+  }
+
+  @Test
+  fun `a link goes to the web, to a thread or to a file, and anything else is plain text`() {
+    assertEquals(LinkKind.WEB, linkKind("https://example.com"))
+    assertEquals(LinkKind.THREAD, linkKind("j3://thread/abc"))
+    assertEquals(LinkKind.FILE, linkKind("src/Main.kt#L12"))
+    assertEquals(LinkKind.FILE, linkKind("file:///w/src/Main.kt"))
+    assertEquals(LinkKind.FILE, linkKind("/w/src/Main.kt"))
+    for (other in listOf("javascript:alert(1)", "mailto:a@b.c", "vscode://x", "#heading", "data:text/html,x", "//host/x", "")) {
+      assertEquals(LinkKind.NONE, linkKind(other), other)
+    }
+    val nodes = inlines("[run](javascript:alert(1)) and [file](src/A.kt) and [web](https://e.com)")
+    assertEquals(listOf("src/A.kt", "https://e.com"), all(nodes).filterIsInstance<InlineMarkdown.Link>().map { it.destination })
+    assertEquals("run and file and web", words(nodes))
+  }
+
+  @Test
+  fun `a file link opens a file of the folder, at its line, and nothing outside it`() {
+    val folder = Path.of("/w/proj")
+    assertEquals(FileTarget("src/Main.kt", 12), fileTarget("src/Main.kt#L12", folder))
+    assertEquals(FileTarget("src/Main.kt", 12), fileTarget("src/Main.kt#L12-L20", folder))
+    assertEquals(FileTarget("src/Main.kt", null), fileTarget("./src/Main.kt", folder))
+    assertEquals(FileTarget("my file.md", null), fileTarget("my%20file.md", folder))
+    assertEquals(FileTarget("src/Main.kt", 3), fileTarget("/w/proj/src/Main.kt#L3", folder))
+    assertEquals(FileTarget("src/Main.kt", null), fileTarget("file:///w/proj/src/Main.kt", folder))
+    assertEquals(FileTarget("docs/b.md", null), fileTarget("b.md", folder, base = folder.resolve("docs")))
+    assertEquals(FileTarget("src/A.kt", null), fileTarget("../src/A.kt", folder, base = folder.resolve("docs")))
+    for (outside in listOf("../other/x", "/etc/passwd", "file:///etc/passwd", "src/../../x", "https://e.com/a.kt", "javascript:x")) {
+      assertNull(fileTarget(outside, folder), outside)
+    }
+    assertNull(fileTarget("/w/project-two/x", folder))
+  }
+
+  @Test
+  fun `the folder of a Markdown file's page is the project it is in, else the file's own folder`() {
+    val projects = listOf("/w/proj", "/w/proj/sub", "/w/other")
+    assertEquals(Path.of("/w/proj/sub"), markdownFolder(Path.of("/w/proj/sub/docs/a.md"), projects))
+    assertEquals(Path.of("/w/proj"), markdownFolder(Path.of("/w/proj/README.md"), projects))
+    assertEquals(Path.of("/tmp/notes"), markdownFolder(Path.of("/tmp/notes/a.md"), projects))
+    assertEquals(Path.of("/w/proj"), markdownFolder(Path.of("/w/proj-two/../proj/a.md"), projects))
+  }
+
+  @Test
+  fun `a heading's link is the address GitHub gives it`() {
+    assertEquals("keep-the-file-name-of-a-pasted-image", headingSlug("Keep the file name of a pasted image"))
+    assertEquals("whats-new-in-v2", headingSlug("What's new in v2?"))
+    assertEquals("a_b----c", headingSlug("A_b -- c"))
+    assertEquals("über-straße", headingSlug("Über Straße"))
+  }
+
+  @Test
+  fun `a task item has a box that says whether it is done, and its words without the mark`() {
+    val list = blocks(taskMarks("- [x] done thing\n- [ ] open thing\n- plain")).single() as MarkdownBlock.ListBlock
+    val tasks = list.children.map { taskItem(it) }
+    assertEquals(listOf(true, false), tasks.take(2).map { it!!.done })
+    assertEquals("done thing", words((tasks[0]!!.item.children.first() as MarkdownBlock.Paragraph).inlineContent))
+    assertNull(tasks[2])
+  }
+
+  @Test
+  fun `a mermaid or math block is shown as its source with a label that says what it is`() {
+    assertEquals("diagram", languageLabel("mermaid"))
+    assertEquals("math", languageLabel("math"))
+  }
+
+  @Test
+  fun `a fenced block inside a list or a quote is a fenced block the renderer draws`() {
+    val list = blocks("- item\n\n  ```kotlin\n  val x = 1\n  ```").single() as MarkdownBlock.ListBlock
+    assertTrue(list.children.single().children.any { it is MarkdownBlock.CodeBlock.FencedCodeBlock })
+  }
+
+  @Test
+  fun `the sample text has every construct the renderer draws`() {
+    val all = parseMessage(taskMarks(MARKDOWN_SAMPLE), processor)
+    val flat = all.flatMap { if (it is MarkdownPart.Blocks) it.blocks else emptyList() }
+    fun deep(list: List<MarkdownBlock>): List<MarkdownBlock> = list.flatMap { block ->
+      listOf(block) + when (block) {
+        is MarkdownBlock.BlockQuote -> deep(block.children)
+        is MarkdownBlock.ListBlock -> deep(block.children)
+        is MarkdownBlock.ListItem -> deep(block.children)
+        is DetailsBlock -> deep(block.children)
+        else -> alertOf(block)?.let { deep(it.blocks) } ?: emptyList()
+      }
+    }
+    val blocks = deep(flat)
+    assertTrue(all.any { it is MarkdownPart.Code })
+    assertTrue(blocks.mapNotNull { alertOf(it)?.kind }.containsAll(listOf(AlertKind.NOTE, AlertKind.WARNING)))
+    for (kind in listOf("Heading", "BlockQuote", "DetailsBlock", "FootnotesBlock", "FencedCodeBlock", "OrderedList", "UnorderedList")) {
+      assertTrue(blocks.any { it::class.simpleName == kind }, "no $kind in the sample")
+    }
+    assertTrue(blocks.filterIsInstance<MarkdownBlock.ListItem>().any { taskItem(it)?.done == true })
+    assertTrue(blocks.filterIsInstance<MarkdownBlock.ListItem>().any { taskItem(it)?.done == false })
+    assertTrue(blocks.any { it is MarkdownBlock.CustomBlock && it::class.simpleName!!.contains("Table") })
+    val spans = blocks.flatMap { if (it is WithInlineMarkdown) all(it.inlineContent) else emptyList() }
+    assertTrue(spans.filterIsInstance<HtmlSpan>().map { it.kind }.containsAll(SpanKind.entries), "${spans.filterIsInstance<HtmlSpan>()}")
+    assertTrue(words(spans).contains("🚀"))
+  }
+}

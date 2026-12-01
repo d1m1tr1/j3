@@ -14,7 +14,10 @@ class MarkdownHeadingsTest {
   }
 
   @Test
-  fun `a message of the agent's keeps the headings of the renderer, the size of a page`() {
-    for (level in 1..6) assertNull(headingLook(level, inCard = false, body = 13f), "h$level")
+  fun `a message of the agent's has the headings of board Markdown, 22 and 17 with no rule`() {
+    assertEquals(HeadingLook(22f, bold = true, rule = false, above = 0, below = 0), headingLook(1, inCard = false, body = 13f))
+    assertEquals(HeadingLook(17f, bold = true, rule = false, above = 4, below = 0), headingLook(2, inCard = false, body = 13f))
+    for (level in 3..6) assertEquals(false, headingLook(level, inCard = false, body = 13f)!!.rule, "h$level")
+    assertEquals(13f, headingLook(6, inCard = false, body = 13f)!!.size)
   }
 }

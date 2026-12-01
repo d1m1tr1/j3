@@ -12,6 +12,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.intellij.openapi.application.EDT
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.intellij.icons.AllIcons
@@ -110,7 +112,7 @@ internal class MarkdownFileEditorProvider : FileEditorProvider, DumbAware {
 
   override fun createEditor(project: Project, file: VirtualFile): FileEditor {
     val source = TextEditorProvider.getInstance().createEditor(project, file) as TextEditor
-    return MarkdownFileEditor(project, source, MarkdownPreview(file, source.editor.document)).also { it.colours = MarkdownSourceColours(source.editor, it) }
+    return MarkdownFileEditor(project, source, MarkdownPreview(file, source.editor.document, project)).also { it.colours = MarkdownSourceColours(source.editor, it) }
   }
 
   override fun getEditorTypeId(): String = "J3MarkdownEditor"
@@ -189,7 +191,7 @@ internal class MarkdownFileEditor(private val project: Project, source: TextEdit
  * The preview of a Markdown file: its text as it is in the editor now, drawn by the renderer of messages. So it
  * loads no picture, reads no HTML, and follows only web links, in the browser. It follows what is typed.
  */
-internal class MarkdownPreview(private val file: VirtualFile, document: Document) : UserDataHolderBase(), FileEditor {
+internal class MarkdownPreview(private val file: VirtualFile, document: Document, private val project: Project? = null) : UserDataHolderBase(), FileEditor {
   private val text = MutableStateFlow<CharSequence>(document.immutableCharSequence)
 
   init {
@@ -210,7 +212,19 @@ internal class MarkdownPreview(private val file: VirtualFile, document: Document
     val settled = text.debounce(150).map { previewText(it.toString()) }.flowOn(kotlinx.coroutines.Dispatchers.Default)
     j3.ui.j3ComposePanel {
       val shown by settled.collectAsState(first)
-      PreviewPage(shown.first, cut = shown.second)
+      // A link to a file of the project the page is in opens it at its line; the projects are read off the UI thread.
+      val scope = androidx.compose.runtime.rememberCoroutineScope()
+      val place by androidx.compose.runtime.produceState<j3.ui.chat.MarkdownPlace?>(null, file) {
+        val owner = project ?: return@produceState
+        val path = file.takeIf { it.isInLocalFileSystem }?.toNioPath() ?: return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          val folder = j3.ui.chat.markdownFolder(path, j3.projects.J3Projects().list())
+          j3.ui.chat.MarkdownPlace(folder, path.parent ?: folder) { target ->
+            scope.launch(kotlinx.coroutines.Dispatchers.EDT) { j3.ui.right.openInEditor(owner, folder.toString(), target.path, line = target.line) }
+          }
+        }
+      }
+      PreviewPage(shown.first, cut = shown.second, place = place)
     }
   }
 
@@ -228,8 +242,9 @@ internal class MarkdownPreview(private val file: VirtualFile, document: Document
 
 /** The page of a preview: the text of the file as Markdown, 16 above and below and 24 beside it, scrolling. */
 @Composable
-internal fun PreviewPage(markdown: String, cut: Boolean = false) {
+internal fun PreviewPage(markdown: String, cut: Boolean = false, place: j3.ui.chat.MarkdownPlace? = null) {
   ProvideChatMarkdown {
+  androidx.compose.runtime.CompositionLocalProvider(j3.ui.chat.LocalMarkdownPlace provides place) {
     PageMarkdown(::pageHeading) {
       Box(Modifier.fillMaxSize().background(j3.ui.shadeColor(j3.ui.J3Palette.panel))) {
         SelectionContainer {
@@ -243,5 +258,6 @@ internal fun PreviewPage(markdown: String, cut: Boolean = false) {
         }
       }
     }
+  }
   }
 }

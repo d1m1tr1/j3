@@ -57,9 +57,18 @@ import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableMetrics
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
 import org.jetbrains.jewel.markdown.rendering.MarkdownBlockRenderer
-import org.jetbrains.jewel.markdown.rendering.create
 import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
+import org.jetbrains.jewel.markdown.rendering.create
 import org.jetbrains.jewel.ui.component.Text
+
+/**
+ * Where the Markdown drawn inside stands: the [folder] of its thread or project, which a file link and a picture
+ * must be in, the folder [base] a relative address is read from, and how a file of the folder is opened.
+ */
+class MarkdownPlace(val folder: java.nio.file.Path, val base: java.nio.file.Path = folder, val open: (FileTarget) -> Unit)
+
+/** The place of the Markdown drawn inside; null where there is none, and then no file link opens. */
+val LocalMarkdownPlace = androidx.compose.runtime.compositionLocalOf<MarkdownPlace?> { null }
 
 /** Puts the copied text on the system clipboard. */
 fun copyToClipboard(text: String) {
@@ -111,8 +120,8 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
     // A quote and a rule in j3's own colours: the renderer's are those of a light page. The bar is 3 wide, the text
     // stands 10 from it, and nothing is drawn behind a quote. A quote in a quote has one more bar and the same text.
     return MarkdownStyling.create(
-      // A message keeps the headings of the renderer as they are.
-      heading = if (inCard) cardHeadings(base) else MarkdownStyling.Heading.create(),
+      // A message has the headings of board `Markdown`: see [headingLook].
+      heading = if (inCard) cardHeadings(base) else headings(base) { level -> headingLook(level, inCard = false, base.fontSize.value)!! },
       blockQuote = MarkdownStyling.BlockQuote(
         padding = androidx.compose.foundation.layout.PaddingValues(start = 13.dp), lineWidth = 3.dp,
         lineColor = bar, pathEffect = null,
@@ -121,10 +130,7 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
       thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), 1.dp, bar),
     )
   }
-  fun renderer(styling: MarkdownStyling) = MarkdownBlockRenderer.create(
-    styling,
-    rendererExtensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling)),
-  )
+  fun renderer(styling: MarkdownStyling): MarkdownBlockRenderer = J3BlockRenderer(styling, chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling)))
   val styling = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = false) }
   val processor = remember { chatMarkdownProcessor() }
   val renderer = remember(styling) { renderer(styling) }
@@ -159,7 +165,7 @@ fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
       heading = headings(base, look), blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
     )
     val extensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))
-    CardMarkdown(styling, PageBlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), ground))
+    CardMarkdown(styling, J3BlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), ground))
   }
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides page, content = content)
 }
@@ -204,6 +210,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
       null
     }
   }
+  val place = LocalMarkdownPlace.current
   val shown = parts
   if (shown == null) {
     Text(text, modifier)
@@ -217,7 +224,8 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
           when (val act = j3.ui.linkAct(url)) {
             is j3.ui.LinkAct.Browse -> BrowserUtil.browse(act.url)
             is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
-            j3.ui.LinkAct.Nothing -> {}
+            // A file of the thread's folder opens in its tab, at its line; anything else, nothing.
+            j3.ui.LinkAct.Nothing -> place?.let { here -> fileTarget(url, here.folder, here.base)?.let(here.open) }
           }
         })
         is MarkdownPart.Code -> CodeBlock(part)
@@ -233,7 +241,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
  * lines it adds and removes.
  */
 @Composable
-private fun CodeBlock(block: MarkdownPart.Code) {
+internal fun CodeBlock(block: MarkdownPart.Code) {
   val colors = JewelTheme.globalColors
   val shape = RoundedCornerShape(8.dp)
   val code = block.code
@@ -326,12 +334,13 @@ private fun codeText(code: String, spans: List<Span>): AnnotatedString {
 private fun j3TableStyling(): GfmTableStyling = GfmTableStyling.create(metrics = GfmTableMetrics.create(headerDefaultCellContentAlignment = Alignment.Start))
 
 /**
- * What j3 adds to the renderer of markdown, in a message, a card and a page: [table], and struck-through text.
- * Nothing that draws a picture: the renderer loads one only through an extension made for it, and writes
- * `![words](address)` without. So drawing what an agent wrote never fetches anything and opens no file.
+ * What j3 adds to the renderer of markdown, in a message, a card and a page: [table], struck-through text, and
+ * [GfmRenderers] (alerts, details, footnotes, the kept inline tags). Nothing that draws a picture: the renderer
+ * loads one only through an extension made for it. So drawing what an agent wrote never fetches anything and opens
+ * no file.
  */
 internal fun chatRendererExtensions(table: org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension): List<org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension> =
-  listOf(table, GitHubStrikethroughRendererExtension)
+  listOf(table, GitHubStrikethroughRendererExtension) + GfmRenderers.blocks + GfmRenderers
 
 /** Whether a click on a link to [url] opens the browser: only an address of the web. A file, and anything else, opens nothing. */
 fun opensInBrowser(url: String): Boolean = url.startsWith("http://") || url.startsWith("https://")
@@ -361,7 +370,7 @@ fun PlanMarkdown(soft: Boolean, content: @Composable () -> Unit) {
         MarkdownStyling.List.Unordered(unordered.bullet, unordered.bulletStyle, unordered.bulletContentGap, PLAN_ROW_GAP.dp, PLAN_ROW_GAP.dp, unordered.padding, unordered.markerMinWidth, unordered.bulletCharStyles),
       ),
     )
-    CardMarkdown(styling, MarkdownBlockRenderer.create(styling, rendererExtensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))))
+    CardMarkdown(styling, J3BlockRenderer(styling, chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))))
   }
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides plan, content = content)
 }
