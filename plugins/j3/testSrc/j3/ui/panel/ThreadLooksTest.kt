@@ -72,4 +72,17 @@ class ThreadLooksTest {
     assertEquals(0L, f.store.get(f.b)?.readAt)
     scope.cancel()
   }
+
+  @Test
+  fun `Mark Read reads the thread as of the click, not as of the write`() = withTempHome {
+    val f = fixture()
+    val scope = CoroutineScope(SupervisorJob())
+    val asked = ArrayList<Thread>()
+    val looks = ThreadLooks(f.store, scope, now = { asked += Thread.currentThread(); 7L }) { null }
+    runBlocking { looks.markSeen(f.a).join() }
+    // The time is taken where the click is, before the write waits its turn: a turn that ends meanwhile stays unread.
+    assertEquals(listOf(Thread.currentThread()), asked)
+    assertEquals(7L, f.store.get(f.a)?.readAt)
+    scope.cancel()
+  }
 }

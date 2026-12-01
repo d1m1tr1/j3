@@ -137,6 +137,13 @@ internal suspend fun openPlaced(
       for (open in com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).allEditors) {
         if (open is com.intellij.openapi.fileEditor.TextEditor && open.file?.path == wanted) watch(open.editor)
       }
+      // A tab of the file that another ask opens while the disk is read here is watched from its start too.
+      com.intellij.openapi.editor.EditorFactory.getInstance().addEditorFactoryListener(object : com.intellij.openapi.editor.event.EditorFactoryListener {
+        override fun editorCreated(event: com.intellij.openapi.editor.event.EditorFactoryEvent) {
+          val made = event.editor
+          if (made.project == project && com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(made.document)?.path == wanted) watch(made)
+        }
+      }, watch)
     }
     val file = withContext(Dispatchers.IO) {
       val inside = insideFolder(Path.of(folder), path)

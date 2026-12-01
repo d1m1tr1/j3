@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
  * the tab and the clicks of Mark Unread. A tab left before a click is noted before it, so it does not make the
  * thread read again. [inFront] is the thread whose tab is in front now.
  */
-class ThreadLooks(private val store: ThreadStore, private val scope: CoroutineScope, private val inFront: () -> String?) {
+class ThreadLooks(private val store: ThreadStore, private val scope: CoroutineScope, private val now: () -> Long = System::currentTimeMillis, private val inFront: () -> String?) {
   private val queue = Dispatchers.IO.limitedParallelism(1)
 
   /** The tab of [first] was in front when the window was made. Noted only while it still is. */
@@ -32,6 +32,9 @@ class ThreadLooks(private val store: ThreadStore, private val scope: CoroutineSc
     return scope.launch(queue) { store.markUnread(threadId) { visible } }
   }
 
-  /** Marks [threadId] read, in the order of the clicks and the changes of the tab. */
-  fun markSeen(threadId: String): Job = scope.launch(queue) { store.markSeen(threadId) }
+  /** Marks [threadId] read as of this moment, in the order of the clicks and the changes of the tab: a turn that ends while the write waits stays unread. */
+  fun markSeen(threadId: String): Job {
+    val at = now()
+    return scope.launch(queue) { store.markSeen(threadId, at) }
+  }
 }

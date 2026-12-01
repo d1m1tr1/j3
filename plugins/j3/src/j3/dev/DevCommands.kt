@@ -6624,7 +6624,11 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     project.service<j3.ui.panel.ThreadPanelController>().markUnread(other)
     delay(1500)
-    fun rows() = controller.state.value.groups.sumOf { it.rows.size }
+    // The list is read off the UI thread after a choice: looked at a moment later.
+    suspend fun rows(): Int {
+      delay(400)
+      return controller.state.value.groups.sumOf { it.rows.size }
+    }
     val all = rows()
     controller.filterLabel("Green", true)
     val label = rows()

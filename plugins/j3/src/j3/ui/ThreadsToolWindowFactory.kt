@@ -195,13 +195,14 @@ internal class ThreadsController(private val project: Project, private val scope
   /** Switches the label [label] of the filter on or off. */
   fun filterLabel(label: String, on: Boolean) {
     marks.update { it.withLabel(label, on) }
-    refresh()
+    // Reading the list asks the file system about the threads' folders: not in the click.
+    scope.launch(Dispatchers.IO) { refresh() }
   }
 
   /** `Unread only` of the filter. */
   fun filterUnread(on: Boolean) {
     marks.update { it.copy(unreadOnly = on) }
-    refresh()
+    scope.launch(Dispatchers.IO) { refresh() }
   }
 
   /**
@@ -212,9 +213,29 @@ internal class ThreadsController(private val project: Project, private val scope
     var popup: com.intellij.openapi.ui.popup.JBPopup? = null
     val rows = ArrayList<javax.swing.JComponent>()
     rows += menuCaption("Filter threads")
-    for (choice in projectChoices()) rows += MenuRow(choice.name, if (projectFilter.value == choice.path) TICK else "") {
-      popup?.cancel()
-      showProject(choice.path)
+    val projects = projectChoices().map { choice ->
+      MenuRow(choice.name, if (projectFilter.value == choice.path) TICK else "") {
+        popup?.cancel()
+        showProject(choice.path)
+      }
+    }
+    // Many projects scroll in a part of their own: the labels and `Unread only` under them stay in reach.
+    if (projects.size <= FILTER_PROJECTS_SHOWN) rows += projects
+    else {
+      val list = javax.swing.JPanel().apply {
+        layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+        isOpaque = false
+        for (row in projects) add(row.apply { alignmentX = java.awt.Component.LEFT_ALIGNMENT })
+      }
+      rows += com.intellij.ui.components.JBScrollPane(list).apply {
+        border = null
+        isOpaque = false
+        viewport.isOpaque = false
+        horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+        val high = projects.first().preferredSize.height * FILTER_PROJECTS_SHOWN
+        preferredSize = java.awt.Dimension(list.preferredSize.width + com.intellij.util.ui.JBUI.scale(16), high)
+        maximumSize = java.awt.Dimension(Int.MAX_VALUE, high)
+      }
     }
     rows += MenuLine()
     rows += menuCaption("Label")
@@ -954,6 +975,9 @@ internal object ThreadLinks {
 
 /** The tick of a row of the filter that is on. */
 private const val TICK = "✓"
+
+/** The filter shows this many projects at once; more of them scroll. */
+private const val FILTER_PROJECTS_SHOWN = 10
 
 private const val GROUP_BY_PROJECT_KEY = "j3.threads.groupByProject"
 private const val BAR_MS = 8_000L
