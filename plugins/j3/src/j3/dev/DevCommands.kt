@@ -5695,7 +5695,7 @@ internal class DevCommands : ProjectActivity {
   private fun p8dCommandsFile(repository: String) {
     Files.writeString(java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME), """{"scripts":[
   {"name":"Test","command":"./bazel.cmd test //plugins/j3:j3-tests_test","kind":"test","summary":"Test cases: finished with (\\d+) passing.* (\\d+) failing"},
-  {"name":"Build","command":"./installers.cmd -Dbuild.target.os=current","kind":"build"},
+  {"name":"Build","command":"./build.cmd -Dtarget.os=current","kind":"build"},
   {"name":"Lint","command":"tools/lint.sh","kind":"lint"}
 ]}
 """)
@@ -5711,7 +5711,7 @@ internal class DevCommands : ProjectActivity {
    */
   private suspend fun p8dEvidence(project: Project) {
     val test = j3.actions.ProjectCommand("Test", "./bazel.cmd test //plugins/j3:j3-tests_test", j3.actions.CommandKind.TEST, "Test cases: finished with (\\d+) passing.* (\\d+) failing")
-    val build = j3.actions.ProjectCommand("Build", "./installers.cmd -Dbuild.target.os=current", j3.actions.CommandKind.BUILD)
+    val build = j3.actions.ProjectCommand("Build", "./build.cmd -Dtarget.os=current", j3.actions.CommandKind.BUILD)
     val lint = j3.actions.ProjectCommand("Lint", "tools/lint.sh", j3.actions.CommandKind.LINT)
     val passed = j3.actions.evidenceOf(test, 0, 581_000, j3.actions.RunEnd.ENDED, j3.actions.Counted(2639, 0))
     val failed = j3.actions.evidenceOf(test, 3, 552_000, j3.actions.RunEnd.FAILED, j3.actions.Counted(2638, 1))
@@ -5789,7 +5789,7 @@ internal class DevCommands : ProjectActivity {
       j3.ui.ThreadNow.ForUser(j3.ui.ThreadNow.Ask.APPROVAL, at - 2 * minute), j3.ui.ThreadNow.ForCheck("Codex", at - 3 * minute),
       j3.ui.ThreadNow.ForResource("dev-app", "Fix paste", 3 * minute),
     ).mapNotNull { j3.ui.waitingLine(it, at) }
-    val quiet = TranscriptItem.ToolCall("t1-tool-q", "./installers.cmd -Dbuild.target.os=current", "execute", j3.agents.ToolStatus.RUNNING, startedAt = at - 12 * minute, outputAt = at - 5 * minute - 1000)
+    val quiet = TranscriptItem.ToolCall("t1-tool-q", "./build.cmd -Dtarget.os=current", "execute", j3.agents.ToolStatus.RUNNING, startedAt = at - 12 * minute, outputAt = at - 5 * minute - 1000)
     val box = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
     val board = p8dSheet("waiting-board", 560) {
       p8dHead("1 · Details › Now and the status line say what the agent waits for")

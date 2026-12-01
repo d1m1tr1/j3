@@ -616,6 +616,11 @@ internal object ReplayScenarios {
     ToolCallId(id), title, kind, ToolCallStatus.PENDING, locations = listOfNotNull(location?.let { ToolCallLocation(it) }),
   ))
 
+  /** A command that the agent runs, said as real agents say it: the command itself in what it hands to its tool, whatever the call is titled. */
+  private fun ran(id: String, command: String, title: String = command) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId(id), title, ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("command", command) },
+  ))
+
   private fun stepDone(id: String, output: String? = null) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(
     ToolCallId(id), status = ToolCallStatus.COMPLETED, content = output?.let { listOf(ToolCallContent.Content(ContentBlock.Text(it))) },
     rawOutput = buildJsonObject { put("exit_code", 0) },
@@ -667,18 +672,18 @@ internal object ReplayScenarios {
    * the turn asks about a push. The dev command that plays it writes the `j3.json`.
    */
   val evidence: List<ReplayStep> = message("Running the checks this project declares.", 2) + listOf(
-    step("ev-test", EVIDENCE_TEST, ToolKind.EXECUTE),
+    ran("ev-test", EVIDENCE_TEST),
     stepDone("ev-test", (1..30).joinToString("\n") { "compiling module $it" } + "\nTest cases: finished with 2639 passing, 0 skipped and 0 failing out of 2639 test cases"),
-    step("ev-build", "./installers.cmd -Dbuild.target.os=current", ToolKind.EXECUTE), stepDone("ev-build", "built"),
+    ran("ev-build", "./build.cmd -Dtarget.os=current"), stepDone("ev-build", "built"),
     step("ev-ls", "ls docs", ToolKind.EXECUTE), stepDone("ev-ls", "notes.md"),
-    step("ev-test-2", "`$EVIDENCE_TEST`", ToolKind.EXECUTE),
+    ran("ev-test-2", EVIDENCE_TEST, "`$EVIDENCE_TEST`"),
     ReplayStep.Send(SessionUpdate.ToolCallUpdate(
       ToolCallId("ev-test-2"), status = ToolCallStatus.COMPLETED,
       content = listOf(ToolCallContent.Content(ContentBlock.Text("Test cases: finished with 2638 passing, 0 skipped and 1 failing out of 2639 test cases"))),
       rawOutput = buildJsonObject { put("exit_code", 3) },
     )),
   ) + message("All tests pass.", 1) + listOf(
-    step("ev-lint", "tools/lint.sh", ToolKind.EXECUTE),
+    ran("ev-lint", "tools/lint.sh"),
     ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("ev-lint"), status = ToolCallStatus.IN_PROGRESS)),
     step("ev-push", "git push origin j3/main", ToolKind.EXECUTE),
     ReplayStep.Ask("ev-push", "git push origin j3/main", allowed = listOf(stepDone("ev-push"), stepDone("ev-lint", "clean")) + message("Pushed.", 1),
@@ -690,7 +695,7 @@ internal object ReplayScenarios {
 
   /** A turn whose command runs on and says nothing while the agent goes on writing: for the words of what a thread does now. */
   val waiting: List<ReplayStep> = listOf(
-    step("wt-build", "./installers.cmd -Dbuild.target.os=current", ToolKind.EXECUTE),
+    ran("wt-build", "./build.cmd -Dtarget.os=current"),
     ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("wt-build"), status = ToolCallStatus.IN_PROGRESS)),
   ) + long
 }

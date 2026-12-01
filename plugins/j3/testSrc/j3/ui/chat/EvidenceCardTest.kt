@@ -20,7 +20,22 @@ class EvidenceCardTest {
   private val choices = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))
 
   private fun call(key: String, title: String, status: ToolStatus = ToolStatus.DONE, exit: Int? = 0, output: String? = null, ms: Long? = 581_000, kind: String = "execute", interrupted: Boolean = false) =
-    TranscriptItem.ToolCall(key, title, kind, status, output, startedAt = 1_000, endedAt = ms?.let { 1_000 + it }, exitCode = exit, interrupted = interrupted)
+    TranscriptItem.ToolCall(key, title, kind, status, output, startedAt = 1_000, endedAt = ms?.let { 1_000 + it }, exitCode = exit, interrupted = interrupted,
+                            // What the agent handed to its tool: the words of the title, as an agent that titles a call by its command gives them.
+                            command = title.trim().let { if (it.length >= 2 && it.first() == '`' && it.last() == '`') it.substring(1, it.length - 1) else it })
+
+  // --- Task Z.4 ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `a call that says no command gets no card, whatever it is called`() {
+    val titled = call("a", "make all").copy(command = null)
+    assertNull(declaredFor(titled, scripts))
+    assertNull(declaredFor(call("a", "`make all`").copy(command = null), scripts))
+    // No card, and no row of Now, from a title.
+    assertEquals(emptyList<String>(), evidenceRows(listOf(user(1), titled), scripts, 0, false).mapNotNull { it.evidence?.let { _ -> it.kind.label } })
+    // The same call with the command the agent ran: its card.
+    assertEquals(CommandKind.BUILD, declaredFor(titled.copy(command = "make all"), scripts)?.kind)
+  }
 
   private fun user(turn: Int) = TranscriptItem.UserMessage("t$turn-u", "go")
 

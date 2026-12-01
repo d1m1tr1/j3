@@ -50,15 +50,13 @@ private const val COMMAND_MAX = 4_000
  * The declared command of [scripts] that the agent's call [tool] ran; null for a call that is no command, and for
  * a command the project did not declare with a kind. The command is what the agent handed to its own tool
  * ([TranscriptItem.ToolCall.command]), and only that when it said it: a title that names another command is no
- * evidence of it. For an agent that says no command, it is the title of the call: as it is, or without the
- * backticks agents put round a command. j3 starts none of this itself: the card says what the agent reported.
+ * evidence of it, and a call that says no command gets no card. j3 starts none of this itself: the card says what
+ * the agent reported.
  */
 fun declaredFor(tool: TranscriptItem.ToolCall, scripts: List<ProjectScript>): ProjectCommand? {
   if (tool.kind != "execute" || tool.title.length > COMMAND_MAX || scripts.none { it.kind != null }) return null
-  tool.command?.let { return declaredCommand(scripts, it) }
-  val title = tool.title.trim()
-  val bare = if (title.length >= 2 && title.first() == '`' && title.last() == '`') title.substring(1, title.length - 1) else title
-  return declaredCommand(scripts, bare)
+  // The command the agent really ran, or no card: what a call is titled is the agent's own words about it.
+  return tool.command?.let { declaredCommand(scripts, it) }
 }
 
 /** How much of the end of an output is cut into lines for the counted line. */
