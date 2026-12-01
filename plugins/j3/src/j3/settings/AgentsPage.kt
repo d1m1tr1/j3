@@ -119,9 +119,11 @@ internal fun AgentsPageContent(
   editable: Boolean = true,
 ) {
   val colors = JewelTheme.globalColors
-  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  // The section's title stands above and gives the page its edge: nothing is added at the left or the top.
+  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(end = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-      Box(Modifier.weight(1f)) { SectionHeading("Agents") }
+      // The section's own title stands above: no second heading here.
+      Box(Modifier.weight(1f))
       OutlinedButton(onClick = { actions.check(null) }) { Text("Refresh") }
     }
     for (row in rows) AgentRow(row) { OutlinedButton(onClick = { actions.check(row.id) }) { Text("Check again") } }

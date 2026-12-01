@@ -4,7 +4,7 @@ import j3.settings.AgentCheck
 
 const val WELCOME_TITLE = "Welcome to j3"
 const val WELCOME_TEXT = "j3 runs the coding agents you already have. It uses their sign-ins and never sees your keys."
-const val WELCOME_FOOT = "Shown once, and again from Settings. “Sign in…” opens a terminal with the agent’s own sign-in command."
+const val WELCOME_FOOT = "Shown once, and again with “Show Welcome Page” in Search. “Sign in…” opens a terminal with the agent’s own sign-in command."
 const val CUSTOM_AGENT_LINE = "Any program that speaks ACP"
 const val NO_THREAD_OPEN = "Open a thread from the list, or start a new one."
 

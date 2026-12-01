@@ -213,18 +213,46 @@ fun aboutLines(version: String, build: String, home: String): List<Pair<String, 
 fun showsJ3Settings(none: Boolean, default: Boolean, workspace: Boolean, ordinaryInFront: Boolean): Boolean =
   workspace || ((none || default) && !ordinaryInFront)
 
-/** The ids of the pages, in the order of the list. */
+/**
+ * The sections of j3's settings, in the order of the list (board `Settings`). A section is listed only when it
+ * holds something real: the board's others come with the phase that gives them a setting.
+ */
 enum class SettingsPage(val id: String, val title: String) {
-  GENERAL("j3.settings", "General"), AGENTS("j3.settings.agents", "Agents"), WORKTREES("j3.settings.worktrees", "Worktrees"),
-  NOTIFICATIONS("j3.settings.notifications", "Notifications"), KEYS("preferences.keymap", "Keymap"), APPEARANCE("preferences.lookFeel", "Appearance"),
-  ABOUT("j3.settings.about", "About");
+  AGENTS("j3.settings", "Agents"), WORKTREES("j3.settings.worktrees", "Worktrees"), QUICK_ACTIONS("j3.settings.actions", "Quick actions (j3.json)"),
+  NOTIFICATIONS("j3.settings.notifications", "Notifications"), KEYS("preferences.keymap", "Keymap"), APPEARANCE("preferences.lookFeel", "Appearance");
 
   companion object {
-    /** The page a dev command or a link names: by its title, in any case. `keys` is the keymap. */
-    fun named(name: String): SettingsPage? =
-      entries.firstOrNull { it.title.equals(name.trim(), ignoreCase = true) } ?: KEYS.takeIf { name.trim().equals("keys", ignoreCase = true) }
+    /** Names a section had, or is also called by: what General held is on Agents now. */
+    private val ALSO = mapOf("general" to AGENTS, "keys" to KEYS, "quick actions" to QUICK_ACTIONS, "actions" to QUICK_ACTIONS)
+
+    /** The ids sections had before: a link or a palette row of an earlier run may carry one. */
+    private val OLD_IDS = mapOf("j3.settings.agents" to AGENTS)
+
+    /** The section a dev command or a link names: by its title, in any case, or by a name it had. Null for none: `about` is an action now. */
+    fun named(name: String): SettingsPage? {
+      val asked = name.trim()
+      return entries.firstOrNull { it.title.equals(asked, ignoreCase = true) } ?: ALSO[asked.lowercase()]
+    }
+
+    /** The section with the id [id], or with an id it had before. */
+    fun ofId(id: String): SettingsPage? = entries.firstOrNull { it.id == id } ?: OLD_IDS[id]
   }
 }
 
+/** The dim line beside a section's title; null for a section that has none. */
+fun sectionLine(page: SettingsPage): String? = when (page) {
+  SettingsPage.AGENTS -> "The CLIs j3 drives. Sign-in stays in each CLI."
+  SettingsPage.QUICK_ACTIONS -> "What this project offers. Edit the file to change them."
+  else -> null
+}
+
+/**
+ * The sections a search for [query] leaves, in the list's order: all of them for a blank query; otherwise those
+ * whose title, one of whose settings' names, or one of the words such a setting can be set to holds the query.
+ */
+fun sectionsFor(query: String, entries: List<SettingEntry>): List<SettingsPage> =
+  sectionsFor(query, SettingsPage.entries.map { it to it.title }, entries.flatMap { entry -> (listOfNotNull(entry.label) + entry.words).map { entry.page to it } })
+
 /** The words of the setting that lets a selection in a file go with the next message by itself. */
 const val SELECTION_SETTING = "Selection in a file goes with the next message"
+

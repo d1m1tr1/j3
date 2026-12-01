@@ -101,6 +101,8 @@ internal class DevCommands : ProjectActivity {
         // Code navigation: each says one line, at its end.
         // The dev commands of phase 9, `p9 <name> …`: each says one line, at its end.
         if (command.startsWith("p9 ")) return@watched p9(project, command.removePrefix("p9 ").trim())
+        // The dev commands of phase 10, `p10 <name> …`: each says one line, at its end.
+        if (command.startsWith("p10 ")) return@watched p10(project, command.removePrefix("p10 ").trim())
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
@@ -473,8 +475,8 @@ internal class DevCommands : ProjectActivity {
   }
 
   /**
-   * `settings <page>` opens the settings window on a page of j3 (`general`, `agents`, …), and `frame` then draws
-   * that window. `settings close` closes it. `settings agent-form` draws the form for a custom agent to the frame
+   * `settings <section>` builds j3's settings window on a section (`agents`, `worktrees`, …) without opening it, and
+   * draws it as `p10 settings-frame` does. `settings close` closes a settings window of the platform that is open. `settings agent-form` draws the form for a custom agent to the frame
    * file: the form is a modal window, which is not opened here.
    */
   private suspend fun settings(project: Project, what: String) {
@@ -502,22 +504,8 @@ internal class DevCommands : ProjectActivity {
       }
       return
     }
-    val page = j3.settings.SettingsPage.named(what)
-    if (page == null) {
-      LOG.info("j3 dev settings: no page \"$what\"; pages=${j3.settings.SettingsPage.entries.map { it.title }}")
-      return
-    }
-    var listed = emptyList<String>()
-    withContext(Dispatchers.EDT) {
-      (com.intellij.openapi.options.ShowSettingsUtil.getInstance() as com.intellij.ide.actions.ShowSettingsUtilImpl).showSettingsDialogLazily(project, null) { groups ->
-        listed = groups.flatMap { it.configurables.asList() }.map { it.displayName }
-        j3.settings.pageIn(groups, page)
-      }
-    }
-    // The page draws itself after it was chosen, and an agent is asked on the side.
-    delay(4000)
-    val window = withContext(Dispatchers.EDT) { java.awt.Window.getWindows().count { it.isShowing && com.intellij.openapi.options.newEditor.SettingsNonModalDialog.isSettingsWindow(it) } }
-    LOG.info("j3 dev settings: page=${page.title} pages=$listed windows=$window util=${com.intellij.openapi.options.ShowSettingsUtil.getInstance().javaClass.simpleName}")
+    // The window is modal: it is not opened here. Its content is built and drawn as `p10 settings-frame` draws it.
+    LOG.info("j3 dev settings: ${p10SettingsFrame(project, what)}")
   }
 
   /**
@@ -6842,5 +6830,75 @@ internal class DevCommands : ProjectActivity {
     val back = rows { place, _ -> place is j3.artifacts.ArtifactPlace.Thread && place.threadId == id } != null
     return "marks=[$marks] chips=[$chips] entries[$entries] stripe[$stripe] menu=$menuRows notesOpened=$notesOpened showInThread=$backInThread docOpened=$docOpened piece[$piece] " +
            "noTab[place=$widePlace rows=${wide?.size} namingThread=$named] followsBack=$back pictures=$pictures,dev-frame-p9d-artifacts.png,dev-frame-p9d-artifacts-all.png"
+  }
+
+  /** The dev commands of phase 10: `p10 <name> …`. Each runs in the dev home only and says one line, at its end. */
+  private suspend fun p10(project: Project, command: String) {
+    val name = command.substringBefore(' ')
+    val line = try {
+      if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
+      else when (name) {
+        "settings-frame" -> p10SettingsFrame(project, command.removePrefix("settings-frame").trim())
+        else -> "no such command"
+      }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+    }
+    LOG.info("j3 dev p10 $name: $line")
+  }
+
+  /**
+   * `p10 settings-frame <section>`: j3's settings window on a section, built without being opened (it is modal, and
+   * `frame` cannot draw a modal window) and drawn to `dev-settings.png` and `p10a-settings-<section>.png`. The line
+   * says the sections of the list, the head of the page, what a search leaves (`sound`, `worktree`, `zzz`), that
+   * nothing is held as changed, and where the window would stand.
+   */
+  private suspend fun p10SettingsFrame(project: Project, what: String): String {
+    val page = j3.settings.SettingsPage.named(what) ?: return "no section \"${what.take(40)}\"; sections=${j3.settings.SettingsPage.entries.map { it.title }}"
+    val dialog = withContext(Dispatchers.EDT) {
+      j3.settings.J3SettingsDialog(project, page).also { it.window.pack() }
+    }
+    try {
+      // The pages draw themselves after they are made; an agent is asked and a file is read on the side.
+      delay(3500)
+      suspend fun draw(name: String): String = withContext(Dispatchers.EDT) {
+        val root = dialog.rootPane
+        com.intellij.util.ui.UIUtil.uiTraverser(root).forEach { it.doLayout() }
+        val image = BufferedImage(root.width.coerceAtLeast(1), root.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        root.paint(graphics)
+        graphics.dispose()
+        ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
+        "$name=${image.width}x${image.height}"
+      }
+      val picture = draw("p10a-settings-${page.name.lowercase().replace('_', '-')}.png")
+      draw("dev-settings.png")
+      val said = withContext(Dispatchers.EDT) {
+        val sections = dialog.sections().map { it.title }
+        val head = dialog.head
+        val modified = dialog.modified()
+        fun left(query: String): List<String> {
+          dialog.search(query)
+          return dialog.left().map { it.title } + listOf("shown=${dialog.shownSection.title}")
+        }
+        val sound = left("sound")
+        val worktree = left("worktree")
+        val none = left("zzz")
+        dialog.search("")
+        val frame = WindowManager.getInstance().getFrame(project)
+        val bounds = j3.settings.settingsBounds(frame?.width ?: 0, frame?.height ?: 0).toList()
+        "section=${page.title} sections=$sections head=[${head.first} | ${head.second}] search[sound=$sound worktree=$worktree zzz=$none] modified=$modified bounds=$bounds"
+      }
+      delay(600)
+      val searched = withContext(Dispatchers.EDT) { dialog.search("zzz") }.let { delay(700); draw("p10a-settings-no-match.png") }
+      return "$said pictures=$picture,$searched"
+    }
+    finally {
+      withContext(Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    }
   }
 }

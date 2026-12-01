@@ -274,7 +274,7 @@ internal object PalettePopup {
         // The action itself is run, with its own checks and questions: the palette adds no way around them.
         is PaletteAct.Run -> ActionManager.getInstance().getAction(act.actionId)?.let { ActionManager.getInstance().tryToExecute(it, null, context, PLACE, true) }
         // The page the setting is on: the settings window cannot be told which control.
-        is PaletteAct.OpenSetting -> j3.settings.SettingsPage.entries.firstOrNull { it.id == act.pageId }?.let { j3.settings.showJ3Settings(project, it) }
+        is PaletteAct.OpenSetting -> j3.settings.SettingsPage.ofId(act.pageId)?.let { j3.settings.showJ3Settings(project, it, act.settingId) }
         // Into the message box of the thread that was in front, at its caret, with what is there kept; the box takes the caret. Nothing is sent.
         is PaletteAct.Mention -> {
           threads.actions.open(act.threadId)

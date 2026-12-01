@@ -154,15 +154,61 @@ class SettingsPagesTest {
   }
 
   @Test
-  fun `the pages are the seven of the list, found by their title, and About says where the data is`() {
-    assertEquals(listOf("General", "Agents", "Worktrees", "Notifications", "Keymap", "Appearance", "About"), SettingsPage.entries.map { it.title })
+  fun `the sections are those of the board that hold something real, in its order`() {
+    assertEquals(listOf("Agents", "Worktrees", "Quick actions (j3.json)", "Notifications", "Keymap", "Appearance"), SettingsPage.entries.map { it.title })
+    assertEquals(
+      listOf("j3.settings", "j3.settings.worktrees", "j3.settings.actions", "j3.settings.notifications", "preferences.keymap", "preferences.lookFeel"),
+      SettingsPage.entries.map { it.id },
+    )
     assertEquals(SettingsPage.AGENTS, SettingsPage.named(" agents"))
     assertEquals(SettingsPage.KEYS, SettingsPage.named("Keys"))
+    assertEquals(SettingsPage.KEYS, SettingsPage.named("keymap"))
+    assertEquals(SettingsPage.QUICK_ACTIONS, SettingsPage.named("quick actions"))
+    assertEquals(SettingsPage.QUICK_ACTIONS, SettingsPage.named("Quick actions (j3.json)"))
+    // Old names land on something real: what General held is on Agents; About is an action now, and no section.
+    assertEquals(SettingsPage.AGENTS, SettingsPage.named("general"))
+    assertNull(SettingsPage.named("about"))
     assertNull(SettingsPage.named("editor"))
+    // An old id of a page, as a link or a palette row of an earlier run may carry it.
+    assertEquals(SettingsPage.AGENTS, SettingsPage.ofId("j3.settings.agents"))
+    assertEquals(SettingsPage.AGENTS, SettingsPage.ofId("j3.settings"))
+    assertEquals(SettingsPage.NOTIFICATIONS, SettingsPage.ofId("j3.settings.notifications"))
+    assertNull(SettingsPage.ofId("j3.settings.about"))
     val about = aboutLines("1.0", "J3-263.1", "/Users/me/.j3")
     assertEquals("Version" to "1.0 (J3-263.1)", about[0])
     assertEquals("Data" to "/Users/me/.j3", about[1])
     assertEquals("Version" to "J3-263.1", aboutLines("__MAJOR_VERSION__.__MINOR_VERSION__", "J3-263.1", "/h")[0])
+  }
+
+  @Test
+  fun `the search over the sections looks at titles, at the settings' names and at what they can be set to`() {
+    val all = SettingsPage.entries.toList()
+    assertEquals(all, sectionsFor("", SETTING_ENTRIES))
+    assertEquals(all, sectionsFor("  ", SETTING_ENTRIES))
+    assertEquals(listOf(SettingsPage.NOTIFICATIONS), sectionsFor("sound", SETTING_ENTRIES))
+    // Agents by what a new thread can work in, Worktrees by its title: in the list's order.
+    assertEquals(listOf(SettingsPage.AGENTS, SettingsPage.WORKTREES), sectionsFor("worktree", SETTING_ENTRIES))
+    assertEquals(listOf(SettingsPage.QUICK_ACTIONS), sectionsFor("J3.JSON", SETTING_ENTRIES))
+    assertEquals(listOf(SettingsPage.KEYS), sectionsFor("keym", SETTING_ENTRIES))
+    assertEquals(emptyList<SettingsPage>(), sectionsFor("zzz", SETTING_ENTRIES))
+  }
+
+  @Test
+  fun `the dialog stands as the board draws it, and shows the first section a search leaves`() {
+    // 1080 wide, 50 under the window's top, 40 above its bottom, centred.
+    assertEquals(listOf(180, 50, 1080, 810), settingsBounds(1440, 900).toList())
+    // A window narrower than that: 16 at each side.
+    assertEquals(listOf(16, 50, 968, 610), settingsBounds(1000, 700).toList())
+    assertEquals(SettingsPage.WORKTREES, sectionShown(SettingsPage.WORKTREES, listOf(SettingsPage.AGENTS, SettingsPage.WORKTREES)))
+    assertEquals(SettingsPage.AGENTS, sectionShown(SettingsPage.KEYS, listOf(SettingsPage.AGENTS, SettingsPage.WORKTREES)))
+    assertNull(sectionShown(SettingsPage.KEYS, emptyList()))
+    assertEquals("Search settings", SETTINGS_SEARCH)
+    assertEquals("Project settings live in j3.json, checked in. These are yours.", SETTINGS_FOOT.joinToString(""))
+    assertEquals("j3.json", SETTINGS_FOOT[1])
+    // The dim line beside a section's title, where the board or the plan gives one.
+    assertEquals("The CLIs j3 drives. Sign-in stays in each CLI.", sectionLine(SettingsPage.AGENTS))
+    assertEquals("What this project offers. Edit the file to change them.", sectionLine(SettingsPage.QUICK_ACTIONS))
+    assertNull(sectionLine(SettingsPage.KEYS))
   }
 
   @Test
@@ -296,5 +342,21 @@ class SettingsPagesTest {
     model.edited = model.edited.copy(worktree = true)
     model.apply()
     assertEquals(NewThreadDefaults(agentId = "codex", modelId = "gpt", worktree = true), stored)
+  }
+
+  @Test
+  fun `About and the welcome page are actions, found in Search, and the welcome page says where it is found again`() {
+    val plugin = javaClass.classLoader.getResources("META-INF/plugin.xml").asSequence().map { it.readText() }.first { "<id>j3</id>" in it }
+    assertTrue("""<action id="j3.About" class="j3.settings.AboutJ3Action" text="About j3"""" in plugin)
+    assertTrue("""<action id="j3.ShowWelcome" class="j3.settings.ShowWelcomeAction" text="Show Welcome Page"""" in plugin)
+    // The declarations follow the sections: no page of the old list is declared.
+    assertTrue("j3.settings.about" !in plugin && "J3GeneralConfigurable" !in plugin && "j3.settings.agents" !in plugin)
+    for (page in listOf(SettingsPage.AGENTS, SettingsPage.WORKTREES, SettingsPage.QUICK_ACTIONS, SettingsPage.NOTIFICATIONS)) {
+      assertTrue("""<applicationConfigurable id="${page.id}"""" in plugin, page.title)
+    }
+    assertEquals(
+      "Shown once, and again with \u201cShow Welcome Page\u201d in Search. \u201cSign in\u2026\u201d opens a terminal with the agent\u2019s own sign-in command.",
+      j3.welcome.WELCOME_FOOT,
+    )
   }
 }

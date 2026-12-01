@@ -8,7 +8,12 @@ import j3.worktrees.worktreesRoot
  * One setting of j3 as the palette lists it: the [page] it is on, an [id] of its own, its [label] as its page writes
  * it (null for an entry that is the page itself) and what it is set to ([value]: `on` or `off` for a box).
  */
-data class SettingEntry(val page: SettingsPage, val id: String, val label: String?, val value: (SettingsValues) -> String = { "" })
+data class SettingEntry(
+  val page: SettingsPage, val id: String, val label: String?,
+  /** What the setting can be set to, in the words of its list: the search over the sections finds a section by them too. */
+  val words: List<String> = emptyList(),
+  val value: (SettingsValues) -> String = { "" },
+)
 
 /** The words of the two boxes of the page Worktrees. */
 const val CLEAN_SETTLED_SETTING = "Remove the worktree of a settled thread when nothing in it would be lost"
@@ -18,22 +23,24 @@ private fun box(on: Boolean): String = if (on) "on" else "off"
 
 /** The settings that exist, in the order of their pages: every one a row of the palette's Actions. A page without settings of j3's own to name is one entry. */
 val SETTING_ENTRIES: List<SettingEntry> = listOf(
-  SettingEntry(SettingsPage.GENERAL, "general.agent", "Agent") { values ->
+  SettingEntry(SettingsPage.AGENTS, "agents", null),
+  // What a new thread starts with: on the page of the agents, under the names its controls have.
+  SettingEntry(SettingsPage.AGENTS, "agents.agent", "Agent") { values ->
     // As the page shows the stored choice: the agent's name, and that it is no longer set up.
     values.defaults.agentId?.let { id -> j3.agents.AgentDefinitions.byId(id)?.name ?: values.customAgents.firstOrNull { it.id == id }?.name ?: "$id (not set up)" } ?: AS_LAST_THREAD
   },
-  SettingEntry(SettingsPage.GENERAL, "general.model", "Model") { it.defaults.modelId ?: AGENTS_OWN },
-  SettingEntry(SettingsPage.GENERAL, "general.effort", "Effort") { it.defaults.effortId ?: AGENTS_OWN },
-  SettingEntry(SettingsPage.GENERAL, "general.mode", "Permission mode") { it.defaults.permissionMode.label },
-  SettingEntry(SettingsPage.GENERAL, "general.worktree", "Works in") { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
-  SettingEntry(SettingsPage.GENERAL, "general.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },
-  SettingEntry(SettingsPage.AGENTS, "agents", null),
+  SettingEntry(SettingsPage.AGENTS, "agents.model", "Model") { it.defaults.modelId ?: AGENTS_OWN },
+  SettingEntry(SettingsPage.AGENTS, "agents.effort", "Effort") { it.defaults.effortId ?: AGENTS_OWN },
+  SettingEntry(SettingsPage.AGENTS, "agents.mode", "Permission mode", words = j3.permissions.PermissionMode.entries.map { it.label }) { it.defaults.permissionMode.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.worktree", "Works in", words = WORKTREE_CHOICES.map { it.label }) { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.folder", "Folder") { worktreesRoot(it.worktrees.root).toString() },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.settled", CLEAN_SETTLED_SETTING) { box(it.worktrees.cleanSettled) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.deleted", CLEAN_DELETED_SETTING) { box(it.worktrees.cleanDeleted) },
+  SettingEntry(SettingsPage.QUICK_ACTIONS, "actions", null),
 ) + NOTIFY_CHOICES.zip(listOf("approval", "finished", "failed", "limited", "sound", "active")).map { (choice, id) ->
   SettingEntry(SettingsPage.NOTIFICATIONS, "notifications.$id", choice.label) { box(choice.get(it.notify)) }
-} + listOf(SettingEntry(SettingsPage.KEYS, "keymap", null), SettingEntry(SettingsPage.APPEARANCE, "appearance", null), SettingEntry(SettingsPage.ABOUT, "about", null))
+} + listOf(SettingEntry(SettingsPage.KEYS, "keymap", null), SettingEntry(SettingsPage.APPEARANCE, "appearance", null))
 
 /** What an entry is called: `Settings › Notifications › Play a sound`, or `Settings › Keymap` for a page. */
 fun settingName(entry: SettingEntry): String = listOfNotNull("Settings", entry.page.title, entry.label).joinToString(" › ")

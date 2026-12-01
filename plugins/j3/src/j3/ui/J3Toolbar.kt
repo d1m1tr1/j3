@@ -79,11 +79,9 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
     // For the project that is picked, or the one of the thread in front.
     ActionManager.getInstance().getAction("j3.ProjectCommands")?.let { group.add(it) }
     // The app's mark is part of this button: what a click on the mark showed before is here.
-    ActionManager.getInstance().getAction("About")?.let { about ->
+    ActionManager.getInstance().getAction("j3.About")?.let { about ->
       group.addSeparator()
-      group.add(object : DumbAwareAction("About j3") {
-        override fun actionPerformed(e: AnActionEvent) = about.actionPerformed(e)
-      })
+      group.add(about)
     }
     return j3.ui.selectPopup(null, group, event.dataContext)
   }

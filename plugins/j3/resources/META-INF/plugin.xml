@@ -76,11 +76,10 @@
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
     <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>
     <!-- The j3 window shows these pages through j3.settings.J3ShowSettingsUtil. Declared here for any other project. -->
-    <applicationConfigurable id="j3.settings" displayName="j3" instance="j3.settings.J3GeneralConfigurable" groupId="root"/>
-    <applicationConfigurable id="j3.settings.agents" displayName="Agents" instance="j3.settings.J3AgentsConfigurable" parentId="j3.settings"/>
+    <applicationConfigurable id="j3.settings" displayName="j3" instance="j3.settings.J3AgentsSection" groupId="root"/>
     <applicationConfigurable id="j3.settings.worktrees" displayName="Worktrees" instance="j3.settings.J3WorktreesConfigurable" parentId="j3.settings"/>
+    <applicationConfigurable id="j3.settings.actions" displayName="Quick actions (j3.json)" instance="j3.settings.J3QuickActionsConfigurable" parentId="j3.settings"/>
     <applicationConfigurable id="j3.settings.notifications" displayName="Notifications" instance="j3.settings.J3SettingsConfigurable" parentId="j3.settings"/>
-    <applicationConfigurable id="j3.settings.about" displayName="About" instance="j3.settings.J3AboutConfigurable" parentId="j3.settings"/>
     <applicationService serviceInterface="com.intellij.openapi.options.ShowSettingsUtil" serviceImplementation="j3.settings.J3ShowSettingsUtil"
                         overrides="true"/>
     <!-- The names of the sets of keys on the Keymap page: none is called after another product. -->
@@ -214,6 +213,8 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control L"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta L" replace-all="true"/>
     </action>
+    <action id="j3.About" class="j3.settings.AboutJ3Action" text="About j3" description="The version, where j3 keeps its data, and the licences"/>
+    <action id="j3.ShowWelcome" class="j3.settings.ShowWelcomeAction" text="Show Welcome Page" description="Show the welcome page in the middle of the window when no thread is open"/>
     <action id="j3.ProjectCommands" class="j3.ui.ProjectCommandsAction" text="Project Commands…" description="Set up the commands of the project: the buttons of a thread's tab, and what runs in a new worktree"/>
     <action id="j3.ModelPicker" class="j3.ui.ModelPickerAction" text="Agent, Model and Effort" description="Choose the agent, the model and the effort of the thread in front">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift M"/>

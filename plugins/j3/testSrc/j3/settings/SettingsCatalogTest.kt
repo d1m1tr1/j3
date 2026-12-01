@@ -13,15 +13,16 @@ class SettingsCatalogTest {
   fun `the entries are the settings that exist, page by page`() = j3.withTempHome {
     assertEquals(
       listOf(
-        "Settings › General › Agent", "Settings › General › Model", "Settings › General › Effort", "Settings › General › Permission mode", "Settings › General › Works in",
-        "Settings › General › Selection in a file goes with the next message",
         "Settings › Agents",
+        "Settings › Agents › Agent", "Settings › Agents › Model", "Settings › Agents › Effort", "Settings › Agents › Permission mode", "Settings › Agents › Works in",
+        "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Worktrees › Folder",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
+        "Settings › Quick actions (j3.json)",
         "Settings › Notifications › Needs an approval or asks a question", "Settings › Notifications › Finishes", "Settings › Notifications › Fails",
         "Settings › Notifications › Reaches a usage limit", "Settings › Notifications › Play a sound", "Settings › Notifications › Also for the thread in front while j3 is active",
-        "Settings › Keymap", "Settings › Appearance", "Settings › About",
+        "Settings › Keymap", "Settings › Appearance",
       ),
       SETTING_ENTRIES.map(::settingName),
     )
@@ -36,36 +37,36 @@ class SettingsCatalogTest {
   fun `an entry says what it is set to, a box as on or off, a page nothing`() = j3.withTempHome { home ->
     fun value(label: String?, page: SettingsPage, values: SettingsValues = SettingsValues()) = SETTING_ENTRIES.single { it.page == page && it.label == label }.value(values)
     // As the pages show the defaults.
-    assertEquals("As the last thread", value("Agent", SettingsPage.GENERAL))
-    assertEquals("The agent's own", value("Model", SettingsPage.GENERAL))
-    assertEquals("The agent's own", value("Effort", SettingsPage.GENERAL))
-    assertEquals("Supervised", value("Permission mode", SettingsPage.GENERAL))
-    assertEquals("As the last thread of the project", value("Works in", SettingsPage.GENERAL))
-    assertEquals("on", value(SELECTION_SETTING, SettingsPage.GENERAL))
+    assertEquals("As the last thread", value("Agent", SettingsPage.AGENTS))
+    assertEquals("The agent's own", value("Model", SettingsPage.AGENTS))
+    assertEquals("The agent's own", value("Effort", SettingsPage.AGENTS))
+    assertEquals("Supervised", value("Permission mode", SettingsPage.AGENTS))
+    assertEquals("As the last thread of the project", value("Works in", SettingsPage.AGENTS))
+    assertEquals("on", value(SELECTION_SETTING, SettingsPage.AGENTS))
     assertEquals("off", value("Play a sound", SettingsPage.NOTIFICATIONS))
     assertEquals("on", value("Finishes", SettingsPage.NOTIFICATIONS))
     assertEquals("off", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES))
     assertEquals(home.resolve("worktrees").toString(), value("Folder", SettingsPage.WORKTREES))
-    for (page in listOf(SettingsPage.AGENTS, SettingsPage.KEYS, SettingsPage.APPEARANCE, SettingsPage.ABOUT)) assertEquals("", value(null, page))
+    for (page in listOf(SettingsPage.AGENTS, SettingsPage.QUICK_ACTIONS, SettingsPage.KEYS, SettingsPage.APPEARANCE)) assertEquals("", value(null, page))
     // As they are stored.
     val stored = SettingsValues(
       notify = NotifySettings(sound = true, finished = false),
       defaults = NewThreadDefaults(agentId = "replay", modelId = "m-1", effortId = "high", permissionMode = PermissionMode.AUTO, worktree = true),
       worktrees = WorktreeSettings(root = "/tmp/elsewhere", cleanSettled = true), selectionWithMessage = false,
     )
-    assertEquals("Replay", value("Agent", SettingsPage.GENERAL, stored))
-    assertEquals("m-1", value("Model", SettingsPage.GENERAL, stored))
-    assertEquals("high", value("Effort", SettingsPage.GENERAL, stored))
-    assertEquals("Auto", value("Permission mode", SettingsPage.GENERAL, stored))
-    assertEquals("New worktree", value("Works in", SettingsPage.GENERAL, stored))
-    assertEquals("off", value(SELECTION_SETTING, SettingsPage.GENERAL, stored))
+    assertEquals("Replay", value("Agent", SettingsPage.AGENTS, stored))
+    assertEquals("m-1", value("Model", SettingsPage.AGENTS, stored))
+    assertEquals("high", value("Effort", SettingsPage.AGENTS, stored))
+    assertEquals("Auto", value("Permission mode", SettingsPage.AGENTS, stored))
+    assertEquals("New worktree", value("Works in", SettingsPage.AGENTS, stored))
+    assertEquals("off", value(SELECTION_SETTING, SettingsPage.AGENTS, stored))
     assertEquals("on", value("Play a sound", SettingsPage.NOTIFICATIONS, stored))
     assertEquals("off", value("Finishes", SettingsPage.NOTIFICATIONS, stored))
     assertEquals("on", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES, stored))
     assertEquals("off", value(CLEAN_DELETED_SETTING, SettingsPage.WORKTREES, stored))
     assertEquals("/tmp/elsewhere", value("Folder", SettingsPage.WORKTREES, stored))
     // An agent that is chosen and no longer set up says so, as its page does.
-    assertEquals("gone (not set up)", value("Agent", SettingsPage.GENERAL, stored.copy(defaults = NewThreadDefaults(agentId = "gone"))))
+    assertEquals("gone (not set up)", value("Agent", SettingsPage.AGENTS, stored.copy(defaults = NewThreadDefaults(agentId = "gone"))))
   }
 
   @Test
@@ -78,13 +79,14 @@ class SettingsCatalogTest {
     // The page's name is part of the name.
     assertEquals(listOf("Settings › Keymap"), names("keymap"))
     assertEquals(3, names("worktrees ›").size)
-    // The name is searched, not what the entry is set to ("The agent's own" finds nothing).
-    assertEquals(listOf("Settings › General › Agent", "Settings › Agents"), names("agent"))
+    // The name is searched, not what the entry is set to ("The agent's own" finds nothing); the section's name is part of it.
+    assertEquals(SETTING_ENTRIES.filter { it.page == SettingsPage.AGENTS }.map(::settingName), names("agent"))
+    assertEquals(emptyList<String>(), names("agent's own"))
     // A word that starts with the query before a place inside a word.
-    assertEquals(listOf("Settings › General › Effort", "Settings › Notifications › Also for the thread in front while j3 is active"), names("ef").take(1) + names("thread in f"))
+    assertEquals(listOf("Settings › Agents › Effort", "Settings › Notifications › Also for the thread in front while j3 is active"), names("ef").take(1) + names("thread in f"))
     // Every name begins with the word Settings: that word finds them all, in their order.
     assertEquals(SETTING_ENTRIES.map(::settingName), names("settings"))
-    assertEquals(listOf("Settings › General › Agent", "Settings › Agents"), names("agent", limit = 2))
+    assertEquals(listOf("Settings › Agents", "Settings › Agents › Agent"), names("agent", limit = 2))
     assertEquals(emptyList<String>(), names("no such setting"))
     // Nothing typed: the first ones.
     assertEquals(SETTING_ENTRIES.take(4).map(::settingName), names("", limit = 4))

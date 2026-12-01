@@ -3,6 +3,7 @@ package j3.settings
 import com.intellij.ide.actions.RevealFileAction
 import com.intellij.ide.actions.ShowSettingsUtilImpl
 import com.intellij.openapi.application.ApplicationInfo
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.ConfigurableGroup
@@ -110,9 +111,9 @@ private fun <T> ComboBox<Choice<T>>.offer(choices: List<Choice<T>>, chosen: T) {
 @Suppress("UNCHECKED_CAST")
 private fun <T> ComboBox<Choice<T>>.chosen(): T = (selectedItem as Choice<T>).value
 
-/** The page "General": what a new thread starts with. */
+/** What a new thread starts with, and the composer's own setting: the lower part of the section Agents ([J3AgentsSection]). */
 internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
-  SettingsPage.GENERAL, { J3SettingsService.getInstance().values.value.defaults },
+  SettingsPage.AGENTS, { J3SettingsService.getInstance().values.value.defaults },
   { defaults -> J3SettingsService.getInstance().change { it.copy(defaults = defaults) } },
 ) {
   private val agent = j3.ui.J3ComboBox<Choice<String?>>()
@@ -262,28 +263,112 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   }
 }
 
-/** The page "About": the version, what j3 is built on, and where its data is. */
-internal class J3AboutConfigurable(private val project: Project? = null) : SearchableConfigurable {
-  override fun getId(): String = SettingsPage.ABOUT.id
+/**
+ * The section "Agents": the agents with their state above, and what a new thread starts with below. Two pages that
+ * are applied, reset and asked for changes together.
+ */
+internal class J3AgentsSection(
+  private val agents: J3AgentsConfigurable = J3AgentsConfigurable(
+    dropped = { J3SettingsService.getInstance().values.value.droppedAgentCount },
+    // Closed for good, and at once: a warning is no setting that waits for Apply.
+    dismissed = { J3SettingsService.getInstance().change { it.copy(droppedAgentCount = 0) } },
+  ),
+  private val defaults: J3GeneralConfigurable = J3GeneralConfigurable(),
+) : SearchableConfigurable, Configurable.NoScroll {
+  override fun getId(): String = SettingsPage.AGENTS.id
 
-  override fun getDisplayName(): String = SettingsPage.ABOUT.title
+  override fun getDisplayName(): String = SettingsPage.AGENTS.title
+
+  override fun createComponent(): JComponent = javax.swing.JPanel(java.awt.BorderLayout(0, com.intellij.util.ui.JBUI.scale(18))).apply {
+    isOpaque = false
+    agents.createComponent()?.let { add(it, java.awt.BorderLayout.CENTER) }
+    add(defaults.createComponent(), java.awt.BorderLayout.SOUTH)
+  }
+
+  override fun isModified(): Boolean = agents.isModified || defaults.isModified
+
+  override fun apply() {
+    // The one that can refuse first: nothing of the section is stored when it does.
+    defaults.apply()
+    agents.apply()
+  }
+
+  override fun reset() {
+    agents.reset()
+    defaults.reset()
+  }
+
+  override fun disposeUIResources() {
+    agents.disposeUIResources()
+    defaults.disposeUIResources()
+  }
+}
+
+/** What the page of the quick actions shows: the lines, and the file to open when there is one. */
+internal data class QuickActionsShown(
+  val lines: List<String>, val file: java.nio.file.Path?,
+  /** The folder the file is in, and the thread it was read for: its tab is opened for that thread. */
+  val folder: String? = null, val thread: j3.threads.J3Thread? = null,
+)
+
+/**
+ * What the page says for the thread in front, [front], or for no thread (null): read from the `j3.json` its tab
+ * reads. Reads the disk: not for the UI thread.
+ */
+internal fun quickActionsOf(front: j3.threads.J3Thread?): QuickActionsShown {
+  if (front == null || j3.threads.Scratch.isScratch(front.projectPath)) return QuickActionsShown(quickActionLines(j3.actions.ProjectActions(emptyList(), null), null), null)
+  fun has(folder: String?) = folder != null && java.nio.file.Files.isRegularFile(java.nio.file.Path.of(folder, j3.actions.ProjectActions.FILE_NAME), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+  val folder = j3.ui.chat.commandsFolder(front.projectPath, front.worktreePath, has(front.worktreePath), has(front.projectPath))
+  val name = front.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { front.projectPath }
+  val actions = try {
+    j3.actions.ProjectActions.load(folder)
+  }
+  catch (_: Exception) {
+    j3.actions.ProjectActions(emptyList(), "j3.json could not be read.")
+  }
+  return QuickActionsShown(quickActionLines(actions, name), java.nio.file.Path.of(folder, j3.actions.ProjectActions.FILE_NAME).takeIf { has(folder) }, folder, front)
+}
+
+/**
+ * The section "Quick actions (j3.json)": a page that shows and opens, not one that edits. The file is the
+ * project's and checked in; a form here would make a second owner of it. [open] opens the file as a tab, after
+ * the window that holds the page has closed; null where there is no such window: then there is no button.
+ */
+internal class J3QuickActionsConfigurable(private val project: Project? = null, private val open: ((QuickActionsShown) -> Unit)? = null) : SearchableConfigurable {
+  override fun getId(): String = SettingsPage.QUICK_ACTIONS.id
+
+  override fun getDisplayName(): String = SettingsPage.QUICK_ACTIONS.title
 
   override fun createComponent(): JComponent {
-    val info = ApplicationInfo.getInstance()
-    val home = J3Paths.home()
-    return panel {
-      group("j3") {
-        for ((name, text) in aboutLines(info.fullVersion, buildShown(info.build.asString()), home.toString())) {
-          row("$name:") { text(text, 70) }
-        }
-        row {
-          button("Show Data Folder") { RevealFileAction.openDirectory(home) }
-          button("Licences…") { com.intellij.ide.actions.AboutAction.perform(project) }
-          button("Show Welcome Page") { j3.welcome.WelcomeService.getInstance().forced.value = true }
-            .comment("It shows in the middle of the window when no thread is open.")
-        }
-      }
+    val lines = javax.swing.JPanel().apply {
+      layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+      isOpaque = false
     }
+    val button = javax.swing.JButton("Open j3.json").apply { isVisible = false }
+    var read: QuickActionsShown? = null
+    button.addActionListener { read?.let { shown -> open?.invoke(shown) } }
+    val page = javax.swing.JPanel(java.awt.BorderLayout(0, com.intellij.util.ui.JBUI.scale(12))).apply {
+      isOpaque = false
+      add(lines, java.awt.BorderLayout.NORTH)
+      add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(button) }, java.awt.BorderLayout.CENTER)
+    }
+    // The thread in front as the window knows it now; its file is read off the UI thread.
+    val front = project?.takeIf { !it.isDisposed && J3Workspace.isWorkspace(it) }?.let { known ->
+      known.getServiceIfCreated(j3.ui.ThreadsController::class.java)?.visibleId()?.let { ThreadSessions.getInstance().store.get(it) }
+    }
+    val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+    application.executeOnPooledThread {
+      val shown = quickActionsOf(front)
+      application.invokeLater({
+        lines.removeAll()
+        for (line in shown.lines) lines.add(JBLabel(line).apply { border = com.intellij.util.ui.JBUI.Borders.emptyBottom(6) })
+        read = shown
+        button.isVisible = shown.file != null && open != null
+        page.revalidate()
+        page.repaint()
+      }, com.intellij.openapi.application.ModalityState.any())
+    }
+    return page
   }
 
   override fun isModified(): Boolean = false
@@ -291,31 +376,72 @@ internal class J3AboutConfigurable(private val project: Project? = null) : Searc
   override fun apply() {}
 }
 
-/** The pages of j3's settings window, in the order of [SettingsPage]. A platform page that is not there is left out. */
-internal fun j3SettingsPages(project: Project): List<Configurable> {
+/** "About j3": the version, what j3 is built on, and where its data is; Show Data Folder and Licences…. */
+internal class J3AboutDialog(private val project: Project?) : com.intellij.openapi.ui.DialogWrapper(project, false) {
+  init {
+    title = "About j3"
+    init()
+  }
+
+  override fun createCenterPanel(): JComponent {
+    val info = ApplicationInfo.getInstance()
+    val home = J3Paths.home()
+    return panel {
+      for ((name, text) in aboutLines(info.fullVersion, buildShown(info.build.asString()), home.toString())) {
+        row("$name:") { text(text, 70) }
+      }
+      row {
+        button("Show Data Folder") { RevealFileAction.openDirectory(home) }
+        button("Licences…") { com.intellij.ide.actions.AboutAction.perform(project) }
+      }
+    }
+  }
+
+  override fun createActions(): Array<javax.swing.Action> = arrayOf(okAction.apply { putValue(javax.swing.Action.NAME, "Close") })
+}
+
+/** `About j3`: found in Search Everywhere, and under the app's mark in the top bar. */
+internal class AboutJ3Action : com.intellij.openapi.project.DumbAwareAction() {
+  override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+  override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+    J3AboutDialog(e.project).show()
+  }
+}
+
+/** `Show Welcome Page`: the page shows in the middle of the window when no thread is open, until it is left. */
+internal class ShowWelcomeAction : com.intellij.openapi.project.DumbAwareAction() {
+  override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+  override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+    e.presentation.isEnabledAndVisible = e.project?.let { J3Workspace.isWorkspace(it) } == true
+  }
+  override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+    j3.welcome.WelcomeService.getInstance().forced.value = true
+  }
+}
+
+/**
+ * The pages of j3's settings, in the order of [SettingsPage]. A platform page that is not there is left out.
+ * [openFile] is how the page of the quick actions opens `j3.json`; null where the window cannot do that.
+ */
+internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) -> Unit)? = null): List<Configurable> {
   // The platform's own page, as the platform declares it: under another name its key list stays empty. Taken from
   // its declaration: the tree of all the platform's pages is not built for two of them.
   fun platformPage(page: SettingsPage): Configurable? =
     Configurable.APPLICATION_CONFIGURABLE.extensionList.firstOrNull { it.id == page.id }?.let { ConfigurableWrapper.wrapConfigurable(it) }
   return SettingsPage.entries.mapNotNull { page ->
     when (page) {
-      SettingsPage.GENERAL -> J3GeneralConfigurable()
-      SettingsPage.AGENTS -> J3AgentsConfigurable(
-        dropped = { J3SettingsService.getInstance().values.value.droppedAgentCount },
-        // Closed for good, and at once: a warning is no setting that waits for Apply.
-        dismissed = { J3SettingsService.getInstance().change { it.copy(droppedAgentCount = 0) } },
-      )
+      SettingsPage.AGENTS -> J3AgentsSection()
       SettingsPage.WORKTREES -> J3WorktreesConfigurable(project)
+      SettingsPage.QUICK_ACTIONS -> J3QuickActionsConfigurable(project, openFile)
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
       SettingsPage.KEYS, SettingsPage.APPEARANCE -> platformPage(page)
-      SettingsPage.ABOUT -> J3AboutConfigurable(project)
     }
   }
 }
 
-/** Opens j3's settings on [page]. */
-internal fun showJ3Settings(project: Project, page: SettingsPage) {
-  (com.intellij.openapi.options.ShowSettingsUtil.getInstance() as ShowSettingsUtilImpl).showSettingsDialogLazily(project, null) { pageIn(it, page) }
+/** Opens j3's settings on the section [page]; with [settingId], an id of [SETTING_ENTRIES], the keyboard is put on that setting's control. On the UI thread. */
+internal fun showJ3Settings(project: Project?, page: SettingsPage, settingId: String? = null) {
+  J3SettingsDialog(project?.takeIf { !it.isDisposed }, page, settingId).show()
 }
 
 /** j3's pages as the one group of the settings window: the window lists these and nothing else. */
@@ -345,13 +471,22 @@ internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
     return showsJ3Settings(project == null, project?.isDefault == true, project != null && J3Workspace.isWorkspace(project), ordinaryInFront)
   }
 
+  /** The section a request of the platform names by one of its pages; Agents when it names none of j3's. */
+  private fun wanted(project: Project?, toSelect: (List<ConfigurableGroup>) -> Configurable?): SettingsPage {
+    // A link of the platform to a page that is not j3's finds none: the window then opens on its first section.
+    val picked = try { toSelect(groupsOf(project)) } catch (_: IllegalStateException) { null }
+    return (picked as? SearchableConfigurable)?.id?.let { SettingsPage.ofId(it) } ?: SettingsPage.AGENTS
+  }
+
   override fun doShow(project: Project?, groups: () -> List<ConfigurableGroup>, toSelect: (List<ConfigurableGroup>) -> Configurable?, filter: String?) {
     if (!isJ3s(project)) return super.doShow(project, groups, toSelect, filter)
-    // A link of the platform to a page that is not j3's finds none: the window then opens on its first page.
-    super.doShow(project, { groupsOf(project) }, { groups -> try { toSelect(groups) } catch (_: IllegalStateException) { null } }, filter)
+    showJ3Settings(project?.takeIf { !it.isDefault }, wanted(project, toSelect))
   }
 
   override suspend fun showSettingsDialog(project: Project, groups: List<ConfigurableGroup>) {
-    super.showSettingsDialog(project, if (isJ3s(project)) groupsOf(project) else groups)
+    if (!isJ3s(project)) return super.showSettingsDialog(project, groups)
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+      showJ3Settings(project.takeIf { !it.isDefault }, SettingsPage.AGENTS)
+    }
   }
 }
