@@ -5831,7 +5831,7 @@ internal class DevCommands : ProjectActivity {
     val rows = j3.ui.chat.workLog(items, null, "", System.currentTimeMillis(), running = true).second
     val row = rows.filterIsInstance<j3.ui.chat.WorkRow.Step>().firstOrNull { it.line.kind == j3.ui.chat.StepKind.COMMAND }?.line?.quiet
     val list = project.service<j3.ui.ThreadsController>().state.value
-    val inList = list.groups.flatMap { it.rows }.firstOrNull { it.threadId == thread.id }?.subtitle.orEmpty()
+    val inList = list.groups.flatMap { it.rows }.firstOrNull { it.threadId == thread.id }?.waiting.orEmpty()
     val bar = withContext(Dispatchers.EDT) { j3.ui.J3StatusWidgetFactory.describe(project).orEmpty() }
     frame(project, "p8d-waiting", quiet = true)
     val state = sessions.store.get(thread.id)?.state
@@ -5972,7 +5972,7 @@ internal class DevCommands : ProjectActivity {
     val targets = j3.sessions.sendTargets(sessions.store.list(), fromNow)
     val said = sessions.store.transcript(from.id).filterIsInstance<TranscriptItem.AgentMessage>().last()
     val before = sessions.store.transcript(to.id).size
-    val quote = j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), from.id, fromNow.title, j3.sessions.turnOfItem(sessions.store.transcript(from.id), said.key), said.text)
+    val quote = j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), from.id, fromNow.title, j3.sessions.turnOfItem(sessions.store.transcript(from.id), said.key), said.text, fromProject = fromNow.projectPath)
     val added = j3.sessions.ThreadQuotes.shared.add(to.id, quote)
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(to.id), true) }
     delay(2500)
@@ -6022,7 +6022,7 @@ internal class DevCommands : ProjectActivity {
     val other = p7lThread(project, "Tidy routes")
     sessions.get(other.id).send("markdown")
     val said = sessions.store.transcript(asker.id).filterIsInstance<TranscriptItem.AgentMessage>().last()
-    val ask = j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), asker.id, sessions.store.get(asker.id)!!.title, 1, said.text, ask = true)
+    val ask = j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), asker.id, sessions.store.get(asker.id)!!.title, 1, said.text, ask = true, fromProject = sessions.store.get(asker.id)!!.projectPath)
     boxes.add(other.id, ask)
     delay(2500)
     frame(project, "p8d-ask-box", quiet = true)

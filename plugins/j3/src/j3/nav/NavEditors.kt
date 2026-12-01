@@ -52,10 +52,10 @@ internal class NavEditorListener : EditorFactoryListener {
     val editor = event.editor as? EditorEx ?: return
     val project = editor.project ?: return
     // A file too large to be parsed has no names to follow; its tab still says that it is not indexed.
-    val file = navFile(project, editor, anySize = true) ?: return
+    val file = navWhere(project, editor, anySize = true) ?: return
     val nav = NavEditor(project, editor, file)
     editor.putUserData(NAV, nav)
-    if (navFile(project, editor) != null) {
+    if (navWhere(project, editor) != null) {
       editor.addEditorMouseListener(nav)
       editor.addEditorMouseMotionListener(nav)
     }
@@ -68,12 +68,13 @@ internal class NavEditorListener : EditorFactoryListener {
 }
 
 /** The editor's own part of navigation: the name under ⌘ underlined with its hover line, the click, and the strip of a file that is not indexed. On the UI thread, but for what it hands to the engine. */
-internal class NavEditor(private val project: Project, private val editor: EditorEx, private val file: VirtualFile) : EditorMouseListener, EditorMouseMotionListener {
+internal class NavEditor(private val project: Project, private val editor: EditorEx, private val file: NavWhere) : EditorMouseListener, EditorMouseMotionListener {
   private val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
   private var underline: RangeHighlighter? = null
   private var under: IntRange? = null
   private var hover: JBPopup? = null
   private var asked = 0
+  private var pending = false
   private var unsubscribe: (() -> Unit)? = null
 
   fun start() {
@@ -117,19 +118,29 @@ internal class NavEditor(private val project: Project, private val editor: Edito
 
   override fun mouseMoved(event: EditorMouseEvent) {
     if (!followKey(event.mouseEvent) || event.area != EditorMouseEventArea.EDITING_AREA || !event.isOverText) {
-      if (under != null) clear()
+      // Also what was asked and has not answered yet: the key is no longer held, or the pointer is over no text.
+      if (under != null || pending) clear()
       return
     }
     val offset = event.offset
     if (under?.let { offset in it.first..it.last + 1 } == true) return
+    // One asking at a time: what is asked while the pointer moves on is asked when the answer is there, if it is still wanted.
+    if (pending) return
     clear()
     val mine = asked
-    val text = editor.document.immutableCharSequence.toString()
+    pending = true
+    val snapshot = editor.document.immutableCharSequence
     val nav = CodeNav.of(project)
     nav.scope.launch(Dispatchers.Default) {
-      val range = nav.engine.nameAt(file.path, text, offset) ?: return@launch
+      val text = snapshot.toString()
+      val range = nav.engine.nameAt(file.path, text, offset)
+      if (range == null) {
+        withContext(ui) { pending = false }
+        return@launch
+      }
       val parts = nav.engine.hover(file.path, text, offset)
       withContext(ui) {
+        pending = false
         if (mine != asked || editor.isDisposed || range.last >= editor.document.textLength) return@withContext
         under = range
         val look = appLook()
@@ -143,15 +154,6 @@ internal class NavEditor(private val project: Project, private val editor: Edito
         }
       }
     }
-  }
-
-  override fun mouseReleased(event: EditorMouseEvent) {
-    val e = event.mouseEvent
-    if (e.button != MouseEvent.BUTTON1 || e.clickCount != 1 || !followKey(e) || event.area != EditorMouseEventArea.EDITING_AREA || !event.isOverText) return
-    if (editor.selectionModel.hasSelection()) return
-    event.consume()
-    clear()
-    goToDefinition(project, editor, file, event.offset, RelativePoint(e))
   }
 
   private companion object {

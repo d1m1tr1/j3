@@ -128,6 +128,11 @@ class NavEngineTest {
     assertNull(m.engine.status(stray))
     assertNull(m.engine.place(stray))
     assertEquals(IndexPhase.NONE, m.index.status(outside.toString()).phase)
+    // Codex: a text with a line no parser is given (a minified or generated file) is not parsed for a click, a name or its structure.
+    val minified = "package main\n\nfunc a() { " + "x();".repeat(2_000) + " }\n"
+    assertNull(m.engine.definition(project.resolve("cmd/min.go").toString(), minified, minified.indexOf("x()")))
+    assertNull(m.engine.nameAt(project.resolve("cmd/min.go").toString(), minified, minified.indexOf("x()")))
+    assertNull(m.engine.structure(project.resolve("cmd/min.go").toString(), minified))
     // A language with no parser is not followed, and has no structure.
     assertNull(m.engine.definition(project.resolve("notes.txt").toString(), "New()", 1))
     assertNull(m.engine.structure(project.resolve("notes.txt").toString(), "New()"))
@@ -152,6 +157,14 @@ class NavEngineTest {
     val fromDecl = m.engine.usagesAt(root.resolve("store/store.go").toString(), store, store.indexOf("Save(id")) as UsagesAnswer.Found
     assertEquals("Save" to "Store", fromDecl.result.name to fromDecl.result.owner)
     assertTrue(fromDecl.result.certain >= 1)
+    // Codex: a row is found again before it opens: where its line stands now, or nowhere.
+    val hit = fromUse.result.groups.single().hits.single()
+    assertEquals(hit.line, m.engine.hitLine(hit))
+    Files.writeString(root.resolve("cmd/main.go"), "// a line more\n" + main)
+    assertEquals(hit.line + 1, m.engine.hitLine(hit))
+    Files.writeString(root.resolve("cmd/main.go"), main.replace("s := store.New()", "s := store.Other()"))
+    assertNull(m.engine.hitLine(hit))
+    Files.writeString(root.resolve("cmd/main.go"), main)
     // Several declarations: chosen first.
     assertTrue(m.engine.usagesAt(file, main, main.indexOf("Save(\"b\")")) is UsagesAnswer.Choose)
     assertEquals("fmt is defined outside the project", said(m.engine.usagesAt(file, main, main.indexOf("Println"))))

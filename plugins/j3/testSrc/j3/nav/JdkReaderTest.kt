@@ -30,6 +30,21 @@ class JdkReaderTest {
     assertEquals(emptyList<String>(), reader.list("linked"))
     assertEquals(emptyList<String>(), reader.list("../outside"))
     assertEquals(listOf("go.mod", "store/go.mod"), reader.find("go.mod"))
+    // Codex: the root is replaced by a link to another folder in the moment after it was looked at: what was opened
+    // is the folder it was, and after the reading its name leads elsewhere: nothing is given.
+    val swapped = Files.createDirectories(base.resolve("r"))
+    Files.writeString(swapped.resolve("go.mod"), "module mine\n")
+    Files.writeString(outside.resolve("go.mod"), "module theirs\n")
+    var swap = true
+    val racing = JdkReader(swapped, emptyList(), afterOpen = {
+      if (swap) {
+        swap = false
+        Files.move(swapped, base.resolve("r-moved"))
+        Files.createSymbolicLink(swapped, outside)
+      }
+    })
+    assertNull(racing.read("go.mod"))
+    assertNull(racing.read("go.mod"))
     // A root that is itself a link is not read.
     val linkedRoot = Files.createSymbolicLink(base.resolve("q"), root)
     assertNull(JdkReader(linkedRoot, emptyList()).read("go.mod"))

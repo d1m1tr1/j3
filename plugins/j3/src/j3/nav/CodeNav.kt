@@ -44,13 +44,19 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
     // A turn that ended may have changed any file of its folder: the roots of that thread are read again.
     scope.launch(Dispatchers.Default) {
       val store = ThreadSessions.getInstance().store
-      val live = HashMap<String, Boolean>()
+      // The turn each thread was last seen in, by when it began. A turn that began and ended between two looks is
+      // seen by its new time; a thread seen for the first time when it rests counts as one whose turn has ended.
+      val seen = HashMap<String, Pair<Long?, Boolean>>()
       store.changes.collect { id ->
         val thread = store.get(id)
-        val now = thread != null && (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING)
-        val was = live.put(id, now) ?: false
-        if (thread == null) live.remove(id)
-        if (was && !now && thread != null) {
+        if (thread == null) {
+          seen.remove(id)
+          return@collect
+        }
+        val now = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+        val before = seen.put(id, thread.turnStartedAt to now)
+        val ended = !now && (before == null || before.second || before.first != thread.turnStartedAt)
+        if (ended) {
           val folder = J3Projects.normalise(thread.projectPath)
           readAgain { root -> if (thread.worktreePath != null) root.threadId == id else root.threadId == null && root.project == folder }
         }

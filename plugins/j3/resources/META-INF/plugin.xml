@@ -149,6 +149,9 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control B"/>
       <keyboard-shortcut keymap="Mac OS X" first-keystroke="meta B" replace-all="true"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta B" replace-all="true"/>
+      <mouse-shortcut keymap="$default" keystroke="control button1"/>
+      <mouse-shortcut keymap="Mac OS X" keystroke="meta button1" replace-all="true"/>
+      <mouse-shortcut keymap="Mac OS X 10.5+" keystroke="meta button1" replace-all="true"/>
     </action>
     <action id="j3.FindUsages" class="j3.nav.FindUsagesAction" text="Find Usages" description="List the usages of the name at the caret">
       <keyboard-shortcut keymap="$default" first-keystroke="alt F7"/>

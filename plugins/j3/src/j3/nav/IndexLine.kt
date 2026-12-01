@@ -42,12 +42,20 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
   private var file: VirtualFile? = null
   private var shown: Any? = null
   private var hover: JBPopup? = null
+  @Volatile private var shownRoot: String? = null
 
   private fun status(): IndexStatus? = file?.let { project.getServiceIfCreated(CodeNav::class.java)?.engine?.status(it.path) }
 
   fun start(scope: CoroutineScope, ui: CoroutineContext, front: () -> VirtualFile?) {
     val nav = CodeNav.of(project)
-    val off = nav.index.onChange { scope.launch(ui) { show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }) } }
+    // Only what is said of the root of the file in front, and one look for all that came together.
+    val waiting = java.util.concurrent.atomic.AtomicBoolean()
+    val off = nav.index.onChange { changed ->
+      if (changed == shownRoot && waiting.compareAndSet(false, true)) scope.launch(ui) {
+        waiting.set(false)
+        show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory })
+      }
+    }
     scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { off() }
     crumbs.addMouseListener(object : MouseAdapter() {
       override fun mouseEntered(e: MouseEvent) {
@@ -69,6 +77,7 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
   fun show(front: VirtualFile?) {
     file = front
     val status = status()
+    shownRoot = status?.root
     val bar = status?.let { indexBar(it) }
     val mark = status?.let { capMark(it) }
     val now: Any? = bar ?: mark

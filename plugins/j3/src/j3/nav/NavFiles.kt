@@ -33,7 +33,11 @@ internal object JdkRootFiles : RootFiles {
  * path that steps out; nothing over the size cap is read. Where the system cannot open folders so, nothing is read.
  * Every name is a name of the root's own file system. [listed] are the root's files as its listing gave them.
  */
-internal class JdkReader(given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits()) : RootReader {
+internal class JdkReader(
+  given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits(),
+  /** For a test: runs when the root was opened, before anything of it is read. */
+  private val afterOpen: (() -> Unit)? = null,
+) : RootReader {
   private val root: Path = given.toAbsolutePath().normalize()
 
   private fun safe(relative: String): Boolean =
@@ -45,6 +49,12 @@ internal class JdkReader(given: Path, private val listed: List<String>, private 
     var open: DirectoryStream<Path> = Files.newDirectoryStream(root)
     try {
       var at = open as? SecureDirectoryStream<Path> ?: return null
+      // The folder that was opened is the folder its name leads to, no link followed: a link put in the root's place
+      // in the moment before the opening is not read through. Asked again after the reading, below.
+      val key = at.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return null
+      if (!isRoot(key)) return null
+      afterOpen?.invoke()
+      rootKey.set(key)
       if (folder.isNotEmpty()) for (part in folder.split('/')) {
         val next = at.newDirectoryStream(root.fileSystem.getPath(part), LinkOption.NOFOLLOW_LINKS)
         open.close()
@@ -58,9 +68,19 @@ internal class JdkReader(given: Path, private val listed: List<String>, private 
     }
   }
 
+  private val rootKey = ThreadLocal<Any?>()
+
+  private fun isRoot(key: Any?): Boolean = try {
+    Files.readAttributes(root, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).let { it.isDirectory && it.fileKey() == key }
+  }
+  catch (_: IOException) { false }
+
+  /** [read] is given only when the root is still the folder that was opened for it. */
+  private fun <T> stillRoot(read: T?): T? = if (read != null && isRoot(rootKey.get())) read else null
+
   override fun read(relative: String): String? = try {
     if (!safe(relative)) null
-    else held(relative.substringBeforeLast('/', "")) { folder ->
+    else stillRoot(held(relative.substringBeforeLast('/', "")) { folder ->
       val name = root.fileSystem.getPath(relative.substringAfterLast('/'))
       val attributes = folder.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes()
       if (!attributes.isRegularFile || attributes.size() > limits.maxFileBytes) null
@@ -70,14 +90,14 @@ internal class JdkReader(given: Path, private val listed: List<String>, private 
         val bytes = Channels.newInputStream(folder.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))).use { it.readNBytes(cap) }
         if (bytes.size > limits.maxFileBytes) null else String(bytes, Charsets.UTF_8)
       }
-    }
+    })
   }
   catch (_: IOException) { null }
   catch (_: RuntimeException) { null }
 
   override fun list(folder: String): List<String> = try {
     if (folder.isNotEmpty() && !safe(folder)) emptyList()
-    else held(folder) { open -> open.asSequence().map { it.fileName.toString() }.take(LIST_MAX).toList().sorted() }.orEmpty()
+    else stillRoot(held(folder) { open -> open.asSequence().map { it.fileName.toString() }.take(LIST_MAX).toList().sorted() }).orEmpty()
   }
   catch (_: IOException) { emptyList() }
   catch (_: RuntimeException) { emptyList() }

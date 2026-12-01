@@ -9,7 +9,6 @@ import com.intellij.openapi.editor.LogicalPosition
 import com.intellij.openapi.editor.ScrollType
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.vfs.VirtualFile
 import j3.code.ui.structureContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,7 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The structure of the file of [editor] as a popup over its tab: what ⌘F12 does. Parsed off the UI thread; a row moves the caret to its line. */
-internal fun showStructure(project: Project, editor: Editor, file: VirtualFile): Job {
+internal fun showStructure(project: Project, editor: Editor, file: NavWhere): Job {
   val nav = CodeNav.of(project)
   val text = editor.document.immutableCharSequence.toString()
   val line = editor.caretModel.logicalPosition.line + 1

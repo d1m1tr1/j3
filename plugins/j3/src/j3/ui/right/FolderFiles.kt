@@ -33,7 +33,7 @@ fun lookInside(folder: Path, path: String): Inside {
   if (path.isEmpty()) return Inside.Outside
   try {
     val root = folder.toRealPath()
-    val asked = Path.of(path)
+    val asked = folder.fileSystem.getPath(path)
     val written = (if (asked.isAbsolute) asked else root.resolve(asked)).normalize()
     // The longest start of the path that exists is resolved with its links; the rest is plain names under it.
     var existing: Path? = written

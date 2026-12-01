@@ -10,7 +10,7 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
@@ -27,6 +27,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** What is said when `Add to message` has no thread to add to, in the words of the same press on a file. */
+internal const val NO_THREAD_FOR_LIST = "Open a thread to add the list to its message."
+
+/** What is said for a row whose line is no longer in its file. */
+internal const val USAGE_GONE = "This usage is no longer in its file."
 
 /** The id of the bottom tool window that shows usages. */
 internal const val USAGES_WINDOW = "j3.Usages"
@@ -50,20 +56,33 @@ internal class UsagesShown(private val project: Project) {
   /** On the UI thread: the panel of the window, made once. */
   fun panel(): UsagesPanel = panel ?: UsagesPanel(appLook(), onOpen = { hit ->
     val nav = CodeNav.of(project)
-    val root = nav.roots().firstOrNull { it.root == hit.root } ?: return@UsagesPanel
-    val to = Owner(owner?.threadId ?: root.threadId, root.project, hit.root)
-    nav.scope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-      j3.ui.right.openInEditor(project, hit.root, hit.relative, preview = true, owner = to, line = hit.line)
+    val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
+    // Found again where it stands now, off the UI thread: the file may have been written since the search.
+    nav.scope.launch(Dispatchers.Default) {
+      val line = nav.engine.hitLine(hit)
+      val root = nav.roots().firstOrNull { it.root == hit.root }
+      withContext(ui) {
+        if (project.isDisposed) return@withContext
+        if (line == null || root == null) {
+          JBPopupFactory.getInstance().createMessage(USAGE_GONE).showInFocusCenter()
+          return@withContext
+        }
+        j3.ui.right.openInEditor(project, hit.root, hit.relative, preview = true, owner = Owner(owner?.threadId ?: root.threadId, root.project, hit.root), line = line)
+      }
     }
   }, onAddToMessage = ::addToMessage, scroll = { JBScrollPane(it) }).also { made ->
     panel = made
     result?.let { made.show(it, ownRoot) }
   }
 
-  /** `Add to message`: into the box of the thread the usages were asked for, unsent. */
+  /** `Add to message`: into the box of the thread the usages were asked for, else of the thread in front, unsent. With neither, said so. */
   fun addToMessage(text: String) {
     val threads = project.service<j3.ui.ThreadsController>()
-    val threadId = owner?.threadId ?: threads.frontNow()?.threadId ?: return
+    val threadId = owner?.threadId ?: threads.frontNow()?.threadId
+    if (threadId == null) {
+      JBPopupFactory.getInstance().createMessage(NO_THREAD_FOR_LIST).showInFocusCenter()
+      return
+    }
     ComposerRequests.insertWhenShown(threadId, text)
     threads.actions.open(threadId)
     added = threadId to text.length
@@ -97,10 +116,10 @@ internal class UsagesWindowFactory : ToolWindowFactory, DumbAware {
  * thread, in the thread's own folder and the project's other repositories; shown in the bottom tab. Several
  * declarations are chosen from first; anything else is one line at the caret.
  */
-internal fun findUsages(project: Project, editor: Editor, file: VirtualFile, offset: Int): Job {
+internal fun findUsages(project: Project, editor: Editor, file: NavWhere, offset: Int): Job {
   val nav = CodeNav.of(project)
   val text = editor.document.immutableCharSequence.toString()
-  val from = j3.ui.files.ownerNow(file)
+  val from = file.owner
   val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
   fun shown(answer: UsagesAnswer?) {
     if (project.isDisposed) return

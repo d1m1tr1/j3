@@ -70,7 +70,8 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
   /** The indexes a file of [root] resolves into as they are now, its own first; null while its own is not there. A reading is asked for beside, and not waited for. */
   private fun views(root: CodeRoot): List<IndexView>? {
     val all = roots()
-    val seen = viewsFor(root, all).map { other -> index.view(other.root).also { index.refresh(other.root) } }
+    // Not more roots than the index keeps at once: a project of many repositories does not have one click read and drop them in turn.
+    val seen = viewsFor(root, all).take(ROOTS_ASKED).map { other -> index.view(other.root).also { index.refresh(other.root) } }
     val own = seen.firstOrNull() ?: return null
     return listOf(own) + seen.drop(1).filterNotNull()
   }
@@ -78,7 +79,18 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
   private fun asked(path: String, text: String, withViews: Boolean = true): Asked? {
     val (root, relative) = place(path) ?: return null
     val parser = parserFor(relative) ?: return null
+    if (!fits(text)) return null
     return Asked(root, relative, parser.parse(text, relative), if (withViews) views(root) else null)
+  }
+
+  /** Whether [text] is within what is ever parsed: not over the size cap, and with no line over the cap of a line (a minified or generated file). */
+  private fun fits(text: String): Boolean {
+    if (text.length > limits.maxFileBytes) return false
+    var run = 0
+    for (c in text) {
+      if (c == '\n') run = 0 else if (++run > limits.maxLine) return false
+    }
+    return true
   }
 
   private fun stillIndexing(root: CodeRoot): List<Part> = index.status(root.root).let { stillIndexingParts(it.done, it.total) }
@@ -113,7 +125,10 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
     val view = index.view(target.root) ?: return gone
     val parser = parserFor(target.relative) ?: return gone
     val fresh = view.read(target.relative) ?: return gone
+    if (!fits(fresh)) return gone
     val moved = relocate(target, parser.parse(fresh, target.relative), view.file(target.relative) ?: view.vendored(target.relative))
+    // Asked once more after the reading: a folder that was detached meanwhile is not opened into.
+    if (roots().none { it.root == target.root }) return gone
     return moved?.let { NavAnswer.Open(it) } ?: gone
   }
 
@@ -147,8 +162,26 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
     return UsagesAnswer.Found(usages(views, target), ownRoot)
   }
 
+  /**
+   * The line [hit] stands on now, counted from 1: its own when the line there is still the one that was shown, else
+   * the nearest line that reads the same; null when its file has no such line any more, or is of no root now.
+   */
+  fun hitLine(hit: j3.code.UsageHit): Int? {
+    if (roots().none { it.root == hit.root }) return null
+    val text = index.view(hit.root)?.read(hit.relative) ?: return null
+    val lines = text.lines()
+    val wanted = hit.text.trim()
+    if (lines.getOrNull(hit.line - 1)?.trim() == wanted) return hit.line
+    return lines.indices.filter { lines[it].trim() == wanted }.minByOrNull { kotlin.math.abs(it + 1 - hit.line) }?.let { it + 1 }
+  }
+
   /** The structure of the file at [path] from its [text]; null for a language with no parser. */
-  fun structure(path: String, text: String): List<OutlineRow>? = parserFor(path.substringAfterLast('/'))?.let { outline(it.parse(text, path.substringAfterLast('/'))) }
+  fun structure(path: String, text: String): List<OutlineRow>? = parserFor(path.substringAfterLast('/'))?.takeIf { fits(text) }?.let { outline(it.parse(text, path.substringAfterLast('/'))) }
+
+  private companion object {
+    /** As many roots as the index keeps ([j3.code.CodeIndexService]). */
+    const val ROOTS_ASKED = 8
+  }
 
   /** What is shown of the index of the root of the file at [path]; null for a file of no root. */
   fun status(path: String): IndexStatus? = place(path)?.let { index.status(it.first.root) }

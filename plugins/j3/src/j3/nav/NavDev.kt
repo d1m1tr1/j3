@@ -6,7 +6,6 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.WindowManager
 import j3.J3Paths
 import j3.code.IndexPhase
@@ -59,26 +58,26 @@ private val FIXTURE: Map<String, String> = mapOf(
 
 private val TABLES: Map<String, Pair<String, List<Click>>> = mapOf(
   "code-go" to ("go/cmd/main.go" to listOf(
-    Click("go/cmd/main.go", "New()", "open line=7"), Click("go/cmd/main.go", "Save(\"a\")", "open line=5"), Click("go/cmd/main.go", "Save(\"b\")", "choose"),
-    Click("go/cmd/main.go", "Println", "say"), Click("go/cmd/main.go", "pick()", "open line=10", nth = 1), Click("go/cmd/main.go", "Do()", "open line=4"),
-    Click("go/cmd/main.go", "Store\n\tt.Save", "open line=3"),
+    Click("go/cmd/main.go", "New()", "open line=7 in=store.go"), Click("go/cmd/main.go", "Save(\"a\")", "open line=5 in=store.go"), Click("go/cmd/main.go", "Save(\"b\")", "choose"),
+    Click("go/cmd/main.go", "Println", "say"), Click("go/cmd/main.go", "pick()", "open line=10 in=main.go", nth = 1), Click("go/cmd/main.go", "Do()", "open line=4 in=retry.go"),
+    Click("go/cmd/main.go", "Store\n\tt.Save", "open line=3 in=store.go"),
   )),
   "code-php" to ("php/src/Orders/Service.php" to listOf(
-    Click("php/public/index.php", "Service(", "open line=6"), Click("php/public/index.php", "Repo()", "open line=4"),
-    Click("php/src/Orders/Service.php", "save(\$o); \$x", "open line=5"), Click("php/src/Orders/Service.php", "save(\$o); return", "choose"),
-    Click("php/src/Orders/Service.php", "strlen", "say"), Click("php/src/Orders/Service.php", "helper();", "open line=11"),
+    Click("php/public/index.php", "Service(", "open line=6 in=Service.php"), Click("php/public/index.php", "Repo()", "open line=4 in=Repo.php"),
+    Click("php/src/Orders/Service.php", "save(\$o); \$x", "open line=5 in=Repo.php"), Click("php/src/Orders/Service.php", "save(\$o); return", "choose"),
+    Click("php/src/Orders/Service.php", "strlen", "say"), Click("php/src/Orders/Service.php", "helper();", "open line=11 in=Service.php"),
   )),
   "code-ts" to ("ts/src/app.tsx" to listOf(
-    Click("ts/src/app.tsx", "Button onSave", "open line=3"), Click("ts/src/app.tsx", "place('a')", "open line=5"), Click("ts/src/service.ts", "save(o)", "open line=2"),
-    Click("ts/src/service.ts", "makeRepo())", "open line=5"), Click("ts/src/service.ts", "log(o)", "say"), Click("ts/src/button.tsx", "onSave()}", "open line=1"),
+    Click("ts/src/app.tsx", "Button onSave", "open line=3 in=button.tsx"), Click("ts/src/app.tsx", "place('a')", "open line=5 in=service.ts"), Click("ts/src/service.ts", "save(o)", "open line=2 in=repo.ts"),
+    Click("ts/src/service.ts", "makeRepo())", "open line=5 in=repo.ts"), Click("ts/src/service.ts", "log(o)", "say"), Click("ts/src/button.tsx", "onSave()}", "open line=1 in=button.tsx"),
   )),
 )
 
 private fun git(folder: Path, vararg args: String): Boolean = try {
   val command = listOf("git", "-c", "user.name=j3 dev", "-c", "user.email=j3-dev@example.invalid", "-c", "commit.gpgsign=false") + args
-  val process = ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start()
-  process.inputStream.readAllBytes()
-  process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0
+  // What git says is not read: nothing here waits for a git that hangs longer than its time.
+  val process = ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+  if (process.waitFor(30, TimeUnit.SECONDS)) process.exitValue() == 0 else { process.destroyForcibly(); false }
 }
 catch (_: Exception) { false }
 
@@ -99,8 +98,18 @@ private fun fixture(): Path? {
 }
 
 /** The window with what navigation shows over it (a popup is a window of its own, and is drawn where it stands). */
-private suspend fun picture(project: Project, name: String): String = withContext(Dispatchers.EDT) {
-  val frame = WindowManager.getInstance().getFrame(project) ?: return@withContext "none"
+private suspend fun picture(project: Project, name: String): String {
+  val image = withContext(Dispatchers.EDT) { painted(project) } ?: return "none"
+  // Painted on the UI thread, written off it.
+  return withContext(Dispatchers.IO) {
+    val file = J3Paths.home().resolve("nav-app-$name.png")
+    ImageIO.write(image, "png", file.toFile())
+    file.fileName.toString()
+  }
+}
+
+private fun painted(project: Project): BufferedImage? {
+  val frame = WindowManager.getInstance().getFrame(project) ?: return null
   val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
   val g = image.createGraphics()
   frame.paint(g)
@@ -111,17 +120,15 @@ private suspend fun picture(project: Project, name: String): String = withContex
     content.paint(g)
   }
   g.dispose()
-  val file = J3Paths.home().resolve("nav-app-$name.png")
-  ImageIO.write(image, "png", file.toFile())
-  file.fileName.toString()
+  return image
 }
 
-private suspend fun open(project: Project, root: String, relative: String): Pair<Editor, VirtualFile>? {
+private suspend fun open(project: Project, root: String, relative: String): Pair<Editor, NavWhere>? {
   withContext(Dispatchers.EDT) { j3.ui.right.openInEditor(project, root, relative, owner = Owner(null, root, root)) }
   repeat(40) {
     val found = withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).selectedTextEditor?.let { editor ->
-        FileDocumentManager.getInstance().getFile(editor.document)?.takeIf { it.path == "$root/$relative" }?.let { editor to it }
+        FileDocumentManager.getInstance().getFile(editor.document)?.takeIf { it.path == "$root/$relative" }?.let { editor to NavWhere(it.path, it.name, j3.ui.files.ownerNow(it)) }
       }
     }
     if (found != null) return found
@@ -201,7 +208,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
   val (first, table) = TABLES[command] ?: return "not run: no such command"
   var exact = 0; var lists = 0; var says = 0; var nothing = 0; var wrong = 0
   val wrongRows = ArrayList<Int>()
-  var listed: Pair<Editor, Pair<VirtualFile, Int>>? = null
+  var listed: Pair<Editor, Pair<NavWhere, Int>>? = null
   for ((index, click) in table.withIndex()) {
     val (editor, file) = open(project, root, click.file) ?: return "not run: a file of the fixture did not open"
     val offset = withContext(Dispatchers.EDT) {

@@ -18,7 +18,6 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.scale.JBUIScale
@@ -56,12 +55,29 @@ internal object NavShown {
   @Volatile var content: JComponent? = null
 }
 
-/** The local file an editor shows, when it is a file navigation may be asked about: on disk, in the j3 window, of a language j3 parses, and not too large. */
-internal fun navFile(project: Project?, editor: Editor, anySize: Boolean = false): VirtualFile? {
+/** The file an editor shows, for navigation: its whole [path] on the disk, what it is called, and whom its tab was opened for. */
+internal class NavWhere(val path: String, val name: String, val owner: Owner?)
+
+/**
+ * The file an editor shows, when it is a file navigation may be asked about: in the j3 window, of a language j3
+ * parses, not too large (unless [anySize]), and either a file on the disk in its tab, or the side of a j3 diff that
+ * shows the file as it is now (its document says the path and the thread; the other side shows a revision, which
+ * is no file). On the UI thread; reads what is kept in memory.
+ */
+internal fun navWhere(project: Project?, editor: Editor, anySize: Boolean = false): NavWhere? {
   if (project == null || project.isDisposed || !J3Workspace.isWorkspace(project)) return null
-  val file = FileDocumentManager.getInstance().getFile(editor.document) ?: return null
-  if (!file.isInLocalFileSystem || file.isDirectory || langOf(file.name) == null || (!anySize && editor.document.textLength > NAV_TEXT_MAX)) return null
-  return file
+  val document = editor.document
+  if (!anySize && document.textLength > NAV_TEXT_MAX) return null
+  val diffPath = document.getUserData(j3.ui.chat.J3_DIFF_PATH)
+  val diffThread = document.getUserData(j3.ui.chat.J3_DIFF_THREAD)
+  if (diffPath != null && diffThread != null) {
+    if (document.getUserData(j3.ui.files.J3_DIFF_NOW) != true || langOf(diffPath.substringAfterLast('/')) == null) return null
+    val owner = j3.sessions.ThreadSessions.getInstance().store.get(diffThread)?.let { Owner(it.id, it.projectPath, it.workDir) }
+    return NavWhere(diffPath, diffPath.substringAfterLast('/'), owner)
+  }
+  val file = FileDocumentManager.getInstance().getFile(document) ?: return null
+  if (!file.isInLocalFileSystem || file.isDirectory || langOf(file.name) == null) return null
+  return NavWhere(file.path, file.name, j3.ui.files.ownerNow(file))
 }
 
 private val UI get() = Dispatchers.EDT + ModalityState.any().asContextElement()
@@ -71,6 +87,15 @@ internal fun showNavPopup(editor: Editor, content: JComponent, at: RelativePoint
   val popup = JBPopupFactory.getInstance().createComponentPopupBuilder(content, if (focus) content else null)
     .setRequestFocus(focus).setFocusable(focus).setCancelOnClickOutside(true).setCancelOnWindowDeactivation(true).setCancelKeyEnabled(focus)
     .setShowBorder(false).setShowShadow(focus).createPopup()
+  // What was shown is let go when it closes: it holds the editor it was shown over.
+  popup.addListener(object : com.intellij.openapi.ui.popup.JBPopupListener {
+    override fun onClosed(event: com.intellij.openapi.ui.popup.LightweightWindowEvent) {
+      if (NavShown.popup === popup) {
+        NavShown.popup = null
+        NavShown.content = null
+      }
+    }
+  })
   if (at != null) popup.show(at) else popup.showInBestPositionFor(editor)
   NavShown.popup = popup
   NavShown.content = content
@@ -96,11 +121,11 @@ internal fun ownerOfTarget(nav: CodeNav, clicked: Owner?, target: Target): Owner
  * read-only preview tab at its line, several are a list to choose from, anything else is one line at the caret.
  * A target is found again in its file right before its tab opens. The job ends when the answer was shown.
  */
-internal fun goToDefinition(project: Project, editor: Editor, file: VirtualFile, offset: Int, at: RelativePoint?): Job {
+internal fun goToDefinition(project: Project, editor: Editor, file: NavWhere, offset: Int, at: RelativePoint?): Job {
   val nav = CodeNav.of(project)
   val text = editor.document.immutableCharSequence.toString()
   val path = file.path
-  val clicked = j3.ui.files.ownerNow(file)
+  val clicked = file.owner
   return nav.scope.launch(Dispatchers.Default) {
     val answer = nav.engine.definition(path, text, offset)
     withContext(UI) { showAnswer(project, editor, clicked, answer, at) }
@@ -121,7 +146,7 @@ private suspend fun showAnswer(project: Project, editor: Editor, clicked: Owner?
       val owner = ownerOfTarget(nav, clicked, target)
       // Read-only, in the preview tab, as from Files; the opener refuses a path that leaves the folder, and a link.
       val opened = owner != null && j3.ui.right.openInEditor(project, target.root, target.relative, preview = true, owner = owner, line = target.decl.line)
-      NavShown.last = if (opened) "open line=${target.decl.line}" else "say"
+      NavShown.last = if (opened) "open line=${target.decl.line} in=${target.relative.substringAfterLast('/')}" else "say"
       if (!opened) sayAt(editor, goneParts(target), at)
     }
     is NavAnswer.Choose -> {
@@ -142,9 +167,9 @@ private suspend fun showAnswer(project: Project, editor: Editor, clicked: Owner?
 }
 
 /** The editor and its file that an action of navigation is about; null where there is none. */
-internal fun navPlace(context: DataContext): Pair<Editor, VirtualFile>? {
+internal fun navPlace(context: DataContext): Pair<Editor, NavWhere>? {
   val editor = CommonDataKeys.EDITOR.getData(context) ?: return null
-  val file = navFile(CommonDataKeys.PROJECT.getData(context), editor) ?: return null
+  val file = navWhere(CommonDataKeys.PROJECT.getData(context), editor) ?: return null
   return editor to file
 }
 
@@ -155,11 +180,21 @@ internal abstract class NavAction : DumbAwareAction() {
   }
 }
 
-/** ⌘B: the definition of the name at the caret. */
+/**
+ * ⌘B, and a click with the command key held: the definition of the name at the caret, or under the pointer. The
+ * click is an action with a shortcut of the mouse, as the platform's own is: the platform hands a click to the
+ * actions before an editor hears of it.
+ */
 internal class GoToDefinitionAction : NavAction() {
   override fun actionPerformed(e: AnActionEvent) {
     val (editor, file) = navPlace(e.dataContext) ?: return
-    goToDefinition(e.project ?: return, editor, file, editor.caretModel.offset, null)
+    val mouse = e.inputEvent as? java.awt.event.MouseEvent
+    if (mouse == null) {
+      goToDefinition(e.project ?: return, editor, file, editor.caretModel.offset, null)
+      return
+    }
+    val at = javax.swing.SwingUtilities.convertPoint(mouse.component, mouse.point, editor.contentComponent)
+    goToDefinition(e.project ?: return, editor, file, editor.logicalPositionToOffset(editor.xyToLogicalPosition(at)), RelativePoint(mouse))
   }
 }
 
