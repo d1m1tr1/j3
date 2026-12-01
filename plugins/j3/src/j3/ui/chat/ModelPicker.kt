@@ -199,6 +199,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
         else false
       },
     ) {
+      j3.ui.CloseWhenAppLeft { close() }
       val checks by actions.checks.collectAsState()
       // A pick is of the agent whose list is drawn: one made on a list that a change of agent has not redrawn yet is dropped.
       val shownAgent = state.newThread?.agentId

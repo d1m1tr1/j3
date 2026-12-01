@@ -31,6 +31,8 @@ internal fun hostOf(message: String): String? {
 internal object HostsAsked {
   private const val LOGGER = "sun.net.www.protocol.http.HttpURLConnection"
   private val hosts = ConcurrentHashMap.newKeySet<String>()
+  /** How many lines named a host: a host asked again is counted again. */
+  private val lines = java.util.concurrent.atomic.AtomicInteger()
   /** By host, the classes of the platform that asked first: names of classes only, to find who asks. */
   private val askers = ConcurrentHashMap<String, String>()
   // Held: the log keeps its loggers only while someone does.
@@ -40,6 +42,7 @@ internal object HostsAsked {
     override fun publish(record: LogRecord) {
       val message = record.message ?: return
       val host = hostOf(message)?.lowercase() ?: return
+      lines.incrementAndGet()
       hosts += host
       askers.computeIfAbsent(host) {
         Throwable().stackTrace.asSequence().map { it.className }
@@ -67,6 +70,9 @@ internal object HostsAsked {
   val installed: Boolean get() = logger != null
 
   fun asked(): List<String> = hosts.sorted()
+
+  /** How many times a host was named since [install]. */
+  fun count(): Int = lines.get()
 
   /** Who asked each host first, by class names. */
   fun askers(): Map<String, String> = askers.toSortedMap()

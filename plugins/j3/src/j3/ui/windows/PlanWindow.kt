@@ -433,6 +433,7 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
       properties = androidx.compose.ui.window.PopupProperties(focusable = true),
       onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) close(); true } else false },
     ) {
+      j3.ui.CloseWhenAppLeft { close() }
       // The list of every select of j3 ([j3.ui.selectLook]).
       val look = j3.ui.selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = JewelTheme.isDark).list
       val list = RoundedCornerShape(look.radius.dp)

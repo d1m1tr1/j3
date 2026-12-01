@@ -269,6 +269,7 @@ internal fun SelectList(
       }
     },
   ) {
+    CloseWhenAppLeft(onClose)
     // The pointer moves the keys' row: one row is filled, never one for the keys and another for the pointer.
     SelectRows(items, selected, at, list, Modifier.widthIn(min = minWidth).focusRequester(focus).focusable(), lineBefore, onPick, onOver = { at = it })
     androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }

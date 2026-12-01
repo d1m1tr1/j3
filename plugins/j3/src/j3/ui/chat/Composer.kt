@@ -961,6 +961,7 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: 
       popupPositionProvider = PickerPosition, onDismissRequest = { close() }, properties = androidx.compose.ui.window.PopupProperties(focusable = true),
       onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) close(); true } else false },
     ) {
+      j3.ui.CloseWhenAppLeft { close() }
       // The popup of every select of j3 ([j3.ui.selectLook]); a menu chip keeps its own shape.
       val look = j3.ui.selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = JewelTheme.isDark).list
       val shape = RoundedCornerShape(look.radius.dp)
@@ -1264,6 +1265,7 @@ private fun PastedTextPopup(attachment: Attachment, model: ChatViewModel, onClos
     alignment = Alignment.BottomStart, onDismissRequest = onClose, properties = androidx.compose.ui.window.PopupProperties(focusable = true),
     onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) onClose(); true } else false },
   ) {
+    j3.ui.CloseWhenAppLeft(onClose)
     val shape = RoundedCornerShape(8.dp)
     Column(
       Modifier.widthIn(min = 320.dp, max = 640.dp).background(colors.panelBackground, shape).border(1.dp, colors.borders.normal, shape).padding(12.dp),

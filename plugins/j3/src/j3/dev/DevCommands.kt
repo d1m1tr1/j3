@@ -103,6 +103,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p9 ")) return@watched p9(project, command.removePrefix("p9 ").trim())
         // The dev commands of phase 10, `p10 <name> …`: each says one line, at its end.
         if (command.startsWith("p10 ")) return@watched p10(project, command.removePrefix("p10 ").trim())
+        // The dev commands of part 12a, `p12 <name> …`: each says one line, at its end.
+        if (command.startsWith("p12 ")) return@watched p12(project, command.removePrefix("p12 ").trim())
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
@@ -6865,6 +6867,31 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p10 $name: $line")
+  }
+
+  /** The dev commands of part 12a: `p12 <name> …`. Each runs in the dev home only and says one line, at its end. */
+  private suspend fun p12(project: Project, command: String) {
+    val name = command.substringBefore(' ')
+    val line = try {
+      if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
+      else when (name) {
+        "popups-deactivate" -> {
+          val thread = withContext(Dispatchers.IO) { ThreadSessions.getInstance().store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Popups") }
+          rememberDevThread(thread.id)
+          delay(900)
+          p12PopupsDeactivate(project, thread.id, J3Paths.home())
+        }
+        "import-hosts" -> p12ImportHosts()
+        else -> "no such command"
+      }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+    }
+    LOG.info("j3 dev p12 $name: $line")
   }
 
   /**

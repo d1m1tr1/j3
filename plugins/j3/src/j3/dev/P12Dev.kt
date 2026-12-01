@@ -1,0 +1,204 @@
+package j3.dev
+
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.wm.WindowManager
+import com.intellij.ui.awt.RelativePoint
+import j3.J3Paths
+import j3.ui.LeaveApp
+import j3.ui.OnLeave
+import j3.ui.PopupKind
+import j3.ui.onLeave
+import j3.ui.stayingAfterLeave
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.awt.Point
+import java.awt.Window
+import java.awt.event.WindowEvent
+import java.awt.image.BufferedImage
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.imageio.ImageIO
+import javax.swing.JLabel
+import javax.swing.JLayeredPane
+import javax.swing.JMenuItem
+import javax.swing.JPopupMenu
+
+/*
+ * The dev commands of part 12a, `p12 <name>`: each runs in the dev home only and says one line, at its end. Counts
+ * and fixture ids only.
+ */
+
+/** Popups of j3 showing now: windows that close when j3 is left. */
+private fun popupsShowing(): List<Window> = Window.getWindows().filter { it.isShowing && onLeave(LeaveApp.kindOf(it)) == OnLeave.CLOSE }
+
+/** The frame with every popup over it, as the screen would show them, at half size. */
+private fun composite(frame: Window): BufferedImage {
+  val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+  val graphics = image.createGraphics()
+  frame.paint(graphics)
+  for (window in popupsShowing()) {
+    val drawn = graphics.create(window.x - frame.x, window.y - frame.y, window.width, window.height)
+    window.paint(drawn)
+    drawn.dispose()
+  }
+  graphics.dispose()
+  val half = BufferedImage(image.width / 2, image.height / 2, BufferedImage.TYPE_INT_RGB)
+  half.createGraphics().apply { drawImage(image, 0, 0, half.width, half.height, null); dispose() }
+  return half
+}
+
+/** Pictures side by side, in rows of [across]. */
+private fun grid(pictures: List<BufferedImage>, across: Int): BufferedImage {
+  val width = pictures.maxOf { it.width }
+  val height = pictures.maxOf { it.height }
+  val rows = (pictures.size + across - 1) / across
+  val image = BufferedImage(width * minOf(across, pictures.size), height * rows, BufferedImage.TYPE_INT_RGB)
+  val graphics = image.createGraphics()
+  pictures.forEachIndexed { index, picture -> graphics.drawImage(picture, (index % across) * width, (index / across) * height, null) }
+  graphics.dispose()
+  return image
+}
+
+/**
+ * `p12 popups-deactivate` (H.1): opens each kind of popup j3 makes, one at a time, sends the frame a deactivation
+ * with no window of j3 taking it (as going to another app does), and counts what stays showing (expected 0) and any
+ * window on top (expected 0). Pictures: each kind open, `p12-popups-open.png`, and after, `p12-popups-left.png`.
+ */
+internal suspend fun p12PopupsDeactivate(project: Project, thread: String?, pictures: Path): String {
+  val frame = withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project) } ?: return "no window"
+  val controller = project.service<j3.ui.ThreadsController>()
+  var composeClosed = false
+  val opened = mutableListOf<String>()
+  val staying = mutableListOf<String>()
+  val before = mutableListOf<BufferedImage>()
+  val after = mutableListOf<BufferedImage>()
+  val kinds: List<Pair<String, () -> (() -> Unit)?>> = listOf(
+    "projectMenu" to {
+      val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.Project") as? com.intellij.openapi.wm.impl.ExpandableComboAction
+      val combo = com.intellij.util.ui.UIUtil.uiTraverser(frame).filter(com.intellij.openapi.wm.impl.ToolbarComboButton::class.java).firstOrNull()
+      val event = com.intellij.openapi.actionSystem.AnActionEvent.createFromDataContext("j3.dev", null, com.intellij.ide.DataManager.getInstance().getDataContext(combo ?: frame))
+      action?.createPopup(event)?.let { popup -> if (combo != null) popup.showUnderneathOf(combo) else popup.showInCenterOf(frame); { popup.cancel() } }
+    },
+    "palette" to { j3.palette.PalettePopup.show(project, ""); null },
+    "swatch" to { j3.ui.labelPopup("Purple") {}.let { it.showCenteredInCurrentWindow(project); { it.cancel() } } },
+    "filter" to { controller.filterPopup().let { it.showCenteredInCurrentWindow(project); { it.cancel() } } },
+    "rowMenu" to { thread?.let { controller.rowMenuPopup(it) }?.let { it.showCenteredInCurrentWindow(project); { it.cancel() } } },
+    "hover" to {
+      JBPopupFactory.getInstance().createComponentPopupBuilder(JLabel("hover"), null).setRequestFocus(false).setFocusable(false).createPopup()
+        .let { it.show(RelativePoint(frame, Point(frame.width / 3, frame.height / 3))); { it.cancel() } }
+    },
+    "tooltip" to {
+      val root = (frame as javax.swing.JFrame).rootPane
+      com.intellij.ide.IdeTooltipManager.getInstance().show(com.intellij.ide.IdeTooltip(root, Point(root.width / 2, root.height / 2), JLabel("tooltip")), true)
+      null
+    },
+    "swingMenu" to {
+      val root = (frame as javax.swing.JFrame).rootPane
+      JPopupMenu().apply { add(JMenuItem("Copy Path")); add(JMenuItem("Reveal")) }.let { it.show(root, root.width / 4, root.height / 4); { it.isVisible = false } }
+    },
+    "comboList" to {
+      val layers = (frame as javax.swing.JFrame).layeredPane
+      val combo = j3.ui.J3ComboBox<String>().apply { model = com.intellij.ui.CollectionComboBoxModel(listOf("Since start", "Last turn", "Uncommitted"), "Since start") }
+      layers.add(combo, JLayeredPane.POPUP_LAYER)
+      combo.setBounds(frame.width / 2, frame.height / 4, 200, 28)
+      combo.showPopup();
+      { combo.hidePopup(); layers.remove(combo); layers.repaint() }
+    },
+    "composeSelect" to {
+      val layers = (frame as javax.swing.JFrame).layeredPane
+      val look = j3.ui.selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = true).list
+      var panel: javax.swing.JComponent? = null
+      panel = j3.ui.j3ComposePanel {
+        val open = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+        if (open.value) j3.ui.SelectList(listOf("Since start", "Last turn", "Uncommitted"), 0, look, 200, onPick = {}, onClose = { open.value = false; composeClosed = true })
+      }
+      layers.add(panel, JLayeredPane.POPUP_LAYER)
+      panel.setBounds(frame.width / 2, frame.height / 2, 220, 40);
+      { layers.remove(panel); layers.repaint() }
+    },
+  )
+  for ((name, open) in kinds) {
+    val undo = withContext(Dispatchers.EDT) { open() }
+    delay(900)
+    val shown = withContext(Dispatchers.EDT) { popupsShowing().size }
+    val composeOpen = name == "composeSelect" && !composeClosed
+    opened += "$name:${if (name == "composeSelect") (if (composeOpen) "open" else "closed") else shown}"
+    withContext(Dispatchers.EDT) { before += composite(frame) }
+    // The deactivation the frame gets when the user goes to another app: no window of j3 takes the focus. Given to
+    // j3's rule as AWT gives it; sent through the focus manager it would be dropped, the frame not being active then.
+    val leavesBefore = LeaveApp.getInstance().leaves
+    withContext(Dispatchers.EDT) { LeaveApp.getInstance().windowEvent(WindowEvent(frame, WindowEvent.WINDOW_DEACTIVATED, null, 0, 0)) }
+    delay(1200)
+    withContext(Dispatchers.EDT) {
+      after += composite(frame)
+      val left = stayingAfterLeave(LeaveApp.getInstance().seen())
+      if (left.isNotEmpty()) staying += "$name:$left"
+      if (LeaveApp.getInstance().leaves == leavesBefore) staying += "$name:notLeft"
+      if (name == "composeSelect" && !composeClosed) staying += "composeSelect:open"
+      undo?.invoke()
+      // Whatever a kind left behind is closed before the next one opens.
+      for (window in popupsShowing()) window.isVisible = false
+    }
+    delay(300)
+  }
+  withContext(Dispatchers.IO) {
+    ImageIO.write(grid(before, 4), "png", pictures.resolve("p12-popups-open.png").toFile())
+    ImageIO.write(grid(after, 4), "png", pictures.resolve("p12-popups-left.png").toFile())
+  }
+  val onTop = withContext(Dispatchers.EDT) { Window.getWindows().count { it.isAlwaysOnTop } }
+  return "kinds=${kinds.size} opened=$opened staying=${staying.size}$staying onTop=$onTop leaves=${LeaveApp.getInstance().leaves} " +
+         "pictures=p12-popups-open.png,p12-popups-left.png"
+}
+
+/**
+ * `p12 import-hosts` (B.3): runs the platform's plugin part of the first-start settings migration on two made-up
+ * plugins (one that fits this build, one that does not) in a folder of the dev home, and says which hosts the
+ * process asked meanwhile (expected none with the marketplace off). The folder is removed at the end.
+ */
+internal suspend fun p12ImportHosts(): String = withContext(Dispatchers.IO) {
+  val marketplace = j3.settings.J3SettingsService.getInstance().loadedValues().pluginMarketplace
+  val root = J3Paths.home().resolve("p12-import")
+  root.toFile().deleteRecursively()
+  val oldPlugins = root.resolve("old/plugins")
+  fun plugin(id: String, untilBuild: String?) {
+    val jar = oldPlugins.resolve(id).resolve("lib").resolve("$id.jar")
+    Files.createDirectories(jar.parent)
+    java.util.zip.ZipOutputStream(Files.newOutputStream(jar)).use { zip ->
+      zip.putNextEntry(java.util.zip.ZipEntry("META-INF/plugin.xml"))
+      val until = untilBuild?.let { " until-build=\"$it\"" }.orEmpty()
+      zip.write("<idea-plugin><id>$id</id><name>$id</name><version>1.0</version><vendor>j3 dev</vendor><idea-version since-build=\"1.0\"$until/></idea-plugin>".toByteArray())
+      zip.closeEntry()
+    }
+  }
+  plugin("j3.dev.fits", null)
+  plugin("j3.dev.old", "2.0")
+  val oldConfig = Files.createDirectories(root.resolve("old/config"))
+  val newPlugins = Files.createDirectories(root.resolve("new/plugins"))
+  val newConfig = Files.createDirectories(root.resolve("new/config"))
+  val asked = HostsAsked.asked().toSet()
+  val count = HostsAsked.count()
+  val helper = Class.forName("com.intellij.openapi.application.ConfigImportHelper")
+  val optionsClass = Class.forName("com.intellij.ide.ConfigImportOptions")
+  val options = optionsClass.getConstructor(com.intellij.openapi.diagnostic.Logger::class.java).newInstance(com.intellij.openapi.diagnostic.Logger.getInstance("j3.dev.import"))
+  optionsClass.getField("headless").setBoolean(options, true)
+  val method = helper.getMethod("migratePlugins", Path::class.java, Path::class.java, Path::class.java, Path::class.java, optionsClass, Set::class.java)
+  val started = System.currentTimeMillis()
+  val failed = try {
+    method.invoke(null, oldPlugins, oldConfig, newPlugins, newConfig, options, emptySet<Any>())
+    null
+  }
+  catch (e: java.lang.reflect.InvocationTargetException) {
+    e.targetException.javaClass.simpleName
+  }
+  val took = System.currentTimeMillis() - started
+  delay(1500)
+  val during = HostsAsked.asked().filter { it !in asked }
+  val linesDuring = HostsAsked.count() - count
+  val migrated = Files.list(newPlugins).use { it.count() }
+  root.toFile().deleteRecursively()
+  "recorder=${HostsAsked.installed} marketplace=$marketplace hostsDuringImport=${during.size}$during askedDuringImport=$linesDuring migrated=$migrated failed=$failed tookMs=$took"
+}
