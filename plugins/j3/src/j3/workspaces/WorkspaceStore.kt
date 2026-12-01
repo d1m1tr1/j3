@@ -52,6 +52,9 @@ class WorkspaceStore(
   private val lock = LOCK
   private val workspaces: Path = home.resolve("workspaces")
 
+  /** Where the home really was when the store was made: a delete starts from there, so a home swapped for a link later leads nowhere else. */
+  private val realHome: Path? = runCatching { home.toRealPath() }.getOrNull()
+
   /** Every workspace: Default first, then the others by name. */
   fun list(): List<Workspace> = synchronized(lock) {
     val others = entries().mapNotNull { (read(it.resolve(RECORD), it.fileName.toString()) as? Read.Ok)?.workspace }
@@ -147,18 +150,28 @@ class WorkspaceStore(
 
   /**
    * Removes `workspaces/<id>` with what is in it, each folder opened from the one above it without following a link,
-   * so a folder swapped for a link after the checks is not walked through. False, with nothing removed, where the
+   * from the root down through the real home taken when the store was made, so a folder swapped for a link after the
+   * checks is not walked through. False, with nothing removed, where the
    * JDK's own file system or its stepwise folders are not there, or `workspaces/` or the folder is no longer a folder;
    * false too when an error stops it part way, with what was removed by then gone.
    */
   private fun removeTree(id: String): Boolean {
-    val system = j3.code.ownFileSystem(path = home.toAbsolutePath().toString()) ?: return false
+    val start = realHome ?: return false
+    val system = j3.code.ownFileSystem(path = start.toString()) ?: return false
+    val names = start.map { it.toString() } + "workspaces"
     return try {
-      Files.newDirectoryStream(system.getPath(home.toAbsolutePath().toString())).use { top ->
-        val homeStream = top as? SecureDirectoryStream<Path> ?: return false
-        homeStream.newDirectoryStream(system.getPath("workspaces"), LinkOption.NOFOLLOW_LINKS).use { all ->
-          removeIn(all, system.getPath(id))
+      var opened: java.nio.file.DirectoryStream<Path> = Files.newDirectoryStream(system.getPath(start.root.toString()))
+      try {
+        for (name in names) {
+          val at = opened as? SecureDirectoryStream<Path> ?: return false
+          val next = at.newDirectoryStream(system.getPath(name), LinkOption.NOFOLLOW_LINKS)
+          opened.close()
+          opened = next
         }
+        removeIn(opened as? SecureDirectoryStream<Path> ?: return false, system.getPath(id))
+      }
+      finally {
+        opened.close()
       }
       true
     }
@@ -257,9 +270,9 @@ class WorkspaceStore(
     if (!written.isAbsolute) return null
     val normal = written.normalize()
     if (inside(normal, home.toAbsolutePath().normalize())) return null
-    val realHome = runCatching { home.toRealPath() }.getOrNull()
+    val homeNow = runCatching { home.toRealPath() }.getOrNull()
     val real = realOf(normal)
-    if (realHome != null && real != null && inside(real, realHome)) return null
+    if (homeNow != null && real != null && inside(real, homeNow)) return null
     return samePlace(normal.toString())
   }
 

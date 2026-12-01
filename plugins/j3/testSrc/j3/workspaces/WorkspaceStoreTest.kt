@@ -292,6 +292,28 @@ class WorkspaceStoreTest {
   }
 
   @Test
+  fun `a home swapped for a link after the store was made takes nothing outside on delete`() = withTempHome { home ->
+    val outside = Files.createTempDirectory("j3-outside")
+    val moved = home.resolveSibling(home.fileName.toString() + "-moved")
+    try {
+      val store = WorkspaceStore(home)
+      store.create("Home")
+      Files.createDirectories(outside.resolve("workspaces/home"))
+      Files.writeString(outside.resolve("workspaces/home/workspace.json"), """{"id":"home","name":"Home","projects":[]}""")
+      Files.move(home, moved)
+      Files.createSymbolicLink(home, outside)
+      assertFalse(store.delete("home"))
+      assertTrue(Files.exists(outside.resolve("workspaces/home/workspace.json")))
+    }
+    finally {
+      if (Files.isSymbolicLink(home)) Files.delete(home)
+      if (Files.exists(moved)) Files.move(moved, home)
+      for (name in listOf("workspaces/home/workspace.json", "workspaces/home", "workspaces")) Files.deleteIfExists(outside.resolve(name))
+      Files.deleteIfExists(outside)
+    }
+  }
+
+  @Test
   fun `delete of Default is refused`() = withTempHome { home ->
     projectsFile(home, "/x/alpha")
     val store = WorkspaceStore(home)
