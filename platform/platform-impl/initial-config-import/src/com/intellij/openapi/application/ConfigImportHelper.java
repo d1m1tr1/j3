@@ -1041,7 +1041,7 @@ public final class ConfigImportHelper {
 
     pluginsToDownload.removeIf(filter);
     if (!pluginsToDownload.isEmpty()) {
-      downloadUpdatesForPlugins(newPluginsDir, options, pluginsToDownload, brokenPluginVersions);
+      if (j3MarketplaceOn(options)) downloadUpdatesForPlugins(newPluginsDir, options, pluginsToDownload, brokenPluginVersions);
 
       // migrating plugins for which we weren't able to download updates
       migratePlugins(newPluginsDir, pluginsToDownload, log);
@@ -1315,12 +1315,31 @@ public final class ConfigImportHelper {
     }
   }
 
+  /// j3: the plugin host is asked only when the user turned on j3's marketplace switch (`"pluginMarketplace": true` in
+  /// `settings.json` of the j3 home: the `j3.home` property, else `~/.j3`). The file is only read. Without it, as at a
+  /// first start, the switch is off. Plugins that would have been updated are migrated as they are.
+  private static boolean j3MarketplaceOn(ConfigImportOptions options) {
+    var home = System.getProperty("j3.home");
+    var settings = (home == null || home.isBlank() ? Path.of(System.getProperty("user.home"), ".j3") : Path.of(home)).resolve("settings.json");
+    try {
+      var on = Files.isRegularFile(settings) && Files.size(settings) <= 1_048_576 &&
+               java.util.regex.Pattern.compile("\"pluginMarketplace\"\\s*:\\s*true\\b").matcher(Files.readString(settings)).find();
+      if (!on) options.log.info("j3: the plugin host is not asked: the marketplace is off");
+      return on;
+    }
+    catch (IOException | RuntimeException e) {
+      options.log.info("j3: the plugin host is not asked: the settings could not be read");
+      return false;
+    }
+  }
+
   private static @Nullable Map<PluginId, IdeCompatibleUpdate> fetchPluginUpdatesFromMarketplace(
     ConfigImportOptions options, Set<PluginId> pluginIds
   ) {
     if (testLastCompatiblePluginUpdatesFetcher != null) {
       return testLastCompatiblePluginUpdatesFetcher.apply(pluginIds);
     }
+    if (!j3MarketplaceOn(options)) return null;
 
     try {
       var start = System.nanoTime();
@@ -1356,6 +1375,7 @@ public final class ConfigImportHelper {
     if (testBrokenPluginsFetcherStub != null) {
       return testBrokenPluginsFetcherStub.apply(newConfigDir);
     }
+    if (!j3MarketplaceOn(options)) return null;
 
     try {
       var buildNumber = options.compatibleBuildNumber != null ? options.compatibleBuildNumber : ApplicationInfoImpl.getShadowInstance().getBuild();
