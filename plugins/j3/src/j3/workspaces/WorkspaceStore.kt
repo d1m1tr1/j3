@@ -58,8 +58,17 @@ class WorkspaceStore(
   private val lock = LOCK
   private val workspaces: Path = home.resolve("workspaces")
 
-  /** Where the home really was when the store was made: a delete starts from there, so a home swapped for a link later leads nowhere else. */
-  private val realHome: Path? = runCatching { home.toRealPath() }.getOrNull()
+  /** Where the home really is, taken once at the first delete or write after the home exists and kept from then on. */
+  @Volatile
+  private var takenHome: Path? = null
+
+  /**
+   * [takenHome], taken now when it was not yet and the home is there: a delete starts from it, so a home swapped for a
+   * link later leads nowhere else. Never taken again once taken.
+   */
+  private fun realHome(): Path? = synchronized(lock) {
+    takenHome ?: runCatching { home.toRealPath() }.getOrNull()?.also { takenHome = it }
+  }
 
   /** Every workspace: Default first, then the others by name. */
   fun list(): List<Workspace> = synchronized(lock) {
@@ -183,7 +192,7 @@ class WorkspaceStore(
    * false too when an error stops it part way, with what was removed by then gone.
    */
   private fun removeTree(id: String): Boolean {
-    val start = realHome ?: return false
+    val start = realHome() ?: return false
     val system = j3.code.ownFileSystem(path = start.toString()) ?: return false
     val names = start.map { it.toString() } + "workspaces"
     return try {
@@ -270,10 +279,16 @@ class WorkspaceStore(
   private fun write(file: Path, workspace: Workspace): Boolean =
     writeText(file, FORMAT.encodeToString(Record.serializer(), Record(workspace.id, workspace.name, workspace.projects, workspace.lastUsed)))
 
-  /** Writes [text] whole to [file] through a temporary file and an atomic move, readable by the user alone; false when it is over 1 MB. */
+  /**
+   * Writes [text] whole to [file] through a temporary file and an atomic move, readable by the user alone; false when
+   * it is over 1 MB. A `workspaces/` swapped for a link between the check here and the move can put this small file
+   * into the link's target: left so, as a write takes nothing away and whoever can swap folders in j3's own home can
+   * write there anyway.
+   */
   private fun writeText(file: Path, text: String): Boolean {
     if (text.toByteArray(Charsets.UTF_8).size > RECORD_MAX) return false
     if (Files.isSymbolicLink(workspaces)) return false
+    realHome()
     Files.createDirectories(file.parent)
     val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
     try {

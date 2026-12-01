@@ -291,6 +291,16 @@ class WorkspaceStoreTest {
   }
 
   @Test
+  fun `a store made before its home exists deletes once the home is there`() = withTempHome { parent ->
+    val home = parent.resolve("later")
+    val store = WorkspaceStore(home)
+    Files.createDirectories(home)
+    val id = store.create("Home").id
+    assertTrue(store.delete(id))
+    assertFalse(Files.exists(home.resolve("workspaces/home")))
+  }
+
+  @Test
   fun `delete of Default is refused`() = withTempHome { home ->
     projectsFile(home, "/x/alpha")
     val store = WorkspaceStore(home)
