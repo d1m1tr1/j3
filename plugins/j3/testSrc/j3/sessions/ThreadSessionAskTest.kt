@@ -9,6 +9,7 @@ import j3.ui.chat.ChatViewModel
 import j3.ui.chat.loaded
 import j3.withTempHome
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -17,6 +18,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class ThreadSessionAskTest {
   private class Side(val id: String, val session: ThreadSession, val sent: MutableList<String>)
+
+  private suspend fun ChatViewModel.await(what: (j3.ui.chat.ChatState) -> Boolean): j3.ui.chat.ChatState = kotlinx.coroutines.withTimeout(10_000) { state.first(what) }
 
   private fun side(store: ThreadStore, background: CoroutineScope, title: String): Side {
     val id = store.create("/tmp/p", AgentDefinitions.replay.id, null, title).id
@@ -38,7 +41,7 @@ class ThreadSessionAskTest {
       asker.session.send("markdown")
       other.session.send("markdown")
       val askerSent = asker.sent.size
-      val ask = ThreadQuote("q1", asker.id, "Fix paste", 1, "Do the routes still name the old links?", ask = true)
+      val ask = ThreadQuote("q1", asker.id, "Fix paste", 1, "Do the routes still name the old links?", ask = true, fromProject = "/tmp/p")
       other.session.send(Message("markdown", quotes = listOf(ask)))
       // The turn ended: its answer stands in the asking thread as an offer. The asking thread's agent heard nothing.
       val offer = offers(store, asker.id).single()
@@ -53,7 +56,7 @@ class ThreadSessionAskTest {
       // `Send answer back` puts the answer into the asking thread's box, unsent, and the offer is used: once.
       val model = ChatViewModel(asker.id, store, asker.session, "Replay", AgentDefinitions.replay.modes, background, quotes = boxes).loaded()
       assertTrue(model.settleOffer("offer-q1", used = true))
-      assertEquals(listOf(ThreadQuote("answer-offer-q1", other.id, offer.fromTitle, 2, answer)), boxes.of(asker.id))
+      assertEquals(listOf(ThreadQuote("answer-offer-q1", other.id, offer.fromTitle, 2, answer, fromProject = "/tmp/p")), boxes.of(asker.id))
       assertEquals(OFFER_USED, offers(store, asker.id).single().state)
       assertEquals(askerSent, asker.sent.size)
       assertFalse(model.settleOffer("offer-q1", used = true))
@@ -73,7 +76,7 @@ class ThreadSessionAskTest {
       val asker = side(store, background, "Fix paste")
       val other = side(store, background, "Tidy routes")
       asker.session.send("markdown")
-      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q1", asker.id, "Fix paste", 1, "a question", ask = true))))
+      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q1", asker.id, "Fix paste", 1, "a question", ask = true, fromProject = "/tmp/p"))))
       val model = ChatViewModel(asker.id, store, asker.session, "Replay", AgentDefinitions.replay.modes, background, quotes = boxes).loaded()
       assertTrue(model.settleOffer("offer-q1", used = false))
       assertEquals(OFFER_DISMISSED, offers(store, asker.id).single().state)
@@ -83,8 +86,47 @@ class ThreadSessionAskTest {
       // The thread that asked is gone: the turn ends as any other, and nothing is written anywhere.
       val gone = side(store, background, "Gone")
       store.delete(gone.id)
-      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q9", gone.id, "Gone", 1, "a question", ask = true))))
+      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q9", gone.id, "Gone", 1, "a question", ask = true, fromProject = "/tmp/p"))))
       assertEquals(j3.threads.ThreadState.IDLE, store.get(other.id)?.state)
+    }
+  }
+
+  // --- Task Z.6 ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `an offer whose use cannot be written stays offered, with no block in the box, and can be used when the disk takes it`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val boxes = ThreadQuotes()
+      val asker = side(store, background, "Fix paste")
+      val other = side(store, background, "Tidy routes")
+      asker.session.send("markdown")
+      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q1", asker.id, "Fix paste", 1, "a question", ask = true, fromProject = "/tmp/p"))))
+      val model = ChatViewModel(asker.id, store, asker.session, "Replay", AgentDefinitions.replay.modes, background, quotes = boxes).loaded()
+      // The log of the thread cannot be written.
+      val log = j3.J3Paths.threads().resolve(asker.id).resolve("transcript.jsonl")
+      val perms = java.nio.file.Files.getPosixFilePermissions(log)
+      java.nio.file.Files.setPosixFilePermissions(log, setOf(java.nio.file.attribute.PosixFilePermission.OWNER_READ))
+      try {
+        assertEquals(OfferSettled.NOT_SAVED, settleOfferSaid(store, boxes, asker.id, "offer-q1", used = true))
+        // Open as it was, here and for whoever reads the thread: nothing is half settled.
+        assertEquals(listOf(OFFER_OFFERED), offers(store, asker.id).map { it.state })
+        assertEquals(emptyList<ThreadQuote>(), boxes.of(asker.id))
+        // The press in the tab says so on the card.
+        model.sendAnswerBack("offer-q1").join()
+        assertEquals(setOf("offer-q1"), model.await { it.offersNotSaved.isNotEmpty() }.offersNotSaved)
+        assertEquals("Could not be saved; try again", OFFER_NOT_SAVED)
+        assertEquals(emptyList<ThreadQuote>(), boxes.of(asker.id))
+      }
+      finally {
+        java.nio.file.Files.setPosixFilePermissions(log, perms)
+      }
+      // The disk takes it again: the next press uses the offer, and the line of the card goes.
+      model.sendAnswerBack("offer-q1").join()
+      assertEquals(listOf(OFFER_USED), offers(store, asker.id).map { it.state })
+      assertEquals(listOf("answer-offer-q1"), boxes.of(asker.id).map { it.id })
+      assertEquals(emptySet<String>(), model.await { it.offersNotSaved.isEmpty() }.offersNotSaved)
+      assertEquals(listOf(OFFER_USED), ThreadStore().transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().map { it.state })
     }
   }
 
@@ -99,11 +141,11 @@ class ThreadSessionAskTest {
       asker.session.send("markdown")
       // The thread that answers was given another project after the question was put into its box.
       store.update(other.id) { it.copy(projectPath = "/tmp/elsewhere") }
-      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q1", asker.id, "Fix paste", 1, "a question", ask = true))))
+      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q1", asker.id, "Fix paste", 1, "a question", ask = true, fromProject = "/tmp/p"))))
       assertEquals(emptyList<TranscriptItem.AnswerOffer>(), offers(store, asker.id))
       // In the same project: offered, and read back by a store that starts anew, as after a crash.
       store.update(other.id) { it.copy(projectPath = "/tmp/p") }
-      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q2", asker.id, "Fix paste", 1, "a question", ask = true))))
+      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q2", asker.id, "Fix paste", 1, "a question", ask = true, fromProject = "/tmp/p"))))
       assertEquals(listOf(OFFER_OFFERED), ThreadStore().transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().map { it.state })
       assertTrue(settleOffer(store, ThreadQuotes(), asker.id, "offer-q2", used = false))
       assertEquals(listOf(OFFER_DISMISSED), ThreadStore().transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().map { it.state })

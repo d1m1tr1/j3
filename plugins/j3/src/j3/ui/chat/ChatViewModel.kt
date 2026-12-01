@@ -137,6 +137,10 @@ data class ChatState(
   val pinned: List<j3.sessions.SelectionPayload> = emptyList(),
   /** The pieces of other threads that wait in the box, as quoted blocks: they go with the next message, on the user's send. */
   val quotes: List<j3.sessions.ThreadQuote> = emptyList(),
+  /** What the box says about blocks that were taken out of it at a send; null for nothing. */
+  val quotesNote: String? = null,
+  /** The offers of answers whose use could not be written: their cards say so ([j3.sessions.OFFER_NOT_SAVED]). */
+  val offersNotSaved: Set<String> = emptySet(),
   /** The card that hands over the conversation of another thread of the project; null when there is none to offer. */
   val continueCard: StartCard? = null,
   /** The thread [continueCard] is about. */
@@ -327,7 +331,8 @@ class ChatViewModel(
     // The message says which card and which run it carries: it may wait in a queue, and leave it unsent.
     // Once it is handed to the session, the session says when it is dropped, and the card is restored there and nowhere else.
     var handed = false
-    if (pressed(j3.threads.runResultMessage(result.command, result.folder, result.exit, result.tail), emptyList(), steer = false, runCard = j3.threads.RunRef(key, result.run), onHanded = { handed = true })) return true
+    // A send of j3's making, after a press on the card: it takes the result, and no quoted block of the box.
+    if (pressed(j3.threads.runResultMessage(result.command, result.folder, result.exit, result.tail), emptyList(), steer = false, runCard = j3.threads.RunRef(key, result.run), onHanded = { handed = true }, fromBox = false)) return true
     // The message did not get as far as the session: the result is there to send again.
     if (!handed) runCards.apply(threadId, key, j3.threads.RunEvent.NotSent(result.exit, result.tail))
     return false
@@ -765,8 +770,12 @@ class ChatViewModel(
    */
   fun steer(text: String, attachments: List<Attachment> = emptyList()): Boolean = pressed(text, attachments, steer = true)
 
-  private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments)), runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {}): Boolean =
-    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded)) {
+  private fun pressed(
+    text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments)), runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {},
+    /** The message box's own send: only that takes the quoted blocks that wait in the box. */
+    fromBox: Boolean = true,
+  ): Boolean =
+    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox)) {
       Passed.SENT -> true
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words. Until it does, the box
@@ -802,7 +811,11 @@ class ChatViewModel(
    * Passes the writing [seen] of the prompt through the [gate]. [byItself] is a start nobody pressed for. [admit] is
    * asked in the gate, before anything is handed over.
    */
-  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long, byItself: Boolean, runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {}, admit: () -> Boolean = { true }): Passed {
+  private fun deliver(
+    text: String, attachments: List<Attachment>, steer: Boolean, seen: Long, byItself: Boolean, runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {}, admit: () -> Boolean = { true },
+    /** False for a send that is not the box's own (the result of a card): the quoted blocks stay in the box. A start nobody pressed for ([byItself]) takes none either. */
+    fromBox: Boolean = true,
+  ): Passed {
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return Passed.NOTHING
     // A thread whose agent is gone takes no message: nobody would answer.
@@ -832,7 +845,7 @@ class ChatViewModel(
         else if (steer) {
           handed = true
           if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
-          if (j3.sessions.takesSelection(text)) quoted.set(quotes.take(threadId))
+          if (fromBox && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
@@ -847,7 +860,7 @@ class ChatViewModel(
           // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
           if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           // A start nobody pressed for takes no quoted block either: a block goes on the user's own send.
-          if (!byItself && j3.sessions.takesSelection(text)) quoted.set(quotes.take(threadId))
+          if (fromBox && !byItself && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
           handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get()) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
@@ -878,7 +891,25 @@ class ChatViewModel(
 
   fun dismissOffer(key: String): Job = scope.launch(Dispatchers.IO) { settleOffer(key, used = false) }
 
-  internal fun settleOffer(key: String, used: Boolean): Boolean = j3.sessions.settleOffer(store, quotes, threadId, key, used)
+  internal fun settleOffer(key: String, used: Boolean): Boolean {
+    val said = j3.sessions.settleOfferSaid(store, quotes, threadId, key, used)
+    // The card says that its press was not written, until a press is.
+    val changed = if (said == j3.sessions.OfferSettled.NOT_SAVED) offersNotSaved.add(key) else offersNotSaved.remove(key)
+    if (changed) refresh()
+    return said == j3.sessions.OfferSettled.DONE
+  }
+
+  /** The offers whose last press could not be written. */
+  private val offersNotSaved: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+  /**
+   * The quoted blocks of the box, for a message that leaves now: those made in the project this thread is of at
+   * this moment. One of another project is taken out, and the box says so ([j3.sessions.QUOTE_OTHER_PROJECT]).
+   */
+  private fun takeQuotes(): List<j3.sessions.ThreadQuote> {
+    val project = store.get(threadId)?.projectPath
+    return quotes.take(threadId) { project != null && j3.sessions.ofSameProject(it.fromProject, project) }
+  }
 
   /** The press of `×` on a quoted block of the box: it goes with no message. */
   fun removeQuote(id: String) = quotes.remove(threadId, id)
@@ -900,7 +931,7 @@ class ChatViewModel(
     val turn = itemKey?.let { j3.sessions.turnOfItem(visibleItems(store.peekTranscript(threadId)), it) } ?: 0
     return quotes.add(target, j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), threadId, from.title, turn, 
                                                     // One more than goes: the cut is made where it is said, with its sign, and never through a character.
-                                                    text.take(j3.sessions.QUOTE_MAX_CHARS + 2), ask))
+                                                    text.take(j3.sessions.QUOTE_MAX_CHARS + 2), ask, fromProject = from.projectPath))
   }
 
   /** Says in the thread which pins did not go with the message, by the names of their files: their file is another one by now. */
@@ -1924,7 +1955,7 @@ class ChatViewModel(
       // Of the folder the thread works in now: what was selected in another, before the thread was moved, is not its.
       selection = if (thread == null) null else selections.shown(threadId, thread.workDir),
       pinned = if (thread == null) emptyList() else selections.pinned(threadId, thread.workDir),
-      quotes = quotes.of(threadId),
+      quotes = quotes.of(threadId), quotesNote = quotes.note(threadId), offersNotSaved = offersNotSaved.toSet(),
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },

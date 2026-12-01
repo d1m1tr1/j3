@@ -60,7 +60,14 @@ fun offerOutcome(offer: TranscriptItem.AnswerOffer): String? {
 }
 
 /** The quoted block that `Send answer back` puts into the box of the thread that asked. */
-fun answerQuote(offer: TranscriptItem.AnswerOffer): ThreadQuote = ThreadQuote("answer-${offer.key}", offer.fromThread, offer.fromTitle, offer.turn, offer.answer)
+fun answerQuote(offer: TranscriptItem.AnswerOffer, project: String? = null): ThreadQuote =
+  ThreadQuote("answer-${offer.key}", offer.fromThread, offer.fromTitle, offer.turn, offer.answer, fromProject = project)
+
+/** What the card of an offer says when its use could not be written. */
+const val OFFER_NOT_SAVED = "Could not be saved; try again"
+
+/** How a press on an offer ended. */
+enum class OfferSettled { DONE, NOT_OPEN, BOX_FULL, NOT_SAVED }
 
 private val offerLock = Any()
 
@@ -70,11 +77,31 @@ private val offerLock = Any()
  * offer that is still open is settled, and only once; false otherwise, and when the box takes no more blocks.
  * Writes the thread's log: not for the UI thread.
  */
-fun settleOffer(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadId: String, key: String, used: Boolean): Boolean = synchronized(offerLock) {
-  val offer = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.AnswerOffer ?: return false
-  if (offer.state != OFFER_OFFERED) return false
+fun settleOffer(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadId: String, key: String, used: Boolean): Boolean =
+  settleOfferSaid(store, quotes, threadId, key, used) == OfferSettled.DONE
+
+/**
+ * [settleOffer], with how it ended. An offer is used only when its block is in the box and its use is on the disk:
+ * what waits to be written of the thread is written first, so that a disk that takes nothing is found before
+ * anything is changed; then the block goes into the box, and the offer is written as used. When that is not
+ * written ([OfferSettled.NOT_SAVED]) the offer is open as it was, in memory as on the disk, its block is in no
+ * box, and nothing of it is written later: the user presses again.
+ */
+fun settleOfferSaid(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadId: String, key: String, used: Boolean): OfferSettled = synchronized(offerLock) {
+  val offer = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.AnswerOffer ?: return OfferSettled.NOT_OPEN
+  if (offer.state != OFFER_OFFERED) return OfferSettled.NOT_OPEN
+  try {
+    store.flush(threadId)
+  }
+  catch (e: kotlinx.coroutines.CancellationException) { throw e }
+  catch (_: Exception) {
+    return OfferSettled.NOT_SAVED
+  }
+  // The answer is of the project of the thread that gave it, as that thread is now; of this thread's when that one is gone:
+  // an offer is made only to a thread of the same project. Asked again when the block is sent.
+  val block = answerQuote(offer, store.get(offer.fromThread)?.projectPath ?: store.get(threadId)?.projectPath)
   // The block first: an offer is not called used while its answer is in no box.
-  if (used && !quotes.add(threadId, answerQuote(offer))) return false
+  if (used && !quotes.add(threadId, block)) return OfferSettled.BOX_FULL
   try {
     store.append(threadId, offer.copy(state = if (used) OFFER_USED else OFFER_DISMISSED))
     // On the disk now: an offer that was settled is not open again after the app went down.
@@ -82,9 +109,11 @@ fun settleOffer(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadId: S
   }
   catch (e: kotlinx.coroutines.CancellationException) { throw e }
   catch (_: Exception) {
-    // Not written: the offer is open as it was, and its answer is in no box.
-    if (used) quotes.remove(threadId, answerQuote(offer).id)
-    return false
+    // Not written: the offer is open as it was, also for who reads the thread now, and what waits to be written
+    // of it is the open offer. Its answer is in no box.
+    try { store.append(threadId, offer) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+    if (used) quotes.remove(threadId, block.id)
+    return OfferSettled.NOT_SAVED
   }
-  true
+  OfferSettled.DONE
 }

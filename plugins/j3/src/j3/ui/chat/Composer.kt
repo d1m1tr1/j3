@@ -698,6 +698,8 @@ fun Composer(
       for (quote in state.quotes) QuotedBlock(quote) { model.removeQuote(quote.id) }
       Text(QUOTE_NOTE, color = colors.text.info, fontSize = 12.sp, modifier = Modifier.align(Alignment.End))
     }
+    // A block that was taken out at the send: said here, where it stood, until the box is used again.
+    state.quotesNote?.let { Text(it, color = colors.text.info, fontSize = 12.sp) }
     if (attachments.isNotEmpty() || state.selection != null || state.pinned.isNotEmpty()) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // What is selected in a file, left of what is attached: those that were pinned, then the live one, as they go.

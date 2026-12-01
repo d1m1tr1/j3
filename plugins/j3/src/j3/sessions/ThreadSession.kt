@@ -133,6 +133,8 @@ class ThreadSession(
   private val folders: j3.worktrees.AgentFolders = j3.worktrees.AgentFolders(),
   /** Where what the agent lists at its start is kept, for the picker of a thread that has not started. */
   private val knownModels: j3.agents.KnownModels? = null,
+  /** The message boxes of the threads: told when a quoted block was taken out of a message at its send. */
+  private val quoteBoxes: ThreadQuotes = ThreadQuotes.shared,
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -460,6 +462,10 @@ class ThreadSession(
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
   fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
+    if (onlyOtherProjects(message)) {
+      onDropped()
+      return null
+    }
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes)
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
@@ -519,6 +525,7 @@ class ThreadSession(
 
   suspend fun send(message: Message, onAccepted: () -> Unit = {}) {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return
+    if (onlyOtherProjects(message)) return
     val token = synchronized(gate) {
       check(!retired) { "The thread is being deleted." }
       check(!workerActive) { "A turn is already running." }
@@ -559,7 +566,7 @@ class ThreadSession(
   fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return@launch
     // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
-    if (synchronized(gate) { retired } || !takesMessage(store.get(threadId))) {
+    if (synchronized(gate) { retired } || !takesMessage(store.get(threadId)) || onlyOtherProjects(message)) {
       onDropped()
       return@launch
     }
@@ -2292,8 +2299,18 @@ class ThreadSession(
 
   /** The pieces of other threads that go with a message of [text]: none with a command of the agent, which must stand at the start. */
   private fun quotesOf(text: String, quotes: List<ThreadQuote>): List<ThreadQuote> {
-    return if (takesSelection(text)) quotes else emptyList()
+    if (quotes.isEmpty() || !takesSelection(text)) return emptyList()
+    // Asked as the message is sent, whichever way it is sent: a block of another project than the thread is of now
+    // never goes, and the box says that it was taken out. Counts only: no word of the block is said anywhere.
+    val project = store.get(threadId)?.projectPath ?: return emptyList()
+    val (own, other) = quotesOfProject(quotes, project)
+    if (other.isNotEmpty()) quoteBoxes.dropped(threadId, other.map { it.id }, QUOTE_OTHER_PROJECT)
+    return own
   }
+
+  /** A message that was only quoted blocks, none of which goes ([quotesOf]): there is nothing to send. */
+  private fun onlyOtherProjects(message: Message): Boolean =
+    message.quotes.isNotEmpty() && message.text.isBlank() && message.attachments.isEmpty() && quotesOf(message.text, message.quotes).isEmpty()
 
   /**
    * Writes the lines that link this thread and each thread a piece of [quotes] came from, once the message [key] of

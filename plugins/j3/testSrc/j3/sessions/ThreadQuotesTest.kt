@@ -110,6 +110,54 @@ class ThreadQuotesTest {
     assertEquals(emptyList<ThreadQuote>(), full.of("t"))
   }
 
+  // --- Task Z.1 ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `a block is of the project it was made in, and one that does not say where it is from goes nowhere`() {
+    val scratch = { path: String -> path.startsWith("/scratch") }
+    assertTrue(ofSameProject("/p/sintick", "/p/sintick/", scratch))
+    assertFalse(ofSameProject("/p/sintick", "/p/other", scratch))
+    assertFalse(ofSameProject("/p/sintick", "/p/sintick-2", scratch))
+    assertFalse(ofSameProject(null, "/p/sintick", scratch))
+    assertFalse(ofSameProject(null, "/scratch/1", scratch))
+    // With no project: only to a thread with none.
+    assertTrue(ofSameProject("/scratch/1", "/scratch/2", scratch))
+    assertFalse(ofSameProject("/scratch/1", "/p/sintick", scratch))
+    assertFalse(ofSameProject("/p/sintick", "/scratch/1", scratch))
+    val own = ThreadQuote("q1", "a", "Fix paste", 3, "first", fromProject = "/p/sintick")
+    val other = ThreadQuote("q2", "b", "Other", 1, "second", fromProject = "/p/other")
+    val unsaid = ThreadQuote("q3", "c", "Unsaid", 1, "third")
+    assertEquals(listOf(own) to listOf(other, unsaid), quotesOfProject(listOf(own, other, unsaid), "/p/sintick", scratch))
+  }
+
+  @Test
+  fun `a block that is taken out at the send is said in the box, and is in no box again`() {
+    val boxes = ThreadQuotes()
+    val own = ThreadQuote("q1", "a", "Fix paste", 3, "first", fromProject = "/p/a")
+    val other = ThreadQuote("q2", "b", "Other", 1, "second", fromProject = "/p/b")
+    boxes.add("t", own)
+    boxes.add("t", other)
+    assertEquals(null, boxes.note("t"))
+    assertEquals(listOf(own), boxes.take("t") { it.fromProject == "/p/a" })
+    assertEquals("The quoted text was from another project and was removed", boxes.note("t"))
+    assertEquals(emptyList<ThreadQuote>(), boxes.of("t"))
+    // The message did not go after all: what was its own is back, and what was taken out is not.
+    boxes.giveBack("t", listOf(own, other))
+    assertEquals(listOf(own), boxes.of("t"))
+    // The next send that takes nothing out ends the line.
+    assertEquals(listOf(own), boxes.take("t") { true })
+    assertEquals(null, boxes.note("t"))
+    // A message that waited is looked at again when it leaves: what is taken out then is said the same way.
+    val late = ThreadQuote("q4", "b", "Other", 1, "fourth", fromProject = "/p/b")
+    boxes.dropped("t", listOf(late.id), QUOTE_OTHER_PROJECT)
+    assertEquals(QUOTE_OTHER_PROJECT, boxes.note("t"))
+    boxes.giveBack("t", listOf(late))
+    assertEquals(emptyList<ThreadQuote>(), boxes.of("t"))
+    // A new block in the box: the line is of the send before, and goes.
+    assertTrue(boxes.add("t", own.copy(id = "q5")))
+    assertEquals(null, boxes.note("t"))
+  }
+
   // --- Codex on Send to thread -------------------------------------------------------------------------------------
 
   @Test

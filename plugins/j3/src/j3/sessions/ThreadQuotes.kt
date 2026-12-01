@@ -22,9 +22,31 @@ data class QuoteRef(val id: String, val fromThread: String, val title: String, v
  * put there by the user's own press of `Send to thread…` or `Ask another thread…` ([ask]), and goes nowhere until
  * the user sends the message of that box.
  */
-data class ThreadQuote(val id: String, val fromThread: String, val title: String, val turn: Int, val text: String, val ask: Boolean = false) {
+data class ThreadQuote(
+  val id: String, val fromThread: String, val title: String, val turn: Int, val text: String, val ask: Boolean = false,
+  /** The folder of the project the thread it is from was of when the block was made; null for not said, and such a block goes nowhere. */
+  val fromProject: String? = null,
+) {
   val ref: QuoteRef get() = QuoteRef(id, fromThread, title, turn, ask)
 }
+
+/** What the box says when a block was taken out of it at send: its thread is of another project by now. */
+const val QUOTE_OTHER_PROJECT = "The quoted text was from another project and was removed"
+
+/**
+ * Whether a block made in the project [from] may go with a message of a thread of the project [to], asked at the
+ * moment the message is sent: the same folder, or both with no project. A block that does not say where it is from
+ * ([from] is null) never goes.
+ */
+fun ofSameProject(from: String?, to: String, isScratch: (String) -> Boolean = { Scratch.isScratch(it) }): Boolean {
+  if (from == null) return false
+  fun place(path: String) = path.trimEnd('/').ifEmpty { "/" }
+  return if (isScratch(from)) isScratch(to) else !isScratch(to) && place(from) == place(to)
+}
+
+/** [quotes] as they go with a message of a thread of the project [project]: those of that project ([ofSameProject]), and those that are taken out. */
+fun quotesOfProject(quotes: List<ThreadQuote>, project: String, isScratch: (String) -> Boolean = { Scratch.isScratch(it) }): Pair<List<ThreadQuote>, List<ThreadQuote>> =
+  quotes.partition { ofSameProject(it.fromProject, project, isScratch) }
 
 /** The head of a quoted block, as the board draws it: `From “Fix paste into the composer” · turn 3`. A piece that is of no turn says none. */
 fun quoteHead(title: String, turn: Int): String = "From “${oneLine(title)}”" + if (turn > 0) " · turn $turn" else ""
@@ -124,6 +146,9 @@ const val QUOTES_IN_BOX = 8
 class ThreadQuotes {
   private val lock = Any()
   private val boxes = HashMap<String, List<ThreadQuote>>()
+  private val notes = HashMap<String, String>()
+  /** The blocks that were taken out at a send, by the thread: they are not given back to its box. */
+  private val removed = HashMap<String, Set<String>>()
   private val _changes = MutableStateFlow(0L)
 
   /** Goes up with every change. */
@@ -131,12 +156,30 @@ class ThreadQuotes {
 
   fun of(threadId: String): List<ThreadQuote> = synchronized(lock) { boxes[threadId].orEmpty() }
 
+  /** The line the box of [threadId] shows about blocks that were taken out of it ([QUOTE_OTHER_PROJECT]); null for none. */
+  fun note(threadId: String): String? = synchronized(lock) { notes[threadId] }
+
+  /**
+   * The blocks [ids] of a message of [threadId] did not go, and are not to go: they are in no box again
+   * ([giveBack] leaves them out), and the box says [line].
+   */
+  fun dropped(threadId: String, ids: Collection<String>, line: String) {
+    if (ids.isEmpty()) return
+    synchronized(lock) {
+      removed[threadId] = removed[threadId].orEmpty() + ids
+      boxes[threadId]?.let { held -> boxes[threadId] = held.filter { it.id !in ids } }
+      notes[threadId] = line
+    }
+    _changes.value++
+  }
+
   /** Puts [quote] into the box of [threadId]; false when the box is full ([QUOTES_IN_BOX]) or holds it already. */
   fun add(threadId: String, quote: ThreadQuote): Boolean {
     synchronized(lock) {
       val held = boxes[threadId].orEmpty()
       if (held.size >= QUOTES_IN_BOX || held.any { it.id == quote.id }) return false
       boxes[threadId] = held + quote
+      notes.remove(threadId)
     }
     _changes.value++
     return true
@@ -148,23 +191,44 @@ class ThreadQuotes {
     _changes.value++
   }
 
-  /** Takes the blocks of the box of [threadId] for a message that leaves: the box holds none of them afterwards. */
-  fun take(threadId: String): List<ThreadQuote> {
-    val taken = synchronized(lock) { boxes.remove(threadId).orEmpty() }
-    if (taken.isNotEmpty()) _changes.value++
+  /**
+   * Takes the blocks of the box of [threadId] for a message that leaves: the box holds none of them afterwards.
+   * Only those [keep] takes go with the message: the others are taken out for good, and the box says so
+   * ([QUOTE_OTHER_PROJECT]). What the box said before is over with this send.
+   */
+  fun take(threadId: String, keep: (ThreadQuote) -> Boolean = { true }): List<ThreadQuote> {
+    var changed = false
+    val taken = synchronized(lock) {
+      val (kept, out) = boxes.remove(threadId).orEmpty().partition(keep)
+      changed = kept.isNotEmpty() || out.isNotEmpty() || notes.containsKey(threadId)
+      if (out.isEmpty()) notes.remove(threadId)
+      else {
+        notes[threadId] = QUOTE_OTHER_PROJECT
+        removed[threadId] = removed[threadId].orEmpty() + out.map { it.id }
+      }
+      kept
+    }
+    if (changed) _changes.value++
     return taken
   }
 
   /** The message did not go: its blocks are in the box again, before any that came since. */
   fun giveBack(threadId: String, quotes: List<ThreadQuote>) {
     if (quotes.isEmpty()) return
-    synchronized(lock) { boxes[threadId] = (quotes + boxes[threadId].orEmpty()).distinctBy { it.id } }
+    synchronized(lock) {
+      val gone = removed[threadId].orEmpty()
+      boxes[threadId] = (quotes.filter { it.id !in gone } + boxes[threadId].orEmpty()).distinctBy { it.id }
+    }
     _changes.value++
   }
 
   /** The thread is gone: so is what waited in its box. */
   fun forget(threadId: String) {
-    synchronized(lock) { boxes.remove(threadId) }
+    synchronized(lock) {
+      boxes.remove(threadId)
+      notes.remove(threadId)
+      removed.remove(threadId)
+    }
     _changes.value++
   }
 

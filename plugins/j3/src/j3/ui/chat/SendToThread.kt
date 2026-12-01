@@ -146,7 +146,7 @@ internal fun showSendPopup(project: Project, model: ChatViewModel, text: String,
  * first does. An offer that was used or dismissed is one quiet line.
  */
 @Composable
-internal fun AnswerOfferCard(offer: j3.threads.TranscriptItem.AnswerOffer, onBack: () -> Unit, onDismiss: () -> Unit) {
+internal fun AnswerOfferCard(offer: j3.threads.TranscriptItem.AnswerOffer, onBack: () -> Unit, onDismiss: () -> Unit, notSaved: Boolean = false) {
   val dim = shadeColor(J3Palette.dim)
   j3.sessions.offerOutcome(offer)?.let { said ->
     Text(said, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -170,6 +170,8 @@ internal fun AnswerOfferCard(offer: j3.threads.TranscriptItem.AnswerOffer, onBac
         }
       }
       Text(j3.sessions.offerNote(offer), color = dim, fontSize = 12.sp)
+      // The press was not written: the offer is open as before, and says so.
+      if (notSaved) Text(j3.sessions.OFFER_NOT_SAVED, color = shadeColor(J3Palette.ranFailed), fontSize = 12.sp)
     }
   }
 }
