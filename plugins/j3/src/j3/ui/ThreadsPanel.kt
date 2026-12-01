@@ -414,6 +414,8 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         }
       }
     }
+    // What a thread that works runs or waits for, on a line of its own: the branch keeps its line under it.
+    if (!oneLine && row.waiting.isNotEmpty()) Text(row.waiting, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The words give way to what is at the right: they are cut, and the counts, Settle and the agent's mark stay.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {

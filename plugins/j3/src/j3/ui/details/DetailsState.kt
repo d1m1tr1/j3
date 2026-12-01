@@ -629,6 +629,12 @@ fun withResources(facts: DetailsFacts, resources: j3.actions.ThreadResources?, t
   val now = facts.now?.let { now ->
     val doing = j3.ui.withResource(now.doing, resources, titleOf)
     if (doing is j3.ui.ThreadNow.ForResource) now.copy(doing = doing, waiting = j3.ui.waitingLine(doing, 0)) else now
+  } ?: facts.threadId?.let {
+    // A thread with no turn running that waits for something only one thread may hold has no block Now of its own:
+    // the wait is said there all the same, and nothing else.
+    val doing = j3.ui.withResource(null, resources, titleOf) as? j3.ui.ThreadNow.ForResource ?: return@let null
+    val line = j3.ui.waitingLine(doing, 0)
+    Now("", null, emptyList(), 0, emptyList(), line?.text.orEmpty(), doing = doing, waiting = line)
   }
   val rows = resources.holds.map { FactRow("Holds", it.name, "· ${j3.actions.heldFor(it.sinceMs)}", FactStyle.MONO) } +
              resources.waits.map { FactRow("Waits for", it.name, "· “${plain(titleOf(it.holder), 40, oneLine = true)}”", FactStyle.MONO) }

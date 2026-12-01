@@ -51,15 +51,19 @@ class WaitingShownTest {
   }
 
   @Test
-  fun `the row of a thread that works says what it runs, in place of its branch`() {
-    val working = thread(ThreadState.WORKING)
+  fun `the row of a thread that works says what it runs on a line of its own, and keeps its branch`() {
+    // Task Z.10: the waiting line is the third line of the row, and the branch stays under it, with the mark of a worktree.
+    val working = thread(ThreadState.WORKING).copy(worktreePath = "/w/tidy-routes")
     val doing = mapOf("t" to ThreadNow.Running("./bazel.cmd test //x", now - 7 * minute))
     val state = threadsPanelState(listOf(working), nowMs = now, doing = doing)
     val row = state.groups.single().rows.single()
-    assertEquals("Running bazel.cmd test · 7m" to false, row.subtitle to row.worktree)
+    assertEquals(Triple("Running bazel.cmd test · 7m", "j3/tidy-routes", true), Triple(row.waiting, row.subtitle, row.worktree))
     assertEquals(mapOf("t" to "Running bazel.cmd test · 7m"), state.doing)
-    // With nothing to say the row keeps its branch.
-    assertEquals("j3/tidy-routes", threadsPanelState(listOf(working), nowMs = now).groups.single().rows.single().subtitle)
+    // With nothing to say the row has its branch alone.
+    val plain = threadsPanelState(listOf(working), nowMs = now).groups.single().rows.single()
+    assertEquals(Triple("", "j3/tidy-routes", true), Triple(plain.waiting, plain.subtitle, plain.worktree))
+    // A thread that does not work says nothing of what it ran.
+    assertEquals("", threadsPanelState(listOf(thread(ThreadState.IDLE)), nowMs = now, doing = doing).groups.single().rows.single().waiting)
   }
 
   @Test
@@ -72,6 +76,15 @@ class WaitingShownTest {
     assertEquals("Waiting for dev-app · held by “Fix paste” · 3m", j3.ui.details.withResources(facts, waits) { it }.now?.waiting?.text)
     // An idle thread does nothing.
     assertNull(j3.ui.details.now(thread(ThreadState.IDLE).copy(turnStartedAt = null), items, now))
+    // Task Z.10: the time of a command that runs is on the line, apart from its words; and a thread that is idle and
+    // waits for a resource says so in Details, where it had no block Now.
+    assertEquals(" · 12m", block.waiting?.dim)
+    val idle = j3.ui.details.withResources(j3.ui.details.DetailsFacts(title = "t", threadId = "t", now = null), waits) { it }
+    assertEquals("Waiting for dev-app · held by “Fix paste” · 3m", idle.now?.waiting?.text)
+    assertEquals("Waiting for dev-app · held by “Fix paste” · 3m", idle.now?.summary)
+    // Nothing is made up for a thread that waits for nothing, and nothing for a project with no thread.
+    assertNull(j3.ui.details.withResources(j3.ui.details.DetailsFacts(title = "t", threadId = "t", now = null), j3.actions.ThreadResources()) { it }.now)
+    assertNull(j3.ui.details.withResources(j3.ui.details.DetailsFacts(title = "p", threadId = null, now = null), waits) { it }.now)
   }
 
   @Test

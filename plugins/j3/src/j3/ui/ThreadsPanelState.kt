@@ -203,6 +203,8 @@ data class ThreadRow(
   val projectLabel: String = project,
   /** The colour of the project's dot, as its place in [J3Palette.projects]. Null for a thread with no project: its dot is an outline. */
   val projectDot: Int? = null,
+  /** What a thread that works runs or waits for, on a line of its own above [subtitle]; empty for nothing to say. */
+  val waiting: String = "",
   /** The third line ([subtitle]) is the branch of a worktree that j3 made: it is drawn with the mark of a worktree. */
   val worktree: Boolean = false,
   /** The agent's mark at the right of the third line, and what its tooltip says: the agent and the model. */
@@ -644,7 +646,7 @@ fun threadsPanelState(
     }
     // A thread that works says what it runs or waits for, in the words of Details and the bottom bar.
     val does = if (kind == RowKind.WORKING) waitingLine(doing[thread.id], nowMs, short = true)?.text else null
-    val detail = if (kind == RowKind.DRAFT) "not started" else urgent ?: does ?: branch
+    val detail = if (kind == RowKind.DRAFT) "not started" else urgent ?: branch
     return ThreadRow(
       threadId = thread.id,
       title = thread.title,
@@ -654,7 +656,8 @@ fun threadsPanelState(
       checkMarks = thread.checkedBy.take(CHECK_MARKS).map { agentMark(it) to "Checked by $it" },
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectDot = if (scratch) null else projectColor(project(thread)),
-      worktree = urgent == null && does == null && kind != RowKind.DRAFT && branch != null && thread.worktreePath != null,
+      waiting = does.orEmpty(),
+      worktree = urgent == null && kind != RowKind.DRAFT && branch != null && thread.worktreePath != null,
       agentMark = agentMark(agent(thread)),
       agentTip = listOfNotNull(agent(thread), thread.modelId).joinToString(" · "),
       children = subagentRows(thread, nowMs),
