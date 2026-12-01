@@ -52,10 +52,16 @@ class OutlineTest {
       "  public function place(Order ${d}o): void { ${d}x = 1; ${d}this->repo->save(${d}o); }\n}\n\nfunction helper(): int { return 1; }\n${d}made = new class { function run() {} };\n"
     val rows = outline(PhpParser.parse(text, "Service.php"))
     assertEquals(
-      listOf("type Service 6", "  const LIMIT 7", "  func __construct(private Repo ${d}repo) 8", "  field repo 8", "  func place(Order ${d}o): void 9", "func helper(): int 12"),
+      listOf("namespace App\\Orders 2", "type Service 6", "  const LIMIT 7", "  func __construct(private Repo ${d}repo) 8", "  field repo 8", "  func place(Order ${d}o): void 9", "func helper(): int 12"),
       shape(rows),
       "a variable of a PHP file is a local of the file's own code, and no row",
     )
+  }
+
+  @Test
+  fun `each namespace of a PHP file heads what it holds, and a class's doc comment gives it members`() {
+    val text = "<?php\nnamespace A;\n\n/**\n * @property int ${d}id\n * @method void touch()\n */\nclass One {}\n\nnamespace B;\n\nfunction two() {}\n"
+    assertEquals(listOf("namespace A 2", "type One 8", "  field id 5", "  func touch() 6", "namespace B 10", "func two() 12"), shape(outline(PhpParser.parse(text, "a.php"))))
   }
 
   @Test

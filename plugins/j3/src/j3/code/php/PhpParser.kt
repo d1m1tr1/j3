@@ -93,8 +93,14 @@ private class Frame(
   val noThis: Boolean = false,
 )
 
-/** What a doc comment says of types: of parameters by name, of the result, and `@var` lines (the name null when none is given). */
-private class Doc(val params: Map<String, String>, val result: String?, val vars: List<Pair<String?, String>>)
+/**
+ * What a doc comment says of types: of parameters by name, of the result, and `@var` lines (the name null when none
+ * is given); and over a class the members it has by magic (`@property`, `@property-read`, `@property-write`, `@method`).
+ */
+private class Doc(val params: Map<String, String>, val result: String?, val vars: List<Pair<String?, String>>, val members: List<DocMember> = emptyList())
+
+/** A member a class's doc comment declares: its [name] (a property without its `$`) at [start] in the text, its [kind] and the [type] of its value or result. */
+private class DocMember(val name: String, val start: Int, val kind: SymbolKind, val type: String?)
 
 private class PhpFile(private val text: String) {
   private val lexed = phpLex(text)
@@ -125,6 +131,7 @@ private class PhpFile(private val text: String) {
   private val overrides = HashMap<Int, Use>()
   private val braces = HashMap<Int, Frame>()
   private val catchTypes = HashMap<Int, String>()
+  private val headings = ArrayList<Decl>()
   private var unit: String? = null
   private var namespaces = 0
 
@@ -209,7 +216,7 @@ private class PhpFile(private val text: String) {
         }
       }
     }
-    return FileSymbols(Lang.PHP, unit, found, uses(), imports, broken)
+    return FileSymbols(Lang.PHP, unit, found, uses(), imports, broken, headings)
   }
 
   /** Pairs the brackets. A closer that fits no open bracket is passed over; a bracket left open ends at the end of the text. */
@@ -381,7 +388,12 @@ private class PhpFile(private val text: String) {
       j++
     }
     if (!(semi(j) || p(j, '{'))) return
-    if (name.isNotEmpty()) declared[i + 1] = true
+    if (name.isNotEmpty()) {
+      declared[i + 1] = true
+      // The structure shows each namespace above what it holds; no lookup finds it.
+      val at = t[i + 1].start
+      headings += Decl(name, SymbolKind.IMPORT, null, at, lines.lineOf(at), null, false, lines.head(at), "namespace")
+    }
     imports += Import(PHP_NAMESPACE, name, emptyMap(), t[i].start)
     if (namespaces == 0) unit = name.ifEmpty { null }
     namespaces++
@@ -498,6 +510,12 @@ private class PhpFile(private val text: String) {
     for (k in supers) {
       roles[k] = SymbolKind.TYPE
       superType(name, k)
+    }
+    if (body >= 0 && !anonymous) {
+      // The members its doc comment gives it by magic, as phpactor reads them: at their line of the comment.
+      var first = i
+      while (first > 0 && (kw(first - 1, "final") || kw(first - 1, "abstract") || kw(first - 1, "readonly"))) first--
+      docs[first]?.members?.forEach { add(it.name, it.start, it.kind, name, null, it.type) }
     }
     if (body >= 0) {
       braces[body] = Frame(CLASS, 0, name, word == "enum")
@@ -797,6 +815,17 @@ private class PhpFile(private val text: String) {
     var params: HashMap<String, String>? = null
     var result: String? = null
     var vars: ArrayList<Pair<String?, String>>? = null
+    var members: ArrayList<DocMember>? = null
+    fun spaces(from: Int): Int {
+      var k = from
+      while (k < stop && (text[k] == ' ' || text[k] == '\t')) k++
+      return k
+    }
+    fun word(from: Int): Int {
+      var k = from
+      while (k < stop && !text[k].isWhitespace() && text[k] != '(' && k - from < 200) k++
+      return k
+    }
     // Looked for inside the comment only: a search that ran on to the end of the text would be done once for every comment.
     fun tag(from: Int): Int {
       var k = from
@@ -808,7 +837,43 @@ private class PhpFile(private val text: String) {
       var k = at + 1
       while (k < stop && (text[k] in 'a'..'z' || text[k] == '-')) k++
       val tag = text.substring(at + 1, k)
-      if (tag == "param" || tag == "var" || tag == "return") {
+      if (tag == "property" || tag == "property-read" || tag == "property-write") {
+        k = spaces(k)
+        val from = k
+        k = word(k)
+        val type = docType(text.substring(from, k))
+        k = spaces(k)
+        if (k + 1 < stop && text[k] == '$' && phpNameStart(text[k + 1])) {
+          val nameFrom = k + 1
+          k += 2
+          while (k < stop && phpNamePart(text[k])) k++
+          (members ?: ArrayList<DocMember>().also { members = it }) += DocMember(text.substring(nameFrom, k), nameFrom, SymbolKind.FIELD, type)
+        }
+      }
+      else if (tag == "method") {
+        k = spaces(k)
+        var from = k
+        k = word(k)
+        if (text.substring(from, k).equals("static", ignoreCase = true) && spaces(k) < stop && text[spaces(k)] != '(') {
+          k = spaces(k)
+          from = k
+          k = word(k)
+        }
+        // `@method name(…)` has no result written; `@method Type name(…)` has.
+        var type: String? = null
+        var nameFrom = from
+        var nameEnd = k
+        if (k >= stop || text[k] != '(') {
+          type = docType(text.substring(from, k))
+          nameFrom = spaces(k)
+          nameEnd = word(nameFrom)
+        }
+        if (nameEnd < stop && text[nameEnd] == '(' && nameEnd > nameFrom && phpNameStart(text[nameFrom]) && (nameFrom until nameEnd).all { phpNamePart(text[it]) }) {
+          (members ?: ArrayList<DocMember>().also { members = it }) += DocMember(text.substring(nameFrom, nameEnd), nameFrom, SymbolKind.METHOD, type)
+        }
+        k = maxOf(k, nameEnd)
+      }
+      else if (tag == "param" || tag == "var" || tag == "return") {
         while (k < stop && (text[k] == ' ' || text[k] == '\t')) k++
         val from = k
         while (k < stop && !text[k].isWhitespace() && k - from < 200) k++
@@ -829,8 +894,8 @@ private class PhpFile(private val text: String) {
       }
       at = tag(maxOf(k, at + 1))
     }
-    if (params == null && result == null && vars == null) return null
-    return Doc(params ?: emptyMap(), result, vars ?: emptyList())
+    if (params == null && result == null && vars == null && members == null) return null
+    return Doc(params ?: emptyMap(), result, vars ?: emptyList(), members ?: emptyList())
   }
 
   /** The one class a doc comment's type names (`Repo`, `?Repo`, `Repo|null`, `Repo<int>`), or null: no list, no union, none of PHP's own. */

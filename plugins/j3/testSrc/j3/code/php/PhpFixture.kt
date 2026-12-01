@@ -339,6 +339,40 @@ internal val PHP_SHOP: Map<String, String> = mapOf(
     }
   """.trimIndent() + "\n",
 
+  // N11: what phpactor reads of a class's doc comment: `@property` and `@method`.
+  "src/Models/User.php" to """
+    <?php
+    namespace App\Models;
+
+    /**
+     * A user of the shop.
+     *
+     * @property string ${'$'}email
+     * @property-read int ${'$'}id
+     * @method static User findByEmail(string ${'$'}email)
+     * @method void touch()
+     */
+    final class User
+    {
+        public function displayName(): string { return ''; }
+    }
+  """.trimIndent() + "\n",
+
+  "src/Models/Profile.php" to """
+    <?php
+    namespace App\Models;
+
+    class Profile
+    {
+        public function show(User ${'$'}user): string
+        {
+            ${'$'}user->touch();
+            User::findByEmail(${'$'}user->email)->displayName();
+            return ${'$'}user->email . ${'$'}user->id . ${'$'}user->missing;
+        }
+    }
+  """.trimIndent() + "\n",
+
   "src/Support/gen.php" to "<?php\n/** @generated */\nnamespace App\\Support;\n\nfunction generated(): int { return 1; }\n",
 
   "vendor/acme/lib/composer.json" to "{\"name\": \"acme/lib\", \"autoload\": {\"psr-4\": {\"Acme\\\\Lib\\\\\": \"src/\"}}}\n",
