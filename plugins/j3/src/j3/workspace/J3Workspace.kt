@@ -38,7 +38,7 @@ object J3Workspace {
     // A folder that is no workspace's by its name is not asked about further.
     if (j3.workspaces.idOfFolder(J3Paths.home(), folder) == null) return null
     // Asked of the store once for each window: the folder must be the very one the store opens for the id.
-    return checked.computeIfAbsent(base) { asked(folder) }.orElse(null)
+    return checked.computeIfAbsent(keyOf(folder)) { asked(folder) }.orElse(null)
   }
 
   private fun asked(folder: Path): java.util.Optional<String> =
@@ -49,8 +49,12 @@ object J3Workspace {
    * nothing on the UI thread, and a folder opened again is asked again. Off the UI thread.
    */
   internal fun checkBeforeOpen(folder: Path) {
-    checked[com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(folder.toString())] = asked(folder)
+    checked[keyOf(folder)] = asked(folder)
   }
+
+  /** One key for a folder however it was written: absolute, without `..`, links left as they are. */
+  private fun keyOf(folder: Path): String =
+    com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(folder.toAbsolutePath().normalize().toString())
 
   /** What the store said of each window's folder ([workspaceIdOf]). */
   private val checked = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<String>>()
@@ -148,7 +152,11 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
       }
       val open = com.intellij.openapi.project.ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed && J3Workspace.workspaceIdOf(it) == wanted }
       if (open != null) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { ProjectUtil.focusProjectWindow(open, true) }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+          ProjectUtil.focusProjectWindow(open, true)
+          // The window it was to replace goes, as after an open.
+          if (replacing != null && replacing != open && !replacing.isDisposed) com.intellij.openapi.project.ProjectManager.getInstance().closeAndDispose(replacing)
+        }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
         return@launch
       }
