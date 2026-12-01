@@ -164,7 +164,7 @@ private fun EmptyArea(project: Project) {
           rows, values.defaults.agentId, signInNote,
           WelcomeActions(
             use = { id -> settings.change { it.copy(defaults = j3.settings.withAgent(it.defaults, id, AgentDefinitions.byId(id)?.modes)) } },
-            signIn = { id -> signInOf(id)?.let { signInNote = it.note; openSignIn(project, it, j3.settings.programOf(values.agentPrograms, id)) } },
+            signIn = { id -> signInOf(id)?.let { signInNote = it.note; j3.settings.SignInTerminal.open(project, null, id, AgentDefinitions.byId(id)?.name ?: id) } },
             addAgent = { showJ3Settings(project, SettingsPage.AGENTS) },
             addProject = { leave(); controller.addProject() },
             startWithoutProject = { leave(); controller.actions.startWithoutProject() },

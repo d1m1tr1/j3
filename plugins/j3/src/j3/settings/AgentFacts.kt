@@ -98,7 +98,7 @@ fun agentMark(id: String, name: String): AgentMark = when (id) {
   else -> AgentMark(name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", 0x2B2D30, 0xB4B8BF)
 }
 
-enum class AgentButton(val label: String) { CONFIGURE("Configure"), LOCATE("Locate…"), INSTALL("How to install"), REMOVE("Remove") }
+enum class AgentButton(val label: String) { SIGN_IN(SIGN_IN_BUTTON), TRY_AGAIN(SIGN_IN_AGAIN), CONFIGURE("Configure"), LOCATE("Locate…"), INSTALL("How to install"), REMOVE("Remove") }
 
 const val AGENT_CHECKING: String = "Checking…"
 const val SIGNED_IN: String = "signed in"

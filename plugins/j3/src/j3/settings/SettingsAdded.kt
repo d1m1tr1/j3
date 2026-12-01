@@ -24,6 +24,38 @@ fun signInCommand(agent: AgentKind): List<String>? = when (agent) {
   AgentKind.OTHER -> null
 }
 
+/**
+ * The sign-in argv of the agent [agentId]: the built-in agents' own ([signInCommand]), else the catalogue's
+ * `loginCommand`; null when none is confirmed, and then there is no button. A program the user [located] for the
+ * agent stands in the first word's place, as one word whatever it holds.
+ */
+fun signInArgv(agentId: String, located: String?): List<String>? {
+  val argv = when (agentId) {
+    "claude" -> signInCommand(AgentKind.CLAUDE)
+    "codex" -> signInCommand(AgentKind.CODEX)
+    else -> j3.agents.AGENT_CATALOG.firstOrNull { it.id == agentId }?.loginCommand
+  }?.takeIf { it.isNotEmpty() } ?: return null
+  return if (located.isNullOrBlank()) argv else listOf(located) + argv.drop(1)
+}
+
+/** What a sign-in tab starts: the program found on the agent's `PATH` with its words, the [env] and the [folder]. */
+data class SignInStart(val argv: List<String>, val env: Map<String, String>, val folder: String)
+
+/**
+ * The start of a sign-in tab for [argv]: its first word found on the `PATH` of [env] (the agent's own, not j3's) or
+ * taken as it is when it is a whole path, and the rest as they are, never joined into a line of a shell. Null when
+ * there is no program to start.
+ */
+fun signInStart(argv: List<String>, env: Map<String, String>, folder: String): SignInStart? {
+  val program = argv.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+  fun runnable(path: java.nio.file.Path) = java.nio.file.Files.isRegularFile(path) && java.nio.file.Files.isExecutable(path)
+  val found = if (program.contains('/')) program.takeIf { runCatching { runnable(Path.of(it)) }.getOrDefault(false) }
+  else env["PATH"].orEmpty().split(':').filter { it.startsWith("/") }.firstNotNullOfOrNull { dir ->
+    runCatching { Path.of(dir, program) }.getOrNull()?.takeIf(::runnable)?.toString()
+  }
+  return found?.let { SignInStart(listOf(it) + argv.drop(1), env, folder) }
+}
+
 /** What the user does in the tab when the command alone does not sign in. */
 fun signInHint(agent: AgentKind): String? = if (agent == AgentKind.CLAUDE) "Claude Code starts in the terminal. Type /login there." else null
 

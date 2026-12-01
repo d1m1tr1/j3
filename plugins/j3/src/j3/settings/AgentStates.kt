@@ -138,6 +138,15 @@ class AgentStatesService(scope: CoroutineScope) {
 
   private fun located(agentId: String): String? = programOf(held ?: J3SettingsService.getInstance().values.value.agentPrograms, agentId)
 
+  private val _signIns = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SignedIn>>(emptyMap())
+
+  /** By agent, what the handshake said before the user's last sign-in in a terminal: the row says what changed. */
+  val signIns: StateFlow<Map<String, SignedIn>> = _signIns
+
+  fun signedInBefore(agentId: String, before: SignedIn) {
+    _signIns.update { it + (agentId to before) }
+  }
+
   val states = AgentStates(scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, com.intellij.util.EnvironmentUtil.getEnvironmentMap(), located(it.id)) })
 
   companion object {

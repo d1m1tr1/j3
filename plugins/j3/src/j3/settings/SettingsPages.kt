@@ -209,7 +209,7 @@ data class AgentRowView(
  * gives the row of [agentRowFacts], an agent of the user's the one of [customRowFacts]; an agent that is part of
  * j3 is ready and has nothing to set up. [home] is the user's folder, written `~` in a path.
  */
-fun agentRow(agent: AgentShown, check: AgentCheck?, cli: CliInfo?, home: String): AgentRowView {
+fun agentRow(agent: AgentShown, check: AgentCheck?, cli: CliInfo?, home: String, after: SignedIn? = null): AgentRowView {
   val mark = agentMark(agent.id, agent.name)
   fun row(facts: AgentRowFacts, mono: Boolean = false) = AgentRowView(agent.id, agent.name, mark, facts.line, facts.status, facts.buttons, mono)
   val state = (check as? AgentCheck.Known)?.state ?: return row(agentRowFacts(null, null, home))
@@ -217,9 +217,26 @@ fun agentRow(agent: AgentShown, check: AgentCheck?, cli: CliInfo?, home: String)
   return when {
     // What is wrong with the program of an agent of the user's is j3's own sentence about it, not the program's.
     command != null -> row(customRowFacts(command, state.detail.takeIf { !state.found }), mono = state.found)
-    cliName(agent.id) != null -> row(agentRowFacts(cli, state, home))
+    cliName(agent.id) != null -> row(signInFacts(agentRowFacts(cli, state, home), agent.id, state, after))
     else -> row(AgentRowFacts(PART_OF_J3, AgentDot.READY, emptyList()))
   }
+}
+
+/**
+ * [facts] with the sign-in in a terminal: offered on a row that is not signed in when the agent has a sign-in
+ * command ([signInArgv]); after a sign-in tab closed ([after], the state before it), the row says what the
+ * handshake says now ([afterSignIn]) and offers `Try again` while it is still not signed in.
+ */
+fun signInFacts(facts: AgentRowFacts, agentId: String, state: AgentState, after: SignedIn?): AgentRowFacts {
+  if (!state.found) return facts
+  val now = signedIn(state.signedIn)
+  val line = if (after != null) facts.line.removeSuffix(signInPhrase(state).orEmpty()) + afterSignIn(after, now) else facts.line
+  val offer = when {
+    now != SignedIn.NO || signInArgv(agentId, null) == null -> null
+    after != null && offersTryAgain(after, now) -> AgentButton.TRY_AGAIN
+    else -> AgentButton.SIGN_IN
+  }
+  return facts.copy(line = line, buttons = listOfNotNull(offer) + facts.buttons)
 }
 
 /** The agents the page lists: the built-in ones of [all] in their order, then the user's as the page holds them ([held]), not as they are set up. */

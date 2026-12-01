@@ -308,6 +308,7 @@ internal class J3AgentsConfigurable(
     // The entry the row stands for, by the id the row has ([agentsShown]): never an entry for a built-in agent's row.
     val custom = customOf(model.edited.custom, row.id)
     when (button) {
+      AgentButton.SIGN_IN, AgentButton.TRY_AGAIN -> SignInTerminal.open(project, component, row.id, row.name)
       AgentButton.REMOVE -> if (custom != null) set(model.edited.copy(custom = model.edited.custom.filterNot { it === custom }))
       AgentButton.INSTALL -> installPage(row.id)?.let { com.intellij.ide.BrowserUtil.browse(it) }
       AgentButton.LOCATE -> {
@@ -322,7 +323,7 @@ internal class J3AgentsConfigurable(
         if (cliName(row.id) == null) return
         val state = (states.checks.value[row.id] as? AgentCheck.Known)?.state
         val found = states.clis.value[row.id]?.takeIf { !it.located }?.path?.let { shortPath(it, System.getProperty("user.home")) }
-        val signIn = j3.welcome.signInOf(row.id)?.takeIf { state?.signedIn != true && project != null }
+        val signIn = row.id.takeIf { state?.signedIn != true && SignInTerminal.offered(it) }
         val dialog = ConfigureAgentDialog(
           component, row.name, programOf(model.edited.programs, row.id), found,
           check = { typed ->
@@ -331,7 +332,7 @@ internal class J3AgentsConfigurable(
             states.refresh(row.id, anew = true)
           },
           // With the program that is stored: the terminal is the user's own, and a held edit is not theirs yet.
-          signIn = signIn?.let { how -> { project?.let { j3.welcome.openSignIn(it, how, programOf(service.values.value.agentPrograms, row.id)) } } },
+          signIn = signIn?.let { id -> { SignInTerminal.open(project, component, id, row.name) } },
         )
         if (dialog.showAndGet()) locate(row.id, dialog.located)
         else {
@@ -369,6 +370,7 @@ internal class J3AgentsConfigurable(
     return j3.ui.j3ComposePanel {
       val checks by states.checks.collectAsState()
       val clis by states.clis.collectAsState()
+      val signIns by statesService.signIns.collectAsState()
       // The agents as they are set up now, and the user's as the page holds them: one that was added or taken out
       // on the page shows so at once, and is an agent once the page was applied.
       val revision by AgentDefinitions.revision.collectAsState()
@@ -376,7 +378,7 @@ internal class J3AgentsConfigurable(
       val rows = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }.map { agent ->
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
-        agentRow(agent, check, clis[agent.id], home)
+        agentRow(agent, check, clis[agent.id], home, after = signIns[agent.id])
       }
       AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit)
     }.also {

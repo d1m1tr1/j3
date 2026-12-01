@@ -191,7 +191,7 @@ class SettingsPagesTest {
     assertEquals(checking, agentRow(claude, known(true, true), null, home))
     // The vendor's program: its version, where it is, and one of the three phrases. Never the adapter's version, never a name.
     assertEquals(AgentRowView("claude", "Claude Code", mark, "2.4.1 · ~/bin/claude · signed in", AgentDot.READY, configure), agentRow(claude, known(true, true, "as someone"), found, home))
-    assertEquals(AgentRowView("claude", "Claude Code", mark, "2.4.1 · ~/bin/claude · not signed in", AgentDot.ATTENTION, configure), agentRow(claude, known(true, false), found, home))
+    assertEquals(AgentRowView("claude", "Claude Code", mark, "2.4.1 · ~/bin/claude · not signed in", AgentDot.ATTENTION, listOf(AgentButton.SIGN_IN) + configure), agentRow(claude, known(true, false), found, home))
     assertEquals(AgentRowView("claude", "Claude Code", mark, "2.4.1 · ~/bin/claude · sign-in not checked", AgentDot.READY, configure), agentRow(claude, known(true, null), found, home))
     assertEquals("2.4.1 · ~/bin/claude · the adapter did not start", agentRow(claude, known(false, null, "a program's own words"), found, home).line)
     val locate = listOf(AgentButton.LOCATE, AgentButton.INSTALL)

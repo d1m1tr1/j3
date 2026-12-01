@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -6882,6 +6883,7 @@ internal class DevCommands : ProjectActivity {
           p12PopupsDeactivate(project, thread.id, J3Paths.home())
         }
         "import-hosts" -> p12ImportHosts()
+        "sign-in" -> p12SignIn(project)
         else -> "no such command"
       }
     }
@@ -6892,6 +6894,45 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p12 $name: $line")
+  }
+
+  /**
+   * `p12 sign-in` (B.1, board `SignIn` states 2 and 3): the sign-in window run with a stand-in program in the dev
+   * home (no real sign-in starts), drawn to `p12-sign-in.png`; closed, it says whether its program ended. Then the
+   * Agents page, with Codex's row as after a sign-in that left it as it was, drawn to `p12-sign-in-after.png`.
+   */
+  private suspend fun p12SignIn(project: Project): String {
+    val standIn = withContext(Dispatchers.IO) {
+      val folder = Files.createDirectories(J3Paths.home().resolve("p12-stand-in"))
+      folder.resolve("codex").also {
+        Files.writeString(it, "#!/bin/sh\nprintf '$ codex login\\nOpening your browser to sign in…\\n'\nsleep 60\n")
+        it.toFile().setExecutable(true)
+      }
+    }
+    val start = j3.settings.signInStart(listOf(standIn.toString(), "login"), mapOf("PATH" to "/usr/bin:/bin"), System.getProperty("user.home")) ?: return "no stand-in"
+    var window: j3.settings.SignInWindow? = null
+    withContext(Dispatchers.EDT) {
+      window = j3.settings.SignInWindow(project, null, "Codex", start, null)
+      ApplicationManager.getApplication().invokeLater({ window?.show() }, com.intellij.openapi.application.ModalityState.any())
+    }
+    delay(3000)
+    val shown = withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) {
+      val dialog = window?.window ?: return@withContext "no window"
+      val image = BufferedImage(dialog.width.coerceAtLeast(1), dialog.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+      image.createGraphics().also { dialog.paint(it) }.dispose()
+      ImageIO.write(image, "png", J3Paths.home().resolve("p12-sign-in.png").toFile())
+      "title=${window?.title} running=${window?.widget?.ttyConnector?.isConnected}"
+    }
+    withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { window?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    delay(1500)
+    val ended = window?.widget?.ttyConnector?.isConnected != true
+    withContext(Dispatchers.IO) { J3Paths.home().resolve("p12-stand-in").toFile().deleteRecursively() }
+    j3.settings.AgentStatesService.getInstance().signedInBefore("codex", j3.settings.SignedIn.NO)
+    val page = p10SettingsFrame(project, "agents")
+    val after = Files.exists(J3Paths.home().resolve("p10a-settings-agents.png"))
+    if (after) withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve("p10a-settings-agents.png"), J3Paths.home().resolve("p12-sign-in-after.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+    val codex = (j3.settings.AgentStatesService.getInstance().states.checks.value["codex"] as? j3.settings.AgentCheck.Known)?.state?.signedIn
+    return "$shown endedOnClose=$ended codexSignedIn=$codex page[${page.take(80)}] pictures=p12-sign-in.png,p12-sign-in-after.png:$after"
   }
 
   /**
