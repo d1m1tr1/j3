@@ -27,6 +27,13 @@ data class DetailsAsk(
 /** The workspace [id] of a window, its [name], every workspace ([all]), and the projects its window has ([projects]). */
 data class WindowSpace(val id: String, val name: String, val all: List<j3.workspaces.Workspace>, val projects: List<String> = emptyList())
 
+/** The window's workspace [id] among [all], with [projectsOf] its projects. */
+fun windowSpaceOf(id: String, all: List<j3.workspaces.Workspace>, projectsOf: () -> List<String>): WindowSpace {
+  // A workspace that is no longer in the store lists no project: never those of the other workspaces.
+  val space = all.firstOrNull { it.id == id } ?: return WindowSpace(id, id, all, emptyList())
+  return WindowSpace(id, space.name, all, projectsOf())
+}
+
 /** The agents' own commands for a terminal, by the id of the agent. */
 private val AGENT_CLI = mapOf("claude" to "claude", "codex" to "codex")
 
@@ -150,10 +157,11 @@ internal class DetailsModel(
     fun of(path: String) = all.filter { !Scratch.isScratch(it.projectPath) && it.projectPath.trimEnd('/').ifEmpty { "/" } == path }
     // A chooser that names no known project, as the one for threads with no project, shows no project in its place.
     // In a workspace, no project chosen is `All projects`: never one project in its place.
-    val path = if (ask.filter != null) ask.filter.takeIf { it in known } else ask.picked?.takeIf { it in known } ?: known.singleOrNull()?.takeIf { space == null }
+    // In a workspace the title bar alone chooses: a row pressed here chooses there too.
+    val path = if (ask.filter != null) ask.filter.takeIf { it in known } else if (space != null) null else ask.picked?.takeIf { it in known } ?: known.singleOrNull()
     if (space != null) {
       val rows = known.map { project ->
-        threadCounts(of(project)).let { (said, dim) -> ProjectRow(project, name(project), j3.ui.projectColor(name(project)), said, dim, chosen = project == path) }
+        ProjectRow(project, name(project), j3.ui.projectColor(name(project)), spaceRowWords(of(project)), "", chosen = project == path)
       }
       val spaceFacts = SpaceFacts(space.name, rows)
       if (path == null) return DetailsFacts(title = "${space.name} · All projects", space = spaceFacts, footer = SPACE_FOOTER)

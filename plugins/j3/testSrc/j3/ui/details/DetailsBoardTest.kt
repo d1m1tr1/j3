@@ -106,4 +106,31 @@ class DetailsBoardTest {
       root.toFile().deleteRecursively()
     }
   }
+
+  @Test
+  fun `D6 Codex - in a workspace the title bar alone chooses the project, a workspace that is gone lists none, and a row says done only when nothing runs`() {
+    val root = Files.createTempDirectory("j3-details-space2").toRealPath()
+    try {
+      val a = Files.createDirectories(root.resolve("a")).toString()
+      val b = Files.createDirectories(root.resolve("b")).toString()
+      val model = DetailsModel(thread = { null }, threads = { emptyList() }, transcript = { emptyList() }, projects = { listOf(a, b) }, repos = { emptyList() }, home = "/home/u")
+      val space = WindowSpace("work", "Work", emptyList(), projects = listOf(a, b))
+      // A project picked in this window earlier does not stand in for `All projects` of the title bar.
+      val all = model.facts(DetailsAsk(null, emptyList(), null, a, space))
+      assertEquals("Work · All projects", all.title)
+      assertEquals(listOf(false, false), all.space?.rows?.map { it.chosen })
+      // The window's workspace is no longer in the store: no project of another workspace is listed.
+      val gone = windowSpaceOf("work", emptyList()) { listOf(a) }
+      assertEquals(emptyList<String>(), gone.projects)
+      assertEquals(emptyList<ProjectRow>(), model.facts(DetailsAsk(null, emptyList(), null, null, gone)).space?.rows)
+      assertEquals(listOf(a), windowSpaceOf("work", listOf(work)) { listOf(a) }.projects)
+    }
+    finally {
+      root.toFile().deleteRecursively()
+    }
+    fun t(state: ThreadState) = J3Thread("t", "T", "/p", "replay", null, state, null, 0, 0).copy(outcome = j3.threads.TurnOutcome.DONE)
+    assertEquals("2 working · 1 needs you", spaceRowWords(listOf(t(ThreadState.WORKING), t(ThreadState.WORKING), t(ThreadState.WAITING), t(ThreadState.IDLE))))
+    assertEquals("1 done", spaceRowWords(listOf(t(ThreadState.IDLE))))
+    assertEquals("no threads", spaceRowWords(emptyList()))
+  }
 }

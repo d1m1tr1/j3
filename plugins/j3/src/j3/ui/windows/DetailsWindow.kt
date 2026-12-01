@@ -141,7 +141,8 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         askUsage = controller.actions.askUsage,
         compareSnapshot = controller.actions.compareSnapshot,
         restoreSnapshot = controller.actions.restoreSnapshot,
-        pickProject = { picked = it },
+        // In a workspace the row chooses the project in the title bar, which says it too.
+        pickProject = { path -> if (facts.space != null) threads.showProject(path) else picked = path },
         projectTerminal = {
           facts.project?.path?.let { path ->
             controller.showTerminalWindow()
@@ -270,6 +271,5 @@ internal fun windowSpace(project: com.intellij.openapi.project.Project): j3.ui.d
   val id = j3.workspace.J3Workspace.workspaceIdOf(project) ?: return null
   val service = j3.workspaces.WorkspacesService.getInstance()
   val all = runCatching { service.all() }.getOrDefault(emptyList())
-  val space = all.firstOrNull { it.id == id } ?: return null
-  return j3.ui.details.WindowSpace(id, space.name, all, runCatching { service.projectsOf(id) }.getOrDefault(emptyList()))
+  return j3.ui.details.windowSpaceOf(id, all) { runCatching { service.projectsOf(id) }.getOrDefault(emptyList()) }
 }

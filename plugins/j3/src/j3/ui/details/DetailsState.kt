@@ -173,6 +173,20 @@ fun alsoIn(project: String, windowId: String, all: List<j3.workspaces.Workspace>
   return all.filter { it.id != windowId && it.projects.any { path -> path.trimEnd('/').ifEmpty { "/" } == place } }.joinToString(", ") { it.name }
 }
 
+/** What a project's row of the block `Workspace` says its threads do. */
+fun spaceRowWords(threads: List<J3Thread>): String {
+  // As the board: what runs and what waits; what is done only when nothing runs or waits.
+  val working = threads.count { it.state == ThreadState.WORKING }
+  val needs = threads.count { it.state == ThreadState.WAITING }
+  val done = threads.count { (it.state == ThreadState.IDLE || it.state == ThreadState.SETTLED) && it.outcome == TurnOutcome.DONE }
+  val busy = listOfNotNull(working.takeIf { it > 0 }?.let { "$it working" }, needs.takeIf { it > 0 }?.let { "$it ${if (it == 1) "needs" else "need"} you" })
+  return when {
+    busy.isNotEmpty() -> busy.joinToString(" · ")
+    done > 0 -> "$done done"
+    else -> "no threads"
+  }
+}
+
 /** [now] as it stands under the card [card]: the same wait is not said twice. */
 fun nowBesideCard(now: Now?, card: NeedsYou?): Now? = if (card != null && now?.waiting?.forUser == true) now.copy(waiting = null) else now
 

@@ -574,8 +574,7 @@ private fun SpaceBlock(block: Block, first: Boolean, last: Boolean, space: Space
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
           Box(Modifier.size(8.dp).background(shadeColor(J3Palette.projects[row.dot]), CircleShape))
           Text(row.name, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-          val said = listOf(row.threads.takeIf { it != "none yet" }.orEmpty(), row.threadsDim.removePrefix("· ")).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "no threads" }
-          Text(said, color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
+          Text(row.threads, color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
         }
       }
     }
