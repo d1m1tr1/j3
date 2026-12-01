@@ -1,0 +1,192 @@
+package j3.ui.chat
+
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import org.jetbrains.jewel.markdown.InlineMarkdown
+import org.jetbrains.jewel.markdown.MarkdownBlock
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Collections
+
+class PicturesTest {
+  private val processor = chatMarkdownProcessor()
+  private fun blocks(text: String): List<MarkdownBlock> = parseMessage(text, processor).flatMap { if (it is MarkdownPart.Blocks) it.blocks else emptyList() }
+
+  @TempDir
+  lateinit var dir: Path
+
+  private var server: HttpServer? = null
+
+  @AfterEach
+  fun stop() {
+    server?.stop(0)
+  }
+
+  /** A stand-in server on 127.0.0.1 only, for the test: it answers [routes] and keeps the headers of each request. */
+  private fun serve(routes: Map<String, Triple<Int, String, ByteArray>>, slow: Set<String> = emptySet(), heard: MutableList<Map<String, List<String>>> = Collections.synchronizedList(ArrayList())): String {
+    val made = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    made.createContext("/") { exchange ->
+      heard += exchange.requestHeaders.mapKeys { it.key.lowercase() }
+      val path = exchange.requestURI.path
+      if (path in slow) Thread.sleep(3_000)
+      val (code, type, body) = routes[path] ?: Triple(404, "text/plain", "no".toByteArray())
+      if (type.startsWith("redirect:")) exchange.responseHeaders.add("Location", type.removePrefix("redirect:"))
+      else exchange.responseHeaders.add("Content-Type", type)
+      exchange.responseHeaders.add("Set-Cookie", "seen=1")
+      exchange.sendResponseHeaders(code, if (code in 300..399) -1 else body.size.toLong())
+      if (code !in 300..399) exchange.responseBody.use { it.write(body) }
+      exchange.close()
+    }
+    made.start()
+    server = made
+    return "http://127.0.0.1:${made.address.port}"
+  }
+
+  private val png: ByteArray = java.io.ByteArrayOutputStream().also { out ->
+    javax.imageio.ImageIO.write(java.awt.image.BufferedImage(3, 2, java.awt.image.BufferedImage.TYPE_INT_ARGB), "png", out)
+  }.toByteArray()
+
+  @Test
+  fun `a picture of the folder is drawn, one of the web asks first, anything else is its words`() {
+    val folder = Path.of("/w/proj")
+    assertEquals(PictureSource.Web("https://img.shields.io/badge/x.svg", "img.shields.io"), pictureSource("https://IMG.shields.io/badge/x.svg", folder))
+    assertEquals(PictureSource.Local(FileTarget("docs/a.png", null)), pictureSource("docs/a.png", folder))
+    assertEquals(PictureSource.Local(FileTarget("docs/a.png", null)), pictureSource("file:///w/proj/docs/a.png", folder))
+    for (none in listOf("http://example.com/a.png", "data:image/png;base64,AAAA", "javascript:x", "../out.png", "/etc/x.png", "https://user:pw@host/a.png", "https:///nohost.png", "")) {
+      assertEquals(PictureSource.None, pictureSource(none, folder), none)
+    }
+    // With no folder, as in a card that stands for no thread, only a web picture can be asked for.
+    assertEquals(PictureSource.None, pictureSource("docs/a.png", null))
+  }
+
+  @Test
+  fun `a picture that stands in a paragraph is a block of its own, between the words around it`() {
+    val all = blocks("Before ![flow](docs/a.png) after.")
+    assertEquals(listOf("Paragraph", "PictureBlock", "Paragraph"), all.map { it::class.simpleName })
+    assertEquals(PictureBlock("docs/a.png", "flow"), all[1])
+    assertEquals(listOf("PictureBlock"), blocks("![](https://e.com/a.png)").map { it::class.simpleName })
+    val list = blocks("- see\n\n  ![x](a.png)").single() as MarkdownBlock.ListBlock
+    assertTrue(list.children.single().children.any { it is PictureBlock })
+    assertTrue(blocks("<img src=\"a.png\" alt=\"t\">").single() is PictureBlock)
+  }
+
+  @Test
+  fun `a picture inside a link, a heading or a table stays a link that says its words`() {
+    val linked = (blocks("[![build](https://e.com/b.svg)](https://e.com)").single() as MarkdownBlock.Paragraph).inlineContent
+    assertTrue(linked.none { it is InlineMarkdown.Image }, "$linked")
+    val heading = (blocks("# T ![a](a.png)").single() as MarkdownBlock.Heading).inlineContent
+    assertTrue(heading.any { it is InlineMarkdown.Link } && heading.none { it is InlineMarkdown.Image }, "$heading")
+  }
+
+  @Test
+  fun `the kind of a picture is read from its first bytes, not from its name`() {
+    assertEquals(PictureType.PNG, pictureType(png))
+    assertEquals(PictureType.JPEG, pictureType(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0)))
+    assertEquals(PictureType.GIF, pictureType("GIF89a....".toByteArray()))
+    assertEquals(PictureType.WEBP, pictureType("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ".toByteArray()))
+    assertEquals(PictureType.SVG, pictureType("<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray()))
+    assertEquals(PictureType.SVG, pictureType("  <svg width=\"1\"></svg>".toByteArray()))
+    assertNull(pictureType("<html><body>no</body></html>".toByteArray()))
+    assertNull(pictureType(ByteArray(0)))
+  }
+
+  @Test
+  fun `a picture of the folder is read only inside it, and only up to the limit`() {
+    val folder = Files.createDirectories(dir.resolve("proj"))
+    Files.write(folder.resolve("a.png"), png)
+    Files.write(dir.resolve("secret.png"), png)
+    Files.createSymbolicLink(folder.resolve("link.png"), dir.resolve("secret.png"))
+    assertTrue(readLocalPicture(folder, "a.png")!!.contentEquals(png))
+    assertNull(readLocalPicture(folder, "link.png"), "a link out of the folder")
+    assertNull(readLocalPicture(folder, "../secret.png"))
+    assertNull(readLocalPicture(folder, "a.png", maxBytes = 10))
+    Files.writeString(folder.resolve("fake.png"), "not a picture")
+    assertNull(readLocalPicture(folder, "fake.png"))
+  }
+
+  @Test
+  fun `only an https address is fetched`() {
+    assertTrue(fetchable("https://e.com/a.png", requireHttps = true))
+    assertFalse(fetchable("http://e.com/a.png", requireHttps = true))
+    assertFalse(fetchable("file:///etc/passwd", requireHttps = false))
+    assertFalse(fetchable("ftp://e.com/a.png", requireHttps = false))
+  }
+
+  @Test
+  fun `a fetch takes a picture, sends no cookie and no referrer, and follows no address but a fetchable one`() = runBlocking {
+    val heard = Collections.synchronizedList(ArrayList<Map<String, List<String>>>())
+    val base = serve(mapOf("/a.png" to Triple(200, "image/png", png), "/moved" to Triple(302, "redirect:/a.png", ByteArray(0)), "/away" to Triple(302, "redirect:file:///etc/passwd", ByteArray(0))), heard = heard)
+    val fetch = PictureFetch(requireHttps = false)
+    val first = fetch.fetch("$base/a.png")
+    assertTrue(first is Fetched.Picture && first.bytes.contentEquals(png), "$first")
+    val second = fetch.fetch("$base/moved")
+    assertTrue(second is Fetched.Picture, "$second")
+    assertTrue(fetch.fetch("$base/away") is Fetched.Failed)
+    assertTrue(heard.size >= 3)
+    for (headers in heard) {
+      assertFalse(headers.containsKey("cookie"), "$headers")
+      assertFalse(headers.containsKey("referer"), "$headers")
+    }
+  }
+
+  @Test
+  fun `a fetch refuses what is no picture, what is too large and what is too slow`() = runBlocking {
+    val base = serve(
+      mapOf(
+        "/page" to Triple(200, "text/html", "<html></html>".toByteArray()),
+        "/liar" to Triple(200, "image/png", "<html></html>".toByteArray()),
+        "/big" to Triple(200, "image/png", png + ByteArray(5_000)),
+        "/slow" to Triple(200, "image/png", png),
+        "/gone" to Triple(404, "image/png", png),
+      ),
+      slow = setOf("/slow"),
+    )
+    val fetch = PictureFetch(requireHttps = false, maxBytes = 2_000, timeoutMs = 1_000)
+    for (path in listOf("/page", "/liar", "/big", "/slow", "/gone")) {
+      val got = fetch.fetch("$base$path")
+      assertTrue(got is Fetched.Failed, "$path: $got")
+    }
+    assertTrue(PictureFetch().fetch("$base/a.png") is Fetched.Failed, "plain http in the app")
+  }
+
+  @Test
+  fun `an svg is drawn without what it refers to outside itself`() {
+    val heard = Collections.synchronizedList(ArrayList<Map<String, List<String>>>())
+    val base = serve(mapOf("/x.png" to Triple(200, "image/png", png)), heard = heard)
+    val svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"20\" height=\"10\">" +
+              "<script>alert(1)</script><image href=\"$base/x.png\" width=\"10\" height=\"10\"/><image xlink:href=\"$base/x.png\" width=\"10\" height=\"10\"/>" +
+              "<rect width=\"20\" height=\"10\" fill=\"red\"/></svg>"
+    val drawn = svgPicture(svg.toByteArray())
+    assertEquals(20 to 10, drawn!!.width to drawn.height)
+    assertTrue(heard.isEmpty(), "the svg asked the server: $heard")
+  }
+
+  @Test
+  fun `remembered hosts are kept per project, can be removed, and survive a restart`() {
+    val file = dir.resolve("picture-hosts.json")
+    val hosts = PictureHosts(file)
+    hosts.remember("/w/a", "img.shields.io")
+    hosts.remember("/w/a", "IMG.SHIELDS.IO")
+    hosts.remember("/w/b", "e.com")
+    assertEquals(setOf("img.shields.io"), hosts.hosts("/w/a"))
+    assertEquals(setOf("e.com"), hosts.hosts("/w/b"))
+    assertEquals(emptySet<String>(), hosts.hosts("/w/c"))
+    assertEquals(mapOf("/w/a" to listOf("img.shields.io"), "/w/b" to listOf("e.com")), PictureHosts(file).all())
+    hosts.forget("/w/a", "img.shields.io")
+    assertEquals(mapOf("/w/b" to listOf("e.com")), PictureHosts(file).all())
+    // A host that is no host is not kept.
+    hosts.remember("/w/a", "evil/../x")
+    hosts.remember("/w/a", "")
+    assertEquals(emptySet<String>(), hosts.hosts("/w/a"))
+    Files.writeString(file, "{ not json")
+    assertEquals(emptyMap<String, List<String>>(), PictureHosts(file).all())
+  }
+}

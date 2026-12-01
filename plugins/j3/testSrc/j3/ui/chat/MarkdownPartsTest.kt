@@ -85,32 +85,36 @@ class MarkdownPartsTest {
   }
 
   @Test
-  fun `a picture in a plan is drawn as a link that says its words, and nothing that draws markdown here loads one`() {
+  fun `a picture in a plan is a picture block of its own, and the renderer loads none by itself`() {
     // The text of a plan card, as the agent may write it: one picture from the web, one from the disk, one with no words.
+    // Plan 2026-12-01, ruling 1: each is a block the picture view draws, by where it comes from ([pictureSource]).
     val plan = "1. Look at ![the web](http://example.invalid/a.png)\n2. And at ![the disk](file:///etc/hosts)\n3. ![](https://example.invalid/c.png) and ![**bold** `code`](x.png \"said\")\n\n" +
                "<img src=\"http://example.invalid/b.png\">"
-    fun inlines(block: MarkdownBlock): List<org.jetbrains.jewel.markdown.InlineMarkdown> = when (block) {
-      is MarkdownBlock.Paragraph -> block.inlineContent
-      is MarkdownBlock.ListBlock -> block.children.flatMap { item -> item.children.flatMap(::inlines) }
+    fun pictures(block: MarkdownBlock): List<PictureBlock> = when (block) {
+      is PictureBlock -> listOf(block)
+      is MarkdownBlock.ListBlock -> block.children.flatMap { item -> item.children.flatMap(::pictures) }
       else -> emptyList()
     }
-    fun words(link: org.jetbrains.jewel.markdown.InlineMarkdown.Link) = link.inlineContent.joinToString("") { (it as org.jetbrains.jewel.markdown.InlineMarkdown.Text).content }
+    fun images(block: MarkdownBlock): List<org.jetbrains.jewel.markdown.InlineMarkdown> = when (block) {
+      is MarkdownBlock.Paragraph -> block.inlineContent.filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Image>()
+      is MarkdownBlock.ListBlock -> block.children.flatMap { item -> item.children.flatMap(::images) }
+      else -> emptyList()
+    }
     val blocks = parts(plan).flatMap { (it as MarkdownPart.Blocks).blocks }
-    val all = blocks.flatMap(::inlines)
-    // No picture is left for a renderer to draw: each is a link to its address, with its words, or its address when it has none.
-    assertEquals(emptyList<Any>(), all.filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Image>())
-    val links = all.filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Link>()
+    assertEquals(emptyList<Any>(), blocks.flatMap(::images))
     assertEquals(
-      listOf("http://example.invalid/a.png" to "the web", "file:///etc/hosts" to "the disk", "https://example.invalid/c.png" to "https://example.invalid/c.png", "x.png" to "bold code",
-        // An img tag is a picture as GitHub keeps it (plan 2026-12-01, ruling 2), so it is a link too.
-        "http://example.invalid/b.png" to "http://example.invalid/b.png"),
-      links.map { it.destination to words(it) },
+      listOf("http://example.invalid/a.png" to "the web", "file:///etc/hosts" to "the disk", "https://example.invalid/c.png" to "", "x.png" to "bold code", "http://example.invalid/b.png" to ""),
+      blocks.flatMap(::pictures).map { it.address to it.alt },
     )
-    assertEquals("said", links[3].title)
-    // And should a picture reach the renderer all the same, it draws one only through an extension made for it. j3 gives it none, in a message, a card or a page.
+    // None of these is fetched or read by itself: http and a file outside the folder are words, https asks first.
+    val folder = java.nio.file.Path.of("/w/proj")
+    assertEquals(PictureSource.None, pictureSource("http://example.invalid/a.png", folder))
+    assertEquals(PictureSource.None, pictureSource("file:///etc/hosts", folder))
+    assertTrue(pictureSource("https://example.invalid/c.png", folder) is PictureSource.Web)
+    // The renderer draws a picture only through j3's own picture view: the platform's image extension is never given.
     val drawn = chatRendererExtensions(object : org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension {})
-    // The table, struck text, and j3's alerts, details, footnotes and kept tags.
-    assertEquals(6, drawn.size)
+    // The table, struck text, and j3's alerts, details, footnotes, pictures and kept tags.
+    assertEquals(7, drawn.size)
     assertTrue(drawn.all { it.imageRendererExtension == null })
     // A link is followed only by a click, and then only one to the web ([opensInBrowser]).
     assertTrue(opensInBrowser("https://example.invalid/x") && opensInBrowser("http://example.invalid/x"))
@@ -118,13 +122,14 @@ class MarkdownPartsTest {
   }
 
   @Test
-  fun `a picture is a link in a quote, a heading and a table too, and stays as written in code`() {
+  fun `a picture is a link in a heading and a table, a block in a quote, and stays as written in code`() {
     val text = "# Head ![h](http://example.invalid/h.png)\n\n> quoted ![q](http://example.invalid/q.png)\n\n| a | b |\n|---|---|\n| ![t](http://example.invalid/t.png) | x |\n\n" +
                "Inline `![c](http://example.invalid/c.png)` stays.\n\n```\n![f](http://example.invalid/f.png)\n```"
     val all = parts(text)
     val said = all.filterIsInstance<MarkdownPart.Blocks>().joinToString(" ") { it.blocks.toString() }
     assertTrue("Image(" !in said, said)
-    for (letter in listOf("h", "q", "t")) assertTrue("Link(destination='http://example.invalid/$letter.png'" in said, "$letter: $said")
+    for (letter in listOf("h", "t")) assertTrue("Link(destination='http://example.invalid/$letter.png'" in said, "$letter: $said")
+    assertTrue("PictureBlock(address=http://example.invalid/q.png, alt=q)" in said, said)
     assertTrue("Code(content='![c](http://example.invalid/c.png)')" in said, said)
     assertEquals(listOf("![f](http://example.invalid/f.png)"), all.filterIsInstance<MarkdownPart.Code>().map { it.code })
   }

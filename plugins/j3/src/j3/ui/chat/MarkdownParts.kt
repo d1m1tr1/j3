@@ -63,13 +63,14 @@ internal object PicturesAsLinks : org.jetbrains.jewel.markdown.extensions.Markdo
 
 /**
  * The parser for agent messages: tables, strikethrough, bare links and alerts on top of plain markdown, then what
- * [GfmExtras] reads, then pictures as links. Of embedded HTML only the tags GitHub keeps are read.
+ * [GfmExtras] reads, then pictures as blocks of their own ([PicturesAsBlocks]), and those left in a link, a heading or
+ * a table as links. Of embedded HTML only the tags GitHub keeps are read.
  */
 @OptIn(ExperimentalJewelApi::class)
 fun chatMarkdownProcessor(): MarkdownProcessor = MarkdownProcessor(
   extensions = listOf(
     GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension,
-    org.jetbrains.jewel.markdown.extensions.github.alerts.GitHubAlertProcessorExtension, GfmExtras, PicturesAsLinks,
+    org.jetbrains.jewel.markdown.extensions.github.alerts.GitHubAlertProcessorExtension, GfmExtras, PicturesAsBlocks, PicturesAsLinks,
   ),
 )
 

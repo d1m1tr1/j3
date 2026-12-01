@@ -340,6 +340,7 @@ internal object GfmRenderers : MarkdownRendererExtension {
     object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = AlertRenderer },
     object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = DetailsRenderer },
     object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = FootnotesRenderer },
+    PictureRenderer,
   )
   override val delimitedInlineRenderer: MarkdownDelimitedInlineRendererExtension = SpanRenderer
 }

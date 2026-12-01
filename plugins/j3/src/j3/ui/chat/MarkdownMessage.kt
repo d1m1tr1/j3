@@ -63,9 +63,10 @@ import org.jetbrains.jewel.ui.component.Text
 
 /**
  * Where the Markdown drawn inside stands: the [folder] of its thread or project, which a file link and a picture
- * must be in, the folder [base] a relative address is read from, and how a file of the folder is opened.
+ * must be in, the folder [base] a relative address is read from, the [project] whose remembered picture hosts
+ * apply (null: none can be remembered), and how a file of the folder is opened.
  */
-class MarkdownPlace(val folder: java.nio.file.Path, val base: java.nio.file.Path = folder, val open: (FileTarget) -> Unit)
+class MarkdownPlace(val folder: java.nio.file.Path, val base: java.nio.file.Path = folder, val project: String? = null, val open: (FileTarget) -> Unit)
 
 /** The place of the Markdown drawn inside; null where there is none, and then no file link opens. */
 val LocalMarkdownPlace = androidx.compose.runtime.compositionLocalOf<MarkdownPlace?> { null }

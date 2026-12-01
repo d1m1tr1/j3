@@ -93,6 +93,7 @@ jvm_library(
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//libraries/jna",
         "//platform/core-nio-fs",
+        "//libraries/jsvg",
     ],
 )
 
@@ -146,6 +147,7 @@ jvm_library(
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
         "//libraries/jna:jna_test_lib",
         "//platform/core-nio-fs:core-nio-fs_test_lib",
+        "//libraries/jsvg:jsvg_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3` end
@@ -155,6 +157,7 @@ exports_files(
     [
         "intellij.j3.iml",
         "resources/META-INF/plugin.xml",
+        "resources/colorSchemes/j3IslandsDark.xml",
     ],
     visibility = ["//visibility:public"],
 )

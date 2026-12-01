@@ -572,7 +572,9 @@ internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) ->
       SettingsPage.WORKTREES -> J3WorktreesConfigurable(project)
       SettingsPage.QUICK_ACTIONS -> J3QuickActionsConfigurable(project, openFile)
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
-      SettingsPage.KEYS, SettingsPage.APPEARANCE -> platformPage(page)
+      SettingsPage.KEYS -> platformPage(page)
+      // The platform's page, with the hosts whose pictures load without asking under it.
+      SettingsPage.APPEARANCE -> platformPage(page)?.let { J3AppearanceConfigurable(it) }
       SettingsPage.PLUGINS -> J3PluginsConfigurable(project.takeIf { !it.isDefault })
     }
   }

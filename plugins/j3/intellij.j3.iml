@@ -70,5 +70,6 @@
     <orderEntry type="module" module-name="intellij.libraries.kotlinx.collections.immutable" />
     <orderEntry type="module" module-name="intellij.libraries.jna" />
     <orderEntry type="module" module-name="intellij.platform.core.nio.fs" />
+    <orderEntry type="module" module-name="intellij.libraries.jsvg" />
   </component>
 </module>

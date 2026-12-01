@@ -182,10 +182,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     return
   }
   val sight = remember { ApprovalSight() }
-  // A link in a message to a file of the thread's folder opens it at its line ([fileTarget]).
+  // A link in a message to a file of the thread's folder opens it at its line ([fileTarget]); its pictures are drawn ([PictureView]).
   val place = remember(state.workDir, tab.openLines) {
     state.workDir?.let { dir -> runCatching { java.nio.file.Path.of(dir) }.getOrNull() }?.let { folder ->
-      MarkdownPlace(folder) { target -> tab.openLines(j3.threads.SelectionRef(target.path, target.line ?: 1, target.line ?: 1)) }
+      MarkdownPlace(folder, project = model.projectOfThread() ?: folder.toString()) { target -> tab.openLines(j3.threads.SelectionRef(target.path, target.line ?: 1, target.line ?: 1)) }
     }
   }
   androidx.compose.runtime.CompositionLocalProvider(

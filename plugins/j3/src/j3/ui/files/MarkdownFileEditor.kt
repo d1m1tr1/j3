@@ -219,7 +219,7 @@ internal class MarkdownPreview(private val file: VirtualFile, document: Document
         val path = file.takeIf { it.isInLocalFileSystem }?.toNioPath() ?: return@produceState
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val folder = j3.ui.chat.markdownFolder(path, j3.projects.J3Projects().list())
-          j3.ui.chat.MarkdownPlace(folder, path.parent ?: folder) { target ->
+          j3.ui.chat.MarkdownPlace(folder, path.parent ?: folder, project = folder.toString()) { target ->
             scope.launch(kotlinx.coroutines.Dispatchers.EDT) { j3.ui.right.openInEditor(owner, folder.toString(), target.path, line = target.line) }
           }
         }

@@ -6921,6 +6921,7 @@ internal class DevCommands : ProjectActivity {
       if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
       else when (name) {
         "markdown" -> p13Markdown(J3Paths.home())
+        "pictures" -> p13Pictures(project, J3Paths.home())
         else -> "no such command"
       }
     }

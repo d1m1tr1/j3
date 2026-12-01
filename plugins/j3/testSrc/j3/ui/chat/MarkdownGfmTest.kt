@@ -131,9 +131,8 @@ class MarkdownGfmTest {
 
   @Test
   fun `an img tag is a picture like one written in markdown`() {
-    val html = all(inlines("<img src=\"docs/a.png\" alt=\"The flow\" width=\"200\">"))
-    val markdown = all(inlines("![The flow](docs/a.png)"))
-    assertEquals(markdown, html)
+    assertEquals(blocks("![The flow](docs/a.png)"), blocks("<img src=\"docs/a.png\" alt=\"The flow\" width=\"200\">"))
+    assertEquals(PictureBlock("docs/a.png", "The flow"), blocks("<img src=\"docs/a.png\" alt=\"The flow\">").single())
   }
 
   @Test
