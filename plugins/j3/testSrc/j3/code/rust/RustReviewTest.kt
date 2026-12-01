@@ -126,4 +126,60 @@ class RustReviewTest {
     val result = usages(listOf(tree, dep), (clicked as Resolution.Exact).target)
     assertEquals(1, result.certain, "$result")
   }
+
+  // ---- the second review (of 82b461626d)
+
+  @Test
+  fun `a macro is not a local type of its name`() {
+    val text = "fn f() { struct println; println!(\"hello\"); }\n"
+    assertEquals(Resolution.Outside("println"), click(mapOf("src/lib.rs" to text), "src/lib.rs", "println!(", "println"))
+  }
+
+  @Test
+  fun `two statics of one name in a block are build variants`() {
+    val text = "fn f() { #[cfg(all())] static PICK: i32 = 1; #[cfg(any())] static PICK: i32 = 2; let _ = PICK; }\n"
+    val found = click(mapOf("src/lib.rs" to text), "src/lib.rs", "= PICK; }", "PICK")
+    assertTrue(found is Resolution.Candidates && found.total == 2, "$found")
+  }
+
+  @Test
+  fun `an outside glob beside a project glob leaves a path's first name uncertain`() {
+    val text = "mod a { pub struct T; impl T { pub fn pick() {} } }\nuse crate::a::*;\nuse external::*;\nfn f() { T::pick(); }\n"
+    assertTrue(click(mapOf("src/lib.rs" to text), "src/lib.rs", "T::pick()", "pick") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `an impl inside a function is not one of the module's type of that name`() {
+    val text = "struct B;\ntrait T { fn pick() {} }\nimpl T for B {}\nfn hidden() { struct B; impl B { fn pick() {} } }\nfn f() { B::pick(); }\n"
+    val found = click(mapOf("src/lib.rs" to text), "src/lib.rs", "B::pick(); }", "pick")
+    assertTrue(found !is Resolution.Exact || found.target.decl.line == 2, "$found")
+  }
+
+  @Test
+  fun `a macro_use module inside a function may hide an earlier macro`() {
+    val text = "fn f() {\n    macro_rules! pick { () => { 1 } }\n    #[macro_use]\n    mod child { macro_rules! pick { () => { 2 } } }\n    pick!();\n}\n"
+    assertTrue(exactLine(click(mapOf("src/lib.rs" to text), "src/lib.rs", "pick!();", "pick")) != 2)
+  }
+
+  @Test
+  fun `a module past the limit keeps its boundary`() {
+    val long = "a".repeat(257)
+    val text = "fn pick() {}\nmod $long {\n    fn pick() {}\n    fn run() { self::pick(); pick(); }\n}\n"
+    val qualified = click(mapOf("src/lib.rs" to text), "src/lib.rs", "self::pick()", "pick")
+    assertTrue(exactLine(qualified) != 1, "$qualified")
+    val plain = click(mapOf("src/lib.rs" to text), "src/lib.rs", "pick(); }", "pick", last = true)
+    assertTrue(exactLine(plain) != 1, "$plain")
+  }
+
+  @Test
+  fun `many globs in a block cost what their number costs`() {
+    val count = 3_000
+    val text = "mod a { pub fn pick() {} }\n" + (1..count).joinToString("\n") { "mod m$it {}" } + "\nfn f() {\n" + "    use crate::a::*;\n".repeat(count) + "    pick();\n}\n"
+    click(mapOf("src/lib.rs" to "fn x() {}\n"), "src/lib.rs", "fn x", "x")
+    val started = System.nanoTime()
+    val found = click(mapOf("src/lib.rs" to text), "src/lib.rs", "pick();\n}", "pick")
+    val took = (System.nanoTime() - started) / 1_000_000
+    assertTrue(found is Resolution.Exact, "$found")
+    assertTrue(took < 2_000, "$took ms")
+  }
 }

@@ -54,7 +54,7 @@ fun rustModuleDecl(decl: Decl): Boolean = decl.kind == SymbolKind.IMPORT && decl
  * level), the offset of the name of the type, trait or `impl` a member belongs to ([at], -1 for none), the body of an
  * inline module or `impl` ([body]), the trait an `impl` is of ([trait]).
  */
-internal class RustMeta(val mod: String, val at: Int, val body: IntRange?, val trait: String?, val macroUse: Boolean = false)
+internal class RustMeta(val mod: String, val at: Int, val body: IntRange?, val trait: String?, val macroUse: Boolean = false, val deep: Boolean = false)
 
 private val NO_META = RustMeta("", -1, null, null)
 
@@ -65,6 +65,7 @@ internal fun rustMeta(decl: Decl): RustMeta {
   var body: IntRange? = null
   var trait: String? = null
   var macroUse = false
+  var deep = false
   for (part in labels.split(';')) {
     val eq = part.indexOf('=')
     if (eq < 0) continue
@@ -75,13 +76,15 @@ internal fun rustMeta(decl: Decl): RustMeta {
       "b" -> body = value.split("..").takeIf { it.size == 2 }?.let { (a, b) -> val x = a.toIntOrNull(); val y = b.toIntOrNull(); if (x != null && y != null && x <= y) x..y else null }
       "tr" -> trait = value
       "mu" -> macroUse = true
+      "dp" -> deep = true
     }
   }
-  return RustMeta(mod, at, body, trait, macroUse)
+  return RustMeta(mod, at, body, trait, macroUse, deep)
 }
 
-private fun labelsOf(mod: String, at: Int = -1, body: IntRange? = null, trait: String? = null, macroUse: Boolean = false): String? {
+private fun labelsOf(mod: String, at: Int = -1, body: IntRange? = null, trait: String? = null, macroUse: Boolean = false, deep: Boolean = false): String? {
   val parts = ArrayList<String>(3)
+  if (deep) parts += "dp=1"
   if (macroUse) parts += "mu=1"
   if (mod.isNotEmpty()) parts += "m=$mod"
   if (at >= 0) parts += "at=$at"
@@ -108,6 +111,9 @@ private const val ANGLE_BACK = 64
 private const val ANGLE_MAX = 2_048
 private const val MOD_DEPTH_MAX = 16
 private const val MOD_PATH_MAX = 256
+
+/** The name of the one module that stands for every module past the limits. */
+internal const val DEEP = "#"
 
 private class Frame(val kind: Int, val close: Int, val scopeStart: Int, val scopeEnd: Int, val modPath: String, val owner: String?, val ownerAt: Int, val litPath: String?, val moved: Boolean = false) {
   val container: Boolean get() = kind == MOD || kind == IMPL || kind == TRAIT || kind == BLOCK || kind == EXTERN
@@ -708,7 +714,7 @@ private class RustFile(private val text: String) {
     val start = if (last >= 0 && path != null) t[last].start else t[k].start
     // Declared also inside a function: `Self` in its body is its own type, not that of an `impl` around it.
     val bodyRange = if (body >= 0) t[body].start..maxOf(t[body].start, endOffset(body)) else null
-    add(owner, start, SymbolKind.IMPORT, null, null, IMPL_OF + (path ?: ""), labelsOf(modOf(ctx), -1, bodyRange, trait))
+    add(owner, start, SymbolKind.IMPORT, null, itemScope(ctx), IMPL_OF + (path ?: ""), labelsOf(modOf(ctx), -1, bodyRange, trait))
     if (generics >= 0) genericParameters(generics, next, range)
     if (body >= 0) registered[body] = Registered(IMPL, modOf(ctx), owner, start)
   }
@@ -744,6 +750,7 @@ private class RustFile(private val text: String) {
     }
     when (ctx?.kind) {
       IMPL, TRAIT -> declare(nameAt, kind, ctx.owner, null, type, labelsOf("", ctx.ownerAt), true)
+      BLOCK -> declare(nameAt, kind, null, itemScope(ctx), type, if (kind == SymbolKind.VARIABLE) j3.code.RUST_STATIC else null)
       else -> declare(nameAt, kind, null, itemScope(ctx), type, labelsOf(modOf(ctx)), exportedBefore(k))
     }
   }
@@ -760,14 +767,16 @@ private class RustFile(private val text: String) {
       val body = t[brace].start..maxOf(t[brace].start, endOffset(brace))
       if (ctx?.kind == BLOCK) {
         // A module inside a function is not followed: what it holds is seen inside it only.
-        declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), MOD_INLINE, null)
+        declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), MOD_INLINE, labelsOf("", macroUse = macroUse))
         registered[brace] = Registered(BLOCK, parent, null, -1)
         return
       }
-      else if (inner.length > MOD_PATH_MAX || parent.count { it == ':' } >= 2 * MOD_DEPTH_MAX) {
-        // Deeper than any real module: not followed, and what it holds is seen only inside it.
-        declare(nameAt, SymbolKind.IMPORT, null, null, MOD_MOVED, labelsOf(parent), exportedBefore(k))
-        registered[brace] = Registered(BLOCK, parent, null, -1)
+      else if (inner.length > MOD_PATH_MAX || parent.count { it == ':' } >= 2 * MOD_DEPTH_MAX || parent.endsWith(DEEP)) {
+        // Deeper or longer than any real module: one module stands for all of them, never followed from outside, and
+        // nothing in it is certain (the rules see the mark).
+        val deep = if (parent.endsWith(DEEP)) parent else if (parent.isEmpty()) DEEP else "$parent::$DEEP"
+        declare(nameAt, SymbolKind.IMPORT, null, null, MOD_INLINE, labelsOf(parent, -1, body, deep = true), exportedBefore(k))
+        registered[brace] = Registered(MOD, deep, null, -1, moved)
         return
       }
       else declare(nameAt, SymbolKind.IMPORT, null, null, MOD_INLINE, labelsOf(parent, -1, body, macroUse = macroUse), exportedBefore(k))
@@ -775,7 +784,7 @@ private class RustFile(private val text: String) {
     }
     else {
       val type = if (moved) MOD_MOVED else MOD_FILE
-      declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), type, if (ctx?.kind == BLOCK) null else labelsOf(parent, macroUse = macroUse), exportedBefore(k))
+      declare(nameAt, SymbolKind.IMPORT, null, itemScope(ctx), type, labelsOf(if (ctx?.kind == BLOCK) "" else parent, macroUse = macroUse), exportedBefore(k))
     }
   }
 

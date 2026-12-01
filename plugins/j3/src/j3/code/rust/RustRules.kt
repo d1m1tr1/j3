@@ -454,6 +454,21 @@ private class RustShared(val views: List<IndexView>) {
     view.find(CARGO).take(CARGO_MAX).map { folderOf(it) }.toSet()
   }
 
+  // By the symbols themselves: the file a click is made in may be read anew, apart from the index's copy.
+  private val inline = java.util.IdentityHashMap<FileSymbols, List<Pair<Decl, RustMeta>>>()
+  private val importsBy = java.util.IdentityHashMap<FileSymbols, Map<String, List<j3.code.Import>>>()
+
+  /** The modules a file writes in place, with what the parser noted of each. */
+  fun inlineMods(file: RFile): List<Pair<Decl, RustMeta>> = inline.getOrPut(file.symbols) {
+    file.symbols.decls.filter { it.kind == SymbolKind.IMPORT && it.type == MOD_INLINE && it.scope == null }
+      .map { it to rustMeta(it) }.filter { it.second.body != null }
+  }
+
+  /** A file's imports by the inline module they stand in ([moduleAt] gives it for an offset). */
+  fun importsByModule(file: RFile, moduleAt: (Int) -> String): Map<String, List<j3.code.Import>> = importsBy.getOrPut(file.symbols) {
+    file.symbols.imports.groupBy { moduleAt(it.start) }
+  }
+
   /** Every `impl` block of the roots, by the last name of the type it is for. */
   val impls: Map<String, List<Pair<RFile, Decl>>> by lazy {
     val out = HashMap<String, ArrayList<Pair<RFile, Decl>>>()
@@ -461,7 +476,8 @@ private class RustShared(val views: List<IndexView>) {
       if (langOf(path) != Lang.RUST) continue
       val file = file(view, path) ?: continue
       for (decl in file.symbols.decls) {
-        if (decl.kind == SymbolKind.IMPORT && decl.type?.startsWith(IMPL_OF) == true) out.getOrPut(decl.name) { ArrayList() } += file to decl
+        // An impl inside a function is for a type of that function, which no other place can name.
+        if (decl.kind == SymbolKind.IMPORT && decl.scope == null && decl.type?.startsWith(IMPL_OF) == true) out.getOrPut(decl.name) { ArrayList() } += file to decl
       }
     }
     out
@@ -680,21 +696,17 @@ private class RustContext(
 
   /** The inline modules of [file] that hold [offset], outermost first. */
   private fun inlineAt(file: RFile, offset: Int): List<String> {
-    var best: Decl? = null
-    var bestMeta: RustMeta? = null
-    for (decl in file.symbols.decls) {
-      if (decl.kind != SymbolKind.IMPORT || decl.type != MOD_INLINE || decl.scope != null) continue
-      val meta = rustMeta(decl)
-      val body = meta.body ?: continue
+    var best: Pair<Decl, RustMeta>? = null
+    for (mod in shared.inlineMods(file)) {
+      val body = mod.second.body!!
       if (offset !in body) continue
-      if (best == null || body.first >= bestMeta!!.body!!.first) {
-        best = decl
-        bestMeta = meta
-      }
+      if (best == null || body.first >= best.second.body!!.first) best = mod
     }
-    val decl = best ?: return emptyList()
-    val parent = bestMeta!!.mod
-    return (if (parent.isEmpty()) emptyList() else parent.split("::")) + decl.name
+    val (decl, meta) = best ?: return emptyList()
+    val parent = if (meta.mod.isEmpty()) emptyList() else meta.mod.split("::")
+    // The one module past the limits stands for every module in it.
+    if (meta.deep) return if (parent.lastOrNull() == DEEP) parent else parent + DEEP
+    return parent + decl.name
   }
 
   private fun modAt(file: RFile, offset: Int): Mod {
@@ -713,7 +725,7 @@ private class RustContext(
   private fun childMod(parent: Mod, decl: Decl): ModRef {
     val at = target(parent.file, decl)
     return when (decl.type) {
-      MOD_INLINE -> ModRef(at, Mod(parent.crate, parent.file, parent.inline + decl.name, parent.path + decl.name, at))
+      MOD_INLINE -> if (rustMeta(decl).deep) ModRef(at, null) else ModRef(at, Mod(parent.crate, parent.file, parent.inline + decl.name, parent.path + decl.name, at))
       MOD_FILE -> {
         val crate = parent.crate ?: return ModRef(at, null)
         val exists = cargoExists(crate.view)
@@ -753,12 +765,17 @@ private class RustContext(
   }
 
   /** The imports of a module (a file's `use`s that stand in its inline module). */
-  private fun importsOf(mod: Mod): List<j3.code.Import> =
-    mod.file.symbols.imports.filter { inlineAt(mod.file, it.start).joinToString("::") == mod.inlinePath }
+  private fun importsOf(mod: Mod): List<j3.code.Import> = shared.importsByModule(mod.file) { inlineAt(mod.file, it).joinToString("::") }[mod.inlinePath] ?: emptyList()
 
   /** What [name] is in [mod]: its items, else its imports by name, else what its globs bring. */
   private fun lookup(mod: Mod, name: String, ns: Int, depth: Int): Found {
     if (depth > DEPTH_MAX) return Found.UNSURE
+    // Inside the one module past the limits several modules are one: nothing found there is certain.
+    if (mod.inline.lastOrNull() == DEEP) return lookupIn(mod, name, ns, depth).let { Found(it.refs, true, it.outside) }
+    return lookupIn(mod, name, ns, depth)
+  }
+
+  private fun lookupIn(mod: Mod, name: String, ns: Int, depth: Int): Found {
     val key = "${shared.index(mod.file.view)}:${mod.file.path}:${mod.inlinePath}:$name:$ns"
     if (!visiting.add(key)) return Found.UNSURE
     try {
@@ -861,7 +878,7 @@ private class RustContext(
       else -> {
         val found = name(first, mod, at, lastNs(0), depth)
         refs = found.refs
-        unsure = found.unsure
+        unsure = found.unsure || (found.outside != null && found.refs.isNotEmpty())
         if (refs.isEmpty()) return found
       }
     }
@@ -905,7 +922,7 @@ private class RustContext(
 
   /** A path's first name written in [mod]: a block's own names first (at [at] in this file), then the module's, a crate, the prelude. */
   private fun name(name: String, mod: Mod, at: Int, ns: Int, depth: Int): Found {
-    if (at >= 0 && mod.file === here) {
+    if (at >= 0 && mod.file === here && ns != NS_MACRO) {
       local(name, at)?.let { return it }
       val globs = blockGlobs(name, at, ns, depth)
       if (globs != null) return globs
@@ -947,12 +964,15 @@ private class RustContext(
   private fun blockGlobs(name: String, at: Int, ns: Int, depth: Int): Found? {
     val globs = symbols.decls.filter { it.name == "*" && it.kind == SymbolKind.IMPORT && it.scope?.contains(at) == true && it.type?.startsWith(USE_OF) == true }
     // The globs of one block are one level: what any of them brings stands beside what the others bring. An inner block's come first.
+    if (globs.isEmpty()) return null
     val levels = globs.groupBy { it.scope!! }.entries.sortedBy { it.key.last - it.key.first }
+    // A block is no module: its globs are read from the module the click stands in.
+    val around = modAt(here, at)
     var unsure = false
     for ((_, level) in levels) {
       val refs = ArrayList<Ref>()
       for (decl in level) {
-        val found = glob(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), name, ns, depth + 1)
+        val found = glob(segments(decl.type!!.removePrefix(USE_OF)), around, name, ns, depth + 1)
         refs += found.refs
         if (found.unsure || found.outside != null) unsure = true
       }
@@ -1118,6 +1138,8 @@ private class RustContext(
       }
     }
     val impl = best ?: return Found.UNSURE
+    // Its type is a function's own, named by its block: only a file read for this click knows that block's names.
+    if (impl.scope != null && file !== here) return Found.UNSURE
     val written = impl.type!!.removePrefix(IMPL_OF)
     if (written.isEmpty()) return Found.UNSURE
     return typeOf(file, written, impl.start)

@@ -78,7 +78,7 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
     if (anyCase && decl.scope == null && decl.owner == null && fitsRole(decl.kind, use.role) && sameAsciiCase(decl.name, use.name)) inAnyCase++
     if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
     // Rust keeps macros apart from every other name: `ping` is never a macro (a macro's call is the rules', by textual order).
-    if (symbols.lang == Lang.RUST && decl.type == RUST_MACRO) continue
+    if (symbols.lang == Lang.RUST && (decl.type == RUST_MACRO || (decl.kind == SymbolKind.IMPORT && decl.type?.startsWith("impl:") == true))) continue
     val scope = decl.scope
     if (scope != null && use.start !in scope) continue
     if (scope == null) ofFile++
@@ -103,6 +103,9 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
 internal const val RUST_MACRO_CALL = "!"
 internal const val RUST_MACRO = "macro!"
 
+/** [Decl.labels] of a `static` declared in a block, which is an item, not a `let`. */
+internal const val RUST_STATIC = "static"
+
 private val RUST_ITEMS = setOf(SymbolKind.FUNCTION, SymbolKind.TYPE, SymbolKind.INTERFACE, SymbolKind.CONSTANT)
 
 /**
@@ -111,8 +114,9 @@ private val RUST_ITEMS = setOf(SymbolKind.FUNCTION, SymbolKind.TYPE, SymbolKind.
  */
 internal fun rustBlockRivals(symbols: FileSymbols, item: Decl): List<Decl> {
   val scope = item.scope ?: return listOf(item)
-  if (item.kind !in RUST_ITEMS || item.type == RUST_MACRO) return listOf(item)
-  return symbols.decls.filter { it.name == item.name && it.scope == scope && it.owner == null && it.kind in RUST_ITEMS && it.type != RUST_MACRO }
+  fun isItem(decl: Decl) = (decl.kind in RUST_ITEMS || decl.labels == RUST_STATIC) && decl.type != RUST_MACRO
+  if (!isItem(item)) return listOf(item)
+  return symbols.decls.filter { it.name == item.name && it.scope == scope && it.owner == null && isItem(it) }
 }
 
 /** The mark Swift's parser puts before the labels of a declaration that stands under a build condition. */
