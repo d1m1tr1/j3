@@ -90,7 +90,7 @@ fun J3Select(
   mono: Boolean = false,
 ) {
   // One choice, or none, is plain text: not a select, and not a disabled one ([choiceControl]).
-  if (choiceControl(items.size, grows = true, fitsAsPills = false) == Control.TEXT) {
+  if (choiceControl(items.size, grows = true, fits = false) == Control.TEXT) {
     Text(items.firstOrNull() ?: placeholder.orEmpty(), color = argb(selectLook(false, false, enabled, items.isEmpty(), JewelTheme.isDark).text), maxLines = 1,
          overflow = TextOverflow.Ellipsis, modifier = modifier)
     return

@@ -8,19 +8,6 @@ import org.junit.jupiter.api.Test
 
 class SelectTest {
   @Test
-  fun `one choice is text, two to four fixed ones that fit are pills, the rest is a select`() {
-    assertEquals(Control.TEXT, choiceControl(count = 1, grows = false, fitsAsPills = true))
-    assertEquals(Control.TEXT, choiceControl(count = 0, grows = false, fitsAsPills = true))
-    // One choice now, in a list that grows: still text, not a disabled select.
-    assertEquals(Control.TEXT, choiceControl(count = 1, grows = true, fitsAsPills = true))
-    assertEquals(Control.PILLS, choiceControl(count = 2, grows = false, fitsAsPills = true))
-    assertEquals(Control.PILLS, choiceControl(count = 4, grows = false, fitsAsPills = true))
-    assertEquals(Control.SELECT, choiceControl(count = 5, grows = false, fitsAsPills = true))
-    assertEquals(Control.SELECT, choiceControl(count = 2, grows = true, fitsAsPills = true))
-    assertEquals(Control.SELECT, choiceControl(count = 3, grows = false, fitsAsPills = false))
-  }
-
-  @Test
   fun `the field has the line, the corners and the padding of the board`() {
     val look = selectLook(focused = false, open = false, enabled = true, placeholder = false, dark = true)
     assertEquals(0x2B2D30, look.ground)

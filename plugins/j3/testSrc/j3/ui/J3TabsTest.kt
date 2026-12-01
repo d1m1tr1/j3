@@ -1,0 +1,74 @@
+package j3.ui
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
+import javax.accessibility.AccessibleRole
+import javax.accessibility.AccessibleState
+import javax.swing.JComponent
+import javax.swing.KeyStroke
+
+class J3TabsTest {
+  private fun press(tabs: J3Tabs, code: Int) {
+    val action = tabs.getActionForKeyStroke(KeyStroke.getKeyStroke(code, 0)) ?: error("no action for the key $code")
+    action.actionPerformed(ActionEvent(tabs, ActionEvent.ACTION_PERFORMED, ""))
+  }
+
+  @Test
+  fun `the row is one tab stop, a list of tabs, each with its name and whether it is the selected one`() {
+    val tabs = J3Tabs { }
+    tabs.show(listOf(TabWord("All"), TabWord("Changed", 14), TabWord("This thread", enabled = false)), picked = 1)
+    assertTrue(tabs.isFocusable)
+    assertEquals(0, tabs.componentCount, "the words are drawn, not components: Tab leaves the row in one step")
+    val context = tabs.accessibleContext
+    assertEquals(AccessibleRole.PAGE_TAB_LIST, context.accessibleRole)
+    assertEquals(3, context.accessibleChildrenCount)
+    val children = (0 until 3).map { context.getAccessibleChild(it).accessibleContext }
+    assertEquals(listOf("All", "Changed, 14", "This thread"), children.map { it.accessibleName })
+    assertEquals(listOf(AccessibleRole.PAGE_TAB, AccessibleRole.PAGE_TAB, AccessibleRole.PAGE_TAB), children.map { it.accessibleRole })
+    assertEquals(listOf(false, true, false), children.map { it.accessibleStateSet.contains(AccessibleState.SELECTED) })
+    assertEquals(listOf(true, true, false), children.map { it.accessibleStateSet.contains(AccessibleState.ENABLED) })
+    assertEquals(listOf(0, 1, 2), children.map { it.accessibleIndexInParent })
+  }
+
+  @Test
+  fun `the arrow keys pick the tab beside the picked one, and stop at the ends and before a tab that is off`() {
+    val picks = ArrayList<Int>()
+    val tabs = J3Tabs { picks += it }
+    tabs.show(listOf(TabWord("All"), TabWord("Changed", 14), TabWord("This thread", enabled = false)), picked = 0)
+    press(tabs, KeyEvent.VK_RIGHT)
+    assertEquals(listOf(1), picks)
+    // The owner says what is picked; the row itself only asks.
+    assertEquals(0, tabs.picked)
+    tabs.picked = 1
+    press(tabs, KeyEvent.VK_RIGHT)
+    assertEquals(listOf(1), picks, "the last tab is off: nothing is asked for")
+    press(tabs, KeyEvent.VK_LEFT)
+    press(tabs, KeyEvent.VK_HOME)
+    assertEquals(listOf(1, 0, 0), picks)
+    tabs.isEnabled = false
+    press(tabs, KeyEvent.VK_LEFT)
+    assertEquals(listOf(1, 0, 0), picks)
+  }
+
+  @Test
+  fun `a row is as wide as its words with 14 between them, and a click on a word asks for it`() {
+    val picks = ArrayList<Int>()
+    val tabs = J3Tabs { picks += it }
+    tabs.show(listOf(TabWord("All"), TabWord("Changed", 14)), picked = 0)
+    val widths = tabs.wordWidths()
+    assertEquals(2, widths.size)
+    assertEquals(tabsWidth(widths, tabs.gap()), tabs.preferredSize.width)
+    assertFalse(tabs.preferredSize.height <= 0)
+    tabs.clickAt(widths[0] + tabs.gap() + 1)
+    assertEquals(listOf(1), picks)
+    // Between two words, and on the picked one: nothing.
+    tabs.clickAt(widths[0] + 1)
+    tabs.clickAt(1)
+    assertEquals(listOf(1), picks)
+    assertEquals("Changed, 14", (tabs as JComponent).accessibleContext.getAccessibleChild(1).accessibleContext.accessibleName)
+  }
+}

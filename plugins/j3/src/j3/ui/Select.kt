@@ -1,16 +1,16 @@
 package j3.ui
 
 /** What a set of choices is drawn as: see [choiceControl]. */
-enum class Control { TEXT, PILLS, SELECT }
+enum class Control { TEXT, TABS, SELECT }
 
 /**
  * The control for [count] choices. A select is the last resort: one choice (or none) is plain text, two to four fixed
- * choices that [fitsAsPills] are pills, and a select is left for five or more, for a list that [grows] (projects,
- * branches, models), and for a row with no room for pills.
+ * choices that [fits] are underlined tabs ([TabWord]), all of them on show, and a select is left for five or more,
+ * for a list that [grows] (projects, branches, models), and for a row with no room for the tabs.
  */
-fun choiceControl(count: Int, grows: Boolean, fitsAsPills: Boolean): Control = when {
+fun choiceControl(count: Int, grows: Boolean, fits: Boolean): Control = when {
   count <= 1 -> Control.TEXT
-  !grows && count <= 4 && fitsAsPills -> Control.PILLS
+  !grows && count <= 4 && fits -> Control.TABS
   else -> Control.SELECT
 }
 

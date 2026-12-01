@@ -42,7 +42,7 @@ class J3ComboBox<T> : ComboBox<T>() {
   internal var shownFocused = false
 
   // One choice, or none, is plain text ([choiceControl]): there is no list to open and nothing to focus.
-  internal val single: Boolean get() = choiceControl(itemCount, grows = true, fitsAsPills = false) == Control.TEXT
+  internal val single: Boolean get() = choiceControl(itemCount, grows = true, fits = false) == Control.TEXT
 
   override fun setPopupVisible(visible: Boolean) {
     super.setPopupVisible(visible && !single)
