@@ -35,6 +35,7 @@ import j3.ui.shortElapsed
 enum class BlockId(val title: String) {
   NEEDS_YOU("Needs you"), WORKSPACE("Works in"), NOW("Now"), DOCUMENTS("Documents"), SETUP("Agent setup"), USAGE("Usage"),
   SNAPSHOTS("Snapshots"), THREAD("Thread"), PROJECT("Project"), COMMANDS("Project commands"), PROJECTS("Projects"),
+  SPACE("Workspace"),
 }
 
 /** A block that is drawn. [folded] shows its head alone, with [summary] at the right: one line of what it holds. */
@@ -53,7 +54,17 @@ data class FactRow(
   val label: String? = null,
   /** What a click on the value asks for (`label`: the swatches of the labels); null for a fact that is only read. */
   val action: String? = null,
+  /** The tooltip of the value: the whole of what is cut; null for none. */
+  val tip: String? = null,
+  /** j3's line icon before the value ([STACK_ICON]); null for none. */
+  val icon: String? = null,
 )
+
+/** What the panel says of a worktree whose folder is gone. */
+const val WORKTREE_GONE = "The worktree folder is gone."
+
+/** The icon of a workspace: three layers. */
+const val STACK_ICON = "stack"
 
 /**
  * The card of a request that waits. The text is [lead], then [code] on its own ground, then [tail]:
@@ -148,7 +159,43 @@ data class ProjectFacts(
 )
 
 /** A project as one row, for when none is chosen. */
-data class ProjectRow(val path: String, val name: String, val dot: Int, val threads: String, val threadsDim: String)
+data class ProjectRow(val path: String, val name: String, val dot: Int, val threads: String, val threadsDim: String, val chosen: Boolean = false)
+
+/** The workspace of the window as the block `Workspace` shows it with no thread in front: its [name] and a row per project. */
+data class SpaceFacts(val name: String, val rows: List<ProjectRow>)
+
+/** The workspace of the window as the first row of `Works in`: its [name], and the other workspaces the project is also in ([alsoIn], `Home, Play`). */
+data class SpacePlace(val name: String, val alsoIn: String)
+
+/** The names of the workspaces of [all], other than [windowId], that hold [project]; joined by commas. */
+fun alsoIn(project: String, windowId: String, all: List<j3.workspaces.Workspace>): String {
+  val place = project.trimEnd('/').ifEmpty { "/" }
+  return all.filter { it.id != windowId && it.projects.any { path -> path.trimEnd('/').ifEmpty { "/" } == place } }.joinToString(", ") { it.name }
+}
+
+/** [now] as it stands under the card [card]: the same wait is not said twice. */
+fun nowBesideCard(now: Now?, card: NeedsYou?): Now? = if (card != null && now?.waiting?.forUser == true) now.copy(waiting = null) else now
+
+/** The agent's name as the boards of Details write it. */
+fun detailsAgentName(agentId: String, name: String): String = when (agentId) {
+  "claude" -> "Claude"
+  "codex" -> "Codex"
+  else -> name
+}
+
+/** [text] cut in the middle with `…` so that [measure] of it is at most [width]; whole when it fits. */
+fun middleCut(text: String, width: Int, measure: (String) -> Int): String {
+  if (measure(text) <= width) return text
+  // The most characters that fit, the end keeping as many as the start or one fewer.
+  var keep = text.length - 1
+  while (keep > 0) {
+    val head = (keep + 1) / 2
+    val cut = text.take(head) + "…" + text.takeLast(keep - head)
+    if (measure(cut) <= width) return cut
+    keep--
+  }
+  return "…"
+}
 
 /**
  * Everything the Details window shows, as one value. With a thread in front [threadId] is set. With none,
@@ -171,11 +218,14 @@ data class DetailsFacts(
   val project: ProjectFacts? = null,
   val projects: List<ProjectRow> = emptyList(),
   val footer: String? = null,
+  /** With no thread in front, the workspace of the window; null when it is not known. */
+  val space: SpaceFacts? = null,
 )
 
 const val QUIET_FOOTER = "Now, Documents, Usage and Snapshots appear once the thread has something to show in them."
 const val NONE_FOOTER = "Open a thread to see what its agent is doing, what it wrote and what it costs. With no project chosen this window lists the projects, one row each."
 const val NO_COMMANDS = "No project commands yet."
+const val SPACE_FOOTER = "Open a thread to see what its agent is doing, what it wrote and what it costs. With All projects chosen, the Workspace block lists the projects and the Project block is not drawn."
 
 /** [facts] with the line at the foot of a thread that has not started. */
 fun quietFacts(facts: DetailsFacts): DetailsFacts = facts.copy(footer = if (facts.threadId != null && !facts.started) QUIET_FOOTER else null)
@@ -200,12 +250,13 @@ fun detailsBlocks(facts: DetailsFacts, folded: Set<String>): List<Block> {
     if (facts.thread.isNotEmpty()) add(BlockId.THREAD)
     return out
   }
+  facts.space?.let { add(BlockId.SPACE, it.name) }
   val project = facts.project
   if (project != null) {
     add(BlockId.PROJECT)
     if (project.commands.isNotEmpty() || project.canEdit) add(BlockId.COMMANDS)
   }
-  else if (facts.projects.isNotEmpty()) add(BlockId.PROJECTS)
+  else if (facts.projects.isNotEmpty() && facts.space == null) add(BlockId.PROJECTS)
   return out
 }
 
@@ -283,8 +334,9 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
 fun commandRows(scripts: List<ProjectScript>, terminals: Map<String, Int>): List<CommandRow> = scripts.map { CommandRow(it.name, it.command, terminals[it.name]) }
 
 /** Where the thread of [state] works, with its project's [commands]. [home] is the user's home folder, shown as `~`. */
-fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>): Workspace {
+fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>, place: SpacePlace? = null): Workspace {
   val rows = ArrayList<FactRow>()
+  place?.let { rows += FactRow("Workspace", it.name, if (it.alsoIn.isEmpty()) "" else "· also in ${it.alsoIn}", icon = STACK_ICON) }
   if (state.scratch) rows += FactRow("Project", j3.ui.NO_PROJECT)
   else rows += FactRow("Project", state.project, dot = j3.ui.projectColor(state.project))
   rows += when {
@@ -303,7 +355,7 @@ fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>)
     rows += FactRow("Branch", branch, dim, style = FactStyle.MONO)
   }
   // j3's own folder is no folder of the user's: its path is not shown.
-  if (!state.ownFolder) rows += FactRow("Folder", shortPath(state.folder, home, max = 200), style = FactStyle.PATH)
+  if (!state.ownFolder) rows += FactRow("Folder", shortPath(state.folder, home, max = 200), style = FactStyle.PATH, tip = state.folder)
   val summary = when {
     state.scratch -> "scratch folder"
     state.worktree -> listOfNotNull("worktree", branch).joinToString(" · ")
@@ -313,8 +365,8 @@ fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>)
     rows, state.folder, commands,
     commandsNote = NO_COMMANDS.takeIf { commands.isEmpty() && !state.scratch && state.problem == null },
     canSetUp = !state.scratch,
-    // What is unsaved in the worktree, and a worktree that is not there: said. That nothing is unsaved is not.
-    note = state.worktreeNote?.takeIf { it != "Nothing unsaved." },
+    // A worktree that is not there: said. What is uncommitted is not: Changes says it (board, version 9).
+    note = state.worktreeNote?.takeIf { it == WORKTREE_GONE },
     problem = state.problem, summary = summary,
   )
 }

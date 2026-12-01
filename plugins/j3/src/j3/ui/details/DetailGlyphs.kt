@@ -91,3 +91,23 @@ internal val againGlyph: Glyph = { ink ->
   drawPath(path, ink, style = Stroke(1.4f * u, cap = StrokeCap.Round))
   line(ink, 16f, 1.4f, 13f, 3f, 13f, 5.5f, 10.5f, 5.5f)
 }
+
+/** Three layers: a workspace. As the board draws it on a field of 16. */
+internal val stackGlyph: Glyph = { ink ->
+  val u = size.width / 16f
+  drawPath(Path().apply { moveTo(8 * u, 2 * u); lineTo(14 * u, 5 * u); lineTo(8 * u, 8 * u); lineTo(2 * u, 5 * u); close() }, ink, style = Stroke(1.3f * u, join = StrokeJoin.Round))
+  line(ink, 16f, 1.3f, 2f, 8f, 8f, 11f, 14f, 8f)
+  line(ink, 16f, 1.3f, 2f, 11f, 8f, 14f, 14f, 11f)
+}
+
+/** A plus: add. */
+internal val plusGlyph: Glyph = { ink ->
+  line(ink, 16f, 1.3f, 8f, 3f, 8f, 13f)
+  line(ink, 16f, 1.3f, 3f, 8f, 13f, 8f)
+}
+
+/** Four squares: all workspaces. */
+internal val gridGlyph: Glyph = { ink ->
+  val u = size.width / 16f
+  for ((x, y) in listOf(2.5f to 2.5f, 9f to 2.5f, 2.5f to 9f, 9f to 9f)) drawRoundRect(ink, Offset(x * u, y * u), Size(4.5f * u, 4.5f * u), CornerRadius(1 * u), style = Stroke(1.3f * u))
+}

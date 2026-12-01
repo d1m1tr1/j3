@@ -20,7 +20,12 @@ data class DetailsAsk(
   val state: ThreadPanelState?, val setup: List<SetupGroupView>,
   /** The project of the filter of the thread list, and the one picked in this window. */
   val filter: String?, val picked: String?,
+  /** The workspace of this window; null when it is not known. */
+  val space: WindowSpace? = null,
 )
+
+/** The workspace [id] of a window, its [name], every workspace ([all]), and the projects its window has ([projects]). */
+data class WindowSpace(val id: String, val name: String, val all: List<j3.workspaces.Workspace>, val projects: List<String> = emptyList())
 
 /** The agents' own commands for a terminal, by the id of the agent. */
 private val AGENT_CLI = mapOf("claude" to "claude", "codex" to "codex")
@@ -106,17 +111,19 @@ internal class DetailsModel(
     val worktree = shown.worktreePath
     val missing = if (worktree == null || state.scratch || ask.setup.isEmpty()) emptyList() else missingSetupFiles(setupFilesIn(shown.projectPath), setupFilesIn(worktree))
     val setup = if (ask.setup.isEmpty()) null else Setup(
-      agent = AgentDefinitions.byId(agentId)?.name ?: agent?.name ?: shown.agentId, groups = ask.setup, used = usedSkills(items), missing = missing, summary = setupSummary(ask.setup),
+      agent = detailsAgentName(agentId, AgentDefinitions.byId(agentId)?.name ?: agent?.name ?: shown.agentId), groups = ask.setup, used = usedSkills(items), missing = missing, summary = setupSummary(ask.setup),
       cli = AGENT_CLI[agentId], folder = AGENT_FOLDER[agentId]?.let { j3.setup.setupHome(System.getProperty("j3.home"), home).resolve(it) },
     )
     val messages = HashMap<Int, String>()
     var turn = 0
     for (item in items) if (item is TranscriptItem.UserMessage && !item.steer) messages[++turn] = item.text.take(400)
+    val card = needsYou(shown, items, nowMs)
+    val place = ask.space?.let { space -> SpacePlace(space.name, if (state.scratch) "" else alsoIn(shown.projectPath, space.id, space.all)) }
     return quietFacts(DetailsFacts(
       title = state.title, threadId = shown.id,
-      needsYou = needsYou(shown, items, nowMs),
-      workspace = workspace(state, home, commandRows(state.scripts, emptyMap())),
-      now = now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)),
+      needsYou = card,
+      workspace = workspace(state, home, commandRows(state.scripts, emptyMap()), place),
+      now = nowBesideCard(now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)), card),
       documents = documents,
       // The notes of a thread that has started: read here, bounded, never through a link. Only counted, never shown from here.
       notes = (if (started) notes(shown.id) else null)?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
@@ -124,7 +131,7 @@ internal class DetailsModel(
       setup = setup,
       usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
-      thread = threadRows(shown, agent?.name ?: shown.agentId, turns, nowMs, java.time.ZoneId.systemDefault(), started),
+      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started),
       started = started,
     ))
   }
@@ -135,26 +142,42 @@ internal class DetailsModel(
    * another project than the chooser.
    */
   private fun withoutThread(ask: DetailsAsk): DetailsFacts {
-    val known = projects().map { it.trimEnd('/').ifEmpty { "/" } }.distinct()
+    val space = ask.space
+    // The projects of the window's workspace when it is known; else every project of j3.
+    val known = (space?.projects ?: projects()).map { it.trimEnd('/').ifEmpty { "/" } }.distinct()
     val all = threads()
     fun name(path: String) = path.substringAfterLast('/').ifEmpty { path }
     fun of(path: String) = all.filter { !Scratch.isScratch(it.projectPath) && it.projectPath.trimEnd('/').ifEmpty { "/" } == path }
     // A chooser that names no known project, as the one for threads with no project, shows no project in its place.
-    val path = if (ask.filter != null) ask.filter.takeIf { it in known } else ask.picked?.takeIf { it in known } ?: known.singleOrNull()
+    // In a workspace, no project chosen is `All projects`: never one project in its place.
+    val path = if (ask.filter != null) ask.filter.takeIf { it in known } else ask.picked?.takeIf { it in known } ?: known.singleOrNull()?.takeIf { space == null }
+    if (space != null) {
+      val rows = known.map { project ->
+        threadCounts(of(project)).let { (said, dim) -> ProjectRow(project, name(project), j3.ui.projectColor(name(project)), said, dim, chosen = project == path) }
+      }
+      val spaceFacts = SpaceFacts(space.name, rows)
+      if (path == null) return DetailsFacts(title = "${space.name} · All projects", space = spaceFacts, footer = SPACE_FOOTER)
+      return projectFacts(path, of(path)).let { project -> DetailsFacts(title = "${space.name} · ${project.name}", project = project, space = spaceFacts, footer = SPACE_FOOTER) }
+    }
     if (path == null) {
       val rows = known.map { project -> threadCounts(of(project)).let { (said, dim) -> ProjectRow(project, name(project), j3.ui.projectColor(name(project)), said, dim) } }
       return DetailsFacts(title = if (rows.isEmpty()) "" else "${rows.size} projects", projects = rows, footer = NONE_FOOTER.takeIf { rows.isNotEmpty() })
     }
+    val project = projectFacts(path, of(path))
+    return DetailsFacts(title = projectTitle(project.name, j3.repos.repoCount(repos(path))), project = project, footer = NONE_FOOTER)
+  }
+
+  /** The project [path] with its [threads], its repositories and its commands. Asks git: off the UI thread. */
+  private fun projectFacts(path: String, threads: List<J3Thread>): ProjectFacts {
     val found = repos(path)
     val branches = HashMap<String, String>()
     for (repo in found) if (repo.initialised) branchNote(repo.root)?.let { branches[repo.root] = it }
     val actions = try { j3.actions.ProjectActions.load(path) } catch (_: Exception) { null }
-    val (said, dim) = threadCounts(of(path))
-    val project = ProjectFacts(
-      name(path), path, j3.ui.panel.shortPath(path, home, max = 200), said, dim, repoRows(found, branches),
+    val (said, dim) = threadCounts(threads)
+    return ProjectFacts(
+      path.substringAfterLast('/').ifEmpty { path }, path, j3.ui.panel.shortPath(path, home, max = 200), said, dim, repoRows(found, branches),
       commandRows(actions?.scripts.orEmpty(), emptyMap()), canEdit = Files.isDirectory(Path.of(path)), problem = actions?.problem,
     )
-    return DetailsFacts(title = projectTitle(project.name, j3.repos.repoCount(found)), project = project, footer = NONE_FOOTER)
   }
 }
 

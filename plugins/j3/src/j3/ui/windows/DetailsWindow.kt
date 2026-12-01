@@ -72,9 +72,11 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         }
       }
       // Made off the UI thread: it reads the conversation, looks at files and, with no thread in front, asks git.
-      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again) {
-        val ask = j3.ui.details.DetailsAsk(state, setup, filter, picked)
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.facts(ask) }
+      val spaces by j3.workspaces.WorkspacesService.getInstance().changes.collectAsState()
+      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again, spaces) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          model.facts(j3.ui.details.DetailsAsk(state, setup, filter, picked, windowSpace(project)))
+        }
       }
       // What was made for another thread is not shown for this one.
       val facts = j3.ui.details.shownFacts(made, threadId, state?.title.orEmpty(), state?.folder)
@@ -122,6 +124,8 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
         manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },
         readSetupAgain = { again++ },
+        addProject = { threads.addProject() },
+        allWorkspaces = { j3.ui.showWorkspacesWindow() },
         // Each is the user's click, for the thread whose line was drawn. The files are copied off the UI thread; what
         // is said afterwards names files and counts them, and nothing else.
         copySetupFiles = { names ->
@@ -256,4 +260,16 @@ private fun setupCopy(project: com.intellij.openapi.project.Project, threadId: S
       done()
     }
   }
+}
+
+/**
+ * The workspace of the window of [project], for Details: its Works in row, and with no thread in front its block and
+ * the head. Null for a window that is no workspace's. Reads the store: off the UI thread.
+ */
+internal fun windowSpace(project: com.intellij.openapi.project.Project): j3.ui.details.WindowSpace? {
+  val id = j3.workspace.J3Workspace.workspaceIdOf(project) ?: return null
+  val service = j3.workspaces.WorkspacesService.getInstance()
+  val all = runCatching { service.all() }.getOrDefault(emptyList())
+  val space = all.firstOrNull { it.id == id } ?: return null
+  return j3.ui.details.WindowSpace(id, space.name, all, runCatching { service.projectsOf(id) }.getOrDefault(emptyList()))
 }

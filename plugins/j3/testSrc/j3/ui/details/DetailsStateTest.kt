@@ -48,8 +48,9 @@ class DetailsStateTest {
   }
 
   @Test
-  fun `no block of the Details window is called a workspace, a word that names the sets of projects`() {
-    for (id in BlockId.entries) assertFalse(id.title.contains("workspace", ignoreCase = true), id.title)
+  fun `only the block of the window's workspace is called a workspace, a word that names the sets of projects`() {
+    for (id in BlockId.entries - BlockId.SPACE) assertFalse(id.title.contains("workspace", ignoreCase = true), id.title)
+    assertEquals("Workspace", BlockId.SPACE.title)
     assertEquals("Works in", BlockId.WORKSPACE.title)
   }
 

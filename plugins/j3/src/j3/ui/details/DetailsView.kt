@@ -94,6 +94,10 @@ class DetailsActions(
   val compareSnapshot: (Int) -> Unit = {},
   val restoreSnapshot: (Int) -> Unit = {},
   val pickProject: (String) -> Unit = {},
+  /** `Add Project…` to the window's workspace. */
+  val addProject: () -> Unit = {},
+  /** `All Workspaces…`. */
+  val allWorkspaces: () -> Unit = {},
   val projectTerminal: () -> Unit = {},
   val rescan: () -> Unit = {},
 )
@@ -171,6 +175,7 @@ private fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
         } ?: Modifier
         Row(Modifier.weight(1f).then(press), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
           row.dot?.let { Box(Modifier.size(8.dp).background(shadeColor(J3Palette.projects[it]), CircleShape)) }
+          if (row.icon == STACK_ICON) { val ink = dim(); Canvas(Modifier.size(14.dp)) { stackGlyph(ink) } }
           j3.ui.labelColour(row.label, org.jetbrains.jewel.foundation.theme.JewelTheme.isDark)?.let { Box(Modifier.size(10.dp).background(it, CircleShape)) }
           val dimmed = dim()
           val value = buildAnnotatedString {
@@ -181,8 +186,16 @@ private fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
             if (row.dim.isNotEmpty()) withStyle(SpanStyle(color = dimmed)) { append(" " + row.dim) }
           }
           when (row.style) {
-            // A path is not cut: it breaks where it must.
-            FactStyle.PATH -> Text(value, color = soft(), fontFamily = MONO, fontSize = 12.sp)
+            // A path keeps to one line, cut in the middle; the whole path is its tooltip (board, version 9).
+            FactStyle.PATH -> Tooltip(tooltip = { Text(row.tip ?: row.value) }, modifier = Modifier.weight(1f)) {
+              val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+              val style = org.jetbrains.jewel.foundation.theme.JewelTheme.defaultTextStyle.copy(fontFamily = MONO, fontSize = 12.sp)
+              androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val room = constraints.maxWidth
+                val shown = remember(row.value, room, style) { middleCut(row.value, room) { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width } }
+                Text(shown, color = soft(), fontFamily = MONO, fontSize = 12.sp, maxLines = 1, softWrap = false)
+              }
+            }
             FactStyle.DIM -> Text(value, color = dimmed)
             else -> Text(value, color = words())
           }
@@ -532,6 +545,43 @@ private fun ProjectBody(project: ProjectFacts) {
   }
 }
 
+/**
+ * The block `Workspace` with no thread in front (board `None`, version 9): the stack icon and the workspace's name
+ * beside the head, `Add Project…` and `All Workspaces…` as icons, then a row per project, the chosen one filled.
+ */
+@Composable
+private fun SpaceBlock(block: Block, first: Boolean, last: Boolean, space: SpaceFacts, toggle: () -> Unit, actions: DetailsActions) {
+  Column(Modifier.fillMaxWidth().padding(start = 14.dp, top = if (first) 14.dp else 12.dp, end = 14.dp, bottom = if (last) 14.dp else 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable(onClick = toggle).semantics { contentDescription = "${block.id.title}, ${if (block.folded) "folded" else "open"}" },
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      val mark = quiet()
+      Canvas(Modifier.size(12.dp)) { (if (block.folded) chevronRight else chevronDown)(mark) }
+      Text(block.id.title.uppercase(), color = dim(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.06.em, maxLines = 1, softWrap = false)
+      Row(Modifier.padding(start = 4.dp).weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val ink = dim()
+        Canvas(Modifier.size(14.dp)) { stackGlyph(ink) }
+        Text(space.name, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        GlyphButton("Add Project…", plusGlyph, onClick = actions.addProject)
+        GlyphButton("All Workspaces…", gridGlyph, onClick = actions.allWorkspaces)
+      }
+    }
+    if (!block.folded) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      for (row in space.rows) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (row.chosen) shadeColor(J3Palette.rowGround) else Color.Transparent)
+              .clickable { actions.pickProject(row.path) }.padding(horizontal = 8.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          Box(Modifier.size(8.dp).background(shadeColor(J3Palette.projects[row.dot]), CircleShape))
+          Text(row.name, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+          val said = listOf(row.threads.takeIf { it != "none yet" }.orEmpty(), row.threadsDim.removePrefix("· ")).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "no threads" }
+          Text(said, color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
+        }
+      }
+    }
+  }
+}
+
 /** One block: its head, and under it its body while it is open. [first] is the block at the top of the window. */
 @Composable
 private fun BlockView(block: Block, first: Boolean, last: Boolean, gap: Dp, beside: String?, onToggle: () -> Unit, right: @Composable RowScope.() -> Unit = {}, body: @Composable () -> Unit) {
@@ -616,6 +666,7 @@ fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsAction
               }
             }
           }
+          BlockId.SPACE -> facts.space?.let { space -> SpaceBlock(block, first, last, space, toggle, actions) }
           BlockId.NEEDS_YOU -> {}
         }
       }

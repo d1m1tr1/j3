@@ -4491,7 +4491,7 @@ internal class DevCommands : ProjectActivity {
     suspend fun facts(): j3.ui.details.DetailsFacts = withContext(Dispatchers.IO) {
       val state = controller.state.value
       val setup = if (state == null) emptyList() else j3.setup.readSetupView("claude", state.folder, emptyList())
-      model.facts(j3.ui.details.DetailsAsk(state, setup, null, null))
+      model.facts(j3.ui.details.DetailsAsk(state, setup, null, null, j3.ui.windows.windowSpace(project)))
     }
     fun said(facts: j3.ui.details.DetailsFacts, folded: Set<String>) = j3.ui.details.detailsBlocks(facts, folded).joinToString(",") { it.id.name + if (it.folded) "(folded)" else "" }
     j3.ui.windows.DetailsDev.folded.value = j3.ui.details.DEFAULT_FOLDED
@@ -4523,7 +4523,7 @@ internal class DevCommands : ProjectActivity {
     project.service<j3.ui.ThreadsController>().showProject(repository)
     j3.ui.windows.DetailsDev.folded.value = emptySet()
     sizes += "none=${frameDetails(project, "none")}"
-    val none = withContext(Dispatchers.IO) { model.facts(j3.ui.details.DetailsAsk(null, emptyList(), repository, null)) }
+    val none = withContext(Dispatchers.IO) { model.facts(j3.ui.details.DetailsAsk(null, emptyList(), repository, null, j3.ui.windows.windowSpace(project))) }
     project.service<j3.ui.ThreadsController>().showProject(null)
     j3.ui.windows.DetailsDev.folded.value = null
     val now = main.now
@@ -4531,8 +4531,9 @@ internal class DevCommands : ProjectActivity {
              "answeredInThread=${row?.resolved} chosen=${row?.chosenId} now='${now?.head}' task='${now?.progress?.line}' rows=${now?.rows?.map { "${it.mark}|${it.title}|${it.detail}|${it.state}|copy=${it.copy != null}" }} " +
              "skills=${now?.skills} documents=${main.documents.map { "${it.title}|${it.path}|turn ${it.turn}|${it.state}" }} missing=${main.setup?.missing} setup='${main.setup?.summary}' usage='${main.usage?.summary}' " +
              "snapshots=${main.snapshots?.rows?.map { "${it.turn}|${it.what}" }} thread=${main.thread.map { "${it.name}=${it.value} ${it.dim}".trim() }} " +
+             "space='${main.workspace?.rows?.firstOrNull()?.let { "${it.name}=${it.value} ${it.dim}".trim() }}' nowWaiting=${main.now?.waiting != null} setupAgent='${main.setup?.agent}' note=${main.workspace?.note} " +
              "setup=[${said(opened, setupFolded)}] cardAfterAnswer=${opened.needsYou != null} quiet=[${said(quiet, j3.ui.details.DEFAULT_FOLDED)}] foot=${quiet.footer != null} " +
-             "none=[${said(none, emptySet())}] title='${none.title}' project=${none.project?.let { "${it.threads} ${it.threadsDim}|repos=${it.repos.map { repo -> repo.name + " " + repo.note }}|commands=${it.commands.map { c -> c.name }}" }}")
+             "none=[${said(none, emptySet())}] title='${none.title}' spaceRows=${none.space?.rows?.map { "${it.name}${if (it.chosen) "*" else ""}" }} project=${none.project?.let { "${it.threads} ${it.threadsDim}|repos=${it.repos.map { repo -> repo.name + " " + repo.note }}|commands=${it.commands.map { c -> c.name }}" }}")
   }
 
   /**
