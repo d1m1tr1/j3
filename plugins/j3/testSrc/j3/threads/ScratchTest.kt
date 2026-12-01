@@ -79,4 +79,16 @@ class ScratchTest {
     assertFalse(Scratch.isScratch("/x/repo"))
     assertFalse(Scratch.isScratch("relative/scratch/x"))
   }
+
+  @Test
+  fun `j3's own workspace folder and what is in it are no project`() = withTempHome { home ->
+    val workspace = Files.createDirectories(home.resolve("workspace"))
+    assertTrue(Scratch.isScratch(workspace.toString()))
+    assertTrue(Scratch.isScratch("$workspace/"))
+    assertTrue(Scratch.isScratch(workspace.resolve("notes").toString()))
+    assertFalse(Scratch.isScratch(home.resolve("workspace-of-mine").toString()))
+    // Never deleted as a scratch folder is.
+    assertFalse(Scratch.delete(workspace.toString()))
+    assertTrue(Files.isDirectory(workspace))
+  }
 }

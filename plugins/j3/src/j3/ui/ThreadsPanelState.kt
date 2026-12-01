@@ -397,7 +397,8 @@ private fun projectKey(thread: J3Thread): String = if (Scratch.isScratch(thread.
 fun projectChoices(threads: List<J3Thread>, registered: List<String> = emptyList()): List<ProjectChoice> {
   val byKey = threads.groupBy(::projectKey)
   // Projects the user added count too, before they have a thread: otherwise a project just added could not be found again.
-  val paths = (byKey.keys.filter { it != SCRATCH_PROJECT } + registered.map { it.trimEnd('/').ifEmpty { "/" } }).distinct()
+  // A registered folder that is no project (j3's own workspace folder) is never a row.
+  val paths = (byKey.keys.filter { it != SCRATCH_PROJECT } + registered.filterNot { Scratch.isScratch(it) }.map { it.trimEnd('/').ifEmpty { "/" } }).distinct()
   fun folder(path: String) = path.substringAfterLast('/').ifEmpty { path }
   val repeated = paths.groupBy(::folder).filter { it.value.size > 1 }.keys
   val projects = paths.map { path ->

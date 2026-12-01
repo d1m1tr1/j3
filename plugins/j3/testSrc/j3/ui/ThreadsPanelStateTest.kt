@@ -1098,4 +1098,13 @@ class ThreadsPanelStateTest {
     // A name that is no label is on no thread.
     assertEquals(emptyList<String>(), ids(labels = setOf("Mauve")))
   }
+
+  @Test
+  fun `j3's own workspace folder is no project in the switcher or the title, and its thread is one without a project`() = j3.withTempHome { home ->
+    val workspace = home.resolve("workspace").toString()
+    val inside = thread("W", workspace, ThreadState.IDLE)
+    val choices = projectChoices(listOf(inside, thread("A", "/x/alpha", ThreadState.IDLE)), registered = listOf(workspace, "/x/alpha"))
+    assertEquals(listOf(ProjectChoice(null, "All projects", 2), ProjectChoice("/x/alpha", "alpha", 1), ProjectChoice(SCRATCH_PROJECT, "Scratch", 1)), choices)
+    assertEquals("Scratch", toolbarTitle(inside).project)
+  }
 }

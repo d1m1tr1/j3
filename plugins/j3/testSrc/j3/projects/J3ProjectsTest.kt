@@ -45,4 +45,14 @@ class J3ProjectsTest {
     projects.remove("/x/alpha")
     assertEquals(true, projects.add("/x/alpha"))
   }
+
+  @Test
+  fun `j3's own workspace folder is never listed as a project, even when the file names it`() = withTempHome { home ->
+    Files.createDirectories(home)
+    val workspace = home.resolve("workspace").toString()
+    Files.writeString(home.resolve("projects.json"), "[\"$workspace\",\"/x/alpha\"]")
+    assertEquals(listOf("/x/alpha"), J3Projects().list())
+    assertEquals(false, J3Projects().add("$workspace/"))
+    assertEquals(listOf("/x/alpha"), J3Projects().list())
+  }
 }

@@ -14,6 +14,8 @@ import java.time.LocalDate
 /**
  * Threads with no project. Such a thread still needs a folder for the agent to work in, so j3 gives it an empty one of
  * its own under `~/.j3/scratch`. Nothing about git applies there: no worktree, no changes list, no attached root.
+ * j3's own workspace folder ([J3Paths.workspace], the folder the window is opened on) is no project either: a
+ * thread there is a thread without a project, and the folder is never listed as one.
  */
 object Scratch {
   /** Makes a new folder named for [now] and the start of [id]; a name already taken gets a number. */
@@ -34,9 +36,10 @@ object Scratch {
   }
 
   /**
-   * Whether [projectPath] is a folder inside the scratch folder. Decided by where the path really is, not by how it
-   * is spelled: a link placed under the scratch folder that points at a real project is that project, and the
-   * scratch folder reached through another name for the j3 home is still scratch.
+   * Whether [projectPath] is no project: a folder inside the scratch folder, or j3's own workspace folder or a folder
+   * in it. Decided by where the path really is, not by how it is spelled: a link placed under the scratch folder that
+   * points at a real project is that project, and the scratch folder reached through another name for the j3 home is
+   * still scratch.
    */
   fun isScratch(projectPath: String): Boolean {
     val path = runCatching { Path.of(projectPath) }.getOrNull() ?: return false
@@ -45,7 +48,19 @@ object Scratch {
     return try {
       val root = real(J3Paths.scratch().toAbsolutePath().normalize())
       val target = real(path.normalize())
-      target != root && target.startsWith(root)
+      (target != root && target.startsWith(root)) || target.startsWith(real(J3Paths.workspace().toAbsolutePath().normalize()))
+    }
+    catch (_: IOException) {
+      false
+    }
+  }
+
+  /** Whether [path] is j3's own workspace folder or a folder in it: no project, and never shown as a folder of the user's. */
+  fun isOwnFolder(path: String): Boolean {
+    val written = runCatching { Path.of(path) }.getOrNull() ?: return false
+    if (!written.isAbsolute || written.any { it.toString() == ".." }) return false
+    return try {
+      real(written.normalize()).startsWith(real(J3Paths.workspace().toAbsolutePath().normalize()))
     }
     catch (_: IOException) {
       false

@@ -10,15 +10,20 @@ import java.nio.file.StandardCopyOption
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 
-/** The folders the user has started threads in. j3 keeps this list itself; the platform does not remember attached roots. */
+/**
+ * The folders the user has started threads in. j3 keeps this list itself; the platform does not remember attached roots.
+ * A folder that is no project ([j3.threads.Scratch.isScratch]: j3's own workspace folder, a scratch folder) is never
+ * listed and never added, even when the file names it.
+ */
 class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json")) {
   private val lock = Any()
 
-  fun list(): List<String> = synchronized(lock) { read() }
+  fun list(): List<String> = synchronized(lock) { read() }.filterNot { j3.threads.Scratch.isScratch(it) }
 
   /** Makes [path] a project. True when it was not one before. */
   fun add(path: String): Boolean = synchronized(lock) {
     val normal = normalise(path)
+    if (j3.threads.Scratch.isScratch(normal)) return@synchronized false
     val current = read()
     if (normal !in current) write(current + normal)
     normal !in current

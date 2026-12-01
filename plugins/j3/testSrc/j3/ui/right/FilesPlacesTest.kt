@@ -35,6 +35,14 @@ class FilesPlacesTest {
   }
 
   @Test
+  fun `j3's own workspace folder is never a root of the tree, for a thread in it or a file of one`() = j3.withTempHome { home ->
+    val workspace = home.resolve("workspace").toString()
+    assertEquals(emptyList<FilesRoot>(), filesRoots(Place.Thread("W", null, workspace, emptyList()), listOf("/work/j3")))
+    assertEquals(emptyList<FilesRoot>(), filesRoots(null, listOf("/work/j3"), about = FilesRoot("W", "W", workspace, "workspace", workspace)))
+    assertEquals(emptyList<FilesRoot>(), filesRoots(Place.All(emptyList()), listOf(workspace)))
+  }
+
+  @Test
   fun `a file of a thread in front does not take the tree away from that thread`() {
     val projects = listOf("/work/j3", "/work/sintick")
     // The tab in front is a file or a diff: no conversation is in front, and the windows are still about the thread.

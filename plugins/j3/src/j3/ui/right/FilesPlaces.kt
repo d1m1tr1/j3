@@ -16,15 +16,20 @@ private fun lastName(path: String): String = path.trimEnd('/').substringAfterLas
  * The folders the tree shows for [place]: the folder of the thread in front; else the folder of the project of
  * the filter; else one for each of [projects], the projects of j3 in their order. Folders of threads with no
  * project are not among them. [about] is the thread the windows are still about while a tab that is no conversation
- * is in front, a file or a diff of it: its folder stays, so that opening a file does not take the tree away.
+ * is in front, a file or a diff of it: its folder stays, so that opening a file does not take the tree away. j3's
+ * own workspace folder is never a root: a thread there is one without a project, and its folder is j3's.
  */
-fun filesRoots(place: Place?, projects: List<String>, about: FilesRoot? = null): List<FilesRoot> = when {
+fun filesRoots(
+  place: Place?, projects: List<String>, about: FilesRoot? = null,
+  /** Whether a folder is j3's own workspace folder, or in it: never shown ([j3.threads.Scratch.isOwnFolder]). */
+  ownFolder: (String) -> Boolean = { folder -> runCatching { j3.threads.Scratch.isOwnFolder(folder) }.getOrDefault(false) },
+): List<FilesRoot> = when {
   place is Place.Thread -> listOf(FilesRoot(place.threadId, place.threadId, place.project ?: place.folder, lastName(place.project ?: place.folder), place.folder))
   about != null -> listOf(about)
   place is Place.Project -> listOf(projectRoot(place.project))
   place is Place.All -> projects.map { projectRoot(it) }
   else -> emptyList()
-}
+}.filterNot { ownFolder(it.folder) }
 
 private fun projectRoot(project: String) = FilesRoot("project:$project", null, project, lastName(project), project)
 

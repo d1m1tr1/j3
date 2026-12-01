@@ -6852,6 +6852,7 @@ internal class DevCommands : ProjectActivity {
         "palette-tabs" -> p10PaletteTabs(project)
         "changes-tabs" -> p10ChangesTabs(project)
         "project-menu" -> p9ProjectMenu(project, "p10b-project-menu.png")
+        "workspace-menu" -> p10WorkspaceMenu(project)
         else -> "no such command"
       }
     }
@@ -6862,6 +6863,32 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p10 $name: $line")
+  }
+
+  /**
+   * `p10 workspace-menu` (F.1): a thread whose project is j3's own workspace folder, then the project menu drawn to
+   * `p10c-project-menu.png`. The line says whether the folder is a row of the menu or among the projects j3 keeps,
+   * and where the thread is counted: under no project. Counts and yes/no only.
+   */
+  private suspend fun p10WorkspaceMenu(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val workspace = J3Paths.workspace().toString()
+    val inside = withContext(Dispatchers.IO) { sessions.store.create(workspace, AgentDefinitions.replay.id, null, "In the workspace folder") }
+    rememberDevThread(inside.id)
+    val controller = project.service<j3.ui.ThreadsController>()
+    withContext(Dispatchers.EDT) { controller.showProject(null) }
+    delay(900)
+    val menu = p9ProjectMenu(project, "p10c-project-menu.png")
+    val choices = controller.projectChoices()
+    val listed = choices.any { it.path?.trimEnd('/') == workspace.trimEnd('/') }
+    val kept = withContext(Dispatchers.IO) { J3Projects().list().any { it.trimEnd('/') == workspace.trimEnd('/') } }
+    val noProject = choices.firstOrNull { it.path == j3.ui.SCRATCH_PROJECT }?.threads ?: 0
+    val title = j3.ui.toolbarTitle(sessions.store.get(inside.id)).project == "Scratch"
+    // The thread in front: the Files window has no root for j3's own folder.
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(inside.id), true) }
+    delay(2000)
+    frame(project, "p10c-workspace-thread", quiet = true)
+    return "picture2=dev-frame-p10c-workspace-thread.png workspaceRow=$listed workspaceKept=$kept noProjectThreads=$noProject titleSaysNoProject=$title projects=${choices.count { it.path != null && it.path != j3.ui.SCRATCH_PROJECT }} menu[$menu]"
   }
 
   /**
