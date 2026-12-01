@@ -1,7 +1,6 @@
 package j3.pulls
 
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.util.EnvironmentUtil
 import j3.agents.resolveCommand
 import j3.git.GitUnavailable
 import j3.git.runProcess
@@ -56,7 +55,7 @@ private val RUNNING = ConcurrentHashMap<String, GhRunner.Running>()
  * failure, with the command's first two words and the kind of problem only.
  */
 class GhRunner(
-  private val loginEnv: () -> Map<String, String> = { EnvironmentUtil.getEnvironmentMap() },
+  private val loginEnv: () -> Map<String, String> = { j3.agents.agentEnv() },
   private val limits: GhLimits = GhLimits(),
   private val log: (String) -> Unit = { LOG.info(it) },
 ) {

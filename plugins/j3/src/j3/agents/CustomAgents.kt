@@ -1,6 +1,5 @@
 package j3.agents
 
-import com.intellij.util.EnvironmentUtil
 import j3.agents.acp.ProcessAgentConnection
 import j3.permissions.PermissionMode
 import j3.settings.CustomAgent
@@ -257,7 +256,7 @@ private fun programOf(command: List<String>, env: Map<String, String>): String {
  * environment [env]: the one of the user's login shell. It has j3's Supervised mode alone until a session of it
  * reports its modes.
  */
-fun customDefinition(agent: CustomAgent, env: () -> Map<String, String> = { EnvironmentUtil.getEnvironmentMap() }, startLimitMs: Long = CUSTOM_START_MS): AgentDefinition {
+fun customDefinition(agent: CustomAgent, env: () -> Map<String, String> = { agentEnv() }, startLimitMs: Long = CUSTOM_START_MS): AgentDefinition {
   fun command(env: Map<String, String>): List<String> {
     try {
       customAgentProblem(agent.name, agent.command)?.let { throw IllegalStateException(it) }

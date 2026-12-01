@@ -3,7 +3,6 @@ package j3.usage
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.util.EnvironmentUtil
 import j3.agents.resolveCommand
 import j3.sessions.ThreadSessions
 import kotlinx.coroutines.CoroutineScope
@@ -150,7 +149,7 @@ class AccountUsageService(private val scope: CoroutineScope) {
   /** Asks Codex again now. Codex not installed is a read that gave nothing: numbers read earlier are let go like after any failed read. */
   suspend fun refreshCodex() {
     reading.withLock {
-      val limits = withContext(Dispatchers.IO) { readCodexLimits(EnvironmentUtil.getEnvironmentMap()) }
+      val limits = withContext(Dispatchers.IO) { readCodexLimits(j3.agents.agentEnv()) }
       if (limits == null && codex != null) LOG.info("j3 usage: Codex gave no limits")
       codex = afterCodexRead(codex, limits, System.currentTimeMillis() / 1000)
     }

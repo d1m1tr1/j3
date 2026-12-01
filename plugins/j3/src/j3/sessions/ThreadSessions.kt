@@ -4,7 +4,6 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
 import j3.actions.ProjectActions
-import com.intellij.util.EnvironmentUtil
 import j3.agents.AgentDefinitions
 import j3.review.ReviewComments
 import j3.worktrees.SetupRunner
@@ -43,7 +42,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       setup = { repository -> j3.actions.setupOf(ProjectActions.load(repository)) },
       copyPaths = { repository -> ProjectActions.load(repository).copyToWorktree },
       // The login shell's environment, as for agents: a script must find the same PATH as it would in a terminal.
-      setupRunner = SetupRunner(runDir = { j3.J3Paths.run() }, environment = EnvironmentUtil.getEnvironmentMap()),
+      setupRunner = SetupRunner(runDir = { j3.J3Paths.run() }, environment = j3.agents.agentEnv()),
       ending = ending,
       folders = folders,
       knownModels = knownModels,

@@ -13,6 +13,8 @@ internal class J3Startup : ProjectActivity {
   override suspend fun execute(project: Project) {
     if (logged.compareAndSet(false, true)) {
       LOG.info("j3 plugin loaded")
+      // The login shell's PATH, asked once: agents, sign-in terminals and project commands are looked for on it.
+      j3.agents.LoginPath.start()
       // Threads the user asked to go on at reset are watched from the start of the app, not from their tab.
       j3.usage.ContinueAtResetService.getInstance()
       // The settings are read from the start: where worktrees are made is one of them.

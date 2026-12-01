@@ -1,6 +1,5 @@
 package j3.agents
 
-import com.intellij.util.EnvironmentUtil
 import j3.agents.acp.ProcessAgentConnection
 import j3.agents.replay.ReplayAgent
 import j3.permissions.PermissionMode
@@ -108,7 +107,7 @@ object AgentDefinitions {
    * `PATH` and sign-in as a terminal would, with the folder of the program the user located for it first on `PATH`
    * ([j3.settings.withProgram]; nothing is put there for a program that has gone).
    */
-  fun envFor(agentId: String): Map<String, String> = j3.settings.withProgram(EnvironmentUtil.getEnvironmentMap(), j3.settings.programOf(programs, agentId))
+  fun envFor(agentId: String): Map<String, String> = j3.settings.withProgram(agentEnv(), j3.settings.programOf(programs, agentId))
 
   /** The located programs a page of the settings holds and has not stored yet; null while no page holds any. Only a check of an agent looks at them. */
   @Volatile
@@ -119,7 +118,7 @@ object AgentDefinitions {
    * page of the settings holds in place of the stored one, so that the handshake and the look for the vendor's
    * program are of one installation. A thread never runs in it.
    */
-  fun probeEnvFor(agentId: String): Map<String, String> = j3.settings.probeEnv(EnvironmentUtil.getEnvironmentMap(), programs, heldPrograms, agentId)
+  fun probeEnvFor(agentId: String): Map<String, String> = j3.settings.probeEnv(agentEnv(), programs, heldPrograms, agentId)
 
   /**
    * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`, read 2026-11-26).
@@ -210,7 +209,7 @@ object AgentDefinitions {
   /** Takes the agents the user added, as the settings hold them now. Nothing is started. */
   @Synchronized
   fun useCustom(agents: List<j3.settings.CustomAgent>) {
-    val now = mergedAgents(builtIn, agents, merged) { EnvironmentUtil.getEnvironmentMap() }
+    val now = mergedAgents(builtIn, agents, merged) { agentEnv() }
     if (now.size == merged.size && now.indices.all { now[it] === merged[it] }) return
     merged = now
     _revision.value++

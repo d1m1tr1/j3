@@ -147,7 +147,7 @@ class AgentStatesService(scope: CoroutineScope) {
     _signIns.update { it + (agentId to before) }
   }
 
-  val states = AgentStates(scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, com.intellij.util.EnvironmentUtil.getEnvironmentMap(), located(it.id)) })
+  val states = AgentStates(scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, j3.agents.agentEnv(), located(it.id)) })
 
   companion object {
     fun getInstance(): AgentStatesService = service()

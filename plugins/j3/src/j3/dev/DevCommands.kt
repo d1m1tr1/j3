@@ -299,7 +299,7 @@ internal class DevCommands : ProjectActivity {
             delay(7000)
             val now = System.currentTimeMillis() / 1000
             // Asked directly here, whatever threads exist: this is the check that Codex answers. No prompt is sent.
-            val codex = withContext(Dispatchers.IO) { j3.usage.readCodexLimits(com.intellij.util.EnvironmentUtil.getEnvironmentMap()) }
+            val codex = withContext(Dispatchers.IO) { j3.usage.readCodexLimits(j3.agents.agentEnv()) }
             val asked = codex?.let { j3.usage.usageBarText(listOf(j3.usage.AgentLimits("Codex", it, now)), now) }
             LOG.info("j3 dev usage-bar: shown='${j3.usage.usageBarText(j3.usage.AccountUsageService.getInstance().usage.value, now)}' codexAsked='$asked'")
           }
