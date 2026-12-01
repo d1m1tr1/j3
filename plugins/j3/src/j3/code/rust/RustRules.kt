@@ -984,6 +984,8 @@ private class RustContext(
         if (decl.labels == CONDITIONAL) return Found.UNSURE
         return resolvePath(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), -1, NS_MACRO, depth + 1)
       }
+      // A glob of a block under a build condition may bring a macro of this name, or not: the call is a list (R.1).
+      if (conditionalBlockGlob(at)) return Found.UNSURE
     }
     if (at >= 0 && mod.file === here && ns != NS_MACRO) {
       local(name, at)?.let { return it }
@@ -1010,6 +1012,11 @@ private class RustContext(
       decl.kind == SymbolKind.TYPE || decl.kind == SymbolKind.INTERFACE -> Found(listOf(ItemRef(target(here, decl), here)), decl.type != null)
       else -> null
     }
+  }
+
+  /** Whether a block around [at] has a glob `use` under a build condition: it may bring any name, a macro's too. */
+  private fun conditionalBlockGlob(at: Int): Boolean = symbols.decls.any {
+    it.name == "*" && it.kind == SymbolKind.IMPORT && it.labels == CONDITIONAL && it.scope?.contains(at) == true && it.type?.startsWith(USE_OF) == true
   }
 
   /** The innermost `use` of a block around [at] that brings [name]. */
@@ -1078,7 +1085,8 @@ private class RustContext(
     }
     // A module with #[macro_use] declared after the definition and before the call may bring one that hides it.
     val hidden = textual != null && (symbols.decls.any { rustModuleDecl(it) && it.start > textual.start && it.start < use.start && rustMeta(it).macroUse } ||
-                                     DEEP in inline.split("::") || DEEP in rustMeta(textual).mod.split("::") || blockImport(use.name, use.start) != null)
+                                     DEEP in inline.split("::") || DEEP in rustMeta(textual).mod.split("::") || blockImport(use.name, use.start) != null ||
+                                     conditionalBlockGlob(use.start))
     if (textual != null && !hidden) return Resolution.Exact(target(here, textual))
     if (hidden) {
       val all = (views.flatMap { it.named(use.name) }.filter { it.decl.type == MACRO && langOf(it.relative) == Lang.RUST } + target(here, textual!!))
@@ -1201,6 +1209,8 @@ private class RustContext(
     var bestBody: IntRange? = null
     for (decl in file.symbols.decls) {
       if (decl.kind != SymbolKind.IMPORT || decl.type?.startsWith(IMPL_OF) != true) continue
+      // Every impl looked at is a step of the click (R.2).
+      if (!take()) return Found.UNSURE
       val body = rustMeta(decl).body ?: continue
       if (at !in body) continue
       if (bestBody == null || body.first >= bestBody.first) {
@@ -1295,6 +1305,8 @@ private class RustContext(
     if (own.isNotEmpty() || inherent.isNotEmpty()) return Found(own.map { ItemRef(it.first, it.second) } + inherent, unsure)
     var traitUnsure = unsure
     for ((file, impl, defines) in traits) {
+      // The loop stops once the click's budget is spent (R.3).
+      if (!take()) return Found.UNSURE
       if (defines) continue
       val trait = typeOf(file, rustMeta(impl).trait, impl.start)
       traitUnsure = traitUnsure || trait.unsure

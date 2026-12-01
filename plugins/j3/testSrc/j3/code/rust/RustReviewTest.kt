@@ -295,4 +295,29 @@ class RustReviewTest {
     assertEquals(Resolution.Nothing, found)
     assertTrue(steps <= RUST_STEPS_MAX + 8, "$steps steps")
   }
+
+  // ---- the three gaps left for main (plan, "Rust closes; three gaps")
+
+  @Test
+  fun `R1 - a glob use under cfg in a block that could bring a macro's name makes the call a list`() {
+    val text = "#[macro_export]\nmacro_rules! ping { () => { 1 } }\nmod m { #[macro_export] macro_rules! ping { () => { 2 } } }\n" +
+      "fn f() {\n    #[cfg(any())]\n    use crate::m::*;\n    ping!();\n}\n"
+    assertTrue(click(mapOf("src/lib.rs" to text), "src/lib.rs", "ping!();", "ping") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `R2 - Self charges every impl it looks at against the budget`() {
+    val text = "struct B;\n" + "impl B {}\n".repeat(5_000) + "impl B { fn make() -> Self { B } }\n"
+    val (_, steps) = counting(mapOf("src/lib.rs" to text), "src/lib.rs", "-> Self {", "Self")
+    assertTrue(steps >= 5_000, "every impl looked at is a step: $steps")
+  }
+
+  @Test
+  fun `R3 - the traits of a type are not looked through once the budget is spent`() {
+    val traits = (1..12_000).joinToString("") { "trait T$it {}\nimpl T$it for B {}\n" }
+    val text = "struct B;\n$traits" + "fn f(b: B) { b.pick(); }\n"
+    val (found, steps) = counting(mapOf("src/lib.rs" to text), "src/lib.rs", "b.pick(); }", "pick")
+    assertTrue(steps <= RUST_STEPS_MAX + 8, "$steps steps")
+    assertTrue(found == Resolution.Nothing || found !is Resolution.Exact, "$found")
+  }
 }

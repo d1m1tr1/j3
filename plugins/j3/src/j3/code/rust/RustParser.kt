@@ -825,7 +825,8 @@ private class RustFile(private val text: String) {
     }
     fun glob(target: String, at: Int) {
       if (inBlock) {
-        if (scope != null) add("*", at, SymbolKind.IMPORT, null, scope, USE_OF + target, null)
+        // Marked when under a build condition: a macro call it could reach is then a list (R.1).
+        if (scope != null) add("*", at, SymbolKind.IMPORT, null, scope, USE_OF + target, conditional)
       }
       else globs += target
     }
