@@ -251,4 +251,26 @@ class ContinueAtResetTest {
     assertNull(continueOnLimit(j3.settings.OnLimit.PAUSE, reset))
     assertNull(continueOnLimit(j3.settings.OnLimit.PAUSE, null))
   }
+
+  @Test
+  fun `Codex on 96f0243ec7 - the wish is noted against the limit as it was written, so a Dismiss or an edit after it comes first`() = withTempHome {
+    val store = ThreadStore()
+    val dismissed = store.create("/x/alpha", "replay", null, "T").id
+    val written = store.update(dismissed) { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 400, limitedUntil = reset) }
+    store.update(dismissed) { it.copy(limitDismissed = true, continueAt = null, continueAskedAt = null) }
+    noteOnLimit(store, written, j3.settings.OnLimit.RESUME_AT_RESET)
+    assertNull(store.get(dismissed)!!.continueAt)
+    val renamed = store.create("/x/alpha", "replay", null, "T").id
+    val limited = store.update(renamed) { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 400, limitedUntil = reset) }
+    store.update(renamed) { it.copy(title = "Renamed") }
+    noteOnLimit(store, limited, j3.settings.OnLimit.RESUME_AT_RESET)
+    assertNull(store.get(renamed)!!.continueAt)
+    // Untouched since the limit: noted as the button notes it.
+    val plain = store.create("/x/alpha", "replay", null, "T").id
+    val alone = store.update(plain) { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 400, limitedUntil = reset) }
+    noteOnLimit(store, alone, j3.settings.OnLimit.RESUME_AT_RESET)
+    assertEquals(reset to alone.updatedAt, store.get(plain)!!.let { it.continueAt to it.continueAskedAt })
+    noteOnLimit(store, alone, j3.settings.OnLimit.PAUSE)
+    assertEquals(reset, store.get(plain)!!.continueAt)
+  }
 }

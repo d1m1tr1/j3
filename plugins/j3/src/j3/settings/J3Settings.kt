@@ -176,6 +176,14 @@ class J3Settings(
 
   private class Loaded(val whole: JsonObject, val values: SettingsValues, val hash: String)
 
+  /** [whole] with a stored default mode Plan as [migrated] reads it: Supervised, and a start in Plan mode. */
+  private fun migratedFile(whole: JsonObject): JsonObject {
+    val defaults = whole["defaults"] as? JsonObject ?: return whole
+    if ((defaults["permissionMode"] as? JsonPrimitive)?.takeIf { it.isString }?.content != PermissionMode.PLAN.name) return whole
+    val moved = JsonObject(defaults + ("permissionMode" to JsonPrimitive(PermissionMode.SUPERVISED.name)) + ("startInPlan" to JsonPrimitive(true)))
+    return JsonObject(whole + ("defaults" to moved))
+  }
+
   private fun hashOf(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
   private fun encoded(values: SettingsValues): JsonObject = json.encodeToJsonElement(SettingsValues.serializer(), values) as JsonObject
@@ -219,8 +227,9 @@ class J3Settings(
         why = "was written by a newer j3 (version $version)"
         null
       }
-      // A default mode Plan of an older j3 is read as Supervised that starts in Plan ([migrated]).
-      else withoutNames(whole).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it).let { v -> v.copy(defaults = migrated(v.defaults)) }, hashOf(bytes)) }
+      // A default mode Plan of an older j3 is read as Supervised that starts in Plan ([migrated]), in what is kept of
+      // the file too: the next write puts the migrated defaults there, and a Normal mode chosen later is not undone.
+      else migratedFile(withoutNames(whole)).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it), hashOf(bytes)) }
     }
     catch (_: Exception) {
       null

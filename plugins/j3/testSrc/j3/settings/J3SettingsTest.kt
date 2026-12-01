@@ -768,4 +768,20 @@ class J3SettingsTest {
     assertTrue(Files.readString(home.resolve("settings.json")).contains("RESUME_AT_RESET"))
     assertEquals(OnLimit.RESUME_AT_RESET, J3Settings().also { it.load() }.values.value.onLimit)
   }
+
+  @Test
+  fun `Codex on 5226c86704 - a migrated Plan default is written as migrated, and Normal mode chosen after it stays Normal`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    Files.writeString(file, """{"defaults":{"agentId":"claude","permissionMode":"PLAN"}}""")
+    // Another setting is changed: the defaults are written as they were read, migrated.
+    J3Settings().also { it.load() }.update { it.copy(sound = true) }
+    assertFalse(Files.readString(file).contains("\"PLAN\""), Files.readString(file))
+    assertEquals(NewThreadDefaults("claude", startInPlan = true), J3Settings().also { it.load() }.values.value.defaults)
+    // From the old file again: Normal mode chosen and applied stays Normal mode.
+    Files.writeString(file, """{"defaults":{"agentId":"claude","permissionMode":"PLAN"}}""")
+    J3Settings().also { it.load() }.updateAll { it.copy(defaults = it.defaults.copy(startInPlan = false)) }
+    val again = J3Settings().also { it.load() }.values.value.defaults
+    assertEquals(NewThreadDefaults("claude", permissionMode = j3.permissions.PermissionMode.SUPERVISED, startInPlan = false), again)
+    assertEquals(j3.permissions.PermissionMode.SUPERVISED, j3.ui.chat.newThreadDefaults(emptyList(), null, setOf("claude"), isScratch = { false }, chosen = again, modesOf = { j3.permissions.PermissionMode.entries }).permissionMode)
+  }
 }

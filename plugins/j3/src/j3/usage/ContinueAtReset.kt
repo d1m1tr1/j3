@@ -18,6 +18,17 @@ const val CONTINUE = "continue"
 fun continueOnLimit(choice: j3.settings.OnLimit, limitedUntil: Long?): Long? =
   if (choice == j3.settings.OnLimit.RESUME_AT_RESET) limitedUntil else null
 
+/**
+ * Notes the wish to go on at the reset on a thread a limit just stopped, as a press of "Continue at reset" notes it,
+ * when the user's [choice] (as stored before the limit was written) is "Resume at reset". [written] is the thread
+ * as the step that wrote the limit left it: a Dismiss, a Cancel or any other change after that step came first, and
+ * nothing is noted.
+ */
+fun noteOnLimit(store: ThreadStore, written: J3Thread, choice: j3.settings.OnLimit) {
+  if (written.outcome != TurnOutcome.LIMITED) return
+  continueOnLimit(choice, written.limitedUntil)?.let { store.setContinueAt(written.id, it, seenUpdatedAt = written.updatedAt) }
+}
+
 /** The note over the composer of a thread whose last turn a limit ended. */
 data class LimitBanner(val text: String, val canContinueAtReset: Boolean, val scheduled: Boolean)
 

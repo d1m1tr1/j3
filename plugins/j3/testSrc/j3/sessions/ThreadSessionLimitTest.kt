@@ -247,4 +247,18 @@ class ThreadSessionLimitTest {
       assertEquals(emptyList<String>(), sent)
     }
   }
+
+  @Test
+  fun `Codex on 96f0243ec7 - the choice is the one stored before the limit was written, never one stored after it`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
+      val seen = ArrayList<TurnOutcome?>()
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, onLimit = { seen += store.get(id)!!.outcome; j3.settings.OnLimit.PAUSE })
+      session.send("limit")
+      assertEquals(TurnOutcome.LIMITED, store.get(id)!!.outcome)
+      // Asked once, while the thread was not limited yet.
+      assertEquals(listOf<TurnOutcome?>(null), seen)
+    }
+  }
 }

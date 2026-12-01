@@ -1131,7 +1131,9 @@ class ThreadSession(
     subagentTurn = null
     val hadSubagents = subagentsSeen
     subagentsSeen = false
-    store.update(threadId) {
+    // The user's choice for a limit as it stands before this turn's limit is written: one stored after it is not for this limit.
+    val choice = if (outcome == TurnOutcome.LIMITED) runCatching { onLimit() }.getOrDefault(j3.settings.OnLimit.PAUSE) else j3.settings.OnLimit.PAUSE
+    val written = store.update(threadId) {
       // Every call and request of the turn is closed by now: what stays is a subagent that failed, or the number that ran.
       val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
       val (kept, ran) = j3.threads.subagentsAfterTurn(all)
@@ -1147,13 +1149,8 @@ class ThreadSession(
       )
     }
     // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
-    // the thread as this step left it. Anything that changed the thread since came first, and nothing is noted.
-    val ended = store.get(threadId)
-    if (ended != null && ended.outcome == TurnOutcome.LIMITED) {
-      j3.usage.continueOnLimit(runCatching { onLimit() }.getOrDefault(j3.settings.OnLimit.PAUSE), ended.limitedUntil)?.let { at ->
-        store.setContinueAt(threadId, at, seenUpdatedAt = ended.updatedAt)
-      }
-    }
+    // the thread as this step wrote it. Anything that changed the thread since (Dismiss, a new name) came first.
+    j3.usage.noteOnLimit(store, written, choice)
     countChangedLines()
     if (snapshot) snapshotAfter(turn)
   }
