@@ -206,4 +206,25 @@ class NavEngineTest {
     val open = engine.definition(root.resolve("go/cmd/main.go").toString(), main, main.indexOf("New()")) as NavAnswer.Open
     assertEquals("go/store/store.go" to 7, open.target.relative to open.target.decl.line)
   }
+
+  // --- Phase 9, A.7 ------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `the symbols of a thread's folder are found once its index is there, and none for a folder that is no root`(@TempDir tmp: Path) {
+    val root = tmp.toRealPath().resolve("p").also(::fixture)
+    val roots = listOf(CodeRoot(root.toString(), root.toString(), null, null))
+    val m = made { roots }
+    // No index yet: nothing, at once, and a reading was asked for beside it.
+    assertEquals(emptyList<j3.code.SymbolRow>(), m.engine.symbols(root.toString(), "sav", 5))
+    assertEquals(IndexPhase.INDEXING, m.index.status(root.toString()).phase)
+    m.run.run()
+    val found = m.engine.symbols(root.toString() + "/", "sav", 5)
+    assertEquals(setOf("Store.Save", "Cache.Save"), found.map { it.name }.toSet())
+    assertEquals(listOf("func" to "p"), found.map { it.kind to it.repository }.distinct())
+    assertTrue(found.any { it.place == "store/store.go:5" })
+    assertEquals(1, m.engine.symbols(root.toString(), "sav", 1).size)
+    assertEquals(emptyList<j3.code.SymbolRow>(), m.engine.symbols(root.toString(), "  ", 5))
+    assertEquals(emptyList<j3.code.SymbolRow>(), m.engine.symbols(tmp.toString(), "sav", 5))
+    assertEquals(emptyList<j3.code.SymbolRow>(), m.engine.symbols(root.resolve("store").toString(), "sav", 5))
+  }
 }

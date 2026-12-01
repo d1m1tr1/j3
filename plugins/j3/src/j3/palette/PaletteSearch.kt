@@ -59,6 +59,14 @@ sealed interface PaletteItem {
     override val key: String get() = "file:$path"
   }
 
+  /**
+   * A name the code index knows (board `Structure`, 2): its [kind] word, its [name] with its type before it
+   * (`Store.Resolve`), the [repository] it is in and its [place] there (`store/store.go:41`). [target] is where it is declared.
+   */
+  data class SymbolItem(val kind: String, val name: String, val repository: String, val place: String, val target: j3.code.Target) : PaletteItem {
+    override val key: String get() = "symbol:${target.root}:$place:$name"
+  }
+
   /** A line of a file that holds the query: the [line] counted from 1, its [text] cut around the match, and where the match stands in it ([at]). */
   data class TextItem(val path: String, val line: Int, val text: String, val at: IntRange) : PaletteItem {
     override val key: String get() = "text:$path:$line"
@@ -78,9 +86,11 @@ data class PaletteResults(
   val actions: List<PaletteItem> = emptyList(),
   /** The search of the text inside files stopped at one of its limits before all was read: [text] holds the first matches. */
   val stoppedEarly: Boolean = false,
+  /** The names of the code: shown after the threads and before the files. */
+  val symbols: List<PaletteItem.SymbolItem> = emptyList(),
 ) {
   /** The rows in the order they are shown. Up and Down go through this list. */
-  val all: List<PaletteItem> get() = threads + files + text + actions
+  val all: List<PaletteItem> get() = threads + symbols + files + text + actions
 }
 
 /**
@@ -98,14 +108,14 @@ fun threadRows(titles: List<PaletteItem.ThreadItem>, messages: List<PaletteItem.
 fun limitFor(scope: PaletteScope): Int = if (scope == PaletteScope.ALL) 5 else 50
 
 /** The sections of the palette. */
-enum class PaletteSection { THREADS, FILES, TEXT, ACTIONS }
+enum class PaletteSection { THREADS, SYMBOLS, FILES, TEXT, ACTIONS }
 
 /**
  * Which sections [scope] searches. All searches the threads, the files and the actions, and not the text inside
  * files, which takes its own time; each other scope its own section alone.
  */
 fun searches(scope: PaletteScope): Set<PaletteSection> = when (scope) {
-  PaletteScope.ALL -> setOf(PaletteSection.THREADS, PaletteSection.FILES, PaletteSection.ACTIONS)
+  PaletteScope.ALL -> setOf(PaletteSection.THREADS, PaletteSection.SYMBOLS, PaletteSection.FILES, PaletteSection.ACTIONS)
   PaletteScope.THREADS -> setOf(PaletteSection.THREADS)
   PaletteScope.FILES -> setOf(PaletteSection.FILES)
   PaletteScope.TEXT -> setOf(PaletteSection.TEXT)
@@ -162,7 +172,12 @@ class PaletteSources(
   val settings: (query: String, limit: Int) -> List<PaletteItem.SettingItem> = { _, _ -> emptyList() },
   /** The lines of the files of the folder in front that hold a query ([searchText]): it reads files, and is asked only in the scope Text, for three characters or more, with a thread in front. */
   val text: (query: String) -> TextFound = { TextFound(emptyList(), false) },
+  /** The names of the code that answer a query, for the folder in front, so many at most: from the code index, which is in memory. */
+  val symbols: (query: String, limit: Int) -> List<PaletteItem.SymbolItem> = { _, _ -> emptyList() },
 )
+
+/** A symbol of the code index as a row. */
+fun symbolItem(row: j3.code.SymbolRow): PaletteItem.SymbolItem = PaletteItem.SymbolItem(row.kind, row.name, row.repository, row.place, row.target)
 
 /** What stands under the rows of Text when the search stopped at one of its limits. */
 const val STOPPED_EARLY = "Stopped early: showing the first matches."
@@ -238,7 +253,9 @@ fun searchPalette(ask: PaletteAsk, where: PaletteWhere, from: PaletteSources, no
   }
   // Files are read for this: only in its own scope, for words long enough, with a folder to read in.
   val text = if (PaletteSection.TEXT !in sections || where.folder == null || ask.query.trim().length < TEXT_QUERY_MIN) null else from.text(ask.query)
-  return PaletteResults(threads = threads, files = files, text = text?.let(::textItems).orEmpty().take(limit), actions = actions, stoppedEarly = text?.stoppedEarly == true)
+  // The names of the code the folder in front holds: of All only, which has no tab of their own.
+  val symbols = if (PaletteSection.SYMBOLS !in sections || where.folder == null || ask.query.isBlank()) emptyList() else from.symbols(ask.query, limit).take(limit)
+  return PaletteResults(threads = threads, files = files, text = text?.let(::textItems).orEmpty().take(limit), actions = actions, stoppedEarly = text?.stoppedEarly == true, symbols = symbols)
 }
 
 /** The name a thread's project is shown and searched by. It asks the file system. */
@@ -317,6 +334,9 @@ sealed interface PaletteAct {
   /** The thread, with Find in Thread on the words that found the message. */
   data class OpenMessage(val threadId: String, val query: String, val beside: Boolean) : PaletteAct
 
+  /** The declaration [target], found again in its file as a click on a name finds it. */
+  data class OpenSymbol(val target: j3.code.Target, val beside: Boolean) : PaletteAct
+
   /** The file of the folder of the thread in front, at its [line] when the row is a line of it. */
   data class OpenFile(val path: String, val line: Int?, val beside: Boolean) : PaletteAct
 
@@ -355,6 +375,7 @@ fun act(key: PaletteKey, item: PaletteItem, where: PaletteWhere, query: String):
     is PaletteItem.MessageItem -> PaletteAct.OpenMessage(item.threadId, query.trim(), beside)
     is PaletteItem.FileItem -> PaletteAct.OpenFile(item.path, null, beside)
     is PaletteItem.TextItem -> PaletteAct.OpenFile(item.path, item.line, beside)
+    is PaletteItem.SymbolItem -> PaletteAct.OpenSymbol(item.target, beside)
     is PaletteItem.CommandItem -> if (beside) null else PaletteAct.Run(item.actionId)
     is PaletteItem.SettingItem -> if (beside) null else PaletteAct.OpenSetting(item.pageId, item.settingId)
   }

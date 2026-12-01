@@ -118,6 +118,18 @@ class NavEngine(private val index: CodeIndexService, private val roots: () -> Li
     }
   }
 
+  /**
+   * The symbols that answer [query] for a thread that works in [folder], at most [limit] ([j3.code.searchSymbols]):
+   * of the folder's own index first, then of the project's other repositories. None for a folder that is no root,
+   * and none while its index is not there: a reading is asked for beside, and not waited for.
+   */
+  fun symbols(folder: String, query: String, limit: Int): List<j3.code.SymbolRow> {
+    val at = folder.trimEnd('/')
+    val root = roots().firstOrNull { it.root.trimEnd('/') == at } ?: return emptyList()
+    val views = views(root) ?: return emptyList()
+    return j3.code.searchSymbols(views, query, limit).map { j3.code.symbolRow(it) }
+  }
+
   /** [target] as it is in its file now, read again: to be asked right before its tab opens. */
   fun reopen(target: Target): NavAnswer {
     val gone = NavAnswer.Say(goneParts(target))

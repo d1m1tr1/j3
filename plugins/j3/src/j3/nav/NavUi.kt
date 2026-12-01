@@ -189,10 +189,15 @@ internal object FileEditorManagerHelper {
  * in a root that is detached or is another folder now ([openRefusal]), or [gone] when the file is not there or the
  * place is no longer in its text (the tab is then at its top). Call on the UI thread.
  */
-internal suspend fun openChecked(project: Project, nav: CodeNav, root: String, relative: String, owner: Owner, gone: String, place: suspend (String) -> Int?): NotPlaced? {
+internal suspend fun openChecked(
+  project: Project, nav: CodeNav, root: String, relative: String, owner: Owner, gone: String,
+  /** For a tab that is to stand in a column of its own choosing, and to stay: not the preview tab. */
+  column: (() -> j3.ui.right.TabColumn)? = null,
+  place: suspend (String) -> Int?,
+): NotPlaced? {
   val now = java.util.concurrent.atomic.AtomicReference(RootNow.ATTACHED)
   val placed = j3.ui.right.openPlaced(
-    project, root, relative, preview = true, owner = owner,
+    project, root, relative, preview = column == null, owner = owner, column = column,
     inside = { nav.rootNow(root).also(now::set) == RootNow.ATTACHED },
     stillWanted = { nav.roots().any { it.root == root }.also { if (!it) now.set(RootNow.DETACHED) } },
     place = place,
@@ -245,4 +250,21 @@ internal class NavActionPromoter : ActionPromoter {
     if (actions.none { it is NavAction } || navPlace(context) == null) return null
     return actions.sortedBy { if (it is NavAction) 0 else 1 }
   }
+}
+
+/**
+ * Opens the declaration [target] for the palette, as a click on a name opens one: found again in its file off the
+ * UI thread, then through the checks of a reading of its root, at the line it has in the text its tab holds. For a
+ * root that is a thread's own folder, the tab is that thread's. Null when a tab opened; else the line to say,
+ * and nothing was opened. Call on the UI thread.
+ */
+internal suspend fun openSymbol(project: Project, target: j3.code.Target, column: (() -> j3.ui.right.TabColumn)?): String? {
+  val nav = CodeNav.of(project)
+  val again = withContext(Dispatchers.Default) { nav.engine.reopen(target) }
+  if (project.isDisposed) return null
+  val found = (again as? NavAnswer.Open)?.target ?: return (again as? NavAnswer.Say)?.parts?.joinToString("") { it.text } ?: noLongerIn(target.decl.name, target.relative)
+  val root = nav.roots().firstOrNull { it.root == found.root } ?: return noLongerIn(found.decl.name, found.relative)
+  val owner = Owner(root.threadId, root.project, found.root)
+  val said = openChecked(project, nav, found.root, found.relative, owner, noLongerIn(found.decl.name, found.relative), column) { text -> nav.engine.declLine(found, text) }
+  return said?.takeIf { !it.opened }?.line
 }

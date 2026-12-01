@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
 /** The dev commands of navigation: `nav-boards`, `code-go`, `code-php`, `code-ts`, `code-usages`. */
-internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-usages", "code-moved", "code-diff")
+internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-usages", "code-moved", "code-diff", "code-symbols")
 
 internal fun navFixtureMarker(): Path = J3Paths.home().resolve("nav-fixture.marker")
 internal fun navFixtureFolder(): Path = J3Paths.home().resolve("nav-fixture")
@@ -242,6 +242,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
 
   if (command == "code-moved") return codeMoved(project, nav, folder, root) + "; $files"
   if (command == "code-diff") return codeDiff(project, nav, root, remember) + "; $files"
+  if (command == "code-symbols") return codeSymbols(project, root, remember) + "; $files"
 
   val (first, table) = TABLES[command] ?: return "not run: no such command"
   var exact = 0; var lists = 0; var says = 0; var nothing = 0; var wrong = 0
@@ -327,6 +328,47 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     }
   }
   return "$exact exact, $lists lists, $says said, $nothing nothing, $wrong wrong${if (wrongRows.isEmpty()) "" else " (rows $wrongRows)"};$extra $files; pictures ${pictures.joinToString(" ")}"
+}
+
+/**
+ * `code-symbols` (A.7): a Replay thread of the fixture is in front and the palette is asked `sav` in All: the names
+ * of the code are a section of their own after the threads and before the files (`p9b-palette-symbols.png`). Enter
+ * on the first of them opens its file at the line of the declaration. The line says each in a word and a number.
+ */
+private suspend fun codeSymbols(project: Project, root: String, remember: (String) -> Unit): String {
+  val sessions = j3.sessions.ThreadSessions.getInstance()
+  val thread = sessions.store.create(root, j3.agents.AgentDefinitions.replay.id, null, "Save and load")
+  remember(thread.id)
+  withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<j3.ui.chat.ThreadFiles>().file(thread.id), true) }
+  delay(1500)
+  val ask = j3.palette.PaletteAsk("sav")
+  val model = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.show(project, ask.query) }
+  kotlinx.coroutines.withTimeoutOrNull(15_000) { while (model.shown.value.asked != ask || model.shown.value.results.symbols.isEmpty()) delay(150) }
+  delay(1200)
+  val results = model.shown.value.results
+  val order = results.all.map { it.key.substringBefore(':') }.distinct()
+  val picture = withContext(Dispatchers.EDT) {
+    val panel = j3.palette.PalettePopup.lastPanel?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
+    BufferedImage(panel.width * 2, panel.height * 2, BufferedImage.TYPE_INT_RGB).also { image ->
+      val g = image.createGraphics()
+      g.scale(2.0, 2.0)
+      panel.paint(g)
+      g.dispose()
+    }
+  }
+  if (picture != null) withContext(Dispatchers.IO) { ImageIO.write(picture, "png", J3Paths.home().resolve("p9b-palette-symbols.png").toFile()) }
+  // To the first symbol, and Enter.
+  val first = results.symbols.firstOrNull()
+  repeat(results.all.size) { if (model.shown.value.current !is j3.palette.PaletteItem.SymbolItem) model.move(true) }
+  val pressed = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPress?.invoke(j3.palette.PaletteKey.OPEN) }
+  delay(2500)
+  val at = withContext(Dispatchers.EDT) {
+    val editor = FileEditorManager.getInstance(project).selectedTextEditor
+    val file = editor?.let { FileDocumentManager.getInstance().getFile(it.document) }
+    "${file?.path == first?.let { it.target.root.trimEnd('/') + "/" + it.target.relative }} caretLine=${editor?.caretModel?.logicalPosition?.line?.plus(1)}"
+  }
+  val closed = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPopup?.isDisposed != false }
+  return "symbols=${results.symbols.size} kinds=${results.symbols.map { it.kind }.distinct()} sections=$order pressed=$pressed opened[file=$at declLine=${first?.target?.decl?.line}] paletteClosed=$closed; picture ${if (picture != null) "p9b-palette-symbols.png" else "none"}"
 }
 
 /**

@@ -145,7 +145,10 @@ internal class PaletteService(private val scope: CoroutineScope) {
    * What [ask] finds for a user who is at [where]. Never on the UI thread: it reads the threads, asks the file
    * system about folders, and goes through the index. Given up as soon as the palette asks something else.
    */
-  suspend fun search(ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>, files: kotlinx.coroutines.Deferred<List<String>>? = null): PaletteResults = withContext(Dispatchers.IO) {
+  suspend fun search(
+    ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>, files: kotlinx.coroutines.Deferred<List<String>>? = null,
+    symbols: (folder: String, query: String, limit: Int) -> List<j3.code.SymbolRow> = { _, _, _ -> emptyList() },
+  ): PaletteResults = withContext(Dispatchers.IO) {
     val job = currentCoroutineContext()[Job]
     // The folder is listed once for an opening of the palette; a search that needs the list waits for it, and is given up like any other.
     val inText = PaletteSection.TEXT in searches(ask.scope) && ask.query.trim().length >= TEXT_QUERY_MIN && where.folder != null
@@ -156,6 +159,8 @@ internal class PaletteService(private val scope: CoroutineScope) {
     val sources = PaletteSources(
       sessions.store.list(), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands,
       files = listed, settings = { query, limit -> j3.settings.settingItems(values, query, limit) },
+      // From the code index, which is in memory; a folder that was not read yet gives none, and is read for the next ask.
+      symbols = { query, limit -> where.folder?.let { folder -> symbols(folder, query, limit).map(::symbolItem) }.orEmpty() },
       // j3's own reader over the names the listing gave, here off the UI thread: no program is started, a link is
       // never read through, and the search ends at its limits or within one file's read of the next thing asked.
       text = { query ->
@@ -192,7 +197,7 @@ internal object PalettePopup {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val where = whereNow(project)
     val files = where.folder?.let { service.listing(it, scope) }
-    val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision) { service.search(it, where, commands, files) }
+    val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision) { ask -> service.search(ask, where, commands, files) { folder, query, limit -> j3.nav.CodeNav.of(project).engine.symbols(folder, query, limit) } }
     val ui = Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()
     var popup: JBPopup? = null
 
@@ -226,7 +231,7 @@ internal object PalettePopup {
           threads.actions.open(act.threadId)
           j3.ui.chat.ComposerRequests.insertWhenShown(act.threadId, act.text + " ")
         }
-        is PaletteAct.OpenFile -> {}
+        is PaletteAct.OpenFile, is PaletteAct.OpenSymbol -> {}
       }
     }
 
@@ -244,6 +249,15 @@ internal object PalettePopup {
         }
         return true
       }
+      if (act is PaletteAct.OpenSymbol) {
+        // As a click on a name: found again, and opened through the checks of a reading of its root. What is gone says so here.
+        scope.launch(ui) {
+          val said = j3.nav.openSymbol(project, act.target, if (act.beside) ({ columnBeside(project) }) else null)
+          lastOpened = said == null
+          if (said == null) popup?.cancel() else model.say(said)
+        }
+        return true
+      }
       popup?.cancel()
       ApplicationManager.getApplication().invokeLater { perform(act) }
       return true
@@ -254,7 +268,7 @@ internal object PalettePopup {
     fun height(shown: PaletteShown): Int {
       val results = shown.results
       val lines = (if (results.stoppedEarly) 1 else 0) + (if (shown.asked?.let { emptyLine(it, where, results) } != null) 1 else 0)
-      return JBUI.scale(paletteHeight(listOf(results.threads.size, results.files.size, results.text.size, results.actions.size).filter { it > 0 }, lines))
+      return JBUI.scale(paletteHeight(listOf(results.threads.size, results.symbols.size, results.files.size, results.text.size, results.actions.size).filter { it > 0 }, lines))
     }
     panel.preferredSize = Dimension(width, height(model.shown.value))
     popup = JBPopupFactory.getInstance().createComponentPopupBuilder(panel, panel)

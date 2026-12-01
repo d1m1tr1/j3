@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -98,6 +99,7 @@ private fun entriesOf(results: PaletteResults, line: String?): List<Entry> {
     rows.mapTo(out) { Entry.RowOf(it) }
   }
   section("Threads", results.threads)
+  section("Symbols", results.symbols)
   section("Files", results.files)
   section("Text", results.text)
   if (results.stoppedEarly) out += Entry.Line(STOPPED_EARLY)
@@ -176,7 +178,8 @@ internal fun PalettePanel(model: PaletteModel, where: PaletteWhere, icon: (Palet
     val list = rememberLazyListState()
     val density = LocalDensity.current
     // The selected row is kept in view: the list moves only when the row is not all there.
-    LaunchedEffect(shown.selected, entries.size) {
+    // Looked at again for other rows too: rows that took the place of as many others may have left the selected one out of sight.
+    LaunchedEffect(shown.selected, entries.size, shown.asked, current?.key) {
       val at = entries.indexOfFirst { it is Entry.RowOf && it.item.key == current?.key }
       if (at < 0) return@LaunchedEffect
       val seen = list.layoutInfo.visibleItemsInfo
@@ -261,6 +264,7 @@ private fun ItemRow(item: PaletteItem, picked: Boolean, query: String, icon: (Pa
       // The names of the actions stand in one line, with an icon or without.
       is PaletteItem.CommandItem -> Box(Modifier.size(15.dp), contentAlignment = Alignment.Center) { if (drawn != null) Image(drawn.image, null, Modifier.size(15.dp)) }
       is PaletteItem.TextItem -> {}
+      is PaletteItem.SymbolItem -> Text(item.kind, color = dim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.width(34.dp))
     }
     val main: AnnotatedString = when (item) {
       is PaletteItem.ThreadItem -> marked(item.title, highlight(item.title, query))
@@ -279,16 +283,24 @@ private fun ItemRow(item: PaletteItem, picked: Boolean, query: String, icon: (Pa
       is PaletteItem.FileItem -> item.path.substringAfterLast('/').let { name -> marked(name, highlight(name, query)) }
       is PaletteItem.TextItem -> marked(item.text, listOf(item.at))
       is PaletteItem.CommandItem -> marked(item.name, highlight(item.name, query))
+      is PaletteItem.SymbolItem -> marked(item.name, highlight(item.name, query))
       is PaletteItem.SettingItem -> marked(item.name, highlight(item.name, query))
     }
-    Text(main, color = colors.text.normal, fontSize = TEXT, lineHeight = TEXT_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    if (item is PaletteItem.SymbolItem) {
+      // As the board `Structure` draws a symbol: the name and its place in the letters of code, the repository between them.
+      val mono = JewelTheme.editorTextStyle.fontFamily
+      Text(main, color = colors.text.normal, fontSize = SMALL, fontFamily = mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Text(item.repository, color = side, fontSize = TEXT, lineHeight = TEXT_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      Text(item.place, color = side, fontSize = SMALL, fontFamily = mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    else Text(main, color = colors.text.normal, fontSize = TEXT, lineHeight = TEXT_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     val detail = when (item) {
       is PaletteItem.ThreadItem -> item.detail
       is PaletteItem.MessageItem -> item.detail
       is PaletteItem.FileItem -> item.path.substringBeforeLast('/', "")
       is PaletteItem.TextItem -> "${item.path}:${item.line}"
       is PaletteItem.SettingItem -> item.value
-      is PaletteItem.CommandItem -> ""
+      is PaletteItem.CommandItem, is PaletteItem.SymbolItem -> ""
     }
     if (detail.isNotEmpty()) Text(detail, color = side, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp))
     // The key of an action, in its outlined chip.

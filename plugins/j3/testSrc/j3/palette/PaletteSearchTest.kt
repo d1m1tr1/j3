@@ -164,7 +164,7 @@ class PaletteSearchTest {
   fun `All shows five rows of a section and a single scope fifty, and All does not search the text`() {
     assertEquals(5, limitFor(PaletteScope.ALL))
     for (scope in PaletteScope.entries - PaletteScope.ALL) assertEquals(50, limitFor(scope), "$scope")
-    assertEquals(setOf(PaletteSection.THREADS, PaletteSection.FILES, PaletteSection.ACTIONS), searches(PaletteScope.ALL))
+    assertEquals(setOf(PaletteSection.THREADS, PaletteSection.SYMBOLS, PaletteSection.FILES, PaletteSection.ACTIONS), searches(PaletteScope.ALL))
     assertEquals(setOf(PaletteSection.THREADS), searches(PaletteScope.THREADS))
     assertEquals(setOf(PaletteSection.FILES), searches(PaletteScope.FILES))
     assertEquals(setOf(PaletteSection.TEXT), searches(PaletteScope.TEXT))
@@ -453,5 +453,40 @@ class PaletteSearchTest {
   fun `a thread row carries the status of its thread, for the colour of its bubble`() {
     val threads = listOf(thread("W", "Share one", state = ThreadState.WORKING, updatedAt = 5), thread("S", "Share two", state = ThreadState.SETTLED, updatedAt = 4))
     assertEquals(listOf(j3.ui.ThreadStatus.WORKING, j3.ui.ThreadStatus.SETTLED), searchThreads(threads, "share", nowMs = now).map { it.status })
+  }
+
+  // --- Phase 9, A.7 --------------------------------------------------------------------------------------------------
+
+  private fun symbol(name: String, relative: String = "store/store.go", line: Int = 41, root: String = "/x/postplan") =
+    PaletteItem.SymbolItem("func", name, "postplan", "$relative:$line", j3.code.Target(root, relative, j3.code.Decl(name.substringAfterLast('.'), j3.code.SymbolKind.FUNCTION, null, 0, line, null, true, "func")))
+
+  @Test
+  fun `the names of the code are a section of All, after the threads and before the files`() {
+    val here = PaletteWhere("A", "/x/postplan", "/x/postplan")
+    val asked = ArrayList<Pair<String, Int>>()
+    val from = PaletteSources(listOf(thread("A", "Paste one", updatedAt = 1)), commands = listOf(command("j3.Paste", "Paste")), files = paths,
+                              symbols = { query, limit -> asked += query to limit; listOf(symbol("Store.Paste"), symbol("pasteAll", "api/paste.ts", 7)).take(limit) })
+    val all = searchPalette(PaletteAsk(" paste "), here, from, now)
+    assertEquals(listOf("thread", "symbol", "symbol", "file", "file", "file", "command"), all.all.map { it.key.substringBefore(':') })
+    assertEquals(listOf("Store.Paste", "pasteAll"), all.symbols.map { it.name })
+    assertEquals(listOf(" paste " to 5), asked)
+    // Of no other scope, of no palette without a thread in front, and of nothing typed.
+    for (scope in PaletteScope.entries - PaletteScope.ALL) assertEquals(emptyList<PaletteItem.SymbolItem>(), searchPalette(PaletteAsk("paste", scope), here, from, now).symbols, "$scope")
+    assertEquals(emptyList<PaletteItem.SymbolItem>(), searchPalette(PaletteAsk("paste", allProjects = true), PaletteWhere(null, null, null), from, now).symbols)
+    assertEquals(emptyList<PaletteItem.SymbolItem>(), searchPalette(PaletteAsk("  "), here, from, now).symbols)
+    assertEquals(1, asked.size)
+    assertTrue(PaletteSection.SYMBOLS in searches(PaletteScope.ALL))
+    // Two names of one kind in one file are two rows.
+    assertEquals(2, setOf(symbol("Save", line = 5).key, symbol("Save", line = 9).key).size)
+    val row = j3.code.SymbolRow("func", "Store.Save", "shop", "store/store.go:5", symbol("Store.Save", line = 5).target)
+    assertEquals(PaletteItem.SymbolItem("func", "Store.Save", "shop", "store/store.go:5", row.target), symbolItem(row))
+  }
+
+  @Test
+  fun `Enter on a symbol opens its declaration, Command-Enter beside, and Option-Enter does nothing`() {
+    val item = symbol("Store.Paste")
+    assertEquals(PaletteAct.OpenSymbol(item.target, beside = false), act(PaletteKey.OPEN, item, front, "paste"))
+    assertEquals(PaletteAct.OpenSymbol(item.target, beside = true), act(PaletteKey.BESIDE, item, front, "paste"))
+    assertEquals(null, act(PaletteKey.ADD, item, front, "paste"))
   }
 }
