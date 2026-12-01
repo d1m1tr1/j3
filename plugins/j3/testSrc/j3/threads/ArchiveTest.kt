@@ -68,4 +68,10 @@ class ArchiveTest {
     assertTrue((System.nanoTime() - began) / 1_000_000 < 5_000)
     assertEquals("x", archivedRows(listOf(facts("a", 1)), null, 2, { _, _ -> throw IllegalStateException("no clock") }).let { "x" }, "a clock that fails loses no row")
   }
+
+  @Test
+  fun `Codex on 1692c11 - a clock that fails in any way loses no row`() {
+    val rows = archivedRows(listOf(facts("a", 1), facts("b", 2)), null, 5, { _, _ -> throw java.io.IOException("clock") })
+    assertEquals(listOf(ArchivedRow("b", "Thread b", "j3", ""), ArchivedRow("a", "Thread a", "j3", "")), rows)
+  }
 }

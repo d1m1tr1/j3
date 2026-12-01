@@ -58,7 +58,7 @@ fun archivedRows(threads: List<ArchiveFacts>, project: String?, now: Long, ago: 
     val said = try {
       ago(it.archivedAt!!, now)
     }
-    catch (_: RuntimeException) {
+    catch (_: Exception) {
       ""
     }
     ArchivedRow(it.id, lineOf(it.title.take(1_200), 300), folderName(it.projectPath), lineOf(said.take(200), 40))

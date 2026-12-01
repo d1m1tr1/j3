@@ -20,7 +20,7 @@ private fun lineBreak(c: Char): Boolean = c == '\n' || c == '\r' || c == ' ' |
  * too), and other control characters are blanks. Nothing in it can stand at the start of a line.
  */
 fun quoted(text: String, prefix: String = "> "): String {
-  val out = StringBuilder(text.length + text.length / 16 + prefix.length)
+  val out = StringBuilder(minOf(text.length.toLong() + text.length / 16 + prefix.length, 1L shl 20).toInt())
   out.append(prefix)
   var i = 0
   val n = text.length

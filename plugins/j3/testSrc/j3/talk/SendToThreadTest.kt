@@ -61,4 +61,21 @@ class SendToThreadTest {
     assertTrue(lastAnswer(listOf(user("u")) + List(50_000) { agent("a$it", "y".repeat(100)) })!!.length <= 200_000)
     assertTrue((System.nanoTime() - began) / 1_000_000 < 3_000)
   }
+
+  @Test
+  fun `Codex on 1692c11 - an answer at the limit is whole, a longer one is its start, a list of any kind is read once, blanks before a text hide nothing`() {
+    assertEquals(199_999, lastAnswer(listOf(user("u"), agent("a", "x".repeat(199_999))))!!.length)
+    assertEquals(200_000, lastAnswer(listOf(user("u"), agent("a", "x".repeat(200_000))))!!.length)
+    assertEquals(200_000, lastAnswer(listOf(user("u"), agent("a", "x".repeat(900_000))))!!.length)
+    assertEquals("x".repeat(150_000) + "\n\n" + "y".repeat(49_998), lastAnswer(listOf(user("u"), agent("a", "x".repeat(150_000)), agent("b", "y".repeat(150_000)))))
+    val linked = java.util.LinkedList<TranscriptItem>()
+    for (k in 0 until 200_000) linked += agent("a$k", "x")
+    val began = System.nanoTime()
+    assertNull(lastAnswer(linked))
+    linked.addFirst(user("u"))
+    assertTrue(lastAnswer(linked)!!.length in 199_990..200_000)
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 3_000)
+    assertEquals("> From \"T\"\n> \n> answer", quoteFor("T", null, " ".repeat(400) + "answer", 400))
+    assertTrue(quoteFor("T", null, "\n".repeat(1_000) + "a".repeat(1_000), 400).endsWith("a\n> [cut]"))
+  }
 }
