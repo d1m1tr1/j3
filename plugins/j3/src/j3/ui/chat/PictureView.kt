@@ -103,7 +103,16 @@ private fun LocalPicture(block: PictureBlock, source: PictureSource.Local, place
   androidx.compose.runtime.key(key) {
     val picture by produceState(PictureCache.get(key)) {
       if (value == null) value = withContext(Dispatchers.IO) {
-        readLocalPicture(place.folder, source.target.path)?.let(::decodePicture)?.also { PictureCache.put(key, it) }
+        try {
+          readLocalPicture(place.folder, source.target.path)?.let(::decodePicture)?.also { PictureCache.put(key, it) }
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        }
+        catch (e: Exception) {
+          // A picture that cannot be read is shown as its words.
+          null
+        }
       }
     }
     val shown = picture

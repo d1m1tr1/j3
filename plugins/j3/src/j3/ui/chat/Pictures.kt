@@ -96,6 +96,10 @@ fun readLocalPicture(folder: Path, path: String, maxBytes: Int = PICTURE_MAX_BYT
 catch (e: java.io.IOException) {
   null
 }
+catch (e: RuntimeException) {
+  // Whatever else the read fails with, the picture is shown as its words: a message never breaks on one.
+  null
+}
 
 /**
  * A picture that stands in a paragraph, a list, a quote, an alert or a `<details>` becomes a [PictureBlock] of its
