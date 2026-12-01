@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Path
 
 class WorkspacesTest {
   @Test
@@ -73,5 +74,18 @@ class WorkspacesTest {
     val work = Workspace("work", "Work", listOf("/x/alpha"), null)
     assertTrue(shownIn("/x/alpha", work, all + work))
     assertTrue(shownIn("/x/alpha", default, all + work))
+  }
+
+  @Test
+  fun `the folder of a workspace is in the j3 home, Default's the one of today`() {
+    val home = Path.of("/h/.j3")
+    assertEquals(home.resolve("workspace"), folderOf(home, DEFAULT_ID))
+    assertEquals(home.resolve("workspaces").resolve("home-2"), folderOf(home, "home-2"))
+  }
+
+  @Test
+  fun `an id that is not one j3 makes has no folder`() {
+    val home = Path.of("/h/.j3")
+    for (id in listOf("../x", "..", ".", "a/b", "/abs", "Home", "", "a".repeat(41), "a b", "a\u0000")) assertNull(folderOf(home, id), id)
   }
 }
