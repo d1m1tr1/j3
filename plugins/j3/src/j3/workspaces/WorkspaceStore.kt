@@ -23,8 +23,14 @@ private const val RECORD_MAX = 1L shl 20
 
 private const val RECORD = "workspace.json"
 
-/** How far ahead of the clock a record's time of use may be: [WorkspaceStore.setCurrent] goes one past the latest, a few at a time. */
-private const val FUTURE_SLACK_MS = 24L * 60 * 60 * 1000
+/** Which workspace is current, beside the records: a name with a dot, so no workspace's folder can have it. */
+private const val CURRENT = "current.json"
+
+/** The largest record of the current workspace that is read. */
+private const val CURRENT_MAX = 1024L
+
+@Serializable
+private data class Current(val id: String)
 
 /** What a record file held. */
 private sealed interface Read {
@@ -61,16 +67,37 @@ class WorkspaceStore(
     listOf(default()) + others.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
   }
 
-  /** The workspace used last; Default when none was used yet. */
-  fun current(): Workspace = list().filter { it.lastUsed != null }.maxByOrNull { it.lastUsed!! } ?: default()
+  /**
+   * The workspace set current last ([setCurrent]), as `workspaces/current.json` names it; Default when none was set,
+   * or the file is broken or names a workspace that is not there. Times of use never choose it.
+   */
+  fun current(): Workspace = synchronized(lock) {
+    val all = list()
+    val id = readCurrent() ?: return all.first()
+    all.firstOrNull { it.id == id } ?: all.first()
+  }
 
   /**
-   * Makes [id] the workspace used last: its time is later than every other's, even within one millisecond or with a
-   * clock that went back. False when there is no such workspace, or its record cannot be written.
+   * Makes [id] the current workspace, and notes it as used now for the list. False when there is no such workspace, or
+   * what names it cannot be written.
    */
   fun setCurrent(id: String): Boolean = synchronized(lock) {
-    val latest = list().filter { it.id != id }.mapNotNull { it.lastUsed }.maxOrNull()
-    touch(id, if (latest == null) clock() else maxOf(clock(), latest + 1))
+    if (list().none { it.id == id }) return false
+    if (!writeText(workspaces.resolve(CURRENT), FORMAT.encodeToString(Current.serializer(), Current(id)))) return false
+    touch(id, clock())
+    true
+  }
+
+  private fun readCurrent(): String? {
+    if (Files.isSymbolicLink(workspaces)) return null
+    val file = workspaces.resolve(CURRENT)
+    return try {
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > CURRENT_MAX) return null
+      FORMAT.decodeFromString(Current.serializer(), Files.readString(file)).id.takeIf { isWorkspaceId(it) }
+    }
+    catch (_: Exception) {
+      null
+    }
   }
 
   /**
@@ -232,27 +259,22 @@ class WorkspaceStore(
       if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > RECORD_MAX) return Read.Broken
       val record = FORMAT.decodeFromString(Record.serializer(), Files.readString(file))
       if (record.id != id || record.name.isBlank()) Read.Broken
-      else Read.Ok(Workspace(record.id, record.name.trim(), record.projects.mapNotNull { projectPath(it) }.distinct(), usedAt(record.lastUsed)))
+      else Read.Ok(Workspace(record.id, record.name.trim(), record.projects.mapNotNull { projectPath(it) }.distinct(), record.lastUsed))
     }
     catch (_: Exception) {
       Read.Broken
     }
   }
 
-  /**
-   * When a record says it was used, as this store takes it: a time more than a day ahead of the clock (a clock that was
-   * set ahead, a hand-made record) is taken as now, so [setCurrent] can always go past it.
-   */
-  private fun usedAt(written: Long?): Long? {
-    if (written == null) return null
-    val now = clock()
-    return if (written > now && written - now > FUTURE_SLACK_MS) now else written
-  }
-
   /** Writes the record of [workspace]; false, with the file as it was, when it would be too large to be read again. */
-  private fun write(file: Path, workspace: Workspace): Boolean {
-    val text = FORMAT.encodeToString(Record.serializer(), Record(workspace.id, workspace.name, workspace.projects, workspace.lastUsed))
+  private fun write(file: Path, workspace: Workspace): Boolean =
+    writeText(file, FORMAT.encodeToString(Record.serializer(), Record(workspace.id, workspace.name, workspace.projects, workspace.lastUsed)))
+
+  /** Writes [text] whole to [file] through a temporary file and an atomic move, readable by the user alone; false when it is over 1 MB. */
+  private fun writeText(file: Path, text: String): Boolean {
     if (text.toByteArray(Charsets.UTF_8).size > RECORD_MAX) return false
+    if (Files.isSymbolicLink(workspaces)) return false
+    Files.createDirectories(file.parent)
     val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
     try {
       Files.writeString(temp, text)

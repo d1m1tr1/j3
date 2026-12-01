@@ -244,19 +244,6 @@ class WorkspaceStoreTest {
   }
 
   @Test
-  fun `the workspace set current last is current, whatever the clock says`() = withTempHome { home ->
-    val store = WorkspaceStore(home, clock = { 1000L })
-    val a = store.create("A").id
-    val b = store.create("B").id
-    assertTrue(store.setCurrent(b))
-    assertTrue(store.setCurrent(a))
-    assertEquals(a, store.current().id)
-    // Another store of the same home, and a clock behind what was written.
-    assertTrue(WorkspaceStore(home, clock = { 5L }).setCurrent(b))
-    assertEquals(b, store.current().id)
-  }
-
-  @Test
   fun `a workspaces folder swapped for a link while a delete runs takes nothing outside`() = withTempHome { home ->
     val outside = Files.createTempDirectory("j3-outside")
     try {
@@ -279,16 +266,6 @@ class WorkspaceStoreTest {
       for (name in listOf("home/workspace.json", "home/keep.txt", "home")) Files.deleteIfExists(outside.resolve(name))
       Files.deleteIfExists(outside)
     }
-  }
-
-  @Test
-  fun `a record used at the end of time does not stay current`() = withTempHome { home ->
-    val store = WorkspaceStore(home, clock = { 1000L })
-    val a = store.create("A").id
-    val b = store.create("B").id
-    Files.writeString(home.resolve("workspaces/a/workspace.json"), """{"id":"a","name":"A","projects":[],"lastUsed":${Long.MAX_VALUE}}""")
-    assertTrue(store.setCurrent(b))
-    assertEquals(b, store.current().id)
   }
 
   @Test
@@ -346,20 +323,49 @@ class WorkspaceStoreTest {
   }
 
   @Test
-  fun `the current workspace is the one used last, else Default`() = withTempHome { home ->
+  fun `the workspace set current last is current, whatever the clock says`() = withTempHome { home ->
+    val store = WorkspaceStore(home, clock = { 1000L })
+    val a = store.create("A").id
+    val b = store.create("B").id
+    assertTrue(store.setCurrent(a))
+    // Another store of the same home, with a clock behind.
+    assertTrue(WorkspaceStore(home, clock = { 5L }).setCurrent(b))
+    assertEquals(b, store.current().id)
+    assertEquals(b, WorkspaceStore(home, clock = { Long.MAX_VALUE }).current().id)
+    assertEquals(b, WorkspaceStore(home, clock = { 0L }).current().id)
+    val record = home.resolve("workspaces/current.json")
+    assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(record)))
+  }
+
+  @Test
+  fun `a time of use never chooses the current workspace`() = withTempHome { home ->
+    val store = WorkspaceStore(home, clock = { 1000L })
+    val a = store.create("A").id
+    val b = store.create("B").id
+    assertTrue(store.setCurrent(b))
+    Files.writeString(home.resolve("workspaces/a/workspace.json"), """{"id":"a","name":"A","projects":[],"lastUsed":${Long.MAX_VALUE}}""")
+    assertEquals(b, store.current().id)
+    assertEquals(Long.MAX_VALUE, store.list().single { it.id == a }.lastUsed)
+    assertTrue(store.touch(a, 2000))
+    assertEquals(b, store.current().id)
+  }
+
+  @Test
+  fun `the current workspace is Default before any is set, and when the one set is gone or the record broken`() = withTempHome { home ->
     val store = WorkspaceStore(home)
     assertEquals(DEFAULT_ID, store.current().id)
     val home2 = store.create("Home").id
     val work = store.create("Work").id
-    assertTrue(store.touch(work, 10))
-    assertTrue(store.touch(home2, 20))
-    assertEquals(home2, store.current().id)
-    assertEquals(20L, store.list().single { it.id == home2 }.lastUsed)
+    assertTrue(store.setCurrent(home2))
+    assertTrue(store.touch(work, System.currentTimeMillis() + 10_000))
     assertTrue(store.setCurrent(work))
     assertEquals(work, WorkspaceStore(home).current().id)
     assertTrue(store.delete(work))
-    assertEquals(home2, store.current().id)
+    assertEquals(DEFAULT_ID, store.current().id)
     assertFalse(store.setCurrent("gone"))
+    assertTrue(store.setCurrent(home2))
+    Files.writeString(home.resolve("workspaces/current.json"), "../x")
+    assertEquals(DEFAULT_ID, store.current().id)
   }
 
   @Test
