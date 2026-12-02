@@ -1084,8 +1084,13 @@ internal class ThreadPanelController(private val project: Project, private val s
       val branchBase = if (!wanted.branchBase || several) null else runCatching { branchBaseOf(reader, thread) }.getOrNull()
       // The lists of one tree are not read for a folder of several repositories: each repository is listed by itself.
       val sinceStart = !several && wanted.sinceStart && j3.ui.windows.readsSinceStart(scope, shown, branchBase)
-      val changes = if (!sinceStart || (thread.baseCommit == null && thread.sessionId == null)) null else runCatching { ownList(reader.read(thread.workDir, thread.baseCommit, junk)) }.getOrNull()
-      val uncommitted = if (!wanted.uncommitted || several) null else runCatching { ownList(reader.readUncommitted(thread.workDir, junk)) }.getOrNull()
+      // A thread with no starting point has nothing since it: read, and empty. A read that threw says so: neither is left "being read".
+      val changes = when {
+        !sinceStart -> null
+        thread.baseCommit == null && thread.sessionId == null -> j3.changes.ThreadChanges(emptyList(), null)
+        else -> runCatching { ownList(reader.read(thread.workDir, thread.baseCommit, junk)) }.getOrElse { j3.changes.ThreadChanges(emptyList(), CHANGES_NOT_READ) }
+      }
+      val uncommitted = if (!wanted.uncommitted || several) null else runCatching { ownList(reader.readUncommitted(thread.workDir, junk)) }.getOrElse { j3.changes.ThreadChanges(emptyList(), CHANGES_NOT_READ) }
       // From the snapshot the transcript names at this moment.
       val turn = (turnSnapshotOf(thread.id) as? j3.changes.TurnSnapshot.Taken)?.takeIf { wanted.thisTurn && !several }
       // The folder as the thread names it now: a first turn can have given the thread its worktree since it was read above.
@@ -1173,3 +1178,6 @@ internal suspend fun <A, S> publishLatest(asked: kotlinx.coroutines.flow.Flow<A>
     }
   }
 }
+
+/** What a list of changes says when reading it failed in a way git's own words do not tell. */
+internal const val CHANGES_NOT_READ: String = "Changes could not be read."

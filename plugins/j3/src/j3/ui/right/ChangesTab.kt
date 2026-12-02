@@ -425,9 +425,15 @@ internal class ChangesTab(
   private fun showReadState(busy: Boolean) {
     val now = thread
     val listed = state
-    if (now == null || listed == null || now.repoChanges != null) {
+    if (now == null || listed == null) {
       readingOf = null
       setTurning(false)
+      return
+    }
+    // A place of several repositories lists each as it is read; a later refresh turns the header's mark.
+    now.repoChanges?.let { several ->
+      readingOf = null
+      setTurning(headerTurns(several.any { it.changes != null }, busy))
       return
     }
     val changes = when (listed.scope) {

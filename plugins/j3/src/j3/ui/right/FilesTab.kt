@@ -300,6 +300,9 @@ internal class FilesTab(
   private var listed: Map<String, Listed>? = null
   private var rows: List<Pair<FilesRoot, List<FileNode>>>? = null
 
+  /** Whether the changes were read when the tree on screen was built. */
+  private var builtKnown = false
+
   /** What the tree on screen was built from. */
   private var built: List<TreeKey>? = null
 
@@ -337,7 +340,8 @@ internal class FilesTab(
   private fun showReadState() {
     val only = root
     val show = showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL
-    val changesRead = only == null || thread?.sinceStart != null
+    // A place of several repositories reads each by itself: Changed is read once each of them was.
+    val changesRead = only == null || thread?.sinceStart != null || thread?.repoChanges?.all { it.changes != null } == true
     val listedEnded = listed != null
     val changed = show == FilesShow.CHANGED && listedEnded && only != null && shows.contains(FilesShow.CHANGED)
     val ended = listedEnded && (!changed || changesRead)
@@ -663,15 +667,18 @@ internal class FilesTab(
       read[root.key]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched, it.notes, it.repos, it.links) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
-    if (keys == built) {
+    // The tree is the same; whether the changes are read may not be: the count and the state follow it.
+    val changesKnown = thread?.sinceStart != null || thread?.repoChanges != null
+    if (keys == built && changesKnown == builtKnown) {
       reveal()
       return
     }
+    builtKnown = changesKnown
     built = keys
     val one = root?.let { read[it.key] }
     val words = (if (one != null) showTabs(if (one.repository) changedCount(one.paths, changes(root!!)) else null, one.paths.any { it in one.touched }) else showTabs(null, false))
       // Until the changes are read, Changed counts «…», never 0.
-      .map { (show, word) -> show to if (show == FilesShow.CHANGED && thread?.sinceStart == null) word.copy(countText = countShown(word.count, readEnded = false)) else word }
+      .map { (show, word) -> show to if (show == FilesShow.CHANGED && !changesKnown) word.copy(countText = countShown(word.count, readEnded = false)) else word }
     // A choice that has no entry any more is All again.
     val shownAs = show.takeIf { wanted -> words.any { it.first == wanted } } ?: FilesShow.ALL
     shows = words.map { it.first }
