@@ -250,7 +250,8 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
   val colors = JewelTheme.globalColors
   val shape = RoundedCornerShape(8.dp)
   val code = block.code
-  val fileName = remember(block.language) { languageFor(block.language) }
+  // A block with no word after its fence is told by the shebang of its first line, which may still be arriving.
+  val fileName = remember(block.language, if (block.language.isBlank()) firstLineOf(code) else "") { blockFile(block.language, code) }
   val generation by CodeColors.generation.collectAsState()
   // Plain at first, also for a block whose colours are kept: its texts are made off the UI thread like any other's.
   var colored by remember(fileName, generation) { mutableStateOf<ColoredCode?>(null) }
@@ -288,7 +289,7 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
       Modifier.fillMaxWidth().background(colors.borders.normal.copy(alpha = 0.35f)).padding(horizontal = 10.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text(languageLabel(block.language), color = colors.text.info, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      Text(remember(block.language, fileName) { blockLabel(block.language, code) }, color = colors.text.info, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       Text("Copy", color = colors.text.info, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(block.code) })
     }
     Text(

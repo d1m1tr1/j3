@@ -974,12 +974,14 @@ internal class ThreadPanelController(private val project: Project, private val s
           sides.isNullOrEmpty() -> com.intellij.openapi.ui.Messages.showInfoMessage(project, "The folder is as it was at “$title”.", "Compare with Now")
           else -> {
             val contents = com.intellij.diff.DiffContentFactory.getInstance()
-            val types = com.intellij.openapi.fileTypes.FileTypeManager.getInstance()
             val more = if (left > 0) listOf(com.intellij.diff.requests.MessageDiffRequest("$left more files differ and are not shown here.")) else emptyList()
             val requests = more + sides.map { (path, texts) ->
-              val type = types.getFileTypeByFileName(path.substringAfterLast('/'))
               if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large or a link on one side, so it is not shown as text.")
-              else com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, type), contents.create(project, texts.second, type), title, "Now")
+              else {
+                // Coloured by a file of the name its language is told by, as a side of the Changes tab is.
+                val named = j3.ui.diff.highlightFile(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(texts.second.ifEmpty { texts.first })))
+                com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, named), contents.create(project, texts.second, named), title, "Now")
+              }
             }
             com.intellij.diff.DiffManager.getInstance().showDiff(project, com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)
           }

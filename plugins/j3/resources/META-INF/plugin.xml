@@ -114,6 +114,8 @@
     <diff.DiffExtension implementation="j3.ui.right.J3DiffExtension"/>
     <!-- A diff that the platform makes (Git log, the files of a commit, a comparison of branches, the preview of a push) is coloured as j3's own are. -->
     <diff.DiffExtension implementation="j3.ui.diff.DiffColoursExtension"/>
+    <!-- A script with a shebang and no extension, and Dockerfile.dev and its kind, coloured as their language is. -->
+    <editorHighlighterProvider filetype="PLAIN_TEXT" implementationClass="j3.ui.files.ScriptHighlighterProvider" order="first"/>
     <editorTabTitleProvider implementation="j3.ui.diff.LogDiffTitleProvider" order="first"/>
     <!-- One tool window per panel, as on the boards. j3.ui.windows.J3WindowShell places them and names their stripe buttons. -->
     <toolWindow id="Threads" anchor="left" secondary="false" icon="/icons/j3/threads.svg" factoryClass="j3.ui.ThreadsToolWindowFactory"/>

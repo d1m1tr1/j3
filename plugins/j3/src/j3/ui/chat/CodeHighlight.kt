@@ -89,6 +89,9 @@ fun languageLabel(fence: String): String {
   return LABEL_OF_FILE[file] ?: fenceWord(fence)
 }
 
+/** The name of the language of the file name [file] stands for, where j3 has one. */
+fun fileLabel(file: String): String? = LABEL_OF_FILE[file]
+
 /** The blocks that are drawn as pictures on GitHub, shown as their source here, by their word. */
 private val SOURCE_LABELS = mapOf("mermaid" to "diagram", "math" to "math")
 

@@ -73,7 +73,8 @@ internal fun nameToColourBy(content: DocumentContent): String? {
   // told by the platform itself, from its name.
   val typed = sideTyped(!saysNothing(content.contentType), had != null, had is LightVirtualFile, (had as? LightVirtualFile)?.assignedFileType?.let { !saysNothing(it) })
   if (!namesSide(content.highlightFile?.isValid == true, typed, content.document.isWritable)) return null
-  return highlightAs(had?.name ?: content.getUserData(com.intellij.diff.util.DiffUserDataKeysEx.FILE_NAME) ?: return null).takeIf { it.isNotEmpty() }
+  val path = had?.name ?: content.getUserData(com.intellij.diff.util.DiffUserDataKeysEx.FILE_NAME) ?: return null
+  return j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(content.document.immutableCharSequence)).takeIf { it.isNotEmpty() }
 }
 
 /**

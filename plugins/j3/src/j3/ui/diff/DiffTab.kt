@@ -763,7 +763,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val absolute = Path.of(key.workDir, key.change.path).toString()
     // A file of that name and no content stands for the type: a grammar is found by the name of a file, and the
     // type that the name alone gives is unknown for every language the platform colours by grammar.
-    val named = highlightFile(highlightAs(key.change.path))
+    val named = highlightFile(j3.ui.chat.colourName(key.change.path, j3.ui.chat.firstLineOf(read.after.ifEmpty { read.before })))
     fun side(text: String) = contents.create(project, text, named).also {
       it.document.putUserData(J3_DIFF_PATH, absolute)
       it.document.putUserData(J3_DIFF_THREAD, key.threadId)

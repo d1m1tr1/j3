@@ -58,6 +58,23 @@ fun lowContrast(inSamples: Map<Int, List<String>>, ground: Int): List<String> = 
 
 private fun hex(color: Int) = "#%06X".format(color and 0xFFFFFF)
 
+/**
+ * Writes [bytes] to the file [name] of [folder], never through a link: a folder that is a link, a file that is one,
+ * or a name with a folder in it is refused with an [java.io.IOException], and nothing is written.
+ */
+fun writeNoLink(folder: Path, name: String, bytes: ByteArray) {
+  if (name.isEmpty() || name.contains('/') || name.contains('\\') || name == "." || name == "..") throw java.io.IOException("not a name: $name")
+  if (Files.isSymbolicLink(folder) || !Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw java.io.IOException("not a folder: $folder")
+  Files.newOutputStream(folder.resolve(name), java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                        java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.write(bytes) }
+}
+
+/** [image] as a PNG in [folder], as [writeNoLink] writes. */
+private fun writePicture(folder: Path, name: String, image: BufferedImage) {
+  val bytes = java.io.ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
+  writeNoLink(folder, name, bytes)
+}
+
 /** The id of the light theme j3 offers. */
 private const val LIGHT_THEME = "ExperimentalLight"
 
@@ -73,6 +90,35 @@ private fun coloursOf(highlighter: EditorHighlighter, text: String, plain: Int):
   return colours
 }
 
+/**
+ * [files] each opened in a real file tab, as the user opens a file, and closed again: the colours its editor draws
+ * with, so what the platform makes for a tab is seen and not only what j3 asks for.
+ */
+private suspend fun realTabs(project: Project, files: Map<HighlightSample, VirtualFile?>): String {
+  val seen = ArrayList<String>()
+  for ((sample, file) in files) {
+    if (file == null) continue
+    val manager = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+    val opened = withContext(Dispatchers.EDT) { manager.openFile(file, false) }
+    var colours = -1
+    try {
+      // A tab's editor is made in the background: its colours are looked at until they come, for 5 seconds at most.
+      for (attempt in 1..25) {
+        colours = withContext(Dispatchers.EDT) {
+          (opened.firstOrNull { it is com.intellij.openapi.fileEditor.TextEditor } as? com.intellij.openapi.fileEditor.TextEditor)?.editor?.let { j3.ui.diff.textColours(it) } ?: -1
+        }
+        if (colours > 1) break
+        delay(200)
+      }
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { manager.closeFile(file) }
+    }
+    seen += "${sample.file}=$colours"
+  }
+  return seen.joinToString(" ")
+}
+
 /** One scheme's look at every sample: the line for the log and the colours each file tab drew. */
 private class SchemeLook(val line: String, val problems: List<String>)
 
@@ -85,8 +131,8 @@ private class SchemeLook(val line: String, val problems: List<String>)
 internal suspend fun p16Highlight(project: Project, home: Path): String {
   val folder = home.resolve("p16-highlight")
   val files = withContext(Dispatchers.IO) {
-    Files.createDirectories(folder)
-    HIGHLIGHT_SAMPLES.associateWith { sample -> folder.resolve(sample.file).also { Files.writeString(it, sample.code + "\n") } }
+    if (!Files.isSymbolicLink(folder)) Files.createDirectories(folder)
+    HIGHLIGHT_SAMPLES.associateWith { sample -> folder.resolve(sample.file).also { writeNoLink(folder, sample.file, (sample.code + "\n").toByteArray()) } }
   }
   val virtual = withContext(Dispatchers.IO) {
     files.mapValues { (_, path) -> LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path) }
@@ -102,8 +148,9 @@ internal suspend fun p16Highlight(project: Project, home: Path): String {
     val look = look(project, scheme, virtual)
     lines += "$name(${scheme.name}): ${look.line}"
   }
+  val tabs = realTabs(project, virtual.filterKeys { it.fence.isEmpty() && (it.code.startsWith("#!") || it.file.contains('.') && it.file.startsWith("Dockerfile")) })
   val pictures = pictures(project, home, themes.map { it.first to it.second.id }, virtual)
-  return lines.joinToString(" || ") + " pictures=$pictures"
+  return lines.joinToString(" || ") + " real-tabs=[$tabs] pictures=$pictures"
 }
 
 /** Every sample under [scheme]: the colours in chat, in a tab and in a diff, what is wrong, and the colours too faint. */
@@ -113,13 +160,21 @@ private suspend fun look(project: Project, scheme: EditorColorsScheme, files: Ma
   val types = ArrayList<String>()
   val inTabs = LinkedHashMap<Int, MutableList<String>>()
   val inChat = LinkedHashMap<Int, MutableList<String>>()
+  // A script pasted in a block with no word after its fence: coloured by its shebang.
+  val scripts = ArrayList<String>()
   for ((sample, file) in files) {
+    if (sample.fence.isEmpty() && sample.code.startsWith("#!")) {
+      val named = j3.ui.chat.blockFile("", sample.code)
+      val colours = named?.let { withContext(Dispatchers.Default) { (j3.ui.chat.highlightSpans(sample.code, it, plain, j3.ui.chat.PlatformTokens(scheme)).map { span -> span.color and 0xFFFFFF }.toSet() - (plain and 0xFFFFFF)).size } } ?: 0
+      scripts += "${sample.name}=${j3.ui.chat.blockLabel("", sample.code)}/$colours"
+    }
     val chat = withContext(Dispatchers.Default) {
-      sample.chat?.let { name -> j3.ui.chat.highlightSpans(sample.code, name, plain, j3.ui.chat.PlatformTokens(scheme)).map { it.color and 0xFFFFFF }.toSet() }.orEmpty()
+      sample.chat?.let { name -> j3.ui.chat.highlightSpans(sample.code, name, plain, j3.ui.chat.PlatformTokens(scheme)).map { it.color and 0xFFFFFF }.toSet() - (plain and 0xFFFFFF) }.orEmpty()
     }
     val (tab, diff, type) = readAction {
       val tab = file?.let { coloursOf(EditorHighlighterFactory.getInstance().createEditorHighlighter(it, scheme, project), sample.code, plain) }.orEmpty()
-      val named = j3.ui.diff.highlightFile(j3.ui.diff.highlightAs(sample.file))
+      // As the Changes tab names a side: by the file's name, or by what its first line says.
+      val named = j3.ui.diff.highlightFile(j3.ui.chat.colourName(sample.file, j3.ui.chat.firstLineOf(sample.code)))
       val diff = coloursOf(EditorHighlighterFactory.getInstance().createEditorHighlighter(named, scheme, project), sample.code, plain)
       Triple(tab, diff, file?.fileType?.name ?: "none")
     }
@@ -134,7 +189,7 @@ private suspend fun look(project: Project, scheme: EditorColorsScheme, files: Ma
   val faintChat = lowContrast(inChat, chatGround)
   val line = "samples=${files.size} problems=${problems.size} [${problems.joinToString("; ")}] " +
              "faint-in-tabs=${faintTabs.size} [${faintTabs.joinToString("; ")}] faint-in-chat=${faintChat.size} [${faintChat.joinToString("; ")}] " +
-             "types=[${types.joinToString(" ")}]"
+             "unfenced-scripts=[${scripts.joinToString(" ")}] types=[${types.joinToString(" ")}]"
   return SchemeLook(line, problems)
 }
 
@@ -153,15 +208,16 @@ private suspend fun pictures(project: Project, home: Path, themes: List<Pair<Str
       val chat = chatPicture()
       val tabs = withContext(Dispatchers.EDT) { filesPicture(project, files) }
       withContext(Dispatchers.IO) {
-        ImageIO.write(chat, "png", home.resolve("p16-chat-$name.png").toFile())
-        ImageIO.write(tabs, "png", home.resolve("p16-files-$name.png").toFile())
+        writePicture(home, "p16-chat-$name.png", chat)
+        writePicture(home, "p16-files-$name.png", tabs)
       }
       names += "p16-chat-$name.png"
       names += "p16-files-$name.png"
     }
   }
   finally {
-    if (was != null) withContext(Dispatchers.EDT) { switchTheme(was) }
+    // Also when the command is cancelled: the theme that was on is put back.
+    if (was != null) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { switchTheme(was) }
   }
   return names
 }
@@ -196,14 +252,16 @@ private suspend fun chatPicture(): BufferedImage {
 @OptIn(org.jetbrains.jewel.foundation.ExperimentalJewelApi::class)
 private suspend fun settledCompose(width: Int, maxHeight: Int, content: @Composable () -> Unit): BufferedImage {
   var height = 0
-  val scene = withContext(Dispatchers.EDT) {
-    androidx.compose.ui.ImageComposeScene(width, maxHeight, Density(1f)) {
-      org.jetbrains.jewel.bridge.theme.SwingBridgeTheme {
-        Box(Modifier.fillMaxWidth().onGloballyPositioned { height = it.size.height }) { content() }
-      }
-    }
-  }
+  var made: androidx.compose.ui.ImageComposeScene? = null
   try {
+    // Made where it is closed: a scene made while the command is cancelled is closed too.
+    val scene = withContext(Dispatchers.EDT) {
+      androidx.compose.ui.ImageComposeScene(width, maxHeight, Density(1f)) {
+        org.jetbrains.jewel.bridge.theme.SwingBridgeTheme {
+          Box(Modifier.fillMaxWidth().onGloballyPositioned { height = it.size.height }) { content() }
+        }
+      }.also { made = it }
+    }
     var image = withContext(Dispatchers.EDT) { scene.render(0) }
     for (frame in 1..12) {
       delay(250)
@@ -214,7 +272,7 @@ private suspend fun settledCompose(width: Int, maxHeight: Int, content: @Composa
     return drawn.getSubimage(0, 0, width, height.coerceIn(1, maxHeight))
   }
   finally {
-    withContext(Dispatchers.EDT) { scene.close() }
+    made?.let { scene -> withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { scene.close() } }
   }
 }
 

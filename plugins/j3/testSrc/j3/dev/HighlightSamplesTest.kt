@@ -77,3 +77,28 @@ class HighlightSamplesTest {
     assertTrue(lines[0].endsWith(" in Kotlin, Go"), lines[0])
   }
 }
+
+class DevWritesTest {
+  @Test
+  fun `a file of the dev check is written in its folder, and never through a link`() {
+    val home = java.nio.file.Files.createTempDirectory("p16")
+    try {
+      val outside = java.nio.file.Files.writeString(home.resolve("outside.txt"), "kept")
+      val folder = java.nio.file.Files.createDirectories(home.resolve("p16-highlight"))
+      writeNoLink(folder, "sample.kt", "val a = 1".toByteArray())
+      assertEquals("val a = 1", java.nio.file.Files.readString(folder.resolve("sample.kt")))
+      java.nio.file.Files.createSymbolicLink(folder.resolve("deploy"), outside)
+      org.junit.jupiter.api.assertThrows<java.io.IOException> { writeNoLink(folder, "deploy", "x".toByteArray()) }
+      assertEquals("kept", java.nio.file.Files.readString(outside))
+      // A folder that is a link is no folder of the dev home.
+      val linked = java.nio.file.Files.createSymbolicLink(home.resolve("linked"), java.nio.file.Files.createDirectories(home.resolve("elsewhere")))
+      org.junit.jupiter.api.assertThrows<java.io.IOException> { writeNoLink(linked, "a.kt", "x".toByteArray()) }
+      assertFalse(java.nio.file.Files.exists(home.resolve("elsewhere/a.kt")))
+      // A name with a folder in it is refused.
+      org.junit.jupiter.api.assertThrows<java.io.IOException> { writeNoLink(folder, "../escape.kt", "x".toByteArray()) }
+    }
+    finally {
+      home.toFile().deleteRecursively()
+    }
+  }
+}

@@ -5,7 +5,6 @@ import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import j3.agents.FileDiff
@@ -33,12 +32,14 @@ private fun openEdit(project: Project, diff: FileDiff, threadId: String?) {
   ApplicationManager.getApplication().invokeLater {
     if (project.isDisposed) return@invokeLater
     val name = diff.path.substringAfterLast('/')
-    val type = FileTypeManager.getInstance().getFileTypeByFileName(name)
+    // Coloured by a file of the name its language is told by, as a side of the Changes tab is: a type told from the
+    // name alone is none for a language coloured by a grammar, and none for a script told by its shebang.
+    val named = j3.ui.diff.highlightFile(colourName(diff.path, firstLineOf(diff.after.ifEmpty { diff.before.orEmpty() })))
     val contents = DiffContentFactory.getInstance()
     val request = SimpleDiffRequest(
       name,
-      contents.create(diff.before ?: "", type).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
-      contents.create(diff.after, type).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
+      contents.create(project, diff.before ?: "", named).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
+      contents.create(project, diff.after, named).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
       if (diff.before == null) "New file" else "Before",
       "After",
     )
