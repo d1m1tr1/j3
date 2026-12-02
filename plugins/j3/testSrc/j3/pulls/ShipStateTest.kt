@@ -3,6 +3,8 @@ package j3.pulls
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Test
 
 /** The sheet's states, changed one at a time (Codex on 789f8c2eda). */
@@ -104,35 +106,65 @@ class ShipStateTest {
   }
 
   @Test
-  fun `Codex on 7794f9a3b7 - a confirmation is taken once for good, so two calls of it post once`() {
+  fun `Codex on 7794f9a3b7 - a confirmation is taken once for good, so two calls of it post once`() = kotlinx.coroutines.runBlocking {
     val posts = PostTurns()
     var posted = 0
-    fun call() = posts.post("confirm-1", "t") { posted++ }
+    suspend fun call() = posts.post("confirm-1", "t") { posted++ }
     assertEquals(PostTurns.Result.POSTED, call())
     assertEquals(PostTurns.Result.ALREADY, call())
     assertEquals(1, posted)
     // Another confirmation of the same thread posts again, once.
     assertEquals(PostTurns.Result.POSTED, posts.post("confirm-2", "t") { posted++ })
     assertEquals(2, posted)
+    // Nothing waits: the thread holds no turn any more.
+    assertEquals(0, posts.held())
   }
 
   @Test
-  fun `Codex on 606b1aea23 - a confirmation made while another comment posts waits its turn and posts, and is not dropped`() {
+  fun `Codex on 606b1aea23 - a confirmation made while another comment posts waits its turn and posts, and is not dropped`() = kotlinx.coroutines.runBlocking {
     val posts = PostTurns()
     val order = java.util.Collections.synchronizedList(ArrayList<String>())
-    val inside = java.util.concurrent.CountDownLatch(1)
-    val letGo = java.util.concurrent.CountDownLatch(1)
-    val first = Thread { posts.post("a", "t") { order += "a in"; inside.countDown(); letGo.await(); order += "a out" } }.apply { start() }
+    val inside = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val letGo = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val first = launch(kotlinx.coroutines.Dispatchers.Default) { posts.post("a", "t") { order += "a in"; inside.complete(Unit); letGo.await(); order += "a out" } }
     inside.await()
-    val second = Thread { posts.post("b", "t") { order += "b" } }.apply { start() }
-    // b waits while a posts: nothing of it lands before a is done.
-    Thread.sleep(200)
+    val second = launch(kotlinx.coroutines.Dispatchers.Default) { posts.post("b", "t") { order += "b" } }
+    kotlinx.coroutines.delay(200)
     assertEquals(listOf("a in"), order.toList())
-    letGo.countDown()
-    first.join(5_000); second.join(5_000)
+    assertEquals(1, posts.held())
+    letGo.complete(Unit)
+    first.join(); second.join()
     assertEquals(listOf("a in", "a out", "b"), order.toList())
-    // A late call of b posts nothing more.
     assertEquals(PostTurns.Result.ALREADY, posts.post("b", "t") { order += "b again" })
+    assertEquals(0, posts.held())
+  }
+
+  @Test
+  fun `follow-up 2 - a post that waits its turn waits without a thread, and one cancelled while it waits never posts`() = kotlinx.coroutines.runBlocking {
+    val posts = PostTurns()
+    val order = java.util.Collections.synchronizedList(ArrayList<String>())
+    val inside = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val letGo = kotlinx.coroutines.CompletableDeferred<Unit>()
+    // One thread for all: a waiter that blocked it would hold the first post up for ever.
+    val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    try {
+      val first = launch(one) { posts.post("a", "t") { order += "a"; inside.complete(Unit); letGo.await() } }
+      inside.await()
+      val waiting = launch(one) { posts.post("b", "t") { order += "b" } }
+      kotlinx.coroutines.delay(100)
+      // The service goes away while b waits: b ends, and posts nothing after a.
+      waiting.cancel()
+      waiting.join()
+      letGo.complete(Unit)
+      first.join()
+      assertEquals(listOf("a"), order.toList())
+      assertEquals(0, posts.held())
+      // b was never taken: its confirmation is still its own, should it come again.
+      assertEquals(PostTurns.Result.POSTED, posts.post("b", "t") { order += "b" })
+    }
+    finally {
+      one.close()
+    }
   }
 
   @Test

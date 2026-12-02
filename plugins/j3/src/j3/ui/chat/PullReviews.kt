@@ -26,8 +26,6 @@ internal class PullReviews(private val project: Project, private val scope: Coro
   private val store get() = j3.sessions.ThreadSessions.getInstance().store
   private val pulls get() = project.service<PullsService>()
 
-  /** Posts going on, by thread: a second press while one goes starts nothing. */
-
   /** The card of the new-thread form of [threadId]: `Review PR #45`, for the newest open pull request read for its project, and what a press does. */
   fun card(threadId: String): Pair<StartCard, () -> Unit>? {
     val thread = store.get(threadId) ?: return null
@@ -77,6 +75,7 @@ internal class PullReviews(private val project: Project, private val scope: Coro
       posts.post(confirmation, threadId) {
         val thread = store.get(threadId) ?: return@post
         val review = thread.reviewOfPull ?: return@post
+        // gh is a process that blocks: on the IO threads, as the post itself is.
         val said = when (val posted = pulls.gh.comment(thread.workDir, review.slug, review.number, text)) {
           is GhResult.Done -> j3.pulls.postedNotice(review.number)
           is GhResult.Problem -> j3.pulls.notPostedNotice(posted.problem)

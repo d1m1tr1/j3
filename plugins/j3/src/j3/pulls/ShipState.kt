@@ -1,5 +1,7 @@
 package j3.pulls
 
+import kotlinx.coroutines.ensureActive
+
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -122,21 +124,43 @@ class OnceIds {
 }
 
 /**
- * The posts of comments, each for one confirmation: a confirmation posts the first time it is called and never again;
- * the posts of one thread go one after another, so a confirmation made while another posts waits its turn. Blocks:
- * off the UI thread.
+ * The posts of comments, each for one confirmation: a confirmation posts the first time it is taken and never again;
+ * the posts of one thread go one after another, so a confirmation made while another posts waits its turn. A post
+ * that waits holds no thread, and one cancelled while it waits (the service going away) posts nothing and takes no
+ * confirmation. A thread holds a turn only while a post of it goes or waits.
  */
 class PostTurns {
   enum class Result { POSTED, ALREADY }
 
-  private val confirmed = OnceIds()
-  private val turns = java.util.concurrent.ConcurrentHashMap<String, Any>()
-
-  fun post(confirmation: String, threadId: String, post: () -> Unit): Result = synchronized(turns.computeIfAbsent(threadId) { Any() }) {
-    if (!confirmed.take(confirmation)) return Result.ALREADY
-    post()
-    Result.POSTED
+  private class Turn {
+    val mutex = kotlinx.coroutines.sync.Mutex()
+    var users = 0
   }
+
+  private val confirmed = OnceIds()
+  private val turns = HashMap<String, Turn>()
+
+  suspend fun post(confirmation: String, threadId: String, post: suspend () -> Unit): Result {
+    val turn = synchronized(turns) { turns.getOrPut(threadId) { Turn() }.also { it.users++ } }
+    try {
+      turn.mutex.lock()
+      try {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (!confirmed.take(confirmation)) return Result.ALREADY
+        post()
+        return Result.POSTED
+      }
+      finally {
+        turn.mutex.unlock()
+      }
+    }
+    finally {
+      synchronized(turns) { if (--turn.users == 0) turns.remove(threadId) }
+    }
+  }
+
+  /** How many threads hold a turn now: none once nothing posts or waits. */
+  fun held(): Int = synchronized(turns) { turns.size }
 }
 
 /** A press of a dev run, made for the very view [view] of the sheet of [threadId]: no other view takes it. */
