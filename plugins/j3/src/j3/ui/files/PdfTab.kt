@@ -105,6 +105,22 @@ fun pdfRenderScale(width: Float, height: Float, percent: Int, screenScale: Doubl
 /** The width in pixels the library draws a page [width] points wide at [scale] pixels per point: it rounds down. */
 fun pdfPixelWidth(width: Float, scale: Double): Int = Math.floor(width * scale).toInt().coerceAtLeast(1)
 
+/**
+ * [scale], lowered until a page [width] × [height] points drawn at it has at most [maxPixels] pixels, counted as the
+ * library counts them (rounded down, one at least on each side); null when no scale keeps it under.
+ */
+fun pdfCappedScale(width: Float, height: Float, scale: Double, maxPixels: Long): Double? {
+  if (!(width > 0f && height > 0f && width.isFinite() && height.isFinite() && scale > 0 && scale.isFinite())) return null
+  fun pixels(s: Double) = pdfPixelWidth(width, s).toLong() * pdfPixelWidth(height, s)
+  var s = scale
+  repeat(4) {
+    val now = pixels(s)
+    if (now <= maxPixels) return s
+    s *= Math.sqrt(maxPixels.toDouble() / now) * 0.999
+  }
+  return if (pixels(s) <= maxPixels) s else null
+}
+
 /** The widest and the highest page the tab lays out, in points: 200 inches, the most a PDF page can be. */
 const val PDF_MAX_PAGE_POINTS: Float = 14400f
 
@@ -130,11 +146,15 @@ const val PDF_MAX_FIND_LETTERS: Int = 2_000_000
 /** The passages find marks, at most. */
 const val PDF_MAX_HITS: Int = 1000
 
-/** The count of found passages: `3 of 42`, `1 of 1000+` at the cap, with the pages read when not all were. */
-fun pdfFindLine(hit: Int, hits: Int, searched: Int, shown: Int): String {
+/** The count of found passages: `3 of 42`, `1 of 1000+` at the cap; it says when not all pages, or not all of a page, were read. */
+fun pdfFindLine(hit: Int, hits: Int, searched: Int, shown: Int, cut: Boolean = false): String {
   val count = if (hits >= PDF_MAX_HITS) "$PDF_MAX_HITS+" else "$hits"
   val words = if (hits == 0) "Not found" else "${hit + 1} of $count"
-  return if (searched < shown) "$words in the first $searched pages" else words
+  return when {
+    searched < shown -> "$words in the first $searched pages"
+    cut -> "$words; long pages were read in part"
+    else -> words
+  }
 }
 
 /** The layout of a PDF, read on the reader: the count of its pages and the sane size of each page shown. */
@@ -445,23 +465,25 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
    * The texts of the shown pages from the first on, read on the reader until [PDF_MAX_FIND_LETTERS] letters are read;
    * [then] with them, one for each page read. A page whose text fails has none.
    */
-  fun allTexts(then: (List<String>) -> Unit) {
+  fun allTexts(then: (List<String>, Boolean) -> Unit) {
     val known = HashMap(texts)
     reader.ask({ document ->
       val read = ArrayList<PdfPageText>()
       var letters = 0
       for (page in 0 until shown) {
-        if (letters >= PDF_MAX_FIND_LETTERS) break
-        val text = known[page] ?: try { document.text(page, minOf(PDF_MAX_PAGE_LETTERS, PDF_MAX_FIND_LETTERS - letters)) } catch (_: Exception) { PdfPageText("", emptyList()) }
+        val left = PDF_MAX_FIND_LETTERS - letters
+        if (left <= 0) break
+        val text = known[page]?.takeIf { it.text.length <= left }
+          ?: try { document.text(page, minOf(PDF_MAX_PAGE_LETTERS, left)) } catch (_: Exception) { PdfPageText("", emptyList()) } catch (_: StackOverflowError) { PdfPageText("", emptyList()) }
         letters += text.text.length
         read += text
       }
       read
     }) { result ->
-      result.onSuccess { read ->
-        read.forEachIndexed { page, text -> keep(page, text) }
-        then(read.map { it.text })
-      }
+      // A find always ends: with no texts when the reader failed.
+      val read = result.getOrNull().orEmpty()
+      read.forEachIndexed { page, text -> keep(page, text) }
+      then(read.map { it.text }, read.any { it.cut })
     }
   }
 
@@ -708,7 +730,7 @@ internal class PdfThumbnails(private val reader: PdfReader, private val sizes: L
   private fun draw(page: Int, scale: Double) {
     if (!asked.add(page)) return
     // A page that fails stays grey here; the pane says it cannot be drawn.
-    reader.ask({ document -> document.render(page, scale) }) { result ->
+    reader.ask({ document -> document.render(page, scale, PDF_MAX_THUMB_PIXELS) }) { result ->
       asked.remove(page)
       result.onSuccess { cache.put(page, it); repaint() }
       result.onFailure { failed += page }
@@ -819,6 +841,7 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
   private var findAgain = false
   private var findThen: () -> Unit = {}
   private var searched = 0
+  private var searchedCut = false
 
   /**
    * Finds [query] on the shown pages; the first passage comes into sight. [then] when the passages are known. While
@@ -831,7 +854,7 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
       return
     }
     finding = true
-    pages.allTexts { texts ->
+    pages.allTexts { texts, cut ->
       finding = false
       if (findAgain) {
         findAgain = false
@@ -841,6 +864,7 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
         return@allTexts
       }
       searched = texts.size
+      searchedCut = cut
       pages.hits = pdfFind(texts, query)
       pages.hit = if (pages.hits.isEmpty()) -1 else 0
       showHit()
@@ -856,7 +880,7 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
 
   private fun showHit() {
     val hits = pages.hits
-    findCount.text = if (findField.text.isBlank()) "" else pdfFindLine(pages.hit, hits.size, searched, shown)
+    findCount.text = if (findField.text.isBlank()) "" else pdfFindLine(pages.hit, hits.size, searched, shown, searchedCut)
     hits.getOrNull(pages.hit)?.let { pages.show(it.page, it.start until it.end) }
   }
 
@@ -989,4 +1013,5 @@ internal class PdfFileEditorProvider : FileEditorProvider, DumbAware {
   // No other editor of the platform opens a PDF beside this one, nor reads it past j3's cap.
   override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_OTHER_EDITORS
 }
+
 

@@ -251,5 +251,30 @@ class PdfTabTest {
     }
   }
 
+  @Test
+  fun `Codex on 267f91b497 - the cap counts the pixels the library will make, a pixel at least on each side`() {
+    // A page of 100 000 000 × 0.001 points: at least 1 pixel high, so no scale keeps it under the cap.
+    assertNull(pdfCappedScale(1e8f, 0.001f, 1.0, PDF_MAX_PAGE_PIXELS))
+    val scale = pdfCappedScale(612f, 792f, 50.0, PDF_MAX_PAGE_PIXELS)!!
+    assertTrue(pdfPixelWidth(612f, scale).toLong() * pdfPixelWidth(792f, scale) <= PDF_MAX_PAGE_PIXELS)
+    assertEquals(2.0, pdfCappedScale(612f, 792f, 2.0, PDF_MAX_PAGE_PIXELS)!!, 1e-9)
+    val document = (openPdf(samplePdf(pages = 1), "spec.pdf") as PdfOpened.Open).document
+    try {
+      val small = document.render(0, 10.0, PDF_MAX_THUMB_PIXELS)
+      assertTrue(small.width.toLong() * small.height <= PDF_MAX_THUMB_PIXELS, "${small.width} x ${small.height}")
+    }
+    finally {
+      document.close()
+    }
+  }
+
+  @Test
+  fun `Codex on 267f91b497 - find says when it read only a part`() {
+    assertEquals("2 of 5", pdfFindLine(1, 5, searched = 14, shown = 14, cut = false))
+    assertEquals("Not found in the first 3 pages", pdfFindLine(-1, 0, searched = 3, shown = 14, cut = false))
+    assertEquals("Not found; long pages were read in part", pdfFindLine(-1, 0, searched = 14, shown = 14, cut = true))
+    assertEquals("1 of 1000+", pdfFindLine(0, PDF_MAX_HITS, searched = 14, shown = 14, cut = false))
+  }
+
   private fun box(x: Float) = Rectangle2D.Float(x, 0f, 10f, 10f)
 }

@@ -66,13 +66,16 @@ class PdfDocument internal constructor(private val document: PDDocument) {
 
   /**
    * The page [index] drawn at [scale] pixels per point, on white; at a lower scale when [scale] would pass
-   * [PDF_MAX_PAGE_PIXELS] for the page as the PDF gives it.
+   * [maxPixels] for the page as the PDF gives it. A page that no scale keeps under fails.
    */
-  fun render(index: Int, scale: Double): BufferedImage {
+  fun render(index: Int, scale: Double, maxPixels: Long = PDF_MAX_PAGE_PIXELS): BufferedImage {
     val size = pageSize(index)
-    val area = size.width.toDouble() * size.height
-    val capped = if (area > 0 && area * scale * scale > PDF_MAX_PAGE_PIXELS) Math.sqrt(PDF_MAX_PAGE_PIXELS / area) * 0.999 else scale
-    return renderer.renderImage(index, capped.toFloat(), ImageType.RGB)
+    val capped = pdfCappedScale(size.width, size.height, scale, maxPixels) ?: throw java.io.IOException("page ${index + 1} is too large to draw")
+    // The library multiplies in floats: lowered by the least step while its count of pixels would pass the cap.
+    var f = capped.toFloat()
+    fun pixels(f: Float) = maxOf(Math.floor((size.width * f).toDouble()), 1.0) * maxOf(Math.floor((size.height * f).toDouble()), 1.0)
+    while (pixels(f) > maxPixels && f > 0f) f = Math.nextDown(f)
+    return renderer.renderImage(index, f, ImageType.RGB)
   }
 
   /**
@@ -95,7 +98,18 @@ class PdfDocument internal constructor(private val document: PDDocument) {
       letters.append(letter)
       boxes += box
     }
+    var positions = 0
     val stripper = object : PDFTextStripper() {
+      // The budget holds before the library gathers the letters of the page, not only for what it gives back.
+      override fun processTextPosition(text: TextPosition) {
+        if (positions >= maxLetters) {
+          cut = true
+          return
+        }
+        positions++
+        super.processTextPosition(text)
+      }
+
       override fun writeString(text: String, textPositions: List<TextPosition>) {
         for (position in textPositions) {
           val unicode = position.unicode ?: continue
