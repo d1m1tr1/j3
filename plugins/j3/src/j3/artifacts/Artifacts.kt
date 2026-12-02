@@ -251,3 +251,9 @@ fun dropPinsAfterDelete(threadId: String) {
     ArtifactsLog.warn("The pins of a deleted thread were not dropped: ${e.javaClass.simpleName}")
   }
 }
+
+/** [hosts] without [host], in any case. The last one may go: then no page is listed. */
+fun withoutHost(hosts: List<String>, host: String): List<String> = hosts.filterNot { it.equals(host.trim(), ignoreCase = true) }
+
+/** The tooltip of a host chip's ×. */
+fun removeHostTip(host: String): String = "Remove $host"

@@ -181,4 +181,14 @@ class ArtifactsTest {
     assertEquals(false, pageHost("example.1a"))
     assertEquals(true, pageHost("example.a1"))
   }
+
+  @Test
+  fun `a host is removed at once, in any case, and the last one may go too`() {
+    assertEquals(listOf("design.example.com"), withoutHost(listOf("claude.ai", "design.example.com"), "Claude.AI"))
+    assertEquals(emptyList<String>(), withoutHost(listOf("claude.ai"), "claude.ai"))
+    // With no host, no page is listed.
+    assertEquals(emptyList<String>(), artifactLinks("https://claude.ai/artifact/abc", withoutHost(listOf("claude.ai"), "claude.ai")))
+    assertEquals("Remove claude.ai", removeHostTip("claude.ai"))
+    assertEquals("Only https links of these hosts, whose path is /artifact/…, are listed as pages. j3 never opens or fetches them by itself. × removes a host at once; pages already listed from it leave the list.", j3.settings.ARTIFACTS_PAGE_NOTE)
+  }
 }

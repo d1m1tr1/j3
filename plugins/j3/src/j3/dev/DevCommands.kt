@@ -218,6 +218,7 @@ internal class DevCommands : ProjectActivity {
           "p11-ship" -> LOG.info("j3 dev p11-ship: " + p11Ship(project))
           "p11-review" -> LOG.info("j3 dev p11-review: " + p11Review(project))
           "p11-artifacts" -> LOG.info("j3 dev p11-artifacts: " + p11Artifacts(project))
+          "readme-shot" -> LOG.info("j3 dev readme-shot: " + readmeShot(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
@@ -7399,12 +7400,158 @@ internal class DevCommands : ProjectActivity {
       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.ui.details.ArtifactsBody(details, j3.ui.details.DetailsActions()) }
     } }
     pictures += p9dPicture("p11-artifacts-details", detailsImage)
-    val settingsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(560, 150, whole = true) {
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.settings.ArtifactsPageContent(listOf("claude.ai"), {}) }
+    val settingsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(560, 175, whole = true) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.settings.ArtifactsPageContent(listOf("claude.ai", "design.example.com"), {}) }
     } }
     pictures += p9dPicture("p11-artifacts-settings", settingsImage)
     val tabs = j3.artifacts.artifactChips(rows).joinToString(",") { "${it.label} ${it.count}" }
     return "pictures=$pictures tabs=[$tabs] menu=$menuRows details=${details.count}/${details.newest.map { it.title }}"
+  }
+
+  /**
+   * `readme-shot`: the picture of the README. A made-up project `paste-demo` in the dev home (made once, a few Kotlin
+   * and Markdown files, four of them changed), six Replay threads of plain developer work in different states —
+   * working, waiting for an approval, settled with pull request #45, one with a colour label — the one that waits in
+   * front with a tool call, its approval card and a coloured code block, and Changes on the right. The main window is
+   * drawn at 1600×1000 in j3 Dark (`readme-shot-dark.png`) and in Light (`readme-shot-light.png`), and the theme is
+   * then put back. No agent runs and nothing is sent. The line says the pictures and the threads' states.
+   */
+  private suspend fun readmeShot(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val folder = J3Paths.home().resolve("projects").resolve("paste-demo")
+    val marker = J3Paths.home().resolve("projects").resolve(".paste-demo-made-by-j3")
+    fun git(vararg args: String) {
+      ProcessBuilder(listOf("git", "-c", "user.name=j3", "-c", "user.email=j3@example.invalid") + args).directory(folder.toFile()).redirectErrorStream(true).start().waitFor()
+    }
+    val base = mapOf(
+      "README.md" to "# paste-demo\n\nA small editor with a composer that takes text and pictures.\n",
+      "settings.gradle.kts" to "rootProject.name = \"paste-demo\"\n",
+      "src/main/kotlin/Composer.kt" to "class Composer {\n  private val parts = mutableListOf<Part>()\n\n  fun insert(text: String) { parts += Part.Text(text) }\n\n  fun attach(images: List<Image>) { images.forEach { parts += Part.Picture(it) } }\n}\n",
+      "src/main/kotlin/Paste.kt" to "fun Composer.onPaste(clipboard: Clipboard) {\n  if (!clipboard.hasText()) return\n  insert(clipboard.text())\n}\n",
+      "src/main/kotlin/Routes.kt" to "val routes = listOf(\"/\", \"/threads\", \"/threads/{id}\", \"/settings\")\n",
+      "docs/paste-flow.md" to "# Paste flow\n\n1. The composer gets the clipboard.\n2. Text goes in at the caret.\n",
+    )
+    withContext(Dispatchers.IO) {
+      if (!Files.isDirectory(folder.resolve(".git"))) {
+        // Never take over a folder that is already there.
+        check(!Files.exists(folder)) { "$folder exists and was not made by readme-shot." }
+        Files.createDirectories(folder)
+        Files.writeString(marker, "made by the dev command readme-shot\n")
+        for ((path, text) in base) Files.createDirectories(folder.resolve(path).parent).also { Files.writeString(folder.resolve(path), text) }
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-q", "-m", "First version")
+      }
+      else {
+        check(Files.isRegularFile(marker)) { "$folder was not made by readme-shot." }
+        git("checkout", "-q", "--", "."); git("clean", "-fdq")
+      }
+    }
+    J3Projects().add(folder.toString())
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(folder.toString()) }
+    val now = System.currentTimeMillis()
+    // The commit the threads start from, as a first turn would note it: Changes counts from there.
+    val head = withContext(Dispatchers.IO) { j3.git.runGit(folder.toString(), "rev-parse", "HEAD").takeIf { it.ok }?.output?.trim() }
+    fun made(title: String, items: List<TranscriptItem>, change: (j3.threads.J3Thread) -> j3.threads.J3Thread): String {
+      val thread = store.create(folder.toString(), AgentDefinitions.replay.id, null, title)
+      rememberDevThread(thread.id)
+      for (item in items) store.append(thread.id, item)
+      store.update(thread.id) { change(it).copy(baseCommit = head) }
+      return thread.id
+    }
+    fun said(key: String, user: String, agent: String) = listOf(TranscriptItem.UserMessage("$key-u", user), TranscriptItem.AgentMessage("$key-a", agent))
+    val ids = ArrayList<String>()
+    ids += made("Explain the build", said("rs6", "How does the build pick the Kotlin version?", "It comes from `gradle/libs.versions.toml`: the `kotlin` entry, used by the plugin block of each module."))
+      { it.copy(state = j3.threads.ThreadState.SETTLED, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 86_400_000) }
+    ids += made("Speed up the test suite", said("rs5", "The test suite takes nine minutes. Find what is slow.", "Two tests start a server each. Sharing one server takes the suite to four minutes; the change is in `TestServer.kt`."))
+      { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 7_200_000) }
+    ids += made("Write release notes for 0.4", said("rs4", "Write the release notes for 0.4 from the merged pull requests.", "The notes are in `docs/releases/0.4.md`: pictures in the composer, faster tests, and two fixes."))
+      { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 3_600_000, label = "Green") }
+    // Done and not settled: its pull request's chip shows in the list.
+    val pulled = made("Add retry to uploads", said("rs3", "Uploads fail on a flaky network. Retry them with a backoff.", "Uploads now retry three times, waiting 1, 2 and 4 seconds. The pull request is open."))
+      { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 1_800_000) }
+    store.setPull(pulled, j3.pulls.PullRef(45, j3.pulls.PullState.OPEN, false, "https://github.com/example/paste-demo/pull/45", now), asked = true)
+    ids += pulled
+    ids += made("Tidy routes", said("rs2", "Sort the routes and drop the ones nothing links to.", "Looking at which routes are linked from the views."))
+      { it.copy(state = j3.threads.ThreadState.WORKING) }
+    // The thread in front: a short conversation, a read, an edit, a code block, and a command that waits for an approval.
+    val command = "./gradlew test --tests ComposerPasteTest"
+    val main = made("Fix paste into composer", listOf(
+      TranscriptItem.UserMessage("rs1-u1", "Pasting a picture into an empty composer drops it. Fix it and add a test."),
+      TranscriptItem.AgentMessage("rs1-a1", "I'll look at how the composer handles a paste."),
+      TranscriptItem.ToolCall("rs1-t1", "Read src/main/kotlin/Paste.kt", "read", j3.agents.ToolStatus.DONE, paths = listOf("src/main/kotlin/Paste.kt")),
+      TranscriptItem.ToolCall("rs1-t2", "Edit src/main/kotlin/Paste.kt", "edit", j3.agents.ToolStatus.DONE,
+        diff = j3.agents.FileDiff("src/main/kotlin/Paste.kt", base["src/main/kotlin/Paste.kt"], PASTE_FIXED), paths = listOf("src/main/kotlin/Paste.kt")),
+      TranscriptItem.AgentMessage("rs1-a2", "The paste returned early when there was no text, before it looked at the pictures. It now takes the pictures first:\n\n" +
+        "```kotlin\n$PASTE_FIXED```\n\nNext I'll run the composer's tests."),
+      TranscriptItem.ToolCall("rs1-t3", command, "execute", j3.agents.ToolStatus.PENDING, command = command),
+      TranscriptItem.Permission("rs1-p1", "rs1-t3", command, listOf(j3.agents.PermissionChoice("allow_once", "Allow once", true), j3.agents.PermissionChoice("reject_once", "Reject", false))),
+    )) { it.copy(state = j3.threads.ThreadState.WAITING, waitingOn = "an approval") }
+    ids += main
+    // What the thread changed, for Changes: four files.
+    withContext(Dispatchers.IO) {
+      Files.writeString(folder.resolve("src/main/kotlin/Paste.kt"), PASTE_FIXED)
+      Files.writeString(folder.resolve("src/main/kotlin/Composer.kt"), base.getValue("src/main/kotlin/Composer.kt").replace("  fun attach", "  /** Pictures go in before any text that came with them. */\n  fun attach"))
+      Files.createDirectories(folder.resolve("src/test/kotlin"))
+      Files.writeString(folder.resolve("src/test/kotlin/ComposerPasteTest.kt"), "class ComposerPasteTest {\n  @Test fun `a picture pasted into an empty composer is kept`() {\n    val composer = Composer()\n    composer.onPaste(clipboardWith(image()))\n    assertEquals(1, composer.pictures.size)\n  }\n}\n")
+      Files.writeString(folder.resolve("docs/paste-flow.md"), base.getValue("docs/paste-flow.md") + "3. Pictures go in first, also into an empty composer.\n")
+    }
+    // The window: the thread in front, the list on the left, Changes on the right, nothing else open.
+    withContext(Dispatchers.EDT) {
+      val manager = FileEditorManager.getInstance(project)
+      for (file in manager.openFiles) manager.closeFile(file)
+      manager.openFile(project.service<ThreadFiles>().file(main), true)
+      WindowManager.getInstance().getFrame(project)?.let { frame ->
+        frame.extendedState = java.awt.Frame.NORMAL
+        frame.setSize(1600, 1000)
+      }
+      val windows = ToolWindowManager.getInstance(project)
+      for (id in windows.toolWindowIds) if (id != "Threads" && id != "Changes") windows.getToolWindow(id)?.takeIf { it.isVisible }?.hide()
+      windows.getToolWindow("Threads")?.show()
+      windows.getToolWindow("Changes")?.show()
+    }
+    // Changes reads the folder again: the four files were written after the thread was opened.
+    withContext(Dispatchers.EDT) {
+      com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(folder)?.refresh(false, true)
+      project.service<j3.ui.panel.ThreadPanelController>().refresh()
+    }
+    delay(4000)
+    // Nothing of this machine in the picture: no balloon of the development setup, and no account usage of real agents.
+    val usage = withContext(Dispatchers.EDT) {
+      val manager = com.intellij.notification.NotificationsManager.getNotificationsManager()
+      for (shown in manager.getNotificationsOfType(com.intellij.notification.Notification::class.java, project) + manager.getNotificationsOfType(com.intellij.notification.Notification::class.java, null)) shown.expire()
+      // The usage widget reads the real agents' accounts: off for the picture, back on after.
+      val factory = com.intellij.openapi.wm.StatusBarWidgetFactory.EP_NAME.extensionList.firstOrNull { it.id == j3.ui.UsageWidgetFactory.ID }
+      val settings = com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetSettings.getInstance()
+      factory?.takeIf { settings.isEnabled(it) }?.also {
+        settings.setEnabled(it, false)
+        project.service<com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetsManager>().updateWidget(it)
+      }
+    }
+    delay(1000)
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_DARK to "readme-shot-dark.png", "ExperimentalLight" to "readme-shot-light.png")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        frame(project, "readme-shot", quiet = true, logs = false)
+        pictures += renamed("dev-frame-readme-shot.png", name)
+      }
+    }
+    finally {
+      withContext(Dispatchers.EDT) {
+        if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
+        usage?.let {
+          com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetSettings.getInstance().setEnabled(it, true)
+          project.service<com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetsManager>().updateWidget(it)
+        }
+      }
+    }
+    val states = ids.map { id -> store.get(id)?.let { "${it.title}=${it.state}${it.label?.let { l -> "/$l" } ?: ""}${it.pull?.let { p -> "/#${p.number}" } ?: ""}" } }
+    return "pictures=$pictures threads=$states theme=${before?.id}"
   }
 
   private suspend fun p9dPicture(name: String, image: BufferedImage): String {
@@ -8458,3 +8605,6 @@ internal class DevCommands : ProjectActivity {
     }
   }
 }
+
+/** The paste of the readme-shot project, fixed: pictures first, also into an empty composer. */
+private const val PASTE_FIXED = "fun Composer.onPaste(clipboard: Clipboard) {\n  val pictures = clipboard.images()\n  if (pictures.isNotEmpty()) attach(pictures)\n  if (clipboard.hasText()) insert(clipboard.text())\n}\n"

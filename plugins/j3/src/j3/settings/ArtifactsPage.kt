@@ -14,6 +14,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,7 +41,7 @@ import javax.swing.JComponent
 
 const val PAGES_FROM = "Pages from"
 const val ADD_HOST = "Add host…"
-const val ARTIFACTS_PAGE_NOTE = "Only https links of these hosts, whose path is /artifact/…, are listed as pages. j3 never opens or fetches them by itself."
+const val ARTIFACTS_PAGE_NOTE = "Only https links of these hosts, whose path is /artifact/…, are listed as pages. j3 never opens or fetches them by itself. × removes a host at once; pages already listed from it leave the list."
 
 /**
  * Settings › Artifacts (board `ArtifactsMore`, 4): the hosts whose links are listed as pages, each as a chip, and
@@ -43,7 +56,9 @@ internal class J3ArtifactsConfigurable : SearchableConfigurable {
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     return j3.ui.j3ComposePanel {
       val values by J3SettingsService.getInstance().values.collectAsState()
-      ArtifactsPageContent(values.artifactHosts, addHost = { askHost() })
+      ArtifactsPageContent(values.artifactHosts, addHost = { askHost() }, removeHost = { host ->
+        J3SettingsService.getInstance().change { it.copy(artifactHosts = j3.artifacts.withoutHost(it.artifactHosts, host)) }
+      })
     }
   }
 
@@ -67,7 +82,7 @@ internal class J3ArtifactsConfigurable : SearchableConfigurable {
 /** The page as the board draws it: one frame with its head, `Pages from`, the hosts as chips with `Add host…`, and the note. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ArtifactsPageContent(hosts: List<String>, addHost: () -> Unit) {
+internal fun ArtifactsPageContent(hosts: List<String>, addHost: () -> Unit, removeHost: (String) -> Unit = {}) {
   val line = shadeColor(J3Palette.line)
   val dim = shadeColor(J3Palette.dim)
   val text = shadeColor(J3Palette.text)
@@ -79,10 +94,46 @@ internal fun ArtifactsPageContent(hosts: List<String>, addHost: () -> Unit) {
       Text(PAGES_FROM, color = text)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         val chip = RoundedCornerShape(8.dp)
-        for (host in hosts) Text(host, color = text, fontSize = 11.sp, modifier = Modifier.border(1.dp, shadeColor(j3.ui.J3Palette.soft), chip).padding(horizontal = 6.dp))
+        // Keyed by host: a chip that moves into a removed one's place is not taken for it.
+        for (host in hosts) androidx.compose.runtime.key(host) { Row(
+          Modifier.border(1.dp, shadeColor(j3.ui.J3Palette.soft), chip).padding(start = 8.dp, end = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(host, color = text, fontSize = 12.sp)
+          RemoveHost(host, dim) { removeHost(host) }
+        } }
         PageButton(ADD_HOST, press = addHost)
       }
       Text(ARTIFACTS_PAGE_NOTE, color = dim, fontSize = 12.sp)
     }
+  }
+}
+
+/** The × of a host chip: its tooltip says what it removes; a click, Enter or Space removes the host at once. One focus stop. */
+@Composable
+private fun RemoveHost(host: String, dim: androidx.compose.ui.graphics.Color, remove: () -> Unit) {
+  val tip = j3.artifacts.removeHostTip(host)
+  val keys = androidx.compose.runtime.remember { j3.ui.chat.CopyKeys() }
+  val current by androidx.compose.runtime.rememberUpdatedState(remove)
+  org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
+    Text(
+      "×", color = dim, fontSize = 12.sp, lineHeight = 14.sp,
+      modifier = Modifier
+        .pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand)
+        .semantics(mergeDescendants = true) {
+          role = androidx.compose.ui.semantics.Role.Button
+          contentDescription = tip
+        }
+        // One focus stop and one key handler: Enter or Space removes once per press, however long it is held.
+        .onKeyEvent { event ->
+          val key = j3.ui.chat.copyKeyName(event.key)
+          if (keys.key(event.type == KeyEventType.KeyDown, key)) current()
+          key != null
+        }
+        .onFocusChanged { if (!it.isFocused) keys.letGo() }
+        .focusable()
+        .pointerInput(Unit) { detectTapGestures(onTap = { current() }) }
+        .padding(horizontal = 2.dp),
+    )
   }
 }
