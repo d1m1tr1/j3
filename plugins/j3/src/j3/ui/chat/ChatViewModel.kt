@@ -1516,8 +1516,9 @@ class ChatViewModel(
   /** Takes [continueAtReset] back. */
   fun cancelContinue() {
     // At the press, before it is written: a `continue` due at this moment looks at this right before it is sent.
-    store.withdrawContinue(threadId)
-    scope.launch(limitActions) { store.cancelContinue(threadId) }
+    val pressedOn = store.withdrawContinue(threadId)
+    // Written after the thread moved on (a later limit, its wish perhaps on its way): not pressed on that, so nothing.
+    scope.launch(limitActions) { store.cancelContinue(threadId, pressedOn) }
   }
 
   /** Closes the note about the limit. A wish to continue at reset goes with it. */

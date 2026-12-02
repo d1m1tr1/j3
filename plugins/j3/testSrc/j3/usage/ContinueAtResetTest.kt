@@ -89,11 +89,25 @@ class ContinueAtResetTest {
     var busy = false
     /** What the user does in the moment between the decision to send and the sending. */
     var meanwhile: () -> Unit = {}
-    val scheduler = ContinueAtReset(store, { time }) { threadId, asFound ->
+    /** What happens right after the turn started, before the sending returns: the session runs the turn on its own. */
+    var afterStart: () -> Unit = {}
+    /** Set: the sending only queues the turn, as the session does; its look at the thread comes later, by [start]. */
+    var queued = false
+    private var look: (() -> Boolean)? = null
+    private var drop: (() -> Unit)? = null
+    /** Every drop callback handed over, in order. */
+    val drops = ArrayList<() -> Unit>()
+    val scheduler = ContinueAtReset(store, { time }) { threadId, asFound, dropped ->
       meanwhile()
+      if (busy) return@ContinueAtReset false
       // As the session does it: the thread is looked at once more in the step that starts the turn.
-      if (busy || !asFound(store.get(threadId)!!)) false else { sent += threadId; true }
+      val starts = { if (!asFound(store.get(threadId)!!)) false else { sent += threadId; afterStart(); true } }
+      if (queued) { look = starts; drop = dropped; drops += dropped; true } else starts()
     }
+    /** The queued turn is dropped before its look at the thread: removed from the queue, or failed before it. */
+    fun dropQueued() { drop!!.invoke(); look = null; drop = null }
+    /** The queued turn reaches the step that starts it. */
+    fun start(): Boolean = look!!.invoke().also { look = null }
     fun thread() = store.get(id)!!
   }
 
@@ -319,6 +333,109 @@ class ContinueAtResetTest {
     val before = f.thread()
     f.store.withdrawContinue(f.id)
     f.store.cancelContinue(f.id)
+    assertEquals(before, f.thread())
+  }
+
+  @Test
+  fun `Codex round 2 - a continue is on its way until its turn starts, not until it was handed over`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    val asked = f.thread().updatedAt
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    // Handed to the session; its turn has not started yet. A Cancel now counts as the user's act on the thread.
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertTrue(f.thread().updatedAt > asked)
+    assertEquals(false, f.start())
+    assertEquals(emptyList<String>(), f.sent)
+  }
+
+  @Test
+  fun `Codex round 3 - a continue dropped before its turn's look is no longer on its way`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    f.dropQueued()
+    // A later limit, and a Cancel on its note with no wish on it: nothing is written.
+    f.store.update(f.id) { it.copy(limitedUntil = reset + 3600) }
+    val before = f.thread()
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertEquals(before, f.thread())
+  }
+
+  @Test
+  fun `Codex on a3bde1b1df - a late drop of an earlier continue does not let go of a later one`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    // A second wish, taken too, while the first one's drop is still on its way to the scheduler.
+    f.store.setContinueAt(f.id, reset)
+    val asked = f.thread().updatedAt
+    f.scheduler.tick()
+    assertEquals(2, f.drops.size)
+    f.drops[0]()
+    // The second is still on its way: a Cancel counts as the user's act on the thread.
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertTrue(f.thread().updatedAt > asked)
+  }
+
+  @Test
+  fun `Codex on 93dab6449a - a Cancel written late, after a later limit's continue was taken, leaves that one alone`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    // Cancel pressed on limit A; its write waits.
+    val pressedOn = f.store.withdrawContinue(f.id)
+    // Meanwhile a turn ran and limit B ended it; its wish is noted, comes due and is taken.
+    f.store.update(f.id) { it.copy(outcome = TurnOutcome.LIMITED, limitedUntil = reset + 3600) }
+    f.store.setContinueAt(f.id, reset + 3600)
+    f.time = reset + 3600
+    f.queued = true
+    f.scheduler.tick()
+    val before = f.thread()
+    // The Cancel of A is written now: it was not pressed on B.
+    f.store.cancelContinue(f.id, pressedOn)
+    assertEquals(before, f.thread())
+    assertEquals(true, f.start())
+    assertEquals(listOf(f.id), f.sent)
+  }
+
+  @Test
+  fun `Codex on 93dab6449a - a deleted thread leaves nothing behind about a continue`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    f.store.withdrawContinue(f.id)
+    assertTrue(f.store.continueTaken(f.id) != null)
+    f.store.delete(f.id)
+    assertNull(f.store.continueTaken(f.id))
+    assertEquals(false, f.store.continueWithdrawn(f.id, 0))
+  }
+
+  @Test
+  fun `Codex round 2 - once the turn started, a Cancel on a later limit before the sending returned writes nothing`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    var before: J3Thread? = null
+    f.afterStart = {
+      // The turn ran and a new limit ended it; the user pressed Cancel on that note, with no wish on it.
+      f.store.update(f.id) { it.copy(outcome = TurnOutcome.LIMITED, limitedUntil = reset + 3600) }
+      before = f.thread()
+      f.store.withdrawContinue(f.id)
+      f.store.cancelContinue(f.id)
+    }
+    f.scheduler.tick()
+    assertEquals(listOf(f.id), f.sent)
     assertEquals(before, f.thread())
   }
 

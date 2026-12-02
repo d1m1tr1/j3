@@ -87,18 +87,45 @@ fun contentRoots(sourceRoots: List<String>): List<String> =
   sourceRoots.distinct().filter { root -> sourceRoots.none { other -> other != root && inside(root, other) } }.sorted()
 
 /**
- * The folders of [children] (the folders right under [content]) that hold none of [files]: the module leaves them
- * out, so the platform reads no folder of dependencies, build output or another language under a root that is
- * the top of a repository.
+ * The folders the module of the content root [top] leaves out, relative to the root. A folder on the way from [top]
+ * to one of [files] stays; under it every other folder is left out, also one git does not list (dependencies, build
+ * output), and every link: the ones [list] finds right under a kept folder (as (folders, links)) and the ones git
+ * lists in [links]. At most [cap] folders are kept, the first in sorted order (a folder comes before all under it):
+ * past the cap a folder on the way is left out whole, so nothing goes into the module unread.
  */
-fun idleFolders(content: String, children: List<String>, files: List<String>): List<String> =
-  children.filter { child ->
-    val folder = if (content.isEmpty()) child else "$content/$child"
-    files.none { it.startsWith("$folder/") }
-  }.sorted()
+fun excludedFolders(top: String, files: List<String>, links: List<String>, cap: Int, list: (String) -> Pair<List<String>, List<String>>): List<String> {
+  val onTheWay = java.util.TreeSet<String>().apply { add(top) }
+  for (file in files) {
+    if (top.isNotEmpty() && !file.startsWith("$top/")) continue
+    var folder = file.substringBeforeLast('/', "")
+    // A folder already there has the folders above it there too.
+    while (folder.length > top.length && onTheWay.add(folder)) folder = folder.substringBeforeLast('/', "")
+  }
+  val kept = onTheWay.asSequence().take(cap).toList()
+  val keptSet = kept.toHashSet()
+  fun under(folder: String, name: String) = if (folder.isEmpty()) name else "$folder/$name"
+  val left = java.util.TreeSet<String>()
+  for (folder in kept) {
+    val (dirs, linked) = list(folder)
+    for (dir in dirs) under(folder, dir).let { if (it !in keptSet) left += it }
+    for (link in linked) left += under(folder, link)
+  }
+  left += links.filter { top.isEmpty() || it.startsWith("$top/") }
+  return left.toList()
+}
 
-/** One module of the j3 window for the plugins: [name] is j3's own, [sourceRoots] are whole paths. */
-data class PluginModulePlan(val name: String, val root: String, val sourceRoots: List<String>, val dependsOn: List<String>)
+/**
+ * Whether a tab's file at [path] makes its root be read again: it lies in none of the root's [sourceRoots], or in a
+ * folder the module's [content] leaves out (one that held no file of these languages when the root was read).
+ */
+fun readAgain(path: String, sourceRoots: List<String>, content: List<Pair<String, List<String>>>): Boolean =
+  sourceRoots.none { path.startsWith("$it/") } || content.any { (_, left) -> left.any { path.startsWith("$it/") } }
+
+/**
+ * One module of the j3 window for the plugins: [name] is j3's own, [sourceRoots] are whole paths, [content] each
+ * content root with the folders it leaves out (whole paths): a change to any of them makes the module again.
+ */
+data class PluginModulePlan(val name: String, val root: String, val sourceRoots: List<String>, val dependsOn: List<String>, val content: List<Pair<String, List<String>>> = emptyList())
 
 /** The name of the module of [root]: `j3-` and the first 12 hex digits of the SHA-256 of its path. */
 fun moduleName(root: String): String {
@@ -111,12 +138,12 @@ fun moduleName(root: String): String {
  * was opened) that has source roots in [sources]. A module depends on the modules of the roots its files resolve
  * into ([viewsFor]): never on a worktree's main checkout, and never on a root that has no module.
  */
-fun pluginModules(roots: List<CodeRoot>, withTab: Set<String>, sources: Map<String, List<String>>): List<PluginModulePlan> {
+fun pluginModules(roots: List<CodeRoot>, withTab: Set<String>, sources: Map<String, List<String>>, content: Map<String, List<Pair<String, List<String>>>> = emptyMap()): List<PluginModulePlan> {
   val made = roots.filter { it.root in withTab && !sources[it.root].isNullOrEmpty() }
   val names = made.mapTo(HashSet()) { it.root }
   return made.map { root ->
     val others = viewsFor(root, roots).drop(1).map { it.root }.filter { it in names }
-    PluginModulePlan(moduleName(root.root), root.root, sources.getValue(root.root), others.map(::moduleName))
+    PluginModulePlan(moduleName(root.root), root.root, sources.getValue(root.root), others.map(::moduleName), content[root.root].orEmpty())
   }
 }
 

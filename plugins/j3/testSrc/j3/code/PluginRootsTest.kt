@@ -47,11 +47,43 @@ class PluginRootsTest {
     assertEquals(listOf("svc/src/main/java", "tools"), contentRoots(listOf("tools", "svc/src/main/java", "svc/src/main/java/gen")))
   }
 
+  /** Folders on disk under a root, as `list` of [excludedFolders] sees them: (folders, links) right under each. */
+  private val disk = mapOf(
+    "" to (listOf("a", "b", "c", "node_modules") to listOf("out")),
+    "a" to (listOf("junk") to emptyList()),
+    "b" to (listOf("junk") to emptyList()),
+    "c" to (listOf("d", "e") to emptyList()),
+    "c/d" to (listOf("junk") to emptyList()),
+  )
+  private val looked = ArrayList<String>()
+  private fun list(folder: String): Pair<List<String>, List<String>> = (disk[folder] ?: (emptyList<String>() to emptyList())).also { looked += folder }
+  private val langFiles = listOf("a/x.py", "b/y.py", "c/d/z.py", "top.py")
+
   @Test
-  fun `folders under a content root that hold no file of the language are left out`() {
-    val files = listOf("src/a.py", "lib/x/b.py", "setup.py")
-    assertEquals(listOf("docs", "node_modules"), idleFolders("", listOf("docs", "lib", "node_modules", "src"), files))
-    assertEquals(listOf("y"), idleFolders("lib", listOf("x", "y"), files))
+  fun `folders under a content root that hold no file of the language are left out, and every link`() {
+    assertEquals(listOf("a/junk", "b/junk", "c/d/junk", "c/e", "git/link", "node_modules", "out"), excludedFolders("", langFiles, listOf("git/link"), 100, ::list))
+    // A content root deeper down: only what lies under it.
+    assertEquals(listOf("c/d/junk"), excludedFolders("c/d", langFiles, listOf("git/link"), 100, ::list))
+    // Each kept folder is read once.
+    looked.clear()
+    excludedFolders("", langFiles, emptyList(), 100, ::list)
+    assertEquals(listOf("", "a", "b", "c", "c/d"), looked)
+  }
+
+  @Test
+  fun `Codex round 2 - past the cap of kept folders, the rest is left out whole, not let in unread`() {
+    // Three kept folders: the root, a and b. c holds a file, but past the cap it is left out with all under it.
+    assertEquals(listOf("a/junk", "b/junk", "c", "node_modules", "out"), excludedFolders("", langFiles, emptyList(), 3, ::list))
+  }
+
+  @Test
+  fun `Codex round 2 - a tab's file in no source root, or in a folder left out, has its root read again`() {
+    val content = listOf("/r/src" to listOf("/r/src/empty", "/r/src/node_modules"))
+    assertEquals(false, readAgain("/r/src/shop/A.java", listOf("/r/src"), content))
+    assertEquals(true, readAgain("/r/tools/B.java", listOf("/r/src"), content))
+    // A folder that was left out while it held no file: an agent put one there since.
+    assertEquals(true, readAgain("/r/src/empty/C.java", listOf("/r/src"), content))
+    assertEquals(false, readAgain("/r/src/emptyish/C.java", listOf("/r/src"), content))
   }
 
   @Test
@@ -80,6 +112,16 @@ class PluginRootsTest {
     val moved = plan.copy(sourceRoots = listOf("/p/src", "/p/gen"))
     assertEquals(ModuleChange(listOf(moved), listOf("j3-0a1b2c3d4e5f")), moduleChange(listOf(moved), mapOf("j3-0a1b2c3d4e5f" to plan)))
     assertEquals(ModuleChange(listOf(plan), emptyList()), moduleChange(listOf(plan), emptyMap()))
+  }
+
+  @Test
+  fun `Codex round 2 - a module whose left-out folders changed is made again`() {
+    val roots = listOf(CodeRoot("/p", "/p", null, null))
+    val sources = mapOf("/p" to listOf("/p/src"))
+    val before = pluginModules(roots, setOf("/p"), sources, mapOf("/p" to listOf("/p/src" to listOf("/p/src/empty"))))
+    val after = pluginModules(roots, setOf("/p"), sources, mapOf("/p" to listOf("/p/src" to emptyList())))
+    assertEquals(listOf("/p/src" to listOf("/p/src/empty")), before.single().content)
+    assertEquals(ModuleChange(after, listOf(after.single().name)), moduleChange(after, mapOf(before.single().name to before.single())))
   }
 
   @Test

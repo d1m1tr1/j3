@@ -170,14 +170,17 @@ class ThreadSessionLimitTest {
       // Settled in the moment before the turn starts.
       f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
       val before = f.thread()
-      assertEquals(true, f.session.submitIfIdle("continue") { it.state == ThreadState.IDLE })
+      var dropped = 0
+      assertEquals(true, f.session.submitIfIdle("continue", onlyIf = { it.state == ThreadState.IDLE }, onDropped = { dropped++ }))
       delay(300)
       assertEquals(before, f.thread())
+      // Its sender is told the message went nowhere: whatever it held for it is let go.
+      assertEquals(1, dropped)
       assertEquals(listOf("limit"), f.users())
       assertTrue(f.session.queued.value.isEmpty())
       // The session is free again, and a thread that is as expected gets the message.
       f.store.update(f.id) { it.copy(state = ThreadState.IDLE) }
-      assertEquals(true, f.session.submitIfIdle("count") { it.state == ThreadState.IDLE })
+      assertEquals(true, f.session.submitIfIdle("count", onlyIf = { it.state == ThreadState.IDLE }))
       withTimeout(10_000) { while (f.users().size < 2 || f.thread().state != ThreadState.IDLE) delay(10) }
       assertEquals(listOf("limit", "count"), f.users())
     }
@@ -225,7 +228,7 @@ class ThreadSessionLimitTest {
       store.setContinueAt(id, null)
       assertEquals(j3.usage.ContinueStep.None, j3.usage.continueStep(store.get(id)!!, until + 5))
       val sent = ArrayList<String>()
-      j3.usage.ContinueAtReset(store, { until + 5 }) { threadId, _ -> sent += threadId; true }.tick()
+      j3.usage.ContinueAtReset(store, { until + 5 }) { threadId, _, _ -> sent += threadId; true }.tick()
       assertEquals(emptyList<String>(), sent)
     }
   }
@@ -242,7 +245,7 @@ class ThreadSessionLimitTest {
       assertEquals(null, store.get(id)!!.continueAt)
       choice = j3.settings.OnLimit.RESUME_AT_RESET
       val sent = ArrayList<String>()
-      j3.usage.ContinueAtReset(store, { store.get(id)!!.limitedUntil!! + 5 }) { threadId, _ -> sent += threadId; true }.tick()
+      j3.usage.ContinueAtReset(store, { store.get(id)!!.limitedUntil!! + 5 }) { threadId, _, _ -> sent += threadId; true }.tick()
       assertEquals(null, store.get(id)!!.continueAt)
       assertEquals(emptyList<String>(), sent)
     }

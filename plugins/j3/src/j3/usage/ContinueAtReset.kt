@@ -85,12 +85,13 @@ fun continueStep(thread: J3Thread, now: Long): ContinueStep {
  * Sends `continue` into the threads whose user asked for it, when their limit has reset. It holds no timer: each
  * [tick] asks [continueStep] about every thread with the time as it is then, so a machine that slept or a clock that
  * was set cannot make it send twice or never. [send] returns false when the thread turned out to be busy; it is to
- * start the turn only if the thread, as it is in that moment, passes the check it is given.
+ * start the turn only if the thread, as it is in that moment, passes the check it is given, and to call the last
+ * argument when a turn it took is dropped without that check (removed from the queue, or failed before it).
  */
 class ContinueAtReset(
   private val store: ThreadStore,
   private val now: () -> Long = { System.currentTimeMillis() / 1000 },
-  private val send: (threadId: String, asFound: (J3Thread) -> Boolean) -> Boolean,
+  private val send: (threadId: String, asFound: (J3Thread) -> Boolean, dropped: () -> Unit) -> Boolean,
 ) {
   @Synchronized
   fun tick() {
@@ -104,12 +105,27 @@ class ContinueAtReset(
       val askedAt = thread.continueAskedAt
       // In that look, a Cancel or Dismiss the user pressed counts at once, also before it is written to the thread.
       if (store.takeContinue(thread.id, time) == ContinueStep.Send) {
+        // This take, by its own mark: a late word about it does not let go of a later one for the same thread.
+        val take = store.continueTaken(thread.id)
+        var handed = false
         try {
-          send(thread.id) { asFound(it, askedAt) && !store.continueWithdrawn(it.id, askedAt) }
+          val id = thread.id
+          handed = send(id, { found ->
+            try {
+              asFound(found, askedAt) && !store.continueWithdrawn(found.id, askedAt)
+            }
+            finally {
+              // The step that starts the turn, or refuses it: from here on nothing of this wish is on its way.
+              store.continueSent(found.id, take)
+            }
+          }, {
+            // Dropped before that step (taken out of the queue, or failed before it): nothing is on its way either.
+            store.continueSent(id, take)
+          })
         }
         finally {
-          // Sent or refused: a Cancel after this has nothing on its way to stop.
-          store.continueSent(thread.id)
+          // Not handed over: the turn never comes to that step. Handed over: it is on its way until it does.
+          if (!handed) store.continueSent(thread.id, take)
         }
       }
     }

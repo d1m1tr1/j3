@@ -22,10 +22,10 @@ private val LOG = logger<ContinueAtResetService>()
 @Service(Service.Level.APP)
 class ContinueAtResetService(private val scope: CoroutineScope) {
   private val sessions = ThreadSessions.getInstance()
-  private val scheduler = ContinueAtReset(sessions.store) { threadId, asFound ->
+  private val scheduler = ContinueAtReset(sessions.store) { threadId, asFound, dropped ->
     // Only into a thread that is idle at this very moment: a message of the user's own goes first, and alone.
     // A thread that is being deleted gets nothing.
-    (sessions.getOrNull(threadId)?.submitIfIdle(CONTINUE, asFound) ?: false).also { LOG.info("j3 continue at reset: thread $threadId, sent=$it") }
+    (sessions.getOrNull(threadId)?.submitIfIdle(CONTINUE, asFound, dropped) ?: false).also { LOG.info("j3 continue at reset: thread $threadId, sent=$it") }
   }
 
   init {

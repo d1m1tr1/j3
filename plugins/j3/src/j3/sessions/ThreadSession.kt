@@ -493,13 +493,14 @@ class ThreadSession(
    * Sends [text] only if nothing is running and nothing is waiting, decided in one step: a message the user sends
    * in the same moment is either seen here, and nothing is sent, or comes after and waits behind this one.
    * [onlyIf] is asked about the thread in the very step that marks it as working. If it says no, there is no turn:
-   * nothing is sent, nothing is written, and the thread stays as it is.
+   * nothing is sent, nothing is written, and the thread stays as it is. [onDropped] is called once if the message is
+   * taken out of the queue unsent, or its turn ends before the agent got it.
    */
-  fun submitIfIdle(text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }): Boolean {
+  fun submitIfIdle(text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}): Boolean {
     if (text.isBlank()) return false
     val token = synchronized(gate) {
       if (retired || workerActive || pending.isNotEmpty()) return false
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted = {}, immediate = true, onlyIf = onlyIf))
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted = {}, onDropped = onDropped, immediate = true, onlyIf = onlyIf))
       publishQueued()
       claim()
     }

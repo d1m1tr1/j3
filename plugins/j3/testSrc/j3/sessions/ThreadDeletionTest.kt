@@ -115,9 +115,9 @@ class ThreadDeletionTest {
       f.store.update(f.id) { it.copy(outcome = TurnOutcome.LIMITED, limitedUntil = 100) }
       f.store.setContinueAt(f.id, 100)
       var asked = 0
-      val scheduler = ContinueAtReset(f.store, now = { 200 }) { threadId, asFound: (J3Thread) -> Boolean ->
+      val scheduler = ContinueAtReset(f.store, now = { 200 }) { threadId, asFound: (J3Thread) -> Boolean, dropped ->
         asked++
-        f.registry.get(threadId)?.submitIfIdle("continue", asFound) ?: false
+        f.registry.get(threadId)?.submitIfIdle("continue", asFound, dropped) ?: false
       }
       // The scheduler holds the session from before the deletion, or asks for it after: neither sends.
       val held = f.session

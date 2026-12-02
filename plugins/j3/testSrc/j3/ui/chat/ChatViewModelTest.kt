@@ -132,6 +132,9 @@ class ChatViewModelTest {
         assertEquals(1, later.size)
         later.removeAt(0)()
         assertEquals(j3.threads.RunYourself.Ended(0, "out"), state())
+        // The view learns of the removal after the press: until it has, it still shows the row, and the next pass
+        // would take that gone row for its own and press on nothing.
+        f.model.await { it.queued.isEmpty() }
       }
     }
   }
@@ -393,6 +396,9 @@ class ChatViewModelTest {
       f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
       f.model.send("count")
       f.model.await { s -> !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 && s.items.count { it is TranscriptItem.AgentMessage } == 2 }
+      // The thread says it is idle a moment before the session lets go of the turn; a going back in that moment is
+      // refused, and nothing is cut.
+      withTimeout(10_000) { while (f.session.busy) delay(10) }
       // Not a repository: the conversation can go back, the files cannot, and the offer says why.
       val offer = f.model.rewindOffer("t2-u")!!
       assertEquals(0, offer.laterTurns)
