@@ -99,7 +99,7 @@ fun ruleNote(mark: RuleMark): String? = when (mark.kind) {
 /** Why an approval card asks, when a rule made it ask: the line on the card. */
 fun askedByRule(mark: RuleMark): String? = when {
   mark.kind != RuleKind.ASK -> null
-  mark.pattern.isEmpty() -> "Asked because this project has rules (j3.json) and j3 cannot follow this command, whatever the mode."
+  mark.pattern.isEmpty() -> "Asked whatever the mode: the command names j3.json, or j3 cannot follow it against this project's rules (j3.json)."
   else -> "Asked because of this project's rule `${mark.pattern.replace('`', '\'')}` (j3.json), whatever the mode."
 }
 
@@ -128,3 +128,16 @@ fun requestCommand(asked: String?, announced: String?): String? = when {
 
 /** The text sent to the agent: the rules first, then a blank line, then [text]. */
 fun withRules(preface: String?, text: String): String = if (preface == null) text else "$preface\n\n$text"
+
+/** Whether `Always for <command>` keeps its rule: only when the press's own answer [choiceId] is what the request [answered] took. */
+fun keepsAlwaysRule(answered: j3.threads.TranscriptItem.Permission?, choiceId: String): Boolean =
+  answered != null && answered.resolved && answered.chosenId == choiceId
+
+/**
+ * The command as it is kept with a request in the thread: line by line through [j3.git.shownLine], so a token, a
+ * password or a signed address in it is masked. The rules are matched on the command as the agent gave it.
+ */
+fun keptCommand(command: String?): String? = command?.let { text -> text.take(8_000).lines().joinToString("\n") { j3.git.shownLine(it) } }
+
+/** Whether [command] names the rules file: such a command is never approved by a mode (ruling 4). */
+fun namesRulesFile(command: String?): Boolean = command != null && command.contains("j3.json", ignoreCase = true)

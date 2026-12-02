@@ -1499,16 +1499,19 @@ class ChatViewModel(
     if (!_state.value.takesAnswers) null else j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision)
 
   /**
-   * `Always for <command>`: keeps j3's allow rule [pattern] for the thread's project in j3's home, then approves this
-   * request once ([choiceId]). A rule that could not be kept is said in the thread; the request is approved all the same.
+   * `Always for <command>`: keeps j3's allow rule [pattern] for the thread's project in j3's home, approves this
+   * request once ([choiceId]), and keeps the rule only when that answer was taken. A rule that could not be kept is said in the thread.
    */
   fun answerAlways(permissionKey: String, pattern: String, choiceId: String, seenRevision: Int): Job? {
     if (!_state.value.takesAnswers) return null
     val project = store.get(threadId)?.projectPath ?: return null
     return scope.launch {
+      // The answer first: a request that changed, or a Stop, refuses it, and then no rule is kept either.
+      j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision).join()
+      val answered = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission
+      if (!j3.permissions.rules.keepsAlwaysRule(answered, choiceId)) return@launch
       val problem = withContext(Dispatchers.IO) { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(project, pattern) }
       if (problem != null) store.append(threadId, TranscriptItem.Notice("allow-${System.nanoTime()}", problem, isError = true))
-      j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision).join()
     }
   }
 

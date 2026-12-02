@@ -57,7 +57,7 @@ class RulesWiringTest {
   @Test
   fun `the card's line for a rule that asks`() {
     assertEquals("Asked because of this project's rule `git push*` (j3.json), whatever the mode.", askedByRule(RuleMark(RuleKind.ASK, "git push*")))
-    assertEquals("Asked because this project has rules (j3.json) and j3 cannot follow this command, whatever the mode.", askedByRule(RuleMark(RuleKind.ASK, "")))
+    assertEquals("Asked whatever the mode: the command names j3.json, or j3 cannot follow it against this project's rules (j3.json).", askedByRule(RuleMark(RuleKind.ASK, "")))
     assertEquals(null, askedByRule(RuleMark(RuleKind.ALLOW, "ls*")))
   }
 
