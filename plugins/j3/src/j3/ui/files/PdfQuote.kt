@@ -24,10 +24,11 @@ fun pdfQuoteHead(name: String, page: Int): String = j3.sessions.quoteHead("$name
 
 /**
  * The [passage] of the PDF [name] as a quoted block [id] for the box of the thread of the file ([owner]): of that
- * thread's project, of no turn, at most as long as other blocks. Null without a thread, or without words.
+ * thread's project, of no turn, at most as long as other blocks. Null without a thread, for a [settled] thread, whose
+ * box sends nothing, or without words.
  */
-fun pdfPassageQuote(id: String, owner: Owner?, name: String, passage: PdfPassage): ThreadQuote? {
+fun pdfPassageQuote(id: String, owner: Owner?, name: String, passage: PdfPassage, settled: Boolean = false): ThreadQuote? {
   val threadId = owner?.threadId ?: return null
-  if (passage.text.isBlank()) return null
+  if (settled || passage.text.isBlank()) return null
   return ThreadQuote(id, threadId, pdfQuoteHead(name, passage.page + 1), 0, passage.text.take(j3.sessions.QUOTE_MAX_CHARS + 2), fromProject = owner.project, plain = true)
 }

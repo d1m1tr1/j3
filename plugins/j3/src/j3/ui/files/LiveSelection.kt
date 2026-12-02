@@ -1091,7 +1091,10 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
   private fun pdfQuote(e: AnActionEvent, passage: PdfPassage): j3.sessions.ThreadQuote? {
     if (e.project?.let { J3Workspace.isWorkspace(it) } != true) return null
     val file = j3.ui.files.tabFile(e) ?: return null
-    return pdfPassageQuote(java.util.UUID.randomUUID().toString(), ownerNow(file), file.name, passage)
+    val owner = ownerNow(file)
+    // A thread that is settled, or gone, takes nothing: its box sends nothing.
+    val thread = owner?.threadId?.let { ThreadSessions.getInstance().store.get(it) }
+    return pdfPassageQuote(java.util.UUID.randomUUID().toString(), owner, file.name, passage, settled = thread == null || thread.state == j3.threads.ThreadState.SETTLED)
   }
 
   /** Puts [quote] into the box of its thread and brings that thread's conversation to the front. Nothing is sent. */
