@@ -42,8 +42,14 @@ private fun readAgo(readAt: Long, now: Long): String {
  * The block for a thread whose branch's pull request is [pull] as last read; [asked] says `gh` was asked and named
  * none. An open one is linked; a merged or closed one takes no more commits, so a new one can be made.
  */
-fun pullBlock(pull: PullRef?, asked: Boolean, base: String, now: Long): PullBlock {
-  val baseLine = "base ${oneLine(base.take(400), 100)}"
+fun pullBlock(pull: PullRef?, asked: Boolean, base: String?, now: Long): PullBlock {
+  // A base the thread did not choose is not named here: the sheet asks git for the repository's own.
+  val baseLine = base?.trim()?.takeIf { it.isNotEmpty() }?.let { "base ${oneLine(it.take(400), 100)}" }
+  if (baseLine == null) {
+    if (pull == null) return PullBlock(null, null, if (asked) "none yet" else "", PUSH_AND_CREATE, null, null)
+    val open = pull.state == PullState.OPEN
+    return PullBlock(pullChip(pull, true, null), pullTone(pull), "", if (open) null else PUSH_AND_CREATE, pull.url, readAgo(pull.readAt, now))
+  }
   if (pull == null) return PullBlock(null, null, if (asked) "none yet · $baseLine" else baseLine, PUSH_AND_CREATE, null, null)
   val open = pull.state == PullState.OPEN
   return PullBlock(pullChip(pull, true, null), pullTone(pull), baseLine, if (open) null else PUSH_AND_CREATE, pull.url, readAgo(pull.readAt, now))
@@ -205,3 +211,15 @@ fun shipTitle(text: String): String = oneLine(text.take(4_000), 300).trim()
  * [readDev] names when it names one; else the address's own on github.com. Outside a dev home [readDev] is never called.
  */
 fun slugForPush(devHome: Boolean, readDev: () -> String?, address: String): String? = shipSlug(devHome, readDev) { repoSlug(address) }
+
+const val SHIP_NO_BASE: String = "j3 cannot tell which branch the pull request goes into: the repository names no default branch. Choose a base for the thread first."
+
+/**
+ * The branch a pull request goes into: the thread's [chosen] base; else the repository's own default branch as git
+ * knows it locally ([originHead], what `refs/remotes/origin/HEAD` points at); null when neither says one. Never a guess.
+ */
+fun pullBase(chosen: String?, originHead: String?): String? {
+  chosen?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+  val name = originHead?.trim()?.removePrefix("refs/remotes/")?.removePrefix("origin/")?.takeIf { it.isNotEmpty() } ?: return null
+  return name.takeIf { !it.startsWith("-") && ".." !in it && it.none { c -> c.isWhitespace() || c.isISOControl() || c in "~^:?*[\\" } }
+}

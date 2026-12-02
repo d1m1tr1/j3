@@ -542,7 +542,8 @@ internal class ChangesTab(
     val branch = thread?.branch
     pullArea.isVisible = thread != null && branch != null && now.scratch != true
     if (!pullArea.isVisible || thread == null) return
-    val block = j3.pulls.pullBlock(thread.pull, thread.pullAsked, thread.baseBranch ?: "main", System.currentTimeMillis())
+    // The base as the thread chose it; one it did not choose is said by the sheet, which asks git: no guess here.
+    val block = j3.pulls.pullBlock(thread.pull, thread.pullAsked, thread.baseBranch, System.currentTimeMillis())
     pullChip.text = block.chip.orEmpty()
     pullChip.isVisible = block.chip != null
     pullChip.foreground = when (block.tone) {

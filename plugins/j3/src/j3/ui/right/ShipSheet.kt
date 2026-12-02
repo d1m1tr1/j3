@@ -151,7 +151,9 @@ internal class ShipController(private val project: Project, private val scope: C
     val branch = thread.branch ?: return null
     if (j3.threads.Scratch.isScratch(thread.projectPath)) return null
     val workDir = thread.workDir
-    val base = thread.baseBranch ?: DEFAULT_BASE
+    // The base the thread chose, else the repository's own default branch as git knows it here: never a guess.
+    val originHead = try { j3.git.runGit(workDir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").takeIf { it.ok }?.output } catch (_: Exception) { null }
+    val base = j3.pulls.pullBase(thread.baseBranch, originHead)
     val message = project.service<j3.ui.panel.ThreadPanelController>().right.commitDraftOf(threadId).message
     // The push first: the pull request goes to the repository of the very address the push goes to.
     val push = j3.git.pushPlan(workDir, branch)
@@ -166,10 +168,12 @@ internal class ShipController(private val project: Project, private val scope: C
       is GhResult.Problem -> problem = read.problem
     }
     val ahead = runCatching { j3.git.readBranchState(workDir, thread.baseBranch, thread.baseCommit)?.ahead }.getOrNull()
-    val facts = ShipFacts(threadId, thread.title, workDir, branch, base, thread.baseCommit, selection, message, push, slug, pull)
+    val facts = ShipFacts(threadId, thread.title, workDir, branch, base.orEmpty(), thread.baseCommit, selection, message, push, slug, pull)
     // j3 pushes before it makes a pull request, every time: a tracking ref says nothing of where j3 pushed.
-    val plan = j3.pulls.shipPlan(selection.paths.size, message, ahead, pushed = false, pull, problem, slug, push)
-    return ShipView.Ready(facts, plan, j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base, pull?.takeIf { it.state == PullState.OPEN }))
+    val planned = j3.pulls.shipPlan(selection.paths.size, message, ahead, pushed = false, pull, problem, slug, push)
+    // Without a base no pull request can be asked for: the sheet says why, and nothing runs.
+    val plan = if (base == null && ShipStep.CREATE in planned.steps) planned.copy(steps = emptyList(), refusal = j3.pulls.SHIP_NO_BASE) else planned
+    return ShipView.Ready(facts, plan, j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base.orEmpty(), pull?.takeIf { it.state == PullState.OPEN }))
   }
 
   /**
@@ -262,10 +266,6 @@ internal class ShipController(private val project: Project, private val scope: C
     }
   }
 
-  private companion object {
-    /** The base of a thread whose base branch was not chosen: what a pull request goes into. */
-    const val DEFAULT_BASE = "main"
-  }
 }
 
 /** The sheet as a dialog of its own: no buttons of the platform's, only the board's. */

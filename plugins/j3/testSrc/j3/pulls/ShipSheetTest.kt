@@ -146,4 +146,16 @@ class ShipSheetTest {
     // Always pushed before a pull request is made: what a tracking ref says is not taken for j3's own push.
     assertEquals(listOf(ShipStep.PUSH, ShipStep.CREATE), shipPlan(0, "", 2, pushed = false, pull = null, gh = null, slug = slug, push = ready).steps)
   }
+
+  @Test
+  fun `the base of a pull request is the one chosen, else the repository's own default branch as git knows it, never a guess`() {
+    assertEquals("release", pullBase(chosen = "release", originHead = "origin/main"))
+    assertEquals("trunk", pullBase(chosen = null, originHead = "origin/trunk"))
+    assertEquals("develop", pullBase(chosen = " ", originHead = "refs/remotes/origin/develop"))
+    // Nothing known: no base, and the sheet says so rather than send it to a branch that may not be there.
+    assertEquals(null, pullBase(chosen = null, originHead = null))
+    assertEquals(null, pullBase(chosen = null, originHead = "origin/"))
+    assertEquals(null, pullBase(chosen = null, originHead = "origin/-x"))
+    assertEquals("j3 cannot tell which branch the pull request goes into: the repository names no default branch. Choose a base for the thread first.", SHIP_NO_BASE)
+  }
 }
