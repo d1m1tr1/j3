@@ -29,6 +29,14 @@ class ScriptNamesTest {
   }
 
   @Test
+  fun `env's long flag for a setting to take away, and a quoted interpreter, are read as env reads them`() {
+    assertEquals("a.py", scriptFile("#!/usr/bin/env --unset NAME python3"))
+    assertEquals("a.py", scriptFile("#!/usr/bin/env -u NAME python3"))
+    assertEquals("a.py", scriptFile("#!/usr/bin/env -S \"python3\" -u"))
+    assertEquals("a.sh", scriptFile("#!/usr/bin/env -S 'bash' -e"))
+  }
+
+  @Test
   fun `only the start of a long first line is read`() {
     assertNull(scriptFile("#!/usr/bin/env " + "-x ".repeat(200) + "bash"))
     assertEquals("a.sh", scriptFile("#!/bin/bash " + "x".repeat(100_000)))

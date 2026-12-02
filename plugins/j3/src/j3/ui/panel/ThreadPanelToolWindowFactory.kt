@@ -967,6 +967,14 @@ internal class ThreadPanelController(private val project: Project, private val s
       val snapshots = j3.checkpoints.Checkpoints(thread.id, java.nio.file.Path.of(thread.workDir))
       val sides = compared?.paths?.sorted()?.take(MAX_COMPARED)?.map { path -> path to comparedSides(snapshots.text(compared.from, path), snapshots.text(compared.now, path)) }
       val left = (compared?.paths?.size ?: 0) - MAX_COMPARED
+      // Each side coloured by a file of the name its language is told by, as a side of the Changes tab is; its type
+      // told here, off the UI thread, since telling one may wait for the grammars to be read.
+      val standIns = sides.orEmpty().associate { (path, texts) ->
+        path to texts?.let { (before, now) ->
+          j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(before.ifEmpty { now }))) to
+            j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(now.ifEmpty { before })))
+        }
+      }
       refresh()
       withContext(Dispatchers.EDT) {
         when {
@@ -978,9 +986,8 @@ internal class ThreadPanelController(private val project: Project, private val s
             val requests = more + sides.map { (path, texts) ->
               if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large or a link on one side, so it is not shown as text.")
               else {
-                // Coloured by a file of the name its language is told by, as a side of the Changes tab is.
-                val named = j3.ui.diff.highlightFile(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(texts.second.ifEmpty { texts.first })))
-                com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, named), contents.create(project, texts.second, named), title, "Now")
+                val (beforeFile, nowFile) = standIns.getValue(path)!!
+                com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, beforeFile), contents.create(project, texts.second, nowFile), title, "Now")
               }
             }
             com.intellij.diff.DiffManager.getInstance().showDiff(project, com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)

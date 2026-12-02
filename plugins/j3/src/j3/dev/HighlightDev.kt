@@ -99,9 +99,10 @@ private suspend fun realTabs(project: Project, files: Map<HighlightSample, Virtu
   for ((sample, file) in files) {
     if (file == null) continue
     val manager = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
-    val opened = withContext(Dispatchers.EDT) { manager.openFile(file, false) }
     var colours = -1
     try {
+      // Opened inside the scope that closes it: a tab opened while the command is cancelled is closed too.
+      val opened = withContext(Dispatchers.EDT) { manager.openFile(file, false) }
       // A tab's editor is made in the background: its colours are looked at until they come, for 5 seconds at most.
       for (attempt in 1..25) {
         colours = withContext(Dispatchers.EDT) {

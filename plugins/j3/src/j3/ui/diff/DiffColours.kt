@@ -90,7 +90,8 @@ internal fun colourAs(content: DocumentContent, name: String, type: FileType): B
   // Asked again: the side may have changed while the type was told.
   if (nameToColourBy(content) != name) return false
   val had = FileDocumentManager.getInstance().getFile(content.document)
-  if (had is LightVirtualFile) {
+  // A stand-in of another name is replaced: a grammar is found by the name of the file, not by its type.
+  if (had is LightVirtualFile && keepsStandIn(had.name, name)) {
     had.fileType = type
     return true
   }
@@ -197,3 +198,13 @@ internal fun logDiffTitleOf(project: com.intellij.openapi.project.Project, file:
 internal class LogDiffTitleProvider : com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider, com.intellij.openapi.project.DumbAware {
   override fun getEditorTabTitle(project: com.intellij.openapi.project.Project, file: com.intellij.openapi.vfs.VirtualFile): String? = logDiffTitleOf(project, file)
 }
+
+/**
+ * A stand-in file of [name] with its type told now, for a diff side made later on the UI thread: telling the type
+ * there may wait for the grammars to be read. Not for the UI thread.
+ */
+internal fun typedStandIn(name: String): LightVirtualFile =
+  LightVirtualFile(name).also { it.fileType = FileTypeManager.getInstance().getFileTypeByFile(it) }
+
+/** Whether a side's stand-in file named [had] is kept, given the type of [name]: only when it has that name. */
+fun keepsStandIn(had: String, name: String): Boolean = had == name

@@ -30,8 +30,9 @@ fun scriptFile(firstLine: String?): String? {
     // What `env` runs is its first word that is no flag and no setting. Its flags take no value of their own here,
     // but for `-u NAME`, and `-S` only says the rest is split into words, which it already is.
     var at = 1
-    while (at < words.size && (words[at].startsWith("-") || words[at].contains('='))) at += if (words[at] == "-u") 2 else 1
-    program = words.getOrNull(at) ?: return null
+    while (at < words.size && (words[at].startsWith("-") || words[at].contains('='))) at += if (words[at] == "-u" || words[at] == "--unset") 2 else 1
+    // `-S` lets the words be quoted.
+    program = words.getOrNull(at)?.removeSurrounding("\"")?.removeSurrounding("'") ?: return null
     if (program.contains('/')) return null
   }
   return FILE_OF_INTERPRETER[program.lowercase().replace(VERSION, "")]
