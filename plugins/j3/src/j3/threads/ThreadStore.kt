@@ -402,7 +402,10 @@ open class ThreadStore(
     }
   }
 
-  /** The `continue` that [takeContinue] took for the thread [id] was sent, or refused: nothing of it is on its way any more. */
+  /**
+   * The `continue` that [takeContinue] took for the thread [id] reached the step that starts its turn (or refuses it),
+   * or was never handed over: nothing of it is on its way any more.
+   */
   fun continueSent(id: String) {
     taken.remove(id)
   }

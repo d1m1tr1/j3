@@ -89,11 +89,20 @@ class ContinueAtResetTest {
     var busy = false
     /** What the user does in the moment between the decision to send and the sending. */
     var meanwhile: () -> Unit = {}
+    /** What happens right after the turn started, before the sending returns: the session runs the turn on its own. */
+    var afterStart: () -> Unit = {}
+    /** Set: the sending only queues the turn, as the session does; its look at the thread comes later, by [start]. */
+    var queued = false
+    private var look: (() -> Boolean)? = null
     val scheduler = ContinueAtReset(store, { time }) { threadId, asFound ->
       meanwhile()
+      if (busy) return@ContinueAtReset false
       // As the session does it: the thread is looked at once more in the step that starts the turn.
-      if (busy || !asFound(store.get(threadId)!!)) false else { sent += threadId; true }
+      val starts = { if (!asFound(store.get(threadId)!!)) false else { sent += threadId; afterStart(); true } }
+      if (queued) { look = starts; true } else starts()
     }
+    /** The queued turn reaches the step that starts it. */
+    fun start(): Boolean = look!!.invoke().also { look = null }
     fun thread() = store.get(id)!!
   }
 
@@ -319,6 +328,40 @@ class ContinueAtResetTest {
     val before = f.thread()
     f.store.withdrawContinue(f.id)
     f.store.cancelContinue(f.id)
+    assertEquals(before, f.thread())
+  }
+
+  @Test
+  fun `Codex round 2 - a continue is on its way until its turn starts, not until it was handed over`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    val asked = f.thread().updatedAt
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    // Handed to the session; its turn has not started yet. A Cancel now counts as the user's act on the thread.
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertTrue(f.thread().updatedAt > asked)
+    assertEquals(false, f.start())
+    assertEquals(emptyList<String>(), f.sent)
+  }
+
+  @Test
+  fun `Codex round 2 - once the turn started, a Cancel on a later limit before the sending returned writes nothing`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    var before: J3Thread? = null
+    f.afterStart = {
+      // The turn ran and a new limit ended it; the user pressed Cancel on that note, with no wish on it.
+      f.store.update(f.id) { it.copy(outcome = TurnOutcome.LIMITED, limitedUntil = reset + 3600) }
+      before = f.thread()
+      f.store.withdrawContinue(f.id)
+      f.store.cancelContinue(f.id)
+    }
+    f.scheduler.tick()
+    assertEquals(listOf(f.id), f.sent)
     assertEquals(before, f.thread())
   }
 

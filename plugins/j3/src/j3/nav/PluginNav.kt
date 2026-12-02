@@ -36,7 +36,7 @@ import j3.code.SymbolKind
 import j3.code.Target
 import j3.code.UsageHit
 import j3.code.contentRoots
-import j3.code.idleFolders
+import j3.code.excludedFolders
 import j3.code.jdkFeature
 import j3.code.langOf
 import j3.code.moduleChange
@@ -44,6 +44,7 @@ import j3.code.packageOf
 import j3.code.pluginLanguage
 import j3.code.pluginModules
 import j3.code.pythonRoots
+import j3.code.readAgain
 import j3.code.rootOf
 import j3.code.sourceRoots
 import j3.code.ui.Part
@@ -103,9 +104,10 @@ internal class PluginNav(private val project: Project, private val scope: Corout
     if (!pluginLanguage(path)) return
     val root = rootOf(path, roots()) ?: return
     if (withTab.add(root.root)) return sync()
-    // A file in no source root found so far (a folder an agent made since, or a root read when it had none): read again.
+    // A file in no source root found so far (a folder an agent made since, or a root read when it had none), or in a
+    // folder left out because it held no such file then: read again.
     val found = sources[root.root] ?: return
-    if (found.sourceRoots.none { path.startsWith("$it/") } && rescanned.add(path)) {
+    if (readAgain(path, found.sourceRoots, found.content) && rescanned.add(path)) {
       sources.remove(root.root)
       sync()
     }
@@ -144,7 +146,7 @@ internal class PluginNav(private val project: Project, private val scope: Corout
     withTab.retainAll(all.mapTo(HashSet()) { it.root })
     sources.keys.retainAll(withTab)
     for (root in withTab) if (!sources.containsKey(root)) sources[root] = scan(root)
-    val wanted = pluginModules(all, withTab.toSet(), sources.mapValues { it.value.sourceRoots })
+    val wanted = pluginModules(all, withTab.toSet(), sources.mapValues { it.value.sourceRoots }, sources.mapValues { it.value.content })
     val sdk = if (wanted.any { sources[it.root]?.jvm == true }) findJdk() else null
     withContext(Dispatchers.EDT) { apply(wanted, sdk) }
     lastSync = "modules=${plans.size} roots=${wanted.sumOf { it.sourceRoots.size }} jdk=${(jdk as? JdkState.Found)?.feature ?: jdk.javaClass.simpleName.lowercase()}"
@@ -165,25 +167,7 @@ internal class PluginNav(private val project: Project, private val scope: Corout
     val links = listing.files.filter { it.link }.map { it.relative }
     fun whole(path: String) = if (path.isEmpty()) root else "$root/$path"
     val content = contentRoots(relative).map { top ->
-      // Every folder on the way from the content root to a file of these languages stays; every other folder under
-      // one of those is left out, also one that git does not list (dependencies, build output), and every link.
-      val kept = sortedSetOf(top)
-      for (file in langFiles) {
-        if (top.isNotEmpty() && !file.startsWith("$top/")) continue
-        var folder = file.substringBeforeLast('/', "")
-        while (folder.length > top.length && kept.size < KEPT_FOLDERS) {
-          kept += folder
-          folder = folder.substringBeforeLast('/', "")
-        }
-      }
-      val left = ArrayList<String>()
-      for (folder in kept) {
-        val (dirs, linked) = folders(Path.of(whole(folder)))
-        left += idleFolders(folder, dirs, langFiles).map { if (folder.isEmpty()) it else "$folder/$it" }
-        left += linked.map { if (folder.isEmpty()) it else "$folder/$it" }
-      }
-      left += links.filter { top.isEmpty() || it.startsWith("$top/") }
-      whole(top) to left.distinct().map(::whole)
+      whole(top) to excludedFolders(top, langFiles, links, KEPT_FOLDERS) { folder -> folders(Path.of(whole(folder))) }.map(::whole)
     }
     return RootSources(relative.map(::whole).sorted(), content, jvm.isNotEmpty())
   }
@@ -240,7 +224,7 @@ internal class PluginNav(private val project: Project, private val scope: Corout
     for ((plan, module) in made) {
       val found = sources[plan.root] ?: continue
       ModuleRootModificationUtil.updateModel(module) { model ->
-        for ((top, left) in found.content) {
+        for ((top, left) in plan.content) {
           val entry = model.addContentEntry(VfsUtilCore.pathToUrl(top))
           for (source in plan.sourceRoots) if (source == top || source.startsWith("$top/")) entry.addSourceFolder(VfsUtilCore.pathToUrl(source), false)
           for (folder in left) entry.addExcludeFolder(VfsUtilCore.pathToUrl(folder))
@@ -334,9 +318,12 @@ internal class PluginNav(private val project: Project, private val scope: Corout
     val all = roots()
     val name = (element as? PsiNamedElement)?.name ?: return UsagesAnswer.Say(notFoundParts())
     val hits = ArrayList<UsageHit>()
+    // Only the roots the searched root resolves into count, also toward the number looked at: a worktree's main
+    // checkout must not use up what this root's usages may fill.
+    val views = j3.code.viewsFor(own, all).mapTo(HashSet()) { it.root }
     ReferencesSearch.search(element, GlobalSearchScope.projectScope(project)).forEach(com.intellij.util.Processor { reference ->
       val file = reference.element.containingFile?.virtualFile ?: return@Processor true
-      val root = rootOf(file.path, all) ?: return@Processor true
+      val root = rootOf(file.path, all)?.takeIf { it.root in views } ?: return@Processor true
       val text = reference.element.containingFile.viewProvider.contents.toString()
       val range = reference.rangeInElement.shiftRight(reference.element.textRange.startOffset)
       hits += pluginHit(root.root, file.path.removePrefix(root.root.trimEnd('/') + "/"), text, range.startOffset, range.length)
