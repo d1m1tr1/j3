@@ -180,7 +180,7 @@ class NavEngineTest {
     assertEquals("fmt is defined outside the project", said(m.engine.usagesAt(file, main, main.indexOf("Println"))))
     assertNull(m.engine.usagesAt(file, main, main.indexOf("\n\nfunc main")))
     // The structure is of the text the tab holds.
-    assertEquals(listOf("Store" to 3, "Save" to 5, "New" to 7), m.engine.structure(root.resolve("store/store.go").toString(), store)!!.map { it.name to it.line })
+    assertEquals(listOf("store" to 1, "Store" to 3, "Save" to 5, "New" to 7), m.engine.structure(root.resolve("store/store.go").toString(), store)!!.map { it.name to it.line })
     // A file over the cap says so in its own tab; a file that is indexed says nothing.
     assertEquals("This file is over 1 MB and is not indexed: names here are not followed.", m.engine.notIndexed(root.resolve("store/big.go").toString()))
     assertNull(m.engine.notIndexed(file))
