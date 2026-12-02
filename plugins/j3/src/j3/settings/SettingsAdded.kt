@@ -46,13 +46,14 @@ data class SignInStart(val argv: List<String>, val env: Map<String, String>, val
  * taken as it is when it is a whole path, and the rest as they are, never joined into a line of a shell. Null when
  * there is no program to start.
  */
-fun signInStart(argv: List<String>, env: Map<String, String>, folder: String): SignInStart? {
+fun signInStart(
+  argv: List<String>, env: Map<String, String>, folder: String, windows: Boolean = j3.agents.ON_WINDOWS, pathExt: String? = null,
+): SignInStart? {
   val program = argv.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
-  fun runnable(path: java.nio.file.Path) = java.nio.file.Files.isRegularFile(path) && java.nio.file.Files.isExecutable(path)
-  val found = if (program.contains('/')) program.takeIf { runCatching { runnable(Path.of(it)) }.getOrDefault(false) }
-  else env["PATH"].orEmpty().split(':').filter { it.startsWith("/") }.firstNotNullOfOrNull { dir ->
-    runCatching { Path.of(dir, program) }.getOrNull()?.takeIf(::runnable)?.toString()
-  }
+  fun runnable(path: java.nio.file.Path) = java.nio.file.Files.isRegularFile(path) && (windows || java.nio.file.Files.isExecutable(path))
+  val named = program.contains('/') || (windows && program.contains('\\'))
+  val found = if (named) program.takeIf { runCatching { runnable(Path.of(it)) }.getOrDefault(false) }
+  else j3.agents.resolveCommand(program, j3.agents.pathOf(env, windows), windows, pathExt ?: if (windows) System.getenv("PATHEXT") else null)
   return found?.let { SignInStart(listOf(it) + argv.drop(1), env, folder) }
 }
 

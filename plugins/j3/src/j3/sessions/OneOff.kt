@@ -19,7 +19,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.Locale
 
 /*
@@ -77,7 +76,7 @@ suspend fun askOnce(
   agent: AgentDefinition, prompt: String, limitMs: Long = 60_000, tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
 ): OneOffAnswer = withContext(Dispatchers.IO) {
   val folder = try {
-    Files.createTempDirectory(tempRoot, "j3-ask-", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+    Files.createTempDirectory(tempRoot, "j3-ask-", *j3.ownerOnly(tempRoot, folder = true))
   }
   catch (_: Exception) {
     return@withContext OneOffAnswer.Failed(ONE_OFF_NO_FOLDER)

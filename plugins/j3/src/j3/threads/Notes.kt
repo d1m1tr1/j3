@@ -154,8 +154,7 @@ private fun writeNotes(folder: Path, bytes: ByteArray, check: ((NotesSeen?) -> B
       var moved = false
       try {
         // Made for its owner alone, before a byte of the text is in it: nobody else reads the notes from the new file meanwhile.
-        val closed = try { arrayOf<java.nio.file.attribute.FileAttribute<*>>(java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))) }
-                     catch (_: UnsupportedOperationException) { emptyArray() }
+        val closed = j3.ownerOnly(folder, folder = false)
         held.newByteChannel(temp, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), *closed).use { channel ->
           val left = java.nio.ByteBuffer.wrap(bytes)
           while (left.hasRemaining()) channel.write(left)
@@ -387,8 +386,7 @@ fun saveYours(folder: Path, bytes: ByteArray): String? {
       val key = held.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return null
       val now = Files.readAttributes(folder, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
       if (!now.isDirectory || now.fileKey() != key) return null
-      val closed = try { arrayOf<java.nio.file.attribute.FileAttribute<*>>(java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))) }
-                   catch (_: UnsupportedOperationException) { emptyArray() }
+      val closed = j3.ownerOnly(folder, folder = false)
       for (n in 1..YOURS_NAMES) {
         val name = folder.fileSystem.getPath(yoursName(n))
         val channel = try {

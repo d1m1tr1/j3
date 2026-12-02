@@ -16,7 +16,6 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 
 /*
@@ -107,7 +106,7 @@ class TalkStore(private val file: Path = talkFile()) {
     try {
       val dir = file.toAbsolutePath().parent ?: return false
       Files.createDirectories(dir)
-      temp = Files.createTempFile(dir, ".talk", ".tmp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+      temp = Files.createTempFile(dir, ".talk", ".tmp", *j3.ownerOnly(dir, folder = false))
       Files.write(temp, text.toByteArray(StandardCharsets.UTF_8))
       try {
         Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

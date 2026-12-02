@@ -46,20 +46,41 @@ class AgentDefinition(
             else PermissionMode.entries.filter { (it != PermissionMode.AUTO && it != PermissionMode.PLAN) || it in modeIds }
 }
 
-/** The first executable file called [name] in the folders of a `PATH` string, or null. */
-fun resolveCommand(name: String, path: String?): String? {
+/**
+ * The first executable file called [name] in the folders of a `PATH` string, or null. On [windows] the folders are
+ * split at `;`, and [name] is tried with each extension of [pathExt] in its order (`claude.exe`, `npx.cmd`), or as it
+ * is when it has one of them. Windows has no mode bits: a file there is enough.
+ */
+fun resolveCommand(name: String, path: String?, windows: Boolean = ON_WINDOWS, pathExt: String? = if (windows) System.getenv("PATHEXT") else null): String? {
   if (path.isNullOrEmpty()) return null
-  for (folder in path.split(File.pathSeparator)) {
+  val names = if (windows) windowsNames(name, pathExt) else listOf(name)
+  for (folder in path.split(if (windows) ";" else File.pathSeparator)) {
     if (folder.isEmpty()) continue
     val entry = runCatching { Path.of(folder) }.getOrNull() ?: continue
     // A relative entry means "relative to the current folder", and the agent is started in the thread's folder, not
     // in j3's: the same entry would name a different program there, possibly one the repository brought along.
     if (!entry.isAbsolute) continue
-    val candidate = entry.resolve(name)
-    if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toString()
+    for (each in names) {
+      val candidate = runCatching { entry.resolve(each) }.getOrNull() ?: continue
+      if (Files.isRegularFile(candidate) && (windows || Files.isExecutable(candidate))) return candidate.toString()
+    }
   }
   return null
 }
+
+/** The extensions Windows tries when `PATHEXT` is not set. */
+private const val DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD"
+
+/** The names Windows tries for [name]: [name] itself when it ends in an extension of [pathExt], else [name] with each. */
+internal fun windowsNames(name: String, pathExt: String?): List<String> {
+  val extensions = (pathExt?.takeIf { it.isNotBlank() } ?: DEFAULT_PATHEXT).split(';').map { it.trim() }.filter { it.startsWith(".") }
+  if (extensions.any { name.endsWith(it, ignoreCase = true) }) return listOf(name)
+  return extensions.map { name + it.lowercase() }
+}
+
+/** The value of `PATH` in [env]; on [windows] under any spelling of the name (`Path`), as Windows reads it. */
+fun pathOf(env: Map<String, String>, windows: Boolean = ON_WINDOWS): String? =
+  env["PATH"] ?: if (windows) env.entries.firstOrNull { it.key.equals("PATH", ignoreCase = true) }?.value else null
 
 /**
  * [env] with a `PATH` of whole folders only. An empty or relative entry means the folder a program is started in.
@@ -73,6 +94,9 @@ fun withWholePath(env: Map<String, String>): Map<String, String> {
   // Never empty: a PATH without an entry names the current folder too.
   return env + ("PATH" to whole.ifEmpty { SYSTEM_PATH }.joinToString(File.pathSeparator))
 }
+
+/** Whether this j3 runs on Windows. */
+val ON_WINDOWS: Boolean = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
 
 /** The folders of the system's own programs, for a `PATH` that names no whole folder. */
 private val SYSTEM_PATH = listOf("/usr/bin", "/bin")

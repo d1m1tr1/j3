@@ -11,7 +11,6 @@ import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributeView
-import java.nio.file.attribute.PosixFilePermissions
 
 @Serializable
 private data class Record(val id: String, val name: String, val projects: List<String> = emptyList(), val lastUsed: Long? = null)
@@ -141,7 +140,7 @@ class WorkspaceStore(
   }
 
   private fun madeFolder(id: String): Boolean = try {
-    Files.createDirectory(workspaces.resolve(id), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+    Files.createDirectory(workspaces.resolve(id), *j3.ownerOnly(workspaces, folder = true))
     true
   }
   catch (_: FileAlreadyExistsException) {
@@ -300,7 +299,7 @@ class WorkspaceStore(
     if (Files.isSymbolicLink(workspaces)) return false
     realHome()
     Files.createDirectories(file.parent)
-    val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+    val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", *j3.ownerOnly(file.parent, folder = false))
     try {
       Files.writeString(temp, text)
       Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
