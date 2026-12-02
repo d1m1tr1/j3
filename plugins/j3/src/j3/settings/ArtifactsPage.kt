@@ -70,15 +70,16 @@ internal class J3ArtifactsConfigurable : SearchableConfigurable {
 internal fun ArtifactsPageContent(hosts: List<String>, addHost: () -> Unit) {
   val line = shadeColor(J3Palette.line)
   val dim = shadeColor(J3Palette.dim)
+  val text = shadeColor(J3Palette.text)
   val frame = RoundedCornerShape(8.dp)
   Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame)) {
-    Text(SettingsPage.ARTIFACTS.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+    Text(SettingsPage.ARTIFACTS.title, color = text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
     Box(Modifier.fillMaxWidth().height(1.dp).background(line))
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(PAGES_FROM)
+      Text(PAGES_FROM, color = text)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         val chip = RoundedCornerShape(8.dp)
-        for (host in hosts) Text(host, fontSize = 11.sp, modifier = Modifier.border(1.dp, shadeColor(j3.ui.J3Palette.soft), chip).padding(horizontal = 6.dp))
+        for (host in hosts) Text(host, color = text, fontSize = 11.sp, modifier = Modifier.border(1.dp, shadeColor(j3.ui.J3Palette.soft), chip).padding(horizontal = 6.dp))
         PageButton(ADD_HOST, press = addHost)
       }
       Text(ARTIFACTS_PAGE_NOTE, color = dim, fontSize = 12.sp)

@@ -43,7 +43,8 @@ class ArtifactRowsTest {
   @Test
   fun `a removed file stays as a dim row, and what a thread did not make gives no row`() {
     val rows = artifactsOf(listOf(ArtifactFacts("t2", "Other", documents = listOf(FileFacts("a.md", "A", 3, removed = true), FileFacts("b.md", "", 3)), plans = listOf(FileFacts("p.md", "P", 1, approved = false, removed = true)))))
-    assertEquals(listOf("p.md · removed" to true, "a.md · removed" to true, "b.md" to false), rows.map { it.detail to it.dim })
+    // b.md has no title: it goes by its path, said once.
+    assertEquals(listOf("p.md · removed" to true, "a.md · removed" to true, "" to false), rows.map { it.detail to it.dim })
     assertEquals(listOf("turn 1", "turn 3", "turn 3"), rows.map { it.tail })
     assertEquals("b.md", rows[2].title, "a document without a title goes by its file's name")
     assertEquals(listOf("Show in Thread", "Pin", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[0]), "what is gone is not opened")

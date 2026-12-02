@@ -90,6 +90,9 @@ const val PICTURES_MAX = 500
 /** Letters a path word of a picture may hold: a backslash, a percent sign or anything else make it no path here. */
 private fun pathWord(word: String): Boolean = word.length in 5..1000 && word.all { it.isLetterOrDigit() || it == '_' || it == '.' || it == '/' || it == '-' }
 
+/** A path an edit wrote, taken as it is: spaces and any letters, but no backslash, no percent sign, no control letter, and not too long. */
+private fun editPath(path: String): Boolean = path.length in 5..1000 && path.none { it == '\\' || it == '%' || it.isISOControl() }
+
 /** The words of [text] that are paths of pictures, read word by word: linear, whatever the text. */
 private fun pictureWords(text: String): Sequence<String> =
   text.splitToSequence(' ', '\n', '\t', '\r', '(', ')', '[', ']', '<', '>', '"', '\'', '`', ',', ';')
@@ -114,14 +117,14 @@ fun picturesOf(items: List<TranscriptItem>, folder: String): List<FileFacts> {
   for ((item, turn) in items.zip(turns(items))) {
     val named = when (item) {
       is TranscriptItem.AgentMessage -> pictureWords(item.text)
-      is TranscriptItem.ToolCall -> if (item.kind == "edit" && !item.interrupted) (listOfNotNull(item.diff?.path) + item.paths).asSequence().filter { PICTURE_END.containsMatchIn(it) && pathWord(it) } else emptySequence()
+      is TranscriptItem.ToolCall -> if (item.kind == "edit" && !item.interrupted) (listOfNotNull(item.diff?.path) + item.paths).asSequence().filter { PICTURE_END.containsMatchIn(it) && editPath(it) } else emptySequence()
       else -> emptySequence()
     }
     // The limit holds while the paths are read: a message of a hundred thousand names reads no more than it lists.
+    // A picture already listed keeps its latest turn; a new one past the limit is not taken. Words are only read here: the disk is asked of the listed ones alone.
     for (path in named) {
       val inside = insideFolder(path, folder) ?: continue
-      if (inside !in latest && latest.size >= PICTURES_MAX) break
-      latest[inside] = turn
+      if (inside in latest || latest.size < PICTURES_MAX) latest[inside] = turn
     }
   }
   return latest.map { (path, turn) -> FileFacts(path, "", turn) }
@@ -173,4 +176,8 @@ fun pinsWithout(pins: List<String>, threadId: String): List<String> = pins.filte
 private val HOST_LABEL = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 /** Whether [host] is a host name a page can be of: labels of letters, digits and dashes, none starting or ending with a dash, at most 253 long. */
-fun pageHost(host: String): Boolean = host.length in 1..253 && host.split('.').all { HOST_LABEL.matches(it) }
+fun pageHost(host: String): Boolean {
+  val labels = host.split('.')
+  // The last label is not all digits: an address parser takes `example.123` for no host.
+  return host.length in 1..253 && labels.all { HOST_LABEL.matches(it) } && !labels.last().all { it.isDigit() }
+}

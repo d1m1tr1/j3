@@ -428,7 +428,7 @@ internal fun ArtifactsBody(artifacts: DetailsArtifacts, actions: DetailsActions)
       Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(open).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         j3.ui.chat.LineIcon(j3.ui.windows.artifactIcon(row.kind), dim())
         Column(Modifier.weight(1f)) {
-          Text(row.title, color = if (row.dim) dim() else androidx.compose.ui.graphics.Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(row.title, color = if (row.dim) dim() else j3.ui.shadeColor(j3.ui.J3Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
           val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
           if (under.isNotEmpty()) Text(under.joinToString(" · "), color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

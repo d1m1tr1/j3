@@ -127,4 +127,23 @@ class ArtifactsTest {
     assertEquals("t:new", after.last())
     assertEquals("t:2", after.first(), "the oldest pin goes")
   }
+
+  @Test
+  fun `a document with no title goes by its path once, as the board draws it, a removed one says so in its title, and a titled one keeps its title`() {
+    val rows = artifactsOf(listOf(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/paste-flow.md", "", 3), FileFacts("docs/old-notes.md", "docs/old-notes.md", 2, removed = true), FileFacts("docs/a.md", "A heading", 1)))))
+    assertEquals(listOf("docs/paste-flow.md|", "docs/old-notes.md · removed|", "A heading|docs/a.md"), rows.map { "${it.title}|${it.detail}" })
+  }
+
+  @Test
+  fun `Codex r2 on 7b - an edit's own path is taken as it is, a picture seen again past the limit keeps its latest turn, and a host ends in letters`() {
+    fun edit(path: String) = TranscriptItem.ToolCall("e-$path", "Write", "edit", j3.agents.ToolStatus.DONE, diff = j3.agents.FileDiff(path, null, "x"), paths = listOf(path))
+    assertEquals(listOf("shots/home screen.png", "shots/cafe\u0301.png"), picturesOf(listOf(edit("shots/home screen.png"), edit("/w/shots/cafe\u0301.png")), "/w").map { it.path })
+    val first = TranscriptItem.AgentMessage("a", (1..PICTURES_MAX).joinToString(" ") { "p$it.png" })
+    val second = TranscriptItem.AgentMessage("b", "p_new.png p1.png")
+    val read = picturesOf(listOf(TranscriptItem.UserMessage("u1", "go"), first, TranscriptItem.UserMessage("u2", "more"), second), "/w")
+    assertEquals(PICTURES_MAX, read.size)
+    assertEquals(2, read.first { it.path == "p1.png" }.turn)
+    assertEquals(false, pageHost("example.123"))
+    assertEquals(true, pageHost("xn--bcher-kva.example"))
+  }
 }

@@ -91,6 +91,11 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     }
     fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
       val path = line(file.path)
+      // A document with no title of its own goes by its path, once (board `ArtifactsMore`); one with a title by it, its path under it.
+      if (kind == ArtifactKind.DOCUMENT && (file.title.isBlank() || file.title.trim() == file.path.trim())) {
+        add("$key:${file.path}", kind, mark, if (file.removed) "$path · removed" else path, "", turn(file.turn), file.turn, file.path, file.removed)
+        return
+      }
       val title = line(file.title).ifEmpty { path.substringAfterLast('/') }
       add("$key:${file.path}", kind, mark, title, if (file.removed) "$path · removed" else path, turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
     }
