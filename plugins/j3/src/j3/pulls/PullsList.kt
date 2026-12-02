@@ -128,3 +128,30 @@ fun pullsMeanwhile(read: PullsView?, askedLately: Boolean): PullsView = when {
   askedLately -> PullsView.Failed(PULLS_TOO_SOON, GhProblem.Other(PULLS_TOO_SOON))
   else -> PullsView.Waiting
 }
+
+/**
+ * The `PATH` on which `gh` is looked for: null for the user's j3 (the login environment's, unchanged). In a dev home
+ * ([devHome]) never the user's own `gh`: the folder of the stand-in of this run ([devGh]), or no folder at all —
+ * then `gh` is not installed, whatever an earlier run left in the dev repository.
+ */
+fun pullsGhPath(devHome: Boolean, devGh: java.nio.file.Path?): String? = when {
+  !devHome -> null
+  devGh == null -> ""
+  else -> devGh.parent?.toString().orEmpty()
+}
+
+/**
+ * The pull requests of threads after a read of the open list: [threadPulls] for those in it; a thread whose stored
+ * pull request ([stored]) was open and is in the list no more is null (merged or closed, not known which: no chip
+ * says what was not read). A chip of a merged or closed one stays as it was read. Only the threads whose chip changes.
+ */
+fun threadPullsAfter(branchThreads: Map<String, String>, stored: Map<String, PullRef?>, pulls: List<Pull>, now: Long): Map<String, PullRef?> {
+  val found = threadPulls(branchThreads, pulls, now)
+  val out = HashMap<String, PullRef?>()
+  for (id in branchThreads.values) {
+    val was = stored[id]
+    val now0 = found[id] ?: if (was?.state == PullState.OPEN) null else was
+    if (now0 != was) out[id] = now0
+  }
+  return out
+}

@@ -111,4 +111,24 @@ class PullsListTest {
     assertEquals(PullsView.Failed(PULLS_TOO_SOON, GhProblem.Other(PULLS_TOO_SOON)), pullsMeanwhile(null, askedLately = true))
     assertEquals("gh was asked less than a minute ago. Refresh in a moment.", PULLS_TOO_SOON)
   }
+
+  @Test
+  fun `Codex r2 - a dev home never reaches the user's gh, whatever was set in this run`() {
+    // The user's j3: the login environment's PATH, unchanged.
+    assertNull(pullsGhPath(devHome = false, devGh = null))
+    // A dev home: no gh at all, unless a stand-in of this run is named; then its folder alone.
+    assertEquals("", pullsGhPath(devHome = true, devGh = null))
+    assertEquals("/Users/u/.j3-dev/fake-gh", pullsGhPath(devHome = true, devGh = java.nio.file.Path.of("/Users/u/.j3-dev/fake-gh/gh")))
+  }
+
+  @Test
+  fun `Codex r2 - an open chip whose pull request left the open list is no longer said`() {
+    val stored = mapOf(
+      "t1" to PullRef(45, PullState.OPEN, true, "u45", 1), "t2" to PullRef(41, PullState.MERGED, false, "u41", 1), "t3" to null, "t4" to PullRef(44, PullState.OPEN, false, "u44", 1),
+    )
+    val pulls = listOf(pull(44, "b", "j3/routes"))
+    val after = threadPullsAfter(mapOf("j3/paste-fix" to "t1", "j3/stop" to "t2", "j3/new" to "t3", "j3/routes" to "t4"), stored, pulls, now)
+    // t1 was open and is in the list no more: merged or closed, not known which; t2 keeps what was read of it; t4 is read anew.
+    assertEquals(mapOf("t1" to null, "t4" to PullRef(44, PullState.OPEN, false, "https://github.com/$slug/pull/44", now)), after)
+  }
 }

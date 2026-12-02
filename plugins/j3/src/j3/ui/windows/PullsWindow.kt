@@ -100,7 +100,8 @@ internal class PullsWindowFactory : ToolWindowFactory, DumbAware {
         open = { row -> openPage(row.url) },
         thread = { id -> j3.ui.ThreadLinks.open(id) },
         compare = { url -> openPage(url) },
-        signIn = { folder?.let { signIn(project, it, pulls.devGh) } },
+        // A dev run signs in only with its stand-in: with none, the user's own gh is not started.
+        signIn = { folder?.let { if (pulls.devGh != null || !pulls.inDevHome) signIn(project, it, pulls.devGh) } },
       ))
     }
   }

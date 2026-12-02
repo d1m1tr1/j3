@@ -42,8 +42,22 @@ class PullsService(@Suppress("unused") private val project: Project, private val
   private val read = ConcurrentHashMap<PullsAsk, PullsView>()
   private val reading = Mutex()
 
+  /** Whether this app works in a dev home: then the user's own `gh` is never run ([pullsGhPath]). */
+  private val devHome = j3.dev.devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
+
+  /** Whether this app works in a dev home. */
+  val inDevHome: Boolean get() = devHome
+
   @Volatile
-  private var runner: GhRunner = GhRunner()
+  private var runner: GhRunner = runnerFor(null)
+
+  private fun runnerFor(devGh: java.nio.file.Path?): GhRunner {
+    val path = pullsGhPath(devHome, devGh) ?: return GhRunner()
+    return GhRunner(loginEnv = { j3.agents.agentEnv() + ("PATH" to path) })
+  }
+
+  /** What the window is on and whether a view may be put up, changed and checked together: no answer of a left ask is shown. */
+  private val shownLock = Any()
 
   /** The stand-in `gh` of a dev run; null for the user's own. */
   @Volatile
@@ -61,13 +75,17 @@ class PullsService(@Suppress("unused") private val project: Project, private val
    */
   fun show(folder: String?, branchThreads: () -> Map<String, String>, branch: String? = null, now: () -> Long = System::currentTimeMillis) {
     if (folder == null) {
-      wanted = null
-      put(PullsView.Waiting)
+      synchronized(shownLock) {
+        wanted = null
+        put(PullsView.Waiting)
+      }
       return
     }
     val ask = PullsAsk(folder, mine.value)
-    wanted = ask
-    put(pullsMeanwhile(read[ask], askedLately = !pullsDue(asked[folder], now()) && read[ask] == null))
+    synchronized(shownLock) {
+      wanted = ask
+      put(pullsMeanwhile(read[ask], askedLately = !pullsDue(asked[folder], now()) && read[ask] == null))
+    }
     scope.launch(Dispatchers.IO) {
       reading.withLock {
         val at = now()
@@ -75,6 +93,8 @@ class PullsService(@Suppress("unused") private val project: Project, private val
         if (!pullsStillWanted(ask, wanted, visible) || !pullsDue(asked[folder], at)) return@withLock
         asked[folder] = at
         val slug = j3.git.originSlug(folder)
+        // Asked again after git: the window may have been hidden or left while git waited.
+        if (!pullsStillWanted(ask, wanted, visible)) return@withLock
         val result = slug?.let { runner.list(folder, it, ask.mine) }
         val view = pullsView(slug, result, ask.mine, branchThreads(), now(), branch)
         read[ask] = view
@@ -82,10 +102,12 @@ class PullsService(@Suppress("unused") private val project: Project, private val
         if (view is PullsView.Shown && !ask.mine && result is GhResult.Done) {
           val store = j3.sessions.ThreadSessions.getInstance().store
           val pulls = parsePulls(result.output, view.slug).orEmpty()
-          for ((id, ref) in threadPulls(branchThreads(), pulls, at)) try { store.setPull(id, ref) } catch (_: Exception) {}
+          val branches = branchThreads()
+          val stored = branches.values.associateWith { store.get(it)?.pull }
+          for ((id, ref) in threadPullsAfter(branches, stored, pulls, at)) try { store.setPull(id, ref) } catch (_: Exception) {}
         }
         // Still what the window is on: an answer for a project or a choice that was left is kept, not shown.
-        if (wanted == ask) put(view)
+        synchronized(shownLock) { if (wanted == ask) put(view) }
       }
     }
   }
@@ -102,9 +124,8 @@ class PullsService(@Suppress("unused") private val project: Project, private val
   internal fun useForDev(gh: java.nio.file.Path): Boolean {
     if (j3.dev.devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return false
     if (!gh.startsWith(j3.J3Paths.home())) return false
-    val folder = gh.parent.toString()
-    runner = GhRunner(loginEnv = { j3.agents.agentEnv() + ("PATH" to folder) })
     devGh = gh
+    runner = runnerFor(gh)
     asked.clear()
     read.clear()
     return true
