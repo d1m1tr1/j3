@@ -2560,7 +2560,8 @@ internal class DevCommands : ProjectActivity {
             sessions.close(thread.id)
           },
           draftWritten = { j3.ui.chat.DraftWrites.await(thread.id) },
-          deleteIf = { onlyIf -> sessions.store.deleteIf(thread.id, onlyIf) },
+          // As the app's delete: what the thread had pinned goes with it.
+          deleteIf = { onlyIf -> sessions.store.deleteIf(thread.id, onlyIf).also { gone -> if (gone) runCatching { j3.artifacts.dropPinsOf(thread.id) } } },
           stray = { now -> straysAmong(listOf(now)).isNotEmpty() },
         ) }
         if (!gone) continue

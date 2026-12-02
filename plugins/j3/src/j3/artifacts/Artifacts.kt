@@ -181,3 +181,15 @@ fun pageHost(host: String): Boolean {
   // The last label is not all digits: an address parser takes `example.123` for no host.
   return host.length in 1..253 && labels.all { HOST_LABEL.matches(it) } && !labels.last().all { it.isDigit() }
 }
+
+/** Drops the pins of the deleted thread [threadId] from those [pins] says, through [change]; writes nothing when it had none. */
+fun dropPinsOf(threadId: String, pins: () -> List<String>, change: ((List<String>) -> List<String>) -> Unit) {
+  if (pins().none { it.startsWith("$threadId:") }) return
+  change { pinsWithout(it, threadId) }
+}
+
+/** [dropPinsOf] on j3's settings: every delete of a thread, the app's and dev cleanup's, takes this step. */
+fun dropPinsOf(threadId: String) {
+  val settings = runCatching { j3.settings.J3SettingsService.getInstance() }.getOrNull() ?: return
+  dropPinsOf(threadId, { settings.values.value.artifactPins }) { edit -> settings.change { it.copy(artifactPins = edit(it.artifactPins)) } }
+}

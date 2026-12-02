@@ -146,4 +146,15 @@ class ArtifactsTest {
     assertEquals(false, pageHost("example.123"))
     assertEquals(true, pageHost("xn--bcher-kva.example"))
   }
+
+  @Test
+  fun `the pins of a deleted thread are dropped by the one step every delete takes, and nothing is written when it had none`() {
+    var pins = listOf("t1:page:a", "t10:page:b", "t1:doc:c")
+    var writes = 0
+    fun change(edit: (List<String>) -> List<String>) { writes++; pins = edit(pins) }
+    dropPinsOf("t1", { pins }, ::change)
+    assertEquals(listOf("t10:page:b"), pins)
+    dropPinsOf("t1", { pins }, ::change)
+    assertEquals(1, writes)
+  }
 }

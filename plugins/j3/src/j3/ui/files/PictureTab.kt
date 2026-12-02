@@ -69,13 +69,21 @@ private val ZOOM_STEPS = listOf(10, 25, 33, 50, 67, 75, 100, 125, 150, 200, 300,
 fun zoomStep(percent: Int, up: Boolean): Int =
   if (up) ZOOM_STEPS.firstOrNull { it > percent } ?: ZOOM_STEPS.last() else ZOOM_STEPS.lastOrNull { it < percent } ?: ZOOM_STEPS.first()
 
-/** The bytes of the picture file [path], at most [max]; null for a link on the way, a file past [max], or one that cannot be read. */
-fun readPictureFile(path: java.nio.file.Path, max: Int): ByteArray? = try {
+/**
+ * The bytes of the picture file [path], at most [max]; null for a link on the way, a file past [max], or one that
+ * cannot be read. Read through the strict folder-relative reader: each folder is opened from the one above it and
+ * no link is followed, so a folder swapped for a link after the path was looked at leads nowhere.
+ */
+fun readPictureFile(path: java.nio.file.Path, max: Int, /** For a test: what happens between the look at the path and the read. */ afterLook: () -> Unit = {}): ByteArray? = try {
   val whole = path.toAbsolutePath().normalize()
   // No link anywhere on the way: the path as written is the place it names.
   if (whole.toRealPath() != whole) null
-  else java.nio.file.Files.newByteChannel(whole, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
-    java.nio.channels.Channels.newInputStream(channel).readNBytes(max + 1).takeIf { it.size <= max }
+  else {
+    afterLook()
+    val root = whole.root
+    j3.changes.readInside(root, root.relativize(whole).joinToString("/"), strict = true) { channel ->
+      java.nio.channels.Channels.newInputStream(channel).readNBytes(max + 1)
+    }.takeIf { it.size <= max }
   }
 }
 catch (_: Exception) {

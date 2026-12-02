@@ -54,4 +54,20 @@ class PictureTabTest {
     assertEquals(listOf<Byte>(4, 5), readPictureFile(folder.resolve("own.png"), 100)?.toList())
     org.junit.jupiter.api.Assertions.assertNull(readPictureFile(folder.resolve("own.png"), 1))
   }
+
+  @Test
+  fun `a folder swapped for a link between the look and the read leads nowhere`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val dir = dir.toRealPath()
+    val outside = java.nio.file.Files.createDirectories(dir.resolve("outside"))
+    java.nio.file.Files.write(outside.resolve("a.png"), byteArrayOf(9, 9))
+    val screens = java.nio.file.Files.createDirectories(dir.resolve("work/screens"))
+    java.nio.file.Files.write(screens.resolve("a.png"), byteArrayOf(1))
+    // Right after the path was looked at, the folder becomes a link out of it.
+    val read = readPictureFile(screens.resolve("a.png"), 100) {
+      java.nio.file.Files.delete(screens.resolve("a.png"))
+      java.nio.file.Files.delete(screens)
+      java.nio.file.Files.createSymbolicLink(screens, outside)
+    }
+    org.junit.jupiter.api.Assertions.assertNull(read, "read ${read?.toList()} through the link")
+  }
 }
