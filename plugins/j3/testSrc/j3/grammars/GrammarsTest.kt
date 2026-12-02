@@ -326,6 +326,7 @@ class GrammarsTest {
     )
     for ((extension, bundle) in expected) assertEquals(bundle, claimed[extension], extension)
     assertEquals("nginx", named["nginx.conf"], "nginx.conf")
+    for (extension in listOf("nginx", "ngx")) assertEquals("nginx", claimed[extension], extension)
     // Not every `.conf` is nginx's: the grammar's own list is not taken.
     assertNull(claimed["conf"], ".conf")
   }
