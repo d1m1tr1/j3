@@ -21,7 +21,7 @@ internal fun showStructure(project: Project, editor: Editor, file: NavWhere): Jo
   val text = editor.document.immutableCharSequence.toString()
   val line = editor.caretModel.logicalPosition.line + 1
   return nav.scope.launch(Dispatchers.Default) {
-    val rows = nav.engine.structure(file.path, text)
+    val rows = if (j3.code.pluginLanguage(file.path)) PluginNav.of(project).structure(file.path) else nav.engine.structure(file.path, text)
     withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
       if (rows == null || editor.isDisposed) {
         NavShown.last = "nothing"
@@ -37,7 +37,8 @@ internal fun showStructure(project: Project, editor: Editor, file: NavWhere): Jo
           val stamp = document.modificationStamp
           val now = document.immutableCharSequence.toString()
           nav.scope.launch(Dispatchers.Default) {
-            val again = nav.engine.structure(file.path, now)?.let { outlineRowAgain(it, row) }
+            // A plugin's structure is of the file as the platform holds it, which is the text of the tab.
+            val again = (if (j3.code.pluginLanguage(file.path)) PluginNav.of(project).structure(file.path) else nav.engine.structure(file.path, now))?.let { outlineRowAgain(it, row) }
             withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
               if (editor.isDisposed) return@withContext
               val at = if (document.modificationStamp == stamp) caretLineFor(again?.line, document.lineCount) else null

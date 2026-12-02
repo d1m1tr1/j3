@@ -78,6 +78,8 @@ internal class NavEditor(private val project: Project, private val editor: Edito
     // A tab of a parsed language: its root is read, off this thread, when it was not yet.
     nav.scope.launch(Dispatchers.Default) {
       nav.engine.tabShown(file.path)
+      // A file of Java, Kotlin or Python: its root gets its module for the IDE's own plugins.
+      PluginNav.of(project).tabShown(file.path)
       strip()
     }
     // What is known of the file changes when its root was read.
@@ -161,8 +163,15 @@ internal class NavEditor(private val project: Project, private val editor: Edito
       var parts: List<j3.code.ui.Part>? = null
       try {
         val text = snapshot.toString()
-        range = nav.engine.nameAt(file.path, text, offset)
-        if (range != null) parts = nav.engine.hover(file.path, text, offset)
+        if (j3.code.pluginLanguage(file.path)) {
+          val plugins = PluginNav.of(project)
+          range = plugins.nameAt(file.path, offset)
+          if (range != null) parts = plugins.hover(file.path, offset)
+        }
+        else {
+          range = nav.engine.nameAt(file.path, text, offset)
+          if (range != null) parts = nav.engine.hover(file.path, text, offset)
+        }
       }
       finally {
         // Whatever became of the asking, the next one may be made.

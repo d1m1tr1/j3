@@ -20,12 +20,17 @@ dev_dist_product_descriptor(
     aliases = [
         "com.intellij.modules.platform",
         "com.intellij.modules.lang",
+        "com.intellij.modules.java-capable",
+        "com.intellij.modules.python-core-capable",
+        "com.intellij.modules.python-in-non-pycharm-ide-capable",
     ],
     content_module_loading = {
         "intellij.idea.community.ide.customization": "embedded",
     },
     content_modules = [
         # do not sort,
+        "intellij.platform.langInjection",
+        "intellij.platform.langInjection.backend",
         "intellij.libraries.log4j.to.slf4j",
         "intellij.libraries.xmlbeans",
         "intellij.libraries.sqlite",

@@ -61,6 +61,11 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
       if (moved == shownRoot) scope.launch(ui) { show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }) }
     }
     scope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { off(); offMoved() }
+    // The plugins' reading of files begins and ends: said in front of their files.
+    project.messageBus.connect(scope).subscribe(com.intellij.openapi.project.DumbService.DUMB_MODE, object : com.intellij.openapi.project.DumbService.DumbModeListener {
+      override fun enteredDumbMode() { scope.launch(ui) { show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }) } }
+      override fun exitDumbMode() { scope.launch(ui) { show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }) } }
+    })
     crumbs.addMouseListener(object : MouseAdapter() {
       override fun mouseEntered(e: MouseEvent) {
         val content = status()?.takeIf { it.phase == IndexPhase.READY }?.let { indexHoverContent(it, appLook()) } ?: return
@@ -84,6 +89,8 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
     shownRoot = status?.root
     // Another folder at the root's path: nothing of it is read, and that is all there is to say of it.
     val moved = status?.root?.takeIf { CodeNav.of(project).moved(it) }?.let { j3.code.rootMovedLine(it) }
+      // A file of Java, Kotlin or Python: what the IDE's plugins are doing, or that no JDK was found (board `IndexStatus`, 5).
+      ?: front?.let { pluginBarLine(project, it.name) }
     val bar = if (moved != null) null else status?.let { indexBar(it) }
     val mark = if (moved != null) null else status?.let { capMark(it) }
     val now: Any? = moved ?: bar ?: mark
@@ -96,6 +103,7 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
       slot.revalidate()
       slot.repaint()
       IndexLineShown.last = when {
+        moved != null && front != null && j3.code.pluginLanguage(front.name) -> "plugin '$moved'"
         moved != null -> "moved"
         bar != null -> "bar percent=${bar.percent} warn=${bar.warn}"
         mark != null -> "mark"
@@ -115,4 +123,15 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
   private companion object {
     const val NOTICE_MS = 10_000
   }
+}
+
+/**
+ * What the bottom bar says in front of a file of Java, Kotlin or Python: `Reading Java sources · 38%` while the
+ * platform reads files, the line of a missing JDK for Java and Kotlin, else nothing. Reads what is kept in memory.
+ */
+internal fun pluginBarLine(project: Project, fileName: String): String? {
+  val lang = j3.code.langOf(fileName)?.takeIf { it in j3.code.PLUGIN_LANGUAGES } ?: return null
+  if (com.intellij.openapi.project.DumbService.isDumb(project)) return readingLine(lang, readingPercent(project))
+  val plugins = project.getServiceIfCreated(PluginNav::class.java) ?: return null
+  return if (lang != j3.code.Lang.PYTHON && plugins.jdk == JdkState.None) NO_JDK_LINE else null
 }

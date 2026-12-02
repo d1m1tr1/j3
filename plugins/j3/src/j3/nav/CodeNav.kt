@@ -102,7 +102,10 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
     identities.keys.retainAll(names)
     movedRoots.retainAll(names)
     for (root in names) if (!identities.containsKey(root)) j3.code.rootIdentity(j3.checkpoints.jdkFileSystem().getPath(root))?.let { identities.putIfAbsent(root, it) }
-    if (roots.getAndSet(now) != now) index.prune()
+    if (roots.getAndSet(now) != now) {
+      index.prune()
+      project.getServiceIfCreated(PluginNav::class.java)?.rootsChanged()
+    }
   }
 
   /** What the folder [folder] was when it was attached as a root; null for a folder that is no root. Reads what is kept in memory. */

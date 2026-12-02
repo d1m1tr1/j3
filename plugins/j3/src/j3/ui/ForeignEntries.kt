@@ -39,6 +39,92 @@ private class NoAction : com.intellij.openapi.project.DumbAwareAction() {
   override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {}
 }
 
+/**
+ * The plugins j3 bundles for one reason: navigation in files of Java, Kotlin and Python ([j3.nav.PluginNav]), and
+ * what those three need. Every other thing they bring to the window is taken out at the start ([removeLanguageEntries]).
+ */
+val LANGUAGE_PLUGINS: List<String> = listOf(
+  "com.intellij.java", "org.jetbrains.kotlin", "PythonCore",
+  "com.intellij.modules.json", "org.jetbrains.plugins.yaml", "org.toml.lang",
+  "com.intellij.platform.testRunner", "intellij.java.aetherDependencyResolver.plugin",
+)
+
+/**
+ * The actions of [LANGUAGE_PLUGINS] that stay. None: j3 follows names with its own ⌘B, ⌥F7 and ⌘F12, which ask the
+ * plugins through their PSI and not through their actions. Refactoring, building, analysing, running, the wizards
+ * of new projects and modules, the consoles, the tours and the rest do nothing a j3 window asks for.
+ */
+val KEPT_LANGUAGE_ACTIONS: Set<String> = emptySet()
+
+/** Stands where a group of an action of [LANGUAGE_PLUGINS] was: never shown, with nothing in it. */
+private class NoGroup : com.intellij.openapi.actionSystem.DefaultActionGroup(), com.intellij.openapi.project.DumbAware {
+  override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+
+  override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+    e.presentation.isEnabledAndVisible = false
+  }
+}
+
+/** What [removeLanguageEntries] took out, per plugin: the ids of its actions and the classes of its strips over editors. For a dev command. */
+@Volatile internal var languageEntriesTaken: Map<String, Pair<List<String>, List<String>>> = emptyMap()
+
+/**
+ * Takes out what [LANGUAGE_PLUGINS] bring to the window but their languages: every action of theirs but
+ * [KEPT_LANGUAGE_ACTIONS] is put in place by one that is never shown and does nothing (code of theirs may still ask
+ * for an action by its id), and their strips over an editor (no JDK, no interpreter, Kotlin not set up) are not
+ * made. Their tool windows are made unavailable as every window the boards do not draw ([j3.ui.windows.windowRule]).
+ * Done at every start, before the window is built.
+ */
+internal fun removeLanguageEntries() {
+  val actions = ActionManager.getInstance()
+  val taken = LinkedHashMap<String, Pair<List<String>, List<String>>>()
+  for (plugin in LANGUAGE_PLUGINS) {
+    val ids = (actions as com.intellij.openapi.actionSystem.ex.ActionManagerEx).getPluginActions(com.intellij.openapi.extensions.PluginId.getId(plugin)).filter { it !in KEPT_LANGUAGE_ACTIONS }.sorted()
+    val done = ArrayList<String>()
+    for (id in ids) {
+      val action = actions.getActionOrStub(id) ?: continue
+      if (action is NoAction || action is NoGroup) continue
+      val words = runCatching { action.templatePresentation.text }.getOrNull()
+      actions.replaceAction(id, if (action is com.intellij.openapi.actionSystem.ActionGroup) NoGroup() else NoAction())
+      done += if (words.isNullOrBlank()) id else "$id \"$words\""
+    }
+    taken[plugin] = done to emptyList()
+  }
+  // Their pages in Settings (compilers, Kotlin, Python's tools, consoles and debugger, JSON schemas, Maven
+  // repositories): about building and running, which j3 does not do. The pages of how their files look stay.
+  com.intellij.openapi.options.Configurable.APPLICATION_CONFIGURABLE.point
+    .unregisterExtensions({ _, adapter -> adapter.pluginDescriptor.pluginId.idString !in LANGUAGE_PLUGINS }, false)
+  // The check that puts "Module JDK is not defined" over a Java file: j3 says that in its bottom bar instead.
+  com.intellij.openapi.extensions.ExtensionPointName.create<Any>("com.intellij.projectSdkSetupValidator").point
+    .unregisterExtensions({ _, adapter -> adapter.pluginDescriptor.pluginId.idString !in LANGUAGE_PLUGINS }, false)
+  languageEntriesTaken = taken.mapValues { (plugin, value) -> value.first to languageEntriesTaken[plugin]?.second.orEmpty() }
+}
+
+/**
+ * Takes out of the window [project] the strips that [LANGUAGE_PLUGINS] put over an editor (no interpreter, Kotlin
+ * not set up) and their pages of a project's settings. They are a project's extensions: done when the window opens,
+ * and the strips shown are drawn again.
+ */
+internal fun removeLanguageStrips(project: com.intellij.openapi.project.Project) {
+  // Their pages of a project's settings go too, as their pages of the app's settings ([removeLanguageEntries]).
+  com.intellij.openapi.options.Configurable.PROJECT_CONFIGURABLE.getPoint(project)
+    .unregisterExtensions({ _, adapter -> adapter.pluginDescriptor.pluginId.idString !in LANGUAGE_PLUGINS }, false)
+  val strips = HashMap<String, MutableList<String>>()
+  com.intellij.ui.EditorNotificationProvider.EP_NAME.getPoint(project).unregisterExtensions({ name, adapter ->
+    val plugin = adapter.pluginDescriptor.pluginId.idString
+    if (plugin in LANGUAGE_PLUGINS) {
+      strips.getOrPut(plugin) { ArrayList() } += name
+      false
+    }
+    else true
+  }, false)
+  if (strips.isNotEmpty()) {
+    val before = languageEntriesTaken
+    languageEntriesTaken = (before.keys + strips.keys).associateWith { plugin -> (before[plugin]?.first.orEmpty()) to (before[plugin]?.second.orEmpty() + strips[plugin].orEmpty()).distinct().sorted() }
+  }
+  com.intellij.ui.EditorNotifications.getInstance(project).updateAllNotifications()
+}
+
 /** The names j3 gives to actions of the platform whose own name carries the name of another product. */
 val J3_ACTION_NAMES: Map<String, String> = mapOf(
   "CallSaul" to "Repair j3",
@@ -68,8 +154,10 @@ internal fun removeForeignEntries() {
   for (id in HIDDEN_ACTIONS) if (actions.getAction(id) != null) actions.replaceAction(id, NoAction())
   for ((id, name) in J3_ACTION_NAMES) actions.getAction(id)?.templatePresentation?.text = name
   for ((id, description) in J3_ACTION_DESCRIPTIONS) actions.getAction(id)?.templatePresentation?.description = description
-  WelcomeTabFactory.WELCOME_TAB_FACTORY_EP.point.unregisterExtensions({ name, _ -> name !in FOREIGN_WELCOME_CLASSES }, false)
-  StartPagePromoter.START_PAGE_PROMOTER_EP.point.unregisterExtensions({ name, _ -> name !in FOREIGN_WELCOME_CLASSES }, false)
+  removeLanguageEntries()
+  // Also the pages and promotions of the welcome window that the language plugins bring: their documentation and tours.
+  WelcomeTabFactory.WELCOME_TAB_FACTORY_EP.point.unregisterExtensions({ name, adapter -> name !in FOREIGN_WELCOME_CLASSES && adapter.pluginDescriptor.pluginId.idString !in LANGUAGE_PLUGINS }, false)
+  StartPagePromoter.START_PAGE_PROMOTER_EP.point.unregisterExtensions({ name, adapter -> name !in FOREIGN_WELCOME_CLASSES && adapter.pluginDescriptor.pluginId.idString !in LANGUAGE_PLUGINS }, false)
   // j3 has no channel of updates and no shop of plugins: the app does not ask those of JetBrains in the background.
   com.intellij.openapi.updateSettings.impl.UpdateSettings.getInstance().apply {
     isCheckNeeded = false
@@ -88,4 +176,15 @@ fun keymapNameShown(platformName: String): String =
 /** The platform's sets of keys, under the names of [keymapNameShown]. */
 internal class J3DefaultKeymap : com.intellij.openapi.keymap.impl.DefaultKeymap() {
   override fun getKeymapPresentableName(keymap: com.intellij.openapi.keymap.impl.KeymapImpl): String = keymapNameShown(super.getKeymapPresentableName(keymap))
+}
+
+/**
+ * j3 collects no usage statistics, and says so to the platform as the app starts. The Python plugin asks whether
+ * it may collect each time a project's first check of files is over; without this answer it reads the user's
+ * consents from the disk on the UI thread, which the platform reports as an error.
+ */
+internal class NoStatisticsAtStart : com.intellij.ide.ApplicationInitializedListener {
+  override suspend fun execute() {
+    System.setProperty("idea.disable.collect.statistics", "true")
+  }
 }

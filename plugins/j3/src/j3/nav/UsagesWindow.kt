@@ -98,7 +98,7 @@ internal class UsagesShown(private val project: Project) : com.intellij.openapi.
     val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
     // Found again where it stands now, off the UI thread: the file may have been written since the search.
     nav.scope.launch(Dispatchers.Default) {
-      val line = nav.engine.hitLine(hit)
+      val line = if (j3.code.pluginLanguage(hit.relative)) pluginHitLine(nav, hit) else nav.engine.hitLine(hit)
       val root = nav.roots().firstOrNull { it.root == hit.root }
       withContext(ui) {
         if (project.isDisposed) return@withContext
@@ -195,7 +195,7 @@ internal fun findUsages(project: Project, editor: Editor, file: NavWhere, offset
         val content = candidatesContent(answer.found, answer.ownRoot, appLook(), onOpen = { target: Target ->
           popup?.cancel()
           nav.scope.launch(Dispatchers.Default) {
-            val of = nav.engine.usagesOf(target, answer.ownRoot)
+            val of = if (j3.code.pluginLanguage(target.relative)) PluginNav.of(project).usagesOf(target, answer.ownRoot) else nav.engine.usagesOf(target, answer.ownRoot)
             withContext(ui) { shown(of) }
           }
         }, onCancel = { popup?.cancel() })
@@ -204,7 +204,7 @@ internal fun findUsages(project: Project, editor: Editor, file: NavWhere, offset
     }
   }
   return nav.scope.launch(Dispatchers.Default) {
-    val answer = nav.engine.usagesAt(file.path, text, offset)
+    val answer = if (j3.code.pluginLanguage(file.path)) PluginNav.of(project).usagesAt(file.path, offset) else nav.engine.usagesAt(file.path, text, offset)
     withContext(ui) { shown(answer) }
   }
 }
@@ -215,4 +215,19 @@ internal class FindUsagesAction : NavAction() {
     val (editor, file) = navPlace(e.dataContext) ?: return
     findUsages(e.project ?: return, editor, file, editor.caretModel.offset)
   }
+}
+
+/**
+ * The line [hit] stands on now in a file of a plugin language, read from the disk of its root: such a root may have
+ * no index of j3's. Null when the file is gone, is a link, is too large, or the root is no root now.
+ */
+internal fun pluginHitLine(nav: CodeNav, hit: j3.code.UsageHit): Int? {
+  if (nav.roots().none { it.root == hit.root }) return null
+  val file = java.nio.file.Path.of(hit.root, hit.relative)
+  val text = try {
+    if (!java.nio.file.Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) || java.nio.file.Files.size(file) > NAV_TEXT_MAX) return null
+    java.nio.file.Files.readString(file)
+  }
+  catch (_: Exception) { return null }
+  return lineOfHit(text, hit)
 }

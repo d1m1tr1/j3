@@ -1,7 +1,7 @@
 {
   "productCode": "IC",
   "envVarBaseName": "J3",
-  "dataDirectoryName": "J3263.7307",
+  "dataDirectoryName": "J3App263.7307",
   "minRequiredJavaVersion": 25,
   "baseFileName": "j3",
   "launch": {
@@ -13,7 +13,7 @@
       "multiRoutingFileSystem": true,
       "classLoader": "com.intellij.util.lang.PathClassLoader",
       "vendorName": "j3",
-      "pathsSelector": "J3263.7307",
+      "pathsSelector": "J3App263.7307",
       "jnaNativeDir": "plugins/jna-plugin/lib/jna",
       "pty4jNativeDir": "plugins/pty4j-plugin/lib/pty4j",
       "skikoNativeDir": "plugins/platform-compose-plugin/lib/skiko-awt-runtime-all",
@@ -34,7 +34,7 @@
         "multiRoutingFileSystem": true,
         "classLoader": "com.intellij.util.lang.PathClassLoader",
         "vendorName": "j3",
-        "pathsSelector": "J3263.7307",
+        "pathsSelector": "J3App263.7307",
         "jnaNativeDir": "plugins/jna-plugin/lib/jna",
         "pty4jNativeDir": "plugins/pty4j-plugin/lib/pty4j",
         "skikoNativeDir": "plugins/platform-compose-plugin/lib/skiko-awt-runtime-all",
@@ -175,7 +175,7 @@
     ]
   },
   "ideaProperties": {
-    "settingsDir": "J",
+    "settingsDir": "J3App",
     "fatalErrorNotification": true
   }
 }

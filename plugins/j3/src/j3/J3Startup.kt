@@ -11,6 +11,8 @@ private val logged = AtomicBoolean(false)
 /** Marks in the log that the j3 plugin is present in this app. Logged once per app start, not once per project. */
 internal class J3Startup : ProjectActivity {
   override suspend fun execute(project: Project) {
+    // The strips the language plugins put over an editor (no JDK, no interpreter) are not made in a j3 window.
+    if (j3.workspace.J3Workspace.isWorkspace(project)) j3.ui.removeLanguageStrips(project)
     if (logged.compareAndSet(false, true)) {
       LOG.info("j3 plugin loaded")
       // The login shell's PATH, asked once: agents, sign-in terminals and project commands are looked for on it.

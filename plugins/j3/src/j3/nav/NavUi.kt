@@ -126,7 +126,7 @@ internal fun goToDefinition(project: Project, editor: Editor, file: NavWhere, of
   val path = file.path
   val clicked = file.owner
   return nav.scope.launch(Dispatchers.Default) {
-    val answer = nav.engine.definition(path, text, offset)
+    val answer = if (j3.code.pluginLanguage(path)) PluginNav.of(project).definition(path, offset) else nav.engine.definition(path, text, offset)
     withContext(UI) { showAnswer(project, editor, clicked, answer, at) }
   }
 }
@@ -147,7 +147,9 @@ private suspend fun showAnswer(project: Project, editor: Editor, clicked: Owner?
       // The declaration is found again in the text the tab holds, and the folder is asked about right before the tab opens.
       var line: Int? = null
       val said = if (owner == null) NotPlaced(noLongerIn(target.decl.name, target.relative), opened = false, why = "gone")
-                 else openChecked(project, nav, target.root, target.relative, owner, noLongerIn(target.decl.name, target.relative)) { text -> nav.engine.declLine(target, text).also { line = it } }
+                 else openChecked(project, nav, target.root, target.relative, owner, noLongerIn(target.decl.name, target.relative)) { text ->
+                   (if (j3.code.pluginLanguage(target.relative)) pluginDeclLine(target, text) else nav.engine.declLine(target, text)).also { line = it }
+                 }
       NavShown.last = when {
         said == null -> "open line=$line in=${target.relative.substringAfterLast('/')}"
         said.opened -> "top"
@@ -164,7 +166,8 @@ private suspend fun showAnswer(project: Project, editor: Editor, clicked: Owner?
         popup?.cancel()
         // Found again where it stands now, off the UI thread, and then opened or said to be gone.
         nav.scope.launch(Dispatchers.Default) {
-          val again = nav.engine.reopen(target)
+          // A place a plugin found is opened as it is: its line is found again in the text the tab holds.
+          val again = if (j3.code.pluginLanguage(target.relative)) NavAnswer.Open(target) else nav.engine.reopen(target)
           withContext(UI) { showAnswer(project, editor, clicked, again, at) }
         }
       }, onCancel = { popup?.cancel() })

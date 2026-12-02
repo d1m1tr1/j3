@@ -70,9 +70,25 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
 
     productLayout.bundledPluginModules = REBASED_BUNDLED_PLUGINS + sequenceOf(
       "intellij.idea.customization.plugin",
+      // j3: the IDE's own Java, Kotlin and Python plugins, for navigation in j3's file tabs, and what they need
+      JavaPluginLayout.MAIN_MODULE_NAME,
+      org.jetbrains.intellij.build.kotlin.KotlinPluginBuilder.MAIN_KOTLIN_PLUGIN_MODULE,
+      // intellij.java.ui needs intellij.java.aetherDependencyResolver
+      "intellij.java.aetherDependencyResolver.plugin",
+      // intellij.java.execution.impl (needed by Kotlin) needs intellij.platform.smRunner
+      "intellij.platform.testRunner.plugin",
+      // the Python community plugin
+      "intellij.python.community.plugin",
+      // Python needs org.toml.lang
+      "intellij.toml",
+      // intellij.python.community.impl needs intellij.json
+      "intellij.json",
+      // intellij.python.community.impl.conda needs intellij.yaml
+      "intellij.yaml",
       // from upstream:
       //"intellij.javaFX.community"
     )
+    productLayout.pluginLayouts = lazy { getCommunityRepositoryPlugins() + persistentListOf(JavaPluginLayout.javaPlugin()) }
 
     productLayout.prepareCustomPluginRepositoryForPublishedPlugins = false
     productLayout.buildAllCompatiblePlugins = true
@@ -219,6 +235,14 @@ fun intellijCommunityBaseFragment(platformPrefix: String? = null): ProductModule
   //include(CommunityProductFragments.javaIdeBaseFragment())
   // this is part of javaIdeBaseFragment but since we don't include that we need to include it here
   include(platformCoreFragment())
+  // j3: the Java plugin's modules need the product to say it can host Java
+  alias("com.intellij.modules.java-capable")
+  // j3: the Python plugin needs the product to say it can host Python (upstream IDEA declares both)
+  alias("com.intellij.modules.python-core-capable")
+  alias("com.intellij.modules.python-in-non-pycharm-ide-capable")
+  // j3: intellij.kotlin.injection needs the platform's language injection (Rebased cut it from ide.common)
+  module("intellij.platform.langInjection")
+  module("intellij.platform.langInjection.backend")
 
   // from upstream:
   //module("intellij.platform.coverage")

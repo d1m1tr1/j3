@@ -52,6 +52,7 @@
     <postStartupActivity implementation="j3.dev.DevCommands"/>
     <applicationInitializedListener implementation="j3.dev.HostsAskedStarter"/>
     <applicationInitializedListener implementation="j3.settings.NoPluginServerAtStart"/>
+    <applicationInitializedListener implementation="j3.ui.NoStatisticsAtStart"/>
     <applicationInitializedListener implementation="j3.ui.LeaveAppStarter"/>
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
@@ -68,6 +69,20 @@
     <!-- Code navigation: the click that follows a name in a file j3 parses, and the mark of a vendored file's tab. -->
     <editorFactoryListener implementation="j3.nav.NavEditorListener"/>
     <actionPromoter implementation="j3.nav.NavActionPromoter"/>
+    <!-- Files of Java, Kotlin and Python in the j3 window: read through the IDE's plugins, with none of their checks shown. -->
+    <problemHighlightFilter implementation="j3.nav.PluginQuiet"/>
+    <trafficLightRendererContributor implementation="j3.nav.PluginLight"/>
+    <!--
+      Facets, which Rebased took out of the platform (intellij.platform.lang.impl.xml has them commented out). The
+      Java, Kotlin and Python plugins ask for them as soon as a window has a module, and fail without them. The same
+      classes as upstream, registered here so the platform's file is not edited.
+    -->
+    <applicationService serviceInterface="com.intellij.facet.FacetTypeRegistry" serviceImplementation="com.intellij.facet.impl.FacetTypeRegistryImpl"/>
+    <workspaceModel.facetContributor implementation="com.intellij.workspaceModel.ide.impl.legacyBridge.facet.FacetEntityContributor"/>
+    <projectService serviceInterface="com.intellij.facet.ProjectFacetManager" serviceImplementation="com.intellij.facet.impl.ProjectFacetManagerImpl"/>
+    <projectService serviceInterface="com.intellij.facet.FacetManagerFactory" serviceImplementation="com.intellij.facet.impl.FacetManagerFactoryImpl"/>
+    <projectService serviceInterface="com.intellij.facet.impl.invalid.InvalidFacetManager" serviceImplementation="com.intellij.facet.impl.invalid.InvalidFacetManagerImpl"/>
+    <projectService serviceInterface="com.intellij.facet.FacetModificationTrackingService" serviceImplementation="com.intellij.facet.impl.FacetModificationTrackingServiceImpl"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
     <!-- A removed line of a diff on the red ground of the boards, an added one on the green: in the viewer and in the chat. -->
@@ -109,6 +124,11 @@
     <toolWindow id="Plan" anchor="right" secondary="false" icon="/icons/j3/plan.svg" factoryClass="j3.ui.windows.PlanWindowFactory"/>
     <toolWindow id="Details" anchor="right" secondary="false" icon="/icons/j3/details.svg" factoryClass="j3.ui.windows.DetailsWindowFactory"/>
   </extensions>
+
+  <extensionPoints>
+    <!-- Declared for the facets above, as upstream declares it: the Python plugin adds to it. -->
+    <extensionPoint qualifiedName="com.intellij.facetIgnorer" interface="com.intellij.facet.impl.invalid.FacetIgnorer" dynamic="true"/>
+  </extensionPoints>
 
   <actions>
     <action id="j3.CommentForAgent" class="j3.review.CommentForAgentAction" text="Comment for Agent…"

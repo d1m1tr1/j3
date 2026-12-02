@@ -55,6 +55,8 @@ DEV_DIST_FRAGMENT_INPUTS = {
                 "intellij.platform.jps.model",
                 "intellij.platform.jps.model.impl",
                 "intellij.platform.jps.model.serialization",
+                "intellij.platform.langInjection",
+                "intellij.platform.langInjection.backend",
                 "intellij.platform.objectSerializer.annotations",
                 "intellij.platform.runtime.loader",
                 "intellij.platform.runtime.repository",
@@ -90,6 +92,8 @@ DEV_DIST_FRAGMENT_INPUTS = {
                 "//platform/non-modal-welcome-screen/backend:backend_content_module_jar",
                 "//platform/non-modal-welcome-screen/frontend:frontend_content_module_jar",
                 "//platform/non-modal-welcome-screen:non-modal-welcome-screen_content_module_jar",
+                "//plugins/IntelliLang/backend:backend_content_module_jar",
+                "//plugins/IntelliLang:langInjection_content_module_jar",
             ],
             module_system_loaded = [
                 "//idea/customization/base:base_content_module_jar",
@@ -100,6 +104,8 @@ DEV_DIST_FRAGMENT_INPUTS = {
                 "//platform/non-modal-welcome-screen/backend:backend_content_module_jar",
                 "//platform/non-modal-welcome-screen/frontend:frontend_content_module_jar",
                 "//platform/non-modal-welcome-screen:non-modal-welcome-screen_content_module_jar",
+                "//plugins/IntelliLang/backend:backend_content_module_jar",
+                "//plugins/IntelliLang:langInjection_content_module_jar",
             ],
             residual_jars = {
                 "external-system-rt.jar": struct(

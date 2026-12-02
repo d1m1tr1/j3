@@ -76,7 +76,6 @@
     -->
     <reference ref="Vcs.VcsClone">
       <add-to-group group-id="JavaNewProjectGroup" anchor="after" relative-to-action="ImportProject"/>
-      <add-to-group group-id="ProjectWidget.Actions"/>
     </reference>
 
     <!-- Module grouping is a Java-specific Changes view customization backed by VCS implementation code. -->

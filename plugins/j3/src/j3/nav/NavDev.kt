@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
 /** The dev commands of navigation: `nav-boards`, `code-go`, `code-php`, `code-ts`, `code-usages`. */
-internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-rust", "code-usages", "code-moved", "code-diff", "code-symbols")
+internal val NAV_DEV_COMMANDS = setOf("plugin-entries", "nav-boards", "code-go", "code-php", "code-ts", "code-rust", "code-usages", "code-moved", "code-diff", "code-symbols", "code-java", "code-kotlin", "code-python")
 
 /** Where the Rust fixture lies in the fixture repository: the workspace and the sibling it depends on by path. */
 private const val RUST_SHOP_DIR = "rust/shop"
@@ -231,6 +231,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     val drawn = withContext(Dispatchers.IO) { drawNavBoards(Files.createDirectories(J3Paths.home().resolve("nav-boards"))) }
     return "drew ${drawn.size} parts into nav-boards/"
   }
+  if (command == "plugin-entries") return pluginEntries(project)
   val folder = withContext(Dispatchers.IO) { fixture() } ?: return "not run: this is not the dev home, or its folder nav-fixture could not be made"
   if (!withContext(Dispatchers.IO) { rustFixture(folder) }) return "not run: the Rust fixture could not be written"
   val root = J3Projects.normalise(folder.toString())
@@ -323,6 +324,10 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
   }
 
   if (command == "code-rust") return codeRust(project, nav, root, files)
+  if (command in PLUGIN_DEV_COMMANDS) {
+    if (!withContext(Dispatchers.IO) { pluginFixture(folder) }) return "not run: the Java, Kotlin and Python fixture could not be written"
+    return codePlugin(project, root, command)
+  }
   if (command == "code-moved") return codeMoved(project, nav, folder, root) + "; $files"
   if (command == "code-diff") return codeDiff(project, nav, root, remember) + "; $files"
   if (command == "code-symbols") return codeSymbols(project, root, remember) + "; $files"
@@ -593,4 +598,177 @@ private suspend fun codeMoved(project: Project, nav: CodeNav, folder: Path, root
   delay(500)
   again = click("New()")
   return "plain[$plain] typedAbove[$typed] typedAway[$gone caretLine=$top answerUp=$answerUp] otherFolder[$moved bar=$bar] putBack[$back] detached=$detached attachedAgain[$again]; pictures $gonePicture $movedPicture"
+}
+
+/** The dev commands of navigation through the IDE's own plugins: one click table per language. */
+internal val PLUGIN_DEV_COMMANDS = setOf("code-java", "code-kotlin", "code-python")
+
+/**
+ * `plugin-entries`: whether the Java, Kotlin and Python plugins are loaded, what of theirs was taken out at the start
+ * ([j3.ui.removeLanguageEntries]) in counts, which windows of the platform are unavailable, what settings pages they
+ * add, and the heap after a collection. The whole lists go to `plugin-entries.txt` in the dev home.
+ */
+private suspend fun pluginEntries(project: Project): String {
+  if (j3.dev.devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not run: this is not the dev home"
+  val loaded = j3.ui.LANGUAGE_PLUGINS.associateWith { id -> com.intellij.ide.plugins.PluginManagerCore.getPlugin(com.intellij.openapi.extensions.PluginId.getId(id))?.let { com.intellij.ide.plugins.PluginManagerCore.isLoaded(it.pluginId) } == true }
+  val taken = j3.ui.languageEntriesTaken
+  val windows = withContext(Dispatchers.EDT) {
+    val manager = com.intellij.openapi.wm.ToolWindowManager.getInstance(project)
+    manager.toolWindowIds.filter { j3.ui.windows.J3Window.of(it) == null }.sorted().map { "$it=${if (manager.getToolWindow(it)?.isAvailable == true) "available" else "unavailable"}" }
+  }
+  val pages = ArrayList<String>()
+  val eps = com.intellij.openapi.options.Configurable.APPLICATION_CONFIGURABLE.extensionList + com.intellij.openapi.options.Configurable.PROJECT_CONFIGURABLE.getExtensions(project)
+  for (ep in eps) {
+    val plugin = ep.pluginDescriptor?.pluginId?.idString ?: continue
+    if (plugin in j3.ui.LANGUAGE_PLUGINS) pages += "$plugin: ${ep.id ?: ep.instanceClass ?: ep.providerClass} (${runCatching { ep.displayName }.getOrNull()}) parent=${ep.parentId}"
+  }
+  System.gc()
+  val heap = Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) / (1024 * 1024) }
+  withContext(Dispatchers.IO) {
+    val text = StringBuilder()
+    for ((plugin, lists) in taken) {
+      text.append("## $plugin: ${lists.first.size} actions, ${lists.second.size} strips\n")
+      for (id in lists.first) text.append("action ").append(id).append('\n')
+      for (strip in lists.second) text.append("strip ").append(strip).append('\n')
+    }
+    text.append("## windows\n").append(windows.joinToString("\n")).append('\n')
+    text.append("## settings pages\n").append(pages.joinToString("\n")).append('\n')
+    Files.writeString(J3Paths.home().resolve("plugin-entries.txt"), text)
+  }
+  return "loaded=${loaded.filterKeys { it in setOf("com.intellij.java", "org.jetbrains.kotlin", "PythonCore") }} " +
+         "taken=${taken.map { "${it.key}:${it.value.first.size}/${it.value.second.size}" }} windows=${windows.size} available=${windows.count { it.endsWith("=available") }} " +
+         "settingsPages=${pages.size} heapAfterGc=${heap}MB uptime=${java.lang.management.ManagementFactory.getRuntimeMXBean().uptime / 1000}s; list in plugin-entries.txt"
+}
+
+/** The fixture of the plugin languages, beside the others in the fixture repository: an interface with two implementations and a file that uses them, per language. */
+private val PLUGIN_FIXTURE: Map<String, String> = mapOf(
+  "java/src/main/java/shop/store/Store.java" to "package shop.store;\n\npublic interface Store {\n  void save(String id);\n}\n",
+  "java/src/main/java/shop/store/DiskStore.java" to "package shop.store;\n\npublic class DiskStore implements Store {\n  public void save(String id) {}\n}\n",
+  "java/src/main/java/shop/store/MemoryStore.java" to "package shop.store;\n\npublic class MemoryStore implements Store {\n  public void save(String id) {}\n\n  public void save(int id) {}\n}\n",
+  "java/src/main/java/shop/app/Main.java" to "package shop.app;\n\nimport shop.store.DiskStore;\nimport shop.store.MemoryStore;\nimport shop.store.Store;\n\npublic class Main {\n" +
+    "  static int helper() { return 1; }\n\n  public static void main(String[] args) {\n    Store s = new DiskStore();\n    s.save(\"a\");\n    new MemoryStore().save(\"b\");\n    System.out.println(s);\n    helper();\n  }\n}\n",
+  "kotlin/src/main/kotlin/shop/store/Store.kt" to "package shop.store\n\ninterface Store {\n  fun save(id: String)\n}\n\nclass DiskStore : Store {\n  override fun save(id: String) {}\n}\n\nfun newStore(): Store = DiskStore()\n",
+  "kotlin/src/main/kotlin/shop/app/Main.kt" to "package shop.app\n\nimport shop.store.DiskStore\nimport shop.store.newStore\n\nfun helper() = 1\n\nfun main() {\n  val s = newStore()\n  s.save(\"a\")\n  DiskStore().save(\"b\")\n  println(s)\n  helper()\n}\n",
+  "python/pyproject.toml" to "[project]\nname = \"shop\"\n",
+  "python/src/shop/__init__.py" to "",
+  "python/src/shop/store.py" to "class Store:\n    def save(self, id):\n        pass\n\n\ndef new_store():\n    return Store()\n",
+  "python/src/shop/app.py" to "from shop.store import Store, new_store\n\n\ndef helper():\n    return 1\n\n\ns = new_store()\nStore().save(\"b\")\nprint(s)\nhelper()\n",
+)
+
+/** Writes the fixture of the plugin languages into the fixture repository [folder] once, and commits it. False when it could not be written. */
+private fun pluginFixture(folder: Path): Boolean {
+  if (PLUGIN_FIXTURE.keys.all { Files.isRegularFile(folder.resolve(it)) }) return true
+  if (listOf("java", "kotlin", "python").any { Files.exists(folder.resolve(it)) }) return false
+  for ((path, text) in PLUGIN_FIXTURE) {
+    Files.createDirectories(folder.resolve(path).parent)
+    Files.writeString(folder.resolve(path), text)
+  }
+  return git(folder, "add", "-A", "-f", "java", "kotlin", "python") && git(folder, "commit", "-q", "-m", "plugin languages fixture")
+}
+
+/** The click tables of the plugin languages: in [Click.file], on [Click.needle], and what the click is to come to, as [NavShown.last] says it. */
+private val PLUGIN_TABLES: Map<String, List<Click>> = mapOf(
+  "code-java" to listOf(
+    Click("java/src/main/java/shop/app/Main.java", "DiskStore();", "open line=3 in=DiskStore.java"),
+    Click("java/src/main/java/shop/app/Main.java", "save(\"a\")", "open line=4 in=Store.java"),
+    Click("java/src/main/java/shop/app/Main.java", "save(\"b\")", "open line=4 in=MemoryStore.java"),
+    Click("java/src/main/java/shop/app/Main.java", "Store s", "open line=3 in=Store.java"),
+    Click("java/src/main/java/shop/app/Main.java", "helper();", "open line=8 in=Main.java"),
+    Click("java/src/main/java/shop/app/Main.java", "println", "say"),
+  ),
+  "code-kotlin" to listOf(
+    Click("kotlin/src/main/kotlin/shop/app/Main.kt", "newStore()\n  s", "open line=11 in=Store.kt"),
+    Click("kotlin/src/main/kotlin/shop/app/Main.kt", "save(\"a\")", "open line=4 in=Store.kt"),
+    Click("kotlin/src/main/kotlin/shop/app/Main.kt", "DiskStore().save", "open line=7 in=Store.kt"),
+    Click("kotlin/src/main/kotlin/shop/app/Main.kt", "helper()\n}", "open line=6 in=Main.kt"),
+    Click("kotlin/src/main/kotlin/shop/app/Main.kt", "println", "say"),
+  ),
+  "code-python" to listOf(
+    Click("python/src/shop/app.py", "new_store()\nStore", "open line=6 in=store.py"),
+    Click("python/src/shop/app.py", "Store().save", "open line=1 in=store.py"),
+    Click("python/src/shop/app.py", "save(\"b\")", "open line=2 in=store.py"),
+    Click("python/src/shop/app.py", "helper()\n", "open line=4 in=app.py"),
+  ),
+)
+
+/**
+ * `code-java`, `code-kotlin`, `code-python`: the language's fixture file is opened in a tab, which makes the module
+ * of the fixture root; when the platform has read it, each click of the table is pressed as ⌘B presses it
+ * ([goToDefinition]) and weighed. Then ⌥F7 and ⌘F12 on the first file, and pictures of the tab (no red, no strip)
+ * and of the usages. The line says the counts, the module and the JDK, and how long the first reading took.
+ */
+private suspend fun codePlugin(project: Project, root: String, command: String): String {
+  val table = PLUGIN_TABLES.getValue(command)
+  val first = table.first().file
+  val plugins = PluginNav.of(project)
+  val began = System.currentTimeMillis()
+  val (firstEditor, firstFile) = open(project, root, first) ?: return "not run: ${first.substringAfterLast('/')} did not open"
+  val language = withContext(Dispatchers.EDT) {
+    com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(firstEditor.document)?.language?.id
+  }
+  // The module is made and the platform reads its files: at most two minutes.
+  var waited = 0
+  while (waited < 1200) {
+    val ready = withContext(Dispatchers.Default) { plugins.lastSync.startsWith("modules=") && !com.intellij.openapi.project.DumbService.isDumb(project) }
+    if (ready && waited > 10) break
+    delay(100)
+    waited++
+  }
+  val read = System.currentTimeMillis() - began
+  var exact = 0; var says = 0; var lists = 0; var nothing = 0
+  val wrong = ArrayList<String>()
+  for ((index, click) in table.withIndex()) {
+    val (editor, file) = open(project, root, click.file) ?: return "not run: a file of the fixture did not open"
+    val offset = withContext(Dispatchers.EDT) {
+      val text = editor.document.immutableCharSequence
+      var at = text.indexOf(click.needle)
+      repeat(click.nth) { at = text.indexOf(click.needle, at + 1) }
+      at + click.into
+    }
+    withContext(Dispatchers.EDT) { goToDefinition(project, editor, file, offset, null) }.join()
+    delay(500)
+    val got = NavShown.last
+    when {
+      !got.startsWith(click.expect) -> wrong += "${index + 1}:'$got'"
+      got.startsWith("open") -> exact++
+      got.startsWith("choose") -> lists++
+      got.startsWith("say") -> says++
+      else -> nothing++
+    }
+    closePopup()
+  }
+  val pictures = ArrayList<String>()
+  // The tab as it is read: no red, no strip of the plugins over it.
+  open(project, root, first)
+  delay(1500)
+  val strips = withContext(Dispatchers.EDT) {
+    val area = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).component
+    if (area == null) -1 else com.intellij.util.ui.UIUtil.findComponentsOfType(area, com.intellij.ui.EditorNotificationPanel::class.java).count { it.isShowing }
+  }
+  pictures += picture(project, command.removePrefix("code-") + "-tab")
+  // ⌘F12 and ⌥F7 on the first file.
+  var structure = "none"
+  var usages = "none"
+  open(project, root, first)?.let { (editor, file) ->
+    withContext(Dispatchers.EDT) { showStructure(project, editor, file) }.join()
+    delay(700)
+    structure = NavShown.last
+    pictures += picture(project, command.removePrefix("code-") + "-structure")
+    closePopup()
+    val name = table[1].needle.substringBefore('(')
+    val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.indexOf(table[1].needle) }
+    withContext(Dispatchers.EDT) { findUsages(project, editor, file, offset) }.join()
+    delay(900)
+    usages = "$name[${NavShown.last}]"
+    pictures += picture(project, command.removePrefix("code-") + "-usages")
+  }
+  val jdk = when (val state = plugins.jdk) {
+    is JdkState.Found -> "jdk ${state.feature}"
+    JdkState.None -> "no jdk"
+    JdkState.Unknown -> "jdk not asked"
+  }
+  val modules = withContext(Dispatchers.EDT) { com.intellij.openapi.module.ModuleManager.getInstance(project).modules.count { it.name.startsWith("j3-") } }
+  return "$exact exact, $lists lists, $says said, $nothing nothing, ${wrong.size} wrong${if (wrong.isEmpty()) "" else " $wrong"} of ${table.size}; " +
+         "language=$language modules=$modules [${plugins.lastSync}] $jdk; read in $read ms; strips=$strips bar='${IndexLineShown.last}'; structure[$structure] usages $usages; " +
+         "pictures ${pictures.joinToString(" ")}"
 }
