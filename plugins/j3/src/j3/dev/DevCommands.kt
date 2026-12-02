@@ -122,6 +122,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p12 ")) return@watched p12(project, command.removePrefix("p12 ").trim())
         // The dev commands of part 13a, `p13 <name> …`: each says one line, at its end.
         if (command.startsWith("p13 ")) return@watched p13(project, command.removePrefix("p13 ").trim())
+        // The dev commands of part 15a, `p15 <name>`: each says one line, at its end.
+        if (command.startsWith("p15 ")) return@watched p15(project, command.removePrefix("p15 ").trim())
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
@@ -6913,6 +6915,90 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p12 $name: $line")
+  }
+
+  /** The dev commands of part 15a: `p15 <name>`. Each runs in the dev home only, plays the Replay agent only, and says one line, at its end. */
+  private suspend fun p15(project: Project, command: String) {
+    val name = command.substringBefore(' ')
+    val line = try {
+      if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
+      else when (name) {
+        "rules" -> p15Rules(project)
+        else -> "no such command"
+      }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+    }
+    LOG.info("j3 dev p15 $name: $line")
+  }
+
+  /**
+   * `p15 rules` (section 1, board `Rules`): a project in the dev home whose j3.json never runs `git stash*` and always
+   * asks `git push*`, and a Supervised Replay thread in it that asks for three commands. The stash is refused by the
+   * rule; the card of `./gradlew test` offers `Always for gradlew test` and is drawn, then that button's work is done
+   * (the rule kept, the request approved once); the push is asked because of the rule and drawn; it is declined. Then
+   * the thread and Settings › Permissions are drawn. The allow rule, the project and its folder are removed at the end.
+   */
+  private suspend fun p15Rules(project: Project): String {
+    val folder = J3Paths.home().resolve("p15-rules-project")
+    val path = folder.toString()
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(folder)
+      Files.writeString(folder.resolve("j3.json"), "{\n  \"never\": [\"git stash*\"],\n  \"ask\": [\"git push*\"]\n}\n")
+      j3.projects.J3Projects().add(path)
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(path, AgentDefinitions.replay.id, null, "Fix paste into composer") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val session = sessions.get(thread.id)
+    session.start("rules")
+    suspend fun open(command: String): TranscriptItem.Permission? = withTimeoutOrNull(20_000) {
+      var found: TranscriptItem.Permission?
+      do {
+        found = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved && it.command == command }
+        if (found == null) delay(50)
+      } while (found == null)
+      found
+    }
+    val test = open("./gradlew test --tests ComposerPasteTest") ?: return "the gradlew request never came"
+    val card = j3.ui.chat.approvalCard(test, sessions.store.transcript(thread.id).firstOrNull { it.key == test.toolCallKey } as? TranscriptItem.ToolCall, PermissionMode.SUPERVISED)
+    delay(1500)
+    frameTab(project, "p15-rules-card", say = false)
+    // What `Always for gradlew test` does: the rule is kept for the project, and this request approved once.
+    val kept = withContext(Dispatchers.IO) { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(path, card.always?.pattern ?: "gradlew test*") }
+    session.answer(test.key, "allow", test.revision)
+    val push = open("git push origin j3/paste-fix") ?: return "the push request never came"
+    val pushCard = j3.ui.chat.approvalCard(push, sessions.store.transcript(thread.id).firstOrNull { it.key == push.toolCallKey } as? TranscriptItem.ToolCall, PermissionMode.SUPERVISED)
+    delay(1500)
+    frameTab(project, "p15-rules-asked", say = false)
+    session.answer(push.key, "reject", push.revision)
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state == ThreadState.WORKING || sessions.store.get(thread.id)?.state == ThreadState.WAITING) delay(50) }
+    // A second turn: the allow rule now answers the gradlew request by itself, and the stash is refused a second time.
+    session.start("rules")
+    val pushAgain = open("git push origin j3/paste-fix")
+    if (pushAgain != null) session.answer(pushAgain.key, "reject", pushAgain.revision)
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state == ThreadState.WORKING || sessions.store.get(thread.id)?.state == ThreadState.WAITING) delay(50) }
+    delay(1500)
+    frameTab(project, "p15-rules-thread", say = false)
+    val items = sessions.store.transcript(thread.id)
+    val refused = items.filterIsInstance<TranscriptItem.Permission>().filter { it.rule?.kind == j3.permissions.rules.RuleKind.NEVER }.map { "${it.command}:${it.chosenId}:${it.rule?.nth}" }
+    val allowed = items.filterIsInstance<TranscriptItem.Permission>().filter { it.rule?.kind == j3.permissions.rules.RuleKind.ALLOW }.map { "${it.command}:${it.chosenId}" }
+    val notices = items.filterIsInstance<TranscriptItem.Notice>().filter { it.opens != null }.size
+    val sent = items.filterIsInstance<TranscriptItem.UserMessage>().map { it.rulesSent?.let { r -> "${r.never.size}/${r.ask.size}" } }
+    val page = p10SettingsFrame(project, "permissions")
+    withContext(Dispatchers.IO) {
+      val drawn = J3Paths.home().resolve("p10a-settings-permissions.png")
+      if (Files.exists(drawn)) Files.move(drawn, J3Paths.home().resolve("p15-rules-settings.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).remove(path, "gradlew test*")
+      j3.projects.J3Projects().remove(path)
+    }
+    return "kept=${kept ?: "yes"} buttons=${card.buttons.map { it.label }} asked=[${pushCard.ruleNote}] alwaysOnAsked=${pushCard.always} refused=$refused allowed=$allowed notices=$notices sent=$sent " +
+           "counts=${j3.permissions.rules.ruleCounters.counts(path)} page[${page.take(60)}] pictures=dev-tab-p15-rules-card.png,dev-tab-p15-rules-asked.png,dev-tab-p15-rules-thread.png,p15-rules-settings.png"
   }
 
   /** The dev commands of part 13a: `p13 <name> …`. Each runs in the dev home only and says one line, at its end. */

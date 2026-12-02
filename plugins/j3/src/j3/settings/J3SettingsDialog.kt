@@ -87,7 +87,7 @@ fun sectionShown(shown: SettingsPage, left: List<SettingsPage>): SettingsPage? =
  */
 internal class J3SettingsDialog(private val project: Project?, private val first: SettingsPage, private val settingId: String? = null) : DialogWrapper(project, true) {
   private val pages: Map<SettingsPage, Configurable> by lazy {
-    val made = j3SettingsPages(project ?: com.intellij.openapi.project.ProjectManager.getInstance().defaultProject, ::openFromPage)
+    val made = j3SettingsPages(project ?: com.intellij.openapi.project.ProjectManager.getInstance().defaultProject, ::openFromPage, ::openRulesFromPage)
     SettingsPage.entries.mapNotNull { page -> made.firstOrNull { (it as? com.intellij.openapi.options.SearchableConfigurable)?.id == page.id }?.let { page to it } }.toMap()
   }
 
@@ -179,6 +179,19 @@ internal class J3SettingsDialog(private val project: Project?, private val first
     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.EDT).launch {
       if (known.isDisposed) return@launch
       j3.ui.right.openInEditor(known, folder, j3.actions.ProjectActions.FILE_NAME, owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir))
+    }
+  }
+
+  /** `Open j3.json` of the page of permissions: the window closes as with Cancel, and the project's own file opens as a tab. */
+  private fun openRulesFromPage(projectPath: String) {
+    val known = project ?: return
+    if (modified() && com.intellij.openapi.ui.Messages.showYesNoDialog(
+        known, "The changes that were not applied are dropped when the settings close.", "Open j3.json", "Close and Open", "Keep Editing", null,
+      ) != com.intellij.openapi.ui.Messages.YES) return
+    doCancelAction()
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.EDT).launch {
+      if (known.isDisposed) return@launch
+      j3.ui.right.openInEditor(known, projectPath, j3.actions.ProjectActions.FILE_NAME)
     }
   }
 

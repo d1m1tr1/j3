@@ -561,7 +561,7 @@ internal class ShowWelcomeAction : com.intellij.openapi.project.DumbAwareAction(
  * The pages of j3's settings, in the order of [SettingsPage]. A platform page that is not there is left out.
  * [openFile] is how the page of the quick actions opens `j3.json`; null where the window cannot do that.
  */
-internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) -> Unit)? = null): List<Configurable> {
+internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) -> Unit)? = null, openRules: ((String) -> Unit)? = null): List<Configurable> {
   // The platform's own page, as the platform declares it: under another name its key list stays empty. Taken from
   // its declaration: the tree of all the platform's pages is not built for two of them.
   fun platformPage(page: SettingsPage): Configurable? =
@@ -571,6 +571,7 @@ internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) ->
       SettingsPage.AGENTS -> J3AgentsSection(project.takeIf { !it.isDefault && J3Workspace.isWorkspace(it) })
       SettingsPage.WORKTREES -> J3WorktreesConfigurable(project)
       SettingsPage.QUICK_ACTIONS -> J3QuickActionsConfigurable(project, openFile)
+      SettingsPage.PERMISSIONS -> J3PermissionsConfigurable(project, openRules)
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
       SettingsPage.KEYS -> platformPage(page)
       // The platform's page, with the hosts whose pictures load without asking under it.

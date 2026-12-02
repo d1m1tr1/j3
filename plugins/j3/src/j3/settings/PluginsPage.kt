@@ -133,7 +133,7 @@ internal object PlatformPlugins {
 
 /** A button of the page as the board draws it: a thin outline, corners of 6, 2 by 10 around its words; [accent] filled. */
 @Composable
-private fun PageButton(words: String, accent: Boolean = false, enabled: Boolean = true, press: () -> Unit) {
+internal fun PageButton(words: String, accent: Boolean = false, enabled: Boolean = true, press: () -> Unit) {
   val shape = RoundedCornerShape(6.dp)
   val ground = if (accent) Modifier.background(shadeColor(J3Palette.accent), shape) else Modifier.border(1.dp, shadeColor(J3Palette.strongLine), shape)
   Text(

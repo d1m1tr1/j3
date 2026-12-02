@@ -50,6 +50,8 @@ sealed interface AgentEvent {
   data class PermissionAsked(
     val requestId: String, val toolCallId: String, val title: String, val choices: List<PermissionChoice>,
     val toolKind: String? = null, val paths: List<String> = emptyList(),
+    /** The command the request is for, as the agent hands it to its own tool ([j3.agents.acp.toolCommand]); null when the request names none. */
+    val command: String? = null,
   ) : AgentEvent
 
   /**

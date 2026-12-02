@@ -270,7 +270,9 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     // And so does what j3 says of the thread's notes: a few lines, then an empty one.
     // Quotes first: nothing a quoted line says is a line of j3's, also not the end of a conversation handed over.
     val unquoted = heard.lines().filterNot { it.startsWith(">") || it.startsWith(j3.sessions.QUOTE_START) }.joinToString("\n")
-    val prompt = unquoted.substringAfterLast(j3.sessions.HANDOFF_END).let { said -> if (said.trimStart().startsWith(j3.threads.NOTES_MARK)) said.substringAfter("\n\n", "") else said }
+    // The project's rules stand first of all, between their two marks.
+    val unruled = if (unquoted.startsWith(j3.permissions.rules.RULES_PREFACE_FIRST)) unquoted.substringAfter(j3.permissions.rules.RULES_PREFACE_LAST + "\n\n", "") else unquoted
+    val prompt = unruled.substringAfterLast(j3.sessions.HANDOFF_END).let { said -> if (said.trimStart().startsWith(j3.threads.NOTES_MARK)) said.substringAfter("\n\n", "") else said }
     val seen = ReplayAgent.remembered.getOrPut(sessionId.value) { AtomicInteger() }.incrementAndGet()
     if (prompt.trim() == "count") {
       // Says how many prompts this session has seen, so a test can tell a resumed session from a new one.
@@ -366,7 +368,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
           val response = try {
             currentCoroutineContext().client.requestPermissions(
             SessionUpdate.ToolCallUpdate(
-              ToolCallId(step.toolCallId), title = step.title, kind = step.kind,
+              ToolCallId(step.toolCallId), title = step.title, kind = step.kind, rawInput = step.rawInput,
               locations = step.locations.takeIf { it.isNotEmpty() }?.map { ToolCallLocation(absolute(it)) },
               _meta = step.parent?.let { ReplayScenarios.claudeMeta(null, it) },
             ),

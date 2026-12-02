@@ -165,6 +165,8 @@ sealed interface TranscriptItem {
     val selections: List<SelectionRef> = emptyList(),
     /** The pieces of other threads that went with the message: whose they were, and from which turn. Their text is not kept here. */
     val quotes: List<j3.sessions.QuoteRef> = emptyList(),
+    /** The project's rules that went to the agent in front of this message; null when none went. */
+    val rulesSent: j3.permissions.rules.SentRules? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
@@ -247,6 +249,10 @@ sealed interface TranscriptItem {
     val revision: Int = 0,
     /** For the review of a plan that was approved: the file the plan was written to, from the top of the thread's folder. Null when none was. */
     val savedAs: String? = null,
+    /** The command the request is for, when it names one ([j3.permissions.rules.requestCommand]). */
+    val command: String? = null,
+    /** The project's rule or j3's allow rule that answered or asked this request; null when none did. */
+    val rule: j3.permissions.rules.RuleMark? = null,
   ) : TranscriptItem
 
   /**
@@ -271,6 +277,8 @@ sealed interface TranscriptItem {
     val tip: String? = null,
     /** The id of another thread that the line leads to, with `Open`; null for a line that leads nowhere. */
     val link: String? = null,
+    /** A file the line opens with `Open j3.json`: the project's rules file; null for a line that opens none. */
+    val opens: String? = null,
   ) : TranscriptItem
 
   /**

@@ -14,12 +14,10 @@ import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
 import j3.agents.ModelChoice
-import j3.permissions.PermissionDecision
 import j3.permissions.PermissionMode
 import j3.permissions.PermissionRequest
 import j3.permissions.SWITCH_MODE
 import j3.permissions.isPlanReview
-import j3.permissions.decide
 import j3.permissions.label
 import j3.threads.ThreadState
 import j3.threads.Scratch
@@ -137,6 +135,10 @@ class ThreadSession(
   private val quoteBoxes: ThreadQuotes = ThreadQuotes.shared,
   /** What the user chose for a turn a limit ends: asked as the turn ends. A thread limited before stays as it is. */
   private val onLimit: () -> j3.settings.OnLimit = { j3.settings.OnLimit.PAUSE },
+  /** The rules of a project, read from its own `j3.json` at each request and each message. Reads a file. */
+  private val projectRulesOf: (projectPath: String) -> j3.permissions.rules.ProjectRules = { j3.permissions.rules.readProjectRules(it) },
+  /** j3's own allow rules kept for a project. Reads a file. */
+  private val allowRulesOf: (projectPath: String) -> List<String> = { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).read(it).patterns },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -185,6 +187,9 @@ class ThreadSession(
 
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
+
+  /** The agent session the project's rules last went to, and the words that went: sent again to another session, or when they changed. */
+  @Volatile private var rulesSentOn: Pair<AgentConnection, String>? = null
 
   /**
    * The folder the agent of the open connection was started in; null without a connection. An agent that was let
@@ -235,6 +240,8 @@ class ThreadSession(
    */
   private class OpenPermission(
     val requestId: String, val request: PermissionRequest, val turn: Long, val content: j3.threads.RequestContent, val revision: Int = 0,
+    /** What the project's rules and j3's allow rules said of the request when it came: a mode that changes later is judged with it. */
+    val verdict: j3.permissions.rules.RuleVerdict = j3.permissions.rules.RuleVerdict.None,
   )
 
   /** Open permission requests of the running turn, by transcript key. */
@@ -911,12 +918,16 @@ class ThreadSession(
       // the first message; again with the first message after its context was summarised or its session began
       // anew. The path only: j3 never sends what is in them, and never writes in them again.
       val notes = notesNote(text, anew = !hadConnection && !first)
+      // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
+      // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
+      val rules = if (text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
+      val preface = rules?.let { j3.permissions.rules.rulesPreface(it) }?.takeIf { words -> rulesSentOn.let { it == null || it.first !== connection || it.second != words } }
       val outgoing = Message(
-        j3.threads.withNotes(notes?.text, when {
+        j3.permissions.rules.withRules(preface, j3.threads.withNotes(notes?.text, when {
           continued != null -> withHandoff(continued, told)
           handsOver -> withHandoff(handoffText(visibleItems(before)), told)
           else -> told
-        }),
+        })),
         message.attachments,
       )
       // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
@@ -946,6 +957,13 @@ class ThreadSession(
       catch (e: CancellationException) { throw e }
       catch (_: Exception) {}
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
+      if (preface != null && rules != null) {
+        rulesSentOn = connection to preface
+        // The line under the message says the rules went with it.
+        (store.transcript(threadId).firstOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { sent ->
+          store.append(threadId, sent.copy(rulesSent = j3.permissions.rules.SentRules(rules.never, rules.ask)))
+        }
+      }
       if (notes != null) try {
         store.update(threadId) { it.copy(notesTold = true, notesDue = null) }
         notes.said?.let { store.append(threadId, reducer.notice(it, isError = false)) }
@@ -1553,23 +1571,54 @@ class ThreadSession(
       else -> claimed ?: announced ?: "other"
     }
     val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), item.choices)
+    // The command as the request names it, else as its tool call was announced. Matched against the rules of the
+    // project's own j3.json, read now, and j3's allow rules for the project (ruling 4: never a worktree's copy).
+    val command = j3.permissions.rules.requestCommand(event.command, tool?.command)
+    val verdict = rulesVerdict(thread, kind, command)
     @Suppress("NAME_SHADOWING") val item = item.copy(
       kind = request.toolKind, paths = request.paths, kindMismatch = announced != null && claimed != null && announced != claimed,
+      command = command,
     )
     // A request about a tool call nobody announced can be anything, a plan review included: the agent may say what
-    // it is only afterwards. No mode answers it; it is for the user.
-    val decision = if (tool == null) PermissionDecision.Ask else decide(thread.permissionMode, request, thread.workDir, notesPaths())
+    // it is only afterwards. No mode answers it; it is for the user. A project's `never` still refuses it.
+    val ruled = j3.permissions.rules.decideWithRules(thread.permissionMode, request, thread.projectPath, verdict, notesPaths(), thread.workDir)
+    val decision = if (tool == null && ruled !is j3.permissions.rules.RuleDecision.Refuse) j3.permissions.rules.RuleDecision.Ask else ruled
+    // The rule that made this happen, kept with the request; counted once it did.
+    val mark = when {
+      decision is j3.permissions.rules.RuleDecision.Refuse -> j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.NEVER, decision.rule)
+      decision is j3.permissions.rules.RuleDecision.Answer && verdict is j3.permissions.rules.RuleVerdict.Allow -> j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.ALLOW, verdict.rule)
+      decision is j3.permissions.rules.RuleDecision.Ask && verdict is j3.permissions.rules.RuleVerdict.Ask -> j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.ASK, verdict.rule)
+      else -> null
+    }
     when (decision) {
-      is PermissionDecision.Answer -> answerGate.withLock {
+      is j3.permissions.rules.RuleDecision.Refuse -> answerGate.withLock {
+        // The project's rule is the user's word given beforehand: answered with the agent's one-time refusal, or
+        // ended as a request nobody answered when it offers none. Also after a Stop: a refusal approves nothing.
+        val delivered = try { connection.deliverPermission(event.requestId, decision.choiceId) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+        val nth = 1 + store.transcript(threadId).count { it is TranscriptItem.Permission && it.rule?.kind == j3.permissions.rules.RuleKind.NEVER && it.rule.pattern == decision.rule }
+        store.append(threadId, item.copy(
+          chosenId = decision.choiceId.takeIf { delivered }, resolved = true, automatic = delivered, mode = thread.permissionMode.takeIf { delivered },
+          rule = mark!!.copy(nth = nth),
+        ))
+        store.append(threadId, TranscriptItem.Notice(
+          "${item.key}-refused", j3.permissions.rules.refusedNotice(decision.rule), isError = true, opens = rulesFileOf(thread.projectPath),
+        ))
+        j3.permissions.rules.ruleCounters.fired(thread.projectPath, decision.rule)
+      }
+      is j3.permissions.rules.RuleDecision.Answer -> answerGate.withLock {
         // In one step with a Stop, like an answer of the user's: after a Stop nothing is approved for them, and
         // an approval is recorded only when the agent's request was still waiting for it.
         val delivered = !stopRequested && connection.deliverPermission(event.requestId, decision.choiceId)
         store.append(threadId, item.copy(
           chosenId = decision.choiceId.takeIf { delivered }, resolved = true, automatic = delivered, mode = thread.permissionMode.takeIf { delivered },
+          rule = mark.takeIf { delivered },
         ))
+        if (delivered && mark != null) j3.permissions.rules.ruleCounters.fired(thread.projectPath, mark.pattern)
       }
       // In one step with a Stop, like an answer: a request that comes after it is never waited on.
-      PermissionDecision.Ask -> answerGate.withLock {
+      j3.permissions.rules.RuleDecision.Ask -> answerGate.withLock {
+        @Suppress("NAME_SHADOWING") val item = item.copy(rule = mark)
+        if (mark != null) j3.permissions.rules.ruleCounters.fired(thread.projectPath, mark.pattern)
         if (stopRequested) {
           // Shown as dismissed. The agent hears of it through the cancel of its turn.
           store.append(threadId, item.copy(resolved = true))
@@ -1579,7 +1628,7 @@ class ThreadSession(
         // One step with a change of the tool call ([requestChanged]): the content is read as the request is written.
         synchronized(transcriptOrder) {
           val now = store.transcript(threadId).firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
-          openPermissions[item.key] = OpenPermission(event.requestId, request, turn, j3.threads.requestContent(item, now))
+          openPermissions[item.key] = OpenPermission(event.requestId, request, turn, j3.threads.requestContent(item, now), verdict = verdict)
           store.append(threadId, item)
         }
         store.flush(threadId)
@@ -1807,8 +1856,11 @@ class ThreadSession(
         if (revision == open.revision) continue
         val request = open.request.copy(toolKind = kind, paths = paths)
         // Replaced only when it is still this one: a request that was taken for an answer in this moment is not put back.
-        if (openPermissions.replace(key, open, OpenPermission(open.requestId, request, open.turn, content, revision))) {
-          store.append(threadId, after.copy(revision = revision))
+        // A command that changed under its request was judged by no rule: it stays the user's, whatever the mode.
+        val command = j3.permissions.rules.requestCommand(shown.command, tool.command)
+        val verdict = if (command == shown.command) open.verdict else j3.permissions.rules.RuleVerdict.Ask("")
+        if (openPermissions.replace(key, open, OpenPermission(open.requestId, request, open.turn, content, revision, verdict))) {
+          store.append(threadId, after.copy(revision = revision, command = command))
         }
       }
     }
@@ -2187,7 +2239,9 @@ class ThreadSession(
         val items = store.transcript(threadId)
         val tool = (items.firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { shown -> items.firstOrNull { it.key == shown.toolCallKey } as? TranscriptItem.ToolCall }
         if (tool == null || isPlanReview(tool.kind) || isPlanReview(open.request.toolKind)) return@synchronized null
-        val decision = decide(mode, open.request, thread.workDir, notesPaths()) as? PermissionDecision.Answer ?: return@synchronized null
+        // The rules said their word when the request came: a request a rule asks stays asked whatever the mode.
+        val decision = j3.permissions.rules.decideWithRules(mode, open.request, thread.projectPath, open.verdict, notesPaths(), thread.workDir) as? j3.permissions.rules.RuleDecision.Answer
+                       ?: return@synchronized null
         if (openPermissions.remove(key) == null) null else open to decision.choiceId
       } ?: continue
       var delivered = false
@@ -2341,6 +2395,19 @@ class ThreadSession(
   }
 
   /** The files outside its folder that the thread's agent may write as it writes the folder: its notes. Names a path; reads nothing. */
+  /**
+   * What the rules of the thread's project and j3's allow rules for it say of a request of [kind] for [command]. Both
+   * files are read now: a rule changed since the last request counts. Reads files: never on the UI thread.
+   */
+  private fun rulesVerdict(thread: j3.threads.J3Thread, kind: String, command: String?): j3.permissions.rules.RuleVerdict {
+    val rules = projectRulesOf(thread.projectPath)
+    val allow = if (kind.equals("execute", ignoreCase = true)) allowRulesOf(thread.projectPath) else emptyList()
+    return j3.permissions.rules.ruleVerdict(kind, command, rules, allow, System.getProperty("user.home"))
+  }
+
+  /** The project's rules file, for `Open j3.json`. */
+  private fun rulesFileOf(projectPath: String): String? = try { Path.of(projectPath, "j3.json").toString() } catch (_: Exception) { null }
+
   private fun notesPaths(): List<String> = if (!keepsNotes) emptyList() else try { listOf(store.notesFile(threadId).toString()) } catch (_: Exception) { emptyList() }
 
   /** [notesPaths], for a test. */

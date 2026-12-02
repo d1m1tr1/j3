@@ -1498,6 +1498,20 @@ class ChatViewModel(
     // Null, and nothing answered, while the thread could not be read: the card may not be the request as it is.
     if (!_state.value.takesAnswers) null else j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision)
 
+  /**
+   * `Always for <command>`: keeps j3's allow rule [pattern] for the thread's project in j3's home, then approves this
+   * request once ([choiceId]). A rule that could not be kept is said in the thread; the request is approved all the same.
+   */
+  fun answerAlways(permissionKey: String, pattern: String, choiceId: String, seenRevision: Int): Job? {
+    if (!_state.value.takesAnswers) return null
+    val project = store.get(threadId)?.projectPath ?: return null
+    return scope.launch {
+      val problem = withContext(Dispatchers.IO) { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(project, pattern) }
+      if (problem != null) store.append(threadId, TranscriptItem.Notice("allow-${System.nanoTime()}", problem, isError = true))
+      j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision).join()
+    }
+  }
+
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
   fun continueAtReset(): Boolean {
     // Not while the thread could not be read: the note may be about a limit that is no longer so.

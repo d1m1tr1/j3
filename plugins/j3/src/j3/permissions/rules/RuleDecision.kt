@@ -58,10 +58,16 @@ private fun namesRulesFile(request: PermissionRequest, projectPath: String): Boo
  * request that names `j3.json` is the user's; a `never` refuses; an `ask` asks; j3's allow rule approves with the
  * one-time choice, except in Plan, where the agent is to change nothing; then the permission mode ([decide]).
  * j3 never picks an answer that lasts ("always allow", "always reject").
+ *
+ * [projectPath] is the project whose `j3.json` holds the rules. The mode judges files against [workDir], the folder
+ * the thread works in (a worktree, or the project itself), with the thread's own files [alsoFiles] as [decide] has them.
  */
-fun decideWithRules(mode: PermissionMode, request: PermissionRequest, projectPath: String, verdict: RuleVerdict = RuleVerdict.None): RuleDecision {
+fun decideWithRules(
+  mode: PermissionMode, request: PermissionRequest, projectPath: String, verdict: RuleVerdict = RuleVerdict.None,
+  alsoFiles: List<String> = emptyList(), workDir: String = projectPath,
+): RuleDecision {
   if (isPlanReview(request.toolKind)) return RuleDecision.Ask
-  if (namesRulesFile(request, projectPath)) return RuleDecision.Ask
+  if (namesRulesFile(request, projectPath) || (workDir != projectPath && namesRulesFile(request, workDir))) return RuleDecision.Ask
   return when (verdict) {
     is RuleVerdict.Never -> RuleDecision.Refuse(request.choices.firstOrNull { !it.allows && it.once }?.id, verdict.rule)
     is RuleVerdict.Ask -> RuleDecision.Ask
@@ -69,7 +75,7 @@ fun decideWithRules(mode: PermissionMode, request: PermissionRequest, projectPat
       val approve = request.choices.firstOrNull { it.allows && it.once }
       if (mode == PermissionMode.PLAN || approve == null) RuleDecision.Ask else RuleDecision.Answer(approve.id)
     }
-    RuleVerdict.None -> when (val byMode = decide(mode, request, projectPath)) {
+    RuleVerdict.None -> when (val byMode = decide(mode, request, workDir, alsoFiles)) {
       PermissionDecision.Ask -> RuleDecision.Ask
       is PermissionDecision.Answer -> RuleDecision.Answer(byMode.choiceId)
     }

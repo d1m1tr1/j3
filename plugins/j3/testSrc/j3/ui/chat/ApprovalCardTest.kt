@@ -370,4 +370,29 @@ class ApprovalCardTest {
     assertEquals(300L, enterQuietMs(now = 10_000, seenSince = 2_000, quietSince = 9_700))
     assertEquals(-1L, enterQuietMs(now = 10_000, seenSince = null, quietSince = 2_000))
   }
+
+  private fun command(command: String, rule: j3.permissions.rules.RuleMark? = null, vararg choices: PermissionChoice = arrayOf(allow, reject)) =
+    TranscriptItem.Permission("p1", "t1-tool-1", command, choices.toList(), kind = "execute", command = command, rule = rule)
+
+  @Test
+  fun `a command j3 offers a rule for has the button that keeps it, after the one-time allow`() {
+    val card = approvalCard(command("./gradlew test --tests ComposerPasteTest"), tool("execute", "./gradlew test --tests ComposerPasteTest"), PermissionMode.SUPERVISED)
+    assertEquals(j3.permissions.rules.AlwaysRule("gradlew test*", "gradlew test"), card.always)
+    assertEquals(listOf("allow", ALWAYS_RULE_BUTTON, "reject"), card.buttons.map { it.id })
+    val button = card.buttons[1]
+    assertEquals("Always for gradlew test", button.label)
+    assertEquals("Approve, and stop asking for gradlew test in this project", button.tip)
+    assertEquals(null, card.ruleNote)
+  }
+
+  @Test
+  fun `no such button for a card a rule asked, for a command j3 offers no rule for, or without a one-time allow`() {
+    val asked = approvalCard(command("./gradlew test", j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.ASK, "gradlew*")), tool("execute", "./gradlew test"), PermissionMode.FULL_ACCESS)
+    assertEquals(null, asked.always)
+    assertEquals("Asked because of this project's rule `gradlew*` (j3.json), whatever the mode.", asked.ruleNote)
+    assertEquals(null, approvalCard(command("git push origin x"), tool("execute", "git push origin x"), PermissionMode.SUPERVISED).always)
+    assertEquals(null, approvalCard(command("ls -la", null, always, reject), tool("execute", "ls -la"), PermissionMode.SUPERVISED).always)
+    // Answered: nothing to press.
+    assertEquals(null, approvalCard(command("ls -la").copy(resolved = true, chosenId = "allow"), tool("execute", "ls -la"), PermissionMode.SUPERVISED).always)
+  }
 }
