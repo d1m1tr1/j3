@@ -142,6 +142,18 @@ internal fun pushPlan(workDir: String, branch: String, environment: Map<String, 
   }
 }
 
+/**
+ * `owner/name` of the repository on github.com that `origin` of [workDir] pushes to: the one a pull request goes to
+ * (ruling 13). Null when there is no such remote, it pushes to more than one place, its address holds a secret, or
+ * it is not on github.com. Reading only; runs git: not for the UI thread.
+ */
+internal fun originSlug(workDir: String, environment: Map<String, String> = emptyMap()): String? = try {
+  pushAddresses(workDir, environment)?.singleOrNull()?.takeIf { secretIn(it) == null }?.let { j3.pulls.repoSlug(it) }
+}
+catch (_: GitUnavailable) {
+  null
+}
+
 /** Every address a push to `origin` goes to, as git has them; null when there is no such remote. */
 private fun pushAddresses(workDir: String, environment: Map<String, String>): List<String>? {
   val urls = runGit(workDir, "remote", "get-url", "--push", "--all", "origin", extraEnvironment = environment)

@@ -212,6 +212,7 @@ internal class DevCommands : ProjectActivity {
           "dev-clean" -> devClean(project)
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
           "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
+          "p11-pulls" -> LOG.info("j3 dev p11-pulls: " + p11Pulls(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
@@ -6208,6 +6209,111 @@ internal class DevCommands : ProjectActivity {
     val notice = store.transcript(asker.id).filterIsInstance<TranscriptItem.Notice>().firstOrNull { it.key.startsWith("gone-") }?.text
     return "notice=$notice askedGone=${store.get(asked.id) == null} promptsSent=${sent.size} picture=dev-tab-p11-gone.png"
   }
+
+  /**
+   * A stand-in for `gh` in the dev home, `<home>/fake-gh/gh`: it writes each call's arguments to `calls.txt` beside
+   * it and answers only reads — `--version`, `pr list` (the rows of `list.json`, none with `--author`) — with
+   * `signedout` there it answers as a gh that is not signed in; anything else is refused. It reaches no network.
+   * It prints a line naming an account on its error stream, which must never be seen anywhere.
+   */
+  private fun fakeGh(rows: String): java.nio.file.Path {
+    val folder = J3Paths.home().resolve("fake-gh")
+    Files.createDirectories(folder)
+    Files.writeString(folder.resolve("list.json"), rows)
+    Files.deleteIfExists(folder.resolve("signedout"))
+    Files.deleteIfExists(folder.resolve("calls.txt"))
+    val gh = folder.resolve("gh")
+    Files.writeString(gh, """
+      |#!/bin/sh
+      |d=${'$'}(/usr/bin/dirname "${'$'}0")
+      |printf '%s\n' "${'$'}*" >> "${'$'}d/calls.txt"
+      |echo "Logged in to github.com account MARKERP11" >&2
+      |if [ "${'$'}1" = "--version" ]; then echo "gh version 2.62.0 (stand-in)"; exit 0; fi
+      |if [ -f "${'$'}d/signedout" ]; then echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; fi
+      |if [ "${'$'}1" = "pr" ] && [ "${'$'}2" = "list" ]; then
+      |  case "${'$'}*" in *--author*) echo '[]';; *) /bin/cat "${'$'}d/list.json";; esac
+      |  exit 0
+      |fi
+      |echo "stand-in gh: only reads" >&2
+      |exit 1
+      |""".trimMargin())
+    gh.toFile().setExecutable(true, true)
+    return gh
+  }
+
+  /**
+   * `p11-pulls` (phase 11, 4, board `Pulls` 1 to 3): the Pull requests window on the dev repository, whose `origin`
+   * names a repository on github.com that is never reached: `gh` is the stand-in of [fakeGh], set before `origin` is.
+   * Pictures: the open pull requests (`p11-pulls-open.png`), `Mine` with none (`p11-pulls-mine.png`), a gh that is
+   * not signed in (`p11-pulls-signin.png`), no gh at all (`p11-pulls-nogh.png`). The line says what the window
+   * showed each time, every call the stand-in got, and whether the account line of its error stream showed anywhere.
+   */
+  private suspend fun p11Pulls(project: Project): String {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    val pulls = project.service<j3.pulls.PullsService>()
+    val now = java.time.Instant.now()
+    fun at(minutesAgo: Long) = now.minusSeconds(minutesAgo * 60).toString()
+    val slug = "you/sintick-platform"
+    fun row(n: Int, title: String, head: String, draft: Boolean, ago: Long) =
+      """{"number":$n,"title":"$title","state":"OPEN","isDraft":$draft,"headRefName":"$head","baseRefName":"main","url":"https://github.com/$slug/pull/$n","updatedAt":"${at(ago)}"}"""
+    val gh = withContext(Dispatchers.IO) {
+      fakeGh("[" + listOf(row(45, "Fix paste into composer", "j3/paste-fix", true, 120), row(44, "Tidy routes", "j3/routes", false, 24 * 60), row(40, "Bump the test runner", "deps/runner", false, 3 * 24 * 60)).joinToString(",") + "]")
+    }
+    // The stand-in first: from here on no gh but it is asked, whatever the window does.
+    if (!pulls.useForDev(gh)) return "the stand-in was refused, nothing was done"
+    withContext(Dispatchers.IO) {
+      ProcessBuilder("git", "remote", "add", "origin", "https://github.com/$slug.git").directory(java.io.File(repository)).start().waitFor()
+    }
+    val thread = p7lThread(project, "Fix paste into composer")
+    ThreadSessions.getInstance().store.update(thread.id) { it.copy(branch = "j3/paste-fix") }
+    delay(1500)
+    val window = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("j3.Pulls") } ?: return "no Pull requests window"
+    suspend fun shown(after: Long): j3.pulls.PullsView {
+      val until = System.currentTimeMillis() + 10_000
+      while (System.currentTimeMillis() < until && (pulls.shownCount.value <= after || pulls.view.value is j3.pulls.PullsView.Waiting)) delay(100)
+      delay(800)
+      return pulls.view.value
+    }
+    fun said(view: j3.pulls.PullsView) = when (view) {
+      is j3.pulls.PullsView.Shown -> "rows=${view.rows.map { "#${it.number} ${it.chip} ${it.line}" + (if (it.threadId != null) " ·thread" else "") }}"
+      is j3.pulls.PullsView.Failed -> "\"${view.sentence}\" compare=${view.compare != null}"
+      j3.pulls.PullsView.Waiting -> "waiting"
+    }
+    suspend fun draw(name: String) = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { window.component }), name)
+    var count = pulls.shownCount.value
+    withContext(Dispatchers.EDT) { window.show() }
+    val open = shown(count)
+    val openPicture = draw("p11-pulls-open.png")
+    count = pulls.shownCount.value
+    pulls.mine.value = true
+    val mine = shown(count)
+    val minePicture = draw("p11-pulls-mine.png")
+    // Not signed in: the stand-in says so; read again at once, as after a minute.
+    withContext(Dispatchers.IO) { Files.writeString(gh.resolveSibling("signedout"), "") }
+    pulls.useForDev(gh)
+    pulls.mine.value = false
+    count = pulls.shownCount.value
+    pulls.show(pulls.folder, { emptyMap() })
+    val signedOut = shown(count)
+    val signInPicture = draw("p11-pulls-signin.png")
+    // No gh at all: a PATH of a folder that holds none.
+    val empty = withContext(Dispatchers.IO) { Files.createDirectories(J3Paths.home().resolve("no-gh")).resolve("gh") }
+    pulls.useForDev(empty)
+    count = pulls.shownCount.value
+    pulls.show(pulls.folder, { emptyMap() })
+    val noGh = shown(count)
+    val noGhPicture = draw("p11-pulls-nogh.png")
+    withContext(Dispatchers.EDT) { window.hide() }
+    val calls = withContext(Dispatchers.IO) { gh.resolveSibling("calls.txt").takeIf { Files.exists(it) }?.let { Files.readAllLines(it) }.orEmpty() }
+    val writes = calls.count { call -> listOf("create", "comment", "merge", "close", "edit", "review", "api", "auth").any { " $it" in " $call" } }
+    val marker = listOf(view(open), view(mine), view(signedOut), view(noGh)).any { "MARKERP11" in it }
+    return "open[${said(open)}] mine[${said(mine)}] signedOut[${said(signedOut)}] noGh[${said(noGh)}] calls=$calls writeCalls=$writes markerShown=$marker " +
+           "pictures=$openPicture,$minePicture,$signInPicture,$noGhPicture"
+  }
+
+  private fun view(view: j3.pulls.PullsView): String = view.toString()
 
   /** The picture [file] of the dev home, under the name [name]; `none` stays `none`. */
   private suspend fun renamed(file: String, name: String): String = withContext(Dispatchers.IO) {

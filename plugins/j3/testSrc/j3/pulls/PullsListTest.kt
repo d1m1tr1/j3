@@ -1,0 +1,90 @@
+package j3.pulls
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** The Pull requests window (board `Pulls`, 1 to 3), the pure part. */
+class PullsListTest {
+  private val now = 1_800_000_000_000L
+  private val minute = 60_000L
+  private val slug = "you/sintick-platform"
+
+  private fun pull(number: Int, title: String, head: String, draft: Boolean = false, state: PullState = PullState.OPEN, ago: Long? = 2 * 60 * minute) =
+    Pull(number, title, state, draft, head, "main", "https://github.com/$slug/pull/$number", ago?.let { now - it })
+
+  @Test
+  fun `gh is asked at most once a minute for a project and a choice`() {
+    assertTrue(pullsDue(null, now))
+    assertFalse(pullsDue(now - 59_000, now))
+    assertTrue(pullsDue(now - minute, now))
+    // A clock that went back asks again rather than never.
+    assertTrue(pullsDue(now + 5 * minute, now))
+  }
+
+  @Test
+  fun `the rows as the board draws them`() {
+    val rows = pullRows(
+      listOf(pull(45, "Fix paste into composer", "j3/paste-fix", draft = true), pull(44, "Tidy routes", "j3/routes", ago = 24 * 60 * minute),
+             pull(40, "Bump the test runner", "deps/runner", ago = 3 * 24 * 60 * minute)),
+      branchThreads = mapOf("j3/paste-fix" to "thread-1"), now = now,
+    )
+    assertEquals(listOf("#45", "#44", "#40"), rows.map { "#${it.number}" })
+    assertEquals(listOf("draft", "open", "open"), rows.map { it.chip })
+    assertEquals(listOf(PullTone.DRAFT, PullTone.OPEN, PullTone.OPEN), rows.map { it.tone })
+    assertEquals(listOf("j3/paste-fix → main · 2h", "j3/routes → main · 1d", "deps/runner → main · 3d"), rows.map { it.line })
+    assertEquals(listOf("thread-1", null, null), rows.map { it.threadId })
+    assertEquals("https://github.com/$slug/pull/45", rows[0].url)
+    // Merged and closed have their own words and tones; a time that is not known says none.
+    val other = pullRows(listOf(pull(41, "a", "x", state = PullState.MERGED, ago = null), pull(12, "b", "y", state = PullState.CLOSED, ago = 30_000)), emptyMap(), now)
+    assertEquals(listOf("merged" to PullTone.MERGED, "closed" to PullTone.CLOSED), other.map { it.chip to it.tone })
+    assertEquals(listOf("x → main", "y → main · now"), other.map { it.line })
+  }
+
+  @Test
+  fun `a title or a branch of any shape stays one line`() {
+    val row = pullRows(listOf(pull(1, "a\nb" + "x".repeat(2_000), "j3/a‮b")), emptyMap(), now)[0]
+    assertTrue(row.title.none { it.isISOControl() } && row.title.length <= 300, row.title)
+    assertTrue(row.line.none { it.isISOControl() || it == '‮' }, row.line)
+  }
+
+  @Test
+  fun `the line under the head, the empty words and the window with no project`() {
+    assertEquals("$slug · read just now", pullsHeader(slug, now - 10_000, now))
+    assertEquals("$slug · read 2m ago", pullsHeader(slug, now - 2 * minute, now))
+    assertEquals("$slug · read 1h ago", pullsHeader(slug, now - 61 * minute, now))
+    assertEquals("No open pull requests in $slug.", pullsEmpty(slug, mine = false))
+    assertEquals("None of the open pull requests are yours.", pullsEmpty(slug, mine = true))
+    assertEquals("Open a thread or pick a project to see its pull requests.", PULLS_NO_PROJECT)
+  }
+
+  @Test
+  fun `what gh said becomes the window's view`() {
+    val json = """[{"number":45,"title":"Fix paste","state":"OPEN","isDraft":true,"headRefName":"j3/paste-fix","baseRefName":"main","url":"https://github.com/$slug/pull/45","updatedAt":"2027-01-15T08:00:00Z"}]"""
+    val shown = pullsView(slug, GhResult.Done(json), mine = false, branchThreads = emptyMap(), now = now) as PullsView.Shown
+    assertEquals(listOf(45), shown.rows.map { it.number })
+    assertEquals(now, shown.readAt)
+    val problem = pullsView(slug, GhResult.Problem(GhProblem.NotSignedIn), mine = false, branchThreads = emptyMap(), now = now) as PullsView.Failed
+    assertEquals("gh is not signed in.", problem.sentence)
+    assertEquals(GhProblem.NotSignedIn, problem.problem)
+    // What gh printed that is no list of pull requests is said as one plain sentence, never shown.
+    val unread = pullsView(slug, GhResult.Done("{\"oops\":1}"), mine = false, branchThreads = emptyMap(), now = now) as PullsView.Failed
+    assertEquals(GH_UNREAD, unread.sentence)
+    // No repository on github.com: gh is not asked.
+    assertEquals(PullsView.Failed(ghSentence(GhProblem.NotThisRepository), GhProblem.NotThisRepository), pullsView(null, null, false, emptyMap(), now))
+    assertNull((pullsView(slug, GhResult.Done("[]"), mine = true, branchThreads = emptyMap(), now = now) as PullsView.Shown).rows.firstOrNull())
+  }
+
+  @Test
+  fun `with no gh the window offers the compare page of the repository, of the branch in front where there is one`() {
+    val none = pullsView(slug, GhResult.Problem(GhProblem.NotInstalled), mine = false, branchThreads = emptyMap(), now = now) as PullsView.Failed
+    assertEquals("gh is not installed. Pull requests open on the compare page instead.", none.sentence)
+    assertEquals("https://github.com/$slug/compare", none.compare)
+    val onBranch = pullsView(slug, GhResult.Problem(GhProblem.NotInstalled), mine = false, branchThreads = emptyMap(), now = now, branch = "j3/paste-fix") as PullsView.Failed
+    assertEquals("https://github.com/$slug/compare/j3/paste-fix?expand=1", onBranch.compare)
+    // Any other problem offers no page.
+    assertNull((pullsView(slug, GhResult.Problem(GhProblem.Network), false, emptyMap(), now, branch = "x") as PullsView.Failed).compare)
+  }
+}
