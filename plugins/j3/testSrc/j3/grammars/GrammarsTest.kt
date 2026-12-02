@@ -133,6 +133,80 @@ class GrammarsTest {
     }
   }
 
+  private fun names(folder: Path): Set<String> = Files.list(folder).use { l -> l.map { it.fileName.toString() }.toList().toSet() }
+
+  /** A link at [link] to [target], or the test is skipped where links cannot be made (Windows without the right). */
+  private fun linkOrSkip(link: Path, target: Path) {
+    val made = try { Files.createSymbolicLink(link, target); true } catch (_: java.io.IOException) { false } catch (_: UnsupportedOperationException) { false }
+    org.junit.jupiter.api.Assumptions.assumeTrue(made, "links cannot be made here")
+  }
+
+  @Test
+  fun `once the folder of this index is whole, the folders of older ones are removed, and nothing else`(@TempDir root: Path) {
+    val bytes = "{}".toByteArray()
+    val list = listOf(GrammarFile("x/package.json", sha(bytes)))
+    val text = "index".toByteArray()
+    val current = unpackGrammars(root, text, list) { bytes }!!
+    val old = root.resolve("0123456789abcdef")
+    Files.createDirectories(old.resolve("x/syntaxes"))
+    Files.write(old.resolve("x/syntaxes/g.json"), bytes)
+    val older = root.resolve("fedcba9876543210")
+    Files.createDirectories(older)
+    // Not a folder of grammars: a file named as one, a folder of another name, a folder being unpacked.
+    Files.write(root.resolve("aaaaaaaaaaaaaaaa"), bytes)
+    Files.createDirectories(root.resolve("notes"))
+    Files.createDirectories(root.resolve("unpacking-123"))
+    Files.createDirectories(root.resolve("ABCDEF0123456789"))
+
+    assertEquals(setOf(old, older), removeOlderGrammars(root, current).toSet())
+    assertEquals(setOf(current.fileName.toString(), UNPACK_LOCK, "aaaaaaaaaaaaaaaa", "notes", "unpacking-123", "ABCDEF0123456789"), names(root))
+    assertEquals("{}", Files.readString(current.resolve("x/package.json")), "the folder in use is kept whole")
+  }
+
+  @Test
+  fun `older folders are kept while the folder of this index is not whole`(@TempDir root: Path) {
+    val current = root.resolve("1111111111111111")
+    Files.createDirectories(current)
+    val old = root.resolve("2222222222222222")
+    Files.createDirectories(old)
+    assertEquals(emptyList<Path>(), removeOlderGrammars(root, current))
+    assertTrue(Files.isDirectory(old))
+    assertEquals(emptyList<Path>(), removeOlderGrammars(root, root.resolve("3333333333333333")), "a folder that is not there")
+    assertTrue(Files.isDirectory(old))
+  }
+
+  @Test
+  fun `a link is never followed, one named as a folder is kept, one in an old folder goes without what it points at`(@TempDir temp: Path) {
+    val root = temp.resolve("j3-grammars")
+    val outside = temp.resolve("outside")
+    Files.createDirectories(outside.resolve("keep"))
+    Files.write(outside.resolve("keep/file.txt"), "mine".toByteArray())
+    val current = root.resolve("1111111111111111")
+    Files.createDirectories(current)
+    Files.write(current.resolve(UNPACKED_MARK), ByteArray(0))
+    val old = root.resolve("2222222222222222")
+    Files.createDirectories(old)
+    linkOrSkip(old.resolve("away"), outside)
+    linkOrSkip(root.resolve("3333333333333333"), outside)
+
+    assertEquals(listOf(old), removeOlderGrammars(root, current))
+    assertTrue(Files.isSymbolicLink(root.resolve("3333333333333333")), "a link named as a folder is not a folder of grammars")
+    assertEquals("mine", Files.readString(outside.resolve("keep/file.txt")))
+  }
+
+  @Test
+  fun `nothing is removed when the folder of grammars is itself a link`(@TempDir temp: Path) {
+    val real = temp.resolve("real")
+    val current = real.resolve("1111111111111111")
+    Files.createDirectories(current)
+    Files.write(current.resolve(UNPACKED_MARK), ByteArray(0))
+    Files.createDirectories(real.resolve("2222222222222222"))
+    val root = temp.resolve("j3-grammars")
+    linkOrSkip(root, real)
+    assertEquals(emptyList<Path>(), removeOlderGrammars(root, root.resolve("1111111111111111")))
+    assertTrue(Files.isDirectory(real.resolve("2222222222222222")))
+  }
+
   @Test
   fun `a file that differs from its index, or is missing, unpacks nothing`(@TempDir root: Path) {
     val good = "{}".toByteArray()

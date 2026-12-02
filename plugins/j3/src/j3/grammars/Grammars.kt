@@ -102,3 +102,38 @@ private fun deleteFolder(folder: Path) {
     throw e.cause ?: java.io.IOException(e)
   }
 }
+
+/** The name of a folder [unpackGrammars] makes: [unpackedName]'s 16 hex digits. */
+private val UNPACKED_NAME = Regex("[0-9a-f]{16}")
+
+/**
+ * Removes the folders of older grammars from [root], once [current] (a folder in it) is whole, and gives the folders
+ * removed. Only a folder of [root] that is named as [unpackedName] names one, and is no link, is removed; nothing is
+ * removed when [root] is itself a link. A link in a removed folder is removed, never followed. A folder that cannot
+ * be removed is given to [failed] and the rest are still removed. Done under the lock of [unpackGrammars], so a start
+ * that is putting its folder in place is not raced.
+ */
+fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOException) -> Unit = { _, _ -> }): List<Path> {
+  if (current.parent != root || !Files.isRegularFile(current.resolve(UNPACKED_MARK), LinkOption.NOFOLLOW_LINKS)) return emptyList()
+  if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+  val removed = ArrayList<Path>()
+  synchronized(PUBLISHING) {
+    FileChannel.open(root.resolve(UNPACK_LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+      channel.lock().use {
+        val older = Files.list(root).use { paths ->
+          paths.filter { it != current && UNPACKED_NAME.matches(it.fileName.toString()) && Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.toList()
+        }
+        for (folder in older) {
+          try {
+            deleteFolder(folder)
+            removed.add(folder)
+          }
+          catch (e: java.io.IOException) {
+            failed(folder, e)
+          }
+        }
+      }
+    }
+  }
+  return removed
+}
