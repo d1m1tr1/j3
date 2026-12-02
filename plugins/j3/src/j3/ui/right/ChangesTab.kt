@@ -516,7 +516,7 @@ internal class ChangesTab(
   private val pullButton = j3.ui.diff.OutlineButton(j3.pulls.PUSH_AND_CREATE, main = true).apply {
     border = JBUI.Borders.empty(4, 12)
     toolTipText = "Push the branch and open a pull request"
-    addActionListener { thread?.threadId?.let { id -> actions.ship(id, selection) } }
+    addActionListener { thread?.threadId?.let { id -> actions.ship(id, shipSelection()) } }
   }
   private var shownPullUrl: String? = null
   private val pullOpen = com.intellij.ui.components.ActionLink("Open in browser") { shownPullUrl?.takeIf { it.startsWith("https://github.com/") }?.let { actions.browse(it) } }
@@ -557,8 +557,12 @@ internal class ChangesTab(
     pullOpen.isVisible = block.openUrl != null && block.button == null
     pullRead.text = block.readLine.orEmpty()
     pullRead.isVisible = block.readLine != null && block.button == null
-    actions.selectionShown(thread.id, selection)
+    // Only the files of the thread's own folder: a selection of another repository of the place is not the thread's branch.
+    actions.selectionShown(thread.id, shipSelection())
   }
+
+  /** What a press of the sheet commits: the files the list shows of the thread's own folder; none when Commit acts on another repository. */
+  private fun shipSelection(): j3.git.CommitSelection = if (commitRoot == null) selection else j3.git.CommitSelection(emptyList(), emptyList(), null)
 
   /** The Pull request block, for whoever checks the window without looking at it. */
   fun describePull(): String = if (!pullArea.isVisible) "hidden" else
@@ -927,7 +931,16 @@ internal class ChangesTab(
 
   private fun render(thread: ThreadPanelState?, busy: Boolean) {
     renderAll(thread, busy)
-    showPull(thread)
+    // Said after everything else of the window: the files the sheet takes are those the list shows now.
+    try {
+      renderRest(thread)
+    }
+    finally {
+      showPull(thread)
+    }
+  }
+
+  private fun renderRest(thread: ThreadPanelState?) {
     // While the documents of a turn are listed alone there is no Commit: it would take files that are not listed.
     if (!commitShown(filter)) {
       selection = j3.git.CommitSelection(emptyList(), emptyList(), null)

@@ -125,14 +125,19 @@ class PullsService(@Suppress("unused") private val project: Project, private val
    * `<j3 home>/fake-gh/slug` when there is that file ([shipSlug]), for a dev run that pushes to a local bare
    * repository. Outside a dev home that file is never read. Runs git: not for the UI thread.
    */
-  fun slugOf(folder: String): String? = shipSlug(devHome, readDev = {
+  fun slugOf(folder: String): String? = shipSlug(devHome, readDev = ::readDevSlug) { j3.git.originSlug(folder) }
+
+  /** The repository of the very address a push goes to ([slugForPush]); the dev home's file as [slugOf] reads it. */
+  fun slugForAddress(address: String): String? = slugForPush(devHome, ::readDevSlug, address)
+
+  private fun readDevSlug(): String? = run {
     try {
       j3.J3Paths.home().resolve("fake-gh").resolve(DEV_SLUG_FILE).toFile().takeIf { it.isFile && it.length() < 400 }?.readText()
     }
     catch (_: java.io.IOException) {
       null
     }
-  }) { j3.git.originSlug(folder) }
+  }
 
   /**
    * For a dev run only: `gh` is the program [gh] (a stand-in in the dev home), found on a `PATH` of its folder alone,

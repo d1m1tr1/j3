@@ -78,7 +78,13 @@ internal sealed interface ShipView {
   data class Ready(val facts: ShipFacts, val plan: ShipPlan, val sheet: ShipSheet) : ShipView
   data class Running(val facts: ShipFacts, val steps: List<ShipStep>, val done: List<ShipStep>, val commit: String?, val button: String) : ShipView
   data class Ended(val facts: ShipFacts, val end: ShipEnd, val problem: GhProblem?, val title: String, val body: String, val draft: Boolean) : ShipView
+
+  /** The branch could not be read: nothing was done. */
+  data class Failed(val reason: String) : ShipView
 }
+
+const val SHIP_NOT_READ: String = "The branch could not be read. Nothing was done."
+const val SHIP_NO_BRANCH: String = "This thread has no branch of its own to push."
 
 /** The sheet of each thread and its runs: reads off the UI thread, one run at a time per thread. */
 @Service(Service.Level.PROJECT)
@@ -111,17 +117,34 @@ internal class ShipController(private val project: Project, private val scope: C
    * this is a press. Nothing else runs.
    */
   fun open(threadId: String, selection: j3.git.CommitSelection, show: Boolean = true) {
-    if (_views.value[threadId] is ShipView.Running) {
-      if (show) ShipDialog(project, this, threadId).show()
-      return
+    val asked: Long
+    synchronized(this) {
+      if (_views.value[threadId] is ShipView.Running) {
+        if (show) ShipDialog(project, this, threadId).show()
+        return
+      }
+      asked = reads.incrementAndGet()
+      readFor[threadId] = asked
+      put(threadId, ShipView.Reading)
     }
-    put(threadId, ShipView.Reading)
     if (show) ShipDialog(project, this, threadId).show()
     scope.launch(Dispatchers.IO) {
-      val view = try { read(threadId, selection) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
-      if (view == null) put(threadId, null) else put(threadId, view)
+      val view: ShipView = try {
+        read(threadId, selection) ?: ShipView.Failed(SHIP_NO_BRANCH)
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      }
+      catch (_: Exception) {
+        ShipView.Failed(SHIP_NOT_READ)
+      }
+      // Only onto the very reading it was asked for: a run that started meanwhile, or a later reading, wins.
+      synchronized(this@ShipController) { if (readFor[threadId] == asked && _views.value[threadId] == ShipView.Reading) put(threadId, view) }
     }
   }
+
+  private val reads = java.util.concurrent.atomic.AtomicLong()
+  private val readFor = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
   private fun read(threadId: String, selection: j3.git.CommitSelection): ShipView.Ready? {
     val thread = store.get(threadId) ?: return null
@@ -130,7 +153,9 @@ internal class ShipController(private val project: Project, private val scope: C
     val workDir = thread.workDir
     val base = thread.baseBranch ?: DEFAULT_BASE
     val message = project.service<j3.ui.panel.ThreadPanelController>().right.commitDraftOf(threadId).message
-    val slug = pulls.slugOf(workDir)
+    // The push first: the pull request goes to the repository of the very address the push goes to.
+    val push = j3.git.pushPlan(workDir, branch)
+    val slug = (push as? PushPlan.Ready)?.let { pulls.slugForAddress(it.address) }
     var problem: GhProblem? = null
     var pull = thread.pull
     if (slug != null) when (val read = pulls.gh.ofBranch(workDir, slug, branch)) {
@@ -140,37 +165,31 @@ internal class ShipController(private val project: Project, private val scope: C
       }
       is GhResult.Problem -> problem = read.problem
     }
-    val push = j3.git.pushPlan(workDir, branch)
     val ahead = runCatching { j3.git.readBranchState(workDir, thread.baseBranch, thread.baseCommit)?.ahead }.getOrNull()
     val facts = ShipFacts(threadId, thread.title, workDir, branch, base, thread.baseCommit, selection, message, push, slug, pull)
-    val plan = j3.pulls.shipPlan(selection.paths.size, message, ahead, pushed(workDir, branch), pull, problem, slug, push)
+    // j3 pushes before it makes a pull request, every time: a tracking ref says nothing of where j3 pushed.
+    val plan = j3.pulls.shipPlan(selection.paths.size, message, ahead, pushed = false, pull, problem, slug, push)
     return ShipView.Ready(facts, plan, j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base, pull?.takeIf { it.state == PullState.OPEN }))
-  }
-
-  /** Whether the branch's head is where `origin` has it: nothing to push then. */
-  private fun pushed(workDir: String, branch: String): Boolean = try {
-    val head = j3.git.runGit(workDir, "rev-parse", "--verify", "-q", "HEAD")
-    val remote = j3.git.runGit(workDir, "rev-parse", "--verify", "-q", "refs/remotes/origin/$branch")
-    head.ok && remote.ok && head.output.isNotEmpty() && head.output == remote.output
-  }
-  catch (_: Exception) {
-    false
   }
 
   /**
    * The press of the sheet's button for [threadId]: its [steps] run in order, the pull request made with [title],
    * [body] and [draft]. While a run of the thread goes, another press starts nothing.
    */
-  fun run(threadId: String, facts: ShipFacts, steps: List<ShipStep>, button: String, title: String, body: String, draft: Boolean) {
+  fun run(threadId: String, facts: ShipFacts, steps: List<ShipStep>, button: String, title: String, body: String, draft: Boolean, previous: ShipEnd? = null) {
+    val cleanTitle = j3.pulls.shipTitle(title)
     synchronized(this) {
       if (_views.value[threadId] is ShipView.Running) return
+      readFor.remove(threadId)
       put(threadId, ShipView.Running(facts, steps, emptyList(), null, button))
     }
     starts.incrementAndGet()
     scope.launch(Dispatchers.IO) {
       var commit: String? = null
       var problem: GhProblem? = null
-      val end = j3.pulls.runShip(steps, { step ->
+      var ran: ShipEnd? = null
+      try {
+      ran = j3.pulls.runShip(steps, { step ->
         when (step) {
           ShipStep.COMMIT -> when (val made = j3.git.commitFiles(facts.workDir, facts.selection, facts.message, amend = false, base = facts.baseCommit)) {
             is j3.git.CommitResult.Done -> {
@@ -193,8 +212,16 @@ internal class ShipController(private val project: Project, private val scope: C
           }
           ShipStep.CREATE -> {
             val slug = facts.slug
+            // A pull request the branch has already, made by a run whose end was not heard, is not made again.
+            val there = slug?.let { (pulls.gh.ofBranch(facts.workDir, it, facts.branch) as? GhResult.Done)?.let { read -> j3.pulls.parsePulls(read.output, it) } }
+              ?.let { j3.pulls.branchPull(it, facts.branch, System.currentTimeMillis()) }?.takeIf { it.state == PullState.OPEN }
             if (slug == null) StepEnd.Failed(j3.pulls.ghSentence(GhProblem.NotThisRepository))
-            else when (val made = pulls.gh.create(facts.workDir, slug, facts.branch, facts.base, title, draft, body)) {
+            else if (cleanTitle.isEmpty()) StepEnd.Failed("The pull request needs a title.")
+            else if (there != null) {
+              store.setPull(threadId, there, asked = true)
+              StepEnd.Done(number = there.number)
+            }
+            else when (val made = pulls.gh.create(facts.workDir, slug, facts.branch, facts.base, cleanTitle, draft, body)) {
               is GhResult.Done -> {
                 val number = j3.pulls.createdNumber(made.output, slug)
                 if (number != null) store.setPull(threadId, PullRef(number, PullState.OPEN, draft, "https://github.com/$slug/pull/$number", System.currentTimeMillis()), asked = true)
@@ -208,8 +235,13 @@ internal class ShipController(private val project: Project, private val scope: C
           }
         }
       }) { done -> put(threadId, ShipView.Running(facts, steps, done, commit, button)) }
-      put(threadId, ShipView.Ended(facts, end, problem, title, body, draft))
-      project.service<j3.ui.panel.ThreadPanelController>().refresh()
+      }
+      finally {
+        // However the run ended, the sheet says how; a run of what was left says what came before it too.
+        val end = ran ?: ShipEnd(emptyList(), steps.firstOrNull(), j3.pulls.SHIP_STEP_BROKE, null, null, steps)
+        put(threadId, ShipView.Ended(facts, if (previous != null) j3.pulls.continued(previous, end) else end, problem, cleanTitle, body, draft))
+        try { project.service<j3.ui.panel.ThreadPanelController>().refresh() } catch (_: Exception) {}
+      }
     }
   }
 
@@ -248,7 +280,7 @@ internal class ShipDialog(project: Project, private val ship: ShipController, pr
     val views by ship.views.collectAsState()
     Box(Modifier.width(560.dp)) { ShipSheetView(views[threadId], ShipSheetActions(
       close = { close(CANCEL_EXIT_CODE) },
-      run = { facts, steps, button, title, body, draft -> ship.run(threadId, facts, steps, button, title, body, draft) },
+      run = { facts, steps, button, title, body, draft, previous -> ship.run(threadId, facts, steps, button, title, body, draft, previous) },
       signIn = { folder -> ship.signIn(folder) },
     )) }
   }.apply { preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(580), com.intellij.util.ui.JBUI.scale(380)) }
@@ -265,7 +297,7 @@ internal class ShipDialog(project: Project, private val ship: ShipController, pr
 /** What the sheet's buttons do. */
 internal class ShipSheetActions(
   val close: () -> Unit = {},
-  val run: (facts: ShipFacts, steps: List<ShipStep>, button: String, title: String, body: String, draft: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+  val run: (facts: ShipFacts, steps: List<ShipStep>, button: String, title: String, body: String, draft: Boolean, previous: ShipEnd?) -> Unit = { _, _, _, _, _, _, _ -> },
   val signIn: (folder: String) -> Unit = {},
 )
 
@@ -285,6 +317,10 @@ internal fun ShipSheetView(view: ShipView?, actions: ShipSheetActions) {
         Row(Modifier.fillMaxWidth()) { Box(Modifier.weight(1f)); Button(view.button, primary = true, enabled = false) {} }
       }
       is ShipView.Ended -> Ended(view, actions)
+      is ShipView.Failed -> {
+        Text(view.reason, color = shadeColor(J3Palette.red))
+        Row(Modifier.fillMaxWidth()) { Box(Modifier.weight(1f)); Button("Close", primary = false, enabled = true, onClick = actions.close) }
+      }
     }
   }
 }
@@ -294,7 +330,7 @@ private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
   val sheet = view.sheet
   val title = remember(view) { TextFieldState(sheet.title) }
   val body = remember(view) { TextFieldState(sheet.body) }
-  var draft by remember(view) { mutableStateOf(true) }
+  var draft by remember(view) { mutableStateOf(j3.settings.J3SettingsService.getInstance().values.value.pullDrafts) }
   Text(sheet.heading, fontWeight = FontWeight.SemiBold)
   sheet.commitLine?.let { Line("Commit", it) }
   sheet.pushLine?.let { Line("Push", it) }
@@ -311,10 +347,10 @@ private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
     }
     Box(Modifier.weight(1f))
     Button("Cancel", primary = false, enabled = true, onClick = actions.close)
-    val text = title.text.toString().trim()
+    val text = j3.pulls.shipTitle(title.text.toString())
     val ready = sheet.refusal == null && (ShipStep.CREATE !in view.plan.steps || text.isNotEmpty())
     Button(sheet.button, primary = true, enabled = ready) {
-      actions.run(view.facts, view.plan.steps, sheet.button, text, body.text.toString(), draft)
+      actions.run(view.facts, view.plan.steps, sheet.button, text, body.text.toString(), draft, null)
     }
   }
 }
@@ -335,7 +371,7 @@ private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
     if (end.left.isNotEmpty()) {
       val button = j3.pulls.shipButton(end.left)
       // Only the step that is left, with what was written for the pull request.
-      Button(button, primary = true, enabled = true) { actions.run(view.facts, end.left, button, view.title, view.body, view.draft) }
+      Button(button, primary = true, enabled = true) { actions.run(view.facts, end.left, button, view.title, view.body, view.draft, end) }
     }
   }
 }

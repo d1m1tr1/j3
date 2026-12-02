@@ -112,4 +112,38 @@ class ShipSheetTest {
     assertNull(branchPull(listOf(p(41, PullState.OPEN, head = "other")), "j3/x", now))
     assertNull(branchPull(emptyList(), "j3/x", now))
   }
+
+  @Test
+  fun `Codex on 74e9d1aa7a - a step that throws ends the run with a plain sentence, and nothing after it runs`() {
+    val ran = ArrayList<ShipStep>()
+    val end = runShip(listOf(ShipStep.COMMIT, ShipStep.PUSH, ShipStep.CREATE), { step ->
+      ran += step
+      if (step == ShipStep.PUSH) throw IllegalArgumentException("not a title") else StepEnd.Done(commit = "abc1234")
+    }) {}
+    assertEquals(listOf(ShipStep.COMMIT, ShipStep.PUSH), ran)
+    assertEquals(ShipStep.PUSH, end.failed)
+    assertEquals(SHIP_STEP_BROKE, end.reason)
+    assertEquals(listOf(ShipStep.PUSH, ShipStep.CREATE), end.left)
+  }
+
+  @Test
+  fun `Codex on 74e9d1aa7a - a run of what was left says what the earlier run did too`() {
+    val first = ShipEnd(listOf(ShipStep.COMMIT, ShipStep.PUSH), ShipStep.CREATE, "gh is not signed in.", "59819cb", null, listOf(ShipStep.CREATE))
+    val again = ShipEnd(emptyList(), ShipStep.CREATE, "GitHub could not be reached.", null, null, listOf(ShipStep.CREATE))
+    assertEquals("Committed 59819cb. Pushed b. The pull request was not created: GitHub could not be reached.", continued(first, again).sentence("b"))
+    val done = ShipEnd(listOf(ShipStep.CREATE), null, null, null, 46, emptyList())
+    assertEquals("Committed 59819cb. Pushed b. Created pull request #46.", continued(first, done).sentence("b"))
+  }
+
+  @Test
+  fun `Codex on 74e9d1aa7a - the title gh gets is one line of the right length, and the repository is that of the very address pushed to`() {
+    assertEquals("fix: a b", shipTitle("fix:\ta\nb"))
+    assertEquals(300, shipTitle("x".repeat(5_000)).length)
+    assertEquals("", shipTitle(" \t "))
+    assertEquals("you/sintick-platform", slugForPush(devHome = false, readDev = { error("never") }, address = "git@github.com:you/sintick-platform.git"))
+    assertEquals(null, slugForPush(devHome = false, readDev = { "dev/repo" }, address = "/Users/u/.j3-dev/bare.git"))
+    assertEquals("dev/repo", slugForPush(devHome = true, readDev = { "dev/repo" }, address = "/Users/u/.j3-dev/bare.git"))
+    // Always pushed before a pull request is made: what a tracking ref says is not taken for j3's own push.
+    assertEquals(listOf(ShipStep.PUSH, ShipStep.CREATE), shipPlan(0, "", 2, pushed = false, pull = null, gh = null, slug = slug, push = ready).steps)
+  }
 }

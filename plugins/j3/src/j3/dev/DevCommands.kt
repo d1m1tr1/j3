@@ -6373,8 +6373,11 @@ internal class DevCommands : ProjectActivity {
     val gh = withContext(Dispatchers.IO) { fakeGh("[]").also { Files.writeString(it.resolveSibling(j3.pulls.DEV_SLUG_FILE), "$slug\n") } }
     if (!pulls.useForDev(gh)) return "the stand-in was refused, nothing was done"
     val bare = J3Paths.home().resolve("dev-bare.git")
+    // No configuration of the user's or the system's, and no transport but files: no rule can send this git anywhere but the dev home.
     fun git(dir: String, vararg args: String): String = ProcessBuilder(listOf("git", "-c", "user.name=j3 dev", "-c", "user.email=j3-dev@example.invalid", "-c", "commit.gpgsign=false") + args)
-      .directory(java.io.File(dir)).redirectErrorStream(true).start().let { p -> p.inputStream.bufferedReader().readText().trim().also { p.waitFor() } }
+      .directory(java.io.File(dir)).redirectErrorStream(true)
+      .also { it.environment().putAll(mapOf("GIT_CONFIG_GLOBAL" to "/dev/null", "GIT_CONFIG_NOSYSTEM" to "1", "GIT_ALLOW_PROTOCOL" to "file")) }
+      .start().let { p -> p.inputStream.bufferedReader().readText().trim().also { p.waitFor() } }
     withContext(Dispatchers.IO) {
       if (Files.exists(bare)) java.io.File(bare.toString()).deleteRecursively()
       git(J3Paths.home().toString(), "init", "-q", "--bare", bare.toString())
@@ -6433,7 +6436,7 @@ internal class DevCommands : ProjectActivity {
     // Signed in again: Create PR, the one step that is left.
     withContext(Dispatchers.IO) { Files.deleteIfExists(gh.resolveSibling("createfails")) }
     val left = stopped?.end?.left.orEmpty()
-    if (stopped != null) ship.run(thread.id, stopped.facts, left, j3.pulls.shipButton(left), stopped.title, stopped.body, stopped.draft)
+    if (stopped != null) ship.run(thread.id, stopped.facts, left, j3.pulls.shipButton(left), stopped.title, stopped.body, stopped.draft, stopped.end)
     val created = sheet(60_000) as? j3.ui.right.ShipView.Ended
     val createdPicture = drawSheet("p11-ship-created.png")
     closeSheet()

@@ -158,7 +158,17 @@ fun runShip(steps: List<ShipStep>, act: (ShipStep) -> StepEnd, progress: (List<S
   var number: Int? = null
   for ((at, step) in steps.withIndex()) {
     progress(done.toList())
-    when (val end = act(step)) {
+    // A step that throws ends the run as one that failed: nothing after it runs, and the sheet says so.
+    val result = try {
+      act(step)
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      StepEnd.Failed(SHIP_STEP_BROKE)
+    }
+    when (val end = result) {
       is StepEnd.Done -> {
         done += step
         end.commit?.let { commit = it }
@@ -179,3 +189,19 @@ fun branchPull(pulls: List<Pull>, branch: String, now: Long): PullRef? {
   val pull = mine.firstOrNull { it.state == PullState.OPEN } ?: mine.maxByOrNull { it.number } ?: return null
   return PullRef(pull.number, pull.state, pull.draft, pull.url, now)
 }
+
+/** What a step that broke inside j3 says. */
+const val SHIP_STEP_BROKE: String = "j3 could not finish this step. Nothing after it was done."
+
+/** [next], a run of what [previous] left, as one run: what both did, and how the last one ended. */
+fun continued(previous: ShipEnd, next: ShipEnd): ShipEnd =
+  ShipEnd(previous.done + next.done, next.failed, next.reason, next.commit ?: previous.commit, next.number ?: previous.number, next.left)
+
+/** The title as `gh pr create` takes it: one line of at most 300 characters, no control character. Empty: none. */
+fun shipTitle(text: String): String = oneLine(text.take(4_000), 300).trim()
+
+/**
+ * The repository a pull request goes to, of the very address the push goes to ([address]): in a dev home the one
+ * [readDev] names when it names one; else the address's own on github.com. Outside a dev home [readDev] is never called.
+ */
+fun slugForPush(devHome: Boolean, readDev: () -> String?, address: String): String? = shipSlug(devHome, readDev) { repoSlug(address) }
