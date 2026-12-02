@@ -28,7 +28,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
         setViewed = controller::setViewed,
         openDiff = controller::openDiffTab,
         generate = { id, selection, root -> controller.generate(id, selection, root) }, useGenerated = controller::useGenerated, fillGenerated = { id, root, paths -> controller.fillGenerated(id, root, paths) },
-        reviewButton = controller::reviewButton, review = { id, scope, base, files, words -> controller.review(id, scope, base, files, words) }, dismissGenerated = controller::dismissGenerated,
+        reviewButton = { id, files, words, scope -> controller.reviewButton(id, files, words, scope) }, review = { id, scope, base, files, words -> controller.review(id, scope, base, files, words) }, dismissGenerated = controller::dismissGenerated,
       ),
       pushes = controller.pushes.states, commits = controller.commits.states, amends = controller.amends, merges = controller.merges.states,
       generates = controller.generates, agentReady = controller::generateReady,

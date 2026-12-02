@@ -1882,7 +1882,10 @@ class ThreadSession(
     // The user picked a mode after giving this answer: the plan is accepted, and the thread keeps the newer mode.
     // The agent is told that mode after the answer, like any mode a plan answer leaves.
     if (modeRevision != modeSeen) return@withLock ProvisionalMode(modeRevision, thread.permissionMode, thread.modeBeforePlan, kept = true)
-    val mode = when (choice.id) {
+    val mode = when {
+      // A review thread is read-only: an accepted plan goes on asking for everything.
+      thread.reviewOf != null -> PermissionMode.SUPERVISED
+      else -> when (choice.id) {
       in agent.planOptionModes -> agent.planOptionModes.getValue(choice.id)
       // A thread that is not in Plan for j3 (the agent planned in a way of its own, or the user picked another
       // mode a moment ago) goes on in the mode it is in. One that is goes back to the mode it came from.
@@ -1895,6 +1898,7 @@ class ThreadSession(
           "j3 does not know what the answer \"${choice.label}\" lets the agent do, so this thread is in ${PermissionMode.SUPERVISED.label} and asks for everything.", isError = false,
         ))
         PermissionMode.SUPERVISED
+      }
       }
     }
     val revision = ++modeRevision
@@ -2065,6 +2069,8 @@ class ThreadSession(
 
   /** Writes [mode] as the thread's. Gives the writing, null when nothing was written: an agent the user added takes only a mode its session has. */
   private suspend fun writeMode(mode: PermissionMode): Long? = modeLock.withLock {
+    // A review thread is read-only: it plans or asks for everything, and takes no other mode.
+    if (store.get(threadId)?.reviewOf != null && mode != PermissionMode.PLAN && mode != PermissionMode.SUPERVISED) return@withLock null
     // Ahead of a session only a mode is taken back.
     if (agent.learnsModes) {
       val reported = _reportedModes.value
@@ -2431,7 +2437,8 @@ class ThreadSession(
    */
   private fun rulesVerdict(thread: j3.threads.J3Thread, kind: String, command: String?): j3.permissions.rules.RuleVerdict {
     val rules = projectRulesOf(thread.projectPath)
-    val allow = if (kind.equals("execute", ignoreCase = true)) allowRulesOf(thread.projectPath) else emptyList()
+    // A review thread is read-only: j3's allow rules answer nothing in it.
+    val allow = if (kind.equals("execute", ignoreCase = true) && thread.reviewOf == null) allowRulesOf(thread.projectPath) else emptyList()
     val verdict = j3.permissions.rules.ruleVerdict(kind, command, rules, allow, System.getProperty("user.home"))
     // A command that names j3.json is the user's in every project, with rules or none (ruling 4).
     return if (kind.equals("execute", ignoreCase = true) && verdict !is j3.permissions.rules.RuleVerdict.Never && j3.permissions.rules.namesRulesFile(command))

@@ -83,7 +83,7 @@ internal class ChangesTabActions(
   /** Puts the generated message that is offered into the box. */
   val useGenerated: (threadId: String) -> Unit = {},
   /** The Review button for a thread with [files] in the scope said in [scopeWords]. */
-  val reviewButton: (threadId: String, files: Int, scopeWords: String) -> j3.review.ReviewButton = { _, _, _ -> j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING) },
+  val reviewButton: (threadId: String, files: Int, scopeWords: String, scope: ChangeScope) -> j3.review.ReviewButton = { _, _, _, _ -> j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING) },
   /** A press of Review: opens the review that is open, else starts one. */
   val review: (threadId: String, scope: ChangeScope, base: String?, files: Int, scopeWords: String) -> Unit = { _, _, _, _, _ -> },
   /** Puts a generated message into the box when the box is still as it was at the press. */
@@ -291,7 +291,7 @@ internal class ChangesTab(
       return
     }
     val words = scopeLabel(scope, base)
-    val button = actions.reviewButton(threadId, files, words)
+    val button = actions.reviewButton(threadId, files, words, scope)
     reviewButton.isVisible = true
     reviewButton.isEnabled = button.enabled
     reviewButton.text = if (button.tooltip == j3.review.REVIEW_OPEN) j3.review.REVIEW_OPEN else "Review"

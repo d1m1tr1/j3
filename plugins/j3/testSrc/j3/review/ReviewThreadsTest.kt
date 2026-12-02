@@ -9,6 +9,7 @@ import j3.threads.TranscriptItem
 import j3.ui.right.ChangeScope
 import j3.withTempHome
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -82,6 +83,44 @@ class ReviewThreadsTest {
       assertEquals("Review: Fix paste", store.get(made.threadId)?.title)
       assertTrue(store.transcript(made.threadId).any { it is TranscriptItem.AgentMessage && "Composer.kt" in it.text })
     }
+  }
+
+  @Test
+  fun `a review thread stays read-only, no mode but Plan and Supervised is taken, an accepted plan goes on in Supervised, and no allow rule answers in it`() = withTempHome { home ->
+    agentTest { background ->
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.toRealPath().resolve("p"))
+      val reviewed = store.create(project.toString(), "replay", null, "Fix paste")
+      val made = startReview(store, ReviewAsk(reviewed.id, "Fix paste", ChangeScope.UNCOMMITTED, null, 2, project.toString()), AgentDefinitions.replay, "Uncommitted") { _, _ -> }!!
+      val session = j3.sessions.ThreadSession(made.threadId, store, AgentDefinitions.replay, background)
+      session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      session.selectPermissionMode(PermissionMode.AUTO_ACCEPT_EDITS)
+      assertEquals(PermissionMode.PLAN, store.get(made.threadId)?.permissionMode)
+      session.selectPermissionMode(PermissionMode.SUPERVISED)
+      assertEquals(PermissionMode.SUPERVISED, store.get(made.threadId)?.permissionMode)
+      // j3's allow rule does not answer in a review thread.
+      assertNull(j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(project.toString(), "gradlew test*"))
+      val turn = background.launch { session.send("run: ./gradlew test") }
+      val asked = withTimeout(10_000) {
+        var p: TranscriptItem.Permission?
+        do { p = store.transcript(made.threadId).filterIsInstance<TranscriptItem.Permission>().firstOrNull(); if (p == null) delay(20) } while (p == null)
+        p
+      }
+      delay(300)
+      assertNull(store.transcript(made.threadId).filterIsInstance<TranscriptItem.Permission>().single { it.key == asked.key }.chosenId)
+      session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
+  fun `the review of a review, and of the last turn alone, is not offered, and since the start names the commit`() {
+    assertEquals(false, reviewOffered(j3.ui.right.ChangeScope.THIS_TURN, isReview = false).first)
+    assertEquals(false, reviewOffered(j3.ui.right.ChangeScope.UNCOMMITTED, isReview = true).first)
+    assertEquals(true to null, reviewOffered(j3.ui.right.ChangeScope.SINCE_START, isReview = false))
+    val prompt = reviewPromptFor(ReviewAsk("t", "Fix", ChangeScope.SINCE_START, null, 2, "/repo"), startCommit = "abc1234")
+    assertTrue(prompt.endsWith("The thread started at commit abc1234: compare the folder with it."), prompt)
+    assertEquals(reviewPrompt(ReviewAsk("t", "Fix", ChangeScope.UNCOMMITTED, null, 2, "/repo")), reviewPromptFor(ReviewAsk("t", "Fix", ChangeScope.UNCOMMITTED, null, 2, "/repo"), "abc1234"))
   }
 
   @Test

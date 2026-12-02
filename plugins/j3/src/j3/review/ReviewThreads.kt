@@ -41,7 +41,9 @@ private val PRESSES = Any()
  * same folder (no worktree), in [reviewMode], linked to the reviewed thread, and [send] is told to send
  * [reviewPrompt] as its first message. Decided in one step: two presses make one thread.
  */
-fun startReview(store: ThreadStore, ask: ReviewAsk, reviewer: AgentDefinition, scopeWords: String, send: (threadId: String, prompt: String) -> Unit): ReviewStarted? {
+fun startReview(
+  store: ThreadStore, ask: ReviewAsk, reviewer: AgentDefinition, scopeWords: String, startCommit: String? = null, send: (threadId: String, prompt: String) -> Unit,
+): ReviewStarted? {
   val made = synchronized(PRESSES) {
     openReview(store.list(), ask.threadId)?.let { return ReviewStarted(it.id, made = false) }
     store.get(ask.threadId) ?: return null
@@ -52,10 +54,29 @@ fun startReview(store: ThreadStore, ask: ReviewAsk, reviewer: AgentDefinition, s
     )
     store.update(thread.id) { it.copy(reviewOf = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files))) }
   }
-  send(made.id, reviewPrompt(ask))
+  send(made.id, reviewPromptFor(ask, startCommit))
   return ReviewStarted(made.id, made = true)
 }
 
 /** The text `Send findings` puts into the reviewed thread's box: the reviewer's last answer as a quote, from [reviewTitle] at [turn]. Null when there is no answer yet. */
 fun findingsQuote(reviewTitle: String, turn: Int?, items: List<j3.threads.TranscriptItem>): String? =
   j3.talk.lastAnswer(items)?.let { j3.talk.quoteFor(reviewTitle, turn, it) }
+
+const val REVIEW_NOT_OF_REVIEW: String = "A review thread is not reviewed again."
+const val REVIEW_NOT_THIS_TURN: String = "Review compares a commit with the folder. Pick Uncommitted, Since start or the branch."
+
+/** Whether Review is offered for [scope], for a thread that [isReview] or not; else why not. The last turn has no commit to compare with. */
+fun reviewOffered(scope: j3.ui.right.ChangeScope, isReview: Boolean): Pair<Boolean, String?> = when {
+  isReview -> false to REVIEW_NOT_OF_REVIEW
+  scope == j3.ui.right.ChangeScope.THIS_TURN -> false to REVIEW_NOT_THIS_TURN
+  else -> true to null
+}
+
+private val COMMIT_ID = Regex("[0-9a-f]{7,64}")
+
+/** [reviewPrompt], and for the changes since the start the commit the thread started at, when it is a commit's id. */
+fun reviewPromptFor(ask: ReviewAsk, startCommit: String?): String {
+  val prompt = reviewPrompt(ask)
+  val commit = startCommit?.takeIf { ask.scope == j3.ui.right.ChangeScope.SINCE_START && COMMIT_ID.matches(it) } ?: return prompt
+  return "$prompt\nThe thread started at commit $commit: compare the folder with it."
+}
