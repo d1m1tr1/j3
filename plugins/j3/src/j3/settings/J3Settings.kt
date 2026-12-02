@@ -100,6 +100,8 @@ data class SettingsValues(
   val onLimit: OnLimit = OnLimit.PAUSE,
   /** Settings › Plugins may ask the plugin marketplace for its list. Off until the user turns it on: then j3 asks no plugin server. */
   val pluginMarketplace: Boolean = false,
+  /** The agent that reviews on a press of Review; null for Automatic: a ready agent other than the thread's own. */
+  val reviewerAgent: String? = null,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

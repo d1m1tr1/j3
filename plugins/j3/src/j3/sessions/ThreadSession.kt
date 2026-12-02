@@ -826,7 +826,7 @@ class ThreadSession(
         }
         was = it
         it.copy(
-          state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
+          state = ThreadState.WORKING, title = if (first && it.reviewOf == null) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
           subagents = emptyList(), subagentsRan = 0,
           // A new turn is the user acting: what was noted about a limit that ended the last one is over.

@@ -335,12 +335,54 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   /** A generated message the commit area found to go into the box: put in one step with the look at the box, else left offered. */
-  fun fillGenerated(threadId: String) {
+  fun fillGenerated(threadId: String, root: String?, paths: List<String>) {
     val view = _generates.value[threadId] ?: return
     val text = (view.state as? j3.git.GenerateState.Offered)?.text ?: return
-    if (!view.fill) return
+    // Only into the box of the repository and the files it was asked for, as the commit area names them now.
+    if (!view.fill || view.root != root || view.paths != paths) return
     val put = right.putGenerated(threadId, view.boxAtPress, text)
     _generates.update { if (it[threadId] !== view) it else if (put) it - threadId else it + (threadId to view.copy(fill = false)) }
+  }
+
+  /**
+   * The agents that may review a thread of [threadAgent]: found and not known to be signed out. The Replay agent
+   * reviews only a Replay thread, and then it is the only one: no real agent is ever started from a dev thread.
+   */
+  private fun reviewers(threadAgent: String): List<String> {
+    if (threadAgent == j3.agents.AgentDefinitions.replay.id) return listOf(threadAgent)
+    val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
+    return j3.agents.AgentDefinitions.all().map { it.id }.filter { id ->
+      id != j3.agents.AgentDefinitions.replay.id && (checks[id] as? j3.settings.AgentCheck.Known)?.state?.let { it.found && it.signedIn != false } == true
+    }
+  }
+
+  /** The Review button for [threadId] with [files] in the scope the list shows, said in [scopeWords]; and the review that is open, when one is. */
+  fun reviewButton(threadId: String, files: Int, scopeWords: String): j3.review.ReviewButton {
+    val thread = sessions.store.get(threadId) ?: return j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING)
+    val open = j3.review.openReview(sessions.store.list(), threadId)
+    val reviewer = j3.review.reviewerFor(thread.agentId, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(thread.agentId))
+    return j3.review.reviewButton(files, reviewer, reviewer?.let { j3.agents.AgentDefinitions.byId(it)?.name }, scopeWords, open != null)
+  }
+
+  /**
+   * The user pressed Review for [threadId]: the review that is open comes to the front; else a read-only thread of
+   * the reviewer is made in the same folder and sent the review prompt (ruling 11). Only ever on this press.
+   */
+  fun review(threadId: String, scope: j3.ui.right.ChangeScope, base: String?, files: Int, scopeWords: String) {
+    this.scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      val reviewer = j3.review.reviewerFor(thread.agentId, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(thread.agentId))
+        ?.let { j3.agents.AgentDefinitions.byId(it) }
+      val open = j3.review.openReview(sessions.store.list(), threadId)
+      val id = when {
+        open != null -> open.id
+        reviewer == null || files <= 0 -> return@launch
+        else -> j3.review.startReview(sessions.store, j3.review.ReviewAsk(threadId, thread.title, scope, base, files, thread.workDir), reviewer, scopeWords) { made, prompt ->
+          sessions.get(made).start(prompt)
+        }?.threadId ?: return@launch
+      }
+      withContext(Dispatchers.EDT) { if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(id) }
+    }
   }
 
   /** `Use it`: the generated message that is offered takes the box's place, by the user's press. */

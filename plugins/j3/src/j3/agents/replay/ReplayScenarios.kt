@@ -57,7 +57,11 @@ internal sealed interface ReplayStep {
 
 /** Recorded turns. A scenario is picked by the text of the prompt; anything unknown plays [showcase]. */
 internal object ReplayScenarios {
-  fun byPrompt(prompt: String): List<ReplayStep> = if (prompt.trim().startsWith("run: ")) runCommand("run-1", prompt.trim().removePrefix("run: "), message("Done.", 1)) else when (prompt.trim().lowercase()) {
+  fun byPrompt(prompt: String): List<ReplayStep> =
+    if (prompt.trim().startsWith("run: ")) runCommand("run-1", prompt.trim().removePrefix("run: "), message("Done.", 1))
+    // The first message of a review thread: findings in the asked form, made up, and nothing changed.
+    else if (prompt.trim().startsWith("Review ") && "This is a review only." in prompt) message(REVIEW_FINDINGS, 3)
+    else when (prompt.trim().lowercase()) {
     "long" -> long
     "edit-outside" -> editOutside
     "two-asks" -> twoAsks
@@ -94,6 +98,10 @@ internal object ReplayScenarios {
     "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
     else -> showcase
   }
+
+  /** What the Replay agent finds when it is asked to review. */
+  const val REVIEW_FINDINGS = "1. `Composer.kt` line 2: `keepName()` is not defined anywhere. The paste would not compile. Sure.\n" +
+    "2. `ComposerPasteTest.kt` line 1: the test class is empty, so nothing checks the name. Fairly sure."
 
   /** An answer with every construct of markdown that j3 draws, each once. */
   private val MARKDOWN_ALL = """

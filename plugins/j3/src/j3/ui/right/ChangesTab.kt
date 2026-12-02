@@ -82,8 +82,12 @@ internal class ChangesTabActions(
   val generate: (threadId: String, selection: j3.git.CommitSelection, root: String?) -> Unit = { _, _, _ -> },
   /** Puts the generated message that is offered into the box. */
   val useGenerated: (threadId: String) -> Unit = {},
+  /** The Review button for a thread with [files] in the scope said in [scopeWords]. */
+  val reviewButton: (threadId: String, files: Int, scopeWords: String) -> j3.review.ReviewButton = { _, _, _ -> j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING) },
+  /** A press of Review: opens the review that is open, else starts one. */
+  val review: (threadId: String, scope: ChangeScope, base: String?, files: Int, scopeWords: String) -> Unit = { _, _, _, _, _ -> },
   /** Puts a generated message into the box when the box is still as it was at the press. */
-  val fillGenerated: (threadId: String) -> Unit = {},
+  val fillGenerated: (threadId: String, root: String?, paths: List<String>) -> Unit = { _, _, _ -> },
   /** Drops the generated message that is offered, or the reason none came. */
   val dismissGenerated: (threadId: String) -> Unit = {},
   /** Marks a file of a thread as viewed, or takes the mark back. */
@@ -260,10 +264,46 @@ internal class ChangesTab(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val counts = SimpleColoredComponent().apply { isOpaque = false; font = JBUI.Fonts.smallFont() }
   private val branchCount = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  /** What a press of Review asks for: the scope, its base, the files and the scope's words, as the list shows them. */
+  private var reviewAsk: (() -> Unit)? = null
+
+  /** `Review` at the right of the count, as the board `ReviewButton` draws it beside the scope. Only ever a press starts a review. */
+  private val reviewButton = j3.ui.diff.OutlineButton("Review", small = true).apply {
+    border = JBUI.Borders.empty(1, 10)
+    isVisible = false
+    addActionListener { reviewAsk?.invoke() }
+  }
   private val summaryLine = JPanel(BorderLayout()).apply {
     isOpaque = false
     add(counts, BorderLayout.WEST)
-    add(branchCount, BorderLayout.EAST)
+    add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
+      isOpaque = false
+      add(branchCount)
+      add(reviewButton)
+    }, BorderLayout.EAST)
+  }
+
+  /** Draws Review for [threadId] with [files] of [scope] against [base]; hidden for none ([threadId] null). */
+  private fun showReview(threadId: String?, scope: ChangeScope, base: String?, files: Int) {
+    if (threadId == null) {
+      reviewButton.isVisible = false
+      reviewAsk = null
+      return
+    }
+    val words = scopeLabel(scope, base)
+    val button = actions.reviewButton(threadId, files, words)
+    reviewButton.isVisible = true
+    reviewButton.isEnabled = button.enabled
+    reviewButton.text = if (button.tooltip == j3.review.REVIEW_OPEN) j3.review.REVIEW_OPEN else "Review"
+    reviewButton.toolTipText = button.tooltip
+    reviewAsk = { actions.review(threadId, scope, base, files, words) }
+  }
+
+  /** For the dev commands: presses Review when it can be pressed, and says what it says. */
+  fun pressReview(): String {
+    val said = "${reviewButton.text} ${if (reviewButton.isEnabled) "on" else "off"} '${reviewButton.toolTipText}'"
+    if (reviewButton.isVisible && reviewButton.isEnabled) reviewButton.doClick()
+    return said
   }
 
   /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
@@ -374,7 +414,10 @@ internal class ChangesTab(
       GeneratedShow.OFFER, GeneratedShow.FAILED -> view!!
       GeneratedShow.FILL -> {
         // Put into the box in one step with a look at it, after this drawing.
-        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater { actions.fillGenerated(threadId) }
+        // The repository and the files are looked at again when it runs: a change of either meanwhile leaves it offered there.
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+          if (thread?.threadId == threadId) actions.fillGenerated(threadId, commitRoot, selection.paths)
+        }
         GenerateView()
       }
       GeneratedShow.NONE -> view?.takeIf { it.state is j3.git.GenerateState.Running } ?: GenerateView()
@@ -843,6 +886,7 @@ internal class ChangesTab(
       state = null
       fill(emptyList(), null)
       showSummary(null, false)
+      showReview(null, ChangeScope.UNCOMMITTED, null, 0)
       showJunk(null, false)
       showViewed(0, 0)
       note.text = ""
@@ -875,6 +919,7 @@ internal class ChangesTab(
     val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase).let { if (elsewhere) it.copy(selected = choice.selected) else it }
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
+    showReview(now.threadId, scope, now.branchBase, if (changes?.problem == null) state.files.size else 0)
     // A path that another repository lists too is shown once, under that repository.
     val unfiltered = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
     val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn.paths)
@@ -948,6 +993,8 @@ internal class ChangesTab(
    * acts on. Only what is uncommitted is listed: the other scopes are of one tree.
    */
   private fun renderSeveral(now: ThreadPanelState, several: List<j3.changes.RepoChanges>, choice: ChangesChoice, busy: Boolean) {
+    // A review is of one repository's changes: a place of several has no Review.
+    showReview(null, ChangeScope.UNCOMMITTED, null, 0)
     val files = several.flatMap { it.changes?.files.orEmpty() }
     val read = several.all { it.changes != null || it.notRead }
     val count = j3.changes.repoFileCount(several)

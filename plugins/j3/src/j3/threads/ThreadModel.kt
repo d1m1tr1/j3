@@ -131,6 +131,8 @@ data class J3Thread(
   val notesDue: String? = null,
   /** The colour label the user gave the thread: one of [j3.ui.LABELS]; null for none. */
   val label: String? = null,
+  /** For a review thread: the thread it reviews, as it was at the press of Review. Null for any other thread. */
+  val reviewOf: j3.review.ReviewOf? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

@@ -205,6 +205,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   ProvideChatMarkdown {
   Column(Modifier.fillMaxSize()) {
   ThreadBar(state, tab)
+  state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, model, tab.openThread) }
   // One readable column in the middle, however wide the window is.
   Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
@@ -513,6 +514,36 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Cut -> CutView(item, model)
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
     is TranscriptItem.AnswerOffer -> AnswerOfferCard(item, onBack = { model.sendAnswerBack(item.key) }, onDismiss = { model.dismissOffer(item.key) }, notSaved = item.key in model.state.collectAsState().value.offersNotSaved)
+  }
+}
+
+/**
+ * The head of a review thread, as the board `ReviewButton` draws it: a line of 3 in violet at the left, `Review of`
+ * the reviewed thread as a link, what was reviewed, `read-only` and the reviewer; at the right `Send findings to
+ * "<title>"`, or, with that thread gone, a dim line that says so.
+ */
+@Composable
+private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: String, model: ChatViewModel, openThread: (String) -> Unit) {
+  val (lead, rest) = j3.review.reviewHead(review, reviewer)
+  val violet = j3.ui.shadeColor(j3.ui.J3Palette.markVioletText)
+  val shape = RoundedCornerShape(4.dp)
+  Row(
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.width(3.dp).fillMaxHeight().background(violet))
+    Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Text("$lead ", maxLines = 1, softWrap = false)
+        if (there) Text(review.title, color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { openThread(review.threadId) })
+        else Text("\"${review.title}\"", maxLines = 1, softWrap = false)
+        Text(rest, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+      }
+      if (there) PillButton(j3.review.sendFindingsLabel(review.title), primary = false, tip = "Puts the reviewer's last answer into that thread's message box. It is not sent.") {
+        model.sendFindings(openThread)
+      }
+      else Text(j3.review.goneNotice(review.title), color = JewelTheme.globalColors.text.info, fontSize = 12.sp, maxLines = 1)
+    }
   }
 }
 

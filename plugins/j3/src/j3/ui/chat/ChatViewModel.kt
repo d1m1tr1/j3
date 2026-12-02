@@ -157,6 +157,9 @@ data class ChatState(
   val usedSkills: Set<String> = emptySet(),
   /** How the thread's agent takes the name of a skill in a message. */
   val skillAgent: j3.setup.AgentKind = j3.setup.AgentKind.OTHER,
+  /** For a review thread: what it reviews, and whether that thread is still there. */
+  val reviewOf: j3.review.ReviewOf? = null,
+  val reviewedThere: Boolean = false,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -1515,6 +1518,20 @@ class ChatViewModel(
     }
   }
 
+  /**
+   * `Send findings to "<title>"` of a review thread: the reviewer's last answer, as a quote, into the message box of the
+   * reviewed thread, unsent. Its tab comes to the front through [open]. False when there is no answer or no such thread.
+   */
+  fun sendFindings(open: (String) -> Unit): Boolean {
+    val thread = store.get(threadId) ?: return false
+    val to = thread.reviewOf?.threadId?.takeIf { store.get(it) != null } ?: return false
+    val items = store.transcript(threadId)
+    val quote = j3.review.findingsQuote(thread.title, turnOf(items).takeIf { it > 0 }, items) ?: return false
+    open(to)
+    ComposerRequests.insertWhenShown(to, quote)
+    return true
+  }
+
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
   fun continueAtReset(): Boolean {
     // Not while the thread could not be read: the note may be about a limit that is no longer so.
@@ -1823,6 +1840,8 @@ class ChatViewModel(
                  else if (thread.continues != null) store.get(thread.continues)
                  else continueCandidate(store.list(), thread, ::hasBegun, scratch = facts.scratch)
     return ChatState(
+      reviewOf = thread?.reviewOf,
+      reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
       gone = gone,
       settled = thread?.state == ThreadState.SETTLED,
       openRequests = requests.count,

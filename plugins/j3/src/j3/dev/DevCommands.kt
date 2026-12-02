@@ -6925,6 +6925,7 @@ internal class DevCommands : ProjectActivity {
       else when (name) {
         "rules" -> p15Rules(project)
         "generate" -> p15Generate(project)
+        "review" -> p15Review(project)
         else -> "no such command"
       }
     }
@@ -7034,6 +7035,8 @@ internal class DevCommands : ProjectActivity {
     controller.refresh()
     delay(3500)
     val changes = changesTab(project) ?: return "no Changes window"
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
     suspend fun area() = withContext(Dispatchers.EDT) { changes.commitArea().describe() }
     val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
     var answer: j3.sessions.OneOffAnswer = j3.sessions.OneOffAnswer.Said("fix: keep the file name of a pasted image\n\nThe composer dropped the name when the clipboard held both a file and a bitmap.")
@@ -7084,6 +7087,63 @@ internal class DevCommands : ProjectActivity {
       controller.generateAgent = agentBefore
       controller.askOnce = askBefore
     }
+  }
+
+  /**
+   * `p15 review` (section 3, board `ReviewButton`): the repository of `p15 generate` with its change, a Replay thread
+   * in it, and the Changes window. Review is read and pressed: the review thread is made with the Replay agent as
+   * reviewer (a Replay thread is reviewed by Replay only, never by a real agent), and plays its `count` turn.
+   * Pressed again, it opens that thread and makes none. The list, the review thread's head and Settings › Agents are
+   * drawn; then `Send findings` is pressed and the reviewed thread's box is drawn. No real agent is asked.
+   */
+  private suspend fun p15Review(project: Project): String {
+    val repo = J3Paths.home().resolve("p15-generate-repo")
+    if (!Files.exists(repo.resolve(".git"))) return "run p15 generate first"
+    val folder = repo.toString()
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(folder, AgentDefinitions.replay.id, null, "Fix paste into composer") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    delay(3500)
+    val changes = changesTab(project) ?: return "no Changes window"
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
+    frame(project, "p15-review-button", quiet = true)
+    val before = withContext(Dispatchers.EDT) { changes.pressReview() }
+    val review = withTimeoutOrNull(15_000) {
+      var found: j3.threads.J3Thread?
+      do {
+        found = sessions.store.list().firstOrNull { it.reviewOf?.threadId == thread.id }
+        if (found == null) delay(50)
+      } while (found == null)
+      found
+    } ?: return "no review thread was made; button=[$before]"
+    rememberDevThread(review.id)
+    withTimeoutOrNull(15_000) { while (sessions.store.get(review.id)?.state != ThreadState.IDLE || sessions.store.transcript(review.id).none { it is TranscriptItem.AgentMessage }) delay(50) }
+    delay(1500)
+    frame(project, "p15-review-thread", quiet = true)
+    // Back to the reviewed thread: the button now opens the review, and a press makes no second thread.
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    controller.refresh()
+    delay(1000)
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
+    val again = withContext(Dispatchers.EDT) { changes.pressReview() }
+    delay(1500)
+    val reviews = sessions.store.list().count { it.reviewOf?.threadId == thread.id }
+    val reviewed = sessions.store.get(review.id)
+    val prompt = (sessions.store.transcript(review.id).firstOrNull { it is TranscriptItem.UserMessage } as? TranscriptItem.UserMessage)?.text?.lines()?.firstOrNull()
+    val agents = p10SettingsFrame(project, "agents")
+    withContext(Dispatchers.IO) {
+      val drawn = J3Paths.home().resolve("p10a-settings-agents.png")
+      if (Files.exists(drawn)) Files.move(drawn, J3Paths.home().resolve("p15-review-settings.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    return "button=[$before] again=[$again] reviews=$reviews mode=${reviewed?.permissionMode} agent=${reviewed?.agentId} title='${reviewed?.title}' worktree=${reviewed?.worktreePath} " +
+           "head=[${reviewed?.reviewOf?.note}] prompt='${prompt?.take(80)}' settings[${agents.take(40)}] " +
+           "pictures=dev-frame-p15-review-button.png,dev-frame-p15-review-thread.png,p15-review-settings.png"
   }
 
   /** The dev commands of part 13a: `p13 <name> …`. Each runs in the dev home only and says one line, at its end. */
