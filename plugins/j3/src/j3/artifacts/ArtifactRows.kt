@@ -33,6 +33,8 @@ data class ArtifactFacts(
   val folder: String? = null,
   /** The pages its agent linked to ([artifactPages]), and how many more links were left out. */
   val pages: List<PageFacts> = emptyList(), val moreLinks: Int = 0,
+  /** Whether there were more than [moreLinks] links still. */
+  val moreAtLeast: Boolean = false,
   /** The pictures inside its folder ([picturesOf]). */
   val pictures: List<FileFacts> = emptyList(),
 )

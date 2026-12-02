@@ -336,7 +336,7 @@ fun deleteRecording(store: ThreadStore, records: LeftWorktrees, id: String) = sy
     throw e
   }
   // What the thread had pinned in the Artifacts window goes with it.
-  runCatching { j3.artifacts.dropPinsOf(id) }
+  j3.artifacts.dropPinsAfterDelete(id)
 }
 
 /** What a look at the folder of [worktree] finds. Runs git: not for the UI thread. */

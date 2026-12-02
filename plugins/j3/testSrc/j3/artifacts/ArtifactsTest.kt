@@ -163,9 +163,22 @@ class ArtifactsTest {
     val text = (1..100_000).joinToString(" ") { "https://claude.ai/artifact/x$it" }
     val began = System.nanoTime()
     assertEquals(50, artifactLinks(text, hosts).size)
-    assertEquals(99_950, moreLinks(text, hosts))
+    // Past the links told apart the count is a floor (follow-up 3): said as "more than".
+    assertEquals(10_000, moreLinks(text, hosts))
     val found = artifactPages(listOf(TranscriptItem.UserMessage("u", "go"), TranscriptItem.AgentMessage("m", text)), hosts)
-    assertEquals(50 to 99_950, found.pages.size to found.more)
+    assertEquals(Triple(50, 10_000, true), Triple(found.pages.size, found.more, found.moreAtLeast))
     assertTrue((System.nanoTime() - began) / 1_000_000 < 5_000)
+  }
+
+  @Test
+  fun `follow-up 3 - past the links told apart the count says more than, and a host URI parsing would drop is refused`() {
+    val many = (1..10_100).joinToString(" ") { "https://claude.ai/artifact/y$it" } + " https://claude.ai/artifact/y10100".repeat(100)
+    val found = artifactPages(listOf(TranscriptItem.UserMessage("u", "go"), TranscriptItem.AgentMessage("m", many)), hosts)
+    assertEquals(true, found.moreAtLeast)
+    assertEquals("and more than 10,000 more links in «T»", moreLine(ArtifactFacts("t", "T", moreLinks = found.more, moreAtLeast = found.moreAtLeast)))
+    val few = artifactPages(listOf(TranscriptItem.AgentMessage("m", (1..60).joinToString(" ") { "https://claude.ai/artifact/z$it" })), hosts)
+    assertEquals(10 to false, few.more to few.moreAtLeast)
+    assertEquals(false, pageHost("example.1a"))
+    assertEquals(true, pageHost("example.a1"))
   }
 }

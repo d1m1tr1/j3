@@ -20,8 +20,8 @@ const val PAGE_LINKS_MAX = 50
 /** A page link of a thread: its address, the words of its link when it had any, and the latest turn it was written in. */
 data class PageFacts(val url: String, val title: String?, val turn: Int)
 
-/** The pages of a thread, at most [PAGE_LINKS_MAX], and how many more links were left out. */
-data class PagesFound(val pages: List<PageFacts>, val more: Int)
+/** The pages of a thread, at most [PAGE_LINKS_MAX], and how many more links were left out: [moreAtLeast] when there were more than [more] still. */
+data class PagesFound(val pages: List<PageFacts>, val more: Int, val moreAtLeast: Boolean = false)
 
 private val CANDIDATE = Regex("https?://[^\\s<>()\\[\\]\"'`]+", RegexOption.IGNORE_CASE)
 private val ARTIFACT_PATH = Regex("^/artifact/([A-Za-z0-9_-]{1,200})/?$")
@@ -41,15 +41,16 @@ private fun pageOf(raw: String, hosts: Set<String>): String? {
 /** The most different links past [PAGE_LINKS_MAX] that are told apart; past them each link is counted as one more. */
 private const val EXTRA_KEPT = 10_000
 
-/** Counts the links past the first [PAGE_LINKS_MAX]: each one once while at most [EXTRA_KEPT] are held, then each as it comes. Memory stays bounded. */
+/** Counts the links past the first [PAGE_LINKS_MAX], each once, up to [EXTRA_KEPT]; past that it says only that there were more ([atLeast]). Memory stays bounded. */
 private class Extras {
   private val seen = HashSet<String>()
-  var count = 0
+  val count: Int get() = seen.size
+  var atLeast = false
     private set
 
   fun add(url: String) {
-    if (seen.size < EXTRA_KEPT) { if (seen.add(url)) count++ }
-    else if (url !in seen) count++
+    if (url in seen) return
+    if (seen.size < EXTRA_KEPT) seen += url else atLeast = true
   }
 }
 
@@ -105,7 +106,7 @@ fun artifactPages(items: List<TranscriptItem>, hosts: List<String>): PagesFound 
       if (said.isNotEmpty()) words[url] = said
     }
   }
-  return PagesFound(latest.map { (url, turn) -> PageFacts(url, words[url], turn) }, extras.count)
+  return PagesFound(latest.map { (url, turn) -> PageFacts(url, words[url], turn) }, extras.count, extras.atLeast)
 }
 
 private val PICTURE_END = Regex("\\.(?:png|jpe?g|gif|webp|svg)$", RegexOption.IGNORE_CASE)
@@ -180,7 +181,9 @@ fun newestArtifacts(rows: List<ArtifactRow>, count: Int = 3): List<ArtifactRow> 
 fun moreLine(thread: ArtifactFacts): String? {
   val more = thread.moreLinks.takeIf { it > 0 } ?: return null
   val name = lineOf(thread.threadTitle.take(480), 120).ifEmpty { "thread" }
-  return "and ${String.format(java.util.Locale.US, "%,d", more)} more link${if (more == 1) "" else "s"} in «$name»"
+  val count = String.format(java.util.Locale.US, "%,d", more)
+  // Past the links told apart the count is a floor: said as one.
+  return if (thread.moreAtLeast) "and more than $count more links in «$name»" else "and $count more link${if (more == 1) "" else "s"} in «$name»"
 }
 
 /** [hosts] with the host [raw] added: a plain host name, in small letters, kept once. Anything else leaves them as they are. */
@@ -204,8 +207,8 @@ private val HOST_LABEL = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 /** Whether [host] is a host name a page can be of: labels of letters, digits and dashes, none starting or ending with a dash, at most 253 long. */
 fun pageHost(host: String): Boolean {
   val labels = host.split('.')
-  // The last label is not all digits: an address parser takes `example.123` for no host.
-  return host.length in 1..253 && labels.all { HOST_LABEL.matches(it) } && !labels.last().all { it.isDigit() }
+  // The last label starts with a letter: an address parser takes `example.123` and `example.1a` for no host.
+  return host.length in 1..253 && labels.all { HOST_LABEL.matches(it) } && labels.last().first().isLetter()
 }
 
 /** Drops the pins of the deleted thread [threadId] from those [pins] says, through [change]; writes nothing when it had none. */
@@ -214,8 +217,28 @@ fun dropPinsOf(threadId: String, pins: () -> List<String>, change: ((List<String
   change { pinsWithout(it, threadId) }
 }
 
-/** [dropPinsOf] on j3's settings: every delete of a thread, the app's and dev cleanup's, takes this step. */
+/**
+ * [dropPinsOf] on j3's settings, once they are read: a thread deleted while they load loses its pins too. Every
+ * delete of a thread, the app's and dev cleanup's, takes this step.
+ */
 fun dropPinsOf(threadId: String) {
-  val settings = runCatching { j3.settings.J3SettingsService.getInstance() }.getOrNull() ?: return
-  dropPinsOf(threadId, { settings.values.value.artifactPins }) { edit -> settings.change { it.copy(artifactPins = edit(it.artifactPins)) } }
+  val settings = j3.settings.J3SettingsService.getInstance()
+  settings.whenLoaded {
+    dropPinsOf(threadId, { settings.values.value.artifactPins }) { edit -> settings.change { it.copy(artifactPins = edit(it.artifactPins)) } }
+  }
+}
+
+private val ArtifactsLog = com.intellij.openapi.diagnostic.logger<PageFacts>()
+
+/** [dropPinsOf] after a delete: a cancel goes on, any other failure is logged by its class alone and the delete stands. */
+fun dropPinsAfterDelete(threadId: String) {
+  try {
+    dropPinsOf(threadId)
+  }
+  catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+  }
+  catch (e: Exception) {
+    ArtifactsLog.warn("The pins of a deleted thread were not dropped: ${e.javaClass.simpleName}")
+  }
 }

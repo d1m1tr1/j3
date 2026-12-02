@@ -78,7 +78,7 @@ internal class ArtifactsReader(
         else -> null
       }
     }
-    return facts(thread, items, scripts, notes, folder, now).copy(pages = pages.pages, moreLinks = pages.more, pictures = pictures)
+    return facts(thread, items, scripts, notes, folder, now).copy(pages = pages.pages, moreLinks = pages.more, moreAtLeast = pages.moreAtLeast, pictures = pictures)
   }
 
   private fun facts(thread: J3Thread, items: List<j3.threads.TranscriptItem>, scripts: List<j3.actions.ProjectScript>, notes: Path?, folder: Path, now: Long): ArtifactFacts {

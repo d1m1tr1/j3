@@ -69,4 +69,11 @@ class MarkdownFallbackTest {
     assertEquals(listOf(MarkdownPart.Unreadable("TooDeep")), readMarkdown(text, chatMarkdownProcessor(), log = {}))
     assertTrue(readMarkdown("| a |\n|---|\n| **b** |", chatMarkdownProcessor(), log = {}).single() is MarkdownPart.Blocks)
   }
+
+  @Test
+  fun `follow-up 3 - a part of the platform's table that cannot be read counts as too deep`() {
+    val table = readMarkdown("| a |\n|---|\n| b |", chatMarkdownProcessor(), log = {})
+    assertEquals(false, nestsDeeper(table))
+    assertEquals(true, nestsDeeper(table, read = { _, _ -> throw IllegalAccessException("closed") }))
+  }
 }

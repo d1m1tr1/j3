@@ -44,7 +44,7 @@ private const val PLATFORM_MARKDOWN = "org.jetbrains.jewel.markdown."
  * What a block of the platform's own holds, its types being its own (a table: its head, rows and cells, and their
  * marks): read off its fields, as blocks, marks and the platform's pieces, in lists or alone. Nothing else is taken.
  */
-private fun platformParts(node: Any): List<Any> {
+private fun platformParts(node: Any, read: (java.lang.reflect.Field, Any) -> Any?): List<Any>? {
   if (!node.javaClass.name.startsWith(PLATFORM_MARKDOWN)) return emptyList()
   val out = ArrayList<Any>()
   fun take(value: Any?) {
@@ -59,7 +59,8 @@ private fun platformParts(node: Any): List<Any> {
   while (type != null && type != Any::class.java) {
     for (field in type.declaredFields) {
       if (java.lang.reflect.Modifier.isStatic(field.modifiers)) continue
-      take(runCatching { field.isAccessible = true; field.get(node) }.getOrNull())
+      // A field that cannot be read leaves the block unchecked: it is taken as too deep.
+      take(try { read(field, node) } catch (_: Exception) { return null })
     }
     type = type.superclass
   }
@@ -68,7 +69,10 @@ private fun platformParts(node: Any): List<Any> {
 
 /** Whether [parts] nest deeper than [max], blocks and marks together. Walked without recursion, and only as deep as needed. */
 @OptIn(ExperimentalJewelApi::class)
-internal fun nestsDeeper(parts: List<MarkdownPart>, max: Int = MARKDOWN_DEPTH_MAX): Boolean {
+internal fun nestsDeeper(
+  parts: List<MarkdownPart>, max: Int = MARKDOWN_DEPTH_MAX,
+  /** How a field of the platform's own pieces is read: for a test. */ read: (java.lang.reflect.Field, Any) -> Any? = { field, node -> field.isAccessible = true; field.get(node) },
+): Boolean {
   val stack = ArrayDeque<Pair<Any, Int>>()
   for (part in parts) if (part is MarkdownPart.Blocks) part.blocks.forEach { stack.addLast(it to 1) }
   while (stack.isNotEmpty()) {
@@ -83,9 +87,9 @@ internal fun nestsDeeper(parts: List<MarkdownPart>, max: Int = MARKDOWN_DEPTH_MA
       is FootnotesBlock -> node.entries.flatMap { it.blocks }
       is HtmlTableBlock -> node.rows.flatMap { row -> row.flatMap { it.content } }
       is org.jetbrains.jewel.markdown.WithInlineMarkdown -> node.inlineContent
-      is MarkdownBlock -> alertOf(node)?.blocks ?: platformParts(node)
+      is MarkdownBlock -> alertOf(node)?.blocks ?: platformParts(node, read) ?: return true
       // The platform's own pieces of a block (a table's head, rows and cells): walked into as well.
-      else -> if (node.javaClass.name.startsWith(PLATFORM_MARKDOWN)) platformParts(node) else emptyList()
+      else -> if (node.javaClass.name.startsWith(PLATFORM_MARKDOWN)) platformParts(node, read) ?: return true else emptyList()
     }
     for (child in inside) stack.addLast(child to depth + 1)
   }

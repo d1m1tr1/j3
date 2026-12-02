@@ -333,9 +333,11 @@ private fun j3TableStyling(): GfmTableStyling = GfmTableStyling.create(metrics =
 
 /**
  * What j3 adds to the renderer of markdown, in a message, a card and a page: [table], struck-through text, and
- * [GfmRenderers] (alerts, details, footnotes, the kept inline tags). Nothing that draws a picture: the renderer
- * loads one only through an extension made for it. So drawing what an agent wrote never fetches anything and opens
- * no file.
+ * [GfmRenderers] (alerts, details, footnotes, the kept inline tags, HTML blocks and tables, and pictures through
+ * [PictureRenderer]). The platform's own image extension is never given. A picture of the thread's folder is read
+ * from the disk, through no link; a picture from the web is fetched only after the user presses Load under it, or
+ * at once for a host the user said to always load from for that project (plan 2026-12-01, ruling 1). Nothing else
+ * is fetched, and no other file is opened.
  */
 internal fun chatRendererExtensions(table: org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension): List<org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension> =
   listOf(table, GitHubStrikethroughRendererExtension) + GfmRenderers.blocks + GfmRenderers
