@@ -92,10 +92,87 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: j3-aarch64.sit
+      # Signing runs only when all five secrets are set; without them the .dmg stays unsigned, as before.
+      - name: Are the signing secrets set?
+        id: signing
+        env:
+          p12: ${{ secrets.MACOS_CERT_P12 }}
+          p12_password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          apple_id: ${{ secrets.APPLE_ID }}
+          team_id: ${{ secrets.APPLE_TEAM_ID }}
+          notary_password: ${{ secrets.NOTARY_PASSWORD }}
+        # language=bash
+        run: |
+          if [ -n "$p12" ] && [ -n "$p12_password" ] && [ -n "$apple_id" ] && [ -n "$team_id" ] && [ -n "$notary_password" ]; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "on=false" >> "$GITHUB_OUTPUT"; echo "Signing secrets are not all set: the .dmg stays unsigned."
+          fi
+      - name: Load the signing certificate into a temporary keychain
+        if: steps.signing.outputs.on == 'true'
+        id: keychain
+        env:
+          p12: ${{ secrets.MACOS_CERT_P12 }}
+          p12_password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          team_id: ${{ secrets.APPLE_TEAM_ID }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/j3-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$p12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$p12_password" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | grep "Developer ID Application" | grep "($team_id)" | head -1 | awk '{print $2}')"
+          test -n "$identity"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+      - name: Sign j3.app
+        if: steps.signing.outputs.on == 'true'
+        env:
+          identity: ${{ steps.keychain.outputs.identity }}
+          keychain: ${{ steps.keychain.outputs.keychain }}
+        # language=bash
+        run: /bin/bash .github/macos/sign-app.sh j3-aarch64.sit "$identity" "$keychain"
       - name: Build j3-aarch64.dmg
         shell: bash
         # language=bash
         run: /bin/bash ./build.sh
+      - name: Sign, notarize and staple j3-aarch64.dmg
+        if: steps.signing.outputs.on == 'true'
+        env:
+          identity: ${{ steps.keychain.outputs.identity }}
+          keychain: ${{ steps.keychain.outputs.keychain }}
+          apple_id: ${{ secrets.APPLE_ID }}
+          team_id: ${{ secrets.APPLE_TEAM_ID }}
+          notary_password: ${{ secrets.NOTARY_PASSWORD }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          codesign --force --timestamp --keychain "$keychain" --sign "$identity" j3-aarch64.dmg
+          if ! xcrun notarytool submit j3-aarch64.dmg --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password" --wait --timeout 2h --output-format json > notary.json; then
+            cat notary.json || true
+          fi
+          id="$(python3 -c 'import json; print(json.load(open("notary.json")).get("id",""))')"
+          status="$(python3 -c 'import json; print(json.load(open("notary.json")).get("status",""))')"
+          echo "notarization $id: $status"
+          if [ "$status" != "Accepted" ]; then
+            [ -n "$id" ] && xcrun notarytool log "$id" --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password" || true
+            exit 1
+          fi
+          xcrun stapler staple j3-aarch64.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=2 j3-aarch64.dmg
+      - name: Remove the temporary keychain
+        if: always() && steps.keychain.outputs.keychain != ''
+        env:
+          keychain: ${{ steps.keychain.outputs.keychain }}
+        # language=bash
+        run: security delete-keychain "$keychain" || true
       - uses: ./.github/actions/upload_ide
         with:
           name: j3-aarch64.dmg
