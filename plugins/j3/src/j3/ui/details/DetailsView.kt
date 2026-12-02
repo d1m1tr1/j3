@@ -67,6 +67,8 @@ class DetailsActions(
   val answer: (NeedsYou, String) -> Unit = { _, _ -> },
   /** Shows the line of the item with this key in the thread. */
   val showInThread: (String) -> Unit = {},
+  /** Opens the thread of this id: `Talked to <title>` in Now. */
+  val openThread: (String) -> Unit = {},
   val openTerminal: () -> Unit = {},
   /** Opens the swatches of the colour labels for the thread. */
   val pickLabel: () -> Unit = {},
@@ -293,6 +295,14 @@ private fun WorkspaceBody(space: Workspace, actions: DetailsActions) {
 @Composable
 private fun NowBody(now: Now, actions: DetailsActions) {
   now.waiting?.let { WaitingLineText(it, Modifier.padding(horizontal = 8.dp)) }
+  // Board `Talk` 4: `Talked to <title> · 2 sent, 1 received`, the title a link to that thread.
+  now.talked?.let { talked ->
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text("Talked to ", color = dim(), maxLines = 1, softWrap = false)
+      LinkText(talked.title, Modifier.weight(1f, fill = false)) { actions.openThread(talked.thread) }
+      Text(" · ${j3.talk.talkedCounts(talked.sent, talked.received)}", color = dim(), maxLines = 1, softWrap = false)
+    }
+  }
   now.progress?.let { progress ->
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       Text(progress.line, color = words(), maxLines = 2, overflow = TextOverflow.Ellipsis)

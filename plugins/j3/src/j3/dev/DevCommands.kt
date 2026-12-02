@@ -213,6 +213,7 @@ internal class DevCommands : ProjectActivity {
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
+          "p11-talk" -> LOG.info("j3 dev p11-talk: " + p11Talk(project))
           "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
           "p11-pulls" -> LOG.info("j3 dev p11-pulls: " + p11Pulls(project))
           "p11-ship" -> LOG.info("j3 dev p11-ship: " + p11Ship(project))
@@ -6314,6 +6315,92 @@ internal class DevCommands : ProjectActivity {
    * (`p11-archive-empty.png`). The line says the menu's rows, that the archived thread's tab closed and its files
    * are all there, that the palette finds none of the archived, and what each picture is. `dev-clean` removes the threads.
    */
+  /**
+   * `p11-talk`: the board `Talk` from Replay threads on the dev repository, through the real tool server: each
+   * Replay session is handed the bridge, starts `/usr/bin/nc -U <socket>` and calls j3's tools as an agent does. No
+   * real agent is started. The level of the dev repository is set for the run and set back to off at its end. The
+   * pictures are `p11-talk-thread.png` (from-card and the sender's card), `p11-talk-paused.png`, `p11-talk-list.png`,
+   * `p11-talk-details.png` and `p11-talk-settings.png`. `dev-clean` removes the threads.
+   */
+  private suspend fun p11Talk(project: Project): String {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val levels = j3.talk.TalkStore()
+    suspend fun level(level: j3.talk.Level) = withContext(Dispatchers.IO) { levels.setLevel(repository, level) }
+    suspend fun until(check: () -> Boolean): Boolean = withTimeoutOrNull(30_000) { while (!check()) delay(50); true } ?: false
+    fun idle(id: String) = store.get(id)?.state.let { it == ThreadState.IDLE } && sessions.getOrNull(id)?.busy == false
+    fun send(to: String, text: String) = "talk: send_message " + kotlinx.serialization.json.buildJsonObject {
+      put("to", kotlinx.serialization.json.JsonPrimitive(to)); put("text", kotlinx.serialization.json.JsonPrimitive(text))
+    }
+    suspend fun front(id: String) = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true) }
+    suspend fun toolWindow(window: j3.ui.windows.J3Window) = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(window.id)?.also { it.show() }?.component }
+    try {
+      level(j3.talk.Level.ALLOWED)
+      // Two threads that spoke before, so that their titles are their own; Full access, so that what Replay plays waits for nobody.
+      suspend fun thread(title: String): j3.threads.J3Thread {
+        val thread = p7lThread(project, title)
+        store.update(thread.id) { it.copy(permissionMode = j3.permissions.PermissionMode.FULL_ACCESS) }
+        sessions.get(thread.id).send("markdown-cut")
+        store.update(thread.id) { it.copy(title = title) }
+        return thread
+      }
+      val paste = thread("Fix paste into composer")
+      val tidy = thread("Tidy routes")
+      // 1: a message of Tidy routes' agent in Fix paste: its own card.
+      sessions.get(tidy.id).send(send(paste.id, "The routes table moved to routes/table.go. Your paste handler imports the old path."))
+      val delivered = until { store.transcript(paste.id).any { it is TranscriptItem.FromThread } } && until { idle(paste.id) }
+      // 2: Ask each time: the sender's card, and nothing leaves before the answer.
+      level(j3.talk.Level.ASK)
+      sessions.get(paste.id).start(send(tidy.id, "Which file holds the routes table now?"))
+      val asked = until { store.transcript(paste.id).any { it is TranscriptItem.TalkAsk } }
+      val heldBack = store.transcript(tidy.id).none { it is TranscriptItem.FromThread }
+      front(paste.id)
+      delay(2000)
+      val threadPicture = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { frontTab(project) }), "p11-talk-thread.png")
+      val card = store.transcript(paste.id).filterIsInstance<TranscriptItem.TalkAsk>().last()
+      sessions.talk.answerAsk(paste.id, card.key, send = true)
+      val sentOnce = until { store.transcript(tidy.id).any { it is TranscriptItem.FromThread } } && until { idle(paste.id) && idle(tidy.id) }
+      // The fourth message of one turn is refused, with the board's sentence.
+      level(j3.talk.Level.ALLOWED)
+      sessions.get(paste.id).send((1..4).joinToString("\n") { send(tidy.id, "Note $it.") })
+      val refused = store.transcript(paste.id).filterIsInstance<TranscriptItem.Notice>().any { it.text == j3.talk.REFUSED_TURN }
+      until { idle(tidy.id) }
+      // 3: two threads that answer each other stop at six, both.
+      val ping = thread("Ping")
+      val pong = thread("Pong")
+      sessions.get(ping.id).start(send(pong.id, "talk-back"))
+      val paused = until { listOf(ping.id, pong.id).all { id -> store.transcript(id).any { it is TranscriptItem.TalkPaused } } } && until { idle(ping.id) && idle(pong.id) }
+      front(ping.id)
+      delay(2000)
+      val pausedPicture = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { frontTab(project) }), "p11-talk-paused.png")
+      // 4: the link mark in the list, and Details › Now with whom.
+      front(paste.id)
+      delay(1500)
+      val listPicture = renamed(p9cDraw("p11", toolWindow(j3.ui.windows.J3Window.THREADS)), "p11-talk-list.png")
+      toolWindow(j3.ui.windows.J3Window.DETAILS)
+      // A window just shown paints after a moment: drawn before, it is black.
+      delay(2500)
+      val detailsPicture = renamed(p9cDraw("p11", toolWindow(j3.ui.windows.J3Window.DETAILS)), "p11-talk-details.png")
+      val talked = store.get(paste.id)?.talked?.firstOrNull()?.let { "${j3.talk.talkedTo(it.title)} · ${j3.talk.talkedCounts(it.sent, it.received)}" }
+      val marks = listOf(paste, tidy, ping, pong).count { store.get(it.id)?.talked?.isNotEmpty() == true }
+      // 5: Settings › Agents, with the project's level.
+      level(j3.talk.Level.ASK)
+      val settings = p10SettingsFrame(project, "agents").substringBefore(' ')
+      val settingsPicture = withContext(Dispatchers.IO) {
+        val drawn = J3Paths.home().resolve("p10a-settings-agents.png")
+        if (Files.exists(drawn)) renamed("p10a-settings-agents.png", "p11-talk-settings.png") else "none"
+      }
+      return "delivered=$delivered asked=$asked heldBack=$heldBack sentOnce=$sentOnce refused=$refused paused=$paused marks=$marks now=[$talked] settings=$settings " +
+             "pictures=$threadPicture,$pausedPicture,$listPicture,$detailsPicture,$settingsPicture"
+    }
+    finally {
+      level(j3.talk.Level.OFF)
+    }
+  }
+
   private suspend fun p11Archive(project: Project): String {
     if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
     val repository = devRepository()

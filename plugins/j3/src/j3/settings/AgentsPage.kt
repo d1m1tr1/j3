@@ -20,6 +20,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -166,6 +168,9 @@ internal fun AgentsPageContent(
   measured: (Int) -> Unit = {},
   /** `Reviewer`: the choices by id (null: Automatic) and name, the one picked, and what a press picks. Null: no such row. */
   reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>? = null,
+  /** `Threads may message each other`, one row per project, and what a press sets. Empty: no such rows. */
+  talk: List<TalkRow> = emptyList(),
+  pickTalk: (TalkRow, j3.talk.Level) -> Unit = { _, _ -> },
 ) {
   val line = shadeColor(FRAME_LINE)
   val density = androidx.compose.ui.platform.LocalDensity.current.density
@@ -187,6 +192,49 @@ internal fun AgentsPageContent(
     }
     Row { RowButton("Add agent…", enabled = editable, press = actions.add) }
     reviewer?.let { (choices, picked, pick) -> ReviewerRow(choices, picked, editable, pick) }
+    if (talk.isNotEmpty()) TalkRows(talk, pickTalk)
+  }
+}
+
+/** One project's `Threads may message each other`: its path, its name as shown, and its level now. */
+internal data class TalkRow(val project: String, val name: String, val level: j3.talk.Level)
+
+/**
+ * The projects the setting is shown for: those of [threads] that are no scratch, the most recently used first, at
+ * most [max]. A project's setting is kept by j3 per project path ([j3.talk.TalkStore]).
+ */
+internal fun talkProjects(threads: List<j3.threads.J3Thread>, max: Int = 6): List<String> =
+  threads.filter { !j3.threads.Scratch.isScratch(it.projectPath) }.sortedByDescending { it.updatedAt }.map { it.projectPath }.distinct().take(max)
+
+/**
+ * `Threads may message each other` as the board `Talk` (5) draws it: per project, the project's name and that j3
+ * keeps it on this Mac, `Off | Ask each time | Allowed` as segments, and the line of limits under the rows. Stored at
+ * the press: a level starts nothing, and only a session that starts afterwards gets the tools.
+ */
+@Composable
+private fun TalkRows(rows: List<TalkRow>, pick: (TalkRow, j3.talk.Level) -> Unit) {
+  val line = shadeColor(FRAME_LINE)
+  val frame = RoundedCornerShape(10.dp)
+  Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame)) {
+    for (row in rows) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Text(j3.talk.TALK_SETTING)
+          Text("${row.name} · ${j3.talk.TALK_KEPT}", color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val shape = RoundedCornerShape(6.dp)
+        Row(Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+          j3.talk.Level.entries.forEachIndexed { i, level ->
+            if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(shadeColor(J3Palette.strongLine)))
+            Text(level.label, maxLines = 1, softWrap = false,
+                 modifier = Modifier.then(if (level == row.level) Modifier.background(shadeColor(J3Palette.selection)) else Modifier)
+                   .clickable(role = Role.RadioButton) { pick(row, level) }.padding(horizontal = 10.dp, vertical = 2.dp))
+          }
+        }
+      }
+      Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+    }
+    Text(j3.talk.TALK_LIMITS_LINE, color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
   }
 }
 
@@ -488,7 +536,22 @@ internal class J3AgentsConfigurable(
       val reviewer = Triple(reviewerChoices(reviewers), stored.reviewerAgent) { id: String? ->
         J3SettingsService.getInstance().change { it.copy(reviewerAgent = id) }
       }
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer)
+      // Read off the UI thread when the page opens, and again after each press: what the file holds is what is shown.
+      val talkScope = androidx.compose.runtime.rememberCoroutineScope()
+      var talkRows by androidx.compose.runtime.remember { mutableStateOf(emptyList<TalkRow>()) }
+      val readTalk: suspend () -> Unit = {
+        talkRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          val levels = j3.talk.TalkStore()
+          talkProjects(j3.sessions.ThreadSessions.getInstance().store.list()).map { TalkRow(it, j3.talk.projectName(it), levels.level(it)) }
+        }
+      }
+      androidx.compose.runtime.LaunchedEffect(Unit) { readTalk() }
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pickTalk = { row, level ->
+        talkScope.launch {
+          kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.talk.TalkStore().setLevel(row.project, level) }
+          readTalk()
+        }
+      })
     }.also {
       // As high as its rows until they were measured; the section below follows 18 under them ([J3AgentsSection]).
       it.preferredSize = java.awt.Dimension(560, 200)

@@ -111,6 +111,8 @@ data class Now(
   /** What the thread does or waits for at this moment ([j3.ui.threadNow]), and the words for it. */
   val doing: j3.ui.ThreadNow? = null,
   val waiting: j3.ui.WaitingLine? = null,
+  /** The thread its agent last exchanged messages with through j3's tools, and how many went each way; null for none. */
+  val talked: j3.threads.Talked? = null,
 )
 
 /** A document of the thread: its title, its path from the top of the folder, the turn that wrote it, and whether it can be opened. */
@@ -506,7 +508,8 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   val progress = plan?.let { taskProgress(it.entries) }
   val all = agentRows(items, nowMs, live)
   val skills = skillsOfTurn(items).take(SKILL_CHIPS).map { name -> plain(pluginOf(name)?.role ?: name.trim(), 40, oneLine = true) }
-  if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty()) return null
+  val talked = thread.talked.firstOrNull()
+  if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty() && talked == null) return null
   val head = listOfNotNull("turn $turn", thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }).joinToString(" · ")
   val running = all.filter { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
   val checks = running.count { it.check }
@@ -517,7 +520,7 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   )
   val summary = (listOfNotNull(progress?.short) + busy).joinToString(" · ").ifEmpty { head }
   val doing = j3.ui.threadNow(thread, items)
-  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs))
+  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs), talked)
 }
 
 /** `3 instructions · 12 skills · 2 plugins · 2 MCP`: what the setup holds, for the head of the folded block. Kinds with nothing are left out. */

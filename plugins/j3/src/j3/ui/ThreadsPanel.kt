@@ -492,6 +492,10 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
       if (row.agentMark.isNotEmpty()) AgentMark(row.agentMark, row.agentTip, soft)
       // A thread that another agent has checked carries that agent's mark beside its own.
       for ((mark, tip) in row.checkMarks) AgentMark(mark, tip, soft)
+      // A thread whose agent messaged another thread carries the link mark: with whom, under the pointer.
+      if (row.talked.isNotEmpty()) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.talked) }) {
+        Text("⇄", color = shadeColor(J3Palette.talkMark), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, modifier = Modifier.semantics { contentDescription = row.talked })
+      }
     }
   }
 }

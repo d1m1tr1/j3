@@ -102,6 +102,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         // To the thread whose card was drawn: a key is a thread's own, and names nothing in another thread.
         answer = { card, choice -> facts.threadId?.let { controller.answer(it, card.key, choice, card.revision) } },
         showInThread = { key -> threadId?.let { showInThread(project, it, key) } },
+        openThread = { id -> project.service<j3.ui.ThreadsController>().actions.open(id) },
         openArtifact = { row -> act(project, artifactsReader, row, "Open") },
         allArtifacts = { threadId?.let { id -> showArtifactsOf(project, id, sessions.store.get(id)?.projectPath) } },
         openTerminal = controller.actions.openTerminal,

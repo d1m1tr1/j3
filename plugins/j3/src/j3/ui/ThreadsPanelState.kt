@@ -227,6 +227,8 @@ data class ThreadRow(
   /** The chip of the pull request of the thread's branch, as last read (`#41 merged`); null for none. */
   val pull: String? = null,
   val pullTone: j3.pulls.PullTone? = null,
+  /** The thread's agent messaged another thread through j3's tools: the link mark at the row's right says with whom (`Talked to <title>`). Empty for none. */
+  val talked: String = "",
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -743,6 +745,7 @@ fun threadsPanelState(
       // The count comes first: the end of a long subtitle is cut off.
       // A check that runs is said before the count: it is what the thread is doing now.
       checkMarks = thread.checkedBy.take(CHECK_MARKS).map { agentMark(it) to "Checked by $it" },
+      talked = thread.talked.firstOrNull()?.let { j3.talk.talkedTo(it.title) }.orEmpty(),
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectDot = if (scratch) null else projectColor(project(thread)),
       waiting = does.orEmpty(),
