@@ -128,4 +128,47 @@ class MarkdownHtmlTest {
     while (block is AlignedBlock) { depth++; block = block.children.firstOrNull() }
     assertTrue(depth <= HTML_DEPTH_MAX, "$depth")
   }
+
+  @Test
+  fun `Codex on 487fb14c99 - a wide table with many empty rows is not made square, and is read in time`() {
+    val text = "<table><tr>" + "<td>x</td>".repeat(10_000) + "</tr>" + "<tr></tr>".repeat(10_000) + "</table>"
+    val read = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofMillis(5_000), org.junit.jupiter.api.function.ThrowingSupplier { blocks(text) })
+    val cells = read.filterIsInstance<HtmlTableBlock>().sumOf { table -> table.rows.sumOf { it.size } }
+    assertTrue(cells <= HTML_TABLE_CELLS_MAX + 10_000, "$cells")
+  }
+
+  @Test
+  fun `Codex on 487fb14c99 - an empty paragraph goes alone, not the block it stands in`() {
+    val div = blocks("<div><p></p><p>Kept</p></div>").single() as AlignedBlock
+    assertEquals("Kept", shown(div.children))
+    val centred = blocks("<div><p align=\"center\"></p><p>Kept too</p></div>").single() as AlignedBlock
+    assertEquals("Kept too", shown(centred.children))
+  }
+
+  @Test
+  fun `Codex on 487fb14c99 - a pre that is not closed yet is code to the end, as it arrives`() {
+    assertEquals(listOf(MarkdownPart.Code("", "hello")), parseMessage("<pre>hello", processor))
+    assertEquals(listOf(MarkdownPart.Code("", "a\n\nb")), parseMessage("Before.\n\n<pre>a\n\nb", processor).filterIsInstance<MarkdownPart.Code>())
+  }
+
+  @Test
+  fun `Codex on 487fb14c99 - what a cell holds stays in the cell, paragraphs and Markdown parted by blank lines alike`() {
+    val one = blocks("<table><tr><td><p>Kept</p></td><td>b</td></tr></table>").single() as HtmlTableBlock
+    assertEquals(listOf(listOf("Kept", "b")), one.rows.map { row -> row.map { words(it.content) } })
+    val read = blocks("<table><tr><td>\n\n**text**\n\n</td></tr></table>")
+    assertEquals(1, read.size, "$read")
+    val inside = read.single() as HtmlTableBlock
+    assertEquals("text", words(inside.rows.single().single().content))
+    assertTrue(all(inside.rows.single().single().content).any { it is InlineMarkdown.StrongEmphasis })
+  }
+
+  @Test
+  fun `Codex on 487fb14c99 - words and other tags in a picture are kept as text, and code keeps the space of a line end`() {
+    // On lines of its own, as CommonMark starts an HTML block with a tag it does not know as a block.
+    val read = blocks("<picture>\nVisible <unknown>t</unknown>\n<img src=\"logo.png\">\n</picture>")
+    assertEquals(PictureBlock("logo.png", ""), read.first())
+    assertEquals("Visible <unknown>t</unknown>", shown(read.drop(1)))
+    val code = all(paragraph(blocks("a <code>first\nsecond</code>").single()).inlineContent).filterIsInstance<InlineMarkdown.Code>().single()
+    assertEquals("first second", code.content)
+  }
 }

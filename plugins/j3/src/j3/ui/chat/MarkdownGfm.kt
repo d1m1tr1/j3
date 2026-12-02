@@ -97,6 +97,9 @@ data class HtmlCell(val header: Boolean, val align: HtmlAlign?, val content: Lis
 /** A `<table>`: its rows, each as many cells wide as the widest. */
 data class HtmlTableBlock(val rows: List<List<HtmlCell>>) : MarkdownBlock.CustomBlock
 
+/** The most cells a table is filled up to, to make its rows as wide as the widest: past it, rows keep the cells they have. */
+const val HTML_TABLE_CELLS_MAX = 10_000
+
 /** The deepest HTML blocks go in one another; deeper tags are shown as text. */
 const val HTML_DEPTH_MAX = 16
 
@@ -259,6 +262,9 @@ private class DetailsNode(val summary: String, val open: Boolean) : CustomBlock(
 
 /** A `<div>`, or a paragraph or heading set to a side, with what it holds as its children. */
 private class AlignNode(val align: HtmlAlign?) : CustomBlock()
+
+/** A place held in the text while HTML blocks are open; never left in it. */
+private class Anchor : CustomBlock()
 
 /** A `<table>`, its rows and their cells. */
 private class HtmlTableNode : CustomBlock()
@@ -625,7 +631,7 @@ private fun codes(parent: Node) {
         for (inside in children(node)) when (inside) {
           is Text -> words.append(inside.literal)
           is Code -> words.append(inside.literal)
-          is HardLineBreak -> words.append(' ')
+          is HardLineBreak, is org.commonmark.node.SoftLineBreak -> words.append(' ')
           else -> gather(inside)
         }
       }
@@ -693,13 +699,15 @@ private fun imageOf(tag: Tag): HtmlImage? {
  * still open. Nothing deeper than [HTML_DEPTH_MAX]: a tag past it is text.
  */
 private class HtmlTree {
-  private class Open(val name: String, val node: Node)
+  private class Open(val name: String, val node: Node, val wrapper: Node? = null)
 
   private val stack = ArrayList<Open>()
   private val inline = StringBuilder()
   /** Tags opened past the deepest nesting, by name: each takes the next close of its name, which is text with it. */
   private val past = HashMap<String, Int>()
   private var cursor: Node? = null
+  /** Where what is made at the top goes while the tree is open between HTML blocks: the block it was read from is gone. */
+  private var anchor: Node? = null
   /** The words of a `<pre>` while it is open. */
   private var pre: StringBuilder? = null
 
@@ -708,6 +716,8 @@ private class HtmlTree {
 
   /** Reads [literal], the HTML block [at]: what it makes at the top goes before [at]. */
   fun feed(literal: String, at: Node) {
+    anchor?.unlink()
+    anchor = null
     cursor = at
     var from = 0
     for (range in tagRanges(literal)) {
@@ -718,10 +728,17 @@ private class HtmlTree {
     }
     text(literal.substring(from))
     flush()
+    if (!closed) cursor = Anchor().also { at.insertBefore(it); anchor = it }
   }
 
   /** Takes [node], a block of Markdown that stands inside the open blocks; false when none holds blocks (then all close). */
   fun adopt(node: Node): Boolean {
+    // Markdown in a cell is the cell's words: a cell holds a line, not blocks.
+    (stack.lastOrNull()?.node as? HtmlCellNode)?.let { cell ->
+      wordsInto(cell, node)
+      node.unlink()
+      return true
+    }
     val holder = stack.lastOrNull { it.node is AlignNode || it.node is org.commonmark.node.BlockQuote || it.node is org.commonmark.node.ListItem }
     if (holder == null) {
       closeAll()
@@ -737,13 +754,14 @@ private class HtmlTree {
     pre?.let { closePre() }
     flush()
     while (stack.isNotEmpty()) finish(stack.removeAt(stack.size - 1))
+    anchor?.unlink()
+    anchor = null
   }
 
   private fun text(words: String) {
     if (words.isEmpty()) return
     val code = pre
-    if (code != null) code.append(words)
-    else if (stack.lastOrNull()?.node !is PictureHolder) inline.append(words)
+    if (code != null) code.append(words) else inline.append(words)
   }
 
   private fun tag(raw: String) {
@@ -754,7 +772,7 @@ private class HtmlTree {
     }
     val top = stack.lastOrNull()?.node
     if (top is PictureHolder) {
-      picturePart(top, tag)
+      if (!picturePart(top, tag)) inline.append(raw)
       return
     }
     if (tag == null || tag.name !in KEPT_BLOCKS) {
@@ -765,20 +783,23 @@ private class HtmlTree {
     if (tag.closing) close(tag, raw) else open(tag, raw)
   }
 
-  private fun picturePart(holder: PictureHolder, tag: Tag?) {
+  /** Reads [tag] as a part of the picture; false for a tag that is no part of it, which is then text. */
+  private fun picturePart(holder: PictureHolder, tag: Tag?): Boolean {
     when {
-      tag == null -> {}
+      tag == null -> return false
       tag.closing && tag.name == "picture" -> close(tag, "")
       !tag.closing && tag.name == "source" -> {
         val media = tag.attributes["media"].orEmpty().lowercase()
-        val source = firstSource(tag.attributes["srcset"]) ?: return
+        val source = firstSource(tag.attributes["srcset"]) ?: return true
         when {
           "prefers-color-scheme" in media && "dark" in media -> if (holder.dark == null) holder.dark = source
           "prefers-color-scheme" in media && "light" in media -> if (holder.light == null) holder.light = source
         }
       }
       !tag.closing && tag.name == "img" -> if (holder.image == null) holder.image = imageOf(tag)
+      else -> return false
     }
+    return true
   }
 
   private fun put(node: Node) {
@@ -804,7 +825,23 @@ private class HtmlTree {
     else put(Paragraph().apply { inlineNodes(words.trim(), decode = true).forEach { appendChild(it) } })
   }
 
+  /** The words of the blocks [from] at the end of [cell], a line break before each block when the cell has words. */
+  private fun wordsInto(cell: Node, from: Node) {
+    if (from is Paragraph || from is org.commonmark.node.Heading) {
+      if (cell.firstChild != null) cell.appendChild(HardLineBreak())
+      children(from).forEach { cell.appendChild(it) }
+    }
+    else children(from).forEach { wordsInto(cell, it) }
+  }
+
   private fun open(tag: Tag, raw: String) {
+    // A block in a cell is the cell's words, on a line of their own; the table's own tags keep their meaning.
+    if (stack.lastOrNull()?.node is HtmlCellNode && tag.name !in setOf("td", "th", "tr", "thead", "tbody", "tfoot", "table", "picture", "source", "pre")) {
+      flush()
+      val cell = stack.last().node
+      if (tag.name == "hr" || cell.firstChild != null) cell.appendChild(HardLineBreak())
+      return
+    }
     if (stack.size >= HTML_DEPTH_MAX && tag.name !in VOID_TAGS) {
       past.merge(tag.name, 1, Int::plus)
       inline.append(raw)
@@ -821,7 +858,7 @@ private class HtmlTree {
     val align = alignOf(tag)
     fun push(node: Node, shown: Node = node) {
       put(shown)
-      stack += Open(tag.name, node)
+      stack += Open(tag.name, node, shown.takeIf { it !== node })
     }
     when (tag.name) {
       "div" -> push(AlignNode(align))
@@ -882,13 +919,15 @@ private class HtmlTree {
           image?.let { generateSequence(it.firstChild) { child -> child.next }.toList().forEach { child -> made.appendChild(child) } }
           node.insertBefore(Paragraph().apply { appendChild(made) })
         }
+        // What else it said is text after the picture.
+        children(node).forEach { node.insertBefore(it) }
         node.unlink()
       }
       is HtmlTableNode -> if (open.name == "table") wholeTable(node)
+      // An empty paragraph or heading goes, with the side it was set to: only that, never the block it stands in.
       is Paragraph, is org.commonmark.node.Heading -> if (node.firstChild == null) {
-        val wrapper = node.parent
         node.unlink()
-        if (wrapper is AlignNode && wrapper.firstChild == null) wrapper.unlink()
+        open.wrapper?.unlink()
       }
       else -> {}
     }
@@ -905,6 +944,8 @@ private fun wholeTable(table: HtmlTableNode) {
   }
   for (row in rows) for (cell in children(row)) if (cell !is HtmlCellNode) cell.unlink()
   val wide = rows.maxOf { children(it).size }
+  // Made square only while that stays small: a wide row over many empty ones is no reason for millions of cells.
+  if (wide.toLong() * rows.size > HTML_TABLE_CELLS_MAX) return
   for (row in rows) repeat(wide - children(row).size) { row.appendChild(HtmlCellNode(false, null)) }
 }
 
