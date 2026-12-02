@@ -65,6 +65,13 @@ internal const val TS_EXPORT_ALL = "export*"
 internal const val TS_OBJECT = "{}"
 internal const val TS_DEFAULT = "default"
 
+/**
+ * [Use.labels] of a module's specifier as written (`from './x'`, `import './x'`, `import('./x')`): the click opens the
+ * file it names, at line 1. [TS_REQUIRED_PATH] is a `require('./x')`'s, which a package's `exports` may map apart.
+ */
+internal const val TS_MODULE_PATH = "module-path"
+internal const val TS_REQUIRED_PATH = "required-path"
+
 private val RESERVED = setOf(
   "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for",
   "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while",
@@ -1469,11 +1476,40 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       if (kw(i - 1, "break") || kw(i - 1, "continue")) continue
       out += Use(word, tok.start, null, false)
     }
+    val paths = modulePaths()
+    if (paths.isNotEmpty()) {
+      out += paths
+      out.sortBy { it.start }
+    }
     if (markup) {
       out.sortBy { it.start }
       // A class map's key (`{ active: on }`) read as markup is no name of the code at that place.
       val classes = out.filter { it.labels == MARKUP_USE }.mapTo(HashSet()) { it.start }
       out.removeAll { it.labels != MARKUP_USE && it.start in classes }
+    }
+    return out
+  }
+
+  /**
+   * The specifiers of the modules the file names, as uses of the text inside their quotes: after `from`, after a
+   * statement's `import`, and alone inside `import(…)` or `require(…)`. Not in JSX, where a string is the page's text.
+   */
+  private fun modulePaths(): List<Use> {
+    val out = ArrayList<Use>()
+    for (k in 1 until n) {
+      val tok = t[k]
+      if (tok.kind != TokKind.STRING || m[k] == MARK_IN_TAG || m[k] == MARK_ATTR || tok.end - tok.start < 3) continue
+      val quote = text[tok.start]
+      if (quote != '\'' && quote != '"') continue
+      val label = when {
+        kw(k - 1, "from") || (kw(k - 1, "import") && !dot(k - 2)) -> TS_MODULE_PATH
+        p(k - 1, '(') && p(k + 1, ')') && kw(k - 2, "import") -> TS_MODULE_PATH
+        p(k - 1, '(') && p(k + 1, ')') && kw(k - 2, "require") && !dot(k - 3) -> TS_REQUIRED_PATH
+        else -> continue
+      }
+      val written = spec(k)
+      if (written.isEmpty() || written.length > 500 || written.indexOf('\n') >= 0) continue
+      out += Use(written, tok.start + 1, null, false, labels = label)
     }
     return out
   }

@@ -198,4 +198,20 @@ class CssRulesTest {
                      "vite.config.ts" to "// localsConvention: 'asIs'\nexport default {}\n")
     assertTrue(click(both, "a.ts", "s.cardTitle", "cardTitle") is Resolution.Candidates, "a comment says nothing")
   }
+
+  @Test
+  fun `a component's own class and a block's variable are found again when their tab opens`() {
+    // The app reads the file again before its tab opens (relocate, with the index's symbols as they were): a name of
+    // a component's `<style scoped>` or of a SCSS block is no local of a function, and is still found.
+    for ((file, at, on) in listOf(
+      Triple(CSS_PANEL, "class=\"panel\"", "panel"), Triple(CSS_PANEL, "{ open: isOpen", "open"),
+      Triple("src/Badge.svelte", "class=\"badge-dot\"", "badge-dot"), Triple(CSS_THEME, "margin: \$local", "\$local"),
+    )) {
+      val found = click(CSS_WEB, file, at, on)
+      assertTrue(found is Resolution.Exact, "$on is one place")
+      val target = (found as Resolution.Exact).target
+      val symbols = parserFor(target.relative)!!.parse(CSS_WEB.getValue(target.relative), target.relative)
+      assertEquals(target.decl, relocate(target, symbols, symbols)?.decl, "$on found again")
+    }
+  }
 }

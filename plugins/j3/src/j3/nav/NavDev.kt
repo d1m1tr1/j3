@@ -24,12 +24,15 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
-/** The dev commands of navigation: `nav-boards`, `code-go`, `code-php`, `code-ts`, `code-usages`. */
-internal val NAV_DEV_COMMANDS = setOf("plugin-entries", "nav-boards", "code-go", "code-php", "code-ts", "code-rust", "code-usages", "code-moved", "code-diff", "code-symbols", "code-java", "code-kotlin", "code-python")
+/** The dev commands of navigation: `nav-boards`, `code-go`, `code-php`, `code-ts`, `code-rust`, `code-css`, `code-usages` and the rest below. */
+internal val NAV_DEV_COMMANDS = setOf("plugin-entries", "nav-boards", "code-go", "code-php", "code-ts", "code-rust", "code-css", "code-usages", "code-moved", "code-diff", "code-symbols", "code-java", "code-kotlin", "code-python")
 
 /** Where the Rust fixture lies in the fixture repository: the workspace and the sibling it depends on by path. */
 private const val RUST_SHOP_DIR = "rust/shop"
 private const val RUST_LIB_DIR = "rust/lib"
+
+/** Where the stylesheet fixture lies in the fixture repository: [j3.code.css.CSS_WEB], a web project of its own. */
+private const val CSS_DIR = "css/web"
 
 internal fun navFixtureMarker(): Path = J3Paths.home().resolve("nav-fixture.marker")
 internal fun navFixtureFolder(): Path = J3Paths.home().resolve("nav-fixture")
@@ -120,6 +123,70 @@ private fun rustFixture(folder: Path): Boolean {
 }
 
 /**
+ * The stylesheet fixture of `code-css` in the fixture repository [folder]: [j3.code.css.CSS_WEB] under `css/web`,
+ * committed. Written once, as the Rust fixture is. False when it could not be written.
+ */
+private fun cssFixture(folder: Path): Boolean {
+  if (Files.isDirectory(folder.resolve(CSS_DIR))) return true
+  if (Files.exists(folder.resolve("css"))) return false
+  for ((path, text) in j3.code.css.CSS_WEB) {
+    val file = folder.resolve(CSS_DIR).resolve(path)
+    Files.createDirectories(file.parent)
+    Files.writeString(file, text)
+  }
+  return git(folder, "add", "-A", "-f", "css") && git(folder, "commit", "-q", "-m", "css fixture")
+}
+
+/** What a click table gave through the app's own service: the counts, the wrong rows and how long it took. */
+private class Weighed(val exact: Int, val lists: Int, val outside: Int, val nothing: Int, val itself: Int, val wrong: List<String>, val took: Long) {
+  override fun toString() = "$exact exact, $lists lists, $outside outside, $nothing nothing, " +
+                            "${if (itself == 0) "" else "$itself on the declaration itself, "}${wrong.size} wrong${if (wrong.isEmpty()) "" else " (rows $wrong)"}"
+}
+
+/**
+ * Each click of [rows] asked of the app's own service as a click asks it ([NavEngine.definition]), in the file of
+ * [texts] under [home], and weighed as the tests weigh it: an [j3.code.E] in the root [baseOf] names, its head, and
+ * its line where the table gives one (a file's target is its line 1).
+ */
+private suspend fun weigh(nav: CodeNav, rows: List<j3.code.Click>, texts: Map<String, String>, home: String, baseOf: (String?) -> String): Weighed {
+  var exact = 0; var lists = 0; var outside = 0; var nothing = 0; var itself = 0
+  val wrong = ArrayList<String>()
+  val started = System.currentTimeMillis()
+  for ((index, click) in rows.withIndex()) {
+    val text = texts.getValue(click.file)
+    val answer = withContext(Dispatchers.Default) { nav.engine.definition("$home/${click.file}", text, j3.code.offsetOf(text, click.at, click.on)) }
+    val want = click.want
+    val verdict = when {
+      answer is NavAnswer.Open && want is j3.code.E -> {
+        val target = answer.target
+        "exact".takeIf { "${target.root.trimEnd('/')}/${target.relative}" == "${baseOf(want.root)}/${want.file}" && target.decl.head.startsWith(want.head) && (want.line == null || want.line == target.decl.line) }
+      }
+      answer is NavAnswer.Choose && want is j3.code.C ->
+        "list".takeIf { answer.found.total == want.count && answer.found.targets.first().let { "${it.root.trimEnd('/')}/${it.relative}" } == "$home/${want.first}" }
+      answer is NavAnswer.Say && want is j3.code.O -> "outside".takeIf { answer.parts == j3.code.ui.outsideParts(want.what) }
+      answer is NavAnswer.Say && want is j3.code.N -> "nothing".takeIf { answer.parts == j3.code.ui.notFoundParts() }
+      // No name to follow there (a string, a comment): a click does nothing, as the table wants.
+      answer == null && want is j3.code.N -> "nothing"
+      // A click on a declaration itself follows nothing in the app (the table's own resolve gives the declaration back).
+      answer == null && want is j3.code.E && want.root == null && want.file == click.file -> "itself".takeIf {
+        val offset = j3.code.offsetOf(text, click.at, click.on)
+        j3.code.parserFor(click.file)?.parse(text, click.file)?.let { j3.code.declAt(it, offset) }?.head?.startsWith(want.head) == true
+      }
+      else -> null
+    }
+    when (verdict) {
+      "exact" -> exact++
+      "itself" -> itself++
+      "list" -> lists++
+      "outside" -> outside++
+      "nothing" -> nothing++
+      else -> wrong += "${index + 1}:${answer?.javaClass?.simpleName}"
+    }
+  }
+  return Weighed(exact, lists, outside, nothing, itself, wrong, System.currentTimeMillis() - started)
+}
+
+/**
  * `code-rust` (N10): the click table of Rust ([j3.code.rust.RUST_CLICKS]) through the app's own service, as a click
  * asks it ([NavEngine.definition]), each answer weighed as the test weighs it; then one click in a tab of `main.rs`
  * for the picture of its list. The line says the four counts, the wrong ones, the files read and whether every
@@ -128,36 +195,7 @@ private fun rustFixture(folder: Path): Boolean {
 private suspend fun codeRust(project: Project, nav: CodeNav, root: String, files: String): String {
   val shop = "$root/$RUST_SHOP_DIR"
   val lib = "$root/$RUST_LIB_DIR"
-  var exact = 0; var lists = 0; var outside = 0; var nothing = 0
-  val wrong = ArrayList<String>()
-  val started = System.currentTimeMillis()
-  for ((index, click) in j3.code.rust.RUST_CLICKS.withIndex()) {
-    val text = j3.code.rust.RUST_SHOP.getValue(click.file)
-    val answer = withContext(Dispatchers.Default) { nav.engine.definition("$shop/${click.file}", text, j3.code.offsetOf(text, click.at, click.on)) }
-    val want = click.want
-    val verdict = when {
-      answer is NavAnswer.Open && want is j3.code.E -> {
-        val base = if (want.root == j3.code.rust.LIB) lib else shop
-        val target = answer.target
-        "exact".takeIf { "${target.root.trimEnd('/')}/${target.relative}" == "$base/${want.file}" && target.decl.head.startsWith(want.head) && (want.line == null || want.line == target.decl.line) }
-      }
-      answer is NavAnswer.Choose && want is j3.code.C ->
-        "list".takeIf { answer.found.total == want.count && answer.found.targets.first().let { "${it.root.trimEnd('/')}/${it.relative}" } == "$shop/${want.first}" }
-      answer is NavAnswer.Say && want is j3.code.O -> "outside".takeIf { answer.parts == j3.code.ui.outsideParts(want.what) }
-      answer is NavAnswer.Say && want is j3.code.N -> "nothing".takeIf { answer.parts == j3.code.ui.notFoundParts() }
-      // No name to follow there (a string, a comment): a click does nothing, as the table wants.
-      answer == null && want is j3.code.N -> "nothing"
-      else -> null
-    }
-    when (verdict) {
-      "exact" -> exact++
-      "list" -> lists++
-      "outside" -> outside++
-      "nothing" -> nothing++
-      else -> wrong += "${index + 1}:${answer?.javaClass?.simpleName}"
-    }
-  }
-  val took = System.currentTimeMillis() - started
+  val weighed = weigh(nav, j3.code.rust.RUST_CLICKS, j3.code.rust.RUST_SHOP, shop) { if (it == j3.code.rust.LIB) lib else shop }
   val parsed = j3.code.rust.RUST_SHOP.filterKeys { it.endsWith(".rs") }
   val clean = parsed.count { !j3.code.rust.RustParser.parse(it.value, it.key).broken }
   // A real click in a tab of main.rs: `repo.save(order)` is a list of two, drawn over the tab.
@@ -169,8 +207,46 @@ private suspend fun codeRust(project: Project, nav: CodeNav, root: String, files
     picture = picture(project, "rust-list") + " (click: ${NavShown.last.substringBefore(' ')})"
     closePopup()
   }
-  return "$exact exact, $lists lists, $outside outside, $nothing nothing, ${wrong.size} wrong${if (wrong.isEmpty()) "" else " (rows $wrong)"} of ${j3.code.rust.RUST_CLICKS.size} in $took ms; " +
-         "$files; clean $clean of ${parsed.size}; picture $picture"
+  return "$weighed of ${j3.code.rust.RUST_CLICKS.size} in ${weighed.took} ms; $files; clean $clean of ${parsed.size}; picture $picture"
+}
+
+/**
+ * `code-css`: the click table of stylesheets ([j3.code.css.CSS_CLICKS]) through the app's own service, weighed as the
+ * test weighs it; then two real clicks in tabs: `card` in `App.tsx`, a list of five drawn over the tab, and the path
+ * of an `@import` in `theme.scss`, which opens `_mixins.scss` with the caret on line 1. The line says the four counts,
+ * the wrong ones, whether every stylesheet parses clean and where the import's click landed.
+ */
+private suspend fun codeCss(project: Project, nav: CodeNav, root: String, files: String): String {
+  val web = "$root/$CSS_DIR"
+  val weighed = weigh(nav, j3.code.css.CSS_CLICKS, j3.code.css.CSS_WEB, web) { web }
+  val sheets = j3.code.css.CSS_WEB.filterKeys { j3.code.langOf(it) == j3.code.Lang.CSS }
+  val clean = sheets.count { !j3.code.css.CssParser.parse(it.value, it.key).broken }
+  var list = "none"
+  open(project, root, "$CSS_DIR/${j3.code.css.CSS_APP}")?.let { (editor, file) ->
+    val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.indexOf("className=\"card active\"") + "className=\"".length }
+    withContext(Dispatchers.EDT) { goToDefinition(project, editor, file, offset, null) }.join()
+    delay(700)
+    list = picture(project, "css-list") + " (click: ${NavShown.last.substringBefore(' ')})"
+    closePopup()
+  }
+  var import = "none"
+  open(project, root, "$CSS_DIR/${j3.code.css.CSS_THEME}")?.let { (editor, file) ->
+    val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.indexOf("@import \"mixins\"") + "@import \"".length }
+    withContext(Dispatchers.EDT) { goToDefinition(project, editor, file, offset, null) }.join()
+    var landed = "nowhere"
+    repeat(30) {
+      landed = withContext(Dispatchers.EDT) {
+        FileEditorManager.getInstance(project).selectedTextEditor?.let { now ->
+          val path = FileDocumentManager.getInstance().getFile(now.document)?.path ?: return@let null
+          "${path.removePrefix("$web/")}:${now.caretModel.logicalPosition.line + 1}"
+        } ?: "nowhere"
+      }
+      if (landed.startsWith(j3.code.css.CSS_MIXINS)) return@repeat
+      delay(100)
+    }
+    import = "$landed, picture " + picture(project, "css-import")
+  }
+  return "$weighed of ${j3.code.css.CSS_CLICKS.size} in ${weighed.took} ms; $files; clean $clean of ${sheets.size}; picture $list; import opened $import"
 }
 
 /** The window with what navigation shows over it (a popup is a window of its own, and is drawn where it stands). */
@@ -234,6 +310,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
   if (command == "plugin-entries") return pluginEntries(project)
   val folder = withContext(Dispatchers.IO) { fixture() } ?: return "not run: this is not the dev home, or its folder nav-fixture could not be made"
   if (!withContext(Dispatchers.IO) { rustFixture(folder) }) return "not run: the Rust fixture could not be written"
+  if (!withContext(Dispatchers.IO) { cssFixture(folder) }) return "not run: the stylesheet fixture could not be written"
   val root = J3Projects.normalise(folder.toString())
   val nav = CodeNav.of(project)
   withContext(Dispatchers.IO) {
@@ -263,6 +340,11 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
       // Rust (N10): a type, a method of an impl, a function of util.rs.
       Click("$RUST_SHOP_DIR/crates/store/src/model.rs", "Order {", ""), Click("$RUST_SHOP_DIR/crates/store/src/repo/mod.rs", "save(&mut self", ""),
       Click("$RUST_SHOP_DIR/crates/store/src/util.rs", "first(s:", ""),
+      // CSS: a class (used in markup and a CSS module), an id, a custom property, keyframes, a SCSS variable and mixin, a Less variable.
+      Click("$CSS_DIR/${j3.code.css.CSS_BASE}", ".card {", "", into = 1), Click("$CSS_DIR/${j3.code.css.CSS_MODULE}", ".badge {", "", into = 1), Click("$CSS_DIR/${j3.code.css.CSS_BASE}", "#main", "", into = 1),
+      Click("$CSS_DIR/${j3.code.css.CSS_BASE}", "--gap:", ""), Click("$CSS_DIR/${j3.code.css.CSS_BASE}", "@keyframes spin", "", into = "@keyframes ".length),
+      Click("$CSS_DIR/${j3.code.css.CSS_THEME}", "\$radius: 4px", ""), Click("$CSS_DIR/${j3.code.css.CSS_MIXINS}", "@mixin rounded", "", into = "@mixin ".length),
+      Click("$CSS_DIR/${j3.code.css.CSS_LESS}", "@accent: #f60", ""),
     )
     // The Terminal window is up before anything is searched: Usages is a window of its own beside it, and takes nothing of it.
     val windows = com.intellij.openapi.wm.ToolWindowManager.getInstance(project)
@@ -273,7 +355,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     val said = ArrayList<String>()
     for (ask in asks) {
       val (editor, file) = open(project, root, ask.file) ?: return "not run: ${ask.file.substringBefore('/')} file did not open"
-      val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.indexOf(ask.needle) }
+      val offset = withContext(Dispatchers.EDT) { editor.document.immutableCharSequence.indexOf(ask.needle) + ask.into }
       withContext(Dispatchers.EDT) { findUsages(project, editor, file, offset) }.join()
       delay(600)
       said += ask.file.substringBefore('/') + "[" + NavShown.last + "]"
@@ -324,6 +406,7 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
   }
 
   if (command == "code-rust") return codeRust(project, nav, root, files)
+  if (command == "code-css") return codeCss(project, nav, root, files)
   if (command in PLUGIN_DEV_COMMANDS) {
     if (!withContext(Dispatchers.IO) { pluginFixture(folder) }) return "not run: the Java, Kotlin and Python fixture could not be written"
     return codePlugin(project, root, command)

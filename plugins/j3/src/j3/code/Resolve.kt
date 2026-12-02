@@ -114,6 +114,12 @@ const val COMPONENT_SCOPED = "scoped"
 /** [Decl.owner] of a target that is a file itself (an `@import`'s), at its start: [relocate] keeps it as it is. */
 const val FILE_TARGET = "\u0000file"
 
+/** A file of [view] as a click's target: its first line, at its start ([FILE_TARGET]). */
+fun fileTarget(view: IndexView, path: String): Target {
+  val head = view.read(path)?.lineSequence()?.firstOrNull()?.trim()?.take(200) ?: ""
+  return Target(view.root, path, Decl(path.substringAfterLast('/'), SymbolKind.IMPORT, FILE_TARGET, 0, 1, null, false, head))
+}
+
 /** How Rust's parser marks a macro's call ([Use.labels]) and a macro's definition ([Decl.type]). */
 internal const val RUST_MACRO_CALL = "!"
 internal const val RUST_MACRO = "macro!"
@@ -273,7 +279,8 @@ fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Targ
   var found = fresh.decls
     .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) && (!byLabels || it.labels == was.labels) }
     .filter { was.scope == null || it.head == was.head }
-  if (was.scope != null && old != null) {
+  // A stylesheet's block or a component's `<style>` holds its names, not a function: its head and labels tell it.
+  if (was.scope != null && old != null && !byLabels) {
     val home = enclosing(old, was)
     found = found.filter { candidate ->
       val now = enclosing(fresh, candidate)

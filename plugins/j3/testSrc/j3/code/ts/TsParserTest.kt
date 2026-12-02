@@ -58,8 +58,10 @@ class TsParserTest {
     val self = file.one("this")
     assertEquals(Triple(SymbolKind.PARAMETER, "Service", service.start), Triple(self.kind, self.type, self.start))
     assertEquals(listOf(Triple(null, "./repo", mapOf("Repo" to "Repo")), Triple("export", "", mapOf("default" to "main"))), file.imports.map { Triple(it.alias, it.target, it.names) })
-    assertEquals(listOf("Repo", "Order", "Repo", "T", "this", "repo", "save", "o", "pair"), file.uses.map { it.name })
+    assertEquals(listOf("Repo", "./repo", "Order", "Repo", "T", "this", "repo", "save", "o", "pair"), file.uses.map { it.name })
     assertEquals(Use("Repo", serviceText.indexOf("Repo"), "import(./repo)", true), file.uses[0])
+    // The module's specifier is a use of the text inside its quotes: a click opens the file.
+    assertEquals(Use("./repo", serviceText.indexOf("./repo"), null, false, labels = TS_MODULE_PATH), file.uses[1])
     assertEquals(Use("save", serviceText.indexOf("save"), "this.repo", true), file.use("save"))
     assertEquals(Use("repo", serviceText.indexOf("repo.save"), "this", true), file.use("repo"))
   }

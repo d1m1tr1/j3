@@ -167,6 +167,11 @@ class TsClicksTest {
     Click(subpaths, "= UiButton", "UiButton", E(button, "export function Button(")),
     Click(subpaths, "legacyThing()\n", "legacyThing", E("src/lib/legacy-pkg/types.d.ts", "export declare function legacyThing")),
     Click(subpaths, "nothing()\n", "nothing", N),
+    // A module's specifier: the file it names, at line 1; through paths and an index; a package in no root is outside.
+    Click(service, "from './repo'", "repo", E(repo, "import type { Order } from './model'", line = 1)),
+    Click(service, "from '@app/model'", "@app", E("src/model/index.ts", "export * from './order'", line = 1)),
+    Click(service, "from 'lodash'", "lodash", O("lodash")),
+    Click(core, "require('./math')", "math", E(math, "exports.round", line = 1)),
   )
 
   private val parserOf = { _: String -> TsParser }

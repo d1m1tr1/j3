@@ -2,7 +2,7 @@ package j3.code.css
 
 import j3.code.CrossFile
 import j3.code.Decl
-import j3.code.FILE_TARGET
+import j3.code.fileTarget
 import j3.code.FileSymbols
 import j3.code.IndexView
 import j3.code.Lang
@@ -233,9 +233,4 @@ object CssRules : CrossFile {
     return Resolution.Nothing
   }
 
-  /** A file as a click's target: its first line, at its start ([FILE_TARGET]). */
-  private fun fileTarget(view: IndexView, path: String): Target {
-    val head = view.read(path)?.lineSequence()?.firstOrNull()?.trim()?.take(200) ?: ""
-    return Target(view.root, path, Decl(path.substringAfterLast('/'), SymbolKind.IMPORT, FILE_TARGET, 0, 1, null, false, head))
-  }
 }

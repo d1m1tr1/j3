@@ -8,6 +8,7 @@ import j3.code.Lang
 import j3.code.Resolution
 import j3.code.SymbolKind
 import j3.code.Target
+import j3.code.fileTarget
 import j3.code.MARKUP_USE
 import j3.code.Use
 import j3.code.css.CssRules
@@ -107,7 +108,14 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     outsideSuper = null
     followed = 0
     passedFrom = null
+    if (use.labels == TS_MODULE_PATH || use.labels == TS_REQUIRED_PATH) return path(use)
     return if (use.member) member(use) else plain(use)
+  }
+
+  /** A module's specifier: the file it names, at line 1; a package that is in no root is outside. */
+  private fun path(use: Use): Resolution {
+    val module = moduleOf(here, use.name, use.labels == TS_REQUIRED_PATH) ?: return missing(use.name)
+    return Resolution.Exact(fileTarget(module.view, module.path))
   }
 
   /** Set when something that could hold the name is not known: a type that is not stated, a re-export too deep, a name that is not exported. Then nothing is exact. */
