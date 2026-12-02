@@ -330,12 +330,17 @@ fun pickerChoices(all: List<Pair<String, String>>, checks: Map<String, AgentChec
 fun pickerHint(ids: List<String>, checks: Map<String, AgentCheck>): String? =
   j3.agents.moreAgentsHint(pickerStates(ids, checks).filterKeys { id -> j3.agents.AGENT_CATALOG.any { it.id == id } })
 
+/** The order of the catalogue's rows on the Agents board (`docs/design/2026-12-01-phase-11/Agents`); the pickers keep the catalogue's. */
+val AGENTS_BOARD_ORDER: List<String> = listOf("claude", "codex", "opencode", "gemini", "cursor", "copilot", "grok", "antigravity")
+
 /**
- * The rows of the Agents page: every agent of the [catalog] in its order, also one j3 cannot start (it says it is
- * not supported), then the other agents of [shown] (Replay, the user's) in their order. [rowOf] makes each row.
+ * The rows of the Agents page: every agent of the [catalog] in the Agents board's order ([AGENTS_BOARD_ORDER]; one
+ * the board does not draw after them), also one j3 cannot start (it says it is not supported), then the other
+ * agents of [shown] (Replay, the user's) in their order. [rowOf] makes each row.
  */
 fun <R> pageRows(shown: List<AgentShown>, catalog: List<j3.agents.AgentCatalogEntry>, rowOf: (AgentShown) -> R): List<R> {
-  val listed = catalog.map { entry -> shown.firstOrNull { it.id == entry.id && it.command == null } ?: AgentShown(entry.id, entry.name) }
+  val ordered = catalog.sortedBy { entry -> AGENTS_BOARD_ORDER.indexOf(entry.id).let { if (it < 0) Int.MAX_VALUE else it } }
+  val listed = ordered.map { entry -> shown.firstOrNull { it.id == entry.id && it.command == null } ?: AgentShown(entry.id, entry.name) }
   val ids = catalog.map { it.id }.toSet()
   return (listed + shown.filter { it.id !in ids || it.command != null }).map(rowOf)
 }

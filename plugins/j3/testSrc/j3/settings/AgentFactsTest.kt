@@ -272,10 +272,11 @@ class AgentFactsTest {
   }
 
   @Test
-  fun `P15C - the page lists the catalogue in its order, then Replay and the user's agents, and the switch flips one id`() {
+  fun `P15C - the page lists the catalogue in the Agents board's order, then Replay and the user's agents, and the switch flips one id`() {
     val shown = listOf(AgentShown("claude", "Claude Code"), AgentShown("codex", "Codex"), AgentShown("opencode", "OpenCode"), AgentShown("replay", "Replay"),
                        AgentShown("custom:mine", "Mine", listOf("mine")))
-    assertEquals(listOf("claude", "codex", "opencode", "cursor", "gemini", "copilot", "grok", "antigravity", "replay", "custom:mine"), pageRows(shown, j3.agents.AGENT_CATALOG) { it.id })
+    // The board: Claude, Codex, OpenCode, Gemini CLI, Cursor, GitHub Copilot CLI, Grok Build, Antigravity.
+    assertEquals(listOf("claude", "codex", "opencode", "gemini", "cursor", "copilot", "grok", "antigravity", "replay", "custom:mine"), pageRows(shown, j3.agents.AGENT_CATALOG) { it.id })
     assertEquals("Claude Code", pageRows(shown, j3.agents.AGENT_CATALOG) { it.name }.first(), "an agent j3 has keeps its own name")
     assertEquals(listOf("codex"), flipped(emptyList(), "codex"))
     assertEquals(listOf("claude"), flipped(listOf("claude", "codex"), "codex"))
