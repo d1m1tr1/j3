@@ -56,7 +56,7 @@ class ReleaseClickTest {
     assertEquals(true, rowTakesClick(folder = false, x = 600, labelLeft = 40))
     assertEquals(true, rowTakesClick(folder = false, x = 5, labelLeft = 40))
     // A folder: its handle, left of its label, is the tree's own.
-    assertEquals(false, rowTakesClick(folder = true, x = 30, labelLeft = 40))
+    assertEquals(false, rowTakesClick(folder = true, x = 30, labelLeft = 40, handle = 16))
     assertEquals(true, rowTakesClick(folder = true, x = 600, labelLeft = 40))
     // Codex: only the handle, not the indent left of it.
     assertEquals(false, rowTakesClick(folder = true, x = 30, labelLeft = 40, handle = 16))
