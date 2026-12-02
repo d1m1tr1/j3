@@ -159,4 +159,43 @@ class CssRulesTest {
     val found = j3.code.usages(listOf(view), j3.code.Target("/p", "x.module.css", decl))
     assertEquals(1, found.certain)
   }
+
+  @Test
+  fun `bound classes, second round - operands, comments, interpolation in a value, unclosed, style blocks on one line`() {
+    val files = mapOf(
+      "a.css" to ".a {}\n.b {}\n",
+      "a.vue" to "<template>" +
+        "<p :class=\"'a' + suffix\"></p>" +
+        "<p :class=\"x === /* c */ 'a'\"></p>" +
+        "<p :class=\"x === ('a')\"></p>" +
+        "<p :class=\"x === `a`\"></p>" +
+        "<p :class=\"cx({ active: `${'$'}{cond ? 'a' : 'b'}` })\"></p>" +
+        "<p :class=\"translate /* c */ ('a')\"></p>" +
+        "<p :class=\"['a'\"></p>" +
+        "</template>\n",
+      "b.vue" to "<div class=\"b\"></div>\n<style lang=\"scss\">.a{} // tail</style><style lang=\"scss\">.b{}</style>\n",
+    )
+    val text = files.getValue("a.vue")
+    val uses = j3.code.parserFor("a.vue")!!.parse(text, "a.vue").uses.filter { it.labels == CSS_MARKUP }.map { it.name }
+    assertEquals(emptyList<String>(), uses.filter { it == "a" }, "no `a` of these is a class: $uses")
+    assertTrue(click(files, "b.vue", "class=\"b\"", "b") is Resolution.Candidates, "the component's `.b` beside the global one")
+    val many = "<p :class=\"/*\"></p>\n".repeat(30_000)
+    val started = System.nanoTime()
+    j3.code.parserFor("c.vue")!!.parse(many, "c.vue")
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 3_000, "an unclosed comment in each of many attributes")
+  }
+
+  @Test
+  fun `a CSS module's convention - a value that goes on, a comment, a shorthand`() {
+    val kebab = mapOf("x.module.css" to ".card-title {}\n", "a.ts" to "import s from './x.module.css'\ns.cardTitle\n")
+    for (config in listOf(
+      "export default { css: { modules: {\n  localsConvention: 'camelCase'\n    + suffix\n} } }\n",
+      "import { localsConvention } from './naming'\nexport default { css: { modules: { localsConvention } } }\n",
+    )) {
+      assertTrue(click(kebab + ("vite.config.ts" to config), "a.ts", "s.cardTitle", "cardTitle") !is Resolution.Exact, "not plain data: ${config.take(60)}")
+    }
+    val both = mapOf("x.module.css" to ".card-title {}\n.cardTitle {}\n", "a.ts" to "import s from './x.module.css'\ns.cardTitle\n",
+                     "vite.config.ts" to "// localsConvention: 'asIs'\nexport default {}\n")
+    assertTrue(click(both, "a.ts", "s.cardTitle", "cardTitle") is Resolution.Candidates, "a comment says nothing")
+  }
 }

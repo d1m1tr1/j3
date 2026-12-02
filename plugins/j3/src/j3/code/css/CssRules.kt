@@ -59,9 +59,45 @@ object CssRules : CrossFile {
   private const val UNREAD = "?"
   private val CAMEL = Regex("[A-Z]")
   private val CONFIGS = listOf("vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "webpack.config.js", "webpack.config.ts", "webpack.config.cjs")
-  private val KEY = Regex("""['"]?(?:exportLocalsConvention|localsConvention)['"]?\s*:""")
-  private val LITERAL = Regex("""\s*(['"])([\w-]+)\1\s*(?=[,}\n;]|$)""")
+  private val KEY = Regex("""\b(?:exportLocalsConvention|localsConvention)\b""")
+  private val LITERAL = Regex("""\s*(['"])([\w-]+)\1""")
   private const val CONFIG_MAX = 200_000
+
+  /** [text] with its comments blanked out, strings kept as they are. */
+  private fun withoutComments(text: String): String {
+    val out = StringBuilder(text)
+    var k = 0
+    while (k < text.length) {
+      val c = text[k]
+      when {
+        c == '"' || c == '\'' || c == '`' -> {
+          var j = k + 1
+          while (j < text.length && text[j] != c && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+          k = j + 1
+        }
+        c == '/' && k + 1 < text.length && text[k + 1] == '/' -> {
+          while (k < text.length && text[k] != '\n') out.setCharAt(k++, ' ')
+        }
+        c == '/' && k + 1 < text.length && text[k + 1] == '*' -> {
+          val end = text.indexOf("*/", k + 2).let { if (it < 0) text.length else it + 2 }
+          while (k < end) {
+            if (text[k] != '\n') out.setCharAt(k, ' ')
+            k++
+          }
+        }
+        else -> k++
+      }
+    }
+    return out.toString()
+  }
+
+  /** The conventions read, by config and folder: a config is read once for the files beneath it (views are not changed, a new one is made). */
+  private val read = java.util.Collections.synchronizedMap(java.util.WeakHashMap<IndexView, HashMap<String, Any>>())
+
+  private fun configsOf(view: IndexView): List<String> = read.getOrPut(view) { HashMap() }.let { known ->
+    @Suppress("UNCHECKED_CAST")
+    synchronized(known) { known.getOrPut("\u0000configs") { CONFIGS.flatMap { view.find(it) } } as List<String> }
+  }
 
   /**
    * What the bundler's config nearest above the CSS module [file] says of its names: [AS_IS], another convention,
@@ -69,18 +105,36 @@ object CssRules : CrossFile {
    */
   private fun convention(view: IndexView, file: String): String? {
     val folder = file.substringBeforeLast('/', "")
+    val known = read.getOrPut(view) { HashMap() }
+    synchronized(known) { if (known.containsKey(folder)) return (known[folder] as String).takeIf { it != NONE } }
     var nearest: String? = null
-    for (config in CONFIGS) for (path in view.find(config)) {
+    for (path in configsOf(view)) {
       val home = path.substringBeforeLast('/', "")
       val above = home.isEmpty() || folder == home || folder.startsWith("$home/")
       if (above && (nearest == null || home.length > nearest.substringBeforeLast('/', "").length)) nearest = path
     }
-    val path = nearest ?: return null
-    val text = view.read(path) ?: return UNREAD
-    if (text.length > CONFIG_MAX) return UNREAD
+    val found = nearest?.let { conventionIn(view, it) }
+    synchronized(known) { known[folder] = found ?: NONE }
+    return found
+  }
+
+  private const val NONE = "\u0000none"
+
+  private fun conventionIn(view: IndexView, path: String): String? {
+    val raw = view.read(path) ?: return UNREAD
+    if (raw.length > CONFIG_MAX) return UNREAD
+    val text = withoutComments(raw)
     val said = LinkedHashSet<String>()
+    // Each mention of the key: a quoted key or a plain one, its colon, a quoted word, and then the value's end (`,`, `}`, `;`, the text's end).
     for (key in KEY.findAll(text)) {
-      val literal = LITERAL.matchAt(text, key.range.last + 1) ?: return UNREAD
+      var at = key.range.last + 1
+      if (at < text.length && (text[at] == '"' || text[at] == '\'')) at++
+      while (at < text.length && text[at].isWhitespace()) at++
+      if (at >= text.length || text[at] != ':') return UNREAD
+      val literal = LITERAL.matchAt(text, at + 1) ?: return UNREAD
+      var after = literal.range.last + 1
+      while (after < text.length && text[after].isWhitespace()) after++
+      if (after < text.length && text[after] != ',' && text[after] != '}' && text[after] != ';') return UNREAD
       val value = literal.groups[2]!!.value
       said += if (value == "asIs" || value == "as-is") AS_IS else value
     }
