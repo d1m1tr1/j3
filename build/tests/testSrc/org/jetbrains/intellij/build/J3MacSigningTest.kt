@@ -91,7 +91,7 @@ class J3MacSigningTest {
     tool.sign(listOf(sit), null, mapOf("mac_codesign_identity" to "x", "contentType" to "application/x-mac-app-zip"))
     val signed = ran.filter { it.first() == "/usr/bin/codesign" }.map { it.last().substringAfter("j3.app").ifEmpty { "j3.app" } to ("--entitlements" in it) }
     assertEquals(listOf("/Contents/Helpers/Helper.app" to true, "/Contents/jbr" to false, "j3.app" to true), signed)
-    assertEquals(listOf("/usr/bin/ditto", "-c", "-k", "--keepParent"), ran.last().take(4))
+    assertEquals(listOf("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent"), ran.last().take(7))
     assertEquals(sit.toString(), ran.last().last())
   }
 

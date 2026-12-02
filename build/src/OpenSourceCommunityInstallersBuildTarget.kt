@@ -28,7 +28,11 @@ object OpenSourceCommunityInstallersBuildTarget {
     incrementalCompilation = true
     useCompiledClassesFromProjectOutput = false
     // j3: macOS is signed when the build is given an identity (J3MacSigning.kt); the release workflow notarizes the .dmg itself.
-    if (org.jetbrains.intellij.build.j3SignsMac(System.getenv())) buildStepsToSkip += BuildOptions.MAC_NOTARIZE_STEP
+    // A local build (development mode) skips signing on its own: asked for, it is signed there too.
+    if (org.jetbrains.intellij.build.j3SignsMac(System.getenv())) {
+      buildStepsToSkip -= BuildOptions.MAC_SIGN_STEP
+      buildStepsToSkip += BuildOptions.MAC_NOTARIZE_STEP
+    }
     else buildStepsToSkip += BuildOptions.MAC_SIGN_STEP
     buildStepsToSkip += BuildOptions.WIN_SIGN_STEP
     if (OsFamily.currentOs == OsFamily.MACOS) {

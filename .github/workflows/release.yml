@@ -53,7 +53,8 @@ jobs:
           product: intellij_idea
           version: ${{ steps.build.outputs.number }}
           # The macOS image is made by the macos job, signed by the build itself.
-          options: -Dintellij.build.skip.build.steps=mac_artifacts
+          # maven_artifacts fails on j3 (Unknown Jewel module) and publishes nothing the app needs (notes-packaging.md).
+          options: -Dintellij.build.skip.build.steps=mac_artifacts,maven_artifacts
       - uses: ./.github/actions/upload_ide
         with:
           name: j3.tar.gz
@@ -136,7 +137,7 @@ jobs:
           J3_MACOS_KEYCHAIN: ${{ steps.keychain.outputs.identity != '' && env.KEYCHAIN || '' }}
           number: ${{ steps.build.outputs.number }}
         # language=bash
-        run: ./installers.cmd -Dintellij.build.target.os=current -Dintellij.build.target.arch=aarch64 -Dbuild.version="$number"
+        run: ./installers.cmd -Dintellij.build.target.os=current -Dintellij.build.target.arch=aarch64 -Dintellij.build.skip.build.steps=maven_artifacts -Dbuild.version="$number"
       - name: Sign, notarize and staple j3-aarch64.dmg
         if: steps.signing.outputs.on == 'true'
         working-directory: out/idea-ce/artifacts

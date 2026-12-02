@@ -99,7 +99,8 @@ class J3MacSignTool(private val signing: J3MacSigning, private val entitlements:
       for (bundle in nestedBundles(app)) runMasked(codesign(bundle, entitled = entitledBundle(bundle)))
       runMasked(codesign(app, entitled = true))
       Files.delete(archive)
-      runMasked(listOf("/usr/bin/ditto", "-c", "-k", "--keepParent", app.toString(), archive.toString()))
+      // No resource forks, extended attributes or quarantine as `._` files: signatures are in the binaries and `_CodeSignature`.
+      runMasked(listOf("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", app.toString(), archive.toString()))
     }
     finally {
       dir.toFile().deleteRecursively()
@@ -161,14 +162,17 @@ private fun machOFileType(bytes: ByteArray): Int {
   }
 }
 
-/** Runs [command] and gives what it printed; throws when it fails or takes more than 30 minutes. */
+/** Runs [command] and gives what it printed; throws when it fails or takes more than 30 minutes. What it prints is read beside the wait, so a tool that stalls is stopped in time. */
 fun runTool(command: List<String>): String {
   val process = ProcessBuilder(command).redirectErrorStream(true).start()
-  val output = process.inputStream.bufferedReader().readText()
+  val output = StringBuilder()
+  val reader = Thread { runCatching { process.inputStream.bufferedReader().use { output.append(it.readText()) } } }.also { it.isDaemon = true; it.start() }
   if (!process.waitFor(30, TimeUnit.MINUTES)) {
     process.destroyForcibly()
     error("${command.first()} took too long for ${command.last()}")
   }
-  check(process.exitValue() == 0) { "${command.first()} failed (exit ${process.exitValue()}) for ${command.last()}: ${output.take(2000)}" }
-  return output
+  reader.join(10_000)
+  val said = synchronized(output) { output.toString() }
+  check(process.exitValue() == 0) { "${command.first()} failed (exit ${process.exitValue()}) for ${command.last()}: ${said.take(2000)}" }
+  return said
 }
