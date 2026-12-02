@@ -171,4 +171,49 @@ class MarkdownHtmlTest {
     val code = all(paragraph(blocks("a <code>first\nsecond</code>").single()).inlineContent).filterIsInstance<InlineMarkdown.Code>().single()
     assertEquals("first second", code.content)
   }
+
+  private fun cell(text: String): HtmlCell {
+    val read = blocks(text)
+    val table = (read.singleOrNull() as? HtmlTableBlock) ?: ((read.single() as AlignedBlock).children.single() as HtmlTableBlock)
+    return table.rows.single().single()
+  }
+
+  @Test
+  fun `follow-up 3 - a close in a cell closes only what was opened in it, and blocks in a cell are lines of it`() {
+    assertEquals("A\nB", words(cell("<div><table><tr><td><div>A</div>B</td></tr></table></div>").content))
+    assertEquals("A\nB", words(cell("<table><tr><td><p>A</p>B</td></tr></table>").content))
+    assertEquals("A", words(cell("<table><tr><td><p>A</p></td></tr></table>").content))
+  }
+
+  @Test
+  fun `follow-up 3 - code and pictures in a cell are kept`() {
+    assertEquals(listOf("KEPT"), all(cell("<table><tr><td><pre>KEPT</pre></td></tr></table>").content).filterIsInstance<InlineMarkdown.Code>().map { it.content })
+    assertEquals(listOf("KEPT"), all(cell("<table><tr><td>\n\n~~~\nKEPT\n~~~\n\n</td></tr></table>").content).filterIsInstance<InlineMarkdown.Code>().map { it.content })
+    val picture = cell("<table><tr><td><picture><img src=\"https://example.invalid/a.png\" alt=\"A\"></picture></td></tr></table>").content
+    assertTrue(all(picture).any { it is InlineMarkdown.Link || it is InlineMarkdown.Image }, "$picture")
+  }
+
+  @Test
+  fun `follow-up 4 - details nested deep and parted by blank lines are read in time, as deep as the deepest nesting`() {
+    for (levels in listOf(200, 5_000)) {
+      val text = "<details>\n\n".repeat(levels) + "text"
+      val read = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofMillis(2_000), org.junit.jupiter.api.function.ThrowingSupplier { blocks(text) })
+      var depth = 0
+      var block: MarkdownBlock? = read.firstOrNull()
+      while (block is DetailsBlock) { depth++; block = block.children.firstOrNull() }
+      assertTrue(depth in 1..HTML_DEPTH_MAX, "$levels: $depth")
+      assertTrue("text" in read.toString(), "$levels")
+    }
+  }
+
+  @Test
+  fun `follow-up 5 - details inside a div folds`() {
+    val div = blocks("<div><details><summary>S</summary>B</details></div>").single() as AlignedBlock
+    val details = div.children.single() as DetailsBlock
+    assertEquals("S", details.summary)
+    assertEquals("B", shown(details.children))
+    val apart = blocks("<div align=\"center\">\n\n<details open>\n<summary>More</summary>\n\nInside.\n\n</details>\n\n</div>").single() as AlignedBlock
+    assertEquals(true, (apart.children.single() as DetailsBlock).open)
+    assertEquals("Inside.", shown((apart.children.single() as DetailsBlock).children))
+  }
 }

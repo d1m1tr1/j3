@@ -310,16 +310,27 @@ private object HtmlTableRenderer : MarkdownBlockRendererExtension {
     val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
     val shape = RoundedCornerShape(6.dp)
     val plain = InlinesStyling.create(JewelTheme.defaultTextStyle)
-    val bold = InlinesStyling.create(JewelTheme.defaultTextStyle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+    // As many columns as the widest row: a shorter row keeps its cells in their columns and leaves the rest empty.
+    val columns = table.rows.maxOfOrNull { it.size } ?: 0
+    if (columns == 0) return
+    // Lined up only while that stays small, as the table was made square: else each row draws the cells it has.
+    val square = columns.toLong() * table.rows.size <= HTML_TABLE_CELLS_MAX
     Column(modifier.border(1.dp, line, shape).clip(shape)) {
       table.rows.forEachIndexed { index, row ->
         if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(line))
         Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-          row.forEachIndexed { column, cell ->
+          for (column in 0 until if (square) columns else row.size) {
             if (column > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(line))
-            val words = remember(cell, plain, bold) { inlineRenderer.renderAsAnnotatedString(cell.content, if (cell.header) bold else plain, enabled, onUrlClick) }
+            val cell = row.getOrNull(column)
+            if (cell == null) {
+              Box(Modifier.weight(1f).fillMaxHeight())
+              continue
+            }
+            val words = remember(cell, plain) { inlineRenderer.renderAsAnnotatedString(cell.content, plain, enabled, onUrlClick) }
             Text(
               words,
+              // A head cell is bold, as the head row of a Markdown table is.
+              fontWeight = if (cell.header) androidx.compose.ui.text.font.FontWeight.SemiBold else null,
               textAlign = when (cell.align) {
                 HtmlAlign.CENTER -> androidx.compose.ui.text.style.TextAlign.Center
                 HtmlAlign.RIGHT -> androidx.compose.ui.text.style.TextAlign.End

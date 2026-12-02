@@ -258,7 +258,7 @@ private class FootnoteNode(val label: String) : CustomBlock() {
 private class FootnotesNode : CustomBlock()
 
 /** A `<details>`, with what it folds as its children. */
-private class DetailsNode(val summary: String, val open: Boolean) : CustomBlock()
+private class DetailsNode(var summary: String, val open: Boolean) : CustomBlock()
 
 /** A `<div>`, or a paragraph or heading set to a side, with what it holds as its children. */
 private class AlignNode(val align: HtmlAlign?) : CustomBlock()
@@ -386,21 +386,8 @@ private fun withoutComments(literal: String): String {
   return out.append(literal.substring(at)).toString()
 }
 
-/** [literal] without its tags and comments. */
-private fun withoutTags(literal: String): String {
-  val out = StringBuilder()
-  var at = 0
-  for (range in tagRanges(literal)) {
-    out.append(literal, at, range.first)
-    at = range.last + 1
-  }
-  return out.append(literal.substring(at)).toString()
-}
 private val TAG_PARTS = Regex("^<(/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(/?)>$")
 private val ATTRIBUTE = Regex("([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+)))?")
-private val DETAILS_OPEN = Regex("^\\s*<details(\\s[^>]*)?>", RegexOption.IGNORE_CASE)
-private val DETAILS_CLOSE = Regex("</details\\s*>", RegexOption.IGNORE_CASE)
-private val SUMMARY = Regex("^\\s*<summary(\\s[^>]*)?>([\\s\\S]*?)</summary\\s*>", RegexOption.IGNORE_CASE)
 
 private val ENTITY = Regex("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});")
 private val NAMED_ENTITIES = mapOf(
@@ -487,10 +474,8 @@ private fun htmlBlocks(parent: Node) {
       continue
     }
     val literal = node.literal.orEmpty()
-    val opening = DETAILS_OPEN.find(literal)
     node = when {
       onlyComments(literal) -> next.also { node.unlink() }
-      opening != null -> details(node, literal, opening).next
       opensKeptBlock(literal) -> {
         val made = HtmlTree()
         made.feed(literal, node)
@@ -507,50 +492,6 @@ private fun htmlBlocks(parent: Node) {
   }
   // Blocks left open at the end close there.
   tree?.closeAll()
-}
-
-/** The `<details>` that [start] opens: what follows it up to its `</details>` goes in, or to the end with none. */
-private fun details(start: HtmlBlock, literal: String, opening: MatchResult): Node {
-  val open = opening.groups[1]?.value.orEmpty().let { attributes -> Regex("(^|\\s)open(\\s|=|$)", RegexOption.IGNORE_CASE).containsMatchIn(attributes) }
-  var rest = literal.substring(opening.range.last + 1)
-  val summary = SUMMARY.find(rest)
-  val words = summary?.groupValues?.get(2)?.let { decodeEntities(withoutTags(it)) }?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() } ?: "Details"
-  if (summary != null) rest = rest.substring(summary.range.last + 1)
-  val node = DetailsNode(words, open)
-  start.insertBefore(node)
-  start.unlink()
-  val closedHere = DETAILS_CLOSE.find(rest)
-  if (closedHere != null) {
-    paragraphOf(rest.substring(0, closedHere.range.first))?.let { node.appendChild(it) }
-    paragraphOf(rest.substring(closedHere.range.last + 1))?.let { node.insertAfter(it) }
-    htmlBlocks(node)
-    return node
-  }
-  paragraphOf(rest)?.let { node.appendChild(it) }
-  // What follows goes in, up to the `</details>` that closes this one: one inside it closes its own.
-  var depth = 0
-  var sibling = node.next
-  while (sibling != null) {
-    val after = sibling.next
-    if (sibling is HtmlBlock) {
-      val text = sibling.literal.orEmpty()
-      if (DETAILS_OPEN.containsMatchIn(text) && !DETAILS_CLOSE.containsMatchIn(text)) depth++
-      else if (DETAILS_CLOSE.containsMatchIn(text) && !DETAILS_OPEN.containsMatchIn(text)) {
-        if (depth == 0) {
-          val close = DETAILS_CLOSE.find(text)!!
-          paragraphOf(text.substring(0, close.range.first))?.let { node.appendChild(it) }
-          val tail = text.substring(close.range.last + 1)
-          if (tail.isBlank()) sibling.unlink() else sibling.literal = tail
-          break
-        }
-        depth--
-      }
-    }
-    node.appendChild(sibling)
-    sibling = after
-  }
-  htmlBlocks(node)
-  return node
 }
 
 /**
@@ -656,8 +597,11 @@ private val PAIRED_TAGS = SPAN_TAGS.keys + setOf("b", "strong", "i", "em", "code
 /** The block tags GitHub keeps, read into blocks; `details` is read on its own. */
 private val KEPT_BLOCKS = setOf(
   "div", "p", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "pre", "blockquote", "ul", "ol", "li",
-  "table", "thead", "tbody", "tfoot", "tr", "td", "th", "picture", "source",
+  "table", "thead", "tbody", "tfoot", "tr", "td", "th", "picture", "source", "details", "summary",
 )
+
+/** The tags of a table itself: in a cell they keep their meaning; any other block tag there is a line of the cell. */
+private val TABLE_TAGS = setOf("table", "thead", "tbody", "tfoot", "tr", "td", "th")
 
 /** The tags that never close. */
 private val VOID_TAGS = setOf("hr", "br", "img", "source")
@@ -708,11 +652,15 @@ private class HtmlTree {
   private var cursor: Node? = null
   /** Where what is made at the top goes while the tree is open between HTML blocks: the block it was read from is gone. */
   private var anchor: Node? = null
-  /** The words of a `<pre>` while it is open. */
+  /** The words of a `<pre>` while it is open, and the cell it stands in, if any: there it is code in the line. */
   private var pre: StringBuilder? = null
+  private var preCell: Node? = null
+  /** The words of a `<summary>` while it is open, and the `<details>` it names. */
+  private var summary: StringBuilder? = null
+  private var summaryOf: DetailsNode? = null
 
   /** Whether every block it opened is closed. */
-  val closed: Boolean get() = stack.isEmpty() && pre == null
+  val closed: Boolean get() = stack.isEmpty() && pre == null && summary == null
 
   /** Reads [literal], the HTML block [at]: what it makes at the top goes before [at]. */
   fun feed(literal: String, at: Node) {
@@ -739,7 +687,8 @@ private class HtmlTree {
       node.unlink()
       return true
     }
-    val holder = stack.lastOrNull { it.node is AlignNode || it.node is org.commonmark.node.BlockQuote || it.node is org.commonmark.node.ListItem }
+    endSummary()
+    val holder = stack.lastOrNull { it.node is AlignNode || it.node is org.commonmark.node.BlockQuote || it.node is org.commonmark.node.ListItem || it.node is DetailsNode }
     if (holder == null) {
       closeAll()
       return false
@@ -752,6 +701,7 @@ private class HtmlTree {
 
   fun closeAll() {
     pre?.let { closePre() }
+    endSummary()
     flush()
     while (stack.isNotEmpty()) finish(stack.removeAt(stack.size - 1))
     anchor?.unlink()
@@ -761,13 +711,40 @@ private class HtmlTree {
   private fun text(words: String) {
     if (words.isEmpty()) return
     val code = pre
-    if (code != null) code.append(words) else inline.append(words)
+    val named = summary
+    when {
+      code != null -> code.append(words)
+      named != null -> named.append(words)
+      else -> inline.append(words)
+    }
   }
+
+  /** The `<summary>` read so far names its `<details>`: its words, read and on one line; `Details` when it says none. */
+  private fun endSummary() {
+    val words = summary ?: return
+    summary = null
+    decodeEntities(words.toString()).replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }?.let { summaryOf?.summary = it }
+    summaryOf = null
+  }
+
+  /** A line break at the end of [cell], unless it has no words yet or ends with one. */
+  private fun cellBreak(cell: Node) {
+    val last = cell.lastChild ?: return
+    if (last !is HardLineBreak) cell.appendChild(HardLineBreak())
+  }
+
+  /** The cell open nearest the top, and where it stands in the stack; null with none. */
+  private fun openCell(): IndexedValue<Open>? = stack.withIndex().lastOrNull { it.value.node is HtmlCellNode }
 
   private fun tag(raw: String) {
     val tag = tagOf(raw)
     if (pre != null) {
       if (tag != null && tag.closing && tag.name == "pre") closePre()
+      return
+    }
+    // In a summary only its words count; its close ends it.
+    if (summary != null) {
+      if (tag != null && tag.closing && tag.name == "summary") endSummary()
       return
     }
     val top = stack.lastOrNull()?.node
@@ -827,19 +804,28 @@ private class HtmlTree {
 
   /** The words of the blocks [from] at the end of [cell], a line break before each block when the cell has words. */
   private fun wordsInto(cell: Node, from: Node) {
-    if (from is Paragraph || from is org.commonmark.node.Heading) {
-      if (cell.firstChild != null) cell.appendChild(HardLineBreak())
-      children(from).forEach { cell.appendChild(it) }
+    when (from) {
+      is Paragraph, is org.commonmark.node.Heading -> {
+        cellBreak(cell)
+        children(from).forEach { cell.appendChild(it) }
+      }
+      // Code in a cell is code in its line.
+      is org.commonmark.node.FencedCodeBlock -> { cellBreak(cell); cell.appendChild(Code(from.literal.orEmpty().trimEnd('\n', '\r'))) }
+      is org.commonmark.node.IndentedCodeBlock -> { cellBreak(cell); cell.appendChild(Code(from.literal.orEmpty().trimEnd('\n', '\r'))) }
+      else -> children(from).forEach { wordsInto(cell, it) }
     }
-    else children(from).forEach { wordsInto(cell, it) }
   }
 
   private fun open(tag: Tag, raw: String) {
-    // A block in a cell is the cell's words, on a line of their own; the table's own tags keep their meaning.
-    if (stack.lastOrNull()?.node is HtmlCellNode && tag.name !in setOf("td", "th", "tr", "thead", "tbody", "tfoot", "table", "picture", "source", "pre")) {
+    // In a cell: code and pictures are kept in its line; any other block is a line of it; the table's own tags keep their meaning.
+    val top0 = stack.lastOrNull()?.node
+    if (top0 is HtmlCellNode && tag.name !in TABLE_TAGS) {
       flush()
-      val cell = stack.last().node
-      if (tag.name == "hr" || cell.firstChild != null) cell.appendChild(HardLineBreak())
+      cellBreak(top0)
+      when (tag.name) {
+        "pre" -> { pre = StringBuilder(); preCell = top0 }
+        "picture" -> PictureHolder().let { top0.appendChild(it); stack += Open("picture", it) }
+      }
       return
     }
     if (stack.size >= HTML_DEPTH_MAX && tag.name !in VOID_TAGS) {
@@ -882,6 +868,9 @@ private class HtmlTree {
       "td", "th" -> if (stack.lastOrNull()?.node is HtmlRowNode) push(HtmlCellNode(tag.name == "th" || stack.any { it.name == "thead" }, align))
         else past.merge(tag.name, 1, Int::plus)
       "picture" -> push(PictureHolder())
+      "details" -> push(DetailsNode("Details", "open" in tag.attributes))
+      // A summary names the details it opens; one anywhere else is nothing.
+      "summary" -> (stack.lastOrNull()?.node as? DetailsNode)?.let { summary = StringBuilder(); summaryOf = it }
       // A source outside a picture is nothing.
       "source" -> {}
     }
@@ -895,6 +884,13 @@ private class HtmlTree {
       return
     }
     val at = stack.indexOfLast { it.name == tag.name }
+    // In a cell, a close of what was not opened in it ends a line of the cell, and closes nothing outside it.
+    val cell = openCell()
+    if (cell != null && tag.name !in TABLE_TAGS && at < cell.index) {
+      flush()
+      cellBreak(cell.value.node)
+      return
+    }
     // A close with nothing open of its name is nothing.
     if (at < 0) return
     flush()
@@ -905,7 +901,9 @@ private class HtmlTree {
     val code = pre ?: return
     pre = null
     val text = decodeEntities(code.toString()).removePrefix("\r").removePrefix("\n").trimEnd('\n', '\r')
-    put(org.commonmark.node.FencedCodeBlock().apply { literal = "$text\n"; info = "" })
+    val cell = preCell
+    preCell = null
+    if (cell != null) cell.appendChild(Code(text)) else put(org.commonmark.node.FencedCodeBlock().apply { literal = "$text\n"; info = "" })
   }
 
   /** What is done when [open] closes: a picture becomes its picture, a table is made whole, an empty one goes. */
@@ -917,13 +915,20 @@ private class HtmlTree {
         if (light != null || node.dark != null) {
           val made = HtmlImage(light ?: node.dark!!, image?.width, image?.height, node.dark, image?.align)
           image?.let { generateSequence(it.firstChild) { child -> child.next }.toList().forEach { child -> made.appendChild(child) } }
-          node.insertBefore(Paragraph().apply { appendChild(made) })
+          // In a cell the picture is in its line; elsewhere a block of its own.
+          node.insertBefore(if (node.parent is HtmlCellNode) made else Paragraph().apply { appendChild(made) })
         }
-        // What else it said is text after the picture.
-        children(node).forEach { node.insertBefore(it) }
+        // What else it said is text after the picture: in a cell, its words in the line.
+        val inCell = node.parent is HtmlCellNode
+        for (child in children(node)) if (inCell && child is Paragraph) children(child).forEach { node.insertBefore(it) } else node.insertBefore(child)
         node.unlink()
       }
       is HtmlTableNode -> if (open.name == "table") wholeTable(node)
+      // A cell does not start or end with an empty line.
+      is HtmlCellNode -> {
+        while (node.lastChild is HardLineBreak) node.lastChild.unlink()
+        while (node.firstChild is HardLineBreak) node.firstChild.unlink()
+      }
       // An empty paragraph or heading goes, with the side it was set to: only that, never the block it stands in.
       is Paragraph, is org.commonmark.node.Heading -> if (node.firstChild == null) {
         node.unlink()

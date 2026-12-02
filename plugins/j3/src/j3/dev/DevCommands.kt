@@ -1174,7 +1174,9 @@ internal class DevCommands : ProjectActivity {
       "<table>\n<tr><th>Case</th><th align=\"right\">Result</th></tr>\n<tr><td>Link younger than 7 days</td><td align=\"right\">opens the draft</td></tr>\n<tr><td>Older</td><td align=\"right\">404</td></tr>\n</table>\n\n" +
       "<ul><li>An item</li><li>Another, &copy; 2026 &mdash; done</li></ul>\n\n" +
       "<div align=\"center\">\n\n**Markdown** inside a div, parted by blank lines.\n\n</div>\n\n" +
-      "<p>A script stays text: <script>alert(1)</script></p>\n\n<hr>\n\n<pre>plain\n  pre &lt;kept&gt;</pre>\n"
+      "<p>A script stays text: <script>alert(1)</script></p>\n\n<hr>\n\n<pre>plain\n  pre &lt;kept&gt;</pre>\n\n" +
+      "<table>\n<tr><th>Name</th><th>Note</th><th>Extra</th></tr>\n<tr><td><p>A</p>B</td><td><pre>code()</pre></td></tr>\n<tr><td>only one</td></tr>\n</table>\n\n" +
+      "<div>\n\n<details open>\n<summary>Folded in a div</summary>\n\nInside.\n\n</details>\n\n</div>\n"
     val text = head + rest
     withContext(Dispatchers.IO) {
       val logo = java.nio.file.Path.of(repository, "community-resources", "resources", "j3.svg")

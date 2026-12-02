@@ -2,7 +2,6 @@ package j3.ui.chat
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
@@ -23,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -137,12 +137,22 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
     CopyTone.COPIED -> j3.ui.shadeColor(j3.ui.J3Palette.green)
   }
   val shape = RoundedCornerShape(5.dp)
+  val ring = colors.outlines.focused
   val keys = remember { CopyKeys() }
   Tooltip(tooltip = { Text(COPY_TIP) }) {
     Row(
       modifier
         .then(if (look.tone == CopyTone.HOVER) Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.line), shape) else Modifier)
-        .then(if (look.ring) Modifier.border(1.dp, colors.outlines.focused, shape) else Modifier)
+        // The ring stands 1 px off the button, as the board's outline does, and takes no room: the button does not move.
+        .then(if (look.ring) Modifier.drawBehind {
+          val off = 1.dp.toPx()
+          val width = 1.dp.toPx()
+          val out = off + width / 2
+          drawRoundRect(
+            ring, topLeft = Offset(-out, -out), size = Size(size.width + 2 * out, size.height + 2 * out),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx() + out), style = Stroke(width),
+          )
+        } else Modifier)
         .pointerHoverIcon(PointerIcon.Hand)
         .hoverable(source)
         .semantics(mergeDescendants = true) {
