@@ -1033,7 +1033,8 @@ internal class ChangesTab(
     val state = ChangesTabState(ChangeScope.UNCOMMITTED, files, "", choice.selected, if (read && count == 0) "Nothing is uncommitted." else choice.notice)
     this.state = state
     val whole = several.all { it.changes?.let { changes -> j3.changes.lineTotals(changes) != null } ?: !it.notRead } && files.isNotEmpty()
-    val anyRead = several.any { it.changes != null }
+    // Read, and read well: a read that failed carries a problem and counts no file.
+    val anyRead = several.any { repo -> repo.changes.let { it != null && it.problem == null } }
     showSummary(severalSummary(anyRead, count, if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null), busy || !read)
     // With the filter on: the documents of the turn alone, in whichever repository they are.
     val listed = filter?.let { filterRepoChanges(several, now.folder, it.paths) } ?: several
