@@ -1,0 +1,24 @@
+package j3.ui.chat
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+/** The Copy button (board `CopyButton`), the pure part: what it shows in each state. */
+class CopyButtonTest {
+  @Test
+  fun `at rest, under the pointer, after a click for a second and a half, and with the keyboard on it`() {
+    assertEquals(CopyLook("Copy", CopyIcon.COPY, CopyTone.REST, ring = false), copyLook(hovered = false, focused = false, copiedAt = null, now = 0))
+    assertEquals(CopyLook("Copy", CopyIcon.COPY, CopyTone.HOVER, ring = false), copyLook(hovered = true, focused = false, copiedAt = null, now = 0))
+    assertEquals(CopyLook("Copied", CopyIcon.TICK, CopyTone.COPIED, ring = false), copyLook(hovered = true, focused = false, copiedAt = 1_000, now = 2_499))
+    // Back after 1.5 s.
+    assertEquals(CopyLook("Copy", CopyIcon.COPY, CopyTone.HOVER, ring = false), copyLook(hovered = true, focused = false, copiedAt = 1_000, now = 2_500))
+    assertEquals(CopyLook("Copy", CopyIcon.COPY, CopyTone.REST, ring = true), copyLook(hovered = false, focused = true, copiedAt = null, now = 0))
+    // A clock that went back: not copied any more.
+    assertEquals(CopyLook("Copy", CopyIcon.COPY, CopyTone.REST, ring = false), copyLook(hovered = false, focused = false, copiedAt = 5_000, now = 1_000))
+    // A button that names what it copies keeps its name at rest, and says Copied after a click.
+    assertEquals(CopyLook("Copy output", CopyIcon.COPY, CopyTone.REST, ring = false), copyLook(hovered = false, focused = false, copiedAt = null, now = 0, label = "Copy output"))
+    assertEquals(CopyLook("Copied", CopyIcon.TICK, CopyTone.COPIED, ring = false), copyLook(hovered = false, focused = false, copiedAt = 0, now = 10, label = "Copy output"))
+    assertEquals("Copy to clipboard", COPY_TIP)
+    assertEquals(1_500L, COPIED_MS)
+  }
+}

@@ -379,6 +379,19 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev find: opened")
           }
           "markdown-cut" -> say(project, "markdown-cut")
+          "m6-copy" -> {
+            // The Replay stand-in's Markdown message: its code blocks' Copy at rest, under the pointer, copied and with the keyboard.
+            say(project, "markdown")
+            val drawn = ArrayList<String>()
+            for (state in listOf(null, "hover", "copied", "ring")) {
+              j3.ui.chat.CopyButtonDev.forced.value = state
+              delay(800)
+              frameTab(project, "m6-copy-${state ?: "rest"}", say = false)
+              drawn += "dev-tab-m6-copy-${state ?: "rest"}.png"
+            }
+            j3.ui.chat.CopyButtonDev.forced.value = null
+            LOG.info("j3 dev m6-copy: wrote ${drawn.joinToString(" ")}")
+          }
           "draft" -> draft(project)
           "attach" -> attach(project)
           "paste-picture" -> pastePicture(project)

@@ -809,7 +809,7 @@ private fun EditFromHereLink(onClick: () -> Unit) {
 private fun CopyLink(text: String) {
   // Kept out of text selection: dragging over a message should not pick up the word "Copy".
   DisableSelection {
-    Text("Copy", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(text) })
+    CopyButton({ text })
   }
 }
 

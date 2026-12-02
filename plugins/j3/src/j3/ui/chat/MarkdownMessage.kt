@@ -289,7 +289,7 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(languageLabel(block.language), color = colors.text.info, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      Text("Copy", color = colors.text.info, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(block.code) })
+      CopyButton({ block.code })
     }
     Text(
       text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, softWrap = false,
