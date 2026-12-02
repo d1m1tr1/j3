@@ -14,6 +14,35 @@ sealed interface MarkdownPart {
 
   /** A fenced code block at the top level of the message: drawn by j3, with its language and a copy button. */
   data class Code(val language: String, val code: String) : MarkdownPart
+
+  /** Text the parser could not take ([readMarkdown]): shown as it is, in monospace, with [UNREADABLE_MARKDOWN] under it. [error] is the class of what it threw. */
+  data class Unreadable(val error: String) : MarkdownPart
+}
+
+/** The line under text that could not be shown as Markdown. */
+const val UNREADABLE_MARKDOWN: String = "This text could not be shown as Markdown."
+
+private val MarkdownLog = com.intellij.openapi.diagnostic.logger<MarkdownPart>()
+
+/**
+ * [text] read into its parts ([parseMessage] with [processor]), or, when the parser throws anything at all (nesting
+ * too deep for its stack, a bug of its own), one [MarkdownPart.Unreadable]: the message stays, shown as it is. What
+ * was thrown is [log]ged once, by its class alone: never a word of the text. A cancelled read is no failure.
+ */
+fun readMarkdown(
+  text: String, processor: MarkdownProcessor? = null,
+  log: (String) -> Unit = { MarkdownLog.warn("A text could not be shown as Markdown: $it") },
+  parse: (String) -> List<MarkdownPart> = { parseMessage(it, processor!!) },
+): List<MarkdownPart> = try {
+  parse(text)
+}
+catch (e: kotlinx.coroutines.CancellationException) {
+  throw e
+}
+catch (e: Throwable) {
+  val name = e.javaClass.simpleName.ifEmpty { "Throwable" }
+  log(name)
+  listOf(MarkdownPart.Unreadable(name))
 }
 
 /** What a picture is drawn as: the words that stand for it ([alt]), or its [address] when it has none that can be seen. */

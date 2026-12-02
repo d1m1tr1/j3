@@ -200,20 +200,8 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
   var parts by remember { mutableStateOf(ParsedMessages.get(text)) }
   LaunchedEffect(text) {
     // While a message is arriving the last parse stays on screen until the next one is ready.
-    parts = ParsedMessages.get(text) ?: try {
-      withContext(Dispatchers.Default) { parseMessage(text, processor) }.also { ParsedMessages.put(text, it) }
-    }
-    catch (e: kotlinx.coroutines.CancellationException) {
-      throw e
-    }
-    catch (e: Exception) {
-      // Text the parser cannot take is shown as it is. Never an earlier version of the message in its place.
-      null
-    }
-    catch (e: StackOverflowError) {
-      // Nesting too deep for the parser: the text as it is, too.
-      null
-    }
+    // Text the parser cannot take is kept as unreadable, so it is neither read nor logged again; never an earlier version in its place.
+    parts = ParsedMessages.get(text) ?: withContext(Dispatchers.Default) { readMarkdown(text, processor) }.also { ParsedMessages.put(text, it) }
   }
   val place = LocalMarkdownPlace.current
   val shown = parts
@@ -234,6 +222,10 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
           }
         })
         is MarkdownPart.Code -> CodeBlock(part)
+        is MarkdownPart.Unreadable -> {
+          Text(text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp)
+          Text(UNREADABLE_MARKDOWN, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+        }
       }
     }
   }
