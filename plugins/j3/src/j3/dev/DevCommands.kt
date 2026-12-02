@@ -7449,11 +7449,13 @@ internal class DevCommands : ProjectActivity {
     J3Projects().add(folder.toString())
     withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(folder.toString()) }
     val now = System.currentTimeMillis()
+    // The commit the threads start from, as a first turn would note it: Changes counts from there.
+    val head = withContext(Dispatchers.IO) { j3.git.runGit(folder.toString(), "rev-parse", "HEAD").takeIf { it.ok }?.output?.trim() }
     fun made(title: String, items: List<TranscriptItem>, change: (j3.threads.J3Thread) -> j3.threads.J3Thread): String {
       val thread = store.create(folder.toString(), AgentDefinitions.replay.id, null, title)
       rememberDevThread(thread.id)
       for (item in items) store.append(thread.id, item)
-      store.update(thread.id, change)
+      store.update(thread.id) { change(it).copy(baseCommit = head) }
       return thread.id
     }
     fun said(key: String, user: String, agent: String) = listOf(TranscriptItem.UserMessage("$key-u", user), TranscriptItem.AgentMessage("$key-a", agent))
@@ -7464,8 +7466,9 @@ internal class DevCommands : ProjectActivity {
       { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 7_200_000) }
     ids += made("Write release notes for 0.4", said("rs4", "Write the release notes for 0.4 from the merged pull requests.", "The notes are in `docs/releases/0.4.md`: pictures in the composer, faster tests, and two fixes."))
       { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 3_600_000, label = "Green") }
+    // Done and not settled: its pull request's chip shows in the list.
     val pulled = made("Add retry to uploads", said("rs3", "Uploads fail on a flaky network. Retry them with a backoff.", "Uploads now retry three times, waiting 1, 2 and 4 seconds. The pull request is open."))
-      { it.copy(state = j3.threads.ThreadState.SETTLED, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 1_800_000) }
+      { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 1_800_000) }
     store.setPull(pulled, j3.pulls.PullRef(45, j3.pulls.PullState.OPEN, false, "https://github.com/example/paste-demo/pull/45", now), asked = true)
     ids += pulled
     ids += made("Tidy routes", said("rs2", "Sort the routes and drop the ones nothing links to.", "Looking at which routes are linked from the views."))
@@ -7506,7 +7509,25 @@ internal class DevCommands : ProjectActivity {
       windows.getToolWindow("Threads")?.show()
       windows.getToolWindow("Changes")?.show()
     }
+    // Changes reads the folder again: the four files were written after the thread was opened.
+    withContext(Dispatchers.EDT) {
+      com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(folder)?.refresh(false, true)
+      project.service<j3.ui.panel.ThreadPanelController>().refresh()
+    }
     delay(4000)
+    // Nothing of this machine in the picture: no balloon of the development setup, and no account usage of real agents.
+    val usage = withContext(Dispatchers.EDT) {
+      val manager = com.intellij.notification.NotificationsManager.getNotificationsManager()
+      for (shown in manager.getNotificationsOfType(com.intellij.notification.Notification::class.java, project) + manager.getNotificationsOfType(com.intellij.notification.Notification::class.java, null)) shown.expire()
+      // The usage widget reads the real agents' accounts: off for the picture, back on after.
+      val factory = com.intellij.openapi.wm.StatusBarWidgetFactory.EP_NAME.extensionList.firstOrNull { it.id == j3.ui.UsageWidgetFactory.ID }
+      val settings = com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetSettings.getInstance()
+      factory?.takeIf { settings.isEnabled(it) }?.also {
+        settings.setEnabled(it, false)
+        project.service<com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetsManager>().updateWidget(it)
+      }
+    }
+    delay(1000)
     val laf = com.intellij.ide.ui.LafManager.getInstance()
     val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
     val pictures = ArrayList<String>()
@@ -7521,7 +7542,13 @@ internal class DevCommands : ProjectActivity {
       }
     }
     finally {
-      withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+      withContext(Dispatchers.EDT) {
+        if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
+        usage?.let {
+          com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetSettings.getInstance().setEnabled(it, true)
+          project.service<com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetsManager>().updateWidget(it)
+        }
+      }
     }
     val states = ids.map { id -> store.get(id)?.let { "${it.title}=${it.state}${it.label?.let { l -> "/$l" } ?: ""}${it.pull?.let { p -> "/#${p.number}" } ?: ""}" } }
     return "pictures=$pictures threads=$states theme=${before?.id}"
