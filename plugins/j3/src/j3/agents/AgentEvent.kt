@@ -227,7 +227,18 @@ class AgentEnd(val notEnded: List<ProcessHandle> = emptyList(), val unsure: Bool
  * A stdio tool server for an agent's session: the argv [command] and what is put in its environment, [env]. The
  * environment can hold a secret: it is never logged, and [toString] leaves it out.
  */
-class AgentTools(val command: List<String>, val env: Map<String, String> = emptyMap()) {
+class AgentTools(
+  val command: List<String>, val env: Map<String, String> = emptyMap(),
+  /**
+   * Fresh tools for the new session that follows a resume that failed: a new secret, the one of the failed resume
+   * refused from then on (the agent may have started its tool server with it). Null: there is nothing to renew.
+   */
+  val renew: (() -> AgentTools?)? = null,
+  /** The session ended: these tools' socket closes. A later session's tools stay open. */
+  val release: () -> Unit = {},
+  /** The secrets these tools hold now, renewed ones too: never to be shown or logged. */
+  val secrets: () -> List<String> = { env.values.toList() },
+) {
   override fun toString(): String = "AgentTools($command, env ${env.keys})"
 }
 

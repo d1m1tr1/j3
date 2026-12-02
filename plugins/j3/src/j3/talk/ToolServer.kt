@@ -48,9 +48,11 @@ interface TalkHost {
 
   /**
    * The reply to [from]'s message [text] for [to]: delivered, queued, refused, paused. May wait for the user's
-   * answer; it is then interrupted when the sender's socket closes, and must deliver nothing after that.
+   * answer; it is then interrupted when the sender's socket closes, and must deliver nothing after that. [generation]
+   * is that of the socket the call came over: once the thread's socket was opened anew, nothing of it is delivered.
+   * Null for a call that came over no socket.
    */
-  fun send(from: ThreadFacts, to: ThreadFacts, text: String): String
+  fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long? = null): String
 
   /** [of]'s last [last] messages as `readThread` gives them. */
   fun read(of: ThreadFacts, last: Int): String
@@ -183,6 +185,9 @@ internal interface CallGate {
   fun enter(): Boolean
   fun leave()
 
+  /** The generation of the socket the calls come over; null for none. */
+  val generation: Long? get() = null
+
   companion object {
     val OPEN: CallGate = object : CallGate {
       override fun enter() = true
@@ -208,7 +213,7 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
     when (val answer = toolAnswer(name, arguments, self, host.all())) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)
-      is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text), false) }
+      is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text, gate.generation), false) }
       is ToolReply.Read -> gated(gate) { toolResult(host.read(answer.of, answer.last), false) }
     }
   }
@@ -244,7 +249,7 @@ class ToolServer(
   /** How long a connection has to prove its thread (the secret, its first line): after it, it is closed and its place freed. */
   private val proofMs: Long = 5_000,
 ) : AutoCloseable {
-  private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel, val secret: ByteArray) {
+  private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel, val secret: ByteArray, val generation: Long) {
     /** The connections being served, each with the thread that serves it. */
     val clients: MutableMap<SocketChannel, Thread> = ConcurrentHashMap()
     @Volatile var closed = false
@@ -261,10 +266,15 @@ class ToolServer(
         calls--
         (this@Open as java.lang.Object).notifyAll()
       }
+
+      override val generation: Long get() = this@Open.generation
     }
   }
 
   private val open = ConcurrentHashMap<String, Open>()
+
+  /** Each opening of a socket has a number of its own: a late close of an earlier one closes nothing of it. */
+  private val generations = java.util.concurrent.atomic.AtomicLong()
 
   /** Opening and closing are one step each: a socket is never bound but not known, nor known but closed. */
   private val lock = Any()
@@ -288,6 +298,12 @@ class ToolServer(
    * first. Throws for an id that cannot name a socket, a path too long for one, or a run folder that is wrong.
    */
   fun open(threadId: String, secret: String): Path = synchronized(lock) {
+    openGeneration(threadId, secret)
+    talkSocket(home, threadId)
+  }
+
+  /** [open], and the generation of this opening: what [close] with a generation and [isCurrent] are asked with. */
+  fun openGeneration(threadId: String, secret: String): Long = synchronized(lock) {
     require(SOCKET_ID.matches(threadId)) { "not a thread id" }
     require(secret.length >= 32) { "a secret is too short" }
     folder()
@@ -305,12 +321,23 @@ class ToolServer(
       server.close()
       throw e
     }
-    val opened = Open(threadId, path, server, secret.toByteArray(Charsets.UTF_8))
+    val opened = Open(threadId, path, server, secret.toByteArray(Charsets.UTF_8), generations.incrementAndGet())
     open[threadId] = opened
     val accepting = Thread({ accept(opened) }, "j3-talk-$threadId")
     accepting.isDaemon = true
     accepting.start()
-    path
+    opened.generation
+  }
+
+  /** The generation of thread [threadId]'s open socket; null when none is open. */
+  fun generation(threadId: String): Long? = open[threadId]?.generation
+
+  /** Whether [generation] is that of thread [threadId]'s socket now. */
+  fun isCurrent(threadId: String, generation: Long): Boolean = open[threadId]?.generation == generation
+
+  /** Closes thread [threadId]'s socket as [close] does, only when it is still the opening of [generation]. */
+  fun close(threadId: String, generation: Long): Unit = synchronized(lock) {
+    if (open[threadId]?.generation == generation) close(threadId)
   }
 
   private fun accept(opened: Open) {
@@ -339,17 +366,15 @@ class ToolServer(
       // The first line proves the thread: the secret of the session the socket was opened for, compared in constant
       // time. Without it the connection is closed unanswered, and nothing it sent reaches the host. A connection that
       // has not proved it by the deadline is closed, so that silent ones cannot keep the thread's bridge out.
-      val proved = java.util.concurrent.atomic.AtomicBoolean(false)
-      val deadline = Thread({
-        try { Thread.sleep(proofMs) } catch (_: InterruptedException) { return@Thread }
-        if (!proved.get()) runCatching { client.close() }
-      }, "j3-talk-proof")
-      deadline.isDaemon = true
-      deadline.start()
-      val proof = try { readLine(input, max = opened.secret.size + 1) } catch (_: TooLong) { null } ?: return
-      if (!java.security.MessageDigest.isEqual(proof.toByteArray(Charsets.UTF_8), opened.secret)) return
-      proved.set(true)
-      deadline.interrupt()
+      // One timer for all connections; each connection's is cancelled whether it proved the thread or not.
+      val deadline = PROOFS.schedule({ runCatching { client.close() } }, proofMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+      val proof = try {
+        try { readLine(input, max = opened.secret.size + 1) } catch (_: TooLong) { null }
+      }
+      finally {
+        deadline.cancel(false)
+      }
+      if (proof == null || !java.security.MessageDigest.isEqual(proof.toByteArray(Charsets.UTF_8), opened.secret)) return
       while (true) {
         val line = try { readLine(input) } catch (_: TooLong) {
           output.write((error(JsonNull, -32600, "The message is too long.") + "\n").toByteArray())
@@ -409,5 +434,9 @@ class ToolServer(
 
   private companion object {
     val LOG = Logger.getInstance(ToolServer::class.java)
+
+    /** The one timer of the deadlines of proofs; a cancelled deadline leaves its queue at once. */
+    val PROOFS = java.util.concurrent.ScheduledThreadPoolExecutor(1) { run -> Thread(run, "j3-talk-proofs").apply { isDaemon = true } }
+      .apply { removeOnCancelPolicy = true }
   }
 }

@@ -83,8 +83,14 @@ internal object ReplayTalk {
       return text to ((result["isError"] as? JsonPrimitive)?.booleanOrNull == true)
     }
     finally {
+      // The bridge is a shell with children of its own (cat, nc): every one of them ends, and the pipes close.
+      val tree = process.descendants().toList()
+      runCatching { process.outputStream.close() }
       process.destroy()
+      tree.forEach { it.destroy() }
       if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
+      tree.forEach { if (it.isAlive) it.destroyForcibly() }
+      runCatching { process.inputStream.close() }
     }
   }
 }

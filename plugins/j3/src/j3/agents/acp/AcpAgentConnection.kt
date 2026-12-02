@@ -401,7 +401,9 @@ class AcpAgentConnection(
       }
       catch (e: Exception) {
         LOG.info("j3 agent resume: the earlier session could not be resumed (${errorForLog(e)}); starting a new session")
-        client.newSession(parameters) { _, _ -> Operations() }
+        // A fresh secret for the new session: the agent may have started the failed resume's tool server with the old one.
+        val fresh = if (tools?.renew != null) SessionCreationParameters(cwd.toString(), toolServers(tools.renew.invoke())) else parameters
+        client.newSession(fresh) { _, _ -> Operations() }
       }
     }
     else {

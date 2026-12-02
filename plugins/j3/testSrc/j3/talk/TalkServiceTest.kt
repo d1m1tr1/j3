@@ -60,6 +60,43 @@ class TalkServiceTest {
   }
 
   @Test
+  fun `a send admitted on an old session's socket delivers nothing once the thread's tools were opened anew`() = run { store, talk, _, _, delivered ->
+    val thread = store.create("/p", "replay", null, "A")
+    val a = talk.facts(thread.id)!!
+    val b = talk.facts(store.create("/p", "replay", null, "B").id)!!
+    val tools = talk.toolsFor(thread)!!
+    val old = talk.generationOf(a.id)!!
+    val renewed = tools.renew!!.invoke()!!
+    assertTrue(renewed.env[TALK_SECRET_ENV] != tools.env[TALK_SECRET_ENV], "a fresh secret")
+    assertEquals(TOOLS_CLOSED, talk.send(a, b, "late", generation = old))
+    assertTrue(delivered.isEmpty())
+    assertEquals(delivered("B"), talk.send(a, b, "now", generation = talk.generationOf(a.id)))
+    // The release of the renewed tools closes the socket; that of the first, late, closes nothing more.
+    renewed.release()
+    assertEquals(null, talk.generationOf(a.id))
+  }
+
+  @Test
+  fun `a session's secret and the variable that holds it are never shown`() {
+    val secret = "ab12".repeat(16)
+    assertEquals("start failed: env [secret] and J3_TALK_SECRET=[secret] x", withoutSecrets("start failed: env $secret and J3_TALK_SECRET=zz9 x", listOf(secret)))
+    assertEquals("plain", withoutSecrets("plain", listOf(secret)))
+  }
+
+  @Test
+  fun `a turn longer than the hops are kept still counts its three`() = run { store, talk, clock, _, delivered ->
+    val a = talk.facts(store.create("/p", "replay", null, "A").id)!!
+    val b = talk.facts(store.create("/p", "replay", null, "B").id)!!
+    store.update(a.id) { it.copy(turnStartedAt = clock.get()) }
+    repeat(3) { clock.addAndGet(1_000); talk.send(a, b, "m$it") }
+    assertEquals(3, delivered.size)
+    // A day and more later, in the same turn: another thread's message prunes the old hops.
+    clock.addAndGet(30 * 3_600_000L)
+    talk.send(b, a, "from b")
+    assertEquals(REFUSED_TURN, talk.send(a, b, "fourth"))
+  }
+
+  @Test
   fun `a project turned off is said once in the thread and refused at every call`() = run { store, talk, _, level, _ ->
     val a = talk.facts(store.create("/p", "replay", null, "A").id)!!
     level.set(Level.OFF)

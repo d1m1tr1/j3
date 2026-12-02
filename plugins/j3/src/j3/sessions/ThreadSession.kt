@@ -2914,6 +2914,9 @@ class ThreadSession(
   /** The update generation of the agent the connection was started with: one made before an update runs the old program. */
   @Volatile private var connectionGeneration = 0
 
+  /** j3's messaging tools of the connection, while it has them: released with it. */
+  @Volatile private var talkTools: j3.agents.AgentTools? = null
+
   private suspend fun startAdmitted(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
     connectionGeneration = j3.agents.AGENT_UPDATES.generation(agent.id)
     val fresh = try {
@@ -2927,10 +2930,12 @@ class ThreadSession(
       reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
       return null
     }
+    // The messaging tools, when the thread's project lets threads message each other: the socket opens first.
+    var tools: j3.agents.AgentTools? = null
     try {
       // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
-      // The messaging tools, when the thread's project lets threads message each other: the socket opens first.
-      val tools = withContext(Dispatchers.IO) { talk.toolsFor(thread) }
+      tools = withContext(Dispatchers.IO) { talk.toolsFor(thread) }
+      talkTools = tools
       val said: (String) -> Unit = { status -> store.append(threadId, reducer.notice(status, isError = false)) }
       // Without tools, the start as it always was: a connection that wraps another may know only that one.
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
@@ -2990,17 +2995,26 @@ class ThreadSession(
       // Noted before the close: a close that throws leaves the agent noted.
       ending.note(thread.workDir, fresh.ended)
       fresh.close()
-      talk.ended(threadId)
+      releaseTools(tools)
       throw e
     }
     catch (e: Throwable) {
       ending.note(thread.workDir, fresh.ended)
       fresh.close()
-      talk.ended(threadId)
-      val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: "The agent could not be started.")
+      // What the agent said of its failed start is shown, never the secret of its tools, nor any value of the variable.
+      val said = e.message?.let { j3.talk.withoutSecrets(it, tools?.secrets?.invoke().orEmpty()) }
+      releaseTools(tools)
+      val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(said ?: "The agent could not be started.")
       reducer.apply(failed)?.let { store.append(threadId, it) }
       return null
     }
+  }
+
+  /** Closes the socket of [tools] (only that session's), and forgets them when they are the connection's. */
+  private fun releaseTools(tools: j3.agents.AgentTools?) {
+    if (tools == null) return
+    if (talkTools === tools) talkTools = null
+    try { tools.release() } catch (_: Exception) {}
   }
 
   private fun dropConnection() {
@@ -3009,13 +3023,12 @@ class ThreadSession(
     lastMismatch = null
     // Noted before the folder is forgotten: the agent's processes run for a while after the close.
     connection?.let { was -> connectionFolder?.let { ending.note(it, was.ended) } }
-    val had = connection != null
     connection?.close()
     connection = null
     connectionFolder = null
     _reportedModes.value = null
     // The agent's tools go with its session: a call still waiting in them delivers nothing.
-    if (had) talk.ended(threadId)
+    releaseTools(talkTools)
   }
 
   /** Requests still open when a turn ends can no longer be answered; show them as dismissed. */

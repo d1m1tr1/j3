@@ -22,13 +22,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** What a thread's session needs of the messaging tools. */
 interface TalkLink {
   /**
-   * The bridge a new session of [thread] is given (its argv, and its secret in the environment), its socket open; null when the thread's project is
-   * off, and when the socket cannot be made. Touches files: not for the UI thread.
+   * The bridge a new session of [thread] is given (its argv, and its secret in the environment), its socket open;
+   * null when the thread's project is off, and when the socket cannot be made. The session ends it with
+   * [j3.agents.AgentTools.release], which closes only this session's socket. Touches files: not for the UI thread.
    */
   fun toolsFor(thread: J3Thread): j3.agents.AgentTools? = null
-
-  /** The session of [threadId] ended: its socket closes, and a call still waiting in it delivers nothing. */
-  fun ended(threadId: String) {}
 
   /** The user sent a message in [threadId]: a row of messages between it and another thread without the user ends. */
   fun userSpoke(threadId: String) {}
@@ -63,6 +61,19 @@ fun goneNotice(title: String): String = "Not delivered: the message was dropped 
 const val REFUSED_SENDER_SETTLED: String = "Refused: this thread is settled."
 const val NOT_ANSWERED: String = "Not sent: nobody answered."
 const val DENIED: String = "Not sent: the user said no."
+
+/** The reply to a call that came over a socket of the thread's that was opened anew since. */
+const val TOOLS_CLOSED: String = "This thread's tools are closed."
+
+/** The value of the secret's variable, however a program wrote it out. */
+private val SECRET_SAID = Regex("(${TALK_SECRET_ENV})\\s*[=:]\\s*\\S+")
+
+/** [text] with each of [secrets] (16 characters or more) and any value of [TALK_SECRET_ENV] written as `[secret]`: for anything shown or logged of a start. */
+fun withoutSecrets(text: String, secrets: Collection<String>): String {
+  var shown = SECRET_SAID.replace(text) { "${it.groupValues[1]}=[secret]" }
+  for (secret in secrets) if (secret.length >= 16) shown = shown.replace(secret, "[secret]")
+  return shown
+}
 
 private fun oneLine(title: String): String = j3.git.lineOf(title.take(480), 120).replace('"', '\'')
 
@@ -106,6 +117,18 @@ class TalkService(
   /** Per thread, how often the user stopped it: a card asked before a Stop is answered by nobody. Guarded by [lock]. */
   private val stops = HashMap<String, Long>()
 
+  /** Per thread, the start of the turn its counts are of and the messages sent in it: no pruning of hops reaches it. */
+  private val turnCounts = HashMap<String, Pair<Long, Int>>()
+
+  /**
+   * Per thread, the generation of the socket that j3's tools of its session use now; -1 while a socket is being
+   * opened anew. A call that came over another one delivers nothing. Guarded by [lock].
+   */
+  private val current = HashMap<String, Long>()
+
+  /** The generation of thread [id]'s socket now; null for none. */
+  internal fun generationOf(id: String): Long? = synchronized(lock) { current[id]?.takeIf { it >= 0 } }
+
   /** Threads that were told their project is off, until it is on again: told once, refused at every call. */
   private val toldOff: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -148,21 +171,41 @@ class TalkService(
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     if (levels(thread.projectPath) == Level.OFF) return null
-    return try {
+    return Lease(thread.id).open()
+  }
+
+  /**
+   * The tools of one session of thread [threadId]: the socket it opened last and the secret of it. A renewal opens
+   * the socket anew with a fresh secret; the release closes the socket only while it is still this lease's.
+   */
+  private inner class Lease(private val threadId: String) {
+    @Volatile private var generation = -1L
+    @Volatile private var secret: String? = null
+
+    fun open(): j3.agents.AgentTools? = try {
       // A secret of this session's own: the bridge proves the thread with it, and it goes when the session ends.
-      val secret = newSecret()
-      server.open(thread.id, secret)
-      j3.agents.AgentTools(bridgeCommand(home, thread.id), mapOf(TALK_SECRET_ENV to secret))
+      val fresh = newSecret()
+      // Calls over the socket that is replaced deliver nothing from this moment on, before it is closed.
+      synchronized(lock) { current[threadId] = -1L }
+      val opened = server.openGeneration(threadId, fresh)
+      synchronized(lock) { current[threadId] = opened }
+      generation = opened
+      secret = fresh
+      j3.agents.AgentTools(bridgeCommand(home, threadId), mapOf(TALK_SECRET_ENV to fresh), renew = ::open, release = ::release, secrets = { listOfNotNull(secret) })
     }
     catch (e: Exception) {
+      synchronized(lock) { if (current[threadId] == -1L) current.remove(threadId) }
       // The reason is j3's own (a path too long, a run folder that is wrong); nothing of a thread is in it.
       LOG.warn("j3 talk: no tools for a session: ${e.javaClass.simpleName}")
       null
     }
-  }
 
-  override fun ended(threadId: String) {
-    server.close(threadId)
+    fun release() {
+      val was = generation
+      synchronized(lock) { if (current[threadId] == was) current.remove(threadId) }
+      server.close(threadId, was)
+      secret = null
+    }
   }
 
   override fun stopped(threadId: String) {
@@ -189,40 +232,55 @@ class TalkService(
   }
 
   /** What the rules say now of a message of [from] for [to], and the hop of it recorded when it goes: one step. */
-  private fun decide(from: ThreadFacts, to: ThreadFacts, asked: Boolean, stopsSeen: Long? = null): Pair<Delivery, Hop?> = synchronized(lock) {
+  /** Whether a call over the socket of [generation] of thread [id] may still act: null came over no socket. Under [lock]. */
+  private fun live(id: String, generation: Long?): Boolean = generation == null || current[id] == generation
+
+  private fun decide(from: ThreadFacts, to: ThreadFacts, asked: Boolean, stopsSeen: Long? = null, generation: Long? = null): Pair<Delivery, Hop?> = synchronized(lock) {
+    if (!live(from.id, generation)) return@synchronized Delivery.Refuse(TOOLS_CLOSED) to null
     // A card answered after its thread was stopped: nobody's answer, in one step with the decision.
     if (stopsSeen != null && (stops[from.id] ?: 0L) != stopsSeen) return@synchronized Delivery.Refuse(NOT_ANSWERED) to null
     val now = clock()
     val pair = setOf(from.id, to.id)
-    val counts = countsOf(hops, from.id, to.id, turnStart(from.id, now), now)
-      .copy(chain = if (pair in paused) CHAIN_LIMIT else chains[pair] ?: 0)
+    val start = turnStart(from.id, now)
+    val ownTurn = turnCounts[from.id]?.takeIf { it.first == start }?.second ?: 0
+    val byHops = countsOf(hops, from.id, to.id, start, now)
+    val counts = byHops.copy(thisTurn = maxOf(byHops.thisTurn, ownTurn), chain = if (pair in paused) CHAIN_LIMIT else chains[pair] ?: 0)
     val decision = mayDeliver(levels(from.project), from, to, counts)
     // A message the user let go with `Send once` is not asked about a second time.
     val goes = decision == Delivery.Deliver || (asked && decision == Delivery.Ask)
     val hop = if (goes) Hop(from.id, to.id, now, byUser = false).also(::record) else null
+    if (goes) turnCounts[from.id] = start to ownTurn + 1
     (if (goes) Delivery.Deliver else decision) to hop
   }
 
-  override fun send(from: ThreadFacts, to: ThreadFacts, text: String): String {
+  override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED.also { notice(from.id, it) }
-    val (decision, hop) = decide(from, to, asked = false)
+    val (decision, hop) = decide(from, to, asked = false, generation = generation)
     return when (decision) {
-      Delivery.Deliver -> handOver(from, to, text, hop!!)
-      is Delivery.Refuse -> decision.reason.also { notice(from.id, it) }
+      Delivery.Deliver -> handOver(from, to, text, hop!!, generation)
+      is Delivery.Refuse -> decision.reason.also { if (it != TOOLS_CLOSED) notice(from.id, it) }
       Delivery.Paused -> paused(from, to)
-      Delivery.Ask -> ask(from, to, text)
+      Delivery.Ask -> ask(from, to, text, generation)
     }
   }
 
-  /** Gives the message to the receiver's session; the reply for the tool. */
-  private fun handOver(from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop): String {
+  /** Gives the message to the receiver's session, in one step with a last look that the sender's socket is still its own; the reply for the tool. */
+  private fun handOver(from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop, generation: Long?): String {
     val taken = AtomicBoolean(false)
-    val waits = deliverer.deliver(to.id, from, text) {
-      // Only a message that was taken and then never reached the agent: a refusal is answered below.
-      if (taken.get()) notice(from.id, goneNotice(to.title))
+    var closed = false
+    val waits = synchronized(lock) {
+      if (!live(from.id, generation)) {
+        closed = true
+        null
+      }
+      else deliverer.deliver(to.id, from, text) {
+        // Only a message that was taken and then never reached the agent: a refusal is answered below.
+        if (taken.get()) notice(from.id, goneNotice(to.title))
+      }
     }
     if (waits == null) {
       synchronized(lock) { hops.remove(hop) }
+      if (closed) return TOOLS_CLOSED
       return notDelivered(to.title).also { notice(from.id, it) }
     }
     taken.set(true)
@@ -251,7 +309,7 @@ class TalkService(
   }
 
   /** `Ask each time`: the sender's card, and nothing leaves before the user's answer. Interrupted, it delivers nothing. */
-  private fun ask(from: ThreadFacts, to: ThreadFacts, text: String): String {
+  private fun ask(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
     val key = "talk-ask-${UUID.randomUUID()}"
     // The turn the agent asked in: a press after it ended (Stop, a failure) is answered by nobody.
     val answer = CompletableFuture<Boolean>()
@@ -285,10 +343,10 @@ class TalkService(
     // What changed while the card waited counts: the receiver settled, the project turned off.
     val now = facts(from.id) ?: return NOT_ANSWERED
     val receiver = facts(to.id) ?: return goneNotice(to.title).also { notice(from.id, it) }
-    val (decision, hop) = decide(now, receiver, asked = true, stopsSeen = stopsSeen)
+    val (decision, hop) = decide(now, receiver, asked = true, stopsSeen = stopsSeen, generation = generation)
     return when (decision) {
-      Delivery.Deliver -> handOver(now, receiver, text, hop!!)
-      is Delivery.Refuse -> decision.reason.also { if (it != NOT_ANSWERED) notice(from.id, it) }
+      Delivery.Deliver -> handOver(now, receiver, text, hop!!, generation)
+      is Delivery.Refuse -> decision.reason.also { if (it != NOT_ANSWERED && it != TOOLS_CLOSED) notice(from.id, it) }
       Delivery.Paused -> paused(now, receiver)
       Delivery.Ask -> NOT_ANSWERED
     }

@@ -41,7 +41,7 @@ class ToolServerTest {
   private val host = object : TalkHost {
     override fun facts(id: String) = threads.firstOrNull { it.id == id }
     override fun all() = threads
-    override fun send(from: ThreadFacts, to: ThreadFacts, text: String): String {
+    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
       sent += Triple(from.id, to.id, text)
       return "Delivered to \"${to.title}\"."
     }
@@ -121,6 +121,28 @@ class ToolServerTest {
     finally {
       silent.forEach { runCatching { it.close() } }
     }
+  }
+
+  @Test
+  fun `a late close of an old session leaves the new session's socket open`() {
+    val first = server.openGeneration("a", SECRET)
+    val next = "n".repeat(64)
+    val second = server.openGeneration("a", next)
+    assertTrue(second != first)
+    server.close("a", first)
+    assertTrue(server.isOpen("a"))
+    assertTrue(Client(talkSocket(home, "a"), secret = next).use { it.answer(PING) }!!.contains("\"result\""))
+    server.close("a", second)
+    assertFalse(server.isOpen("a"))
+  }
+
+  @Test
+  fun `a refused proof leaves no timer behind`() {
+    val path = server.open("a", SECRET)
+    repeat(20) { assertEquals(null, Client(path, secret = "w".repeat(64)).use { it.answer(PING) }) }
+    Thread.sleep(150)
+    val timers = Thread.getAllStackTraces().keys.count { it.isAlive && it.name == "j3-talk-proof" }
+    assertEquals(0, timers, "one timer per refused connection, still waiting")
   }
 
   @Test
@@ -254,7 +276,7 @@ class ToolServerTest {
     val waiting = java.util.concurrent.CountDownLatch(1)
     val stopped = java.util.concurrent.CompletableFuture<Boolean>()
     val slow = object : TalkHost by host {
-      override fun send(from: ThreadFacts, to: ThreadFacts, text: String): String {
+      override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
         waiting.countDown()
         try {
           Thread.sleep(30_000)
@@ -320,7 +342,7 @@ class ToolServerTest {
     val entered = java.util.concurrent.CountDownLatch(1)
     val ended = java.util.concurrent.atomic.AtomicBoolean()
     val stubborn = object : TalkHost by host {
-      override fun send(from: ThreadFacts, to: ThreadFacts, text: String): String {
+      override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
         entered.countDown()
         // A host that does not give up when interrupted: the close waits for it, for a while.
         val until = System.nanoTime() + 500_000_000L

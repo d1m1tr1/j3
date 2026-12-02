@@ -112,8 +112,8 @@ object ReplayAgent {
   /** By session id. Empty outside tests. */
   internal val modeProbes = ConcurrentHashMap<String, ModeProbe>()
 
-  /** For tests: every tool server a session of Replay was given, as it came over the protocol. */
-  internal val toolServers = java.util.concurrent.CopyOnWriteArrayList<com.agentclientprotocol.model.McpServer.Stdio>()
+  /** For tests: told of each tool server a session of Replay is given. Null outside tests: Replay keeps no session's secret beyond the session. */
+  @Volatile internal var onTools: ((com.agentclientprotocol.model.McpServer.Stdio) -> Unit)? = null
 
   private const val STEERING = "_session/steering"
 
@@ -179,7 +179,7 @@ private class ReplaySupport(private val modelsAsConfigOption: Boolean, private v
 
   /** The stdio tool server the session was given, as it came over the protocol; null for none. */
   private fun toolsOf(parameters: SessionCreationParameters): com.agentclientprotocol.model.McpServer.Stdio? =
-    parameters.mcpServers.filterIsInstance<com.agentclientprotocol.model.McpServer.Stdio>().firstOrNull()?.also { ReplayAgent.toolServers += it }
+    parameters.mcpServers.filterIsInstance<com.agentclientprotocol.model.McpServer.Stdio>().firstOrNull()?.also { server -> ReplayAgent.onTools?.invoke(server) }
 }
 
 private class ReplaySession(

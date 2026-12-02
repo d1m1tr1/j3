@@ -29,4 +29,21 @@ class AcpToolServersTest {
     )
     assertFalse(j3.agents.AgentTools(listOf("/bin/sh"), mapOf("J3_TALK_SECRET" to "s3cr3t")).toString().contains("s3cr3t"))
   }
+
+  @Test
+  fun `a resume that fails starts the new session with a fresh secret`() = j3.agents.agentTest { background ->
+    val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
+    j3.agents.replay.ReplayAgent.onTools = { server -> seen += server.env.joinToString { it.value } }
+    try {
+      val second = j3.agents.AgentTools(listOf("/usr/bin/true"), mapOf("J3_TALK_SECRET" to "second"))
+      val first = j3.agents.AgentTools(listOf("/usr/bin/true"), mapOf("J3_TALK_SECRET" to "first"), renew = { second })
+      val connection = j3.agents.replay.ReplayAgent.connect(background)
+      connection.start(java.nio.file.Path.of("/tmp"), "a-session-nobody-knows", {}, first)
+      assertEquals(listOf("second"), seen, "the new session got the fresh secret, never the one of the failed resume")
+      connection.close()
+    }
+    finally {
+      j3.agents.replay.ReplayAgent.onTools = null
+    }
+  }
 }
