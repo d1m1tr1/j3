@@ -349,13 +349,15 @@ open class ThreadStore(
    * The user's Cancel of a wish to go on at the reset. A wish still on the thread is taken off, as [setContinueAt]
    * with null does: no change to the thread. A wish the scheduler already took ([takeContinue]) may be on its way:
    * then the Cancel counts as the user's act on the thread, and the look before the turn starts ([j3.usage.asFound])
-   * sends nothing.
+   * sends nothing. With no wish on the thread and none on its way, nothing is written.
    */
   fun cancelContinue(id: String) {
     settled(id) {
       val current = threads[id] ?: return
       // Written late: a wish asked after the press is a later limit's, and the Cancel was not pressed on it.
       if (current.continueAskedAt != null && withdrawn[id] != null && !continueWithdrawn(id, current.continueAskedAt)) return
+      val onItsWay = taken.remove(id)
+      if (current.continueAt == null && current.continueAskedAt == null && !onItsWay) return
       val cancelled = if (current.continueAt != null || current.continueAskedAt != null) current.copy(continueAt = null, continueAskedAt = null)
                       else current.copy(updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1))
       write(cancelled)
@@ -370,6 +372,12 @@ open class ThreadStore(
    * written to the thread after it, and a `continue` on its way at the reset must not get in between.
    */
   private val withdrawn = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+  /**
+   * The threads whose wish [takeContinue] took to be sent: a `continue` may be on its way into them. In memory: a
+   * Cancel counts as the user's act on such a thread only ([cancelContinue]).
+   */
+  private val taken: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
   /**
    * The user pressed Cancel or Dismiss on the note of a limit: every wish asked up to now is taken back, at once
@@ -417,10 +425,11 @@ open class ThreadStore(
       val current = threads[id] ?: return ContinueStep.None
       val step = continueStep(current, now)
       if (step != ContinueStep.Send && step != ContinueStep.Forget) return step
-      val taken = current.copy(continueAt = null, continueAskedAt = null)
+      val took = current.copy(continueAt = null, continueAskedAt = null)
       // On disk first: a wish that could not be taken off the thread there is not acted on, or a restart would act on it again.
-      write(taken)
-      threads[id] = taken
+      write(took)
+      threads[id] = took
+      if (step == ContinueStep.Send) taken.add(id)
       step
     }
     changed(id)

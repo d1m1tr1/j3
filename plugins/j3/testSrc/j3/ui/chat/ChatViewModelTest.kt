@@ -507,6 +507,32 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `X1 - a Continue at reset not yet written when its Cancel is pressed is never written`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.send("limit")
+      f.model.await { it.limit != null && !it.running }
+      delay(200)
+      val before = f.store.revision.value
+      // The store is busy with another write: both presses wait behind it, in the order they were made.
+      val holding = java.util.concurrent.CountDownLatch(1)
+      val release = java.util.concurrent.CountDownLatch(1)
+      val holder = Thread { f.store.update(f.id) { holding.countDown(); release.await(); it } }.apply { start() }
+      holding.await()
+      f.model.continueAtReset()
+      f.model.cancelContinue()
+      release.countDown()
+      holder.join()
+      // A press after both, written after both: the two before it are over then.
+      f.model.dismissLimit()
+      f.model.await { it.limit == null }
+      assertEquals(null, f.store.get(f.id)!!.continueAt)
+      // Only the Dismiss wrote the thread: the wish was not written and taken off again in between.
+      assertEquals(before + 1, f.store.revision.value)
+    }
+  }
+
+  @Test
   fun `the state says when the running turn started, and stops saying so when it is over`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

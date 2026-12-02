@@ -1508,7 +1508,8 @@ class ChatViewModel(
     if (!isLimited(thread, now())) return false
     // A new wish: an earlier Cancel or Dismiss no longer holds it back.
     store.allowContinue(threadId)
-    scope.launch(limitActions) { store.setContinueAt(threadId, until, seenUpdatedAt = thread.updatedAt) }
+    // Written only if no Cancel or Dismiss was pressed after this press: those take back every wish asked before them.
+    scope.launch(limitActions) { store.setContinueAt(threadId, until, seenUpdatedAt = thread.updatedAt, unlessWithdrawn = true) }
     return true
   }
 

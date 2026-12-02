@@ -7,6 +7,7 @@ import j3.threads.TurnOutcome
 import j3.withTempHome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.ZoneOffset
 
@@ -288,6 +289,24 @@ class ContinueAtResetTest {
     val before = g.thread().updatedAt
     g.store.cancelContinue(g.id)
     assertEquals(listOf(null, null, before), g.thread().let { listOf(it.continueAt, it.continueAskedAt, it.updatedAt) })
+  }
+
+  @Test
+  fun `X1 - a Cancel with no wish on the thread and none on its way changes nothing`() = withTempHome {
+    val f = fixture()
+    val before = f.thread()
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertEquals(before, f.thread())
+    // A wish the scheduler took and that is still on its way: the Cancel counts as the user's act on the thread.
+    val g = fixture()
+    g.store.setContinueAt(g.id, reset)
+    val asked = g.thread().updatedAt
+    g.time = reset
+    g.meanwhile = { g.store.cancelContinue(g.id) }
+    g.scheduler.tick()
+    assertEquals(emptyList<String>(), g.sent)
+    assertTrue(g.thread().updatedAt > asked)
   }
 
   @Test
