@@ -21,6 +21,7 @@ dev_dist_plugin(
             "@lib//:libraries-acp-kotlin-sdk-com-agentclientprotocol-acp",
         ],
         "lib/j3.jar": ["intellij.j3"],
+        "lib/pdfbox.jar": ["@lib//:j3-pdfbox"],
     },
     main_module = "intellij.j3",
 )
@@ -100,6 +101,8 @@ jvm_library(
         "//libraries/jna",
         "//platform/core-nio-fs",
         "//libraries/jsvg",
+        "//libraries/commons/logging",
+        "@lib//:j3-pdfbox",
     ],
 )
 
@@ -160,6 +163,7 @@ jvm_library(
         "//libraries/jna:jna_test_lib",
         "//platform/core-nio-fs:core-nio-fs_test_lib",
         "//libraries/jsvg:jsvg_test_lib",
+        "//libraries/commons/logging:logging_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3` end

@@ -63,6 +63,8 @@
     <fileEditorProvider implementation="j3.ui.files.MarkdownFileEditorProvider"/>
     <!-- A picture (PNG, JPEG, GIF, WebP, SVG): j3's own tab with Fit, 100 % and the zoom. -->
     <fileEditorProvider implementation="j3.ui.files.PictureFileEditorProvider"/>
+    <!-- A PDF: j3's own tab with the pages, their small pictures, the zoom, find and copy. -->
+    <fileEditorProvider implementation="j3.ui.files.PdfFileEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
     <editorTabTitleProvider implementation="j3.ui.files.NotesTabTitleProvider" order="first"/>
     <fileDocumentSynchronizationVetoer implementation="j3.ui.files.NotesSaveVetoer"/>

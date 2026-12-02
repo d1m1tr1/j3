@@ -6924,6 +6924,7 @@ internal class DevCommands : ProjectActivity {
         "markdown" -> p13Markdown(J3Paths.home())
         "pictures" -> p13Pictures(project, J3Paths.home())
         "picture-tab" -> p13PictureTab(project, J3Paths.home())
+        "pdf-tab" -> p13PdfTab(project, J3Paths.home())
         else -> "no such command"
       }
     }

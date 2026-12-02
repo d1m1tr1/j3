@@ -3540,6 +3540,44 @@ jvm_import(
 )
 
 copy_file(
+    name = "org.apache.pdfbox/pdfbox-2.0.24.jar_copy",
+    src = "@org_apache_pdfbox-pdfbox-2_0_24_http//file",
+    out = "org.apache.pdfbox/pdfbox-2.0.24.jar",
+    allow_symlink = True,
+    visibility = ["//visibility:public"],
+)
+
+copy_file(
+    name = "org.apache.pdfbox/fontbox-2.0.24.jar_copy",
+    src = "@org_apache_pdfbox-fontbox-2_0_24_http//file",
+    out = "org.apache.pdfbox/fontbox-2.0.24.jar",
+    allow_symlink = True,
+    visibility = ["//visibility:public"],
+)
+
+java_library(
+    name = "j3-pdfbox",
+    visibility = ["//visibility:public"],
+    exports = [
+        # do not sort,
+        ":org_apache_pdfbox-pdfbox-2_0_24_http_import",
+        ":org_apache_pdfbox-fontbox-2_0_24_http_import",
+    ],
+)
+
+jvm_import(
+    name = "org_apache_pdfbox-pdfbox-2_0_24_http_import",
+    jar = "@org_apache_pdfbox-pdfbox-2_0_24_http//file",
+    source_jar = "@org_apache_pdfbox-pdfbox-2_0_24-sources_http//file",
+)
+
+jvm_import(
+    name = "org_apache_pdfbox-fontbox-2_0_24_http_import",
+    jar = "@org_apache_pdfbox-fontbox-2_0_24_http//file",
+    source_jar = "@org_apache_pdfbox-fontbox-2_0_24-sources_http//file",
+)
+
+copy_file(
     name = "org.jacoco/org.jacoco.ant-0.8.15.jar_copy",
     src = "@org_jacoco-org_jacoco_ant-0_8_15_http//file",
     out = "org.jacoco/org.jacoco.ant-0.8.15.jar",
@@ -7794,22 +7832,6 @@ copy_file(
 )
 
 copy_file(
-    name = "org.apache.pdfbox/pdfbox-2.0.24.jar_copy",
-    src = "@org_apache_pdfbox-pdfbox-2_0_24_http//file",
-    out = "org.apache.pdfbox/pdfbox-2.0.24.jar",
-    allow_symlink = True,
-    visibility = ["//visibility:public"],
-)
-
-copy_file(
-    name = "org.apache.pdfbox/fontbox-2.0.24.jar_copy",
-    src = "@org_apache_pdfbox-fontbox-2_0_24_http//file",
-    out = "org.apache.pdfbox/fontbox-2.0.24.jar",
-    allow_symlink = True,
-    visibility = ["//visibility:public"],
-)
-
-copy_file(
     name = "org.apache.pdfbox/xmpbox-2.0.24.jar_copy",
     src = "@org_apache_pdfbox-xmpbox-2_0_24_http//file",
     out = "org.apache.pdfbox/xmpbox-2.0.24.jar",
@@ -8232,18 +8254,6 @@ jvm_import(
     name = "com_openhtmltopdf-openhtmltopdf-pdfbox-1_0_10_http_import",
     jar = "@com_openhtmltopdf-openhtmltopdf-pdfbox-1_0_10_http//file",
     source_jar = "@com_openhtmltopdf-openhtmltopdf-pdfbox-1_0_10-sources_http//file",
-)
-
-jvm_import(
-    name = "org_apache_pdfbox-pdfbox-2_0_24_http_import",
-    jar = "@org_apache_pdfbox-pdfbox-2_0_24_http//file",
-    source_jar = "@org_apache_pdfbox-pdfbox-2_0_24-sources_http//file",
-)
-
-jvm_import(
-    name = "org_apache_pdfbox-fontbox-2_0_24_http_import",
-    jar = "@org_apache_pdfbox-fontbox-2_0_24_http//file",
-    source_jar = "@org_apache_pdfbox-fontbox-2_0_24-sources_http//file",
 )
 
 jvm_import(

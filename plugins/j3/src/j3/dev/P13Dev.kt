@@ -172,3 +172,132 @@ internal suspend fun p13PictureTab(project: com.intellij.openapi.project.Project
   val size = j3.ui.files.pictureSizeLine(1440, 620, j3.ui.chat.PictureType.PNG, after.size)
   return "tab=$tab $line size='$size' sides=$sides pictures=p13b-picture-tab.png,p13b-picture-diff.png"
 }
+
+/** Whether the class [name] was loaded by [loader] yet; null when the JVM does not let it be asked. */
+private fun loadedYet(loader: ClassLoader, name: String): Boolean? = try {
+  val find = ClassLoader::class.java.getDeclaredMethod("findLoadedClass", String::class.java)
+  find.isAccessible = true
+  find.invoke(loader, name) != null
+}
+catch (_: Exception) {
+  null
+}
+
+/**
+ * `p13 pdf-tab` (M.4, board `Viewers`, 2): `spec.pdf` (14 pages) of a folder of the dev home opens in the window as
+ * a tab, goes to page 2, and is drawn as it stands to `p13c-pdf-tab.png`; then `paste` is found, drawn to
+ * `p13c-pdf-find.png`. A locked PDF opens to its sentence. The tabs are closed and the folder removed afterwards.
+ * The line says whether the library was loaded before the first tab, the time to read and open the file, the time
+ * from the tab's opening to its first page drawn (the library loaded cold), the bar, the passages found and the
+ * sentence.
+ */
+internal suspend fun p13PdfTab(project: com.intellij.openapi.project.Project, pictures: Path): String {
+  val folder = pictures.resolve("p13-pdf-tab")
+  val loader = j3.ui.files.PdfFileEditor::class.java.classLoader
+  val before = loadedYet(loader, "org.apache.pdfbox.pdmodel.PDDocument")
+  val (file, lockedPath) = withContext(Dispatchers.IO) {
+    java.nio.file.Files.createDirectories(folder)
+    // Written without the library, so that the tab is the first to load it, as for the user.
+    java.nio.file.Files.write(folder.resolve("spec.pdf"), plainPdf(14, "Paste flow"))
+    val files = com.intellij.openapi.vfs.LocalFileSystem.getInstance()
+    files.refreshAndFindFileByNioFile(folder.resolve("spec.pdf"))
+  } to folder.resolve("locked.pdf")
+  if (file == null) return "not run: the PDF was not found"
+  val manager = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+  var lockedFile: com.intellij.openapi.vfs.VirtualFile? = null
+  try {
+    val start = System.nanoTime()
+    val editor = withContext(Dispatchers.EDT) { manager.openFile(file, true).firstOrNull() } as? j3.ui.files.PdfFileEditor
+      ?: return "not run: the PDF did not open in the PDF tab"
+    var panel: j3.ui.files.PdfTabPanel? = null
+    for (i in 0 until 1000) {
+      panel = withContext(Dispatchers.EDT) { editor.pdfPanel }
+      if (panel != null) break
+      kotlinx.coroutines.delay(10)
+    }
+    if (panel == null) return "not run: the PDF tab showed '${withContext(Dispatchers.EDT) { editor.shownWords }}'"
+    for (i in 0 until 1000) {
+      if (withContext(Dispatchers.EDT) { panel.pages.drawn(0) }) break
+      kotlinx.coroutines.delay(10)
+    }
+    val firstPage = (System.nanoTime() - start) / 1_000_000
+    withContext(Dispatchers.EDT) { panel.go(1) }
+    for (i in 0 until 100) {
+      if (withContext(Dispatchers.EDT) { panel.pages.drawn(1) && panel.thumbnails.drawn(0) && panel.thumbnails.drawn(2) }) break
+      kotlinx.coroutines.delay(100)
+    }
+    kotlinx.coroutines.delay(300)
+    val bar = withContext(Dispatchers.EDT) {
+      ImageIO.write(drawnAt(panel, panel.width, panel.height), "png", pictures.resolve("p13c-pdf-tab.png").toFile())
+      com.intellij.util.ui.UIUtil.uiTraverser(panel).filterIsInstance<javax.swing.JLabel>().filter { it.isShowing && it.text.isNotBlank() }.map { it.text }.toList()
+    }
+    val found = kotlinx.coroutines.CompletableDeferred<Int>()
+    withContext(Dispatchers.EDT) {
+      panel.openFind()
+      panel.findField.text = "paste"
+      panel.find("paste") { found.complete(panel.pages.hits.size) }
+    }
+    val hits = kotlinx.coroutines.withTimeoutOrNull(10_000) { found.await() } ?: -1
+    kotlinx.coroutines.delay(800)
+    withContext(Dispatchers.EDT) { ImageIO.write(drawnAt(panel, panel.width, panel.height), "png", pictures.resolve("p13c-pdf-find.png").toFile()) }
+    lockedFile = withContext(Dispatchers.IO) {
+      java.nio.file.Files.write(lockedPath, j3.ui.files.samplePdf(pages = 1, password = "secret"))
+      com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(lockedPath)
+    } ?: return "not run: the locked PDF was not found"
+    val lockedEditor = withContext(Dispatchers.EDT) { manager.openFile(lockedFile, false).firstOrNull() } as? j3.ui.files.PdfFileEditor
+    var sentence: String? = null
+    for (i in 0 until 50) {
+      sentence = withContext(Dispatchers.EDT) { lockedEditor?.shownWords?.takeIf { it != "Reading…" } }
+      if (sentence != null) break
+      kotlinx.coroutines.delay(100)
+    }
+    return "pdfbox-before-open=$before open-ms=${editor.openMillis} first-page-ms=$firstPage bar=${bar.joinToString("|")} found=$hits locked='$sentence' pictures=p13c-pdf-tab.png,p13c-pdf-find.png"
+  }
+  finally {
+    withContext(Dispatchers.EDT) {
+      manager.closeFile(file)
+      lockedFile?.let { manager.closeFile(it) }
+    }
+    withContext(Dispatchers.IO) { folder.toFile().deleteRecursively() }
+  }
+}
+
+/**
+ * A PDF of [pages] letter pages, each with a heading and a few lines in Helvetica, written byte by byte: no library
+ * is touched to make it.
+ */
+private fun plainPdf(pages: Int, title: String): ByteArray {
+  val out = java.io.ByteArrayOutputStream()
+  val offsets = ArrayList<Int>()
+  fun write(text: String) = out.write(text.toByteArray(Charsets.ISO_8859_1))
+  fun obj(body: String) {
+    offsets += out.size()
+    write("${offsets.size} 0 obj\n$body\nendobj\n")
+  }
+  val lines = listOf(
+    "The composer dropped the name when the clipboard held both a file and a bitmap.",
+    "Read the file list first, then fall back to image.png for a bitmap alone.",
+    "A pasted folder still drops its name; that is the next step.",
+  )
+  write("%PDF-1.4\n")
+  // 1 catalog, 2 pages, 3 and 4 fonts, then a page and its content for each page.
+  val kids = (0 until pages).joinToString(" ") { "${5 + 2 * it} 0 R" }
+  obj("<< /Type /Catalog /Pages 2 0 R >>")
+  obj("<< /Type /Pages /Kids [$kids] /Count $pages >>")
+  obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+  obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+  for (n in 1..pages) {
+    val text = buildString {
+      append("BT /F1 20 Tf 72 720 Td ($title \\267 Page $n) Tj /F2 11 Tf 16 TL T* T*")
+      for (line in lines) append(" ($line) Tj T*")
+      append(" ET")
+    }
+    obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${6 + 2 * (n - 1)} 0 R >>")
+    obj("<< /Length ${text.length} >>\nstream\n$text\nendstream")
+  }
+  val xref = out.size()
+  write("xref\n0 ${offsets.size + 1}\n0000000000 65535 f \n")
+  for (offset in offsets) write(String.format(java.util.Locale.ROOT, "%010d 00000 n \n", offset))
+  write("trailer\n<< /Size ${offsets.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+  return out.toByteArray()
+}

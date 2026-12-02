@@ -149,6 +149,11 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   LibraryLicense("Apache MINA SSHD OSGi", libraryName = "apache.sshd.osgi", url = "https://github.com/apache/mina-sshd")
     .apache("https://github.com/apache/mina-sshd/blob/master/LICENSE.txt"),
 
+  LibraryLicense("Apache PDFBox", libraryName = "pdfbox", url = "https://pdfbox.apache.org")
+    .apache("https://www.apache.org/licenses/LICENSE-2.0")
+    .copyrightText("Copyright 2002-2021 The Apache Software Foundation")
+    .suppliedByOrganizations(Suppliers.APACHE),
+
   LibraryLicense("Apache Tuweni-Toml", libraryName = "tuweni-toml", url = "https://github.com/apache/incubator-tuweni/tree/main/toml")
     .apache("https://github.com/apache/incubator-tuweni/blob/main/LICENSE")
     .copyrightText("Copyright 2019-2023 The Apache Software Foundation"),
