@@ -4,6 +4,9 @@ import j3.agents.agentPath
 import j3.agents.loginShell
 import j3.agents.resolveCommand
 import j3.agents.withAgentPath
+import j3.settings.programFolder
+import j3.settings.programFolderFirst
+import j3.settings.programProblem
 import j3.settings.signInStart
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -72,5 +75,18 @@ class PortabilityTest {
     // What the disk of this run has: a file is made with it on any system.
     Files.createTempFile(dir, "a", ".tmp", *ownerOnly(dir, folder = false))
     Files.createTempDirectory(dir, "b", *ownerOnly(dir, folder = true))
+  }
+
+  @Test
+  fun `a program located on Windows is a drive path, and its folder goes first on the Path`() {
+    assertEquals("C:\\Users\\me\\claude.exe was not found.", programProblem("C:\\Users\\me\\claude.exe", windows = true))
+    assertEquals("Give the whole path of the program.", programProblem("claude.exe", windows = true))
+    assertEquals("C:\\Users\\me\\bin", programFolder("C:\\Users\\me\\bin\\claude.exe", windows = true))
+    assertEquals("/usr/local/bin", programFolder("/usr/local/bin/claude", windows = false))
+    assertEquals("C:\\", programFolder("C:\\claude.exe", windows = true))
+    assertEquals("/", programFolder("/claude", windows = false))
+    assertEquals(mapOf("PATH" to "C:\\x;C:\\bin", "A" to "1"),
+                 programFolderFirst(mapOf("Path" to "C:\\bin;C:\\x", "A" to "1"), "C:\\x", windows = true))
+    assertEquals(mapOf("PATH" to "/x:/bin"), programFolderFirst(mapOf("PATH" to "/bin:/x"), "/x", windows = false))
   }
 }

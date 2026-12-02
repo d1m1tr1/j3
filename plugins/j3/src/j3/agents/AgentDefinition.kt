@@ -54,7 +54,7 @@ class AgentDefinition(
 fun resolveCommand(name: String, path: String?, windows: Boolean = ON_WINDOWS, pathExt: String? = if (windows) System.getenv("PATHEXT") else null): String? {
   if (path.isNullOrEmpty()) return null
   val names = if (windows) windowsNames(name, pathExt) else listOf(name)
-  for (folder in path.split(if (windows) ";" else File.pathSeparator)) {
+  for (folder in path.split(if (windows) ";" else ":")) {
     if (folder.isEmpty()) continue
     val entry = runCatching { Path.of(folder) }.getOrNull() ?: continue
     // A relative entry means "relative to the current folder", and the agent is started in the thread's folder, not

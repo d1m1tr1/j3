@@ -64,10 +64,14 @@ fun wholeWords(read: ByteArray, limit: Int): String {
   return String(read, 0, end, Charsets.UTF_8)
 }
 
-/** Why the file at [path] cannot be an agent's program; null when it can: a whole path of a file that is there and can be started. */
-fun programProblem(path: String): String? {
+/**
+ * Why the file at [path] cannot be an agent's program; null when it can: a whole path of a file that is there and can
+ * be started. On [windows] a whole path starts with a drive or is a share, and a file is enough: Windows has no mode bits.
+ */
+fun programProblem(path: String, windows: Boolean = j3.agents.ON_WINDOWS): String? {
   val shown = lineOf(path.take(2_000), 500)
-  if (path.isBlank() || !path.startsWith("/") || path.length > 4_096 || path.any { it.isISOControl() }) return "Give the whole path of the program."
+  val whole = if (windows) j3.agents.isWholeWindowsPath(path) else path.startsWith("/")
+  if (path.isBlank() || !whole || path.length > 4_096 || path.any { it.isISOControl() }) return "Give the whole path of the program."
   val file = try {
     Path.of(path)
   }
@@ -76,7 +80,7 @@ fun programProblem(path: String): String? {
   }
   return try {
     if (!Files.exists(file)) "$shown was not found."
-    else if (!Files.isRegularFile(file) || !Files.isExecutable(file)) "$shown cannot be started: it is not an executable file."
+    else if (!Files.isRegularFile(file) || (!windows && !Files.isExecutable(file))) "$shown cannot be started: it is not an executable file."
     else null
   }
   catch (_: SecurityException) {
@@ -172,14 +176,28 @@ fun installPage(agentId: String): String? = when (agentId) {
  * sessions. Unchanged for none, and for a path with a [programProblem]: nothing is put on an agent's `PATH` for a
  * program that is gone.
  */
-fun withProgram(env: Map<String, String>, located: String?): Map<String, String> {
-  if (located == null || programProblem(located) != null) return env
-  val folder = located.substringBeforeLast('/').ifEmpty { "/" }
+fun withProgram(env: Map<String, String>, located: String?, windows: Boolean = j3.agents.ON_WINDOWS): Map<String, String> {
+  if (located == null || programProblem(located, windows) != null) return env
+  return programFolderFirst(env, programFolder(located, windows), windows)
+}
+
+/** The folder of the program at the whole path [located]: before its last `/`, or on [windows] its last `/` or `\`. */
+fun programFolder(located: String, windows: Boolean): String {
+  val at = if (windows) maxOf(located.lastIndexOf('/'), located.lastIndexOf('\\')) else located.lastIndexOf('/')
+  val folder = located.substring(0, at.coerceAtLeast(0)).ifEmpty { if (windows) located.take(3) else "/" }
+  // `C:` alone is the folder the drive is in at the moment, not its top: `C:\` is.
+  return if (windows && folder.length == 2 && folder[1] == ':') "$folder\\" else folder
+}
+
+/** [env] with [folder] first on `PATH`, once. On [windows] the entries are split at `;`, and a `Path` in other letters is that PATH. */
+fun programFolderFirst(env: Map<String, String>, folder: String, windows: Boolean): Map<String, String> {
+  val separator = if (windows) ";" else ":"
   // A folder with the separator in its name would be read as two entries, one of them not whole.
-  if (File.pathSeparator in folder) return env
-  val path = env["PATH"]
-  val rest = path?.split(File.pathSeparator)?.filter { it.isNotEmpty() && it != folder }.orEmpty()
-  return env + ("PATH" to (listOf(folder) + rest).joinToString(File.pathSeparator))
+  if (separator in folder) return env
+  val path = j3.agents.pathOf(env, windows)
+  val rest = path?.split(separator)?.filter { it.isNotEmpty() && it != folder }.orEmpty()
+  val others = if (windows) env.filterKeys { !it.equals("PATH", ignoreCase = true) } else env
+  return others + ("PATH" to (listOf(folder) + rest).joinToString(separator))
 }
 
 /**

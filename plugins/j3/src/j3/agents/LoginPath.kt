@@ -87,8 +87,8 @@ fun readLoginPath(shell: String, limitMs: Long = LOGIN_PATH_LIMIT_MS): String? {
  * whole one starts with a drive (`C:\`) or is a share (`\\server`), and only `~\.local\bin` is added.
  */
 fun agentPath(login: String?, app: String?, home: String, windows: Boolean = ON_WINDOWS, exists: (String) -> Boolean): String {
-  val separator = if (windows) ";" else File.pathSeparator
-  val whole: (String) -> Boolean = if (windows) { entry -> WINDOWS_WHOLE.containsMatchIn(entry) } else { entry -> entry.startsWith("/") }
+  val separator = if (windows) ";" else ":"
+  val whole: (String) -> Boolean = if (windows) { entry -> isWholeWindowsPath(entry) } else { entry -> entry.startsWith("/") }
   val out = LinkedHashSet<String>()
   for (path in listOf(login, app)) path?.split(separator)?.filter(whole)?.let(out::addAll)
   val extra = if (windows) listOf("${home.trimEnd('\\', '/')}\\.local\\bin") else listOf("${home.trimEnd('/')}/.local/bin", "/opt/homebrew/bin")
@@ -96,8 +96,11 @@ fun agentPath(login: String?, app: String?, home: String, windows: Boolean = ON_
   return out.joinToString(separator)
 }
 
-/** The start of a whole folder on Windows: a drive and a slash, or a share. */
+/** The start of a whole path on Windows: a drive and a slash, or a share. */
 private val WINDOWS_WHOLE = Regex("""^([A-Za-z]:[\\/]|\\\\)""")
+
+/** Whether [path] is a whole path on Windows: `C:\...` or `\\server\...`. */
+fun isWholeWindowsPath(path: String): Boolean = WINDOWS_WHOLE.containsMatchIn(path)
 
 /** [env] with the PATH of [agentPath]; everything else as it is. On [windows] a `Path` of other letters is that PATH. */
 fun withAgentPath(env: Map<String, String>, login: String?, home: String, windows: Boolean = ON_WINDOWS, exists: (String) -> Boolean): Map<String, String> {
