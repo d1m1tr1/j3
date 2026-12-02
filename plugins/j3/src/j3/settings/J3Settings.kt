@@ -102,6 +102,8 @@ data class SettingsValues(
   val pluginMarketplace: Boolean = false,
   /** The agent that reviews on a press of Review; null for Automatic: a ready agent other than the thread's own. */
   val reviewerAgent: String? = null,
+  /** The agents the user turned off in `Show in pickers` (Settings › Agents), by id: the pickers leave them out. Ids only. */
+  val hiddenAgents: List<String> = emptyList(),
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

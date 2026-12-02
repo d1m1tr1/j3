@@ -85,7 +85,7 @@ class AgentCommandTest {
       ),
       AgentDefinitions.codex.modeIds,
     )
-    assertEquals(listOf("claude", "codex", "antigravity", "replay"), AgentDefinitions.all().map { it.id })
+    assertEquals(listOf("claude", "codex", "opencode", "gemini", "copilot", "antigravity", "replay"), AgentDefinitions.all().map { it.id })
     assertEquals("Codex", AgentDefinitions.byId("codex")?.name)
   }
   /** The adapter as npx leaves it in [cache] once it has fetched it whole. */

@@ -426,6 +426,28 @@ class SettingsPagesTest {
   private fun agent(id: String) = AgentDefinition(id, id) { error("not started") }
 
   @Test
+  fun `P15C - a picker asks only the agents never asked - one probe per agent for many threads`() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val asked = AtomicInteger()
+      val a = agent("a")
+      val b = agent("b")
+      val states = AgentStates(scope, { asked.incrementAndGet(); AgentState(true, null, true, "") }, { listOf(a, b) })
+      states.refresh(only = "a")
+      withTimeout(10_000) { states.checks.first { it["a"] is AgentCheck.Known } }
+      // Twenty pickers open: only b, never asked, is asked, and once.
+      repeat(20) { states.refresh(unasked = true) }
+      withTimeout(10_000) { states.checks.first { it["b"] is AgentCheck.Known } }
+      repeat(20) { states.refresh(unasked = true) }
+      kotlinx.coroutines.delay(300)
+      assertEquals(2, asked.get())
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
   fun `an agent is asked once at a time - checking, then what was found`() = runBlocking {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     try {

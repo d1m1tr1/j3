@@ -92,7 +92,7 @@ class AgentFactsTest {
     assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
     assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
     assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true), null, home), "a located program that has since gone")
-    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove"), AgentButton.entries.map { it.label })
+    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Try again"), AgentButton.entries.map { it.label })
     assertEquals(AgentRowFacts("opencode acp", AgentDot.READY, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), null))
     assertEquals(AgentRowFacts("opencode was not found on PATH.", null, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), "opencode was not found on PATH."))
     assertEquals("signed in", signInPhrase(AgentState(true, null, true, "an account's name would stand here")), "never the handshake's text for an agent that answered")
@@ -157,5 +157,74 @@ class AgentFactsTest {
     assertEquals(WelcomeAgentRow("antigravity", "Antigravity", AgentDot.OFF, "Found · exited before it answered (code 2)"),
                  welcomeAgentRow("antigravity", "Antigravity", AgentCheck.Known(exited)))
     assertEquals(emptyList<j3.welcome.WelcomeAction>(), j3.welcome.welcomeActions("antigravity", AgentCheck.Known(exited)))
+  }
+
+  private fun entry(id: String) = j3.agents.AGENT_CATALOG.first { it.id == id }
+  private fun known(found: Boolean, version: String?, signedIn: Boolean?, detail: String = "") = AgentCheck.Known(AgentState(found, version, signedIn, detail))
+
+  @Test
+  fun `P15C - each catalogue row says what the Agents board says, with its controls and its switch`() {
+    val cli = CliInfo("/x/bin/claude", "2.1.4", located = false)
+    // Ready: the program's version, signed in, Configure, the switch on.
+    assertEquals(
+      AgentsPageRow("claude", "Claude Code", j3.agents.catalogMark(entry("claude")), "Ready · 2.1.4 · signed in", j3.agents.RowTone.GOOD,
+                    listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), PickerSwitch(on = true, enabled = true)),
+      catalogPageRow(entry("claude"), "Claude Code", known(true, "0.112.0", true), cli, hidden = emptySet()),
+    )
+    // Hidden by the user: the switch is off, and still can be pressed.
+    assertEquals(PickerSwitch(on = false, enabled = true), catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, hidden = setOf("claude")).switch)
+    // Needs sign-in, with a confirmed sign-in command.
+    val opencode = catalogPageRow(entry("opencode"), "OpenCode", known(true, null, false), CliInfo("/x/opencode", null, false), emptySet())
+    assertEquals("Needs sign-in" to j3.agents.RowTone.ATTENTION, opencode.words to opencode.tone)
+    assertEquals(listOf(RowAction(AgentButton.SIGN_IN, "Sign in in terminal", false)), opencode.actions)
+    // Not found: Locate… and the link How to install; the switch is off and cannot be pressed.
+    val gone = catalogPageRow(entry("gemini"), "Gemini CLI", known(false, null, null, "Gemini CLI was not found on your PATH."), CliInfo(null, null, false), emptySet())
+    assertEquals("Not found on PATH", gone.words)
+    assertEquals(listOf(RowAction(AgentButton.LOCATE, "Locate…", false), RowAction(AgentButton.INSTALL, "How to install", true)), gone.actions)
+    assertEquals(PickerSwitch(on = false, enabled = false), gone.switch)
+    // Failed: the one sentence and Try again, which checks again.
+    val failed = catalogPageRow(entry("copilot"), "GitHub Copilot CLI", known(true, null, null, "did not answer in time"), CliInfo("/x/copilot", "1.0.2", false), emptySet())
+    assertEquals(Triple("Did not answer as an agent does", j3.agents.RowTone.BAD, listOf(RowAction(AgentButton.RETRY, "Try again", false))), Triple(failed.words, failed.tone, failed.actions))
+    // An entry with no command, and a program whose help names no ACP mode: not supported, no switch.
+    val grok = catalogPageRow(entry("grok"), "Grok Build", null, null, emptySet())
+    assertEquals("Not supported yet: has no ACP mode · checked 2026-12-01", grok.words)
+    assertEquals(emptyList<RowAction>() to null, grok.actions to grok.switch)
+    val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null, j3.agents.NO_ACP_MODE), CliInfo("/x/agy", "1.2.6", false), emptySet())
+    assertEquals("Not supported yet: has no ACP mode · checked 2026-12-01", agy.words)
+    assertNull(agy.switch)
+    // While it is asked: Checking…, dim, nothing to press.
+    val asking = catalogPageRow(entry("codex"), "Codex", AgentCheck.Checking, null, emptySet())
+    assertEquals(Triple(AGENT_CHECKING, j3.agents.RowTone.DIM, emptyList<RowAction>()), Triple(asking.words, asking.tone, asking.actions))
+    // Found, its sign-in not checked: green, Configure.
+    val found = catalogPageRow(entry("codex"), "Codex", known(true, null, null, "sign-in not checked"), CliInfo("/x/codex", "0.160.0", false), emptySet())
+    assertEquals("Found · 0.160.0 · sign-in not checked" to j3.agents.RowTone.GOOD, found.words to found.tone)
+  }
+
+  @Test
+  fun `P15C - the pickers list the agents that can run and are shown, then More agents…`() {
+    val ids = listOf("claude" to "Claude Code", "codex" to "Codex", "opencode" to "OpenCode", "gemini" to "Gemini CLI", "replay" to "Replay")
+    val checks = mapOf(
+      "claude" to known(true, null, true), "codex" to known(true, null, null), "opencode" to known(true, null, false),
+      "gemini" to known(false, null, null, "not found"),
+    )
+    // Ready or found and shown, in the order of the agents; Replay is j3's own and always can run.
+    assertEquals(listOf("claude", "codex", "replay") to true, pickerChoices(ids, checks, hidden = emptySet(), chosen = "claude").let { it.first.map { a -> a.first } to it.second })
+    // Hidden: not listed. The chosen agent is listed whatever it is.
+    assertEquals(listOf("claude", "opencode", "replay"), pickerChoices(ids, checks, hidden = setOf("codex"), chosen = "opencode").first.map { it.first })
+    // Nothing asked yet: Claude and Codex are listed, the others wait for their check.
+    assertEquals(listOf("claude", "codex", "replay"), pickerChoices(ids, emptyMap(), emptySet(), chosen = "claude").first.map { it.first })
+    // The hint beside More agents…
+    assertEquals("1 needs sign-in", pickerHint(ids.map { it.first }, checks))
+    assertNull(pickerHint(ids.map { it.first }, emptyMap()))
+  }
+
+  @Test
+  fun `P15C - the page lists the catalogue in its order, then Replay and the user's agents, and the switch flips one id`() {
+    val shown = listOf(AgentShown("claude", "Claude Code"), AgentShown("codex", "Codex"), AgentShown("opencode", "OpenCode"), AgentShown("replay", "Replay"),
+                       AgentShown("custom:mine", "Mine", listOf("mine")))
+    assertEquals(listOf("claude", "codex", "opencode", "cursor", "gemini", "copilot", "grok", "antigravity", "replay", "custom:mine"), pageRows(shown, j3.agents.AGENT_CATALOG) { it.id })
+    assertEquals("Claude Code", pageRows(shown, j3.agents.AGENT_CATALOG) { it.name }.first(), "an agent j3 has keeps its own name")
+    assertEquals(listOf("codex"), flipped(emptyList(), "codex"))
+    assertEquals(listOf("claude"), flipped(listOf("claude", "codex"), "codex"))
   }
 }

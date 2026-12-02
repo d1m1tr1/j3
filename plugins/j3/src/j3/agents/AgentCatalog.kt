@@ -114,6 +114,8 @@ fun catalogState(entry: AgentCatalogEntry, path: String?, probe: AgentState?): A
   if (entry.commands.isEmpty() && !entry.builtIn) return AgentRowState.NotSupported(entry.checkedOn)
   if (path == null) return AgentRowState.NotInstalled
   if (probe == null) return AgentRowState.Found(null)
+  // The program is there, and its help names no ACP mode: it was never started as an agent.
+  if (probe.found && probe.detail == NO_ACP_MODE) return AgentRowState.NotSupported(entry.checkedOn)
   if (!probe.found) return AgentRowState.Failed(probe.detail)
   val version = version(probe.version)
   val min = entry.minVersion
@@ -245,12 +247,49 @@ fun moreAgentsHint(states: Map<String, AgentRowState>): String? = when (val coun
 /** The notice in a thread of an agent that cannot take a session up again, after a restart. */
 fun cannotResumeNotice(agent: String): String = lineOf(agent.take(400), 100) + " cannot resume a session; the next message starts a fresh one."
 
+/** What a check says of a program that is there and whose `--help` names no ACP mode ([offersAcp]). */
+const val NO_ACP_MODE: String = "has no ACP mode"
+
+private const val HELP_SEPARATORS = " \t\r\n,;|[]()<>=\"'`"
+
 /**
- * [entry] as an agent j3 can start: its first command, started as an agent the user added is (no shell, the
- * program looked for on the `PATH` of [env], the modes learned from its session). Null for an entry without a
- * command and for a built-in agent, which has j3's own definition.
+ * Whether [help], what `<program> --help` printed, names every word of [command] after the program, each as a word
+ * of its own: `acp` among the subcommands, `--acp` among the flags. Case counts: `ACP` in a sentence is not the
+ * word. False for no help and for a command of one word. A program whose help does not name them is never started
+ * with them: an older one can take an unknown word for a prompt.
  */
-fun catalogDefinition(entry: AgentCatalogEntry, env: () -> Map<String, String>): AgentDefinition? {
+fun offersAcp(command: List<String>, help: String?): Boolean {
+  val words = command.drop(1)
+  if (help == null || words.isEmpty()) return false
+  val said = help.split(*HELP_SEPARATORS.toCharArray()).map { it.trimEnd(':', '.') }.filter { it.isNotEmpty() }.toHashSet()
+  return words.all { it in said }
+}
+
+/** What a thread says when its agent started anew after a restart and did not take its session up again. */
+const val RESTARTED_NOTICE: String = "The agent was restarted and does not remember the earlier messages in this thread."
+
+/** The notice of [RESTARTED_NOTICE]'s moment for the agent [agentId] named [name]: a catalogue agent's says it cannot resume ([cannotResumeNotice]). */
+fun restartNotice(agentId: String, name: String): String =
+  if (AGENT_CATALOG.any { it.id == agentId && !it.builtIn }) cannotResumeNotice(name) else RESTARTED_NOTICE
+
+/**
+ * [entry] as an agent j3 can start, as Codex is: checked by a handshake in the environment [probeEnv], after its
+ * `--help` names its ACP words ([offersAcp]); started with its first command as an agent the user added is (no
+ * shell, the program looked for on the `PATH` of [env], the modes learned from its session). It is j3's agent, not
+ * the user's: it has no [AgentDefinition.custom]. Null for an entry without a command and for a built-in agent,
+ * which has j3's own definition.
+ */
+fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (() -> Map<String, String>)? = null, env: () -> Map<String, String>): AgentDefinition? {
   val command = entry.commands.firstOrNull()
-  return if (entry.builtIn || command.isNullOrEmpty()) null else customDefinition(CustomAgent(entry.id, entry.name, command), env)
+  if (entry.builtIn || command.isNullOrEmpty()) return null
+  val started = customDefinition(CustomAgent(entry.id, entry.name, command), env)
+  return AgentDefinition(
+    entry.id, entry.name, learnsModes = true,
+    probe = ProbeWay.Handshake(
+      probeEnv ?: env, "${entry.name} was not found on your PATH.",
+      { found -> resolveCommand(command.first(), found["PATH"])?.let { listOf(it) + command.drop(1) } },
+      offers = { found, argv -> offersAcp(command, AgentProbe().helpOf(argv.first(), found)) },
+    ),
+    connect = started.connect,
+  )
 }

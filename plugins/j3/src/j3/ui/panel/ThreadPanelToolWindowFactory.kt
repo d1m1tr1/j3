@@ -352,7 +352,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     if (threadAgent == j3.agents.AgentDefinitions.replay.id) return listOf(threadAgent)
     val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
     return j3.agents.AgentDefinitions.all().map { it.id }.filter { id ->
-      id != j3.agents.AgentDefinitions.replay.id && (checks[id] as? j3.settings.AgentCheck.Known)?.state?.let { it.found && it.signedIn != false } == true
+      id != j3.agents.AgentDefinitions.replay.id && j3.review.readyToReview((checks[id] as? j3.settings.AgentCheck.Known)?.state)
     }
   }
 

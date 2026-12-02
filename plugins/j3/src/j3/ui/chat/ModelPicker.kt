@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -132,6 +133,8 @@ class AgentPickerActions(
   val checks: kotlinx.coroutines.flow.StateFlow<Map<String, j3.settings.AgentCheck>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap()),
   val refresh: () -> Unit = {},
   val setUp: () -> Unit = {},
+  /** The agents the user turned off in `Show in pickers`: the picker leaves them out. */
+  val hidden: () -> Set<String> = { emptySet() },
 )
 
 /** For a dev run: what the open picker of a thread draws, by its thread. */
@@ -203,7 +206,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
       val checks by actions.checks.collectAsState()
       // A pick is of the agent whose list is drawn: one made on a list that a change of agent has not redrawn yet is dropped.
       val shownAgent = state.newThread?.agentId
-      PickerSections(state, checks, onAgent = { model.setAgent(it) },
+      PickerSections(state, checks, hidden = remember { actions.hidden() }, onAgent = { model.setAgent(it) },
                      onModel = { if (shownAgent != null) model.selectModel(it, forAgent = shownAgent) else model.selectModel(it) },
                      onEffort = { if (shownAgent != null) model.selectEffort(it, forAgent = shownAgent) else model.selectEffort(it) },
                      onSetUp = {
@@ -223,6 +226,8 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
 @Composable
 internal fun PickerSections(
   state: ChatState, checks: Map<String, j3.settings.AgentCheck>, onAgent: (String) -> Unit, onModel: (String) -> Unit, onEffort: (String) -> Unit, onSetUp: () -> Unit,
+  /** The agents the user turned off in `Show in pickers`. */
+  hidden: Set<String> = emptySet(),
   /** The thread the sections are noted for, for a dev run; null for none. */
   seenAs: String? = null,
 ) {
@@ -234,19 +239,31 @@ internal fun PickerSections(
     var note: String? = null
     PickerLabel("Agent", first = true)
     if (row != null && !row.locked) {
-      // Before the first message the agent is still a choice, whatever j3 knows of its sign-in.
-      for ((id, name) in row.agents) {
+      // Before the first message the agent is still a choice: the agents that can run and are shown, and the one
+      // chosen whatever j3 knows of it (board `Agents`); the others are under More agents….
+      val (listed, more) = j3.settings.pickerChoices(row.agents, checks, hidden, row.agentId)
+      for ((id, name) in listed) {
         val chosen = id == row.agentId
-        val sign = signInText(checks[id])
+        // Only an agent that cannot run is listed with this: the chosen one.
+        val sign = signInText(checks[id]).takeIf { it == SET_UP }
         agents += name + "|" + agentRowRight(sign, chosen)
-        PickerRow(name, chosen, quiet = sign == SET_UP, onPick = { onAgent(id) }) {
+        PickerRow(name, chosen, quiet = sign == SET_UP, mark = pickerMark(id, name), onPick = { onAgent(id) }) {
           val ink = if (chosen) shadeColor(J3Palette.onSelection) else dim
           if (sign == SET_UP) {
             // A link of its own: the row chooses the agent, the words lead to where it is set up.
             Text(SET_UP, color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onSetUp))
             if (chosen) Text(" ✓", color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false)
           }
-          else Text(agentRowRight(sign, chosen), color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false)
+          else Text(agentRowRight(null, chosen), color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false)
+        }
+      }
+      if (more) {
+        // `More agents…` opens Settings › Agents; beside it, how many need a sign-in.
+        val hint = j3.settings.pickerHint(row.agents.map { it.first }, checks)
+        agents += j3.agents.MORE_AGENTS + "|" + hint.orEmpty()
+        Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).height(1.dp).background(shadeColor(J3Palette.strongLine)))
+        PickerRow(j3.agents.MORE_AGENTS, false, onPick = onSetUp) {
+          hint?.let { Text(it, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false) }
         }
       }
     }
@@ -314,14 +331,26 @@ private fun PickerLabel(title: String, first: Boolean = false) {
 
 /** A row of the picker: the [label] at the left, [right] at the right, the chosen row filled. [quiet] draws the label dim. */
 @Composable
-private fun PickerRow(label: String, selected: Boolean, quiet: Boolean = false, enabled: Boolean = true, onPick: () -> Unit, right: @Composable () -> Unit) {
+private fun PickerRow(
+  label: String, selected: Boolean, quiet: Boolean = false, enabled: Boolean = true, mark: j3.settings.AgentMark? = null, onPick: () -> Unit, right: @Composable () -> Unit,
+) {
   val shape = RoundedCornerShape(4.dp)
   Row(
     Modifier.fillMaxWidth().clip(shape).background(if (selected) shadeColor(J3Palette.selection) else Color.Transparent)
       .clickable(enabled = enabled && !selected, onClick = onPick).padding(horizontal = 8.dp, vertical = 5.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
+    // The agent's letter mark, as the Agents board draws it in the picker: 14 px, corners of 3.
+    mark?.let {
+      Box(Modifier.size(14.dp).background(Color(0xFF000000 or it.back), RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+        Text(it.letter, color = Color(0xFF000000 or it.fore), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+      }
+    }
     Text(label, color = if (quiet && !selected) shadeColor(J3Palette.boxDim) else shadeColor(J3Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     right()
   }
 }
+
+/** The letter mark of an agent in the picker: the catalogue's for an agent of it, else j3's plain one. */
+fun pickerMark(id: String, name: String): j3.settings.AgentMark =
+  j3.agents.AGENT_CATALOG.firstOrNull { it.id == id }?.let { j3.agents.catalogMark(it) } ?: j3.settings.agentMark(id, name)

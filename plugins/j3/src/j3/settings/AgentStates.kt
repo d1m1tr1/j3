@@ -47,13 +47,15 @@ class AgentStates(
   /**
    * Asks about the agent [only], or about every agent. An agent that is no longer set up leaves [checks]. Asked
    * [anew], an agent whose question runs is asked once more when that one ends: what it is asked with has changed.
+   * Only the agents never asked about, with [unasked]: a picker that opens asks so, and many pickers ask each agent once.
    */
-  fun refresh(only: String? = null, anew: Boolean = false) {
+  fun refresh(only: String? = null, anew: Boolean = false, unasked: Boolean = false) {
     val now = agents()
     val ids = now.map { it.id }.toSet()
     _checks.update { known -> known.filterKeys { it in ids } }
     _clis.update { known -> known.filterKeys { it in ids } }
     for (definition in now) {
+      if (unasked && definition.id in _checks.value) continue
       if (only == null || definition.id == only) start(definition, anew)
     }
   }

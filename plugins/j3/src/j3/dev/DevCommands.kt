@@ -7047,6 +7047,7 @@ internal class DevCommands : ProjectActivity {
         "rules" -> p15Rules(project)
         "generate" -> p15Generate(project)
         "review" -> p15Review(project)
+        "agents" -> p15Agents(project)
         else -> "no such command"
       }
     }
@@ -7057,6 +7058,70 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p15 $name: $line")
+  }
+
+  /**
+   * `p15 agents` (section 6, board `Agents`): Settings › Agents drawn once every agent was asked (each is asked by
+   * its `--help` and, when that names its ACP words, the handshake's `initialize`; no prompt), to
+   * `p15-agents-settings.png`; the agent section of a new thread's picker drawn to `p15-agents-picker.png`. The line
+   * says each row's words, controls and switch, the picker's agents and More agents…, and the cannot-resume notice.
+   */
+  private suspend fun p15Agents(project: Project): String {
+    val states = j3.settings.AgentStatesService.getInstance().states
+    val dialog = withContext(Dispatchers.EDT) { j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.AGENTS).also { it.window.pack() } }
+    fun asking() = states.checks.value.values.any { it is j3.settings.AgentCheck.Checking || it is j3.settings.AgentCheck.Fetching }
+    suspend fun drawn(component: javax.swing.JComponent, name: String): String = withContext(Dispatchers.EDT) {
+      com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
+      val image = BufferedImage(component.width.coerceAtLeast(1), component.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+      val graphics = image.createGraphics()
+      component.paint(graphics)
+      graphics.dispose()
+      withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile()) }
+      "$name=${image.width}x${image.height}"
+    }
+    val settings = try {
+      delay(1500)
+      var waited = 0
+      while (asking() && waited < 40_000) { delay(500); waited += 500 }
+      // A Compose page measures itself when it is first drawn: the first drawing is for that, the picture is the second.
+      drawn(dialog.rootPane, "p15-agents-settings.png")
+      delay(700)
+      drawn(dialog.rootPane, "p15-agents-settings.png") + " waited=${waited}ms"
+    }
+    finally {
+      withContext(Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    }
+    val checks = states.checks.value
+    val clis = states.clis.value
+    val hidden = j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet()
+    val rows = j3.agents.AGENT_CATALOG.map { entry ->
+      val row = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(entry.id)?.name ?: entry.name, checks[entry.id], clis[entry.id], hidden)
+      "${row.id}='${row.words}' ${row.tone} ${row.actions.map { it.label }} switch=${row.switch?.let { "${it.on}/${it.enabled}" } ?: "none"}"
+    }
+    // The picker of a new thread, as it opens: its agent section drawn on its own.
+    val all = AgentDefinitions.all().map { it.id to it.name }
+    val chat = j3.ui.chat.loadingChatState("Claude Code", AgentDefinitions.claude.modes).copy(
+      loading = false,
+      newThread = j3.ui.chat.NewThreadChoices(emptyList(), null, canWorktree = false, worktree = false, baseBranches = emptyList(), baseBranch = null, agents = all, agentId = "claude", locked = false),
+    )
+    val window = withContext(Dispatchers.EDT) {
+      javax.swing.JWindow().also { holder ->
+        holder.contentPane.add(j3.ui.j3ComposePanel { j3.ui.chat.PickerSections(chat, checks, {}, {}, {}, {}, hidden = hidden, seenAs = "p15-agents") })
+        holder.setSize(320, 260)
+        holder.addNotify()
+      }
+    }
+    val picker = try {
+      delay(1000)
+      drawn(window.rootPane, "p15-agents-picker.png")
+      delay(500)
+      drawn(window.rootPane, "p15-agents-picker.png")
+    }
+    finally {
+      withContext(Dispatchers.EDT) { window.dispose() }
+    }
+    val said = j3.ui.chat.PickerSeen.at.remove("p15-agents")?.agents
+    return "$settings $picker rows=$rows picker=$said notice='${j3.agents.restartNotice("opencode", "OpenCode")}'"
   }
 
   /**

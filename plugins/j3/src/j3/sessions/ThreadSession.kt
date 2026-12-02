@@ -906,7 +906,7 @@ class ThreadSession(
       val handoffDue = store.get(threadId)?.handoffDue == true
       val handsOver = handoffDue && !text.trimStart().startsWith("/")
       if (!hadConnection && !first && !resumed && !handoffDue) {
-        store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
+        store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
       }
       // What the agent is sent. The message is kept and shown as the user wrote it.
       // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.

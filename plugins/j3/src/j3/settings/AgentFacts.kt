@@ -17,12 +17,11 @@ import java.nio.file.Path
 /** The vendor's program of an agent as j3 found it: where ([path]; null when not found), its [version] when it printed one, and whether the user [located] it. */
 data class CliInfo(val path: String?, val version: String?, val located: Boolean)
 
-/** The name of the vendor's program of a built-in agent; null for any other. */
+/** The name of the vendor's program of a built-in agent, a catalogue agent's the first word of its command; null for any other. */
 fun cliName(agentId: String): String? = when (agentId) {
   "claude" -> "claude"
   "codex" -> "codex"
-  "antigravity" -> "agy"
-  else -> null
+  else -> j3.agents.AGENT_CATALOG.firstOrNull { it.id == agentId && !it.builtIn }?.commands?.firstOrNull()?.firstOrNull()
 }
 
 private const val OUTPUT_READ = 4_096
@@ -101,7 +100,13 @@ fun agentMark(id: String, name: String): AgentMark = when (id) {
   else -> AgentMark(name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", 0x2B2D30, 0xB4B8BF)
 }
 
-enum class AgentButton(val label: String) { SIGN_IN(SIGN_IN_BUTTON), TRY_AGAIN(SIGN_IN_AGAIN), CONFIGURE("Configure"), LOCATE("Locate…"), INSTALL("How to install"), REMOVE("Remove") }
+enum class AgentButton(val label: String) {
+  SIGN_IN(SIGN_IN_BUTTON), TRY_AGAIN(SIGN_IN_AGAIN), CONFIGURE("Configure"), LOCATE("Locate…"), INSTALL("How to install"), REMOVE("Remove"),
+  /** Opens the vendor's page, as [INSTALL] does, for a program that is too old. */
+  UPDATE("How to update"),
+  /** Asks the agent again: its program did not answer as an agent does. */
+  RETRY("Try again"),
+}
 
 const val AGENT_CHECKING: String = "Checking…"
 const val SIGNED_IN: String = "signed in"
@@ -169,3 +174,108 @@ fun withProgram(env: Map<String, String>, located: String?): Map<String, String>
   val rest = path?.split(File.pathSeparator)?.filter { it.isNotEmpty() && it != folder }.orEmpty()
   return env + ("PATH" to (listOf(folder) + rest).joinToString(File.pathSeparator))
 }
+
+/** A control of a row of the Agents board: what a press does ([button]), its [label], and whether it is drawn as a [link]. */
+data class RowAction(val button: AgentButton, val label: String, val link: Boolean)
+
+/** The `Show in pickers` switch of a row: [on], and whether it can be pressed ([enabled]). */
+data class PickerSwitch(val on: Boolean, val enabled: Boolean)
+
+/**
+ * A row of Settings › Agents as the Agents board draws it: the letter [mark], the [name], under it the [words] in
+ * the colour of [tone] (in the monospace face for a command: [mono]), the [actions] at the right, then the [switch]
+ * (null: none).
+ */
+data class AgentsPageRow(
+  val id: String, val name: String, val mark: AgentMark, val words: String, val tone: j3.agents.RowTone, val actions: List<RowAction>,
+  val switch: PickerSwitch?, val mono: Boolean = false,
+)
+
+private fun buttonOf(control: j3.agents.RowControl): AgentButton = when (control) {
+  j3.agents.RowControl.CONFIGURE -> AgentButton.CONFIGURE
+  j3.agents.RowControl.SIGN_IN -> AgentButton.SIGN_IN
+  j3.agents.RowControl.UPDATE -> AgentButton.UPDATE
+  j3.agents.RowControl.LOCATE -> AgentButton.LOCATE
+  j3.agents.RowControl.INSTALL -> AgentButton.INSTALL
+  j3.agents.RowControl.RETRY -> AgentButton.RETRY
+}
+
+/**
+ * The state of [entry]'s row from its check ([check]) and its program ([cli]); null while the agent is asked. An
+ * entry without a command is not supported whatever was asked. The version is the program's own when it printed
+ * one, else the handshake's. A located program that is gone counts as not found.
+ */
+fun catalogRowState(entry: j3.agents.AgentCatalogEntry, check: AgentCheck?, cli: CliInfo?): j3.agents.AgentRowState? {
+  if (entry.commands.isEmpty() && !entry.builtIn) return j3.agents.AgentRowState.NotSupported(entry.checkedOn)
+  val state = (check as? AgentCheck.Known)?.state ?: return null
+  val program = cli?.path?.takeIf { !(cli.located && programProblem(it) != null) }
+  val path = program ?: if (state.found) "" else null
+  // A program that is there and did not answer the handshake as an agent does has failed; one without an ACP mode is not supported.
+  val failed = j3.agents.handshakeFailed(state) && state.detail != j3.agents.NO_ACP_MODE
+  return j3.agents.catalogState(entry, path, state.copy(found = state.found && !failed, version = cli?.version ?: state.version))
+}
+
+private fun runs(state: j3.agents.AgentRowState?): Boolean = state is j3.agents.AgentRowState.Ready || state is j3.agents.AgentRowState.Found
+
+/**
+ * The row of [entry] under the agent's [name]: `Checking…` while it is asked, else the board's words, tone and
+ * controls for its state ([j3.agents.rowWords], [j3.agents.rowTone], [j3.agents.rowControls]; `Sign in in
+ * terminal` only with a confirmed sign-in command). The switch is there for an agent that could run; it can be
+ * pressed, and is on unless [hidden], for one that runs or only needs a sign-in. [after] is the sign-in before the
+ * user's last sign-in in a terminal: a row still not signed in says so.
+ */
+fun catalogPageRow(entry: j3.agents.AgentCatalogEntry, name: String, check: AgentCheck?, cli: CliInfo?, hidden: Set<String>, after: SignedIn? = null): AgentsPageRow {
+  val mark = j3.agents.catalogMark(entry)
+  val state = catalogRowState(entry, check, cli)
+  val canSwitch = j3.agents.hasSwitch(entry)
+  if (state == null) {
+    val words = (check as? AgentCheck.Fetching)?.note ?: AGENT_CHECKING
+    return AgentsPageRow(entry.id, name, mark, words, j3.agents.RowTone.DIM, emptyList(), PickerSwitch(entry.id !in hidden, true).takeIf { canSwitch })
+  }
+  val stillNot = after == SignedIn.NO && state == j3.agents.AgentRowState.NeedsSignIn
+  val words = j3.agents.rowWords(state) + if (stillNot) " · still not signed in" else ""
+  val actions = j3.agents.rowControls(state, canSignIn = signInArgv(entry.id, null) != null).map { RowAction(buttonOf(it), it.label, it.link) }
+  val switchable = runs(state) || state == j3.agents.AgentRowState.NeedsSignIn
+  val switch = if (!canSwitch || state is j3.agents.AgentRowState.NotSupported) null else PickerSwitch(switchable && entry.id !in hidden, switchable)
+  return AgentsPageRow(entry.id, name, mark, words, j3.agents.rowTone(state), actions, switch)
+}
+
+/** The state of each agent of [ids] for the pickers: a catalogue agent's row state, Claude and Codex found while unasked; any other agent (Replay, the user's) can run. */
+private fun pickerStates(ids: List<String>, checks: Map<String, AgentCheck>): Map<String, j3.agents.AgentRowState> = ids.mapNotNull { id ->
+  val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == id }
+  val state = when {
+    entry == null -> j3.agents.AgentRowState.Ready(null)
+    else -> catalogRowState(entry, checks[id], null) ?: j3.agents.AgentRowState.Found(null).takeIf { entry.builtIn }
+  }
+  state?.let { id to it }
+}.toMap()
+
+/**
+ * The agents of a picker, as the Agents board draws it, of [all] (id and name, in their order): those that can run
+ * and are not [hidden], and the [chosen] one whatever it is; and whether `More agents…` is drawn under them: when
+ * an agent exists that is not listed, the catalogue's agents without a command among them.
+ */
+fun pickerChoices(all: List<Pair<String, String>>, checks: Map<String, AgentCheck>, hidden: Set<String>, chosen: String?): Pair<List<Pair<String, String>>, Boolean> {
+  val ids = all.map { it.first }
+  val order = ids + j3.agents.AGENT_CATALOG.map { it.id }.filter { it !in ids }
+  val (listed, more) = j3.agents.pickerAgents(pickerStates(ids, checks), ids.toSet() - hidden, order)
+  val kept = listed.toSet() + listOfNotNull(chosen)
+  return all.filter { it.first in kept } to more
+}
+
+/** What stands beside `More agents…`: how many of the agents of [ids] need a sign-in; null for none. */
+fun pickerHint(ids: List<String>, checks: Map<String, AgentCheck>): String? =
+  j3.agents.moreAgentsHint(pickerStates(ids, checks).filterKeys { id -> j3.agents.AGENT_CATALOG.any { it.id == id } })
+
+/**
+ * The rows of the Agents page: every agent of the [catalog] in its order, also one j3 cannot start (it says it is
+ * not supported), then the other agents of [shown] (Replay, the user's) in their order. [rowOf] makes each row.
+ */
+fun <R> pageRows(shown: List<AgentShown>, catalog: List<j3.agents.AgentCatalogEntry>, rowOf: (AgentShown) -> R): List<R> {
+  val listed = catalog.map { entry -> shown.firstOrNull { it.id == entry.id && it.command == null } ?: AgentShown(entry.id, entry.name) }
+  val ids = catalog.map { it.id }.toSet()
+  return (listed + shown.filter { it.id !in ids || it.command != null }).map(rowOf)
+}
+
+/** [hidden] with [id] put in, or taken out when it is there: a press of the `Show in pickers` switch. */
+fun flipped(hidden: List<String>, id: String): List<String> = if (id in hidden) hidden.filter { it != id } else hidden + id

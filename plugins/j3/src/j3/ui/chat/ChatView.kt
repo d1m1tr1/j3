@@ -124,8 +124,10 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       // The sign-in of each agent as j3 last found it out, asked again when the picker opens: a handshake, no prompt.
       agents = AgentPickerActions(
         checks = j3.settings.AgentStatesService.getInstance().states.checks,
-        refresh = { j3.settings.AgentStatesService.getInstance().states.refresh() },
+        // Only the agents never asked: many threads, one probe per agent.
+        refresh = { j3.settings.AgentStatesService.getInstance().states.refresh(unasked = true) },
         setUp = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
+        hidden = { j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet() },
       ),
       showSelection = { j3.ui.files.showSelection(project, model.threadId) },
       sendTo = { text, itemKey, ask -> showSendPopup(project, model, text, itemKey, ask) },
