@@ -95,12 +95,14 @@ class ContinueAtResetTest {
     var queued = false
     private var look: (() -> Boolean)? = null
     private var drop: (() -> Unit)? = null
+    /** Every drop callback handed over, in order. */
+    val drops = ArrayList<() -> Unit>()
     val scheduler = ContinueAtReset(store, { time }) { threadId, asFound, dropped ->
       meanwhile()
       if (busy) return@ContinueAtReset false
       // As the session does it: the thread is looked at once more in the step that starts the turn.
       val starts = { if (!asFound(store.get(threadId)!!)) false else { sent += threadId; afterStart(); true } }
-      if (queued) { look = starts; drop = dropped; true } else starts()
+      if (queued) { look = starts; drop = dropped; drops += dropped; true } else starts()
     }
     /** The queued turn is dropped before its look at the thread: removed from the queue, or failed before it. */
     fun dropQueued() { drop!!.invoke(); look = null; drop = null }
@@ -364,6 +366,25 @@ class ContinueAtResetTest {
     f.store.withdrawContinue(f.id)
     f.store.cancelContinue(f.id)
     assertEquals(before, f.thread())
+  }
+
+  @Test
+  fun `Codex on a3bde1b1df - a late drop of an earlier continue does not let go of a later one`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    // A second wish, taken too, while the first one's drop is still on its way to the scheduler.
+    f.store.setContinueAt(f.id, reset)
+    val asked = f.thread().updatedAt
+    f.scheduler.tick()
+    assertEquals(2, f.drops.size)
+    f.drops[0]()
+    // The second is still on its way: a Cancel counts as the user's act on the thread.
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertTrue(f.thread().updatedAt > asked)
   }
 
   @Test

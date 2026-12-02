@@ -105,6 +105,8 @@ class ContinueAtReset(
       val askedAt = thread.continueAskedAt
       // In that look, a Cancel or Dismiss the user pressed counts at once, also before it is written to the thread.
       if (store.takeContinue(thread.id, time) == ContinueStep.Send) {
+        // This take, by its own mark: a late word about it does not let go of a later one for the same thread.
+        val take = store.continueTaken(thread.id)
         var handed = false
         try {
           val id = thread.id
@@ -114,16 +116,16 @@ class ContinueAtReset(
             }
             finally {
               // The step that starts the turn, or refuses it: from here on nothing of this wish is on its way.
-              store.continueSent(found.id)
+              store.continueSent(found.id, take)
             }
           }, {
             // Dropped before that step (taken out of the queue, or failed before it): nothing is on its way either.
-            store.continueSent(id)
+            store.continueSent(id, take)
           })
         }
         finally {
           // Not handed over: the turn never comes to that step. Handed over: it is on its way until it does.
-          if (!handed) store.continueSent(thread.id)
+          if (!handed) store.continueSent(thread.id, take)
         }
       }
     }

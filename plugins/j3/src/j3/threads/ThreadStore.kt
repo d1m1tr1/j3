@@ -356,7 +356,7 @@ open class ThreadStore(
       val current = threads[id] ?: return
       // Written late: a wish asked after the press is a later limit's, and the Cancel was not pressed on it.
       if (current.continueAskedAt != null && withdrawn[id] != null && !continueWithdrawn(id, current.continueAskedAt)) return
-      val onItsWay = taken.remove(id)
+      val onItsWay = taken.remove(id) != null
       if (current.continueAt == null && current.continueAskedAt == null && !onItsWay) return
       val cancelled = if (current.continueAt != null || current.continueAskedAt != null) current.copy(continueAt = null, continueAskedAt = null)
                       else current.copy(updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1))
@@ -377,7 +377,13 @@ open class ThreadStore(
    * The threads whose wish [takeContinue] took to be sent: a `continue` may be on its way into them. In memory: a
    * Cancel counts as the user's act on such a thread only ([cancelContinue]).
    */
-  private val taken: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+  private val taken = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+  /** Tells one take of [takeContinue] from the next: a late word about an earlier one does not let go of a later one. */
+  private val takes = java.util.concurrent.atomic.AtomicLong()
+
+  /** The take of [takeContinue] that is on its way into the thread [id], to be named to [continueSent]; null for none. */
+  fun continueTaken(id: String): Long? = taken[id]
 
   /**
    * The user pressed Cancel or Dismiss on the note of a limit: every wish asked up to now is taken back, at once
@@ -404,10 +410,10 @@ open class ThreadStore(
 
   /**
    * The `continue` that [takeContinue] took for the thread [id] reached the step that starts its turn (or refuses it),
-   * or was never handed over: nothing of it is on its way any more.
+   * or was never handed over: nothing of it is on its way any more. Only that [take] ([continueTaken]) is let go of.
    */
-  fun continueSent(id: String) {
-    taken.remove(id)
+  fun continueSent(id: String, take: Long?) {
+    if (take != null) taken.remove(id, take)
   }
 
   /** The user pressed "Continue at reset" again: that is a new wish, and what [withdrawContinue] took back no longer holds it. */
@@ -437,7 +443,7 @@ open class ThreadStore(
       // On disk first: a wish that could not be taken off the thread there is not acted on, or a restart would act on it again.
       write(took)
       threads[id] = took
-      if (step == ContinueStep.Send) taken.add(id)
+      if (step == ContinueStep.Send) taken[id] = takes.incrementAndGet()
       step
     }
     changed(id)
