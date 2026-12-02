@@ -285,7 +285,8 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     }
     generateLine.isVisible = generateLine.text.isNotEmpty()
     val offered = (generate.state as? j3.git.GenerateState.Offered)?.text
-    offeredText.text = offered.orEmpty()
+    // Drawn with each line cut as j3 shows a line; `Use it` takes the message whole.
+    offeredText.text = offered?.lines()?.joinToString("\n") { j3.git.shownLine(it) }.orEmpty()
     offer.isVisible = offered != null
     filling = true
     try {

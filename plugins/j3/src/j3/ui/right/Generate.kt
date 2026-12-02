@@ -34,8 +34,11 @@ fun generatedShow(view: GenerateView?, root: String?, paths: List<String>, boxNo
   }
 }
 
-/** A generated message as it may be shown: line by line through [j3.git.shownLine], so a token or a password the agent wrote is masked. */
-fun maskedMessage(text: String): String = text.lines().joinToString("\n") { j3.git.shownLine(it) }
+/**
+ * A generated message as it may be used: line by line through [j3.git.maskedLine], so a token or a password the agent
+ * wrote is masked. A line is kept whole however long it is: only what draws the message cuts it.
+ */
+fun maskedMessage(text: String): String = text.lines().joinToString("\n") { j3.git.maskedLine(it) }
 
 /** What was read of a change for its message: the stat, the diff (empty when it was too long to send), untracked files by name, the last subjects. */
 data class ChangeText(val stat: String, val diff: String, val untracked: List<String>, val subjects: List<String>)

@@ -117,14 +117,23 @@ internal fun shownLine(line: String): String {
     val whole = looked.take(LOOKED_AT)
     looked = whole.take(maxOf(whole.indexOfLast { it.isWhitespace() }, 0))
   }
-  val plain = BEARER.replace(AUTHORIZATION.replace(withoutSecrets(looked)) { "${it.groupValues[1].trimEnd()} …" }) { "${it.groupValues[1]} …" }
-  var shown = LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1].trimEnd()}: …" }
+  var shown = maskedLine(looked)
   if (shown.length > SHOWN_LINE) {
     cut = true
     // Not in the middle of a character that takes two places.
     shown = shown.take(if (shown[SHOWN_LINE - 1].isHighSurrogate()) SHOWN_LINE - 1 else SHOWN_LINE)
   }
   return if (cut && !shown.endsWith("…")) "$shown…" else shown
+}
+
+/**
+ * One line with what looks like a secret taken out, as [shownLine] takes it out, and nothing cut: an address without
+ * credentials, nothing after `Authorization:` or a bearer token, and no value of anything named like a token, a
+ * secret, a password or a key. For text that is kept whole, as a generated commit message.
+ */
+internal fun maskedLine(line: String): String {
+  val plain = BEARER.replace(AUTHORIZATION.replace(withoutSecrets(line)) { "${it.groupValues[1].trimEnd()} …" }) { "${it.groupValues[1]} …" }
+  return LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1].trimEnd()}: …" }
 }
 
 /** The last lines of [output] that say something, each as j3 shows it ([shownLine]). Only these lines are looked at: the rest costs nothing. */

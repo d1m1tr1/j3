@@ -70,6 +70,17 @@ class GenerateTest {
   }
 
   @Test
+  fun `a long line of a generated message is kept whole, and a secret in it is still masked`() = runBlocking {
+    val long = "This body line explains the change at length. ".repeat(20).trim()
+    val outcome = generateMessage({ change }, { OneOffAnswer.Said("fix: a\n\n$long\nsee token=abcdef1234567890") }, "", { "" })
+    outcome as GenerateOutcome.Put
+    assertEquals("fix: a\n\n$long\nsee token=…", outcome.text)
+    // A line longer than any line the commit area shows is not cut either.
+    val longer = "word ".repeat(1_000).trim()
+    assertEquals(longer, maskedMessage(longer))
+  }
+
+  @Test
   fun `a path is the file of its name, not a pattern, and a folder that is not the top of its repository is refused`() = j3.withTempHome { home ->
     val repo = home.resolve("repo")
     j3.worktrees.gitRepo(repo)
