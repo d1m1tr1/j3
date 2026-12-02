@@ -1,0 +1,59 @@
+{
+  "name": "j3-elixir",
+  "displayName": "ElixirLS: Elixir support and debugger",
+  "version": "0.31.1",
+  "license": "MIT",
+  "repository": "https://github.com/elixir-lsp/vscode-elixir-ls",
+  "j3": {
+    "commit": "72c89d1cc38e9e4a4c54d6715e4372338df976e7",
+    "upstreamName": "elixir-ls",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3. Also: .heex added to the HTML (EEx) language; eex-language-configuration.json is left out: the platform's reader takes one pair of block comment marks, and it gives two."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "elixir",
+        "extensions": [
+          ".ex",
+          ".exs"
+        ],
+        "filenames": [
+          "mix.lock"
+        ],
+        "configuration": "./elixir-language-configuration.json"
+      },
+      {
+        "id": "eex",
+        "extensions": [
+          ".eex",
+          ".leex"
+        ]
+      },
+      {
+        "id": "html-eex",
+        "extensions": [
+          ".html.eex",
+          ".html.leex",
+          ".heex"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "elixir",
+        "scopeName": "source.elixir",
+        "path": "./syntaxes/elixir.json"
+      },
+      {
+        "language": "eex",
+        "scopeName": "text.elixir",
+        "path": "./syntaxes/eex.json"
+      },
+      {
+        "language": "html-eex",
+        "scopeName": "text.html.elixir",
+        "path": "./syntaxes/html-eex.json"
+      }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "j3-nix",
+  "displayName": "Nix IDE",
+  "version": "0.5.13",
+  "license": "MIT",
+  "repository": "https://github.com/nix-community/vscode-nix-ide",
+  "j3": {
+    "commit": "065fcba88075f682cdd4db7738f13d2c9e2d5c6a",
+    "upstreamName": "nix-ide",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "nix",
+        "extensions": [
+          ".nix"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nix",
+        "scopeName": "source.nix",
+        "path": "./dist/nix.tmLanguage.json"
+      }
+    ]
+  }
+}

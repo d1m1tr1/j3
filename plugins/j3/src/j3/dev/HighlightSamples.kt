@@ -100,19 +100,23 @@ val HIGHLIGHT_SAMPLES: List<HighlightSample> = listOf(
     }"""),
   s("Scala", "Sample.scala", "scala", "a.scala", """
     // A greeting
-    object Greeter { def greet(name: String): String = s"Hello, ${'$'}name" + 42 }""", grammar = false),
+    object Greeter { def greet(name: String): String = s"Hello, ${'$'}name" + 42 }""", least = 3),
   s("Elixir", "sample.ex", "elixir", "a.ex", """
     # A greeting
     defmodule Greeter do
       def greet(name), do: "Hello, #{name} #{42}"
-    end""", grammar = false),
+    end""", least = 3),
+  s("HEEx", "sample.html.heex", "heex", "a.heex", """
+    <%# A greeting %>
+    <h1 class="title">Hello, <%= @name %></h1>
+    <%= if @count > 42 do %><p>Many</p><% end %>""", least = 3),
   s("Haskell", "Sample.hs", "haskell", "a.hs", """
     -- A greeting
     greet :: String -> String
-    greet name = "Hello, " ++ name ++ show 42""", grammar = false),
+    greet name = "Hello, " ++ name ++ show 42""", least = 3),
   s("Zig", "sample.zig", "zig", "a.zig", """
     // A greeting
-    pub fn main() void { std.debug.print("Hello {d}\n", .{42}); }""", grammar = false),
+    pub fn main() void { std.debug.print("Hello {d}\n", .{42}); }""", least = 3),
   s("Lua", "sample.lua", "lua", "a.lua", """
     -- A greeting
     local function greet(name) return "Hello, " .. name .. 42 end
@@ -226,11 +230,11 @@ val HIGHLIGHT_SAMPLES: List<HighlightSample> = listOf(
     server { listen 80; location / { proxy_pass http://app:8080; } }""", least = 1),
   s("GraphQL", "schema.graphql", "graphql", "a.graphql", """
     # A draft
-    type Draft { id: ID! title: String views: Int }""", grammar = false),
+    type Draft { id: ID! title: String @deprecated(reason: "old") views(limit: Int = 10): Int }""", least = 3),
   s("Protocol Buffers", "draft.proto", "proto", "a.proto", """
     // A draft
     syntax = "proto3";
-    message Draft { string id = 1; int32 views = 2; }""", grammar = false),
+    message Draft { string id = 1; int32 views = 2; }""", least = 3),
   s(".env", ".env", "dotenv", ".env", """
     # Settings
     PORT=8080
@@ -252,12 +256,12 @@ val HIGHLIGHT_SAMPLES: List<HighlightSample> = listOf(
     </script>"""),
   s("Svelte", "Sample.svelte", "svelte", "a.svelte", """
     <script>let count = 42;</script>
-    <button on:click={() => count++}>{count}</button>""", grammar = false),
+    <button on:click={() => count++}>{count}</button>""", least = 3),
   s("Astro", "Sample.astro", "astro", "a.astro", """
     ---
     const title = "j3";
     ---
-    <h1>{title}</h1>""", grammar = false),
+    <h1>{title}</h1>""", least = 3),
   s("Angular template", "sample.component.html", "html", "a.html", """
     <!-- A list -->
     <li *ngFor="let item of items" [class.done]="item.done">{{ item.title }}</li>"""),
@@ -268,7 +272,7 @@ val HIGHLIGHT_SAMPLES: List<HighlightSample> = listOf(
   s("Blade", "sample.blade.php", "blade", "a.blade.php", """
     {{-- A greeting --}}
     <h1>Hello, {{ ${'$'}name }}</h1>
-    @if (${'$'}count > 42) <p>Many</p> @endif"""),
+    @if (${'$'}count > 42) <p>Many</p> @endif""", least = 3),
   s("Twig", "sample.twig", "twig", "a.twig", """
     {# A greeting #}
     <h1>Hello, {{ name|upper }}</h1>
@@ -276,11 +280,27 @@ val HIGHLIGHT_SAMPLES: List<HighlightSample> = listOf(
   s("ERB", "sample.html.erb", "erb", "a.erb", """
     <%# A greeting %>
     <h1>Hello, <%= @name %></h1>
-    <% if @count > 42 %><p>Many</p><% end %>"""),
+    <% if @count > 42 %><p>Many</p><% end %>""", least = 3),
   s("Jinja", "sample.j2", "jinja", "a.jinja", """
     {# A greeting #}
     <h1>Hello, {{ name }}</h1>
-    {% if count > 42 %}<p>Many</p>{% endif %}""", grammar = false),
+    {% if count > 42 %}<p>Many</p>{% endif %}""", least = 3),
+  s("Nix", "default.nix", "nix", "a.nix", """
+    # A shell
+    { pkgs ? import <nixpkgs> {} }:
+    pkgs.mkShell { buildInputs = [ pkgs.git ]; version = 42; name = "j3"; }""", least = 3),
+  s("Solidity", "Counter.sol", "solidity", "a.sol", """
+    // A counter
+    contract Counter { uint256 public count = 42; function inc() public { count += 1; } }""", least = 3),
+  s("OCaml", "greet.ml", "ocaml", "a.ml", """
+    (* A greeting *)
+    let greet name = Printf.sprintf "Hello, %s %d" name 42""", least = 3),
+  s("OCaml interface", "greet.mli", "mli", "a.mli", """
+    (* A greeting *)
+    val greet : string -> string""", least = 3),
+  s("CSV", "drafts.csv", "csv", "a.csv", """
+    id,title,views,state,owner
+    1,"First draft",42,open,j3""", least = 3),
   s("Handlebars", "sample.hbs", "handlebars", "a.handlebars", """
     {{!-- A greeting --}}
     <h1>Hello, {{name}}</h1>

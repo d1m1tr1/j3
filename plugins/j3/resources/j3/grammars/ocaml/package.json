@@ -1,0 +1,48 @@
+{
+  "name": "j3-ocaml",
+  "displayName": "OCaml Platform",
+  "version": "2.4.0",
+  "license": "ISC",
+  "repository": "https://github.com/ocamllabs/vscode-ocaml-platform",
+  "j3": {
+    "commit": "05484d84a224470cc885e8e45944418a3913c4b3",
+    "upstreamName": "ocaml-platform",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "ocaml",
+        "extensions": [
+          ".ml",
+          ".eliom"
+        ],
+        "configuration": "./languages/ocaml.json"
+      },
+      {
+        "id": "ocaml.interface",
+        "extensions": [
+          ".mli",
+          ".eliomi"
+        ],
+        "configuration": "./languages/ocaml.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ocaml",
+        "scopeName": "source.ocaml",
+        "path": "./syntaxes/ocaml.json"
+      },
+      {
+        "language": "ocaml.interface",
+        "scopeName": "source.ocaml.interface",
+        "path": "./syntaxes/ocaml.interface.json"
+      },
+      {
+        "scopeName": "source.ocaml.ocamldoc",
+        "path": "./syntaxes/ocamldoc.json"
+      }
+    ]
+  }
+}

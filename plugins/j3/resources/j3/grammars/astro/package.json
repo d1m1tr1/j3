@@ -1,0 +1,30 @@
+{
+  "name": "j3-astro",
+  "displayName": "Astro",
+  "version": "2.15.5",
+  "license": "MIT",
+  "repository": "https://github.com/withastro/language-tools",
+  "j3": {
+    "commit": "b4bcb4fc02cd960936a5faee6c9cc0ad94fc4c05",
+    "upstreamName": "astro-vscode",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "astro",
+        "extensions": [
+          ".astro"
+        ],
+        "configuration": "./languages/astro-language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "astro",
+        "scopeName": "source.astro",
+        "path": "./syntaxes/astro.tmLanguage.json"
+      }
+    ]
+  }
+}

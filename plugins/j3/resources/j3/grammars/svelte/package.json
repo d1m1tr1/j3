@@ -1,0 +1,30 @@
+{
+  "name": "j3-svelte",
+  "displayName": "Svelte for VS Code",
+  "version": "0.5.0",
+  "license": "MIT",
+  "repository": "https://github.com/sveltejs/language-tools",
+  "j3": {
+    "commit": "5b349025cd7a66308a1d78cb054a724290d4d09f",
+    "upstreamName": "svelte-vscode",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3. Also: syntaxes/svelte.tmLanguage.json is packages/svelte-vscode/syntaxes/svelte.tmLanguage.src.yaml written as JSON."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "svelte",
+        "extensions": [
+          ".svelte"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "svelte",
+        "scopeName": "source.svelte",
+        "path": "./syntaxes/svelte.tmLanguage.json"
+      }
+    ]
+  }
+}

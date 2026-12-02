@@ -22,6 +22,7 @@
     <orderEntry type="module" module-name="intellij.platform.jewel.markdown.core" scope="TEST" />
     <orderEntry type="module" module-name="intellij.platform.jewel.foundation" scope="TEST" />
     <orderEntry type="module" module-name="intellij.platform.core.nio.fs" scope="TEST" />
+    <orderEntry type="module" module-name="intellij.textmate.core" scope="TEST" />
   </component>
   <component name="TestModuleProperties" production-module="intellij.j3" />
 </module>

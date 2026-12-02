@@ -36,6 +36,18 @@ class HighlightSamplesTest {
   }
 
   @Test
+  fun `each language of the grammars j3 ships has a sample that asks for three colours`() {
+    val shipped = listOf(
+      "Scala", "Elixir", "HEEx", "Haskell", "Zig", "Svelte", "Astro", "GraphQL", "Protocol Buffers", "Jinja", "Nix", "Solidity", "OCaml",
+      "OCaml interface", "CSV", "Blade", "ERB",
+    )
+    for (name in shipped) {
+      val sample = HIGHLIGHT_SAMPLES.single { it.name == name }
+      assertTrue(sample.grammar && sample.least >= 3, name)
+    }
+  }
+
+  @Test
   fun `each sample has code in it, and a file name with no folder, of its own`() {
     for (sample in HIGHLIGHT_SAMPLES) {
       assertTrue(sample.code.lines().size >= 2, sample.name)

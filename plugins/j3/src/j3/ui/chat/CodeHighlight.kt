@@ -38,6 +38,7 @@ private val FILE_OF_WORD = mapOf(
   "starlark" to "a.bzl", "dotenv" to ".env", "env" to ".env", "razor" to "a.cshtml", "blade" to "a.blade.php",
   "jinja2" to "a.jinja", "j2" to "a.jinja", "django" to "a.jinja", "ps1" to "a.ps1", "pwsh" to "a.ps1", "gql" to "a.graphql",
   "protobuf" to "a.proto", "nginx" to "nginx.conf", "jade" to "a.pug", "ocaml" to "a.ml", "solidity" to "a.sol", "jsonl" to "a.jsonl",
+  "hs" to "a.hs", "proto3" to "a.proto", "rhtml" to "a.erb",
 )
 
 /** The names of languages as people write them, by the file that stands for the language. */
@@ -58,6 +59,7 @@ private val LABEL_OF_FILE = mapOf(
   "a.ml" to "OCaml", "a.nix" to "Nix", "a.sol" to "Solidity", "a.csv" to "CSV", "a.exs" to "Elixir", "a.mjs" to "JavaScript",
   "a.cjs" to "JavaScript", "a.mts" to "TypeScript", "a.cts" to "TypeScript", "a.vb" to "Visual Basic", "a.jsonl" to "JSON Lines",
   "a.bash" to "Shell", "a.zsh" to "Shell", "a.htm" to "HTML", "a.hpp" to "C++", "a.cc" to "C++",
+  "a.sc" to "Scala", "a.sbt" to "sbt", "a.eex" to "EEx", "a.heex" to "HEEx", "a.leex" to "EEx", "a.mli" to "OCaml",
 )
 
 /** The first word of what stands after a fence, in small letters. Empty when there is none. */

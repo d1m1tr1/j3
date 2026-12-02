@@ -1,0 +1,83 @@
+package j3.grammars
+
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+
+/** The folder of j3's grammars among its resources: a folder for each bundle, and [GRAMMARS_INDEX]. */
+const val GRAMMARS_RESOURCE = "j3/grammars"
+
+/** The list of every file of the grammars: a line for each, its SHA-256 in hex, a space, and its path under [GRAMMARS_RESOURCE]. */
+const val GRAMMARS_INDEX = "$GRAMMARS_RESOURCE/index.txt"
+
+/** The file that is written last into an unpacked folder: a folder without it is not used. */
+const val UNPACKED_MARK = ".complete"
+
+/** One file of the grammars: its [path] under [GRAMMARS_RESOURCE], `/` between its folders, and the SHA-256 of its bytes. */
+data class GrammarFile(val path: String, val sha256: String)
+
+private val SHA256 = Regex("[0-9a-f]{64}")
+
+/**
+ * The files the index [text] names. A line that is no SHA-256 and a path, or whose path is absolute, goes up a
+ * folder, has a backslash, an empty part or no folder of a bundle, is refused: an [IllegalArgumentException].
+ */
+fun parseIndex(text: String): List<GrammarFile> = text.lines().filter { it.isNotBlank() }.map { line ->
+  val sha = line.substringBefore(' ')
+  val path = line.substringAfter(' ', "")
+  require(SHA256.matches(sha)) { "not a SHA-256: $line" }
+  val parts = path.split('/')
+  require(parts.size >= 2 && !path.contains('\\') && parts.none { it.isEmpty() || it == "." || it == ".." }) { "not a path of a bundle: $line" }
+  GrammarFile(path, sha)
+}
+
+/** The bundles of [files], by name, in order: the first folder of each path. */
+fun bundleNames(files: List<GrammarFile>): List<String> = files.map { it.path.substringBefore('/') }.distinct().sorted()
+
+/** The name of the folder the grammars of the index [index] are unpacked to: a part of its SHA-256, so a changed grammar gets a folder of its own. */
+fun unpackedName(index: ByteArray): String = sha256(index).take(16)
+
+private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+/**
+ * The folder in [root] that holds the grammars of the index [index] as files, which the TextMate plugin reads from a
+ * disk only. A folder that was unpacked before is used as it is. Else each file of [files] is read with [read] and
+ * checked against its SHA-256, all of them are written to a new folder, and that folder is moved into place at once,
+ * so a folder is either whole or not there. Null when a file cannot be read or is not what the index says.
+ */
+fun unpackGrammars(root: Path, index: ByteArray, files: List<GrammarFile>, read: (String) -> ByteArray?): Path? {
+  val target = root.resolve(unpackedName(index))
+  if (Files.isRegularFile(target.resolve(UNPACKED_MARK))) return target
+  Files.createDirectories(root)
+  val work = Files.createTempDirectory(root, "unpacking-")
+  try {
+    for (file in files) {
+      val bytes = read(file.path) ?: return null
+      if (sha256(bytes) != file.sha256) return null
+      val path = work.resolve(file.path)
+      Files.createDirectories(path.parent)
+      Files.write(path, bytes)
+    }
+    Files.write(work.resolve(UNPACKED_MARK), ByteArray(0))
+    try {
+      Files.move(work, target, StandardCopyOption.ATOMIC_MOVE)
+    }
+    catch (_: FileAlreadyExistsException) {
+      // Another start unpacked the same grammars meanwhile.
+    }
+    catch (_: java.nio.file.DirectoryNotEmptyException) {
+      // As above, where the system says so.
+    }
+    return target.takeIf { Files.isRegularFile(it.resolve(UNPACKED_MARK)) }
+  }
+  finally {
+    if (Files.exists(work)) deleteFolder(work)
+  }
+}
+
+/** Removes [folder], which this file made, and what is in it. A link in it is removed, not followed. */
+private fun deleteFolder(folder: Path) {
+  Files.walk(folder).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+}

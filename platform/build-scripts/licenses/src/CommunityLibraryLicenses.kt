@@ -186,6 +186,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     .apache("https://github.com/assertj/assertj-swing/blob/main/licence-header.txt")
     .suppliedByPersons("Joel Costigliola", "Joel Costigliola", "Christian Rösch", "Alex Ruiz", "Yvonne Wang", "Ansgar Konermann"),
 
+  LibraryLicense("Astro for VS Code (grammar)", version = "2.15.5", attachedTo = "intellij.j3", url = "https://github.com/withastro/language-tools")
+    .mit("https://github.com/withastro/language-tools/blob/b4bcb4fc02cd960936a5faee6c9cc0ad94fc4c05/LICENSE"),
+
   LibraryLicense("Atlassian Commonmark", libraryName = "atlassian.commonmark", url = "https://github.com/commonmark/commonmark-java")
     .simplifiedBsd("https://github.com/commonmark/commonmark-java/blob/main/LICENSE.txt")
     .additionalLibraryNames(
@@ -217,6 +220,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
 
   LibraryLicense(libraryName = "blockmap", url = "https://github.com/JetBrains/plugin-blockmap-patches")
     .apache("https://github.com/JetBrains/plugin-blockmap-patches/blob/master/LICENSE"),
+
+  LibraryLicense("Better Jinja (grammar)", version = "0.21.0", attachedTo = "intellij.j3", url = "https://github.com/samuelcolvin/jinjahtml-vscode")
+    .mit("https://github.com/samuelcolvin/jinjahtml-vscode/blob/ac0eede7492eabb7c66d0e1be48491c761be704a/LICENSE"),
 
   LibraryLicense("Bodymovin", version = "5.5.10", attachedTo = "intellij.platform.ide.newUiOnboarding", url = "https://github.com/airbnb/lottie-web")
     .mit("https://github.com/airbnb/lottie-web/blob/master/LICENSE.md"),
@@ -400,6 +406,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   LibraryLicense("Ehcache SizeOf", libraryName = "ehcache.sizeof", url = "https://github.com/ehcache/sizeof")
     .apache("https://github.com/ehcache/sizeof/blob/master/LICENSE"),
 
+  LibraryLicense("ElixirLS (Elixir and EEx grammars)", version = "0.31.1", attachedTo = "intellij.j3", url = "https://github.com/elixir-lsp/vscode-elixir-ls")
+    .mit("https://github.com/elixir-lsp/vscode-elixir-ls/blob/72c89d1cc38e9e4a4c54d6715e4372338df976e7/LICENSE"),
+
   LibraryLicense("emoji-java", libraryName = "com.vdurmont:emoji-java", url = "https://github.com/vdurmont/emoji-java")
     .mit("https://github.com/vdurmont/emoji-java/blob/master/LICENSE.md")
     .suppliedByPersons("Vincent DURMONT"),
@@ -454,6 +463,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
 
   LibraryLicense("GraphQL Java Dataloader", libraryName = "graphql.java.dataloader", url = "https://github.com/graphql-java/java-dataloader")
     .apache("https://github.com/graphql-java/java-dataloader/blob/master/LICENSE"),
+
+  LibraryLicense("GraphQL: Syntax Highlighting (grammar)", version = "1.3.13", attachedTo = "intellij.j3", url = "https://github.com/graphql/graphiql/tree/main/packages/vscode-graphql-syntax")
+    .mit("https://github.com/graphql/graphiql/blob/7a6311da0c617e7d2759b59036442c6ef26ced3d/LICENSE"),
 
   LibraryLicense("Groovy", libraryName = "groovy", url = "https://groovy-lang.org/")
     .apache("https://github.com/apache/groovy/blob/master/LICENSE"),
@@ -516,6 +528,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
 
   LibraryLicense("HashiCorp Syntax", version = "0.6.0", attachedTo = "intellij.textmate", url = "https://github.com/asciidoctor/asciidoctor-vscode")
     .mpl2("https://github.com/hashicorp/syntax/blob/main/LICENSE"),
+
+  LibraryLicense("Haskell Syntax Highlighting (grammar)", version = "3.8.0", attachedTo = "intellij.j3", url = "https://github.com/JustusAdam/language-haskell")
+    .newBsd("https://github.com/JustusAdam/language-haskell/blob/36c48222a4b6d09ff7b7747fbf7f06f14a1d3046/LICENSE"),
 
   LibraryLicense("HDR Histogram", libraryName = "HdrHistogram", url = "https://github.com/HdrHistogram/HdrHistogram")
     .public("https://github.com/HdrHistogram/HdrHistogram/blob/master/LICENSE.txt")
@@ -1022,6 +1037,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     )
     .suppliedByPersons("Daniel Naber", "Marcin Miłkowski"),
 
+  LibraryLicense("Laravel Blade (grammar)", version = "2.0.4", attachedTo = "intellij.j3", url = "https://github.com/amirmarmul/laravel-blade-vscode")
+    .mit("https://github.com/amirmarmul/laravel-blade-vscode/blob/9e0682ca3add5917f72e9b0cf387a3f32447cc16/LICENSE"),
+
   LibraryLicense("Log4j", libraryName = "Log4J", url = "https://www.slf4j.org/legacy.html#log4j-over-slf4j")
     .apache("https://github.com/qos-ch/slf4j/blob/master/log4j-over-slf4j/LICENSE.txt")
     .suppliedByOrganizations("QOS.ch Sarl"),
@@ -1143,9 +1161,15 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   LibraryLicense("Night Config", libraryName = "night-config-toml", url = "https://github.com/TheElectronWill/night-config")
     .lgpl3("https://github.com/TheElectronWill/night-config/blob/master/LICENSE.txt"),
 
+  LibraryLicense("Nix IDE (grammar)", version = "0.5.13", attachedTo = "intellij.j3", url = "https://github.com/nix-community/vscode-nix-ide")
+    .mit("https://github.com/nix-community/vscode-nix-ide/blob/065fcba88075f682cdd4db7738f13d2c9e2d5c6a/LICENSE"),
+
   LibraryLicense("Objenesis", libraryName = "Objenesis", url = "https://objenesis.org/")
     .apache("https://github.com/easymock/objenesis/blob/master/LICENSE.txt")
     .suppliedByPersons("Henri Tremblay", "Joe Walnes", "Leonardo Mesquita"),
+
+  LibraryLicense("OCaml Platform (grammars)", version = "2.4.0", attachedTo = "intellij.j3", url = "https://github.com/ocamllabs/vscode-ocaml-platform")
+    .license("ISC", "https://github.com/ocamllabs/vscode-ocaml-platform/blob/05484d84a224470cc885e8e45944418a3913c4b3/LICENSE", spdxIdentifier = "ISC"),
 
   LibraryLicense("opencsv", libraryName = "opencsv", url = "https://opencsv.sourceforge.net/")
     .apache("https://sourceforge.net/p/opencsv/source/ci/master/tree/LICENSE"),
@@ -1239,6 +1263,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   LibraryLicense("qdox-java-parser", libraryName = "qdox-java-parser", url = "https://github.com/paul-hammant/qdox")
     .apache("https://github.com/paul-hammant/qdox/blob/master/LICENSE.txt"),
 
+  LibraryLicense("Rainbow CSV (grammar)", version = "3.24.1", attachedTo = "intellij.j3", url = "https://github.com/mechatroner/vscode_rainbow_csv")
+    .mit("https://github.com/mechatroner/vscode_rainbow_csv/blob/a093bda974f35370d34da634ee3163d19bd5f139/LICENSE"),
+
   LibraryLicense("rd core", libraryName = "rd-core", url = "https://github.com/JetBrains/rd/tree/master/rd-kt/rd-core")
     .apache("https://github.com/JetBrains/rd/blob/master/LICENSE"),
 
@@ -1280,6 +1307,12 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
                    "io.github.smiley4.schema.kenerator.serialization",))
     .apache("https://github.com/SMILEY4/schema-kenerator/blob/develop/LICENSE"),
 
+  LibraryLicense("Ruby LSP (ERB grammar)", version = "0.10.8", attachedTo = "intellij.j3", url = "https://github.com/Shopify/ruby-lsp/tree/main/vscode")
+    .mit("https://github.com/Shopify/ruby-lsp/blob/6badded2b0869eea7e42dcf7d0e528d7cba45f94/LICENSE.txt"),
+
+  LibraryLicense("Scala Syntax (grammar)", version = "0.5.10", attachedTo = "intellij.j3", url = "https://github.com/scala/vscode-scala-syntax")
+    .mit("https://github.com/scala/vscode-scala-syntax/blob/6dbe37fdda3610967e28717b31697e9699865641/LICENSE.md"),
+
   LibraryLicense("setuptools", version = "44.1.1", attachedTo = "intellij.python", url = "https://setuptools.pypa.io/")
     .mit("https://github.com/pypa/setuptools/blob/main/LICENSE"),
 
@@ -1310,6 +1343,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   LibraryLicense("snakeyaml-engine", libraryName = "snakeyaml-engine", url = "https://bitbucket.org/snakeyaml/snakeyaml-engine/")
     .apache("https://bitbucket.org/snakeyaml/snakeyaml-engine/src/master/LICENSE.txt")
     .suppliedByPersons("Andrey Somov", "Alexander Maslov"),
+
+  LibraryLicense("Solidity for VS Code (grammar)", version = "0.0.187", attachedTo = "intellij.j3", url = "https://github.com/juanfranblanco/vscode-solidity")
+    .mit("https://github.com/juanfranblanco/vscode-solidity/blob/3757fdb6e9bd4202d0dfcca771b825c4d0c75062/License.txt"),
 
   LibraryLicense("Sonatype Nexus: Indexer", version = "3.0.4", attachedTo = "intellij.maven.server.m3.common", url = "https://central.sonatype.com/artifact/org.sonatype.nexus/nexus-indexer")
     .additionalLibraryNames(
@@ -1347,6 +1383,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
 
   LibraryLicense("StreamEx", libraryName = "StreamEx", url = "https://github.com/amaembo/streamex")
     .apache("https://github.com/amaembo/streamex/blob/master/LICENSE"),
+
+  LibraryLicense("Svelte for VS Code (grammar)", version = "0.5.0", attachedTo = "intellij.j3", url = "https://github.com/sveltejs/language-tools/tree/master/packages/svelte-vscode")
+    .mit("https://github.com/sveltejs/language-tools/blob/5b349025cd7a66308a1d78cb054a724290d4d09f/LICENSE"),
 
   LibraryLicense("System Stubs Jupiter", libraryName = "uk.webcompere.system.stubs.jupiter", url = "https://github.com/webcompere/system-stubs")
     .mit("https://github.com/webcompere/system-stubs/blob/main/LICENSE")
@@ -1430,6 +1469,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     .apache("https://svn.apache.org/repos/asf/xerces/java/trunk/LICENSE")
     .suppliedByOrganizations(Suppliers.APACHE),
 
+  LibraryLicense("vscode-proto3 (grammar)", version = "0.5.7", attachedTo = "intellij.j3", url = "https://github.com/zxh0/vscode-proto3")
+    .mit("https://github.com/zxh0/vscode-proto3/blob/5563d58bc5935213a41ab168f321cf9d99c34fcb/LICENSE.txt"),
+
   LibraryLicense("Xerial SQLite JDBC", libraryName = "sqlite", url = "https://github.com/xerial/sqlite-jdbc")
     .apache("https://github.com/xerial/sqlite-jdbc/blob/master/LICENSE")
     .suppliedByOrganizations("Xerial Project"),
@@ -1465,6 +1507,9 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
 
   LibraryLicense("XZ for Java", libraryName = "xz", url = "https://tukaani.org/xz/java.html")
     .public("https://git.tukaani.org/?p=xz-java.git;a=blob;f=COPYING;h=8dd17645c4610c3d5eed9bcdd2699ecfac00406b;hb=refs/heads/master"),
+
+  LibraryLicense("Zig Language (grammar)", version = "0.6.17", attachedTo = "intellij.j3", url = "https://github.com/ziglang/vscode-zig")
+    .mit("https://github.com/ziglang/vscode-zig/blob/38309f0b1dc0c1bdc4b23e78594302bf28ef43d1/LICENSE"),
 
   LibraryLicense("zip-signer", libraryName = "zip-signer", url = "https://github.com/JetBrains/marketplace-zip-signer")
     .apache("https://github.com/JetBrains/marketplace-zip-signer/blob/master/LICENSE"),

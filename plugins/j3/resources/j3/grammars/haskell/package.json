@@ -1,0 +1,32 @@
+{
+  "name": "j3-haskell",
+  "displayName": "Haskell Syntax Highlighting",
+  "version": "3.8.0",
+  "license": "BSD-3-Clause",
+  "repository": "https://github.com/JustusAdam/language-haskell",
+  "j3": {
+    "commit": "36c48222a4b6d09ff7b7747fbf7f06f14a1d3046",
+    "upstreamName": "language-haskell",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3. Also: syntaxes/haskell.json is syntaxes/haskell.YAML-tmLanguage written as JSON."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "haskell",
+        "extensions": [
+          ".hs",
+          ".hsig",
+          ".hs-boot"
+        ],
+        "configuration": "./haskell-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "haskell",
+        "scopeName": "source.haskell",
+        "path": "./syntaxes/haskell.json"
+      }
+    ]
+  }
+}

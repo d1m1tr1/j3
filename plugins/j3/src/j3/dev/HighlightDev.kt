@@ -161,6 +161,7 @@ private suspend fun look(project: Project, scheme: EditorColorsScheme, files: Ma
   val types = ArrayList<String>()
   val inTabs = LinkedHashMap<Int, MutableList<String>>()
   val inChat = LinkedHashMap<Int, MutableList<String>>()
+  val counts = ArrayList<String>()
   // A script pasted in a block with no word after its fence: coloured by its shebang.
   val scripts = ArrayList<String>()
   for ((sample, file) in files) {
@@ -180,6 +181,7 @@ private suspend fun look(project: Project, scheme: EditorColorsScheme, files: Ma
       Triple(tab, diff, file?.fileType?.name ?: "none")
     }
     problems += highlightProblems(sample, SampleColours(chat.size, tab.size, diff.size))
+    counts += "${sample.name}=${chat.size}/${tab.size}/${diff.size}"
     types += "${sample.file}=$type"
     for (colour in tab) inTabs.getOrPut(colour) { ArrayList() } += sample.name
     for (colour in chat) inChat.getOrPut(colour) { ArrayList() } += sample.name
@@ -190,7 +192,7 @@ private suspend fun look(project: Project, scheme: EditorColorsScheme, files: Ma
   val faintChat = lowContrast(inChat, chatGround)
   val line = "samples=${files.size} problems=${problems.size} [${problems.joinToString("; ")}] " +
              "faint-in-tabs=${faintTabs.size} [${faintTabs.joinToString("; ")}] faint-in-chat=${faintChat.size} [${faintChat.joinToString("; ")}] " +
-             "unfenced-scripts=[${scripts.joinToString(" ")}] types=[${types.joinToString(" ")}]"
+             "unfenced-scripts=[${scripts.joinToString(" ")}] colours(chat/tab/diff)=[${counts.joinToString("; ")}] types=[${types.joinToString(" ")}]"
   return SchemeLook(line, problems)
 }
 

@@ -1,0 +1,29 @@
+{
+  "name": "j3-csv",
+  "displayName": "Rainbow CSV",
+  "version": "3.24.1",
+  "license": "MIT",
+  "repository": "https://github.com/mechatroner/vscode_rainbow_csv",
+  "j3": {
+    "commit": "a093bda974f35370d34da634ee3163d19bd5f139",
+    "upstreamName": "rainbow-csv",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3. Also: language-configuration.json is left out: it names no comments, which the platform's reader needs."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "csv",
+        "extensions": [
+          ".csv"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "csv",
+        "scopeName": "text.csv",
+        "path": "./syntaxes/csv.tmLanguage.json"
+      }
+    ]
+  }
+}

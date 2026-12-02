@@ -78,6 +78,7 @@
     <orderEntry type="module" module-name="intellij.platform.core.nio.fs" />
     <orderEntry type="module" module-name="intellij.libraries.jsvg" />
     <orderEntry type="module" module-name="intellij.libraries.commons.logging" />
+    <orderEntry type="module" module-name="intellij.textmate" />
     <orderEntry type="module-library">
       <library name="pdfbox" type="repository">
         <properties maven-id="org.apache.pdfbox:pdfbox:2.0.24">

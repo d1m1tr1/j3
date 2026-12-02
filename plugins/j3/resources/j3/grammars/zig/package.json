@@ -1,0 +1,31 @@
+{
+  "name": "j3-zig",
+  "displayName": "Zig Language",
+  "version": "0.6.17",
+  "license": "MIT",
+  "repository": "https://github.com/ziglang/vscode-zig",
+  "j3": {
+    "commit": "38309f0b1dc0c1bdc4b23e78594302bf28ef43d1",
+    "upstreamName": "vscode-zig",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "zig",
+        "extensions": [
+          ".zig",
+          ".zon"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "zig",
+        "scopeName": "source.zig",
+        "path": "./syntaxes/zig.tmLanguage.json"
+      }
+    ]
+  }
+}
