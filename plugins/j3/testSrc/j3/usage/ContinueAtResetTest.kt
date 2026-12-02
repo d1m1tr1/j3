@@ -94,13 +94,16 @@ class ContinueAtResetTest {
     /** Set: the sending only queues the turn, as the session does; its look at the thread comes later, by [start]. */
     var queued = false
     private var look: (() -> Boolean)? = null
-    val scheduler = ContinueAtReset(store, { time }) { threadId, asFound ->
+    private var drop: (() -> Unit)? = null
+    val scheduler = ContinueAtReset(store, { time }) { threadId, asFound, dropped ->
       meanwhile()
       if (busy) return@ContinueAtReset false
       // As the session does it: the thread is looked at once more in the step that starts the turn.
       val starts = { if (!asFound(store.get(threadId)!!)) false else { sent += threadId; afterStart(); true } }
-      if (queued) { look = starts; true } else starts()
+      if (queued) { look = starts; drop = dropped; true } else starts()
     }
+    /** The queued turn is dropped before its look at the thread: removed from the queue, or failed before it. */
+    fun dropQueued() { drop!!.invoke(); look = null; drop = null }
     /** The queued turn reaches the step that starts it. */
     fun start(): Boolean = look!!.invoke().also { look = null }
     fun thread() = store.get(id)!!
@@ -345,6 +348,22 @@ class ContinueAtResetTest {
     assertTrue(f.thread().updatedAt > asked)
     assertEquals(false, f.start())
     assertEquals(emptyList<String>(), f.sent)
+  }
+
+  @Test
+  fun `Codex round 3 - a continue dropped before its turn's look is no longer on its way`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    f.dropQueued()
+    // A later limit, and a Cancel on its note with no wish on it: nothing is written.
+    f.store.update(f.id) { it.copy(limitedUntil = reset + 3600) }
+    val before = f.thread()
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertEquals(before, f.thread())
   }
 
   @Test
