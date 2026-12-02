@@ -6385,7 +6385,7 @@ internal class DevCommands : ProjectActivity {
     val card = reviews.card(form.id)?.first
     frameTab(project, "p11-review-form", say = false)
     val prompts = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
-    reviews.start(form.id, 45) { id, prompt -> prompts += id to prompt }
+    reviews.start(form.id, 45, slug) { id, prompt -> prompts += id to prompt }
     val waitUntil = System.currentTimeMillis() + 10_000
     while (System.currentTimeMillis() < waitUntil && prompts.isEmpty()) delay(100)
     val (reviewId, prompt) = prompts.firstOrNull() ?: return "no review thread was made: ${ThreadSessions.getInstance().store.transcript(form.id).lastOrNull()}"

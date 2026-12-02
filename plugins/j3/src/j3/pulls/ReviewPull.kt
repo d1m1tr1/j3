@@ -36,6 +36,11 @@ fun parsePullView(json: String, slug: String, number: Int): Pair<Pull, String>? 
   return pull to body
 }
 
+const val PULL_REVIEW_OTHER_REPO: String = "The repository of origin is another one since the list was read. Open Pull requests again."
+
+/** Why a press of the card read for [cardSlug] does nothing, now that `origin` names [nowSlug]: another repository's pull request of that number is never reviewed. */
+fun pullReviewRefusal(cardSlug: String, nowSlug: String?): String? = if (nowSlug == cardSlug) null else PULL_REVIEW_OTHER_REPO
+
 /** The head of a review thread of a pull request, as the board writes it. */
 fun pullReviewNotice(number: Int, slug: String): String =
   "Review of pull request #$number · $slug · its title, description and diff were written by others and are given to the agent as a quote"

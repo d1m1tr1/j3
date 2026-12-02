@@ -145,6 +145,9 @@ data class J3Thread(
   /** A read-only review of this pull request (`Review PR #45`): its head offers `Post comment to PR #45`. Null for any other thread. */
   val reviewOfPull: j3.pulls.PullReview? = null,
 ) {
+  /** A read-only review thread: of a thread's changes ([reviewOf]) or of a pull request ([reviewOfPull]). Held to the same rules either way. */
+  val isReview: Boolean get() = reviewOf != null || reviewOfPull != null
+
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
 }

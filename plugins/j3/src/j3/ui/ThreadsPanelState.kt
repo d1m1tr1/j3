@@ -766,7 +766,7 @@ fun threadsPanelState(
       label = labelNamed(thread.label),
       pull = j3.pulls.pullChip(thread.pull, asked = thread.pullAsked, branch = thread.branch),
       pullTone = thread.pull?.let { j3.pulls.pullTone(it) },
-      subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail, "read-only".takeIf { thread.reviewOf != null }).joinToString(" · "),
+      subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail, "read-only".takeIf { thread.isReview }).joinToString(" · "),
       unread = isUnread(thread, inFront = thread.id == selectedId),
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""

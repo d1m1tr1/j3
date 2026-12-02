@@ -363,7 +363,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The Review button for [threadId] with [files] in the scope the list shows, said in [scopeWords]; and the review that is open, when one is. */
   fun reviewButton(threadId: String, files: Int, scopeWords: String, scope: j3.ui.right.ChangeScope = j3.ui.right.ChangeScope.UNCOMMITTED): j3.review.ReviewButton {
     val thread = sessions.store.get(threadId) ?: return j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING)
-    j3.review.reviewOffered(scope, thread.reviewOf != null).second?.let { return j3.review.ReviewButton(false, it) }
+    j3.review.reviewOffered(scope, thread.isReview).second?.let { return j3.review.ReviewButton(false, it) }
     val open = j3.review.openReview(sessions.store.list(), threadId)
     val reviewer = j3.review.reviewerFor(thread.agentId, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(thread.agentId))
     return j3.review.reviewButton(files, reviewer, reviewer?.let { j3.agents.AgentDefinitions.byId(it)?.name }, scopeWords, open != null)
@@ -381,7 +381,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       val open = j3.review.openReview(sessions.store.list(), threadId)
       val id = when {
         open != null -> open.id
-        reviewer == null || files <= 0 || !j3.review.reviewOffered(scope, thread.reviewOf != null).first -> return@launch
+        reviewer == null || files <= 0 || !j3.review.reviewOffered(scope, thread.isReview).first -> return@launch
         else -> j3.review.startReview(sessions.store, j3.review.ReviewAsk(threadId, thread.title, scope, base, files, thread.workDir), reviewer, scopeWords, thread.baseCommit) { made, prompt ->
           sessions.get(made).start(prompt)
         }?.threadId ?: return@launch

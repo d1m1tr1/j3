@@ -44,4 +44,13 @@ class ReviewPullTest {
     assertEquals("The comment was not posted: gh is not signed in.", notPostedNotice(GhProblem.NotSignedIn))
     assertTrue(notPostedNotice(GhProblem.Other("x")).startsWith("The comment was not posted: "))
   }
+
+  @Test
+  fun `Codex on 4786efb76e - the card keeps the repository it was read for, and a press for another one does nothing`() {
+    val rows = listOf(PullRow(45, "open", PullTone.OPEN, "Fix paste", "x → main", "https://github.com/$slug/pull/45", null))
+    assertEquals(null, pullReviewRefusal(cardSlug = slug, nowSlug = slug))
+    assertEquals("The repository of origin is another one since the list was read. Open Pull requests again.", pullReviewRefusal(cardSlug = slug, nowSlug = "other/repo"))
+    assertEquals("The repository of origin is another one since the list was read. Open Pull requests again.", pullReviewRefusal(cardSlug = slug, nowSlug = null))
+    assertEquals(45, reviewPullCard(rows, "Codex")?.second)
+  }
 }
