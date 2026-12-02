@@ -89,8 +89,12 @@ const val SHIP_NO_BRANCH: String = "This thread has no branch of its own to push
 /** The sheet of each thread and its runs: reads off the UI thread, one run at a time per thread. */
 @Service(Service.Level.PROJECT)
 internal class ShipController(private val project: Project, private val scope: CoroutineScope) {
-  private val _views = MutableStateFlow<Map<String, ShipView>>(emptyMap())
-  val views: StateFlow<Map<String, ShipView>> = _views
+  /** Every change of a sheet's state, one at a time ([j3.pulls.ShipStates]): nothing that comes late writes over what is newer. */
+  private val states = j3.pulls.ShipStates<ShipView>()
+  val views: StateFlow<Map<String, ShipView>> = states.views
+
+  /** git of a push in a dev home reads no configuration of the user's and has no transport but files. */
+  private val gitEnv: Map<String, String> = j3.pulls.shipGitEnvironment(j3.pulls.inDevHome())
   private val store get() = j3.sessions.ThreadSessions.getInstance().store
   private val pulls get() = project.service<PullsService>()
 
@@ -107,9 +111,6 @@ internal class ShipController(private val project: Project, private val scope: C
   /** `Commit & PR` of the thread bar: the sheet, with what the Changes list shows for the thread; nothing to commit when it shows nothing. */
   fun openFromBar(threadId: String) = open(threadId, shownSelections[threadId] ?: j3.git.CommitSelection(emptyList(), emptyList(), null))
 
-  private fun put(threadId: String, view: ShipView?) {
-    _views.value = if (view == null) _views.value - threadId else _views.value + (threadId to view)
-  }
 
   /**
    * A press of `Commit & PR` or `Push & create PR…` for [threadId], with the files the Changes list shows
@@ -117,20 +118,19 @@ internal class ShipController(private val project: Project, private val scope: C
    * this is a press. Nothing else runs.
    */
   fun open(threadId: String, selection: j3.git.CommitSelection, show: Boolean = true) {
-    val asked: Long
-    synchronized(this) {
-      if (_views.value[threadId] is ShipView.Running) {
-        if (show) ShipDialog(project, this, threadId).show()
-        return
-      }
-      asked = reads.incrementAndGet()
-      readFor[threadId] = asked
-      put(threadId, ShipView.Reading)
+    // While a run goes, the sheet shows it, and nothing is read.
+    val asked = states.ask(threadId)
+    if (asked == null) {
+      if (show) ShipDialog(project, this, threadId).show()
+      return
     }
+    states.put(threadId, ShipView.Reading)
     if (show) ShipDialog(project, this, threadId).show()
     scope.launch(Dispatchers.IO) {
+      var pullRead: PullRef? = null
+      var pullAsked = false
       val view: ShipView = try {
-        read(threadId, selection) ?: ShipView.Failed(SHIP_NO_BRANCH)
+        read(threadId, selection) { ref -> pullRead = ref; pullAsked = true } ?: ShipView.Failed(SHIP_NO_BRANCH)
       }
       catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -138,15 +138,13 @@ internal class ShipController(private val project: Project, private val scope: C
       catch (_: Exception) {
         ShipView.Failed(SHIP_NOT_READ)
       }
-      // Only onto the very reading it was asked for: a run that started meanwhile, or a later reading, wins.
-      synchronized(this@ShipController) { if (readFor[threadId] == asked && _views.value[threadId] == ShipView.Reading) put(threadId, view) }
+      // Only onto the very reading it was asked for; and only then is what gh said of the branch kept.
+      if (states.read(threadId, asked, view) && pullAsked) try { store.setPull(threadId, pullRead, asked = true) } catch (_: Exception) {}
     }
   }
 
-  private val reads = java.util.concurrent.atomic.AtomicLong()
-  private val readFor = java.util.concurrent.ConcurrentHashMap<String, Long>()
-
-  private fun read(threadId: String, selection: j3.git.CommitSelection): ShipView.Ready? {
+  /** Reads what the sheet of [threadId] shows; [pullRead] is told what `gh` said of the branch's pull request, kept by the caller only for a reading that lands. */
+  private fun read(threadId: String, selection: j3.git.CommitSelection, pullRead: (PullRef?) -> Unit): ShipView.Ready? {
     val thread = store.get(threadId) ?: return null
     val branch = thread.branch ?: return null
     if (j3.threads.Scratch.isScratch(thread.projectPath)) return null
@@ -156,14 +154,14 @@ internal class ShipController(private val project: Project, private val scope: C
     val base = j3.pulls.pullBase(thread.baseBranch, originHead)
     val message = project.service<j3.ui.panel.ThreadPanelController>().right.commitDraftOf(threadId).message
     // The push first: the pull request goes to the repository of the very address the push goes to.
-    val push = j3.git.pushPlan(workDir, branch)
+    val push = j3.git.pushPlan(workDir, branch, gitEnv)
     val slug = (push as? PushPlan.Ready)?.let { pulls.slugForAddress(it.address) }
     var problem: GhProblem? = null
     var pull = thread.pull
     if (slug != null) when (val read = pulls.gh.ofBranch(workDir, slug, branch)) {
       is GhResult.Done -> j3.pulls.parsePulls(read.output, slug)?.let { list ->
         pull = j3.pulls.branchPull(list, branch, System.currentTimeMillis())
-        store.setPull(threadId, pull, asked = true)
+        pullRead(pull)
       }
       is GhResult.Problem -> problem = read.problem
     }
@@ -182,11 +180,8 @@ internal class ShipController(private val project: Project, private val scope: C
    */
   fun run(threadId: String, facts: ShipFacts, steps: List<ShipStep>, button: String, title: String, body: String, draft: Boolean, previous: ShipEnd? = null) {
     val cleanTitle = j3.pulls.shipTitle(title)
-    synchronized(this) {
-      if (_views.value[threadId] is ShipView.Running) return
-      readFor.remove(threadId)
-      put(threadId, ShipView.Running(facts, steps, emptyList(), null, button))
-    }
+    // Started once while none of the thread goes; its own progress and end land, and nothing else's.
+    val run = states.start(threadId, ShipView.Running(facts, steps, emptyList(), null, button)) ?: return
     starts.incrementAndGet()
     scope.launch(Dispatchers.IO) {
       var commit: String? = null
@@ -205,11 +200,11 @@ internal class ShipController(private val project: Project, private val scope: C
             is j3.git.CommitResult.Refused -> StepEnd.Failed(j3.git.shownLine(made.reason))
           }
           ShipStep.PUSH -> {
-            val plan = j3.git.pushPlan(facts.workDir, facts.branch)
+            val plan = j3.git.pushPlan(facts.workDir, facts.branch, gitEnv)
             if (plan !is PushPlan.Ready) StepEnd.Failed((plan as PushPlan.Refused).reason)
             // The address the sheet showed, and no other.
             else if (facts.push is PushPlan.Ready && plan.address != facts.push.address) StepEnd.Failed("The address of origin changed since the sheet was shown. Nothing was pushed.")
-            else when (val pushed = j3.git.pushBranch(facts.workDir, facts.branch, plan.address)) {
+            else when (val pushed = j3.git.pushBranch(facts.workDir, facts.branch, plan.address, environment = gitEnv)) {
               PushResult.Done -> StepEnd.Done()
               is PushResult.Refused -> StepEnd.Failed(pushed.reason)
             }
@@ -238,12 +233,12 @@ internal class ShipController(private val project: Project, private val scope: C
             }
           }
         }
-      }) { done -> put(threadId, ShipView.Running(facts, steps, done, commit, button)) }
+      }) { done -> states.progress(threadId, run, ShipView.Running(facts, steps, done, commit, button)) }
       }
       finally {
         // However the run ended, the sheet says how; a run of what was left says what came before it too.
         val end = ran ?: ShipEnd(emptyList(), steps.firstOrNull(), j3.pulls.SHIP_STEP_BROKE, null, null, steps)
-        put(threadId, ShipView.Ended(facts, if (previous != null) j3.pulls.continued(previous, end) else end, problem, cleanTitle, body, draft))
+        states.end(threadId, run, ShipView.Ended(facts, if (previous != null) j3.pulls.continued(previous, end) else end, problem, cleanTitle, body, draft))
         try { project.service<j3.ui.panel.ThreadPanelController>().refresh() } catch (_: Exception) {}
       }
     }
@@ -251,7 +246,7 @@ internal class ShipController(private val project: Project, private val scope: C
 
   /** The sheet was closed: a run that goes on is kept; anything else of the thread is let go. */
   fun closed(threadId: String) {
-    if (_views.value[threadId] !is ShipView.Running) put(threadId, null)
+    states.close(threadId)
   }
 
   /** `gh auth login` in a terminal of the project, shown; in a dev run the stand-in, by its full path, and with none nothing. */
@@ -292,6 +287,11 @@ internal class ShipDialog(project: Project, private val ship: ShipController, pr
     ship.closed(threadId)
     super.dispose()
   }
+}
+
+/** For a dev run: the thread whose sheet's main button is pressed, as the user presses it. */
+internal object ShipSheetDev {
+  val press = MutableStateFlow<String?>(null)
 }
 
 /** What the sheet's buttons do. */
@@ -349,8 +349,15 @@ private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
     Button("Cancel", primary = false, enabled = true, onClick = actions.close)
     val text = j3.pulls.shipTitle(title.text.toString())
     val ready = sheet.refusal == null && (ShipStep.CREATE !in view.plan.steps || text.isNotEmpty())
-    Button(sheet.button, primary = true, enabled = ready) {
-      actions.run(view.facts, view.plan.steps, sheet.button, text, body.text.toString(), draft, null)
+    val press = { actions.run(view.facts, view.plan.steps, sheet.button, text, body.text.toString(), draft, null) }
+    Button(sheet.button, primary = true, enabled = ready, onClick = press)
+    // A dev run presses this very button, as the user does.
+    val devPress by ShipSheetDev.press.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(devPress) {
+      if (devPress == view.facts.threadId && ready) {
+        ShipSheetDev.press.value = null
+        press()
+      }
     }
   }
 }
@@ -371,7 +378,15 @@ private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
     if (end.left.isNotEmpty()) {
       val button = j3.pulls.shipButton(end.left)
       // Only the step that is left, with what was written for the pull request.
-      Button(button, primary = true, enabled = true) { actions.run(view.facts, end.left, button, view.title, view.body, view.draft, end) }
+      val press = { actions.run(view.facts, end.left, button, view.title, view.body, view.draft, end) }
+      Button(button, primary = true, enabled = true, onClick = press)
+      val devPress by ShipSheetDev.press.collectAsState()
+      androidx.compose.runtime.LaunchedEffect(devPress) {
+        if (devPress == view.facts.threadId) {
+          ShipSheetDev.press.value = null
+          press()
+        }
+      }
     }
   }
 }

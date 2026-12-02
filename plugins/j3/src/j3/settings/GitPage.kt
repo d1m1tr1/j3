@@ -47,8 +47,9 @@ internal class J3GitConfigurable(private val project: Project?) : SearchableConf
   override fun createComponent(): JComponent {
     // Asked off the UI thread: gh is a program.
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+      // Chosen by the j3 home, not by a project: in a dev home only this run's stand-in, or none, is ever run.
       val pulls = project?.takeIf { !it.isDisposed }?.getService(j3.pulls.PullsService::class.java)
-      val runner = pulls?.gh ?: j3.pulls.GhRunner()
+      val runner = j3.pulls.ghRunnerFor(j3.pulls.inDevHome(), pulls?.devGh)
       val result = runner.found(System.getProperty("user.home"))
       ghFound.value = result is j3.pulls.GhResult.Done
       found.value = j3.pulls.ghFoundLine(result)
@@ -69,7 +70,7 @@ internal class J3GitConfigurable(private val project: Project?) : SearchableConf
   private fun signIn() {
     val pulls = project?.takeIf { !it.isDisposed }?.getService(j3.pulls.PullsService::class.java)
     val dev = pulls?.devGh
-    if (dev == null && pulls?.inDevHome == true) return
+    if (dev == null && j3.pulls.inDevHome()) return
     val argv = listOf(dev?.toString() ?: "gh", "auth", "login")
     val start = signInStart(argv, j3.agents.agentEnv(), System.getProperty("user.home")) ?: return
     SignInWindow(project, null, "gh", start, null).show()

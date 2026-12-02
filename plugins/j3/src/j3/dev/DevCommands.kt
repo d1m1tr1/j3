@@ -6492,17 +6492,22 @@ internal class DevCommands : ProjectActivity {
     // The pull request cannot be created: gh is not signed in. Commit and push are done; only Create PR is left.
     withContext(Dispatchers.IO) { Files.writeString(gh.resolveSibling("createfails"), "") }
     val before = ship.starts.get()
-    ship.run(thread.id, ready.facts, ready.plan.steps, ready.sheet.button, ready.sheet.title, ready.sheet.body, draft = true)
-    // A second press while it runs starts nothing.
-    ship.run(thread.id, ready.facts, ready.plan.steps, ready.sheet.button, ready.sheet.title, ready.sheet.body, draft = true)
+    // The sheet's own button, pressed as the user presses it; and pressed again while the run goes.
+    j3.ui.right.ShipSheetDev.press.value = thread.id
+    delay(300)
+    // While it runs the sheet has no button to press: this press is taken back before the run ends.
+    j3.ui.right.ShipSheetDev.press.value = thread.id
+    delay(200)
+    j3.ui.right.ShipSheetDev.press.value = null
     val stopped = sheet(60_000) as? j3.ui.right.ShipView.Ended
     val startsForTwoPresses = ship.starts.get() - before
     val stoppedPicture = drawSheet("p11-ship-stopped.png")
     val bareHead = withContext(Dispatchers.IO) { git(bare.toString(), "rev-parse", "--short", "refs/heads/j3/paste-fix") }
-    // Signed in again: Create PR, the one step that is left.
+    // Signed in again: Create PR, the one step that is left, by its own button.
     withContext(Dispatchers.IO) { Files.deleteIfExists(gh.resolveSibling("createfails")) }
     val left = stopped?.end?.left.orEmpty()
-    if (stopped != null) ship.run(thread.id, stopped.facts, left, j3.pulls.shipButton(left), stopped.title, stopped.body, stopped.draft, stopped.end)
+    j3.ui.right.ShipSheetDev.press.value = thread.id
+    delay(1500)
     val created = sheet(60_000) as? j3.ui.right.ShipView.Ended
     val createdPicture = drawSheet("p11-ship-created.png")
     closeSheet()
