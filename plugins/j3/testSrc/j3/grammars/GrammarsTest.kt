@@ -89,14 +89,47 @@ class GrammarsTest {
     val bytes = ByteArray(200_000) { (it % 251).toByte() }
     val list = (1..20).map { GrammarFile("x/f$it.json", sha(bytes)) }
     val text = "index".toByteArray()
-    val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+    val starts = 4
+    // Each start reads its first file only when all have looked for a whole folder and found none.
+    val together = java.util.concurrent.CyclicBarrier(starts)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(starts)
     try {
-      val results = (1..4).map { pool.submit<Path?> { unpackGrammars(root, text, list) { bytes } } }.map { it.get() }
-      assertEquals(setOf(root.resolve(unpackedName(text))), results.toSet())
-      assertEquals(20L, Files.list(root.resolve(unpackedName(text)).resolve("x")).use { it.count() })
+      val results = (1..starts).map {
+        pool.submit<Path?> {
+          var first = true
+          unpackGrammars(root, text, list) { _ ->
+            if (first) { first = false; together.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+            bytes
+          }
+        }
+      }.map { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }
+      val target = root.resolve(unpackedName(text))
+      assertEquals(setOf(target), results.toSet())
+      assertTrue(Files.isRegularFile(target.resolve(UNPACKED_MARK)))
+      for (file in list) assertTrue(Files.readAllBytes(target.resolve(file.path)).contentEquals(bytes), file.path)
+      assertEquals(listOf(target.fileName.toString()), Files.list(root).use { l -> l.map { it.fileName.toString() }.filter { it != UNPACK_LOCK }.toList() },
+                   "no folder being unpacked is left")
     }
     finally {
       pool.shutdownNow()
+    }
+  }
+
+  @Test
+  fun `a broken folder that cannot be removed is an IOException, which the provider catches`(@TempDir root: Path) {
+    val bytes = "{}".toByteArray()
+    val list = listOf(GrammarFile("x/package.json", sha(bytes)))
+    val text = "index".toByteArray()
+    val locked = root.resolve(unpackedName(text)).resolve("locked")
+    Files.createDirectories(locked.resolve("inner"))
+    val canChange = locked.toFile().setReadable(false, false) && locked.toFile().setExecutable(false, false)
+    try {
+      org.junit.jupiter.api.Assumptions.assumeTrue(canChange && !Files.isReadable(locked), "the folder cannot be locked here")
+      assertThrows(java.io.IOException::class.java) { unpackGrammars(root, text, list) { bytes } }
+    }
+    finally {
+      locked.toFile().setReadable(true, false)
+      locked.toFile().setExecutable(true, false)
     }
   }
 

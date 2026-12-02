@@ -90,7 +90,15 @@ fun unpackGrammars(root: Path, index: ByteArray, files: List<GrammarFile>, read:
 /** The lock of this process on the move into place: a file lock is held by the process, not by one of its threads. */
 private val PUBLISHING = Any()
 
-/** Removes [folder], which this file made, and what is in it. A link in it is removed, not followed. */
+/**
+ * Removes [folder] and what is in it. A link in it is removed, not followed. A folder in it that cannot be read is an
+ * [java.io.IOException], as any other failure: the walk reports it unchecked.
+ */
 private fun deleteFolder(folder: Path) {
-  Files.walk(folder).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+  try {
+    Files.walk(folder).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+  }
+  catch (e: java.io.UncheckedIOException) {
+    throw e.cause ?: java.io.IOException(e)
+  }
 }
