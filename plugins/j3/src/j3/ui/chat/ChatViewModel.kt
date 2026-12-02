@@ -160,6 +160,9 @@ data class ChatState(
   /** For a review thread: what it reviews, and whether that thread is still there. */
   val reviewOf: j3.review.ReviewOf? = null,
   val reviewedThere: Boolean = false,
+  /** For a review thread of a pull request: which one, and the reviewer's last answer, which `Post comment` shows before it posts it. */
+  val reviewOfPull: j3.pulls.PullReview? = null,
+  val lastAnswer: String? = null,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -1845,6 +1848,8 @@ class ChatViewModel(
     return ChatState(
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
+      reviewOfPull = thread?.reviewOfPull,
+      lastAnswer = if (thread?.reviewOfPull == null) null else j3.talk.lastAnswer(items),
       gone = gone,
       settled = thread?.state == ThreadState.SETTLED,
       openRequests = requests.count,

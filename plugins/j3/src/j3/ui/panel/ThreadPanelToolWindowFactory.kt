@@ -348,6 +348,10 @@ internal class ThreadPanelController(private val project: Project, private val s
    * The agents that may review a thread of [threadAgent]: found and not known to be signed out. The Replay agent
    * reviews only a Replay thread, and then it is the only one: no real agent is ever started from a dev thread.
    */
+  /** The agent that reviews for a thread of [threadAgent]: the one chosen in Settings, else a ready one; null for none. */
+  fun reviewerFor(threadAgent: String): j3.agents.AgentDefinition? =
+    j3.review.reviewerFor(threadAgent, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(threadAgent))?.let { j3.agents.AgentDefinitions.byId(it) }
+
   private fun reviewers(threadAgent: String): List<String> {
     if (threadAgent == j3.agents.AgentDefinitions.replay.id) return listOf(threadAgent)
     val checks = j3.settings.AgentStatesService.getInstance().states.checks.value

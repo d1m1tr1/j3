@@ -117,6 +117,9 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     shownCount.value++
   }
 
+  /** The open pull requests of the project [folder] as they were read last for the window; empty when none were. */
+  fun openRows(folder: String): List<PullRow> = (read[PullsAsk(folder, false)] as? PullsView.Shown)?.rows.orEmpty()
+
   /** The `gh` j3 runs now: the user's own, or in a dev home this run's stand-in or none ([pullsGhPath]). */
   internal val gh: GhRunner get() = runner
 

@@ -142,6 +142,8 @@ data class J3Thread(
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */
   val pullAsked: Boolean = false,
+  /** A read-only review of this pull request (`Review PR #45`): its head offers `Post comment to PR #45`. Null for any other thread. */
+  val reviewOfPull: j3.pulls.PullReview? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
