@@ -47,4 +47,26 @@ class FolderReadsStrictTest {
     org.junit.jupiter.api.Assertions.assertEquals(0, readersBusy(), "a reader stays stuck on the FIFO")
     org.junit.jupiter.api.Assertions.assertTrue(READERS_MAX in 1..16)
   }
+
+  @Test
+  fun `follow-up Codex - a caller that stops waiting frees the reader stuck on a FIFO too`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val dir = dir.toRealPath()
+    java.nio.file.Files.write(dir.resolve("b.png"), byteArrayOf(1))
+    val caller = Thread {
+      try {
+        readInside(dir, "b.png", timeoutMs = 60_000, strict = true, beforeOpen = {
+          java.nio.file.Files.delete(dir.resolve("b.png"))
+          fifo(dir.resolve("b.png"))
+        }) { it.size() }
+      }
+      catch (_: Exception) {}
+    }
+    caller.start()
+    Thread.sleep(800)
+    caller.interrupt()
+    caller.join(5_000)
+    val until = System.currentTimeMillis() + 5_000
+    while (readersBusy() > 0 && System.currentTimeMillis() < until) Thread.sleep(50)
+    org.junit.jupiter.api.Assertions.assertEquals(0, readersBusy(), "a reader stays stuck after its caller stopped")
+  }
 }

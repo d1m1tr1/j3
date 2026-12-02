@@ -224,7 +224,16 @@ fun dropPinsOf(threadId: String, pins: () -> List<String>, change: ((List<String
 fun dropPinsOf(threadId: String) {
   val settings = j3.settings.J3SettingsService.getInstance()
   settings.whenLoaded {
-    dropPinsOf(threadId, { settings.values.value.artifactPins }) { edit -> settings.change { it.copy(artifactPins = edit(it.artifactPins)) } }
+    // Runs later, on its own: a failure here is logged by its class as one at the delete is.
+    try {
+      dropPinsOf(threadId, { settings.values.value.artifactPins }) { edit -> settings.change { it.copy(artifactPins = edit(it.artifactPins)) } }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      ArtifactsLog.warn("The pins of a deleted thread were not dropped: ${e.javaClass.simpleName}")
+    }
   }
 }
 

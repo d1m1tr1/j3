@@ -59,10 +59,12 @@ fun linkPlace(root: Path, path: String): String? {
 internal fun <T> readInside(
   root: Path, path: String, timeoutMs: Long = READ_LIMIT_MS, strict: Boolean = false,
   /** For a test: what happens right before the file is opened. */ beforeOpen: () -> Unit = {},
+  /** [root] is a real path, resolved by the caller: a link in its place, at its last name too, is no way in. */ rootIsReal: Boolean = false,
   block: (SeekableByteChannel) -> T,
 ): T {
+  val pending = PendingOpen()
   val reading = try {
-    readers.submit(java.util.concurrent.Callable { readInsideNow(root, path, strict, beforeOpen = beforeOpen, block = block) })
+    readers.submit(java.util.concurrent.Callable { readInsideNow(root, path, strict, beforeOpen = beforeOpen, pending = pending, rootIsReal = rootIsReal, block = block) })
   }
   catch (_: java.util.concurrent.RejectedExecutionException) {
     throw IOException("too many files are being read: $path is not read now")
@@ -75,14 +77,14 @@ internal fun <T> readInside(
   }
   catch (_: java.util.concurrent.TimeoutException) {
     reading.cancel(true)
-    // An open that waits on a FIFO does not hear the cancel: the FIFO is opened for writing, and closed, so the open
-    // returns and the reader is free again. Nothing is written.
-    release(root, path)
+    // An open that waits on a FIFO does not hear the cancel: see [release].
+    release(pending)
     throw IOException("$path could not be read in time")
   }
   catch (_: InterruptedException) {
-    // Whoever asked was told to stop: the flag is kept for it.
+    // Whoever asked was told to stop: the flag is kept for it. A reader stuck on a FIFO is freed as at the limit.
     reading.cancel(true)
+    release(pending)
     Thread.currentThread().interrupt()
     throw java.io.InterruptedIOException("the read of $path was stopped")
   }
@@ -100,29 +102,60 @@ private val readers = java.util.concurrent.ThreadPoolExecutor(
   { work -> Thread(work, "j3-folder-read").also { it.isDaemon = true } },
 ).apply { allowCoreThreadTimeOut(true) }
 
+/** Where a read is about to open its file: the folder, opened, and the name in it. What frees a read stuck there opens that very file. */
+internal class PendingOpen {
+  @Volatile var folder: SecureDirectoryStream<Path>? = null
+  @Volatile var name: Path? = null
+}
+
 /** How many readers are reading now. */
 internal fun readersBusy(): Int = readers.activeCount
 
-/** Frees a reader that waits in the open of the FIFO at [path] of [root]: opens it for writing for a moment, on a thread of its own that gives up after 2 s. */
-private fun release(root: Path, path: String) {
-  val file = try { root.resolve(path) } catch (_: Exception) { return }
-  val isFifo = try { Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isOther } catch (_: Exception) { false }
-  if (!isFifo) return
+/**
+ * Frees a reader that waits in the open of a FIFO ([pending]): opens that very file, through the folder the reader
+ * holds and with no link followed, for reading and writing. That open never waits, and nothing is written: the
+ * reader's open returns, and it is free again. A file that is no FIFO by then is left alone.
+ */
+private fun release(pending: PendingOpen) {
+  val folder = pending.folder ?: return
+  val name = pending.name ?: return
   val opener = Thread({
-    try { java.nio.channels.FileChannel.open(file, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).close() } catch (_: Exception) {}
+    try {
+      val kind = folder.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes()
+      if (kind.isOther) folder.newByteChannel(name, setOf(StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).close()
+    }
+    catch (_: Exception) {}
   }, "j3-folder-read-release").also { it.isDaemon = true }
   opener.start()
   opener.join(2_000)
 }
 
 /** As [readInside], on this thread. Without [secure] it reads as a system does that cannot open a folder from the one above it. */
-internal fun <T> readInsideNow(root: Path, path: String, strict: Boolean = false, secure: Boolean = true, beforeOpen: () -> Unit = {}, block: (SeekableByteChannel) -> T): T {
+internal fun <T> readInsideNow(
+  root: Path, path: String, strict: Boolean = false, secure: Boolean = true, beforeOpen: () -> Unit = {}, pending: PendingOpen? = null, rootIsReal: Boolean = false,
+  block: (SeekableByteChannel) -> T,
+): T {
   val names = namesOf(path) ?: throw NoSuchFileException(path)
   val files = jdkFileSystem()
   val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
   fun gone(): Nothing = throw NoSuchFileException(path)
-  val top = try { Files.newDirectoryStream(files.getPath(root.toString())) } catch (_: java.nio.file.InvalidPathException) { gone() }
+  val rootPath = try { files.getPath(root.toString()) } catch (_: java.nio.file.InvalidPathException) { gone() }
+  // The root opened is the folder it was looked at as: one swapped between the look and the open is no way in. A root
+  // the caller resolved ([rootIsReal]) is no link either, at its last name too.
+  val rootKey = try {
+    val follow = if (rootIsReal) arrayOf(LinkOption.NOFOLLOW_LINKS) else emptyArray()
+    Files.readAttributes(rootPath, BasicFileAttributes::class.java, *follow).takeIf { it.isDirectory }?.fileKey()
+  }
+  catch (_: IOException) { null } ?: gone()
+  val top = Files.newDirectoryStream(rootPath)
   var opened = (top as? SecureDirectoryStream<Path>).takeIf { secure }
+  if (opened != null) {
+    val openedKey = try { opened.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() } catch (_: IOException) { null }
+    if (openedKey != rootKey) {
+      top.close()
+      gone()
+    }
+  }
   if (opened == null) {
     top.close()
     // By its path a file can be read through a link that stands on the way only for a moment: not for a strict read.
@@ -154,6 +187,8 @@ internal fun <T> readInsideNow(root: Path, path: String, strict: Boolean = false
     catch (e: java.nio.file.AccessDeniedException) { throw e }
     catch (_: IOException) { gone() }
     if (!kind.isRegularFile) gone()
+    pending?.folder = opened
+    pending?.name = name
     beforeOpen()
     val channel = try {
       opened!!.newByteChannel(name, read)

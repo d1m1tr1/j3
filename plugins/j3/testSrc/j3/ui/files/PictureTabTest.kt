@@ -97,4 +97,22 @@ class PictureTabTest {
     assertTrue(readPdfFile(root.resolve("docs/a.pdf"), 100, roots = listOf(root)) is PdfRead.Bytes)
     assertEquals(PdfRead.Unread, readPdfFile(root.resolve("docs/a.pdf"), 100, roots = emptyList()))
   }
+
+  @Test
+  fun `follow-up Codex - a trusted root swapped for a link after it was resolved leads nowhere`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val dir = dir.toRealPath()
+    val project = java.nio.file.Files.createDirectories(dir.resolve("real/project"))
+    java.nio.file.Files.write(project.resolve("a.png"), byteArrayOf(1))
+    val outside = java.nio.file.Files.createDirectories(dir.resolve("outside"))
+    java.nio.file.Files.write(outside.resolve("a.png"), byteArrayOf(9))
+    val linked = java.nio.file.Files.createSymbolicLink(dir.resolve("link"), dir.resolve("real"))
+    val root = linked.resolve("project")
+    val read = readPictureFile(root.resolve("a.png"), 100, roots = listOf(root)) {
+      // The project itself becomes a link out, after the root was resolved.
+      java.nio.file.Files.delete(project.resolve("a.png"))
+      java.nio.file.Files.delete(project)
+      java.nio.file.Files.createSymbolicLink(project, outside)
+    }
+    org.junit.jupiter.api.Assertions.assertNull(read, "read ${read?.toList()}")
+  }
 }

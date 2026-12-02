@@ -92,7 +92,7 @@ internal fun readBelowRoot(path: java.nio.file.Path, limit: Int, roots: List<jav
       whole.root to whole.root.relativize(whole).joinToString("/")
     }
   afterLook()
-  return j3.changes.readInside(top, below, strict = true) { channel -> java.nio.channels.Channels.newInputStream(channel).readNBytes(limit) }
+  return j3.changes.readInside(top, below, strict = true, rootIsReal = true) { channel -> java.nio.channels.Channels.newInputStream(channel).readNBytes(limit) }
 }
 
 /** The bytes of the picture file [path], at most [max]; null for a link on the way below a trusted root, a file past [max], or one that cannot be read. */
