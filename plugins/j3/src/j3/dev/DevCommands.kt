@@ -6297,7 +6297,12 @@ internal class DevCommands : ProjectActivity {
     // The list gave the threads on those branches their chips: the thread list draws them.
     delay(1500)
     val chips = listOf(thread, routes, stop).map { store.get(it.id)?.pull?.let { ref -> j3.pulls.pullChip(ref, false, "x") } }
-    val chipPicture = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component }), "p11-pulls-chips.png")
+    // Threads shares the left stripe with Pull requests: it is shown for its picture, and Pull requests again after.
+    val threadsWindow = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.also { it.show() } }
+    delay(1500)
+    val chipPicture = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { threadsWindow?.component }), "p11-pulls-chips.png")
+    withContext(Dispatchers.EDT) { window.show() }
+    delay(800)
     // As a minute later: the stand-in again, which forgets when gh was asked.
     pulls.useForDev(gh)
     count = pulls.shownCount.value
