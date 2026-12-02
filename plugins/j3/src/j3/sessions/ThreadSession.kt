@@ -76,6 +76,8 @@ data class QueuedMessage(
   val runCard: j3.threads.RunRef? = null,
   /** The pieces of other threads that go with the message. */
   val quotes: List<ThreadQuote> = emptyList(),
+  /** The thread whose agent sent this message with j3's tool; null for a message of the user's. */
+  val from: j3.talk.ThreadFacts? = null,
 )
 
 /**
@@ -139,6 +141,8 @@ class ThreadSession(
   private val projectRulesOf: (projectPath: String) -> j3.permissions.rules.ProjectRules = { j3.permissions.rules.readProjectRules(it) },
   /** j3's own allow rules kept for a project. Reads a file. */
   private val allowRulesOf: (projectPath: String) -> List<String> = { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).read(it).patterns },
+  /** The agents' messaging tools: what a new agent session is given, and who hears that the user spoke. */
+  private val talk: j3.talk.TalkLink = j3.talk.TalkLink.NONE,
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -439,6 +443,20 @@ class ThreadSession(
   /** Takes back [retire]: the deletion failed, and the thread is in use again. */
   fun revive() = synchronized(gate) { retired = false }
 
+  /**
+   * The thread was deleted: the messages of other threads' agents that waited in it will never reach an agent, and
+   * their senders are told ([deliverFromThread]'s `onDropped`). The user's own go with the thread, as before.
+   */
+  internal fun dropMessagesOfThreads() {
+    val dropped = synchronized(gate) {
+      val of = pending.filter { it.message.from != null }
+      pending.removeAll(of)
+      publishQueued()
+      of
+    }
+    for (message in dropped) try { message.onDropped() } catch (_: Exception) {}
+  }
+
   /** Claims the session for a new worker. Call under [gate]. */
   private fun claim(): Long {
     workerActive = true
@@ -471,13 +489,25 @@ class ThreadSession(
   fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
 
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
-  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}): Submitted? {
+  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}): Submitted? =
+    submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null)
+
+  /**
+   * A message of the agent of the thread [from], sent with j3's tool: it waits behind a running turn, or starts one
+   * (wakes the thread), as a message does. It is written as that thread's ([TranscriptItem.FromThread]), never as the
+   * user's, and handed to the agent under j3's line that says so. It answers no approval and changes no mode: it is
+   * the next message, nothing else. Null when the thread takes no message now; else whether it waits.
+   */
+  fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit): Boolean? =
+    submit(Message(text), onAccepted = {}, onDropped = onDropped, from = from)?.waiting
+
+  private fun submit(message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}, from: j3.talk.ThreadFacts?): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
       onDropped()
       return null
     }
-    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes)
+    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from)
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
@@ -615,6 +645,7 @@ class ThreadSession(
       synchronized(transcriptOrder) {
         store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true, selections = refs(selectionsOf(message.text, message.selections, message.selectionsFolder)),
                                                            quotes = quotesOf(message.text, message.quotes).map { it.ref }))
+        talk.userSpoke(threadId)
         // Only for a message the agent said it took: one it may not have is not called sent in the other thread.
         if (outcome != SteerOutcome.UNKNOWN) linkQuotes(quotesOf(message.text, message.quotes), key, turn)
         if (outcome == SteerOutcome.UNKNOWN) {
@@ -637,8 +668,9 @@ class ThreadSession(
    */
   fun takeQueued(id: String): QueuedMessage? {
     val taken = synchronized(gate) {
-      // Not one that is about to start: that one is on its way and is not shown as waiting.
-      val index = pending.indexOfFirst { it.message.id == id && !it.immediate }
+      // Not one that is about to start: that one is on its way and is not shown as waiting. Not one of another
+      // thread's agent either: put into the box, its words would go out as the user's.
+      val index = pending.indexOfFirst { it.message.id == id && !it.immediate && it.message.from == null }
       if (index < 0) return null
       pending.removeAt(index).also { publishQueued() }
     }
@@ -782,6 +814,8 @@ class ThreadSession(
     message: QueuedMessage, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: (String) -> Unit = {}, onAccepted: () -> Unit,
   ): Boolean {
     val text = message.text
+    // A message of another thread's agent: written as that thread's, and handed over as its quote.
+    val from = message.from
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
     running.set(true)
@@ -793,7 +827,7 @@ class ThreadSession(
     val before = store.transcript(threadId)
     val turn = nextTurn(before)
     /** The thread's first message, as far as the transcript goes: one that was refused is not in it. */
-    val first = before.none { it is TranscriptItem.UserMessage && !it.steer }
+    val first = before.none { (it is TranscriptItem.UserMessage && !it.steer) || it is TranscriptItem.FromThread }
     val reducer = TranscriptReducer(turn)
     steered = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
@@ -826,7 +860,7 @@ class ThreadSession(
         }
         was = it
         it.copy(
-          state = ThreadState.WORKING, title = if (first && !it.isReview) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
+          state = ThreadState.WORKING, title = if (first && !it.isReview && from == null) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
           subagents = emptyList(), subagentsRan = 0,
           // A new turn is the user acting: what was noted about a limit that ended the last one is over.
@@ -843,7 +877,8 @@ class ThreadSession(
       }
       // The conversation of another thread that goes with this message is read now, before anything is made or
       // recorded: what is handed over is what that thread said at Start.
-      val handsOverNow = !text.trimStart().startsWith("/")
+      // Never with another agent's message: what the user chose to continue goes with the user's.
+      val handsOverNow = from == null && !text.trimStart().startsWith("/")
       val other = if (handsOverNow) readContinued() else null
       // The worktree is made before the message is recorded. A first message whose worktree cannot be made leaves
       // no trace: the thread is not started, and the sender has the message back with the reason.
@@ -870,7 +905,11 @@ class ThreadSession(
       // What was selected in files goes with the words; the thread keeps the files and the lines, not the text.
       val selections = selectionsOf(text, message.selections, message.selectionsFolder)
       val quotes = quotesOf(text, message.quotes)
-      store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }))
+      if (from != null) store.append(threadId, TranscriptItem.FromThread("t$turn-u", from.id, from.title, from.agent, text))
+      else {
+        store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }))
+        talk.userSpoke(threadId)
+      }
       // Taken in a folder the thread has left since, in the moment before the session had the message: said, not sent.
       if (selections.isEmpty() && message.selections.isNotEmpty() && takesSelection(text)) store.append(threadId, reducer.notice(SELECTION_NOT_SENT, isError = false))
       if (other?.gone == true) {
@@ -915,14 +954,14 @@ class ThreadSession(
         handoffText(from.shown, head = continueHead(from.title, from.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }))
       }
       // The pieces of other threads stand first, each under the line that says whose words they are.
-      val told = withQuotes(quotes, withSelections(selections, text))
+      val told = if (from != null) j3.talk.wrapForAgent(from, text) else withQuotes(quotes, withSelections(selections, text))
       // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
       // the first message; again with the first message after its context was summarised or its session began
       // anew. The path only: j3 never sends what is in them, and never writes in them again.
       val notes = notesNote(text, anew = !hadConnection && !first)
       // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
       // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
-      val rules = if (text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
+      val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
       val preface = rules?.let { j3.permissions.rules.rulesPreface(it) }?.takeIf { words -> rulesSentOn.let { it == null || it.first !== connection || it.second != words } }
       val outgoing = Message(
         j3.permissions.rules.withRules(preface, j3.threads.withNotes(notes?.text, when {
@@ -953,7 +992,7 @@ class ThreadSession(
       // What was typed first is kept with the thread: it is offered again without this conversation being read.
       // Only now: a first message that was refused is not in the conversation, and is not the thread's first prompt.
       // A write that fails does not hold the message back: the conversation still says the prompt.
-      if (first) try {
+      if (first && from == null) try {
         j3.ui.chat.keptFirstPrompt(text).takeIf { it.isNotEmpty() }?.let { typed -> store.update(threadId) { if (it.firstPrompt == null) it.copy(firstPrompt = typed) else it } }
       }
       catch (e: CancellationException) { throw e }
@@ -2887,9 +2926,11 @@ class ThreadSession(
     }
     try {
       // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
-      val info = fresh.start(Path.of(thread.workDir), thread.sessionId) { status ->
-        store.append(threadId, reducer.notice(status, isError = false))
-      }
+      // The messaging tools, when the thread's project lets threads message each other: the socket opens first.
+      val tools = withContext(Dispatchers.IO) { talk.toolsFor(thread) }
+      val said: (String) -> Unit = { status -> store.append(threadId, reducer.notice(status, isError = false)) }
+      // Without tools, the start as it always was: a connection that wraps another may know only that one.
+      val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       resumed = info.resumed
       // What a session cost and how full its context was belongs to that session. Account limits do not.
       if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
@@ -2946,11 +2987,13 @@ class ThreadSession(
       // Noted before the close: a close that throws leaves the agent noted.
       ending.note(thread.workDir, fresh.ended)
       fresh.close()
+      talk.ended(threadId)
       throw e
     }
     catch (e: Throwable) {
       ending.note(thread.workDir, fresh.ended)
       fresh.close()
+      talk.ended(threadId)
       val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: "The agent could not be started.")
       reducer.apply(failed)?.let { store.append(threadId, it) }
       return null
@@ -2963,10 +3006,13 @@ class ThreadSession(
     lastMismatch = null
     // Noted before the folder is forgotten: the agent's processes run for a while after the close.
     connection?.let { was -> connectionFolder?.let { ending.note(it, was.ended) } }
+    val had = connection != null
     connection?.close()
     connection = null
     connectionFolder = null
     _reportedModes.value = null
+    // The agent's tools go with its session: a call still waiting in them delivers nothing.
+    if (had) talk.ended(threadId)
   }
 
   /** Requests still open when a turn ends can no longer be answered; show them as dismissed. */
@@ -3191,6 +3237,7 @@ internal suspend fun deleteThread(
       try {
         delete(id)
         deleted = true
+        session?.dropMessagesOfThreads()
       }
       catch (e: Exception) {
         problem = "its records could not be removed (${e.message ?: e.javaClass.simpleName})"

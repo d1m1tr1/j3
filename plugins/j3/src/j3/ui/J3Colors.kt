@@ -161,6 +161,9 @@ object J3Palette {
   val markAmberText = Shade(0x7A5600, 0xF2C55C)
   val markGreyGround = Shade(0xE4E6EA, 0x393B40)
   val markGreyText = Shade(0x4E5157, 0xB4B8BF)
+
+  /** The link mark of threads that messaged each other, and the arrows of a message from another thread (board `Talk`). */
+  val talkMark = Shade(0x7B4FC4, 0xA571E6)
 }
 
 /**

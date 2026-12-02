@@ -86,6 +86,17 @@ fun notDelivered(title: String): String = "Not delivered: \"${shown(title)}\" wa
 /** The notice in both threads when [Delivery.Paused]: [otherTitle] is the other thread of the two. Its button is `Continue`. */
 fun pausedNotice(otherTitle: String): String = "Paused: $CHAIN_LIMIT messages between this thread and \"${shown(otherTitle)}\" without you. Nothing more is delivered until you say so."
 
+/** The sender's card once it was answered, as one quiet line; null while it waits (`asked`). */
+fun askOutcome(state: String, toTitle: String): String? = when (state) {
+  "asked" -> null
+  "sent" -> "Sent once to \"${shown(toTitle)}\"."
+  "denied" -> "Denied: nothing was sent to \"${shown(toTitle)}\"."
+  else -> "Not sent to \"${shown(toTitle)}\": nobody answered."
+}
+
+/** The tip of the link mark of a row, and the lead of Details › Now's line: `Talked to <title>`. */
+fun talkedTo(title: String): String = "Talked to ${shown(title)}"
+
 /** Details › Now, beside `Talked to <title>`: `2 sent, 1 received`. */
 fun talkedCounts(sent: Int, received: Int): String = "${maxOf(sent, 0)} sent, ${maxOf(received, 0)} received"
 

@@ -1010,14 +1010,17 @@ private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: ()
     }.padding(horizontal = 10.dp, vertical = 5.dp),
     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
-    Text(queuedLabel(message), color = j3.ui.shadeColor(j3.ui.J3Palette.soft), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    // A message of another thread's agent says whose it is: it waits here as that thread's, never as the user's.
+    val label = message.from?.let { "From ${it.title}: ${queuedLabel(message)}" } ?: queuedLabel(message)
+    Text(label, color = j3.ui.shadeColor(j3.ui.J3Palette.soft), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     @Composable fun action(label: String, tip: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
       org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { Text(label, color = color, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick)) }
     }
     // While the thread could not be read the row is only shown: what waits may not be what is drawn.
     if (answerable) {
       action("Send now", "Stop the running turn and send this message now", link, onSendNow)
-      action("Edit", "Edit the queued message (⌥↑)", link, onEdit)
+      // Edited, another thread's words would go out as the user's: they can be sent as they are, or removed.
+      if (message.from == null) action("Edit", "Edit the queued message (⌥↑)", link, onEdit)
       action("Remove", "Remove from the queue", dim, onRemove)
     }
   }

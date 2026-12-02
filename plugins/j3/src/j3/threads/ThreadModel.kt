@@ -144,6 +144,11 @@ data class J3Thread(
   val pullAsked: Boolean = false,
   /** A read-only review of this pull request (`Review PR #45`): its head offers `Post comment to PR #45`. Null for any other thread. */
   val reviewOfPull: j3.pulls.PullReview? = null,
+  /**
+   * The threads this one's agent exchanged messages with through j3's tools, the newest first: what Details › Now
+   * and the link mark of the row say. Ids, titles and counts only, never what was said.
+   */
+  val talked: List<Talked> = emptyList(),
 ) {
   /** A read-only review thread: of a thread's changes ([reviewOf]) or of a pull request ([reviewOfPull]). Held to the same rules either way. */
   val isReview: Boolean get() = reviewOf != null || reviewOfPull != null
@@ -152,7 +157,18 @@ data class J3Thread(
   val workDir: String get() = worktreePath ?: projectPath
 }
 
-/** Lines of a file that went with a message: the [path] from the top of the thread's folder, the first and the last line, counted from 1. */
+/** The messages this thread's agent [sent] to the thread [thread], called [title], and [received] from it; [at] is the last of them. */
+@Serializable
+data class Talked(val thread: String, val title: String, val sent: Int = 0, val received: Int = 0, val at: Long = 0)
+
+/** [talked] with one more message to ([sent]) or from the thread [other], called [title], at [at]: that thread first, at most 20 kept. */
+fun talkedWith(talked: List<Talked>, other: String, title: String, sent: Boolean, at: Long): List<Talked> {
+  val was = talked.firstOrNull { it.thread == other } ?: Talked(other, title)
+  val now = was.copy(title = title, sent = was.sent + if (sent) 1 else 0, received = was.received + if (sent) 0 else 1, at = at)
+  return (listOf(now) + talked.filter { it.thread != other }).take(20)
+}
+
+/** Lines of a file that went with a message:the [path] from the top of the thread's folder, the first and the last line, counted from 1. */
 @Serializable
 data class SelectionRef(val path: String, val startLine: Int, val endLine: Int)
 
@@ -324,6 +340,32 @@ sealed interface TranscriptItem {
     /** The folder of the project the thread that answered was of when it answered; null for an offer that does not say. */
     val project: String? = null,
   ) : TranscriptItem
+
+  /**
+   * A message of the agent of another thread, [fromThread], called [fromTitle] and run by [fromAgent], sent with j3's
+   * `send_message` tool. It started a turn of this thread as a message does, and it is not the user's: drawn as its
+   * own card, and handed to the agent under j3's line that says so ([j3.talk.wrapForAgent]).
+   */
+  @Serializable @SerialName("FromThread")
+  data class FromThread(override val key: String, val fromThread: String, val fromTitle: String, val fromAgent: String, val text: String) : TranscriptItem
+
+  /**
+   * The sender's card under `Ask each time`: this thread's agent ([agent]) asks to send [text] to [toThread], called
+   * [toTitle], run by [toAgent], of the project [toProject]. Nothing leaves before the user's answer. [state] says
+   * where it stands: `asked`, `sent` (Send once), `denied` (Deny), or `gone` (nobody answered while the agent waited).
+   */
+  @Serializable @SerialName("TalkAsk")
+  data class TalkAsk(
+    override val key: String, val toThread: String, val toTitle: String, val toAgent: String, val toProject: String, val text: String, val agent: String,
+    val state: String = "asked",
+  ) : TranscriptItem
+
+  /**
+   * Six messages in a row between this thread and [otherThread], called [otherTitle], without the user: nothing more is
+   * delivered between them until the user presses `Continue` ([continued]).
+   */
+  @Serializable @SerialName("TalkPaused")
+  data class TalkPaused(override val key: String, val otherThread: String, val otherTitle: String, val continued: Boolean = false) : TranscriptItem
 
   /**
    * Marks where the conversation was cut back: every item from the one with [fromKey] up to this marker is hidden.

@@ -133,13 +133,14 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
       aside += item
       continue
     }
-    if (item is TranscriptItem.UserMessage) {
+    // A message of another thread's agent starts a turn as the user's does.
+    if (item is TranscriptItem.UserMessage || item is TranscriptItem.FromThread) {
       closeRun()
       // A steered message is part of the turn it went into; that turn's duration is on the message that started it.
-      if (!item.steer) {
+      if (item !is TranscriptItem.UserMessage || !item.steer) {
         closeAside()
         closeTurn()
-        turnSeconds = item.seconds
+        turnSeconds = (item as? TranscriptItem.UserMessage)?.seconds
         turn++
         turnHasWork = false
       }
@@ -185,9 +186,11 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
 
 /**
  * Whether [item] was written into this thread by what another thread did, at whatever moment that was: the offer of
- * an answer, and the line that a piece of this thread was sent on.
+ * an answer, the line that a piece of this thread was sent on, and what j3's messaging tools say.
  */
-fun fromAnotherThread(item: TranscriptItem): Boolean = item is TranscriptItem.AnswerOffer || (item is TranscriptItem.Notice && item.link != null && item.key.startsWith("sent-"))
+fun fromAnotherThread(item: TranscriptItem): Boolean = item is TranscriptItem.AnswerOffer || (item is TranscriptItem.Notice && item.link != null && item.key.startsWith("sent-")) ||
+  // What j3's messaging tools say while a turn runs: the sender's card, a pause, a refusal. They stand after the turn's work.
+  item is TranscriptItem.TalkAsk || item is TranscriptItem.TalkPaused || (item is TranscriptItem.Notice && item.key.startsWith("talk-"))
 
 /** The steps of a plan as the card of a step list draws them: numbered, the first line of each. */
 fun planStepsMarkdown(steps: List<j3.agents.PlanEntry>): String =

@@ -45,8 +45,11 @@ import j3.ui.themeColor
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 
-/** The turn a thread is in: how many of [items] are messages that started one. A steered message went into a turn and starts none. */
-fun turnOf(items: List<TranscriptItem>): Int = items.count { it is TranscriptItem.UserMessage && !it.steer }
+/**
+ * The turn a thread is in: how many of [items] are messages that started one, the user's and those of other threads'
+ * agents. A steered message went into a turn and starts none.
+ */
+fun turnOf(items: List<TranscriptItem>): Int = items.count { (it is TranscriptItem.UserMessage && !it.steer) || it is TranscriptItem.FromThread }
 
 /** The chip at the right end of the info line while the thread is in plan mode. */
 const val PLAN_PILL = "Plan mode · read-only"

@@ -820,6 +820,15 @@ class ChatViewModel(
 
   fun dismissOffer(key: String): Job = scope.launch(Dispatchers.IO) { settleOffer(key, used = false) }
 
+  /** The user's press on the sender's card [key] of j3's messaging tools: `Send once` ([send]) or `Deny`. */
+  fun answerTalk(key: String, send: Boolean): Job = scope.launch(Dispatchers.IO) { talk()?.answerAsk(threadId, key, send) }
+
+  /** `Continue` on the paused notice [key]: the user's word that the two threads may go on. */
+  fun continueTalk(key: String): Job = scope.launch(Dispatchers.IO) { talk()?.continueTalk(threadId, key) }
+
+  /** The app's messaging tools; null where there is no app (a test of the view). */
+  private fun talk(): j3.talk.TalkService? = try { j3.sessions.ThreadSessions.getInstance().talk } catch (_: Exception) { null }
+
   internal fun settleOffer(key: String, used: Boolean): Boolean {
     val said = j3.sessions.settleOfferSaid(store, quotes, threadId, key, used)
     // The card says that its press was not written, until a press is.

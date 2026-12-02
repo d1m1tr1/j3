@@ -22,6 +22,8 @@ private fun searchable(item: TranscriptItem): String? = when (item) {
   is TranscriptItem.Question -> item.message
   // The words of the card, not the answer it holds: that is the other thread's, and is found there.
   is TranscriptItem.AnswerOffer -> j3.sessions.offerOutcome(item) ?: j3.sessions.offerWords(item).let { it.first + it.second }
+  is TranscriptItem.FromThread -> item.text
+  is TranscriptItem.TalkAsk -> item.text
   else -> null
 }
 

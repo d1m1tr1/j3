@@ -523,6 +523,9 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Cut -> CutView(item, model)
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
     is TranscriptItem.AnswerOffer -> AnswerOfferCard(item, onBack = { model.sendAnswerBack(item.key) }, onDismiss = { model.dismissOffer(item.key) }, notSaved = item.key in model.state.collectAsState().value.offersNotSaved)
+    is TranscriptItem.FromThread -> FromThreadCard(item, LocalOpenThread.current)
+    is TranscriptItem.TalkAsk -> TalkAskCard(item, LocalOpenThread.current) { send -> model.answerTalk(item.key, send) }
+    is TranscriptItem.TalkPaused -> TalkPausedNotice(item) { model.continueTalk(item.key) }
   }
 }
 

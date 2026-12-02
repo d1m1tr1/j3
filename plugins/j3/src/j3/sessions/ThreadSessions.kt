@@ -30,6 +30,13 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   private val ending = EndingAgents()
 
+  /** The agents' messaging tools of every thread (plan phase 11 section 7c): the sockets, the counts, the cards. */
+  val talk: j3.talk.TalkService = j3.talk.TalkService(
+    store, j3.J3Paths.home(),
+    agentName = { AgentDefinitions.orMissing(it).name },
+    deliverer = { to, from, text, onDropped -> getOrNull(to)?.deliverFromThread(from, text, onDropped) },
+  )
+
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
   val folders = j3.worktrees.AgentFolders()
 
@@ -49,6 +56,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       keepsNotes = true,
       // The user's standing choice for a limit, as stored at the moment a turn ends; Pause and ask until the settings were read.
       onLimit = { j3.settings.J3SettingsService.getInstance().let { if (it.isLoaded) it.values.value.onLimit else j3.settings.OnLimit.PAUSE } },
+      talk = talk,
     )
   }
 
@@ -91,6 +99,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The app is closing: stop every agent process and make sure nothing that was shown is missing from disk. */
   override fun dispose() {
     closeAll()
+    talk.close()
     store.flushAll()
   }
 
