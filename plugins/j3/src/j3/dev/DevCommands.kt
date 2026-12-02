@@ -255,6 +255,7 @@ internal class DevCommands : ProjectActivity {
           }
           "files" -> files(project)
           "hover" -> hover(project)
+          "pdf-quote" -> pdfQuote(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
           "details" -> details(project)
@@ -2279,6 +2280,70 @@ internal class DevCommands : ProjectActivity {
       withContext(Dispatchers.IO) { temp.toFile().deleteRecursively() }
       LOG.info("j3 dev clone-clean: temp removed=${!Files.exists(temp)} j3-projects exists=${Files.exists(j3.projects.cloneRoot())}")
     }
+  }
+
+  /**
+   * A passage of a PDF quoted into a message (P15E.4, board `Viewers`, 2): `spec.pdf` in the dev repository of a
+   * Replay thread opens in its tab, a passage of page 2 is selected, the menu of the pages is opened on it and drawn to
+   * `dev-frame-pdf-menu.png`, and `Add Selection to Message` runs as a press of its entry does. The line says the
+   * entries of the menu, the block in the thread's box and its head; the window is drawn to `dev-frame-pdf-quote.png`.
+   */
+  private suspend fun pdfQuote(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val file = withContext(Dispatchers.IO) {
+      Files.write(java.nio.file.Path.of(repository, "spec.pdf"), j3.dev.plainPdf(14, "Paste flow"))
+      com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(java.nio.file.Path.of(repository, "spec.pdf"))
+    } ?: return LOG.info("j3 dev pdf-quote: not run: no spec.pdf")
+    // Opened for the thread, as its Files window opens a file: the file is that thread's.
+    file.putUserData(j3.ui.files.OWNER, j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir))
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(file, true).firstOrNull() } as? j3.ui.files.PdfFileEditor
+      ?: return LOG.info("j3 dev pdf-quote: not run: no PDF tab")
+    var panel: j3.ui.files.PdfTabPanel? = null
+    for (i in 0 until 500) {
+      panel = withContext(Dispatchers.EDT) { editor.pdfPanel }
+      if (panel != null) break
+      delay(20)
+    }
+    if (panel == null) return LOG.info("j3 dev pdf-quote: not run: the PDF did not open")
+    withContext(Dispatchers.EDT) { panel.go(1) }
+    delay(1500)
+    val selected = kotlinx.coroutines.CompletableDeferred<Unit>()
+    withContext(Dispatchers.EDT) { panel.pages.selectForDev(1, 0..40) { selected.complete(Unit) } }
+    kotlinx.coroutines.withTimeoutOrNull(10_000) { selected.await() }
+    val passage = withContext(Dispatchers.EDT) { panel.pages.selectedPassage() }
+    // The menu of the pages, as a right click opens it over the passage.
+    withContext(Dispatchers.EDT) {
+      val pages = panel.pages
+      val box = pages.pageBox(1)
+      pages.dispatchEvent(java.awt.event.MouseEvent(pages, java.awt.event.MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(), java.awt.event.InputEvent.BUTTON3_DOWN_MASK, box.x + 120, box.y + 120, 1, true, java.awt.event.MouseEvent.BUTTON3))
+      pages.dispatchEvent(java.awt.event.MouseEvent(pages, java.awt.event.MouseEvent.MOUSE_RELEASED, System.currentTimeMillis(), 0, box.x + 120, box.y + 120, 1, true, java.awt.event.MouseEvent.BUTTON3))
+    }
+    delay(1200)
+    val entries = withContext(Dispatchers.EDT) {
+      val popup = java.awt.Window.getWindows().flatMap { com.intellij.util.ui.UIUtil.uiTraverser(it).filterIsInstance<javax.swing.JPopupMenu>().toList() }.firstOrNull { it.isShowing }
+      val items = popup?.components?.filterIsInstance<javax.swing.JMenuItem>()?.map { "${it.text}${if (it.isEnabled) "" else " (off)"}" }.orEmpty()
+      frame(project, "pdf-menu", quiet = true, logs = false)
+      popup?.let { ImageIO.write(j3.dev.drawnAt(it, it.width, it.height), "png", J3Paths.home().resolve("dev-frame-pdf-menu-items.png").toFile()) }
+      popup?.isVisible = false
+      items
+    }
+    // The entry's press: the action with the pages as its place, as the menu runs it.
+    withContext(Dispatchers.EDT) {
+      val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+      manager.getAction("j3.AddSelectionToMessage")?.let { manager.tryToExecute(it, null, panel.pages, "J3PdfPages", true) }
+    }
+    delay(2000)
+    val box = j3.sessions.ThreadQuotes.shared.of(thread.id).map { "${it.title}: '${it.text}' plain=${it.plain}" }
+    frame(project, "pdf-quote", quiet = true, logs = false)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(file) }
+    LOG.info("j3 dev pdf-quote: menu=$entries passage=${passage?.let { "page ${it.page + 1} '${it.text.replace("\n", "⏎")}'" }} box=${box.map { it.replace("\n", "⏎") }} pictures=dev-frame-pdf-menu.png dev-frame-pdf-menu-items.png dev-frame-pdf-quote.png")
   }
 
   /**

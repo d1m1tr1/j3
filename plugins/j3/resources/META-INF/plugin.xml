@@ -161,12 +161,17 @@
     <action id="j3.Changes.CollapseAll" class="j3.ui.right.CollapseAllChangesAction" text="Collapse All Groups of Changes"
             description="Close every group of changed files in Changes"/>
     <action id="j3.AddSelectionToMessage" class="j3.ui.files.AddSelectionToMessageAction" text="Add Selection to Message"
-            description="Pin the selected lines to the next message of this file's thread">
+            description="Pin the selected lines, or quote the selected passage of a PDF, in the next message of this file's thread">
       <add-to-group group-id="EditorPopupMenu" anchor="after" relative-to-action="j3.CommentForAgent"/>
       <add-to-group group-id="Diff.EditorPopupMenu" anchor="after" relative-to-action="j3.CommentForAgent"/>
       <keyboard-shortcut keymap="$default" first-keystroke="control alt A"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="control alt A" replace-all="true"/>
     </action>
+    <!-- The menu of the pages of a PDF tab, as a read-only text tab has it: Copy, and Add Selection to Message (board Viewers, 2). -->
+    <group id="j3.PdfPopupMenu">
+      <reference ref="$Copy"/>
+      <reference ref="j3.AddSelectionToMessage"/>
+    </group>
     <!-- At the right of the tab row of a file, as the boards draw it: Add file to message, then Tab options. -->
     <group id="j3.FileTab">
       <action id="j3.File.AddToMessage" class="j3.ui.files.AddFileToMessageAction" text="Add file to message"
