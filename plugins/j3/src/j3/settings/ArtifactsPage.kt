@@ -14,10 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -26,6 +24,9 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,13 +94,14 @@ internal fun ArtifactsPageContent(hosts: List<String>, addHost: () -> Unit, remo
       Text(PAGES_FROM, color = text)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         val chip = RoundedCornerShape(8.dp)
-        for (host in hosts) Row(
+        // Keyed by host: a chip that moves into a removed one's place is not taken for it.
+        for (host in hosts) androidx.compose.runtime.key(host) { Row(
           Modifier.border(1.dp, shadeColor(j3.ui.J3Palette.soft), chip).padding(start = 8.dp, end = 4.dp),
           horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(host, color = text, fontSize = 12.sp)
           RemoveHost(host, dim) { removeHost(host) }
-        }
+        } }
         PageButton(ADD_HOST, press = addHost)
       }
       Text(ARTIFACTS_PAGE_NOTE, color = dim, fontSize = 12.sp)
@@ -111,6 +113,8 @@ internal fun ArtifactsPageContent(hosts: List<String>, addHost: () -> Unit, remo
 @Composable
 private fun RemoveHost(host: String, dim: androidx.compose.ui.graphics.Color, remove: () -> Unit) {
   val tip = j3.artifacts.removeHostTip(host)
+  val keys = androidx.compose.runtime.remember { j3.ui.chat.CopyKeys() }
+  val current by androidx.compose.runtime.rememberUpdatedState(remove)
   org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
     Text(
       "×", color = dim, fontSize = 12.sp, lineHeight = 14.sp,
@@ -120,13 +124,15 @@ private fun RemoveHost(host: String, dim: androidx.compose.ui.graphics.Color, re
           role = androidx.compose.ui.semantics.Role.Button
           contentDescription = tip
         }
+        // One focus stop and one key handler: Enter or Space removes once per press, however long it is held.
         .onKeyEvent { event ->
-          val press = event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar
-          if (press && event.type == KeyEventType.KeyDown) remove()
-          press
+          val key = j3.ui.chat.copyKeyName(event.key)
+          if (keys.key(event.type == KeyEventType.KeyDown, key)) current()
+          key != null
         }
+        .onFocusChanged { if (!it.isFocused) keys.letGo() }
         .focusable()
-        .clickable(onClick = remove)
+        .pointerInput(Unit) { detectTapGestures(onTap = { current() }) }
         .padding(horizontal = 2.dp),
     )
   }

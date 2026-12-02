@@ -75,7 +75,9 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       }
       // Made off the UI thread: it reads the conversation, looks at files and, with no thread in front, asks git.
       val spaces by j3.workspaces.WorkspacesService.getInstance().changes.collectAsState()
-      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again, spaces) {
+      // The hosts of pages: a host removed takes its pages out of Details › Artifacts at once.
+      val pageHosts by j3.settings.J3SettingsService.getInstance().values.collectAsState()
+      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again, spaces, pageHosts.artifactHosts) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           model.facts(j3.ui.details.DetailsAsk(state, setup, filter, picked, windowSpace(project)))
         }
