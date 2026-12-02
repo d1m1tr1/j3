@@ -572,6 +572,7 @@ internal fun j3SettingsPages(project: Project, openFile: ((QuickActionsShown) ->
       SettingsPage.WORKTREES -> J3WorktreesConfigurable(project)
       SettingsPage.QUICK_ACTIONS -> J3QuickActionsConfigurable(project, openFile)
       SettingsPage.PERMISSIONS -> J3PermissionsConfigurable(project, openRules)
+      SettingsPage.GIT -> J3GitConfigurable(project.takeIf { !it.isDefault })
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
       SettingsPage.KEYS -> platformPage(page)
       // The platform's page, with the hosts whose pictures load without asking under it.

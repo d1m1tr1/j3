@@ -102,6 +102,8 @@ data class SettingsValues(
   val pluginMarketplace: Boolean = false,
   /** The agent that reviews on a press of Review; null for Automatic: a ready agent other than the thread's own. */
   val reviewerAgent: String? = null,
+  /** Settings › Git and pull requests › Create pull requests as drafts: the sheet's Draft box starts ticked. */
+  val pullDrafts: Boolean = true,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
