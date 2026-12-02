@@ -1,0 +1,93 @@
+package j3.artifacts
+
+import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** Phase 11 §7b (board `ArtifactsMore`): pages and pictures in the Artifacts window, pins, Details and the hosts. */
+class ArtifactsTest {
+  private val hosts = listOf("claude.ai")
+
+  @Test
+  fun `a page is an https link to a host the user allows, at artifact slash id, without its query and fragment`() {
+    assertEquals(listOf("https://claude.ai/artifact/abc"), artifactLinks("see https://claude.ai/artifact/abc?x=1#y", hosts))
+    for (other in listOf("https://claude.ai.evil.example/artifact/a", "https://u@claude.ai/artifact/a", "http://claude.ai/artifact/a", "https://claude.ai/other/a", "https://claude.ai:8443/artifact/a")) {
+      assertEquals(emptyList<String>(), artifactLinks("look $other here", hosts), other)
+    }
+    assertEquals(listOf("https://claude.ai/artifact/abc"), artifactLinks("https://claude.ai/artifact/abc and again https://CLAUDE.ai/artifact/abc.", hosts))
+    val many = (1..300).joinToString(" ") { "https://claude.ai/artifact/a$it" }
+    assertEquals(50, artifactLinks(many, hosts).size)
+    assertEquals(250, moreLinks(many, hosts))
+    assertEquals(0, moreLinks("https://claude.ai/artifact/abc", hosts))
+    assertEquals(emptyList<String>(), artifactLinks("https://claude.ai/artifact/abc", emptyList()))
+  }
+
+  @Test
+  fun `a page link in turns 1 and 4 is one item of turn 4, called by the words of its link, and a picture outside the folder is not listed`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("u1", "go"),
+      TranscriptItem.AgentMessage("a1", "Made [Release checklist](https://claude.ai/artifact/r1). See screens/paste-before.png and /etc/x.png and ../up.png"),
+      TranscriptItem.UserMessage("u2", "more"), TranscriptItem.UserMessage("u3", "more"), TranscriptItem.UserMessage("u4", "more"),
+      TranscriptItem.AgentMessage("a4", "Again https://claude.ai/artifact/r1 and /w/proj/screens/paste-after.png"),
+    )
+    val found = artifactPages(items, hosts)
+    assertEquals(listOf(PageFacts("https://claude.ai/artifact/r1", "Release checklist", 4)), found.pages)
+    assertEquals(0, found.more)
+    assertEquals(listOf("screens/paste-before.png" to 1, "screens/paste-after.png" to 4), picturesOf(items, "/w/proj").map { it.path to it.turn })
+  }
+
+  @Test
+  fun `pinned rows come first in the order they were pinned, then the newest, a tab and the filter's words narrow them`() {
+    val rows = artifactsOf(listOf(ArtifactFacts("t1", "Fix paste into composer",
+      pages = listOf(PageFacts("https://claude.ai/artifact/r1", "Release checklist", 4), PageFacts("https://claude.ai/artifact/d1", "Paste flow diagram", 6)),
+      pictures = listOf(FileFacts("screens/paste-before.png", "", 5), FileFacts("screens/paste-after.png", "", 6)),
+      documents = listOf(FileFacts("docs/paste-flow.md", "Paste flow", 3)),
+    )))
+    val pins = listOf("t1:doc:docs/paste-flow.md", "t1:page:https://claude.ai/artifact/r1")
+    assertEquals(
+      listOf("Paste flow", "Release checklist", "Paste flow diagram", "screens/paste-after.png", "screens/paste-before.png"),
+      artifactRows(rows, null, "", pins).map { it.title },
+    )
+    assertEquals(listOf("Release checklist", "Paste flow diagram"), artifactRows(rows, ArtifactKind.PAGE, "", pins).map { it.title })
+    assertEquals(listOf("Paste flow diagram", "screens/paste-after.png", "screens/paste-before.png", "Paste flow"), artifactRows(rows, null, "PASTE", emptyList()).map { it.title })
+    assertEquals(listOf("Paste flow diagram"), artifactRows(rows, null, "diagram", emptyList()).map { it.title })
+    // A pin of a row that is not there any more pins nothing.
+    assertEquals(5, artifactRows(rows, null, "", listOf("gone:page:x")).size)
+  }
+
+  @Test
+  fun `a page row says its host, a picture row its path, the tabs are all there, each row has the board's menu`() {
+    val rows = artifactsOf(listOf(ArtifactFacts("t1", "Fix paste", pages = listOf(PageFacts("https://claude.ai/artifact/r1", "Release checklist", 4), PageFacts("https://claude.ai/artifact/x", null, 2)),
+      pictures = listOf(FileFacts("screens/a.png", "", 5), FileFacts("screens/gone.png", "", 1, removed = true)))))
+    val page = rows.first { it.kind == ArtifactKind.PAGE }
+    assertEquals(Triple("Release checklist", "claude.ai", "turn 4"), Triple(page.title, page.detail, page.tail))
+    assertEquals("https://claude.ai/artifact/r1", page.link)
+    assertEquals("claude.ai/artifact/x", rows.first { it.link == "https://claude.ai/artifact/x" }.title, "a link with no words goes by its address")
+    val picture = rows.first { it.kind == ArtifactKind.PICTURE && !it.dim }
+    assertEquals(Triple("screens/a.png", "", "screens/a.png"), Triple(picture.title, picture.detail, picture.path))
+    assertEquals("screens/gone.png · removed", rows.first { it.dim }.title)
+    assertEquals(listOf("All", "Pages", "Documents", "Pictures", "Plans", "Results", "Notes"), artifactChips(rows).map { it.label })
+    assertEquals(listOf("Open", "Open the thread", "Pin", "Copy link"), artifactActions(page, pinned = false))
+    assertEquals(listOf("Open", "Open the thread", "Unpin", "Copy link"), artifactActions(page, pinned = true))
+    assertEquals(listOf("Open the thread", "Pin", "Copy Path"), artifactActions(rows.first { it.dim }, pinned = false), "what is gone is not opened")
+  }
+
+  @Test
+  fun `Details lists the three newest of a thread, and the more line names the thread and how many links were left out`() {
+    val rows = artifactsOf(listOf(ArtifactFacts("t1", "Fix paste", pages = listOf(PageFacts("https://claude.ai/artifact/a", "A", 1), PageFacts("https://claude.ai/artifact/b", "B", 6)),
+      pictures = listOf(FileFacts("p.png", "", 6)), documents = listOf(FileFacts("d.md", "D", 4)), moreLinks = 250)))
+    assertEquals(listOf("B", "p.png", "D"), newestArtifacts(rows, 3).map { it.title })
+    assertEquals("and 250 more links in «Fix paste»", moreLine(ArtifactFacts("t1", "Fix paste", moreLinks = 250)))
+    assertEquals(null, moreLine(ArtifactFacts("t1", "Fix paste")))
+    assertEquals("and 1 more link in «Fix paste»", moreLine(ArtifactFacts("t1", "Fix paste", moreLinks = 1)))
+  }
+
+  @Test
+  fun `a host the user adds is a plain host name, kept once, in small letters`() {
+    assertEquals(listOf("claude.ai", "example.com"), withHost(listOf("claude.ai"), " Example.COM "))
+    assertEquals(listOf("claude.ai"), withHost(listOf("claude.ai"), "claude.ai"))
+    for (bad in listOf("", "https://x.com", "x.com/path", "user@x.com", "x..com", ".x.com", "x com", "x.com:443")) assertEquals(listOf("claude.ai"), withHost(listOf("claude.ai"), bad), bad)
+    assertEquals(listOf("claude.ai"), DEFAULT_PAGE_HOSTS)
+  }
+}

@@ -11,7 +11,7 @@ import java.util.Locale
  */
 
 /** The kinds, each with the word of its filter chip, in the chips' order. */
-enum class ArtifactKind(val chip: String) { DOCUMENT("Documents"), PLAN("Plans"), RESULT("Results"), NOTES("Notes") }
+enum class ArtifactKind(val chip: String) { PAGE("Pages"), DOCUMENT("Documents"), PICTURE("Pictures"), PLAN("Plans"), RESULT("Results"), NOTES("Notes") }
 
 /** A thread's notes: how many decisions they hold, how many are open, and the turn they were last written in (0: not known). */
 data class NotesFacts(val decisions: Int, val open: Int, val turn: Int)
@@ -31,6 +31,10 @@ data class ArtifactFacts(
   val tests: List<TestFacts> = emptyList(), val checks: List<CheckFacts> = emptyList(),
   /** The folder the thread worked in when these facts were read; null when that is not said. */
   val folder: String? = null,
+  /** The pages its agent linked to ([artifactPages]), and how many more links were left out. */
+  val pages: List<PageFacts> = emptyList(), val moreLinks: Int = 0,
+  /** The pictures inside its folder ([picturesOf]). */
+  val pictures: List<FileFacts> = emptyList(),
 )
 
 /**
@@ -38,7 +42,12 @@ data class ArtifactFacts(
  * at its right (`turn 2 · approved`); the thread it is of (named on the row where the window shows more than one);
  * the file's [path] where it is a file; [dim] for a file that was removed.
  */
-data class ArtifactRow(val id: String, val kind: ArtifactKind, val mark: String, val title: String, val detail: String, val tail: String, val threadId: String, val threadTitle: String, val turn: Int, val path: String?, val dim: Boolean, val folder: String? = null)
+data class ArtifactRow(
+  val id: String, val kind: ArtifactKind, val mark: String, val title: String, val detail: String, val tail: String, val threadId: String, val threadTitle: String, val turn: Int, val path: String?, val dim: Boolean,
+  val folder: String? = null,
+  /** The address of a page; null for any other row. */
+  val link: String? = null,
+)
 
 /** A filter chip: `All 9`, `Documents 3`. [kind] null is all. */
 data class ArtifactChip(val kind: ArtifactKind?, val label: String, val count: Int)
@@ -74,8 +83,8 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     // The thread's id and a file's path are kept as they are: actions go by them. What is shown is on one line.
     val id = thread.threadId
     val name = line(thread.threadTitle, 120)
-    fun add(key: String, kind: ArtifactKind, mark: String, title: String, detail: String, tail: String, turn: Int, path: String?, dim: Boolean) {
-      if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim, thread.folder)
+    fun add(key: String, kind: ArtifactKind, mark: String, title: String, detail: String, tail: String, turn: Int, path: String?, dim: Boolean, link: String? = null) {
+      if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim, thread.folder, link)
     }
     thread.notes?.takeIf { it.decisions > 0 || it.open > 0 }?.let {
       add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open", turn(it.turn), it.turn, null, false)
@@ -96,6 +105,16 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     }
     for (plan in once(thread.plans)) file(plan, ArtifactKind.PLAN, "plan", "Plan")
     for (document in once(thread.documents)) file(document, ArtifactKind.DOCUMENT, "doc", "Doc")
+    // A page goes by the words of its link, else by its address; under it, its host.
+    for (page in thread.pages.take(PAGE_LINKS_MAX)) {
+      val host = page.url.substringAfter("://").substringBefore('/')
+      add("page:${page.url}", ArtifactKind.PAGE, "Page", line(page.title ?: "").ifEmpty { line(page.url.substringAfter("://")) }, host, turn(page.turn), page.turn, null, false, page.url)
+    }
+    // A picture goes by its path; one that is gone says so, dim.
+    for (picture in once(thread.pictures)) {
+      val path = line(picture.path)
+      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", if (picture.removed) "$path · removed" else path, "", turn(picture.turn), picture.turn, picture.path, picture.removed)
+    }
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
       val words = test.words?.let { line(it, 120) }?.takeIf { it.isNotEmpty() } ?: "${grouped(test.passing)} passing · ${grouped(test.failing)} failing"
       add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, line(test.mark, 12).ifEmpty { "Test" }, words, line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false)
@@ -112,11 +131,11 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
   return out
 }
 
-/** The chips over the rows: `All 9`, then each kind that has rows with its count. */
+/** The chips over the rows (board `ArtifactsMore`): `All 9`, then every kind with its count, also `Notes 0`. */
 fun artifactChips(rows: List<ArtifactRow>): List<ArtifactChip> {
   val counts = IntArray(ArtifactKind.entries.size)
   for (row in rows) counts[row.kind.ordinal]++
-  return listOf(ArtifactChip(null, "All", rows.size)) + ArtifactKind.entries.filter { counts[it.ordinal] > 0 }.map { ArtifactChip(it, it.chip, counts[it.ordinal]) }
+  return listOf(ArtifactChip(null, "All", rows.size)) + ArtifactKind.entries.map { ArtifactChip(it, it.chip, counts[it.ordinal]) }
 }
 
 /** The [chips] as the tabs over the rows: each word with its count beside it. */
@@ -125,10 +144,21 @@ fun artifactTabs(chips: List<ArtifactChip>): List<j3.ui.TabWord> = chips.map { j
 /** The rows a chip leaves; all of them for `All` (null). */
 fun shownArtifacts(rows: List<ArtifactRow>, kind: ArtifactKind?): List<ArtifactRow> = if (kind == null) rows else rows.filter { it.kind == kind }
 
-/** A row's menu. What was removed is not opened; only a plan or a document has a source to open and only a file a path to copy. */
-fun artifactActions(row: ArtifactRow): List<String> = listOfNotNull(
-  "Open".takeIf { !row.dim },
-  "Open Source".takeIf { !row.dim && row.path != null && (row.kind == ArtifactKind.PLAN || row.kind == ArtifactKind.DOCUMENT) },
-  "Show in Thread", "Send to thread…", "Ask another thread…",
-  "Copy Path".takeIf { row.path != null },
-)
+/**
+ * A row's menu. A page's and a picture's as board `ArtifactsMore` draws it: Open, Open the thread, Pin or Unpin
+ * ([pinned]), Copy link (a picture: Copy Path). The others keep theirs, with Pin or Unpin. What was removed is not
+ * opened; only a plan or a document has a source to open and only a file a path to copy.
+ */
+fun artifactActions(row: ArtifactRow, pinned: Boolean = false): List<String> {
+  val pin = if (pinned) "Unpin" else "Pin"
+  return when (row.kind) {
+    ArtifactKind.PAGE -> listOf("Open", "Open the thread", pin, "Copy link")
+    ArtifactKind.PICTURE -> listOfNotNull("Open".takeIf { !row.dim }, "Open the thread", pin, "Copy Path".takeIf { row.path != null })
+    else -> listOfNotNull(
+      "Open".takeIf { !row.dim },
+      "Open Source".takeIf { !row.dim && row.path != null && (row.kind == ArtifactKind.PLAN || row.kind == ArtifactKind.DOCUMENT) },
+      "Show in Thread", pin, "Send to thread…", "Ask another thread…",
+      "Copy Path".takeIf { row.path != null },
+    )
+  }
+}

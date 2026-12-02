@@ -1,0 +1,147 @@
+package j3.artifacts
+
+import j3.git.lineOf
+import j3.threads.TranscriptItem
+import java.net.URI
+
+/*
+ * Phase 11 §7b (board `ArtifactsMore`): pages and pictures join the Artifacts window. A page is a link an agent
+ * wrote to a host the user allows (Settings › Artifacts); j3 fetches nothing, and opens it in the browser only on
+ * the user's press. A picture is a file inside the thread's folder that the agent wrote or named; outside the
+ * folder it is not listed. Nothing here reads a file or the network.
+ */
+
+/** The hosts whose links are pages, until the user says otherwise. */
+val DEFAULT_PAGE_HOSTS: List<String> = listOf("claude.ai")
+
+/** The most page links taken from one thread; the rest are counted ([moreLinks]). */
+const val PAGE_LINKS_MAX = 50
+
+/** A page link of a thread: its address, the words of its link when it had any, and the latest turn it was written in. */
+data class PageFacts(val url: String, val title: String?, val turn: Int)
+
+/** The pages of a thread, at most [PAGE_LINKS_MAX], and how many more links were left out. */
+data class PagesFound(val pages: List<PageFacts>, val more: Int)
+
+private val CANDIDATE = Regex("https?://[^\\s<>()\\[\\]\"'`]+", RegexOption.IGNORE_CASE)
+private val ARTIFACT_PATH = Regex("^/artifact/([A-Za-z0-9_-]{1,200})/?$")
+
+/** The page that the address [raw] is: `https://<host>/artifact/<id>`, with no user part, port, query or fragment; null for anything else. */
+private fun pageOf(raw: String, hosts: Set<String>): String? {
+  val trimmed = raw.trimEnd('.', ',', ';', ':', '!', '?', '*', '_')
+  val uri = try { URI(trimmed) } catch (_: Exception) { return null }
+  if (!uri.scheme.equals("https", ignoreCase = true)) return null
+  if (uri.rawUserInfo != null || uri.port != -1) return null
+  val host = uri.host?.lowercase() ?: return null
+  if (host !in hosts) return null
+  val id = ARTIFACT_PATH.matchEntire(uri.rawPath ?: return null)?.groupValues?.get(1) ?: return null
+  return "https://$host/artifact/$id"
+}
+
+/** Every page of [text], once each, in the order written. */
+private fun allLinks(text: String, hosts: List<String>): List<String> {
+  val allowed = hosts.mapTo(HashSet()) { it.lowercase() }
+  if (allowed.isEmpty()) return emptyList()
+  val out = LinkedHashSet<String>()
+  for (found in CANDIDATE.findAll(text)) pageOf(found.value, allowed)?.let { out += it }
+  return out.toList()
+}
+
+/** The pages [text] links to (the spec's rules: https only, a host exactly one of [hosts], no user part, path `/artifact/<id>`, query and fragment dropped), at most [PAGE_LINKS_MAX]. */
+fun artifactLinks(text: String, hosts: List<String>): List<String> = allLinks(text, hosts).take(PAGE_LINKS_MAX)
+
+/** How many pages of [text] [artifactLinks] left out: for `and 250 more links in «…»`. */
+fun moreLinks(text: String, hosts: List<String>): Int = maxOf(allLinks(text, hosts).size - PAGE_LINKS_MAX, 0)
+
+private val LINK_WORDS = Regex("\\[([^\\]\\n]{1,300})]\\(\\s*<?(https://[^\\s)>]+)")
+
+/** The turn each item stands in, counted from 1 by the user's messages. */
+private fun turns(items: List<TranscriptItem>): List<Int> {
+  var turn = 0
+  return items.map { item ->
+    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    turn
+  }
+}
+
+/** The pages the agent's messages of [items] link to: one per link, with its latest turn and the words of its first link that had any. */
+fun artifactPages(items: List<TranscriptItem>, hosts: List<String>): PagesFound {
+  val allowed = hosts.mapTo(HashSet()) { it.lowercase() }
+  val latest = LinkedHashMap<String, Int>()
+  val words = HashMap<String, String>()
+  for ((item, turn) in items.zip(turns(items))) {
+    if (item !is TranscriptItem.AgentMessage) continue
+    for (url in allLinks(item.text, hosts)) latest[url] = turn
+    for (found in LINK_WORDS.findAll(item.text)) {
+      val url = pageOf(found.groupValues[2], allowed) ?: continue
+      val said = lineOf(found.groupValues[1], 120).trim()
+      if (said.isNotEmpty()) words.putIfAbsent(url, said)
+    }
+  }
+  val pages = latest.entries.take(PAGE_LINKS_MAX).map { (url, turn) -> PageFacts(url, words[url], turn) }
+  return PagesFound(pages, maxOf(latest.size - PAGE_LINKS_MAX, 0))
+}
+
+private val PICTURE = Regex("(?<![\\w/.~-])((?:/|\\.{1,2}/)?[\\w.-]+(?:/[\\w.-]+)*\\.(?:png|jpe?g|gif|webp|svg))(?![\\w/])", RegexOption.IGNORE_CASE)
+private val PICTURE_END = Regex("\\.(?:png|jpe?g|gif|webp|svg)$", RegexOption.IGNORE_CASE)
+
+/** [path] from the top of [folder] when it lies inside it, by its words alone (`..` that leaves it, another folder: null). The disk is not asked. */
+fun insideFolder(path: String, folder: String): String? {
+  val top = try { java.nio.file.Path.of(folder).normalize() } catch (_: Exception) { return null }
+  val given = try { java.nio.file.Path.of(path) } catch (_: Exception) { return null }
+  val resolved = (if (given.isAbsolute) given else top.resolve(given)).normalize()
+  if (!resolved.startsWith(top) || resolved == top) return null
+  return top.relativize(resolved).joinToString("/")
+}
+
+/**
+ * The pictures of [items] inside the thread's [folder]: files the agent's edits wrote and paths its messages name,
+ * one per path with its latest turn, in the order first met. A path outside the folder is not listed.
+ */
+fun picturesOf(items: List<TranscriptItem>, folder: String): List<FileFacts> {
+  val latest = LinkedHashMap<String, Int>()
+  for ((item, turn) in items.zip(turns(items))) {
+    val named = when (item) {
+      is TranscriptItem.AgentMessage -> PICTURE.findAll(item.text).map { it.groupValues[1] }.toList()
+      is TranscriptItem.ToolCall -> if (item.kind == "edit" && !item.interrupted) (listOfNotNull(item.diff?.path) + item.paths).filter { PICTURE_END.containsMatchIn(it) } else emptyList()
+      else -> emptyList()
+    }
+    for (path in named) insideFolder(path, folder)?.let { latest[it] = turn }
+    if (latest.size >= 500) break
+  }
+  return latest.map { (path, turn) -> FileFacts(path, "", turn) }
+}
+
+/**
+ * The rows the window shows: of the tab [filter] (null: all) and whose titles hold [query] (case aside); the
+ * [pinned] ones first, in the order they were pinned, then the rest newest first — the newest thread first, and in
+ * a thread the latest turn first.
+ */
+fun artifactRows(rows: List<ArtifactRow>, filter: ArtifactKind?, query: String, pinned: List<String>): List<ArtifactRow> {
+  val words = query.trim()
+  val kept = rows.filter { (filter == null || it.kind == filter) && (words.isEmpty() || it.title.contains(words, ignoreCase = true)) }
+  val byId = kept.associateBy { it.id }
+  val first = pinned.distinct().mapNotNull { byId[it] }
+  val firstIds = first.mapTo(HashSet()) { it.id }
+  val threadAt = HashMap<String, Int>()
+  for (row in rows) threadAt.putIfAbsent(row.threadId, threadAt.size)
+  val rest = kept.filter { it.id !in firstIds }.sortedWith(compareBy<ArtifactRow>({ threadAt[it.threadId] ?: 0 }, { -it.turn }))
+  return first + rest
+}
+
+/** The [count] newest rows of one thread, the latest turn first: Details › Artifacts. */
+fun newestArtifacts(rows: List<ArtifactRow>, count: Int = 3): List<ArtifactRow> = rows.sortedByDescending { it.turn }.take(count)
+
+/** `and 250 more links in «Fix paste»` for a thread whose links were more than the window takes; null when none were left out. */
+fun moreLine(thread: ArtifactFacts): String? {
+  val more = thread.moreLinks.takeIf { it > 0 } ?: return null
+  val name = lineOf(thread.threadTitle.take(480), 120).ifEmpty { "thread" }
+  return "and ${String.format(java.util.Locale.US, "%,d", more)} more link${if (more == 1) "" else "s"} in «$name»"
+}
+
+/** [hosts] with the host [raw] added: a plain host name, in small letters, kept once. Anything else leaves them as they are. */
+fun withHost(hosts: List<String>, raw: String): List<String> {
+  val host = raw.trim().lowercase()
+  if (!j3.ui.chat.pictureHost(host)) return hosts
+  return if (host in hosts) hosts else hosts + host
+}
