@@ -306,7 +306,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thread = sessions.store.get(threadId)?.takeIf { !Scratch.isScratch(it.projectPath) } ?: return
     val agent = generateAgent(thread) ?: return
     val boxAtPress = right.commitDraftOf(threadId).message
-    val running = j3.ui.right.GenerateView(j3.git.GenerateState.Running(System.currentTimeMillis()), agent.name, selection.paths.size)
+    val running = j3.ui.right.GenerateView(j3.git.GenerateState.Running(System.currentTimeMillis()), agent.name, selection.paths.size, root, selection.paths, boxAtPress = boxAtPress)
     var started = false
     _generates.update { if (it[threadId]?.state is j3.git.GenerateState.Running) it else { started = true; it + (threadId to running) } }
     if (!started) return
@@ -322,17 +322,25 @@ internal class ThreadPanelController(private val project: Project, private val s
         }
       }
       finally {
+        // Kept with the repository and the files it was asked for. The commit area puts it into the box only while it
+        // names those, and the box is blank as at the press ([j3.ui.right.generatedShow]); else it is offered.
         val view = when (val done = outcome) {
-          is j3.ui.right.GenerateOutcome.Put -> {
-            right.draftCommit(threadId, right.commitDraftOf(threadId).copy(message = done.text))
-            j3.ui.right.GenerateView()
-          }
-          is j3.ui.right.GenerateOutcome.Offer -> j3.ui.right.GenerateView(j3.git.GenerateState.Offered(done.text))
-          is j3.ui.right.GenerateOutcome.Failed -> j3.ui.right.GenerateView(j3.git.GenerateState.Failed(done.reason))
+          is j3.ui.right.GenerateOutcome.Put -> running.copy(state = j3.git.GenerateState.Offered(done.text), fill = true)
+          is j3.ui.right.GenerateOutcome.Offer -> running.copy(state = j3.git.GenerateState.Offered(done.text))
+          is j3.ui.right.GenerateOutcome.Failed -> running.copy(state = j3.git.GenerateState.Failed(done.reason))
         }
         _generates.update { if (it[threadId] === running) it + (threadId to view) else it }
       }
     }
+  }
+
+  /** A generated message the commit area found to go into the box: put in one step with the look at the box, else left offered. */
+  fun fillGenerated(threadId: String) {
+    val view = _generates.value[threadId] ?: return
+    val text = (view.state as? j3.git.GenerateState.Offered)?.text ?: return
+    if (!view.fill) return
+    val put = right.putGenerated(threadId, view.boxAtPress, text)
+    _generates.update { if (it[threadId] !== view) it else if (put) it - threadId else it + (threadId to view.copy(fill = false)) }
   }
 
   /** `Use it`: the generated message that is offered takes the box's place, by the user's press. */

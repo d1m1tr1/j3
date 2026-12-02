@@ -82,6 +82,8 @@ internal class ChangesTabActions(
   val generate: (threadId: String, selection: j3.git.CommitSelection, root: String?) -> Unit = { _, _, _ -> },
   /** Puts the generated message that is offered into the box. */
   val useGenerated: (threadId: String) -> Unit = {},
+  /** Puts a generated message into the box when the box is still as it was at the press. */
+  val fillGenerated: (threadId: String) -> Unit = {},
   /** Drops the generated message that is offered, or the reason none came. */
   val dismissGenerated: (threadId: String) -> Unit = {},
   /** Marks a file of a thread as viewed, or takes the mark back. */
@@ -366,8 +368,19 @@ internal class ChangesTab(
   private var commitRoot: String? = null
 
   /** Draws the commit area for [threadId] with what `Generate` shows for it, for the files of [selection] as it is now. */
-  private fun showCommitArea(threadId: String, area: CommitAreaState, draft: CommitDraft) =
-    commitArea.show(area, draft, generates.value[threadId] ?: GenerateView(), selection.paths.size, agentReady(threadId))
+  private fun showCommitArea(threadId: String, area: CommitAreaState, draft: CommitDraft) {
+    val view = generates.value[threadId]
+    val shown = when (generatedShow(view, commitRoot, selection.paths, draft.message)) {
+      GeneratedShow.OFFER, GeneratedShow.FAILED -> view!!
+      GeneratedShow.FILL -> {
+        // Put into the box in one step with a look at it, after this drawing.
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater { actions.fillGenerated(threadId) }
+        GenerateView()
+      }
+      GeneratedShow.NONE -> view?.takeIf { it.state is j3.git.GenerateState.Running } ?: GenerateView()
+    }
+    commitArea.show(area, draft, shown, selection.paths.size, agentReady(threadId))
+  }
 
   /** The branch a push would send from the repository that the commit area names ([pushBranchIn]); null when there is none. */
   private var pushBranch: String? = null

@@ -59,6 +59,17 @@ class RightPanelController(
    * Puts [message], the message of the last commit, into the box of [threadId]: only while Amend is ticked and the
    * box is empty, decided in one step with the writing. Words typed meanwhile stay. Says whether it was put there.
    */
+  /** Puts a generated [message] into the box of [threadId] in one step with the look: only while the box still holds [expected] and that is blank. */
+  fun putGenerated(threadId: String, expected: String, message: String): Boolean {
+    var put = false
+    _commitDrafts.update { all ->
+      val now = all[threadId] ?: CommitDraft()
+      put = now.message == expected && expected.isBlank()
+      if (put) all + (threadId to now.copy(message = message)) else all
+    }
+    return put
+  }
+
   fun fillCommitMessage(threadId: String, message: String): Boolean {
     var filled = false
     _commitDrafts.update { all ->

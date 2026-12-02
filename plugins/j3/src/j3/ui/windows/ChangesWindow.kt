@@ -27,7 +27,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
         setViewed = controller::setViewed,
         openDiff = controller::openDiffTab,
-        generate = { id, selection, root -> controller.generate(id, selection, root) }, useGenerated = controller::useGenerated, dismissGenerated = controller::dismissGenerated,
+        generate = { id, selection, root -> controller.generate(id, selection, root) }, useGenerated = controller::useGenerated, fillGenerated = controller::fillGenerated, dismissGenerated = controller::dismissGenerated,
       ),
       pushes = controller.pushes.states, commits = controller.commits.states, amends = controller.amends, merges = controller.merges.states,
       generates = controller.generates, agentReady = controller::generateReady,

@@ -49,4 +49,39 @@ class GenerateTest {
     assertEquals(listOf("new.txt"), read.text.untracked)
     assertEquals(1, read.text.subjects.size)
   }
+
+  @Test
+  fun `a result is shown only for the repository and files it was asked for, and fills only a box still blank as at the press`() {
+    val offered = GenerateView(j3.git.GenerateState.Offered("fix: a"), root = null, paths = listOf("a.kt"), fill = true, boxAtPress = "")
+    assertEquals(GeneratedShow.FILL, generatedShow(offered, null, listOf("a.kt"), ""))
+    assertEquals(GeneratedShow.OFFER, generatedShow(offered, null, listOf("a.kt"), "typed"))
+    assertEquals(GeneratedShow.NONE, generatedShow(offered, "/other", listOf("a.kt"), ""))
+    assertEquals(GeneratedShow.NONE, generatedShow(offered, null, listOf("a.kt", "b.kt"), ""))
+    assertEquals(GeneratedShow.OFFER, generatedShow(offered.copy(fill = false), null, listOf("a.kt"), ""))
+    assertEquals(GeneratedShow.FAILED, generatedShow(GenerateView(j3.git.GenerateState.Failed("x"), paths = listOf("a.kt")), null, listOf("a.kt"), ""))
+    assertEquals(GeneratedShow.NONE, generatedShow(null, null, emptyList(), ""))
+  }
+
+  @Test
+  fun `a secret in the agent's answer is masked`() = runBlocking {
+    val outcome = generateMessage({ change }, { OneOffAnswer.Said("fix: a\n\nAPI_TOKEN=abcdef1234567890") }, "", { "" })
+    outcome as GenerateOutcome.Put
+    assertTrue("abcdef1234567890" !in outcome.text, outcome.text)
+  }
+
+  @Test
+  fun `a path is the file of its name, not a pattern, and a folder that is not the top of its repository is refused`() = j3.withTempHome { home ->
+    val repo = home.resolve("repo")
+    j3.worktrees.gitRepo(repo)
+    Files.writeString(repo.resolve("a1.txt"), "one\n")
+    Files.writeString(repo.resolve("a[1].txt"), "pattern\n")
+    j3.worktrees.git(repo, "add", "-A")
+    j3.worktrees.git(repo, "commit", "-q", "-m", "two files")
+    Files.writeString(repo.resolve("a1.txt"), "one changed\n")
+    Files.writeString(repo.resolve("a[1].txt"), "pattern changed\n")
+    val read = readChange(repo.toString(), j3.git.CommitSelection(listOf("a[1].txt"), emptyList(), null)) as ChangeRead.Read
+    assertTrue("a1.txt" !in read.text.stat.replace("a[1].txt", ""), read.text.stat)
+    val inner = Files.createDirectories(repo.resolve("sub"))
+    assertTrue(readChange(inner.toString(), j3.git.CommitSelection(listOf("x"), emptyList(), null)) is ChangeRead.Failed)
+  }
 }
