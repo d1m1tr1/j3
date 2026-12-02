@@ -106,4 +106,57 @@ class CssRulesTest {
     val unread = base + ("vite.config.ts" to "const convention = pick()\nexport default { css: { modules: { localsConvention: convention } } }\n")
     assertTrue(click(unread, "a.ts", "s.cardTitle", "cardTitle") is Resolution.Candidates, "a config not read as data: a list, not a guess")
   }
+
+  @Test
+  fun `bound classes - conditions, nested objects, comments, cut and unclosed code are no class`() {
+    val css = ".a {}\n.b {}\n.c {}\n.x {}\n.nested {}\n.card {}\n.active {}\n"
+    val files = mapOf(
+      "a.css" to css,
+      "a.vue" to "<template><p :class=\"x === 'a' ? 'b' : 'c'\"></p><p :class=\"cx({ active: { nested: true } })\"></p>" +
+        "<p :class=\"cx(t(/* ) */ 'x'), 'b')\"></p></template>\n",
+      "b.vue" to "<template><p :class=\"`card" + " ${'$'}{ `".repeat(3_000) + "\"></p></template>\n",
+      "c.tsx" to "const active = 123\nexport const N = () => <div class={{ active: enabled }} />\nexport const M = () => <div className={`x card\n",
+    )
+    assertEquals(Resolution.Nothing, click(files, "a.vue", "=== 'a'", "a"), "a string compared is no class")
+    assertTrue(click(files, "a.vue", "? 'b'", "b") is Resolution.Exact)
+    assertEquals(Resolution.Nothing, click(files, "a.vue", "nested: true", "nested"), "a key of an object inside a class map")
+    assertEquals(Resolution.Nothing, click(files, "a.vue", "*/ 'x'", "x"), "what another function is given, a comment in it")
+    val started = System.nanoTime()
+    j3.code.parserFor("b.vue")!!.parse(files.getValue("b.vue"), "b.vue")
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 2_000, "unclosed templates nested thousands deep")
+    assertTrue(click(files, "c.tsx", "{ active: enabled }", "active") is Resolution.Exact && (click(files, "c.tsx", "{ active: enabled }", "active") as Resolution.Exact).target.relative == "a.css",
+               "the class map's key, not the constant of its name")
+    assertEquals(Resolution.Nothing, click(files, "c.tsx", "x card\n", "card"), "a template literal never closed names nothing")
+  }
+
+  @Test
+  fun `a component's styles - a scoped name twice is a list, and no number of style blocks hides one`() {
+    val files = mapOf(
+      "a.vue" to "<template><div class=\"card\"></div></template>\n" + "<style></style>\n".repeat(17) +
+        "<style scoped lang=\"scss\">.card{} .a{} .a{} .b{@extend .a;}</style>\n",
+      "g.css" to ".card {}\n",
+    )
+    assertTrue(click(files, "a.vue", "@extend .a", "a") is Resolution.Candidates, "two of one name in one scoped block")
+    assertTrue(click(files, "a.vue", "class=\"card\"", "card") is Resolution.Candidates, "the scoped one beside the global one")
+  }
+
+  @Test
+  fun `a CSS module's convention - only a literal that ends the value, only the nearest config above, all of it read`() {
+    val module = mapOf("p/b/x.module.css" to ".card-title {}\n.cardTitle {}\n", "p/b/a.ts" to "import s from './x.module.css'\ns.cardTitle\n")
+    assertTrue(click(module + ("p/a/vite.config.ts" to "export default { css: { modules: { localsConvention: 'asIs' } } }\n"), "p/b/a.ts", "s.cardTitle", "cardTitle") is Resolution.Candidates,
+               "another package's config is not this one's")
+    val kebab = mapOf("x.module.css" to ".card-title {}\n", "a.ts" to "import s from './x.module.css'\ns.cardTitle\n")
+    for (config in listOf("{ localsConvention: 'camelCase' + suffix }", "{ \"localsConvention\": chooseConvention() }", "/*" + " ".repeat(200_001) + "*/ { localsConvention: 'asIs' }")) {
+      assertTrue(click(kebab + ("vite.config.ts" to config), "a.ts", "s.cardTitle", "cardTitle") !is Resolution.Exact, "not read as data: $config".take(80))
+    }
+  }
+
+  @Test
+  fun `a CSS module's class is found where it is used by its camelCase name`() {
+    val files = mapOf("x.module.css" to ".card-title {}\n", "a.ts" to "import s from './x.module.css'\ns.cardTitle\n")
+    val view = indexOfTexts("/p", files) { parserFor(it) }
+    val decl = view.file("x.module.css")!!.decls.single { it.name == "card-title" }
+    val found = j3.code.usages(listOf(view), j3.code.Target("/p", "x.module.css", decl))
+    assertEquals(1, found.certain)
+  }
 }

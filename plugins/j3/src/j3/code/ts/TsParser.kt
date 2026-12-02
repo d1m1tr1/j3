@@ -6,6 +6,7 @@ import j3.code.Import
 import j3.code.Lang
 import j3.code.LanguageParser
 import j3.code.Lines
+import j3.code.MARKUP_USE
 import j3.code.SymbolKind
 import j3.code.Tok
 import j3.code.TokKind
@@ -1421,9 +1422,12 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       if ((m[i] == MARK_IN_TAG || m[i] == MARK_ATTR) && (w(i) == "className" || w(i) == "class") && i + 2 < n &&
           t[i + 1].kind == TokKind.PUNCT && text[t[i + 1].start] == '=' && t[i + 2].kind == TokKind.PUNCT && text[t[i + 2].start] == '{') {
         val open = t[i + 2].start
+        // An expression cut off by the cap or never closed names nothing.
         val close = codeClose(text, open, minOf(text.length, open + EXPRESSION_MAX))
-        expressionClasses(text, open + 1, close, out)
-        markup = true
+        if (close >= 0) {
+          expressionClasses(text, open + 1, close, out)
+          markup = true
+        }
       }
       val override = overrides[i]
       if (override != null) {
@@ -1465,7 +1469,12 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       if (kw(i - 1, "break") || kw(i - 1, "continue")) continue
       out += Use(word, tok.start, null, false)
     }
-    if (markup) out.sortBy { it.start }
+    if (markup) {
+      out.sortBy { it.start }
+      // A class map's key (`{ active: on }`) read as markup is no name of the code at that place.
+      val classes = out.filter { it.labels == MARKUP_USE }.mapTo(HashSet()) { it.start }
+      out.removeAll { it.labels != MARKUP_USE && it.start in classes }
+    }
     return out
   }
 

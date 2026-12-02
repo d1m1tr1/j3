@@ -165,6 +165,8 @@ fun usages(
   val folds = foldsCase(lang, decl.kind)
   val names = HashSet<String>()
   names += decl.name
+  // A CSS module's class is used under its camelCase name too (`styles.cardTitle` for `.card-title`).
+  if (lang == Lang.CSS && decl.kind == SymbolKind.TYPE && j3.code.css.CssRules.cssModule(wanted.relative)) names += cssCamel(decl.name)
   var partial = false
   if (!local && !memberOfType(decl)) partial = !otherNames(seen, lang, names, folds)
   // A Go import is met by its package's own name where that is not the last part of its path: every plain name of the file is asked.
@@ -205,6 +207,8 @@ fun usages(
  * not. The steps are those of [resolve]: the file's own scopes, the language's rules, and where the rules say
  * nothing, every declaration of that name.
  */
+private fun cssCamel(name: String): String = name.replace(Regex("[-_]([a-z0-9])")) { it.groupValues[1].uppercase() }
+
 /** The languages whose files name a stylesheet's classes and ids (markup, JSX, a CSS module's `styles.name`). */
 private val MARKUP_HOLDERS = setOf(Lang.TS, Lang.JS, Lang.HTML, Lang.CSS)
 

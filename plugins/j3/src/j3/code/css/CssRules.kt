@@ -43,7 +43,7 @@ object CssRules : CrossFile {
    * convention other than as plain data makes the answer a list.
    */
   fun moduleClass(view: IndexView, file: String, symbols: FileSymbols, name: String): ModuleClasses {
-    val convention = convention(view)
+    val convention = convention(view, file)
     val spellings = LinkedHashSet<String>()
     spellings += name
     if (convention != AS_IS) {
@@ -59,17 +59,30 @@ object CssRules : CrossFile {
   private const val UNREAD = "?"
   private val CAMEL = Regex("[A-Z]")
   private val CONFIGS = listOf("vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "webpack.config.js", "webpack.config.ts", "webpack.config.cjs")
-  private val CONVENTION = Regex("""(?:exportLocalsConvention|localsConvention)\s*:\s*(?:(['"])([\w-]+)\1)?""")
+  private val KEY = Regex("""['"]?(?:exportLocalsConvention|localsConvention)['"]?\s*:""")
+  private val LITERAL = Regex("""\s*(['"])([\w-]+)\1\s*(?=[,}\n;]|$)""")
+  private const val CONFIG_MAX = 200_000
 
-  /** What the bundler's config says of a CSS module's names: [AS_IS], another convention, [UNREAD], or null when no config says. */
-  private fun convention(view: IndexView): String? {
+  /**
+   * What the bundler's config nearest above the CSS module [file] says of its names: [AS_IS], another convention,
+   * [UNREAD] (a value that is not a plain literal, a config that could not be read whole), or null when none says.
+   */
+  private fun convention(view: IndexView, file: String): String? {
+    val folder = file.substringBeforeLast('/', "")
+    var nearest: String? = null
+    for (config in CONFIGS) for (path in view.find(config)) {
+      val home = path.substringBeforeLast('/', "")
+      val above = home.isEmpty() || folder == home || folder.startsWith("$home/")
+      if (above && (nearest == null || home.length > nearest.substringBeforeLast('/', "").length)) nearest = path
+    }
+    val path = nearest ?: return null
+    val text = view.read(path) ?: return UNREAD
+    if (text.length > CONFIG_MAX) return UNREAD
     val said = LinkedHashSet<String>()
-    for (config in CONFIGS) for (path in view.find(config).take(8)) {
-      val text = view.read(path)?.take(200_000) ?: continue
-      for (match in CONVENTION.findAll(text)) {
-        val value = match.groups[2]?.value ?: return UNREAD
-        said += if (value == "asIs" || value == "as-is") AS_IS else value
-      }
+    for (key in KEY.findAll(text)) {
+      val literal = LITERAL.matchAt(text, key.range.last + 1) ?: return UNREAD
+      val value = literal.groups[2]!!.value
+      said += if (value == "asIs" || value == "as-is") AS_IS else value
     }
     return when (said.size) {
       0 -> null

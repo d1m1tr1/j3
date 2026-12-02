@@ -1,5 +1,6 @@
 package j3.code.css
 
+import j3.code.COMPONENT_SCOPED
 import j3.code.Decl
 import j3.code.FileSymbols
 import j3.code.Lang
@@ -22,9 +23,10 @@ object MarkupParser : LanguageParser {
     val headings = ArrayList<Decl>()
     var broken = false
     val svelte = fileName.lowercase().endsWith(".svelte")
-    for ((from, to, flags) in styles.take(STYLES_MAX).map { Triple(it[0], it[1], it[2]) }) {
-      // The block alone, at its own offsets: everything around it blanked out, its lines kept.
-      val masked = CharArray(text.length) { if (it in from until to || text[it] == '\n') text[it] else ' ' }
+    // The blocks of one dialect and one scope together, at their own offsets: everything around them blanked out, lines kept.
+    for ((flags, blocks) in styles.groupBy { it[2] }) {
+      val masked = CharArray(text.length) { if (text[it] == '\n') '\n' else ' ' }
+      for (block in blocks) for (at in block[0] until block[1]) masked[at] = text[at]
       val dialect = when (flags and LANG_MASK) { LANG_SCSS -> "style.scss"; LANG_LESS -> "style.less"; else -> "style.css" }
       val sheet = CssParser.parse(String(masked), dialect)
       broken = broken || sheet.broken
@@ -86,36 +88,52 @@ private fun word(text: String, start: Int, k: Int, role: SymbolKind, out: Mutabl
   }
 }
 
-private const val STYLES_MAX = 16
 private const val SCOPED = 4
 private const val LANG_MASK = 3
 private const val LANG_SCSS = 1
 private const val LANG_LESS = 2
 
 /** [Decl.type] of what a component's own `<style>` declares: that component's, not the document's. */
-internal const val CSS_SCOPED = "scoped"
+internal const val CSS_SCOPED = COMPONENT_SCOPED
 
 /** The helpers that make a class string of their arguments (`cx('a', { b: on })`): what other functions are given is not a class. */
 private val CLASS_HELPERS = setOf("cx", "clsx", "classnames", "classNames", "cn", "twMerge", "twJoin")
 
 private const val EXPRESSION_STEPS = 20_000
 
+/** Where the string or template literal whose quote is at [at] closes; -1 when it does not before [to]. */
 private fun stringClose(text: String, at: Int, to: Int): Int {
   val quote = text[at]
   var k = at + 1
   while (k < to && text[k] != quote) k += if (text[k] == '\\') 2 else 1
-  return minOf(k, to)
+  return if (k < to) k else -1
 }
 
-/** Where the bracket at [at] closes, strings and template literals passed over; [to] when it does not before it. */
+/** Where a comment that starts at [at] ends, or -1 when none starts there. */
+private fun commentEnd(text: String, at: Int, to: Int): Int {
+  if (at + 1 >= to || text[at] != '/') return -1
+  return when (text[at + 1]) {
+    '/' -> text.indexOf('\n', at).let { if (it < 0 || it > to) to else it }
+    '*' -> text.indexOf("*/", at + 2).let { if (it < 0 || it + 2 > to) to else it + 2 }
+    else -> -1
+  }
+}
+
+/** Where the bracket at [at] closes, strings, template literals and comments passed over; -1 when it does not before [to]. */
 internal fun codeClose(text: String, at: Int, to: Int): Int {
   var depth = 0
   var k = at
   while (k < to) {
-    val c = text[k]
-    when (c) {
+    val comment = commentEnd(text, k, to)
+    if (comment >= 0) {
+      k = comment
+      continue
+    }
+    when (text[k]) {
       '\'', '"', '`' -> {
-        k = stringClose(text, k, to) + 1
+        val end = stringClose(text, k, to)
+        if (end < 0) return -1
+        k = end + 1
         continue
       }
       '{', '[', '(' -> depth++
@@ -123,20 +141,34 @@ internal fun codeClose(text: String, at: Int, to: Int): Int {
     }
     k++
   }
-  return to
+  return -1
 }
+
+private const val NESTING_MAX = 8
+private val COMPARISONS = listOf("===", "!==", "==", "!=")
 
 /**
  * The class names an expression of code between [from] and [to] writes in plain letters, as markup uses: the words of
  * its strings and of its template literals' plain parts (a word against `${…}` is completed by code, so none), and
- * the keys of its objects (`{ active: on }`). What a call of anything but a class helper is given is passed over.
+ * the keys of a class map (`{ active: on }`). Not class names: what a call of anything but a class helper is given, a
+ * string compared (`x === 'a'`), an object's values and what an object inside a class map holds. Code cut off or never
+ * closed names nothing past where it breaks.
  */
-internal fun expressionClasses(text: String, from: Int, to: Int, out: MutableList<Use>) {
+internal fun expressionClasses(text: String, from: Int, to: Int, out: MutableList<Use>, nesting: Int = 0) {
+  if (nesting > NESTING_MAX) return
+  // What each open bracket is: an object, and whether a class map ('{' of the expression, an array or a helper's call), and whether after its colon.
+  class Open(val object_: Boolean, val classes: Boolean) { var value = false }
+  val open = ArrayList<Open>()
+  fun classesHere(): Boolean = open.isEmpty() || (open.last().classes && !open.last().value)
   var k = from
   var last = ' '
   var steps = 0
-  val objects = ArrayList<Boolean>()
   while (k < to && steps++ < EXPRESSION_STEPS) {
+    val comment = commentEnd(text, k, to)
+    if (comment >= 0) {
+      k = comment
+      continue
+    }
     val c = text[k]
     when {
       c.isWhitespace() -> {
@@ -145,7 +177,13 @@ internal fun expressionClasses(text: String, from: Int, to: Int, out: MutableLis
       }
       c == '\'' || c == '"' -> {
         val end = stringClose(text, k, to)
-        markupWords(text, k + 1, end, SymbolKind.TYPE, out, templates = false)
+        if (end < 0) return
+        var after = end + 1
+        while (after < to && text[after].isWhitespace()) after++
+        var before = k - 1
+        while (before >= from && text[before].isWhitespace()) before--
+        val compared = COMPARISONS.any { text.startsWith(it, after) } || COMPARISONS.any { op -> before - op.length + 1 >= from && text.startsWith(op, before - op.length + 1) }
+        if (classesHere() && !compared) markupWords(text, k + 1, end, SymbolKind.TYPE, out, templates = false)
         k = end + 1
       }
       c == '`' -> {
@@ -158,15 +196,17 @@ internal fun expressionClasses(text: String, from: Int, to: Int, out: MutableLis
           }
           if (text[j] == '$' && j + 1 < to && text[j + 1] == '{') {
             val close = codeClose(text, j + 1, to)
-            plainPart(text, part, j, out, before = part > k + 1, after = true)
-            expressionClasses(text, j + 2, close, out)
+            if (close < 0) return
+            if (classesHere()) plainPart(text, part, j, out, before = part > k + 1, after = true)
+            expressionClasses(text, j + 2, close, out, nesting + 1)
             j = close + 1
             part = j
             continue
           }
           j++
         }
-        plainPart(text, part, minOf(j, to), out, before = part > k + 1, after = false)
+        if (j >= to) return
+        if (classesHere()) plainPart(text, part, j, out, before = part > k + 1, after = false)
         k = j + 1
       }
       c.isLetter() || c == '_' || c == '$' -> {
@@ -175,36 +215,47 @@ internal fun expressionClasses(text: String, from: Int, to: Int, out: MutableLis
         val word = text.substring(k, j)
         var next = j
         while (next < to && text[next].isWhitespace()) next++
-        when {
-          next < to && text[next] == '(' -> {
-            // A class helper's arguments are read on; any other call's are not.
-            if (word in CLASS_HELPERS && (k == from || text[k - 1] != '.')) {
-              objects += false
-              k = next + 1
-              last = '('
-              continue
-            }
-            k = codeClose(text, next, to) + 1
-            last = ')'
+        if (next < to && text[next] == '(') {
+          // A class helper's arguments are read on; any other call's are not.
+          if (word in CLASS_HELPERS && (k == from || text[k - 1] != '.')) {
+            open += Open(object_ = false, classes = classesHere())
+            k = next + 1
+            last = '('
             continue
           }
-          next < to && text[next] == ':' && objects.lastOrNull() == true && (last == '{' || last == ',') ->
-            markupWords(text, k, j, SymbolKind.TYPE, out, templates = false)
+          val close = codeClose(text, next, to)
+          if (close < 0) return
+          k = close + 1
+          last = ')'
+          continue
+        }
+        val top = open.lastOrNull()
+        if (next < to && text[next] == ':' && top != null && top.object_ && top.classes && !top.value && (last == '{' || last == ',')) {
+          markupWords(text, k, j, SymbolKind.TYPE, out, templates = false)
         }
         k = j
         last = 'a'
         continue
       }
       c == '{' -> {
-        objects += true
+        // An object inside a class map's value, or inside another object, is no class map.
+        open += Open(object_ = true, classes = classesHere())
         k++
       }
       c == '[' || c == '(' -> {
-        objects += false
+        open += Open(object_ = false, classes = classesHere())
         k++
       }
       c == '}' || c == ']' || c == ')' -> {
-        if (objects.isNotEmpty()) objects.removeAt(objects.size - 1)
+        if (open.isNotEmpty()) open.removeAt(open.size - 1)
+        k++
+      }
+      c == ':' -> {
+        open.lastOrNull()?.let { if (it.object_) it.value = true }
+        k++
+      }
+      c == ',' -> {
+        open.lastOrNull()?.let { it.value = false }
         k++
       }
       else -> k++

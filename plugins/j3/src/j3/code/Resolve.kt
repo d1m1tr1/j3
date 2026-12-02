@@ -93,6 +93,8 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
   // A stylesheet's names of the file level are the document's: every declaration of that name counts, the rules list them.
   if (best != null && best.scope == null && (symbols.lang == Lang.CSS || symbols.lang == Lang.HTML)) return null
+  // A component's own style names are its file's, of which there may be several: the rules list them.
+  if (best != null && best.type == COMPONENT_SCOPED && symbols.lang == Lang.HTML) return null
   // In Rust a name of the file level is its module's, which may be an inline module that sees nothing of the file around it: the rules say.
   if (best != null && best.scope == null && symbols.lang == Lang.RUST) return null
   // Two items of one name in one block stand under build conditions: either may be meant, the rules list both.
@@ -105,6 +107,9 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
 
 /** [Use.labels] of a class or id that markup names (`class="card"`, `className="card"`): the stylesheets' rules answer it. */
 const val MARKUP_USE = "markup"
+
+/** [Decl.type] of a name a component's own `<style>` declares (Vue's `scoped`, every Svelte `<style>`): its file's alone. */
+const val COMPONENT_SCOPED = "scoped"
 
 /** [Decl.owner] of a target that is a file itself (an `@import`'s), at its start: [relocate] keeps it as it is. */
 const val FILE_TARGET = "\u0000file"
