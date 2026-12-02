@@ -341,7 +341,7 @@ internal class FilesTab(
     val only = root
     val show = showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL
     // A place of several repositories reads each by itself: Changed is read once each of them was.
-    val changesRead = only == null || thread?.sinceStart != null || thread?.repoChanges?.all { it.changes != null } == true
+    val changesRead = only == null || thread?.sinceStart != null || thread?.repoChanges?.all { it.changes != null || it.notRead } == true
     val listedEnded = listed != null
     val changed = show == FilesShow.CHANGED && listedEnded && only != null && shows.contains(FilesShow.CHANGED)
     val ended = listedEnded && (!changed || changesRead)

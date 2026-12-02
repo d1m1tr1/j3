@@ -2124,7 +2124,9 @@ class ThreadSession(
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
       // j3's own answers apply a mode the agent has no word for: the agent is put in its asking mode, and j3 answers.
       val asking = modeIdsNow()[PermissionMode.SUPERVISED].takeIf { agent.learnsModes && mode in j3.agents.J3_ANSWERED_MODES }
-      val agentMode = modeIdsNow()[mode] ?: asking ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
+      // For Auto-accept edits its asking mode first: its own mode of that name lets edits through unasked, also outside
+      // the thread's folder, which j3's answers refuse. Full access lets everything through either way.
+      val agentMode = (if (mode == PermissionMode.AUTO_ACCEPT_EDITS) asking else null) ?: modeIdsNow()[mode] ?: asking ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
         // This agent has no mode of its own for it: there is nothing to tell, and nothing it could refuse.
         modeTold = ModeTold(mode, taken = true, revision = revision)
         true

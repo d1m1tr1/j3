@@ -142,7 +142,8 @@ val WORKTREE_CHOICES: List<Choice<Boolean?>> = listOf(
  */
 fun withAgent(defaults: NewThreadDefaults, agentId: String?, modes: List<PermissionMode>?): NewThreadDefaults {
   if (agentId == defaults.agentId) return defaults
-  val mode = defaults.permissionMode.takeIf { modes == null || it in modes } ?: PermissionMode.SUPERVISED
+  // The mode stays as the user chose it: a new thread of an agent without it starts as [j3.ui.chat.newThreadDefaults] says.
+  val mode = defaults.permissionMode
   // An agent without a plan mode cannot start in one.
   val plan = defaults.startInPlan && (modes == null || PermissionMode.PLAN in modes)
   return defaults.copy(agentId = agentId, modelId = null, effortId = null, permissionMode = mode, startInPlan = plan)

@@ -81,11 +81,12 @@ class SettingsPagesTest {
   }
 
   @Test
-  fun `another agent takes no model or effort along, and a mode it does not have gives Supervised`() {
+  fun `another agent takes no model or effort along, and the mode stays as chosen`() {
     val defaults = NewThreadDefaults("claude", "opus", "high", PermissionMode.FULL_ACCESS, true)
     assertEquals(defaults, withAgent(defaults, "claude", listOf(PermissionMode.SUPERVISED)))
     assertEquals(
-      NewThreadDefaults("codex", null, null, PermissionMode.SUPERVISED, true), withAgent(defaults, "codex", listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO)),
+      // Codex (P15D): the choice stays; a new thread resolves a mode the agent lacks when it is made.
+      NewThreadDefaults("codex", null, null, PermissionMode.FULL_ACCESS, true), withAgent(defaults, "codex", listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO)),
     )
     assertEquals(NewThreadDefaults(null, null, null, PermissionMode.FULL_ACCESS, true), withAgent(defaults, null, null))
     assertEquals(listOf(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS), modeChoices(listOf(PermissionMode.SUPERVISED), PermissionMode.FULL_ACCESS).map { it.value })

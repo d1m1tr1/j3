@@ -14,7 +14,7 @@ class SettingsCatalogTest {
     assertEquals(
       listOf(
         "Settings › Agents",
-        "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Permissions", "Settings › Agents › Works in", "Settings › Agents › Start in",
+        "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Mode", "Settings › Agents › Works in", "Settings › Agents › Start in",
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
@@ -51,7 +51,8 @@ class SettingsCatalogTest {
     // As the pages show the defaults.
     assertEquals("As the last thread", value("Agent and model", SettingsPage.AGENTS))
     assertEquals("The agent's own", value("Effort", SettingsPage.AGENTS))
-    assertEquals("Supervised", value("Permissions", SettingsPage.AGENTS))
+    // Auto by default (P15D), and the setting is Mode, as the board names it.
+    assertEquals("Auto", value("Mode", SettingsPage.AGENTS))
     assertEquals("As the last thread of the project", value("Works in", SettingsPage.AGENTS))
     assertEquals("Normal mode", value("Start in", SettingsPage.AGENTS))
     assertEquals("Pause and ask", value("When a limit is reached", SettingsPage.AGENTS))
@@ -74,7 +75,7 @@ class SettingsCatalogTest {
     assertEquals("Replay · m-1", value("Agent and model", SettingsPage.AGENTS, stored))
     assertEquals("Replay", value("Agent and model", SettingsPage.AGENTS, stored.copy(defaults = stored.defaults.copy(modelId = null))))
     assertEquals("high", value("Effort", SettingsPage.AGENTS, stored))
-    assertEquals("Auto", value("Permissions", SettingsPage.AGENTS, stored))
+    assertEquals("Auto", value("Mode", SettingsPage.AGENTS, stored))
     assertEquals("New worktree", value("Works in", SettingsPage.AGENTS, stored))
     assertEquals("Plan mode", value("Start in", SettingsPage.AGENTS, stored))
     assertEquals("Resume at reset", value("When a limit is reached", SettingsPage.AGENTS, stored.copy(onLimit = OnLimit.RESUME_AT_RESET)))
