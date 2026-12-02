@@ -1503,7 +1503,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       if (quote != '\'' && quote != '"') continue
       val label = when {
         kw(k - 1, "from") || (kw(k - 1, "import") && !dot(k - 2)) -> TS_MODULE_PATH
-        p(k - 1, '(') && p(k + 1, ')') && kw(k - 2, "import") -> TS_MODULE_PATH
+        p(k - 1, '(') && p(k + 1, ')') && kw(k - 2, "import") && !dot(k - 3) -> TS_MODULE_PATH
         p(k - 1, '(') && p(k + 1, ')') && kw(k - 2, "require") && !dot(k - 3) -> TS_REQUIRED_PATH
         else -> continue
       }

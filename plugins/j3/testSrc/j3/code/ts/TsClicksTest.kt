@@ -188,6 +188,16 @@ class TsClicksTest {
   }
 
   @Test
+  fun `a module's path is never a local name, and a method called import names no module`() {
+    val files = TS_SHOP + ("src/odd.ts" to "const lodash = 1\nimport 'lodash'\nconst loader = { import(p: string) {} }\nloader.import('./repo')\n")
+    val view = indexOfTexts(TS_ROOT, files, parserOf)
+    val text = files.getValue("src/odd.ts")
+    fun at(at: String, on: String) = resolve(listOf(view), "src/odd.ts", TsParser.parse(text, "src/odd.ts"), offsetOf(text, at, on), TsRules, IndexLimits())
+    assertEquals(Resolution.Outside("lodash"), at("import 'lodash'", "lodash"))
+    assertTrue(at("loader.import('./repo')", "repo") !is Resolution.Exact, "a method's argument is no module")
+  }
+
+  @Test
   fun `the generated file and node_modules are not in the index`() {
     assertTrue("src/gen.ts" !in shop.paths())
     assertTrue(shop.paths().none { it.startsWith("node_modules/") })

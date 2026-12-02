@@ -70,6 +70,8 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (use.member) return null
   // A class or id that markup names is a stylesheet's, never a name of the file's code.
   if (use.labels == MARKUP_USE) return null
+  // A module's path names a file, never a name of the file's code.
+  if (use.labels == j3.code.ts.TS_MODULE_PATH || use.labels == j3.code.ts.TS_REQUIRED_PATH) return null
   if (symbols.lang == Lang.RUST && use.labels == RUST_MACRO_CALL) return null
   var best: Decl? = null
   var ofFile = 0
@@ -280,6 +282,14 @@ fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Targ
     .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) && (!byLabels || it.labels == was.labels) }
     .filter { was.scope == null || it.head == was.head }
   // A stylesheet's block or a component's `<style>` holds its names, not a function: its head and labels tell it.
+  // Of a stylesheet's names alike in several blocks, the one of the same rank, while their number is unchanged; else none can be told.
+  if (was.scope != null && old != null && byLabels) {
+    val alike = { symbols: FileSymbols -> symbols.decls.filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && it.scope != null && it.labels == was.labels && it.head == was.head } }
+    val before = alike(old)
+    val rank = before.indexOfFirst { it.start == was.start }
+    if (rank < 0 || before.size != found.size) return null
+    return Target(target.root, target.relative, found.sortedBy { it.start }[rank])
+  }
   if (was.scope != null && old != null && !byLabels) {
     val home = enclosing(old, was)
     found = found.filter { candidate ->

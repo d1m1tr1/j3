@@ -214,4 +214,22 @@ class CssRulesTest {
       assertEquals(target.decl, relocate(target, symbols, symbols)?.decl, "$on found again")
     }
   }
+
+  @Test
+  fun `a block's variable is not taken for another block's of the same line`() {
+    val d = "$"
+    val old = ".a {\n  ${d}pad: 2px;\n}\n.b {\n  ${d}pad: 2px;\n}\n"
+    val parser = parserFor("x.scss")!!
+    val was = parser.parse(old, "x.scss")
+    val first = was.decls.first { it.name == "${d}pad" }
+    val target = j3.code.Target("/p", "x.scss", first)
+    // `.a`'s is gone: which of the two is left cannot be told, so it is not found again.
+    val gone = parser.parse(".b {\n  ${d}pad: 2px;\n}\n", "x.scss")
+    assertEquals(null, relocate(target, gone, was))
+    // Both still there, moved down: the first is still the first.
+    val moved = parser.parse("// x\n\n" + old, "x.scss")
+    assertEquals(moved.decls.filter { it.name == "${d}pad" }[0], relocate(target, moved, was)?.decl)
+    val second = j3.code.Target("/p", "x.scss", was.decls.filter { it.name == "${d}pad" }[1])
+    assertEquals(moved.decls.filter { it.name == "${d}pad" }[1], relocate(second, moved, was)?.decl)
+  }
 }
