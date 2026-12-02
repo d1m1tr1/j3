@@ -424,7 +424,24 @@ class ChangesTabStateTest {
     assertEquals("No uncommitted changes in j3.", emptyChangesWords(ChangeScope.UNCOMMITTED, "j3", null))
     assertEquals("No changes in j3 in this turn.", emptyChangesWords(ChangeScope.THIS_TURN, "j3", null))
     assertEquals("No changes in j3 against main.", emptyChangesWords(ChangeScope.BRANCH, "j3", "main"))
-    // The name is cut and kept to one line, as Files keeps it.
-    assertEquals(noChangesIn("a\nb"), emptyChangesWords(ChangeScope.SINCE_START, "a\nb", null))
+    // The name is kept to one line and cut, as Files keeps it.
+    assertEquals("No changes in a b.", emptyChangesWords(ChangeScope.SINCE_START, "a\nb", null))
+    assertEquals("No changes in ${"x".repeat(80)}.", emptyChangesWords(ChangeScope.SINCE_START, "x".repeat(500), null))
+    assertEquals("No changes in j3 against a b.", emptyChangesWords(ChangeScope.BRANCH, "j3", "a\nb"))
+    // Codex on e150f2beac: no name says no name, and no base is the base branch.
+    assertEquals("No changes.", emptyChangesWords(ChangeScope.SINCE_START, " ", null))
+    assertEquals("No uncommitted changes.", emptyChangesWords(ChangeScope.UNCOMMITTED, "", null))
+    assertEquals("No changes in this turn.", emptyChangesWords(ChangeScope.THIS_TURN, "", null))
+    assertEquals("No changes in j3 against the base branch.", emptyChangesWords(ChangeScope.BRANCH, "j3", " "))
+  }
+
+  @Test
+  fun `the filter's words are for changes it leaves out, and an empty read says the empty words`() {
+    // Codex on e150f2beac: with the filter on and nothing changed at all, the list says what an empty read says.
+    val filter = TurnFilter("t1", 2, setOf("a.md"))
+    assertEquals("No changes in j3.", filteredNote(filter, listedEmpty = true, anyChange = false, note = "No changes in j3."))
+    assertEquals(filterEmpty(filter), filteredNote(filter, listedEmpty = true, anyChange = true, note = null))
+    assertEquals("note", filteredNote(filter, listedEmpty = false, anyChange = true, note = "note"))
+    assertEquals("note", filteredNote(null, listedEmpty = true, anyChange = true, note = "note"))
   }
 }

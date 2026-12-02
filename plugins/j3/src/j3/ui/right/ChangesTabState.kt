@@ -169,12 +169,13 @@ fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: Strin
  * turn.`, `No changes in j3 against main.`
  */
 fun emptyChangesWords(scope: ChangeScope, project: String, base: String?): String {
-  val plain = noChangesIn(project)
+  val name = j3.git.lineOf(project.take(400), 80).trim()
+  val inProject = if (name.isEmpty()) "" else " in $name"
   return when (scope) {
-    ChangeScope.SINCE_START -> plain
-    ChangeScope.UNCOMMITTED -> plain.replaceFirst("No changes in ", "No uncommitted changes in ")
-    ChangeScope.THIS_TURN -> plain.removeSuffix(".") + " in this turn."
-    ChangeScope.BRANCH -> plain.removeSuffix(".") + " against " + j3.git.lineOf((base ?: "the base branch").take(400), 80) + "."
+    ChangeScope.SINCE_START -> "No changes$inProject."
+    ChangeScope.UNCOMMITTED -> "No uncommitted changes$inProject."
+    ChangeScope.THIS_TURN -> "No changes$inProject in this turn."
+    ChangeScope.BRANCH -> "No changes$inProject against " + (base?.let { j3.git.lineOf(it.take(400), 80).trim() }?.ifEmpty { null } ?: "the base branch") + "."
   }
 }
 
@@ -353,3 +354,10 @@ fun filterFor(filter: TurnFilter?, threadId: String?): TurnFilter? = filter?.tak
 fun filterEmpty(filter: TurnFilter): String =
   if (filter.paths.size == 1) "The document of turn ${filter.turn} is not among these changes."
   else "None of the ${filter.paths.size} documents of turn ${filter.turn} is among these changes."
+
+/**
+ * The line above the list with the [filter] on: the filter's words when it leaves out every change ([listedEmpty]
+ * while there is [anyChange]); else the [note], so that an empty read says the empty words of its scope.
+ */
+fun filteredNote(filter: TurnFilter?, listedEmpty: Boolean, anyChange: Boolean, note: String?): String? =
+  if (filter != null && listedEmpty && anyChange) filterEmpty(filter) else note

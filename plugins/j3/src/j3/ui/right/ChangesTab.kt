@@ -1028,7 +1028,8 @@ internal class ChangesTab(
       val all = filteredTotal(unfiltered.size, changes.notListed, changes.unnamed, j3.changes.repoFileCount(now.others))
       showSummary(filteredSummary(ownFiles + beside, all, counted), busy)
     }
-    val said = if (turn != null && ownFiles.isEmpty() && besideOfTurn.isEmpty() && !state.problem) filterEmpty(turn) else state.note
+    val anyChange = unfiltered.isNotEmpty() || now.others.any { !it.changes?.files.isNullOrEmpty() }
+    val said = if (state.problem) state.note else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), anyChange, state.note)
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
@@ -1101,7 +1102,7 @@ internal class ChangesTab(
     // With the filter on: the documents of the turn alone, in whichever repository they are.
     val listed = filter?.let { filterRepoChanges(several, now.folder, it.paths) } ?: several
     if (filter != null && anyRead) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole), busy || !read)
-    val said = filter?.takeIf { listed.isEmpty() }?.let { filterEmpty(it) } ?: state.note
+    val said = filteredNote(filter, listed.isEmpty(), files.isNotEmpty(), state.note)
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = UIUtil.getContextHelpForeground()
