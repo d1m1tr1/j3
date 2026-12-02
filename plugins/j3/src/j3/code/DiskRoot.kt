@@ -399,7 +399,8 @@ fun refreshWith(
     val parser = parserOf(path)
     val stamp = stamps[path]
     if (text != null && parser != null && stamp != null && !longLine(text, limits.maxLine) && !generatedByHead(text)) {
-      val fresh = FileEntry(path, stamp, parser.parse(text, path))
+      // A file that reads empty is taken as half-written (an agent truncates before it writes): its names stay a while (ruling 9).
+      val fresh = FileEntry(path, stamp, parser.parse(text, path).let { if (text.isBlank()) it.copy(broken = true) else it })
       if (!fresh.symbols.broken) seen[path] = now
       parsed += mergeBroken(old?.entry(path), fresh, now, seen[path])
     }
