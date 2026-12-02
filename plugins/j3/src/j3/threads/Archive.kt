@@ -11,6 +11,15 @@ import j3.git.lineOf
 /** Whether a thread in [state], archived at [archivedAt] or not (null), can be archived: settled and not archived. */
 fun canArchive(state: ThreadState, archivedAt: Long?): Boolean = state == ThreadState.SETTLED && archivedAt == null
 
+/** Whether [thread] can be archived: settled and not archived. */
+fun canArchive(thread: J3Thread): Boolean = canArchive(thread.state, thread.archivedAt)
+
+/**
+ * Archives the thread [threadId] ([archive]) or restores it, decided on the thread as it is at the write, as
+ * settling is. Returns the thread when it is now as asked; null when it is gone or was left as it was.
+ */
+fun archiveInStore(store: ThreadStore, threadId: String, archive: Boolean, now: Long): J3Thread? = store.setArchived(threadId, archive, now)
+
 /** What a press of `Archive` or `Restore` writes to the thread. */
 sealed interface ArchiveStep {
   /** The thread's new `archivedAt` and state. */
@@ -69,6 +78,9 @@ fun <T> listed(threads: List<T>, archivedAt: (T) -> Long?): List<T> = threads.fi
 
 /** How many of [threads] are archived, for [archivedLink]. */
 fun <T> archivedCount(threads: List<T>, archivedAt: (T) -> Long?): Int = threads.count { archivedAt(it) != null }
+
+/** The list's bar when a thread link names an archived thread: no tab opens for it. */
+fun archivedOpenNotice(title: String): String = "\"${lineOf(title.take(480), 120)}\" is archived: restore it from Archived to open it."
 
 /** The list's bar when a thread was not archived because it is no longer settled. */
 fun notArchivedNotice(title: String): String = "\"${lineOf(title.take(480), 120)}\" was not archived: it is working again."

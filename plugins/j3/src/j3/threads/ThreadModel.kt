@@ -133,6 +133,11 @@ data class J3Thread(
   val label: String? = null,
   /** For a review thread: the thread it reviews, as it was at the press of Review. Null for any other thread. */
   val reviewOf: j3.review.ReviewOf? = null,
+  /**
+   * When the user archived the thread; null when it is not archived. Only a settled thread is archived, and only by
+   * hand: it leaves the list and the searches, and nothing of it is deleted. A thread that works again is not archived.
+   */
+  val archivedAt: Long? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

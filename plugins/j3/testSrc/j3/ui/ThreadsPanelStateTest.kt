@@ -4,6 +4,8 @@ import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.toList
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -75,6 +77,168 @@ class ThreadsPanelStateTest {
     // A project is not a section by default: the done threads of every project are together.
     assertEquals(listOf("Working", "Settled"), threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.WORKING), thread("D", "/x/beta", ThreadState.SETTLED)), now).groups.map { it.title })
     assertEquals(setOf(SETTLED_ID), INITIALLY_COLLAPSED)
+  }
+
+  @Test
+  fun `an archived thread is in no section, and the link under Settled counts what is archived`() {
+    val archived = thread("Z", "/x/alpha", ThreadState.SETTLED).copy(archivedAt = 5)
+    val state = threadsPanelState(listOf(thread("D", "/x/beta", ThreadState.SETTLED), archived), now, archived = 14)
+    assertEquals(listOf(listOf("D")), state.groups.map { group -> group.rows.map { it.threadId } })
+    assertEquals("Archived · 14", state.archivedLink)
+    assertEquals(null, threadsPanelState(listOf(thread("D", "/x/beta", ThreadState.SETTLED)), now).archivedLink)
+    // Only archived threads: no section, and the link still leads to them.
+    val only = threadsPanelState(listOf(archived), now, archived = 1)
+    assertEquals(emptyList<ThreadGroup>(), only.groups)
+    assertEquals("Archived · 1", only.archivedLink)
+    // Searching the list finds no archived thread.
+    assertEquals(emptyList<ThreadGroup>(), only.search("Title Z").groups)
+  }
+
+  @Test
+  fun `Codex on 921dc87710 - Back wins over a list still being read, and the list is read off the caller's thread`() = kotlinx.coroutines.runBlocking {
+    val shown = ArchivedShown()
+    val changes = kotlinx.coroutines.flow.MutableStateFlow<Any?>(0L)
+    val reading = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val readOn = java.util.concurrent.atomic.AtomicReference<String>()
+    val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+      archivedFeed(shown.asks, changes, kotlinx.coroutines.Dispatchers.IO) { all ->
+        readOn.set(Thread.currentThread().name)
+        if (!reading.isCompleted) { reading.complete(Unit); kotlinx.coroutines.runBlocking { release.await() } }
+        ArchivedList("Archived · 1", emptyList(), false, all, null)
+      }.collect { (ask, list) -> shown.publish(ask, list) }
+    }
+    shown.ask(true)
+    kotlinx.coroutines.withTimeout(5_000) { reading.await() }
+    // Back, while that list is read: the read that ends after it is not shown.
+    shown.ask(null)
+    release.complete(Unit)
+    kotlinx.coroutines.delay(300)
+    assertEquals(null, shown.shown.value)
+    shown.ask(false)
+    kotlinx.coroutines.withTimeout(5_000) { while (shown.shown.value?.all != false) kotlinx.coroutines.delay(10) }
+    assertTrue(readOn.get().contains("DefaultDispatcher"), readOn.get())
+    job.cancel()
+  }
+
+  @Test
+  fun `Codex on 0234ea7769 - a list read for an earlier ask is never shown, however late it comes`() {
+    val shown = ArchivedShown()
+    val list = ArchivedList("Archived · 1", emptyList(), false, true, null)
+    shown.ask(true)
+    val first = shown.asks.value!!
+    // It was read; Back comes before it is put up.
+    shown.ask(null)
+    assertEquals(false, shown.publish(first, list))
+    assertEquals(null, shown.shown.value)
+    shown.ask(false)
+    assertEquals(false, shown.publish(first, list), "an older ask of the same kind")
+    assertEquals(true, shown.publish(shown.asks.value!!, list))
+    assertEquals(list, shown.shown.value)
+    shown.ask(null)
+    assertEquals(null, shown.shown.value)
+  }
+
+  @Test
+  fun `Codex on 0234ea7769 - the list is read again when what it shows changes, not with every streamed word`() = kotlinx.coroutines.runBlocking {
+    val revisions = kotlinx.coroutines.flow.flow { for (i in 0 until 100) emit(i.toLong()) }
+    var facts = "a"
+    val seen = archivedChanges(revisions) { facts.also { if (it == "a") facts = "a" } }.toList(ArrayList<Any?>())
+    assertEquals(1, seen.size)
+    var n = 0
+    val changing = archivedChanges(revisions) { if (n++ < 50) "a" else "b" }.toList(ArrayList<Any?>())
+    assertEquals(listOf<Any?>("a", "b"), changing)
+  }
+
+  @Test
+  fun `Codex on 3a60df175c - the list is read again for a deletion, the hour and the thread in front`() {
+    val a = thread("a", "/x/alpha", ThreadState.SETTLED).copy(archivedAt = 5)
+    val b = thread("b", "/x/beta", ThreadState.IDLE)
+    val hour = 3_600_000L
+    val base = archivedFacts(listOf(a, b), { false }, null, "b", now)
+    assertEquals(base, archivedFacts(listOf(a, b), { false }, null, "b", now + 60_000 - now % 60_000), "a minute later, within the hour")
+    assertTrue(base != archivedFacts(listOf(a, b), { it == "a" }, null, "b", now), "a deletion begun")
+    assertTrue(base != archivedFacts(listOf(a, b), { false }, null, "b", now + hour), "the ages may say something else")
+    // The thread in front that is being deleted is no thread in front.
+    assertEquals(archivedFacts(listOf(a, b), { it == "b" }, null, null, now), archivedFacts(listOf(a, b), { it == "b" }, null, "b", now))
+    // A thread that is not archived and not in front changes nothing.
+    assertEquals(base, archivedFacts(listOf(a, b.copy(title = "streaming")), { false }, null, "b", now))
+  }
+
+  @Test
+  fun `Codex on 3a60df175c - a fault in reading the facts or the list stops nothing after it`() = kotlinx.coroutines.runBlocking {
+    var n = 0
+    val facts = archivedChanges(kotlinx.coroutines.flow.flowOf(1, 2, 3)) { if (++n == 2) throw SecurityException("no") else n }.toList(ArrayList<Any?>())
+    assertEquals(listOf<Any?>(1, 3), facts)
+    val shown = ArchivedShown()
+    val changes = kotlinx.coroutines.flow.MutableStateFlow<Any?>(0)
+    var reads = 0
+    val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+      archivedFeed(shown.asks, changes, kotlinx.coroutines.Dispatchers.IO) { all ->
+        if (++reads == 1) throw java.io.UncheckedIOException(java.io.IOException("disk"))
+        ArchivedList("Archived · 1", emptyList(), false, all, null)
+      }.collect { (ask, list) -> shown.publish(ask, list) }
+    }
+    shown.ask(true)
+    kotlinx.coroutines.delay(300)
+    assertEquals(null, shown.shown.value)
+    changes.value = 1
+    kotlinx.coroutines.withTimeout(5_000) { while (shown.shown.value == null) kotlinx.coroutines.delay(10) }
+    job.cancel()
+  }
+
+  @Test
+  fun `the archived list keeps the board's one line only where it fits`() {
+    // The board draws it 400 wide; the Threads window starts at about 260: there the choice and the buttons go under the words.
+    assertTrue(archivedOnOneLine(400))
+    assertTrue(archivedOnOneLine(360))
+    assertEquals(false, archivedOnOneLine(359))
+    assertEquals(false, archivedOnOneLine(259))
+  }
+
+  @Test
+  fun `how long ago a thread was archived, in the board's words`() {
+    val day = 86_400_000L
+    val utc = java.time.ZoneOffset.UTC
+    assertEquals("today", archivedAgo(now - 1_000, now, utc))
+    assertEquals("today", archivedAgo(now - day + 1, now, utc))
+    assertEquals("1d ago", archivedAgo(now - day, now, utc))
+    assertEquals("3d ago", archivedAgo(now - 3 * day, now, utc))
+    assertEquals("13d ago", archivedAgo(now - 13 * day, now, utc))
+    assertEquals("2w ago", archivedAgo(now - 14 * day, now, utc))
+    assertEquals("8w ago", archivedAgo(now - 59 * day, now, utc))
+    // Two months and more: the day, as the palette says it.
+    assertEquals(j3.palette.ago(now - 60 * day, now, utc), archivedAgo(now - 60 * day, now, utc))
+    // A clock that went back: today.
+    assertEquals("today", archivedAgo(now + 5_000, now, utc))
+  }
+
+  @Test
+  fun `the archived list - newest first, this project or all, its title and its empty words`() {
+    fun archived(id: String, project: String, at: Long) = thread(id, project, ThreadState.SETTLED).copy(archivedAt = at)
+    val threads = listOf(archived("a", "/x/alpha", now - 1_000), archived("b", "/x/beta/", now - 3_000), archived("c", "/x/alpha/", now - 2_000), thread("d", "/x/alpha", ThreadState.SETTLED))
+    val all = archivedList(threads, thisProject = "/x/alpha", all = true, now = now)
+    assertEquals(listOf("a", "c", "b"), all.rows.map { it.id })
+    assertEquals("Archived · 3", all.title)
+    assertEquals(listOf("alpha", "alpha", "beta"), all.rows.map { it.project })
+    assertEquals(listOf("today", "today", "today"), all.rows.map { it.ago })
+    assertTrue(all.scopes)
+    assertEquals(null, all.empty)
+    val mine = archivedList(threads, thisProject = "/x/alpha", all = false, now = now)
+    assertEquals(listOf("a", "c"), mine.rows.map { it.id })
+    assertEquals("Archived · 2", mine.title)
+    // No project in front: all of them, and no choice to make.
+    val none = archivedList(threads, thisProject = null, all = false, now = now)
+    assertEquals(3, none.rows.size)
+    assertEquals(false, none.scopes)
+    val empty = archivedList(listOf(thread("d", "/x/alpha", ThreadState.SETTLED)), thisProject = "/x/alpha", all = true, now = now)
+    assertEquals("Archived", empty.title)
+    assertEquals("Nothing is archived.", empty.empty)
+    assertEquals(false, empty.scopes)
+    val otherOnly = archivedList(listOf(archived("b", "/x/beta", now)), thisProject = "/x/alpha", all = false, now = now)
+    assertEquals("Archived", otherOnly.title)
+    assertEquals("Nothing of this project is archived.", otherOnly.empty)
+    assertTrue(otherOnly.scopes)
   }
 
   @Test

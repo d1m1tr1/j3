@@ -12,6 +12,10 @@ import j3.threads.TurnOutcome
 import j3.usage.duration
 import j3.usage.isLimited
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val SCRATCH = "Scratch"
 
@@ -332,6 +336,8 @@ data class ThreadsPanelState(
   val doing: Map<String, String> = emptyMap(),
   /** The filter by label or by unread is on: a list without rows says so, and is not the page of a j3 without threads. */
   val filtered: Boolean = false,
+  /** The link under Settled to the archived list: `Archived · 14`; null with nothing archived. */
+  val archivedLink: String? = null,
 ) {
   /**
    * The rows whose title or project contains [query], whatever the case; groups left without rows are dropped.
@@ -692,13 +698,17 @@ fun needsUser(thread: J3Thread, status: ThreadStatus): Boolean =
  * the done threads are under their project's folder name, threads without a project last.
  */
 fun threadsPanelState(
-  threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null,
+  given: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null,
   waiting: Map<String, Waiting> = emptyMap(), byProject: Boolean = false,
   /** Why the clean-up keeps the worktree of a settled thread, by the id of the thread. */
   kept: Map<String, String> = emptyMap(),
   /** What each thread that works or waits does at this moment: see [threadNow]. */
   doing: Map<String, ThreadNow> = emptyMap(),
+  /** How many threads are archived where the list looks: the link under Settled says it ([j3.threads.archivedLink]). */
+  archived: Int = 0,
 ): ThreadsPanelState {
+  // An archived thread is in no section: the sections are built from the rest.
+  val threads = j3.threads.listed(given) { it.archivedAt }
   // Asked once per thread and not once per use: the answer comes from the file system.
   val scratchIds = threads.filter { Scratch.isScratch(it.projectPath) }.map { it.id }.toSet()
   fun project(thread: J3Thread) =
@@ -796,7 +806,157 @@ fun threadsPanelState(
     needing.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
   ).joinToString(" · ")
   val said = doing.mapNotNull { (id, now) -> waitingLine(now, nowMs, short = true)?.text?.let { id to it } }.toMap()
-  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size, said)
+  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size, said, archivedLink = j3.threads.archivedLink(archived))
+}
+
+/**
+ * The archived list, opened by the link under Settled in place of the thread list: its [title] (`Archived · 3`,
+ * `Archived` with no row), its [rows], newest archived first, whether it offers `All projects` / `This project`
+ * ([scopes]: only with a project in front and something archived), and the words of a list without rows ([empty]).
+ */
+data class ArchivedList(val title: String, val rows: List<j3.threads.ArchivedRow>, val scopes: Boolean, val all: Boolean, val empty: String?)
+
+/**
+ * How long ago a thread archived at [thenMs] was archived, at [nowMs], as the board says it: `today` within a day
+ * (and for a clock that went back), `3d ago` within two weeks, `2w ago` within two months, then the day (`12 Oct`).
+ */
+fun archivedAgo(thenMs: Long, nowMs: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+  val days = (nowMs - thenMs).coerceAtLeast(0) / 86_400_000L
+  return when {
+    days < 1 -> "today"
+    days < 14 -> "${days}d ago"
+    days < 60 -> "${days / 7}w ago"
+    else -> j3.palette.ago(thenMs, nowMs, zone)
+  }
+}
+
+/**
+ * Whether the archived list, [widthDp] wide, is drawn as the board draws it, 400 wide: each row's words and buttons
+ * on one line, and the head with its choice. Narrower, the choice and the buttons go under the words.
+ */
+fun archivedOnOneLine(widthDp: Int): Boolean = widthDp >= ARCHIVED_ONE_LINE_DP
+
+private const val ARCHIVED_ONE_LINE_DP = 360
+
+/** An ask for the archived list: [all] projects or this one, and its [number]: the list shown is that of the last ask. */
+data class ArchivedAsk(val all: Boolean, val number: Long)
+
+/**
+ * The archived list that is shown, and the asks for it. A list read for an ask that is not the last one, a Back
+ * pressed meanwhile among them, is never shown however late its reading ends: the ask and the showing are one step.
+ */
+class ArchivedShown {
+  private var number = 0L
+  private val _asks = kotlinx.coroutines.flow.MutableStateFlow<ArchivedAsk?>(null)
+  private val _shown = kotlinx.coroutines.flow.MutableStateFlow<ArchivedList?>(null)
+
+  /** The last ask; null while the list is closed. */
+  val asks: kotlinx.coroutines.flow.StateFlow<ArchivedAsk?> = _asks
+
+  /** The list on show; null while it is closed or not read yet. */
+  val shown: kotlinx.coroutines.flow.StateFlow<ArchivedList?> = _shown
+
+  /** Opens the list ([all]: of every project) or closes it (null): closed at once. */
+  @Synchronized
+  fun ask(all: Boolean?) {
+    number++
+    _asks.value = all?.let { ArchivedAsk(it, number) }
+    if (all == null) _shown.value = null
+  }
+
+  /** Shows [list], read for [ask], if that is still the last ask. Says whether it is shown. */
+  @Synchronized
+  fun publish(ask: ArchivedAsk, list: ArchivedList): Boolean {
+    if (_asks.value != ask) return false
+    _shown.value = list
+    return true
+  }
+}
+
+/**
+ * The archived list for each ask of [asks], read again with each of [changes], on [on] by [read], which asks the
+ * file system. A read under way is given up for a newer ask or change. Each list goes with the ask it was read for:
+ * [ArchivedShown.publish] shows it only for the last ask.
+ */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+fun archivedFeed(
+  asks: kotlinx.coroutines.flow.Flow<ArchivedAsk?>, changes: kotlinx.coroutines.flow.Flow<Any?>, on: kotlinx.coroutines.CoroutineDispatcher, read: (all: Boolean) -> ArchivedList,
+): kotlinx.coroutines.flow.Flow<Pair<ArchivedAsk, ArchivedList>> =
+  kotlinx.coroutines.flow.combine(asks, changes) { ask, _ -> ask }
+    .mapLatest { ask ->
+      ask?.let {
+        try {
+          it to kotlinx.coroutines.withContext(on) { read(it.all) }
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        }
+        catch (_: Exception) {
+          // A list that could not be read is not shown; the next ask or change reads it again.
+          null
+        }
+      }
+    }
+    .filterNotNull()
+
+/**
+ * What the archived list is read again for: [facts] (what it shows depends on) at each of [revisions], only when
+ * they changed. A thread that streams changes the store many times a second and the list not at all.
+ */
+fun archivedChanges(revisions: kotlinx.coroutines.flow.Flow<Any?>, facts: () -> Any?): kotlinx.coroutines.flow.Flow<Any?> =
+  revisions.map {
+    try {
+      Read(facts())
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      // Not read this time: the next revision asks again.
+      null
+    }
+  }.filterNotNull().map { it.facts }.distinctUntilChanged()
+
+private class Read(val facts: Any?)
+
+/**
+ * What the archived list shows depends on, compared as it is in memory: the archived threads among [threads] (with
+ * whether each is being deleted, [deleting]), the project picked in the switcher ([picked]), the project of the
+ * thread in front ([front]) unless it is being deleted, and the hour of [nowMs], for the ages the rows say.
+ */
+fun archivedFacts(threads: List<J3Thread>, deleting: (String) -> Boolean, picked: String?, front: String?, nowMs: Long): Any =
+  listOf(
+    threads.filter { it.archivedAt != null }.map { listOf(it.id, it.title, it.projectPath, it.archivedAt, deleting(it.id)) },
+    picked,
+    threads.firstOrNull { it.id == front && !deleting(it.id) }?.projectPath,
+    nowMs / 3_600_000L,
+  )
+
+/** What a list of archived threads of only this project says when that project has none. */
+const val ARCHIVED_NONE_HERE = "Nothing of this project is archived."
+
+/**
+ * The archived list of [threads]: those of [thisProject] (a project's path, or [SCRATCH_PROJECT]), or of every
+ * project with [all] or with no project in front. Asks the file system about the threads' folders.
+ */
+fun archivedList(threads: List<J3Thread>, thisProject: String?, all: Boolean, now: Long): ArchivedList {
+  val facts = threads.filter { it.archivedAt != null }.map { j3.threads.ArchiveFacts(it.id, it.title, projectKey(it), it.archivedAt) }
+  val scratch = facts.filter { it.projectPath == SCRATCH_PROJECT }.mapTo(HashSet()) { it.id }
+  val wide = all || thisProject == null
+  val rows = j3.threads.archivedRows(facts, if (wide) null else thisProject!!.trimEnd('/').ifEmpty { "/" }, now, { then, at -> archivedAgo(then, at) })
+    // The folder of a thread with no project names nothing the user knows.
+    .map { row -> if (row.id in scratch) row.copy(project = NO_PROJECT) else row }
+  return ArchivedList(
+    title = if (rows.isEmpty()) "Archived" else "Archived · ${rows.size}",
+    rows = rows,
+    scopes = thisProject != null && facts.isNotEmpty(),
+    all = wide,
+    empty = when {
+      facts.isEmpty() -> j3.threads.ARCHIVED_EMPTY
+      rows.isEmpty() -> ARCHIVED_NONE_HERE
+      else -> null
+    },
+  )
 }
 
 /**

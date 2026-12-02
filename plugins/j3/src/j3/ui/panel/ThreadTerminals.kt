@@ -116,6 +116,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   fun select(threadId: String, id: Int) = book.select(threadId, id)
   fun close(threadId: String, id: Int) = book.close(threadId, id)
 
+  /** Ends every terminal of [threadId]: it was archived. */
+  fun closeThread(threadId: String) = book.closeThread(threadId)
+
   /** Every owner with a terminal, in the order each first opened one. */
   fun owners(): List<String> = book.threads().toList()
 

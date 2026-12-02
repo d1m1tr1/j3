@@ -70,6 +70,32 @@ class ArchiveTest {
   }
 
   @Test
+  fun `archiveInStore - archived, left, restored, gone`() = j3.withTempHome {
+    val store = ThreadStore()
+    val settled = store.create("/w/j3", "replay", null, "Settled").id
+    store.update(settled) { it.copy(state = ThreadState.SETTLED) }
+    val idle = store.create("/w/j3", "replay", null, "Idle").id
+    assertTrue(canArchive(store.get(settled)!!))
+    assertFalse(canArchive(store.get(idle)!!))
+    assertEquals(100L, archiveInStore(store, settled, archive = true, now = 100)?.archivedAt)
+    assertFalse(canArchive(store.get(settled)!!), "archived already")
+    // A thread that began a turn between the look and the write: null, and it is as it was.
+    val before = store.get(idle)
+    assertNull(archiveInStore(store, idle, archive = true, now = 100))
+    assertEquals(before, store.get(idle))
+    val restored = archiveInStore(store, settled, archive = false, now = 200)
+    assertEquals(null, restored?.archivedAt)
+    assertEquals(ThreadState.SETTLED, restored?.state)
+    assertNull(archiveInStore(store, "gone", archive = true, now = 1))
+  }
+
+  @Test
+  fun `Codex on 921dc87710 - a link to an archived thread opens no tab and says why`() {
+    assertEquals("\"Routes spike\" is archived: restore it from Archived to open it.", archivedOpenNotice("Routes spike"))
+    assertEquals("\"a b\" is archived: restore it from Archived to open it.", archivedOpenNotice("a\nb"))
+  }
+
+  @Test
   fun `Codex on 1692c11 - a clock that fails in any way loses no row`() {
     val rows = archivedRows(listOf(facts("a", 1), facts("b", 2)), null, 5, { _, _ -> throw java.io.IOException("clock") })
     assertEquals(listOf(ArchivedRow("b", "Thread b", "j3", ""), ArchivedRow("a", "Thread a", "j3", "")), rows)

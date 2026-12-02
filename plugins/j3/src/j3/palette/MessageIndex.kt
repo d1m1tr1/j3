@@ -156,7 +156,8 @@ class MessageIndexFeeder(
   /** The threads updated last, at most [maxThreads]. One that cannot be read is left out, and the rest go in. */
   fun build() {
     // Newest first in the list. They are put oldest first, so that the newest count as put last.
-    for (thread in threads().take(maxThreads).asReversed()) put(thread)
+    // An archived thread takes no room: it is not searched.
+    for (thread in threads().filter { it.archivedAt == null }.take(maxThreads).asReversed()) put(thread)
   }
 
   /** Looks again at the threads with these ids. A thread that is gone leaves the index. */
@@ -168,6 +169,11 @@ class MessageIndexFeeder(
   }
 
   private fun put(thread: j3.threads.J3Thread) {
+    // An archived thread's messages are found by no search: they leave the index, and come back with a restore.
+    if (thread.archivedAt != null) {
+      index.remove(thread.id)
+      return
+    }
     try {
       index.put(thread.id, thread.title, transcript(thread.id), thread.updatedAt)
     }

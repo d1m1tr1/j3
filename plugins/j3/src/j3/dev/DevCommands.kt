@@ -210,6 +210,7 @@ internal class DevCommands : ProjectActivity {
           "junk" -> junk(project)
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
+          "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
@@ -6095,6 +6096,91 @@ internal class DevCommands : ProjectActivity {
              "blocksInAskersBox=${boxes.of(asker.id).size} stateNow=${sessions.store.transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().firstOrNull()?.state} " +
              "sentToAskersAgentSince=${sent.size - before}")
     boxes.forget(asker.id)
+  }
+
+  /**
+   * `p11-archive` (phase 11, section 5, board `Archive`): in the dev repository, two settled threads, an idle one and
+   * three archived ones (Replay; no agent is asked anything). The row menu of a settled thread is drawn to
+   * `p11-archive-menu.png`; that thread is archived as the menu does it, and the list with its link drawn to
+   * `p11-archive-list.png`; the archived list to `p11-archive-archived.png`; the idle thread is asked to be archived
+   * and the bar says why not (`p11-archive-notice.png`); everything is restored and the empty list drawn
+   * (`p11-archive-empty.png`). The line says the menu's rows, that the archived thread's tab closed and its files
+   * are all there, that the palette finds none of the archived, and what each picture is. `dev-clean` removes the threads.
+   */
+  private suspend fun p11Archive(project: Project): String {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    val store = ThreadSessions.getInstance().store
+    val controller = project.service<j3.ui.ThreadsController>()
+    val now = System.currentTimeMillis()
+    val day = 86_400_000L
+    fun settled(thread: j3.threads.J3Thread, ago: Long) =
+      store.update(thread.id) { it.copy(state = ThreadState.SETTLED, finishedAt = now - ago, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p11-${thread.id.take(8)}") }
+    val archived = listOf("Bump the test runner" to 0L, "Paste: first attempt" to 3 * day, "Routes spike" to 14 * day).map { (title, ago) ->
+      p7lThread(project, title).also { settled(it, ago + day); store.setArchived(it.id, archive = true, now = now - ago - 60_000) }
+    }
+    val tidy = p7lThread(project, "Tidy routes").also { settled(it, 5 * day) }
+    val paste = p7lThread(project, "Fix paste into composer").also { settled(it, 2 * day) }
+    val idle = p7lThread(project, "Still going")
+    store.update(idle.id) { it.copy(finishedAt = now - 60_000, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p11-idle") }
+    suspend fun window() = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.also { it.show() }?.component }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(paste.id), true) }
+    delay(1500)
+    // 1: the row menu of a settled thread, with Archive.
+    val popup = withContext(Dispatchers.EDT) { controller.rowMenuPopup(paste.id)?.also { it.showCenteredInCurrentWindow(project) } }
+    delay(900)
+    val rows = withContext(Dispatchers.EDT) { popup?.let { j3.ui.popupRowsSaid(it) }.orEmpty() }
+    val menuPicture = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { popup?.content?.let { javax.swing.SwingUtilities.getWindowAncestor(it) ?: it } }), "p11-archive-menu.png")
+    withContext(Dispatchers.EDT) { popup?.cancel() }
+    delay(300)
+    // Archived as the menu's entry does it: its tab closes, nothing of it is deleted.
+    val folder = J3Paths.threads().resolve(paste.id)
+    val filesBefore = withContext(Dispatchers.IO) { Files.list(folder).use { it.count() } }
+    withContext(Dispatchers.EDT) { controller.archive(paste.id) }
+    delay(1500)
+    val tabClosed = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFiles.none { it == project.service<ThreadFiles>().file(paste.id) } }
+    val filesAfter = withContext(Dispatchers.IO) { Files.list(folder).use { it.count() } }
+    val pasteArchived = store.get(paste.id)?.archivedAt != null
+    val hidden = (archived.map { it.id } + paste.id).toSet()
+    val palette = j3.palette.searchPalette(j3.palette.PaletteAsk("paste"), j3.palette.PaletteWhere(null, null, null), j3.palette.PaletteSources(store.list()), now).threads
+      .count { (it as? j3.palette.PaletteItem.ThreadItem)?.threadId in hidden }
+    val listPicture = renamed(p9cDraw("p11", window()), "p11-archive-list.png")
+    val link = controller.state.value.archivedLink
+    // 2: the archived list, in place of the thread list.
+    withContext(Dispatchers.EDT) { controller.actions.openArchived() }
+    delay(1500)
+    val shown = controller.archived.value
+    val archivedPicture = renamed(p9cDraw("p11", window()), "p11-archive-archived.png")
+    withContext(Dispatchers.EDT) { controller.actions.closeArchived() }
+    delay(800)
+    // 4: an idle thread is not archived: the bar says why.
+    withContext(Dispatchers.EDT) { controller.archive(idle.id) }
+    delay(1200)
+    val bar = controller.bar.value?.text
+    val noticePicture = renamed(p9cDraw("p11", window()), "p11-archive-notice.png")
+    // Restore: Settled again, in the list. Then all of them, and the empty list.
+    withContext(Dispatchers.EDT) { controller.actions.restore(paste.id) }
+    delay(800)
+    val restored = store.get(paste.id)?.let { it.archivedAt == null && it.state == ThreadState.SETTLED }
+    withContext(Dispatchers.EDT) { for (thread in archived) controller.actions.restore(thread.id) }
+    delay(1000)
+    withContext(Dispatchers.EDT) { controller.actions.openArchived() }
+    delay(1500)
+    val empty = controller.archived.value?.empty
+    val emptyPicture = renamed(p9cDraw("p11", window()), "p11-archive-empty.png")
+    withContext(Dispatchers.EDT) { controller.actions.closeArchived() }
+    delay(500)
+    return "menu=$rows archived=$pasteArchived tabClosed=$tabClosed filesKept=${filesAfter >= filesBefore} paletteFindsArchived=$palette link=$link " +
+           "list=${shown?.title}:${shown?.rows?.map { it.title + "|" + it.project + "|" + it.ago }} scopes=${shown?.scopes} bar=$bar restored=$restored empty=$empty " +
+           "tidyUntouched=${store.get(tidy.id)?.archivedAt == null} pictures=$menuPicture,$listPicture,$archivedPicture,$noticePicture,$emptyPicture"
+  }
+
+  /** The picture [file] of the dev home, under the name [name]; `none` stays `none`. */
+  private suspend fun renamed(file: String, name: String): String = withContext(Dispatchers.IO) {
+    if (file == "none") return@withContext "none"
+    Files.move(J3Paths.home().resolve(file), J3Paths.home().resolve(name), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    name
   }
 
   /** The dev commands of phase 9: `p9 <name> …`. Each runs in the dev home only and says one line, at its end; no word of a file, a note or a query is in it. */

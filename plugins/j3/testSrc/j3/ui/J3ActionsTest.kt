@@ -76,7 +76,9 @@ class J3ActionsTest {
     // The menu offers Settle for an idle thread only; so does the key.
     assertEquals(FrontThread("A", "/x/alpha", canSettle = false, canStop = true), frontThread(thread(ThreadState.WORKING)))
     assertEquals(FrontThread("A", "/x/alpha", canSettle = false, canStop = true), frontThread(thread(ThreadState.WAITING)))
-    assertEquals(FrontThread("A", "/x/alpha", canSettle = false, canStop = false), frontThread(thread(ThreadState.SETTLED)))
+    assertEquals(FrontThread("A", "/x/alpha", canSettle = false, canStop = false, canArchive = true), frontThread(thread(ThreadState.SETTLED)))
+    // Archive Thread, as the menu offers it: a settled thread that is not archived yet.
+    assertEquals(false, frontThread(thread(ThreadState.SETTLED).copy(archivedAt = 5))!!.canArchive)
     // Nothing here asks the file system: a folder that does not exist is taken as it is written.
     assertEquals("/no/such/folder", frontThread(thread(ThreadState.IDLE, "/no/such/folder"))!!.project)
   }

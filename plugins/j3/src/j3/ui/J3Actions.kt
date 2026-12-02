@@ -19,7 +19,7 @@ import j3.workspace.J3Workspace
  * The thread whose tab is in front, as the actions with a key need it. [project] is the folder it works for.
  * Kept in memory, so an action can look at it on every key press.
  */
-data class FrontThread(val threadId: String, val project: String, val canSettle: Boolean, val canStop: Boolean)
+data class FrontThread(val threadId: String, val project: String, val canSettle: Boolean, val canStop: Boolean, val canArchive: Boolean = false)
 
 /** Nothing here asks the file system: it also runs on the UI thread. */
 fun frontThread(thread: J3Thread?): FrontThread? {
@@ -30,6 +30,8 @@ fun frontThread(thread: J3Thread?): FrontThread? {
     // As in the thread's menu: only a thread with no turn running is settled.
     canSettle = thread.state == ThreadState.IDLE,
     canStop = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING,
+    // As in the thread's menu: only a settled thread that is not archived yet.
+    canArchive = j3.threads.canArchive(thread),
   )
 }
 
@@ -250,6 +252,14 @@ internal class SettleThreadAction : J3WindowAction() {
   override fun enabled(controller: ThreadsController) = controller.frontNow()?.canSettle == true
   override fun perform(project: Project, controller: ThreadsController) {
     controller.frontNow()?.let { controller.settleIfIdle(it.threadId) }
+  }
+}
+
+/** Archives the thread in front, as its row's menu does: only a settled one. */
+internal class ArchiveThreadAction : J3WindowAction() {
+  override fun enabled(controller: ThreadsController) = controller.frontNow()?.canArchive == true
+  override fun perform(project: Project, controller: ThreadsController) {
+    controller.frontNow()?.let { controller.archive(it.threadId) }
   }
 }
 
