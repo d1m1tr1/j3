@@ -6924,6 +6924,7 @@ internal class DevCommands : ProjectActivity {
       if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
       else when (name) {
         "rules" -> p15Rules(project)
+        "generate" -> p15Generate(project)
         else -> "no such command"
       }
     }
@@ -6999,6 +7000,90 @@ internal class DevCommands : ProjectActivity {
     }
     return "kept=${kept ?: "yes"} buttons=${card.buttons.map { it.label }} asked=[${pushCard.ruleNote}] alwaysOnAsked=${pushCard.always} refused=$refused allowed=$allowed notices=$notices sent=$sent " +
            "counts=${j3.permissions.rules.ruleCounters.counts(path)} page[${page.take(60)}] pictures=dev-tab-p15-rules-card.png,dev-tab-p15-rules-asked.png,dev-tab-p15-rules-thread.png,p15-rules-settings.png"
+  }
+
+  /**
+   * `p15 generate` (section 2, board `Generate`): a repository of the dev home with one changed file, a Replay thread
+   * in it, and the Changes window. `Generate` is pressed four times with a stand-in for the agent (no agent is asked):
+   * running (drawn), a message into the empty box, a message offered beside typed text (drawn), and no answer in
+   * 60 s (drawn). Then Amend is ticked and the button's tooltip is read. The stand-in is put back at the end.
+   */
+  private suspend fun p15Generate(project: Project): String {
+    val repo = J3Paths.home().resolve("p15-generate-repo")
+    val folder = repo.toString()
+    withContext(Dispatchers.IO) {
+      if (!Files.exists(repo.resolve(".git"))) {
+        Files.createDirectories(repo)
+        devGit(folder, "init", "-q", "-b", "main")
+        devGit(folder, "config", "user.name", "j3 dev")
+        devGit(folder, "config", "user.email", "j3-dev@example.invalid")
+        devGit(folder, "config", "commit.gpgsign", "false")
+        Files.writeString(repo.resolve("Composer.kt"), "class Composer\n")
+        devGit(folder, "add", "-A")
+        devGit(folder, "commit", "-q", "-m", "feat: the composer")
+      }
+      Files.writeString(repo.resolve("Composer.kt"), "class Composer {\n  fun paste() = keepName()\n}\n")
+      Files.writeString(repo.resolve("ComposerPasteTest.kt"), "class ComposerPasteTest\n")
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(folder, AgentDefinitions.replay.id, null, "Fix paste into composer") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    delay(3500)
+    val changes = changesTab(project) ?: return "no Changes window"
+    suspend fun area() = withContext(Dispatchers.EDT) { changes.commitArea().describe() }
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    var answer: j3.sessions.OneOffAnswer = j3.sessions.OneOffAnswer.Said("fix: keep the file name of a pasted image\n\nThe composer dropped the name when the clipboard held both a file and a bitmap.")
+    val agentBefore = controller.generateAgent
+    val askBefore = controller.askOnce
+    val prompts = ArrayList<Int>()
+    controller.generateAgent = { AgentDefinitions.replay }
+    controller.askOnce = { _, prompt -> prompts += prompt.length; gate.await(); answer }
+    try {
+      val pressed = withContext(Dispatchers.EDT) { changes.commitArea().pressGenerate() }
+      delay(1200)
+      val running = area()
+      frame(project, "p15-generate-running", quiet = true)
+      gate.complete(Unit)
+      delay(1200)
+      val put = area()
+      // Typed meanwhile: offered beside the text.
+      withContext(Dispatchers.EDT) { changes.commitArea().type("") }
+      delay(400)
+      val gate2 = kotlinx.coroutines.CompletableDeferred<Unit>()
+      controller.askOnce = { _, _ -> gate2.await(); answer }
+      withContext(Dispatchers.EDT) { changes.commitArea().pressGenerate() }
+      delay(600)
+      withContext(Dispatchers.EDT) { changes.commitArea().type("fix paste") }
+      gate2.complete(Unit)
+      delay(1200)
+      val offered = area()
+      frame(project, "p15-generate-offered", quiet = true)
+      withContext(Dispatchers.EDT) { controller.dismissGenerated(thread.id) }
+      // No answer: the reason, and the box untouched.
+      answer = j3.sessions.OneOffAnswer.Failed(j3.sessions.noAnswerIn(60_000))
+      controller.askOnce = { _, _ -> answer }
+      withContext(Dispatchers.EDT) { changes.commitArea().type("") }
+      delay(400)
+      withContext(Dispatchers.EDT) { changes.commitArea().pressGenerate() }
+      delay(1500)
+      val failed = area()
+      frame(project, "p15-generate-failed", quiet = true)
+      withContext(Dispatchers.EDT) { changes.commitArea().tickAmend(true) }
+      delay(1500)
+      val amend = area()
+      withContext(Dispatchers.EDT) { changes.commitArea().tickAmend(false) }
+      return "pressed=$pressed prompts=$prompts running=[${running.substringAfter("generate=")}] put=[${put.substringAfter("message=").substringBefore(" rows")}|${put.substringAfter("generate=")}] " +
+             "offered=[${offered.substringAfter("message=").substringBefore(" rows")}|${offered.substringAfter("generate=")}] failed=[${failed.substringAfter("generate=")}] amend=[${amend.substringAfter("generate=")}] " +
+             "pictures=dev-frame-p15-generate-running.png,dev-frame-p15-generate-offered.png,dev-frame-p15-generate-failed.png"
+    }
+    finally {
+      controller.generateAgent = agentBefore
+      controller.askOnce = askBefore
+    }
   }
 
   /** The dev commands of part 13a: `p13 <name> …`. Each runs in the dev home only and says one line, at its end. */

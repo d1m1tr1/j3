@@ -78,6 +78,12 @@ internal class ChangesTabActions(
   val browse: (String) -> Unit = {},
   /** Brings the diff tab of a thread to the front. It shows the file that is chosen for the thread. */
   val openDiff: (threadId: String) -> Unit = {},
+  /** Asks the thread's agent once for a message for the files of the selection, in the repository [root] names (null: the thread's folder). */
+  val generate: (threadId: String, selection: j3.git.CommitSelection, root: String?) -> Unit = { _, _, _ -> },
+  /** Puts the generated message that is offered into the box. */
+  val useGenerated: (threadId: String) -> Unit = {},
+  /** Drops the generated message that is offered, or the reason none came. */
+  val dismissGenerated: (threadId: String) -> Unit = {},
   /** Marks a file of a thread as viewed, or takes the mark back. */
   val setViewed: (threadId: String, path: String, viewed: Boolean) -> Unit = { _, _, _ -> },
 )
@@ -244,6 +250,10 @@ internal class ChangesTab(
   private val commits: StateFlow<Map<String, j3.git.CommitState>> = MutableStateFlow(emptyMap()),
   private val amends: StateFlow<Map<String, AmendView>> = MutableStateFlow(emptyMap()),
   private val merges: StateFlow<Map<String, j3.git.MergeState>> = MutableStateFlow(emptyMap()),
+  /** What `Generate` of each thread shows. */
+  private val generates: StateFlow<Map<String, GenerateView>> = MutableStateFlow(emptyMap()),
+  /** Whether the agent of a thread can be asked for a message. */
+  private val agentReady: (threadId: String) -> Boolean = { true },
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val counts = SimpleColoredComponent().apply { isOpaque = false; font = JBUI.Fonts.smallFont() }
@@ -355,12 +365,19 @@ internal class ChangesTab(
   /** The root of the one repository a press of Commit acts on, in a place of several; null for the folder of the thread. */
   private var commitRoot: String? = null
 
+  /** Draws the commit area for [threadId] with what `Generate` shows for it, for the files of [selection] as it is now. */
+  private fun showCommitArea(threadId: String, area: CommitAreaState, draft: CommitDraft) =
+    commitArea.show(area, draft, generates.value[threadId] ?: GenerateView(), selection.paths.size, agentReady(threadId))
+
   /** The branch a push would send from the repository that the commit area names ([pushBranchIn]); null when there is none. */
   private var pushBranch: String? = null
 
   /** The commit area of board 1. It commits what the list shows. */
   private val commitArea = CommitArea(CommitAreaActions(
     commit = { andPush -> thread?.threadId?.let { id -> actions.commit(id, selection, andPush, commitRoot) } },
+    generate = { thread?.threadId?.let { id -> actions.generate(id, selection, commitRoot) } },
+    useGenerated = { thread?.threadId?.let { id -> actions.useGenerated(id) } },
+    dismissGenerated = { thread?.threadId?.let { id -> actions.dismissGenerated(id) } },
     pickRepository = { root -> thread?.threadId?.let { id -> choices.choose(id) { it.copy(commitIn = root) } } },
     stop = { thread?.threadId?.let { id -> actions.stopCommit(id) } },
     drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft, commitRoot) } },
@@ -509,7 +526,7 @@ internal class ChangesTab(
     }
     // The commit area follows what is typed for the thread, where its commit is, and what is known of its last commit.
     scope.launch {
-      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends, merges, project.service<j3.ui.ThreadsController>().projectFilter).collect { render(threadState.value, lastBusy) }
+      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends, merges, generates, project.service<j3.ui.ThreadsController>().projectFilter).collect { render(threadState.value, lastBusy) }
     }
     commitArea.registerKeys(this)
     status.isVisible = false
@@ -892,7 +909,7 @@ internal class ChangesTab(
         commitScope(scope, ownTarget = false), scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, commitRoot), turnRuns = now.running,
         branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
       )
-      commitArea.show(inRepository(area, ofTarget.repo, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
+      showCommitArea(now.threadId, inRepository(area, ofTarget.repo, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
     }
     else {
       pushBranch = pushBranchIn(null, now.branch, null)
@@ -903,7 +920,7 @@ internal class ChangesTab(
         scope, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, null), turnRuns = now.running, branch = now.branch,
         state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
       )
-      commitArea.show(if (choosing && own != null) inRepository(area, own, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
+      showCommitArea(now.threadId, if (choosing && own != null) inRepository(area, own, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
     }
     message.text = ""
     cards.show(center, LIST)
@@ -952,7 +969,7 @@ internal class ChangesTab(
       ChangeScope.UNCOMMITTED, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amends.value[now.threadId], commitRoot), turnRuns = now.running,
       branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
     )
-    commitArea.show(inRepository(area, target, j3.changes.commitChoices(several), now.repos, target?.let { j3.changes.submoduleFirstNote(it, several) }), draft)
+    showCommitArea(now.threadId, inRepository(area, target, j3.changes.commitChoices(several), now.repos, target?.let { j3.changes.submoduleFirstNote(it, several) }), draft)
     message.text = ""
     cards.show(center, LIST)
     revalidate()
