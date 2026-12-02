@@ -408,6 +408,20 @@ class ContinueAtResetTest {
   }
 
   @Test
+  fun `Codex on cd31193248 - a Cancel written late leaves a later limit's wish alone, also after a new press of Continue`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    val pressedOn = f.store.withdrawContinue(f.id)
+    // Limit B, and Continue pressed on it (which lets go of the withdrawal), written before the Cancel of A.
+    f.store.update(f.id) { it.copy(limitedUntil = reset + 3600) }
+    f.store.allowContinue(f.id)
+    f.store.setContinueAt(f.id, reset + 3600)
+    val before = f.thread()
+    f.store.cancelContinue(f.id, pressedOn)
+    assertEquals(before, f.thread())
+  }
+
+  @Test
   fun `a Cancel written after the thread changed still takes off the wish it was pressed on`() = withTempHome {
     val f = fixture()
     f.store.setContinueAt(f.id, reset)

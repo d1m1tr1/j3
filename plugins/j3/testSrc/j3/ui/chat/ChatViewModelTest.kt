@@ -887,12 +887,12 @@ class ChatViewModelTest {
       val store = ThreadStore()
       val id = store.create(plain.toString(), "replay", null, "New thread").id
       val session = ThreadSession(id, store, AgentDefinitions.replay, background)
-      var synced = 0
+      val synced = java.util.concurrent.atomic.AtomicInteger()
       val model = ChatViewModel(
         id, store, session, "Replay", AgentDefinitions.replay.modes, background,
         agents = listOf(AgentDefinitions.replay, fake),
         projects = { listOf(j3.ui.ProjectChoice(null, "All projects", 1), j3.ui.ProjectChoice(repo.toString(), "app", 0)) },
-        projectChanged = { synced++ },
+        projectChanged = { synced.incrementAndGet() },
       )
       fun thread() = store.get(id)!!
       val first = model.await { it.newThread != null }.newThread!!
@@ -905,8 +905,8 @@ class ChatViewModelTest {
       assertEquals(listOf("main", "release"), inRepo.baseBranches)
       assertEquals(repo.toString() to false, thread().projectPath to thread().wantsWorktree)
       // Told after the view shows the new project: whoever listens is called outside the session's hold.
-      withTimeout(10_000) { while (synced < 1) delay(10) }
-      assertEquals(1, synced)
+      withTimeout(10_000) { while (synced.get() < 1) delay(10) }
+      assertEquals(1, synced.get())
       model.setWorktree(true)
       model.setBaseBranch("release")
       model.await { it.newThread?.worktree == true && it.newThread.baseBranch == "release" }

@@ -359,6 +359,8 @@ open class ThreadStore(
       val current = threads[id] ?: return
       // Written late: a wish asked after the press is a later limit's, and the Cancel was not pressed on it.
       if (current.continueAskedAt != null && withdrawn[id] != null && !continueWithdrawn(id, current.continueAskedAt)) return
+      // Also when a new press of Continue let go of the withdrawal since: the press itself says what it was on.
+      if (pressedOn != null && current.continueAskedAt != null && current.continueAskedAt > pressedOn) return
       // The thread changed since the press: a continue taken now is a later one's, not the one the Cancel was
       // pressed on. A wish still on the thread from before the press is taken off all the same.
       val movedOn = pressedOn != null && current.updatedAt > pressedOn

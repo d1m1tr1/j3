@@ -1240,7 +1240,7 @@ class ThreadSession(
     while (synchronized(gate) { workerActive && !retired } && finishing() && System.currentTimeMillis() < until) delay(10)
     var waited = 0
     val token = synchronized(gate) {
-      if (workerActive && !retired && finishing()) LOG.info("j3: thread $threadId was still finishing its turn after $FINISHING_WAIT_MS ms; the press did nothing")
+      if (workerActive && !retired && finishing() && System.currentTimeMillis() >= until) LOG.info("j3: thread $threadId was still finishing its turn after $FINISHING_WAIT_MS ms; the press did nothing")
       if (retired || workerActive) return null
       // Not as a worker claims the session: messages that a Stop left waiting are not sent on because of this.
       workerActive = true
