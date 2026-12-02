@@ -351,15 +351,20 @@ open class ThreadStore(
    * then the Cancel counts as the user's act on the thread, and the look before the turn starts ([j3.usage.asFound])
    * sends nothing. With no wish on the thread and none on its way, nothing is written. [pressedOn] is the thread's
    * last update as the user saw it at the press ([withdrawContinue]): written after the thread moved on (a later
-   * turn, a later limit and its wish, perhaps taken), the Cancel was not pressed on that, and nothing is written.
+   * turn, a later limit and its wish, perhaps taken), a continue on its way is not the one it was pressed on, and is
+   * left alone.
    */
   fun cancelContinue(id: String, pressedOn: Long? = null) {
     settled(id) {
       val current = threads[id] ?: return
-      if (pressedOn != null && current.updatedAt > pressedOn) return
       // Written late: a wish asked after the press is a later limit's, and the Cancel was not pressed on it.
       if (current.continueAskedAt != null && withdrawn[id] != null && !continueWithdrawn(id, current.continueAskedAt)) return
-      val onItsWay = taken.remove(id) != null
+      // Also when a new press of Continue let go of the withdrawal since: the press itself says what it was on.
+      if (pressedOn != null && current.continueAskedAt != null && current.continueAskedAt > pressedOn) return
+      // The thread changed since the press: a continue taken now is a later one's, not the one the Cancel was
+      // pressed on. A wish still on the thread from before the press is taken off all the same.
+      val movedOn = pressedOn != null && current.updatedAt > pressedOn
+      val onItsWay = !movedOn && taken.remove(id) != null
       if (current.continueAt == null && current.continueAskedAt == null && !onItsWay) return
       val cancelled = if (current.continueAt != null || current.continueAskedAt != null) current.copy(continueAt = null, continueAskedAt = null)
                       else current.copy(updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1))

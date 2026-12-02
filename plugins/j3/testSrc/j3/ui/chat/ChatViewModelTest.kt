@@ -396,9 +396,6 @@ class ChatViewModelTest {
       f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
       f.model.send("count")
       f.model.await { s -> !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 && s.items.count { it is TranscriptItem.AgentMessage } == 2 }
-      // The thread says it is idle a moment before the session lets go of the turn; a going back in that moment is
-      // refused, and nothing is cut.
-      withTimeout(10_000) { while (f.session.busy) delay(10) }
       // Not a repository: the conversation can go back, the files cannot, and the offer says why.
       val offer = f.model.rewindOffer("t2-u")!!
       assertEquals(0, offer.laterTurns)
@@ -742,7 +739,9 @@ class ChatViewModelTest {
       f.model.send("second")
       val queued = f.model.await { it.queued.isNotEmpty() }.queued
       assertEquals(listOf("second"), queued.map { it.text })
-      assertTrue(f.model.state.value.comments.isEmpty())
+      // Taken by the first message: none wait any more. The view learns of it a moment later.
+      assertTrue(f.comments.pending(f.id).isEmpty())
+      f.model.await { it.comments.isEmpty() }
       // The first turn has to be really under way before it is stopped; otherwise the test can end, and its folder
       // be deleted, while the turn is only just starting to write.
       f.model.await { s -> s.running && s.items.size > 1 }
@@ -888,12 +887,12 @@ class ChatViewModelTest {
       val store = ThreadStore()
       val id = store.create(plain.toString(), "replay", null, "New thread").id
       val session = ThreadSession(id, store, AgentDefinitions.replay, background)
-      var synced = 0
+      val synced = java.util.concurrent.atomic.AtomicInteger()
       val model = ChatViewModel(
         id, store, session, "Replay", AgentDefinitions.replay.modes, background,
         agents = listOf(AgentDefinitions.replay, fake),
         projects = { listOf(j3.ui.ProjectChoice(null, "All projects", 1), j3.ui.ProjectChoice(repo.toString(), "app", 0)) },
-        projectChanged = { synced++ },
+        projectChanged = { synced.incrementAndGet() },
       )
       fun thread() = store.get(id)!!
       val first = model.await { it.newThread != null }.newThread!!
@@ -905,7 +904,9 @@ class ChatViewModelTest {
       val inRepo = model.await { it.newThread?.project == repo.toString() && it.newThread.canWorktree }.newThread!!
       assertEquals(listOf("main", "release"), inRepo.baseBranches)
       assertEquals(repo.toString() to false, thread().projectPath to thread().wantsWorktree)
-      assertEquals(1, synced)
+      // Told after the view shows the new project: whoever listens is called outside the session's hold.
+      withTimeout(10_000) { while (synced.get() < 1) delay(10) }
+      assertEquals(1, synced.get())
       model.setWorktree(true)
       model.setBaseBranch("release")
       model.await { it.newThread?.worktree == true && it.newThread.baseBranch == "release" }
