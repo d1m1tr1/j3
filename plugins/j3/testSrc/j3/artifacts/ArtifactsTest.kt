@@ -97,4 +97,34 @@ class ArtifactsTest {
     assertEquals(listOf("b", "a"), pinsAfter(listOf("a", "b"), "a", pin = true))
     assertEquals(listOf("b"), pinsAfter(listOf("a", "b"), "a", pin = false))
   }
+
+  @Test
+  fun `Codex on 7b - pictures are read in time and within the limit, from whole path words only`() {
+    val many = TranscriptItem.AgentMessage("m", (1..100_000).joinToString(" ") { "p$it.png" })
+    val began = System.nanoTime()
+    assertTrue(picturesOf(listOf(TranscriptItem.UserMessage("u", "go"), many), "/w").size <= PICTURES_MAX)
+    val deep = TranscriptItem.AgentMessage("d", "a/".repeat(100_000) + "x.png")
+    assertTrue(picturesOf(listOf(deep), "/w").size <= 1)
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 3_000)
+    // A path with a backslash or a percent sign is no path here, not even its tail.
+    assertEquals(emptyList<String>(), picturesOf(listOf(TranscriptItem.AgentMessage("w", "C:\\outside\\secret.png and %2e%2e/secret.png")), "/w").map { it.path })
+    assertEquals(listOf("shots/a.png"), picturesOf(listOf(TranscriptItem.AgentMessage("k", "See (shots/a.png), done.")), "/w").map { it.path })
+  }
+
+  @Test
+  fun `Codex on 7b - an id that ends in an underscore keeps it, and a host is a proper host name`() {
+    assertEquals(listOf("https://claude.ai/artifact/report_"), artifactLinks("https://claude.ai/artifact/report_ and", hosts))
+    for (bad in listOf("-bad.com", "bad-.com", "a".repeat(64) + ".com")) assertEquals(listOf("claude.ai"), withHost(listOf("claude.ai"), bad), bad)
+    assertEquals(listOf("claude.ai", "my-host.example"), withHost(listOf("claude.ai"), "my-host.example"))
+  }
+
+  @Test
+  fun `Codex on 7b - pins of a deleted thread go, and pins are kept to a bounded number`() {
+    assertEquals(listOf("t2:page:x"), pinsWithout(listOf("t1:page:a", "t2:page:x", "t1:doc:b"), "t1"))
+    val full = (1..PINS_MAX).map { "t:$it" }
+    val after = pinsAfter(full, "t:new", pin = true)
+    assertEquals(PINS_MAX, after.size)
+    assertEquals("t:new", after.last())
+    assertEquals("t:2", after.first(), "the oldest pin goes")
+  }
 }

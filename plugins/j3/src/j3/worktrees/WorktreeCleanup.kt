@@ -335,6 +335,11 @@ fun deleteRecording(store: ThreadStore, records: LeftWorktrees, id: String) = sy
     if (noted) try { records.remove(path!!) } catch (_: Exception) {}
     throw e
   }
+  // What the thread had pinned in the Artifacts window goes with it.
+  runCatching {
+    val settings = j3.settings.J3SettingsService.getInstance()
+    if (settings.values.value.artifactPins.any { it.startsWith("$id:") }) settings.change { it.copy(artifactPins = j3.artifacts.pinsWithout(it.artifactPins, id)) }
+  }
 }
 
 /** What a look at the folder of [worktree] finds. Runs git: not for the UI thread. */

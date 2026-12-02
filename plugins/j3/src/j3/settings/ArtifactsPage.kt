@@ -52,7 +52,7 @@ internal class J3ArtifactsConfigurable : SearchableConfigurable {
     val asked = com.intellij.openapi.ui.Messages.showInputDialog(
       "A host whose https links at /artifact/… are listed as pages, such as claude.ai", "Add Host", null, "",
       object : com.intellij.openapi.ui.InputValidator {
-        override fun checkInput(inputString: String?): Boolean = inputString != null && j3.ui.chat.pictureHost(inputString.trim().lowercase())
+        override fun checkInput(inputString: String?): Boolean = inputString != null && j3.artifacts.pageHost(inputString.trim().lowercase())
         override fun canClose(inputString: String?): Boolean = checkInput(inputString)
       },
     ) ?: return

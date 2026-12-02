@@ -28,7 +28,7 @@ private val ARTIFACT_PATH = Regex("^/artifact/([A-Za-z0-9_-]{1,200})/?$")
 
 /** The page that the address [raw] is: `https://<host>/artifact/<id>`, with no user part, port, query or fragment; null for anything else. */
 private fun pageOf(raw: String, hosts: Set<String>): String? {
-  val trimmed = raw.trimEnd('.', ',', ';', ':', '!', '?', '*', '_')
+  val trimmed = raw.trimEnd('.', ',', ';', ':', '!', '?', '*')
   val uri = try { URI(trimmed) } catch (_: Exception) { return null }
   if (!uri.scheme.equals("https", ignoreCase = true)) return null
   if (uri.rawUserInfo != null || uri.port != -1) return null
@@ -82,8 +82,19 @@ fun artifactPages(items: List<TranscriptItem>, hosts: List<String>): PagesFound 
   return PagesFound(pages, maxOf(latest.size - PAGE_LINKS_MAX, 0))
 }
 
-private val PICTURE = Regex("(?<![\\w/.~-])((?:/|\\.{1,2}/)?[\\w.-]+(?:/[\\w.-]+)*\\.(?:png|jpe?g|gif|webp|svg))(?![\\w/])", RegexOption.IGNORE_CASE)
 private val PICTURE_END = Regex("\\.(?:png|jpe?g|gif|webp|svg)$", RegexOption.IGNORE_CASE)
+
+/** The most pictures listed for one thread. */
+const val PICTURES_MAX = 500
+
+/** Letters a path word of a picture may hold: a backslash, a percent sign or anything else make it no path here. */
+private fun pathWord(word: String): Boolean = word.length in 5..1000 && word.all { it.isLetterOrDigit() || it == '_' || it == '.' || it == '/' || it == '-' }
+
+/** The words of [text] that are paths of pictures, read word by word: linear, whatever the text. */
+private fun pictureWords(text: String): Sequence<String> =
+  text.splitToSequence(' ', '\n', '\t', '\r', '(', ')', '[', ']', '<', '>', '"', '\'', '`', ',', ';')
+    .map { it.trimEnd('.', ':', '!', '?', '*') }
+    .filter { pathWord(it) && PICTURE_END.containsMatchIn(it) }
 
 /** [path] from the top of [folder] when it lies inside it, by its words alone (`..` that leaves it, another folder: null). The disk is not asked. */
 fun insideFolder(path: String, folder: String): String? {
@@ -102,12 +113,16 @@ fun picturesOf(items: List<TranscriptItem>, folder: String): List<FileFacts> {
   val latest = LinkedHashMap<String, Int>()
   for ((item, turn) in items.zip(turns(items))) {
     val named = when (item) {
-      is TranscriptItem.AgentMessage -> PICTURE.findAll(item.text).map { it.groupValues[1] }.toList()
-      is TranscriptItem.ToolCall -> if (item.kind == "edit" && !item.interrupted) (listOfNotNull(item.diff?.path) + item.paths).filter { PICTURE_END.containsMatchIn(it) } else emptyList()
-      else -> emptyList()
+      is TranscriptItem.AgentMessage -> pictureWords(item.text)
+      is TranscriptItem.ToolCall -> if (item.kind == "edit" && !item.interrupted) (listOfNotNull(item.diff?.path) + item.paths).asSequence().filter { PICTURE_END.containsMatchIn(it) && pathWord(it) } else emptySequence()
+      else -> emptySequence()
     }
-    for (path in named) insideFolder(path, folder)?.let { latest[it] = turn }
-    if (latest.size >= 500) break
+    // The limit holds while the paths are read: a message of a hundred thousand names reads no more than it lists.
+    for (path in named) {
+      val inside = insideFolder(path, folder) ?: continue
+      if (inside !in latest && latest.size >= PICTURES_MAX) break
+      latest[inside] = turn
+    }
   }
   return latest.map { (path, turn) -> FileFacts(path, "", turn) }
 }
@@ -142,9 +157,20 @@ fun moreLine(thread: ArtifactFacts): String? {
 /** [hosts] with the host [raw] added: a plain host name, in small letters, kept once. Anything else leaves them as they are. */
 fun withHost(hosts: List<String>, raw: String): List<String> {
   val host = raw.trim().lowercase()
-  if (!j3.ui.chat.pictureHost(host)) return hosts
+  if (!pageHost(host)) return hosts
   return if (host in hosts) hosts else hosts + host
 }
 
-/** The pins after [id] was pinned ([pin]) or unpinned: a new pin goes last, kept once. */
-fun pinsAfter(pins: List<String>, id: String, pin: Boolean): List<String> = if (pin) (pins - id) + id else pins - id
+/** The most rows kept pinned: past it, the oldest pin goes. */
+const val PINS_MAX = 200
+
+/** The pins after [id] was pinned ([pin]) or unpinned: a new pin goes last, kept once, and no more than [PINS_MAX] are kept. */
+fun pinsAfter(pins: List<String>, id: String, pin: Boolean): List<String> = if (pin) ((pins - id) + id).takeLast(PINS_MAX) else pins - id
+
+/** The pins without those of the thread [threadId]: what a deleted thread had pinned goes with it. */
+fun pinsWithout(pins: List<String>, threadId: String): List<String> = pins.filterNot { it.startsWith("$threadId:") }
+
+private val HOST_LABEL = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+/** Whether [host] is a host name a page can be of: labels of letters, digits and dashes, none starting or ending with a dash, at most 253 long. */
+fun pageHost(host: String): Boolean = host.length in 1..253 && host.split('.').all { HOST_LABEL.matches(it) }
