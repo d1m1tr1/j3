@@ -2849,6 +2849,8 @@ class ThreadSession(
 
   /** Starts an agent for [thread] in its folder. On failure writes an error notice and returns null. */
   private suspend fun start(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
+    // An update of the agent's own CLI runs in a terminal: the agent starts once it has ended, with the new version.
+    j3.agents.AGENT_UPDATES.awaitEnd(agent.id) { store.append(threadId, reducer.notice(j3.agents.updatingNotice(agent.name), isError = false)) }
     val fresh = try {
       agent.connect(scope)
     }

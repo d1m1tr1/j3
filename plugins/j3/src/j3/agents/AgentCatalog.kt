@@ -175,7 +175,8 @@ private const val NOT_AN_AGENT = "Did not answer as an agent does"
  */
 fun rowWords(state: AgentRowState, name: String = "the agent"): String = when (state) {
   is AgentRowState.Ready -> listOfNotNull("Ready", version(state.version), SIGNED_IN).joinToString(" · ")
-  is AgentRowState.Found -> listOfNotNull("Found", version(state.version), SIGN_IN_UNCHECKED).joinToString(" · ")
+  // The Update board writes a program that answered as an agent `Ready`, its sign-in not checked.
+  is AgentRowState.Found -> listOfNotNull("Ready", version(state.version), SIGN_IN_UNCHECKED).joinToString(" · ")
   AgentRowState.NeedsSignIn -> "Needs sign-in"
   is AgentRowState.TooOld -> "Too old" + (version(state.version)?.let { ": $it" } ?: "") + (version(state.min)?.let { ", needs $it" } ?: "")
   AgentRowState.NotInstalled -> "Not found on PATH"

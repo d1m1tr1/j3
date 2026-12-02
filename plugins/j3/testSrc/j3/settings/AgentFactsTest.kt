@@ -92,7 +92,7 @@ class AgentFactsTest {
     assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
     assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
     assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true), null, home), "a located program that has since gone")
-    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Try again"), AgentButton.entries.map { it.label })
+    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Update", "Open terminal", "Try again"), AgentButton.entries.map { it.label })
     assertEquals(AgentRowFacts("opencode acp", AgentDot.READY, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), null))
     assertEquals(AgentRowFacts("opencode was not found on PATH.", null, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), "opencode was not found on PATH."))
     assertEquals("signed in", signInPhrase(AgentState(true, null, true, "an account's name would stand here")), "never the handshake's text for an agent that answered")
@@ -198,7 +198,59 @@ class AgentFactsTest {
     assertEquals(Triple(AGENT_CHECKING, j3.agents.RowTone.DIM, emptyList<RowAction>()), Triple(asking.words, asking.tone, asking.actions))
     // Found, its sign-in not checked: green, Configure.
     val found = catalogPageRow(entry("codex"), "Codex", known(true, null, null, "sign-in not checked"), CliInfo("/x/codex", "0.160.0", false), emptySet())
-    assertEquals("Found · 0.160.0 · sign-in not checked" to j3.agents.RowTone.GOOD, found.words to found.tone)
+    assertEquals("Ready · 0.160.0 · sign-in not checked" to j3.agents.RowTone.GOOD, found.words to found.tone)
+  }
+
+  private val update = RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: claude update")
+
+  @Test
+  fun `P15D - Update stands first on the row of a CLI whose help lists it, and its tip names the command`() {
+    val cli = CliInfo("/x/bin/claude", "2.1.334", located = false, updates = true)
+    val ready = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet())
+    assertEquals("Ready · 2.1.334 · signed in", ready.words)
+    assertEquals(listOf(update, RowAction(AgentButton.CONFIGURE, "Configure", false)), ready.actions)
+    // A located program: the tip names it as the row would, with ~ for the home folder.
+    val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), CliInfo("/Users/u/.j3-dev/fake-agy/agy", "1.5.22", located = true, updates = true), emptySet(), home = "/Users/u")
+    assertEquals("Runs: ~/.j3-dev/fake-agy/agy update", agy.actions.first().tip)
+    // No update in its help: no button, never a guessed command.
+    assertEquals(listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli.copy(updates = false), emptySet()).actions)
+    // Too old, with an update in its help: the board's blue Update in place of the link.
+    val old = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null, j3.agents.NO_ACP_MODE), CliInfo("/x/agy", "1.2.6", false, updates = true), emptySet())
+    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: agy update", primary = true)), old.actions)
+    // Not found: no program, so no Update.
+    assertEquals(listOf(AgentButton.LOCATE, AgentButton.INSTALL), catalogPageRow(entry("claude"), "Claude Code", known(false, null, null, "x"), CliInfo(null, null, false, updates = true), emptySet()).actions.map { it.button })
+  }
+
+  @Test
+  fun `P15D - while the update runs the row waits, and after it the row says what changed`() {
+    val cli = CliInfo("/x/bin/agy", "1.5.22", located = false, updates = true)
+    val running = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli, emptySet(), update = UpdateRun.Running(terminalShown = true))
+    assertEquals("Updating… · in the terminal «Update Antigravity»" to j3.agents.RowTone.DIM, running.words to running.tone)
+    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: agy update", enabled = false), RowAction(AgentButton.CONFIGURE, "Configure", false)), running.actions)
+    // The terminal was closed while the command runs: the row offers it back.
+    val hidden = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli, emptySet(), update = UpdateRun.Running(terminalShown = false))
+    assertTrue(RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true) in hidden.actions)
+    // Ended: checked again, with the version it reports now.
+    val updated = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli.copy(version = "1.5.23"), emptySet(), update = UpdateRun.Ended("1.5.22", 0))
+    assertEquals("Updated: 1.5.22 → 1.5.23 · Ready" to j3.agents.RowTone.GOOD, updated.words to updated.tone)
+    assertEquals(listOf(AgentButton.RUN_UPDATE, AgentButton.CONFIGURE), updated.actions.map { it.button })
+    val same = catalogPageRow(entry("codex"), "Codex", known(true, null, true), CliInfo("/x/codex", "0.48", false, updates = true), emptySet(), update = UpdateRun.Ended("0.48", 0))
+    assertEquals("Already the newest it knows of · 0.48" to j3.agents.RowTone.GOOD, same.words to same.tone)
+    val failed = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), CliInfo("/x/claude", "2.1.334", false, updates = true), emptySet(), update = UpdateRun.Ended("2.1.334", 1))
+    assertEquals("The update did not finish (exit 1) · see the terminal" to j3.agents.RowTone.BAD, failed.words to failed.tone)
+    assertEquals(listOf(update, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true)), failed.actions)
+    // Asked again: Checking… until the check answers.
+    assertEquals(AGENT_CHECKING, catalogPageRow(entry("claude"), "Claude Code", AgentCheck.Checking, null, emptySet(), update = UpdateRun.Ended("2.1.334", 0)).words)
+  }
+
+  @Test
+  fun `P15D - Update is off while threads of that agent are working, with the board's tooltip`() {
+    val cli = CliInfo("/x/bin/claude", "2.1.334", located = false, updates = true)
+    val row = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), working = 2)
+    assertEquals(
+      RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "2 Claude Code threads are working. Update when they have finished, so no turn loses its agent midway.", enabled = false),
+      row.actions.first(),
+    )
   }
 
   @Test

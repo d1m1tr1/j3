@@ -14,8 +14,11 @@ import java.nio.file.Path
  * and never a name.
  */
 
-/** The vendor's program of an agent as j3 found it: where ([path]; null when not found), its [version] when it printed one, and whether the user [located] it. */
-data class CliInfo(val path: String?, val version: String?, val located: Boolean)
+/**
+ * The vendor's program of an agent as j3 found it: where ([path]; null when not found), its [version] when it
+ * printed one, whether the user [located] it, and whether its own help lists an update command ([updates]).
+ */
+data class CliInfo(val path: String?, val version: String?, val located: Boolean, val updates: Boolean = false)
 
 /** The name of the vendor's program of a built-in agent, a catalogue agent's the first word of its command; null for any other. */
 fun cliName(agentId: String): String? = when (agentId) {
@@ -104,6 +107,10 @@ enum class AgentButton(val label: String) {
   SIGN_IN(SIGN_IN_BUTTON), TRY_AGAIN(SIGN_IN_AGAIN), CONFIGURE("Configure"), LOCATE("Locate…"), INSTALL("How to install"), REMOVE("Remove"),
   /** Opens the vendor's page, as [INSTALL] does, for a program that is too old. */
   UPDATE("How to update"),
+  /** Runs the CLI's own update command in a terminal: only for a CLI whose help lists it. */
+  RUN_UPDATE(j3.agents.UPDATE_LABEL),
+  /** Shows the terminal of the agent's last update again. */
+  OPEN_TERMINAL("Open terminal"),
   /** Asks the agent again: its program did not answer as an agent does. */
   RETRY("Try again"),
 }
@@ -175,8 +182,21 @@ fun withProgram(env: Map<String, String>, located: String?): Map<String, String>
   return env + ("PATH" to (listOf(folder) + rest).joinToString(File.pathSeparator))
 }
 
-/** A control of a row of the Agents board: what a press does ([button]), its [label], and whether it is drawn as a [link]. */
-data class RowAction(val button: AgentButton, val label: String, val link: Boolean)
+/**
+ * A control of a row of the Agents board: what a press does ([button]), its [label], whether it is drawn as a
+ * [link], what it says under the pointer ([tip]; null for nothing), whether it is the row's blue button
+ * ([primary]), and whether it can be pressed ([enabled]).
+ */
+data class RowAction(val button: AgentButton, val label: String, val link: Boolean, val tip: String? = null, val primary: Boolean = false, val enabled: Boolean = true)
+
+/** Where the update of an agent stands, as its row shows it. */
+sealed interface UpdateRun {
+  /** The update's command runs; [terminalShown]: its terminal is open. */
+  data class Running(val terminalShown: Boolean) : UpdateRun
+
+  /** The terminal's program ended with [exit] (null: not known); [before] is the version before it. */
+  data class Ended(val before: String?, val exit: Int?) : UpdateRun
+}
 
 /** The `Show in pickers` switch of a row: [on], and whether it can be pressed ([enabled]). */
 data class PickerSwitch(val on: Boolean, val enabled: Boolean)
@@ -224,21 +244,63 @@ private fun runs(state: j3.agents.AgentRowState?): Boolean = state is j3.agents.
  * pressed, and is on unless [hidden], for one that runs or only needs a sign-in. [after] is the sign-in before the
  * user's last sign-in in a terminal: a row still not signed in says so.
  */
-fun catalogPageRow(entry: j3.agents.AgentCatalogEntry, name: String, check: AgentCheck?, cli: CliInfo?, hidden: Set<String>, after: SignedIn? = null): AgentsPageRow {
+fun catalogPageRow(
+  entry: j3.agents.AgentCatalogEntry, name: String, check: AgentCheck?, cli: CliInfo?, hidden: Set<String>, after: SignedIn? = null,
+  /** Where the agent's update stands; null: none ran since the page opened. */
+  update: UpdateRun? = null,
+  /** How many threads of the agent are working: Update waits for them. */
+  working: Int = 0,
+  /** The user's folder, written `~` in the path of a located program. */
+  home: String = "",
+): AgentsPageRow {
   val mark = j3.agents.catalogMark(entry)
   val state = catalogRowState(entry, check, cli)
   val canSwitch = j3.agents.hasSwitch(entry)
-  if (state == null) {
+  val running = update as? UpdateRun.Running
+  if (state == null && running == null) {
     val words = (check as? AgentCheck.Fetching)?.note ?: AGENT_CHECKING
     return AgentsPageRow(entry.id, name, mark, words, j3.agents.RowTone.DIM, emptyList(), PickerSwitch(entry.id !in hidden, true).takeIf { canSwitch })
   }
+  val program = cli?.path?.takeIf { cli.updates && hasProgram(state) }
   val stillNot = after == SignedIn.NO && state == j3.agents.AgentRowState.NeedsSignIn
-  val words = j3.agents.rowWords(state, name) + if (stillNot) " · still not signed in" else ""
-  val actions = j3.agents.rowControls(state, canSignIn = signInArgv(entry.id, null) != null).map { RowAction(buttonOf(it), it.label, it.link) }
+  val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && hasProgram(state) }
+  val failed = ended != null && ended.exit != 0
+  val endWords = ended?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name).substringBefore(" · ")) }
+  val words = when {
+    running != null -> j3.agents.updatingWords(name)
+    endWords != null -> endWords
+    else -> j3.agents.rowWords(state!!, name) + if (stillNot) " · still not signed in" else ""
+  }
+  val tone = when {
+    running != null -> j3.agents.RowTone.DIM
+    failed -> j3.agents.RowTone.BAD
+    else -> j3.agents.rowTone(state!!)
+  }
+  val controls = state?.let { j3.agents.rowControls(it, canSignIn = signInArgv(entry.id, null) != null) }.orEmpty()
+  val updating = program != null || running != null
+  val updateButton = (program ?: cli?.path)?.takeIf { updating }?.let { path ->
+    val shown = if (cli?.located == true) shortPath(path, home) else path.substringAfterLast('/')
+    val waits = working > 0 && running == null
+    val primary = state is j3.agents.AgentRowState.TooOld || state is j3.agents.AgentRowState.NoAcpMode
+    RowAction(
+      AgentButton.RUN_UPDATE, j3.agents.UPDATE_LABEL, false, tip = if (waits) j3.agents.updateWaitsTip(working, name) else j3.agents.updateTip(shown),
+      primary = primary && running == null && !failed, enabled = running == null && !waits,
+    )
+  }
+  val actions = when {
+    failed -> listOfNotNull(updateButton, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true))
+    else -> listOfNotNull(updateButton) +
+            controls.filter { updateButton == null || it != j3.agents.RowControl.UPDATE }.map { RowAction(buttonOf(it), it.label, it.link) } +
+            listOfNotNull(RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true).takeIf { running?.terminalShown == false })
+  }
   val switchable = runs(state) || state == j3.agents.AgentRowState.NeedsSignIn
   val switch = if (!canSwitch || state is j3.agents.AgentRowState.NotSupported) null else PickerSwitch(switchable && entry.id !in hidden, switchable)
-  return AgentsPageRow(entry.id, name, mark, words, j3.agents.rowTone(state), actions, switch)
+  return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch)
 }
+
+/** Whether a row in [state] stands for a program that is there: only such a program can update itself. */
+private fun hasProgram(state: j3.agents.AgentRowState?): Boolean =
+  state != null && state != j3.agents.AgentRowState.NotInstalled && state !is j3.agents.AgentRowState.NotSupported
 
 /** The state of each agent of [ids] for the pickers: a catalogue agent's row state, Claude and Codex found while unasked; any other agent (Replay, the user's) can run. */
 private fun pickerStates(ids: List<String>, checks: Map<String, AgentCheck>): Map<String, j3.agents.AgentRowState> = ids.mapNotNull { id ->

@@ -105,7 +105,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * The vendor's program of the built-in agent [agentId] ([j3.settings.cliName]; null for any other agent): the
    * program the user [located], else the first of that name on the `PATH` of [env]. A program that is there and
    * can be started is run with `--version` in an empty folder for [limitMs] at most, and of the first 4 KiB it
-   * prints only a version-shaped word is kept ([j3.settings.versionIn]). It is sent nothing and opens no session.
+   * prints only a version-shaped word is kept ([j3.settings.versionIn]). A program that printed one is then run with
+   * `--help` the same way, and only whether that lists an update command is kept ([offersUpdate]). It is sent nothing and opens no session.
    */
   suspend fun cli(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = 5_000): j3.settings.CliInfo? = withContext(Dispatchers.IO) {
     val name = j3.settings.cliName(agentId) ?: return@withContext null
@@ -114,7 +115,11 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     if (j3.settings.programProblem(path) != null) return@withContext j3.settings.CliInfo(path, null, located != null)
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      j3.settings.CliInfo(path, printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }, located != null)
+      val version = printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }
+      // Asked only of a program that answered with its version. A help that failed or did not come in time lists
+      // nothing: no button, never a guessed command.
+      val updates = version != null && offersUpdate(printed(listOf(path, "--help"), env, folder, limitMs, HELP_READ, withErrors = true))
+      j3.settings.CliInfo(path, version, located != null, updates)
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)

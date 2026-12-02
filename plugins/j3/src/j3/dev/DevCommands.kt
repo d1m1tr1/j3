@@ -7050,6 +7050,7 @@ internal class DevCommands : ProjectActivity {
         "agents" -> p15Agents(project)
         "changes-header" -> p15ChangesHeader(project)
         "agy-fake" -> p15AgyFake()
+        "agent-update" -> p15AgentUpdate(project, ::rememberDevThread)
         else -> "no such command"
       }
     }

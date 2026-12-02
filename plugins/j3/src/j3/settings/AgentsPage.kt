@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
@@ -81,14 +82,24 @@ internal fun SectionHeading(text: String) {
 /** The line of the frame round the agents and between two of them (board `Settings`: `#2B2D30`). */
 private val FRAME_LINE = J3Palette.hover
 
-/** A button of a row as the board draws it: a thin outline, corners of 6, 3 by 10 around its words. */
+/**
+ * A button of a row as the board draws it: a thin outline, corners of 6, 3 by 10 around its words; the [primary]
+ * one filled in the accent colour with white words. One that cannot be pressed is drawn at 45 %. A [tip] is said
+ * under the pointer, also over a button that cannot be pressed.
+ */
 @Composable
-private fun RowButton(words: String, enabled: Boolean = true, press: () -> Unit) {
+private fun RowButton(words: String, enabled: Boolean = true, primary: Boolean = false, tip: String? = null, press: () -> Unit) {
   val shape = RoundedCornerShape(6.dp)
-  Text(
-    words, color = shadeColor(if (enabled) J3Palette.text else J3Palette.disabledText), maxLines = 1, softWrap = false,
-    modifier = Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).clickable(enabled = enabled, role = Role.Button, onClick = press).padding(horizontal = 10.dp, vertical = 3.dp),
-  )
+  val accent = shadeColor(J3Palette.accent)
+  val button = @Composable {
+    Text(
+      words, color = shadeColor(if (primary) J3Palette.onAccent else J3Palette.text), maxLines = 1, softWrap = false,
+      modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(shape).then(if (primary) Modifier.background(accent, shape) else Modifier)
+        .border(1.dp, if (primary) accent else shadeColor(J3Palette.strongLine), shape).clickable(enabled = enabled, role = Role.Button, onClick = press)
+        .padding(horizontal = 10.dp, vertical = 3.dp),
+    )
+  }
+  if (tip == null) button() else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { button() }
 }
 
 /**
@@ -116,7 +127,7 @@ internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton
           modifier = Modifier.clickable(role = Role.Button) { press(action.button) },
         )
       }
-      else RowButton(action.label, enabled = enabled) { press(action.button) }
+      else RowButton(action.label, enabled = enabled && action.enabled, primary = action.primary, tip = action.tip) { press(action.button) }
     }
     row.switch?.let { PageSwitch(it.on, SHOW_IN_PICKERS_LABEL + " " + row.name, enabled = it.enabled && editable, flip = flip) }
   }
@@ -379,6 +390,13 @@ internal class J3AgentsConfigurable(
       AgentButton.SIGN_IN, AgentButton.TRY_AGAIN -> SignInTerminal.open(project, component, row.id, row.name)
       AgentButton.REMOVE -> if (custom != null) set(model.edited.copy(custom = model.edited.custom.filterNot { it === custom }))
       AgentButton.INSTALL, AgentButton.UPDATE -> installPage(row.id)?.let { com.intellij.ide.BrowserUtil.browse(it) }
+      AgentButton.RUN_UPDATE -> {
+        // The program the row found and named in the button's tip: the one that updates itself.
+        val cli = states.clis.value[row.id]?.takeIf { it.updates } ?: return
+        val program = cli.path ?: return
+        AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version, workingThreads(row.id))
+      }
+      AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
       AgentButton.RETRY -> states.refresh(row.id, anew = true)
       AgentButton.LOCATE -> {
         val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor().withTitle("Locate ${row.name}")
@@ -426,6 +444,7 @@ internal class J3AgentsConfigurable(
       }
       // Asked when the page opens, and when the user asks. Never on a timer.
       states.refresh()
+      AgentUpdatesService.getInstance().forgetEnded()
     }
     val actions = AgentsPageActions(
       press = ::press, add = { form(null) },
@@ -442,6 +461,11 @@ internal class J3AgentsConfigurable(
       val checks by states.checks.collectAsState()
       val clis by states.clis.collectAsState()
       val signIns by statesService.signIns.collectAsState()
+      val updates by AgentUpdatesService.getInstance().updates.collectAsState()
+      // The working threads of each agent, counted again whenever a thread changes: Update waits for them.
+      val working = androidx.compose.runtime.produceState(workingByAgent()) {
+        j3.sessions.ThreadSessions.getInstance().store.changes.collect { value = workingByAgent() }
+      }.value
       // The agents as they are set up now, and the user's as the page holds them: one that was added or taken out
       // on the page shows so at once, and is an agent once the page was applied.
       val revision by AgentDefinitions.revision.collectAsState()
@@ -451,7 +475,9 @@ internal class J3AgentsConfigurable(
       val shown = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }
       val rows = pageRows(shown, j3.agents.AGENT_CATALOG) { agent ->
         val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == agent.id && agent.command == null }
-        if (entry != null) return@pageRows catalogPageRow(entry, agent.name, checks[agent.id], clis[agent.id], hidden, after = signIns[agent.id])
+        if (entry != null) return@pageRows catalogPageRow(
+          entry, agent.name, checks[agent.id], clis[agent.id], hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home,
+        )
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
         pageRowOf(agentRow(agent, check, clis[agent.id], home, after = signIns[agent.id]), hidden)
@@ -470,6 +496,9 @@ internal class J3AgentsConfigurable(
       AgentsPageSeen.panel = java.lang.ref.WeakReference(it)
     }
   }
+
+  /** How many threads of [agentId] are working now: in a turn, or waiting on the user in one. */
+  private fun workingThreads(agentId: String): Int = workingByAgent()[agentId] ?: 0
 
   /** The page is as high as its rows ([height] in the window's points), so that what is under it stands right under it. */
   private fun fit(height: Int) {
@@ -509,6 +538,11 @@ internal class J3AgentsConfigurable(
     dropHeld()
   }
 }
+
+/** By agent id, how many of its threads are working: in a turn, or waiting on the user in one. */
+internal fun workingByAgent(): Map<String, Int> =
+  j3.sessions.ThreadSessions.getInstance().store.list().filter { it.state == j3.threads.ThreadState.WORKING || it.state == j3.threads.ThreadState.WAITING }
+    .groupingBy { it.agentId }.eachCount()
 
 /** For dev runs: the height the agents of the page last said they need, and the panel they are drawn in. */
 internal object AgentsPageSeen {

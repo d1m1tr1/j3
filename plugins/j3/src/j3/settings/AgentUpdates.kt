@@ -1,0 +1,203 @@
+package j3.settings
+
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.util.Disposer
+import com.intellij.terminal.ui.TerminalWidget
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.NamedColorUtil
+import j3.agents.AGENT_UPDATES
+import j3.agents.AgentDefinitions
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
+import org.jetbrains.plugins.terminal.ShellTerminalWidget
+import org.jetbrains.plugins.terminal.shellStartupOptions
+import java.awt.BorderLayout
+import java.awt.Component
+import java.awt.Dimension
+import javax.swing.Action
+import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JPanel
+
+private val LOG = com.intellij.openapi.diagnostic.logger<AgentUpdatesService>()
+
+/** What the window of an update says under its terminal while the command runs. */
+const val UPDATE_STRIP: String = "This is the agent's own update command. j3 types nothing after it and passes no flag, no key and no account: if it asks something, answer it here."
+
+/** What the strip says once the command ended: `[exited 0]`, or `[ended]` when no exit code is known. */
+fun updateExitLine(exit: Int?): String = if (exit == null) "[ended]" else "[exited $exit]"
+
+/**
+ * The updates of the agents' CLIs (board `AgentUpdate`): each runs `<program> update` as the program of a terminal
+ * `Update <agent>`, in a window over the window it was asked from, as a sign-in does ([SignInTerminal]). j3 types
+ * nothing into it and reads nothing from it. The terminal outlives its window: closing the window does not stop an
+ * update midway, and `Open terminal` shows it again. When its program ends, the agent's row is checked again.
+ */
+@Service(Service.Level.APP)
+class AgentUpdatesService : Disposable {
+  private val _updates = MutableStateFlow<Map<String, UpdateRun>>(emptyMap())
+
+  /** By agent id: where its update stands since the page last opened. */
+  val updates: StateFlow<Map<String, UpdateRun>> = _updates
+
+  /** The terminal of each agent's last update, kept until the next one or until the app ends. */
+  private val runs = HashMap<String, UpdateTerminal>()
+
+  /**
+   * Starts the update of [agentId], whose CLI is [program] (as the row found it), at version [before]. Nothing
+   * starts while its update runs, or while [working] threads of it are working. On the UI thread.
+   */
+  internal fun start(project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?, working: Int) {
+    if (working > 0 || AGENT_UPDATES.running(agentId)) return
+    val start = signInStart(j3.agents.updateArgv(program), AgentDefinitions.envFor(agentId), System.getProperty("user.home")) ?: return
+    runs.remove(agentId)?.let { Disposer.dispose(it) }
+    quietTerminalStarts()
+    val terminal = UpdateTerminal(project, agentName, start)
+    Disposer.register(this, terminal)
+    runs[agentId] = terminal
+    AGENT_UPDATES.begin(agentId)
+    _updates.update { it + (agentId to UpdateRun.Running(terminalShown = true)) }
+    terminal.ended = { exit ->
+      ApplicationManager.getApplication().invokeLater({
+        if (runs[agentId] === terminal) {
+          _updates.update { it + (agentId to UpdateRun.Ended(before, exit)) }
+          AgentStatesService.getInstance().states.refresh(agentId, anew = true)
+        }
+        AGENT_UPDATES.end(agentId)
+      }, com.intellij.openapi.application.ModalityState.any())
+    }
+    terminal.shown = { open ->
+      _updates.update { now -> (now[agentId] as? UpdateRun.Running)?.let { now + (agentId to UpdateRun.Running(open)) } ?: now }
+    }
+    try {
+      terminal.show(parent)
+    }
+    catch (e: Exception) {
+      // The terminal did not open: the row says the update did not finish, and nothing waits for it.
+      Disposer.dispose(terminal)
+      runs.remove(agentId)
+      _updates.update { it + (agentId to UpdateRun.Ended(before, null)) }
+      AGENT_UPDATES.end(agentId)
+      LOG.warn("j3 agent update: the terminal did not open (${e.javaClass.simpleName})")
+    }
+  }
+
+  /** Shows the terminal of [agentId]'s last update again; nothing when there is none. On the UI thread. */
+  internal fun open(parent: Component?, agentId: String) {
+    runs[agentId]?.show(parent)
+  }
+
+  /** The page opened: what an update that ended said is said no more. */
+  fun forgetEnded() {
+    _updates.update { now -> now.filterValues { it is UpdateRun.Running } }
+  }
+
+  /** For the dev check: the terminal of [agentId]'s last update. */
+  internal fun terminalOf(agentId: String): UpdateTerminal? = runs[agentId]
+
+  override fun dispose() {
+    runs.clear()
+  }
+
+  companion object {
+    fun getInstance(): AgentUpdatesService = service()
+  }
+}
+
+/**
+ * The terminal of one update: its program started once, its window made each time it is shown. [ended] is told
+ * the exit code once, when the program has ended; [shown] whether its window is open.
+ */
+internal class UpdateTerminal(private val project: Project?, private val agentName: String, private val start: SignInStart) : Disposable {
+  @Volatile var ended: (Int?) -> Unit = {}
+  @Volatile var shown: (Boolean) -> Unit = {}
+
+  /** The exit code once the program ended; null while it runs. */
+  @Volatile var exit: Int? = null
+    private set
+
+  @Volatile var done: Boolean = false
+    private set
+
+  private val strip = JLabel(UPDATE_STRIP).apply {
+    foreground = NamedColorUtil.getInactiveTextColor()
+    border = JBUI.Borders.empty(8, 2, 0, 2)
+  }
+
+  /** The terminal's widget, made with the first window. */
+  var widget: TerminalWidget? = null
+    private set
+
+  /** The window that shows it now; null while none does. */
+  var window: UpdateWindow? = null
+    private set
+
+  private fun widget(): TerminalWidget = widget ?: run {
+    val runner = LocalTerminalDirectRunner.createTerminalRunner(project ?: ProjectManager.getInstance().defaultProject)
+    val made = runner.startShellTerminalWidget(this, shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env) }, true)
+    widget = made
+    made.ttyConnectorAccessor.executeWithTtyConnector { connector ->
+      val process = ShellTerminalWidget.getProcessTtyConnector(connector)?.process
+      if (process == null) finish(null)
+      else process.onExit().whenComplete { gone, _ -> finish(runCatching { gone?.exitValue() }.getOrNull()) }
+    }
+    made
+  }
+
+  private fun finish(code: Int?) {
+    if (done) return
+    exit = code
+    done = true
+    ApplicationManager.getApplication().invokeLater({ strip.text = updateExitLine(code) }, com.intellij.openapi.application.ModalityState.any())
+    ended(code)
+  }
+
+  /** Opens the window over [parent], or brings it to the front when it is open. On the UI thread; returns at once. */
+  fun show(parent: Component?) {
+    window?.let { open ->
+      open.window?.toFront()
+      return
+    }
+    val made = UpdateWindow(project, parent, j3.agents.updateTab(agentName), widget().component, strip)
+    window = made
+    shown(true)
+    Disposer.register(made.disposable) {
+      window = null
+      shown(false)
+    }
+    // Shown after this returns: the row and the page go on behind it.
+    ApplicationManager.getApplication().invokeLater({ made.show() }, com.intellij.openapi.application.ModalityState.any())
+  }
+
+  override fun dispose() {
+    window?.close(DialogWrapper.CANCEL_EXIT_CODE)
+  }
+}
+
+/** The window of an update: the terminal, the strip under it, and `Close`. Closing it leaves the program running. */
+internal class UpdateWindow(project: Project?, parent: Component?, title: String, private val terminal: JComponent, private val strip: JLabel) :
+  DialogWrapper(project, parent, true, IdeModalityType.IDE) {
+  init {
+    this.title = title
+    setCancelButtonText("Close")
+    init()
+  }
+
+  override fun createActions(): Array<Action> = arrayOf(cancelAction)
+
+  override fun createCenterPanel(): JComponent = JPanel(BorderLayout()).apply {
+    add(terminal, BorderLayout.CENTER)
+    add(strip, BorderLayout.SOUTH)
+    preferredSize = Dimension(JBUI.scale(720), JBUI.scale(420))
+  }
+
+  override fun getPreferredFocusedComponent(): JComponent? = null
+}

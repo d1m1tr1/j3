@@ -82,7 +82,8 @@ class AgentProbeTest {
     val pids = dir.resolve("pids")
     val wrapper = program(dir.resolve("bin"), "claude", "#!/bin/sh\nsleep 60 >/dev/null 2>&1 &\necho $! >> '$pids'\nsleep 0.4\necho 2.0.0\n")
     assertEquals(j3.settings.CliInfo(wrapper.toString(), "2.0.0", located = true), cli("claude", mapOf("PATH" to "/usr/bin:/bin"), wrapper.toString()))
-    assertEquals(1, pids(pids))
+    // Started twice, for its version and for its help: each time what it started is stopped.
+    assertEquals(2, pids(pids))
     assertEquals(emptyList<Long>(), alive(pids))
   }
 

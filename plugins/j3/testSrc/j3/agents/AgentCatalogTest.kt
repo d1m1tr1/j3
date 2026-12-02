@@ -101,8 +101,8 @@ class AgentCatalogTest {
     assertEquals("Did not answer as an agent does", rowWords(AgentRowState.Failed("did not answer as an agent does")))
     assertEquals("Did not answer as an agent does", rowWords(AgentRowState.Failed("error: token=abc123 for someone@example.com")), "the row never shows what a program said")
     assertEquals("Not supported yet: has no ACP mode · checked 2026-12-01", rowWords(AgentRowState.NotSupported("2026-12-01")))
-    assertEquals("Found · 1.2.0 · sign-in not checked", rowWords(AgentRowState.Found("1.2.0")))
-    assertEquals("Found · sign-in not checked", rowWords(AgentRowState.Found(null)))
+    assertEquals("Ready · 1.2.0 · sign-in not checked", rowWords(AgentRowState.Found("1.2.0")), "the Update board writes a found agent Ready")
+    assertEquals("Ready · sign-in not checked", rowWords(AgentRowState.Found(null)))
     assertEquals("Ready · signed in", rowWords(AgentRowState.Ready("token=abc\nsigned in as someone")), "only a version is shown as one")
     assertEquals("Too old, needs 0.4", rowWords(AgentRowState.TooOld("a b", "0.4")))
   }
