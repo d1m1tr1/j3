@@ -1,3 +1,9 @@
 This software includes code from IntelliJ IDEA
 Copyright (C) JetBrains s.r.o.
 https://www.jetbrains.com/idea/
+
+This software includes code from Rebased
+https://github.com/DetachHead/rebased
+
+j3 changes the files listed in plugins/j3/PLATFORM_EDITS.md.
+j3's own code is in plugins/j3.

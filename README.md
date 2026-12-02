@@ -12,7 +12,7 @@ j3 is built on the open-source IntelliJ Platform, through the [Rebased](https://
 All of j3's own code is in one bundled plugin, [`plugins/j3`](./plugins/j3).
 
 > [!NOTE]
-> j3 is a personal project. Nothing is published yet: there are no releases, no update server and no plugin marketplace.
+> j3 is a personal project. There are no releases, no update server and no plugin marketplace yet.
 > You build the app yourself (see [Build](#build)).
 
 ## What j3 does
@@ -112,14 +112,13 @@ Open it and drag `j3.app` to Applications.
 
 ### Run a development build
 
-A development build uses `~/.j3-dev`, not `~/.j3`, so your own threads are safe.
-The `tools/dev-app.sh` script in the j3 docs repository starts it and runs dev commands.
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md). A development build keeps its threads in a folder of its own, so your own `~/.j3` stays safe.
 
 ## Where to read more
 
 - [`plugins/j3/PLATFORM_EDITS.md`](./plugins/j3/PLATFORM_EDITS.md) lists every file j3 changes outside its plugin, and why.
-- The specs, plans, decisions and design boards are in the separate j3 docs repository.
-- [`CONTRIBUTING.md`](./CONTRIBUTING.md) is Rebased's own guide, kept for its build notes. Its rules apply to changes sent to Rebased. Rebased does not accept AI-generated code, so j3's code is not for sending there.
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md): how to build, test and change j3.
+- [`SECURITY.md`](./SECURITY.md): how to report a security problem.
 
 ## Credits
 

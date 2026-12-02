@@ -1,67 +1,21 @@
-# Coordinated Disclosure Policy
-Version 1.3, last updated: June 5, 2020
+# Security
 
-We do our best to make sure our software is free of any security vulnerabilities. The reality though is that it's not always the case. 
-That is why we are very eager and grateful to hear about any issues you find.
+## Reporting a problem
 
+Please report a security problem in j3 privately, through GitHub's **Report a vulnerability** button on this repository's **Security** tab. Do not open a public issue for it.
 
-## Where to report issues
+Say what you found, which version or commit you used, and how to reproduce it. You will get an answer as soon as possible.
 
-Please report these issues
+## What is in scope
 
-* Directly to our [issue tracker](https://youtrack.jetbrains.com) setting issue type to `Security Problem` to limit visibility.
-* Via email [security@jetbrains.com](mailto:security@jetbrains.com) encrypted with a [PGP key](https://www.jetbrains.com/privacy-security/), you can find this on most public key servers.
+- j3's own code in `plugins/j3`.
+- The files j3 changes in the platform, listed in [`plugins/j3/PLATFORM_EDITS.md`](./plugins/j3/PLATFORM_EDITS.md).
 
+A problem in the IntelliJ Platform itself belongs upstream, to JetBrains: see their [security policy](https://www.jetbrains.com/privacy-security/). A problem in an agent CLI (Claude Code, Codex, Antigravity and others) belongs to that agent's vendor.
 
-## Reporting conditions
+## What j3 promises
 
-Those reporting issues should conform to the following conditions:
-
-* All communication and disclosure should be made in a coordinated manner, not putting our business or our users and customers at risk.
-* The issue should contain a description and working proof of concept.
-* There should not be any attacks that attempt to access JetBrains or our customers' confidential data.
-* There should not be any attacks that lead to denial of service attacks on our systems and services or jeopardizing them in any way.
-* No automated tools should be used for attacking our systems or services.
-* No social engineering should be targeted against JetBrains employees or customers.
-    
-
-## Proof of concept
-* Proof of concept should be drafted using your data when possible.
-* The impact from the demonstration should be limited to the necessary minimum required to prove the concept.
-* Where it is not possible to avoid interacting with real users or their data, the impact should be minimized to a few entries where it is absolutely necessary to demonstrate a vulnerability.
-* The confidentiality, integrity, and availability of our products, services, data, and business processes are to be respected.
-
-
-## Bug Bounty
-
-We don't have a formal bug bounty program, but depending on the severity of the issue, we often reward reporters based on the issue score that we calculate according to [CVSS](https://www.first.org/cvss).
-We determine the rewards at our discretion and on a case-by-case basis. The available reward options include financial rewards, swag, free licenses for JetBrains products, and mentioning a reporter in the JetBrains Security Bulletin.
-The issue should not already have been announced publicly or known by JetBrains. This includes issues that we are aware of but have not yet disclosed publicly for whatever reasons.
-
-
-## Timeline
-
-* As soon as possible
-
-   * Triage reported vulnerabilities as soon as possible depending on their impact.
-   * Prevent further exposure of users data and further exploitation of a security issue.
-
-* 24 hours from receiving the report
-
-  * Respond to your report with a confirmation of receipt and any questions, or an update on the planned course of action.
-
-* With next release or bug fix update
-
-  * We release updated products with security fixes with the next release or bug fix update.
-  * Shortly after that we inform our customers about the vulnerability and recommend that they update to a more secure version of the product.
- 
-* Weeks following
-  * Announce the vulnerability and its fix on the [JetBrains Blog](https://blog.jetbrains.com) or the product blog. The exact number of weeks depends on multiple factors including planned time for our customers to update their software if necessary.
-
-* Following quarter
-
-  * Announce vulnerabilities we've fixed over the past quarter in our [Security Bulletin](https://www.jetbrains.com/privacy-security/issues-fixed/) 
-  that you can [subscribe to](https://www.jetbrains.com/security/subscribe).
-
-
-If you have any questions or concerns regarding this policy, please reach out to [security@jetbrains.com](mailto:security@jetbrains.com).
+- j3 never handles, stores or logs API keys, passwords, tokens, account names, or machine and installation ids.
+- Agents sign in through their own CLIs. j3 opens a terminal with the CLI's own sign-in command and reads nothing back.
+- A cloned repository's `j3.json` can only make j3 stricter, never looser.
+- Nothing is pushed or posted without a button press that names it.
