@@ -86,6 +86,8 @@ class GrammarsTest {
     for (file in files) {
       val bytes = checkNotNull(resource("$GRAMMARS_RESOURCE/${file.path}")) { file.path }
       assertEquals(file.sha256, sha(bytes), "${file.path}: run the assembly again or fix the index")
+      // Git keeps text with LF line ends: a file with CRLF would differ from its hash after a checkout.
+      assertTrue(!bytes.decodeToString().contains("\r\n"), "${file.path} has CRLF line ends")
     }
   }
 

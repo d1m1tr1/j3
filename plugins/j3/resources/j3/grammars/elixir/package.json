@@ -7,7 +7,7 @@
   "j3": {
     "commit": "72c89d1cc38e9e4a4c54d6715e4372338df976e7",
     "upstreamName": "elixir-ls",
-    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3. Also: .heex added to the HTML (EEx) language; eex-language-configuration.json is left out: the platform's reader takes one pair of block comment marks, and it gives two."
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3. Also: .heex added to the HTML (EEx) language; eex-language-configuration.json is left out: the platform's reader takes one pair of block comment marks, and it gives two; LICENSE has LF line ends in place of CRLF."
   },
   "contributes": {
     "languages": [
