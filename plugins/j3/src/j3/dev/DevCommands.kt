@@ -2313,6 +2313,12 @@ internal class DevCommands : ProjectActivity {
       return withContext(Dispatchers.EDT) { tab?.describe() }
     }
     val all = seen(0)
+    // Item 9: a press right of a name and a release 2 px away open the file, and the row is lit along its width.
+    val clicked = withContext(Dispatchers.EDT) { tab?.clickRightOfLabelForDev("README.md") }
+    delay(1500)
+    val afterClick = withContext(Dispatchers.EDT) { com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).openFiles.map { it.name } }
+    frame(project, "files-click", quiet = true)
+    LOG.info("j3 files-click (quiet): $clicked opened=$afterClick picture=dev-frame-files-click.png")
     // What a click does: a link out of the folder and a binary file are not opened, a text file is, in the tab of a click.
     withContext(Dispatchers.EDT) { tab?.open("leak", preview = true) }
     val link = seen()

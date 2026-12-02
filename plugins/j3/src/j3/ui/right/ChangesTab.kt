@@ -354,9 +354,7 @@ internal class ChangesTab(
     horizontalAlignment = javax.swing.SwingConstants.CENTER
     preferredSize = java.awt.Dimension(JBUI.scale(18), JBUI.scale(18))
     cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
-    addMouseListener(object : java.awt.event.MouseAdapter() {
-      override fun mouseClicked(e: java.awt.event.MouseEvent) = showAllChanges()
-    })
+    addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> showAllChanges() })
   }
   /** The chip of the filter, as the board `DocumentCard` draws it in the header: the words, and a cross that shows all changes again. */
   private val filterRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
@@ -630,13 +628,11 @@ internal class ChangesTab(
     }, BorderLayout.SOUTH)
 
     // A click on a file opens its diff, and a click on a group opens or closes the group. The arrow keys only pick a row.
-    list.addMouseListener(object : java.awt.event.MouseAdapter() {
-      override fun mouseClicked(e: java.awt.event.MouseEvent) {
-        if (e.button != java.awt.event.MouseEvent.BUTTON1) return
-        val at = list.locationToIndex(e.point).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(e.point) == true } ?: return
-        activate(rows.getElementAt(at))
-      }
-    })
+    // On the release, along the whole row: a click that moved a pixel still acts, on the row it began on.
+    list.addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point ->
+      list.locationToIndex(point).takeIf { it >= 0 && list.getCellBounds(it, it)?.let { cell -> point.y >= cell.y && point.y < cell.y + cell.height } == true }?.let { rows.getElementAt(it) }
+    }) { row, _ -> activate(row) })
+    com.intellij.ui.hover.ListHoverListener.DEFAULT.addTo(list)
     // Enter does what a click does. A group also opens and closes with the arrows and with Space, as a folder of a tree does.
     fun onKey(key: Int, act: (ChangeRow) -> Unit) = list.registerKeyboardAction(
       { list.selectedValue?.let(act) }, javax.swing.KeyStroke.getKeyStroke(key, 0), javax.swing.JComponent.WHEN_FOCUSED,

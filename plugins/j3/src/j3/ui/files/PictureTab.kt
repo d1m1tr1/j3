@@ -150,9 +150,7 @@ private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = 
   font = JBUI.Fonts.smallFont()
   toolTipText = tip
   cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-  addMouseListener(object : MouseAdapter() {
-    override fun mouseClicked(e: MouseEvent) = onPress()
-  })
+  addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> onPress() })
 }
 
 /** The picture tab's panel: the bar with Fit / 100 % and the zoom, the picture, and the size line under it. */

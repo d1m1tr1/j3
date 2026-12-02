@@ -424,17 +424,21 @@ internal class FilesTab(
       val entry = selectedEntry() ?: return@addTreeSelectionListener
       if (!entry.node.folder) choices.pickFile(entry.root.key, entry.node.path)
     }
-    tree.addMouseListener(object : MouseAdapter() {
-      override fun mouseClicked(e: MouseEvent) {
-        if (e.button != MouseEvent.BUTTON1 || e.isPopupTrigger) return
-        val path = tree.getClosestPathForLocation(e.x, e.y) ?: return
-        // A click beside the rows, or on the handle of a folder, opens nothing.
-        if (tree.getPathBounds(path)?.contains(e.point) != true) return
-        val entry = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry ?: return
-        if (entry.node.folder) return
-        if (e.clickCount == 1) open(entry.node.path, preview = true, entry.root) else if (e.clickCount == 2) open(entry.node.path, preview = false, entry.root)
+    // On the release, along the whole row (a folder's handle aside): a click that moved a pixel still opens, and the
+    // row is found again by its folder and path when the tree was built anew between press and release.
+    val rowClick = j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point -> rowAt(point)?.let { it.root.key to it.node.path } }) { (rootKey, path), clicks ->
+      val entry = entryOf(rootKey, path) ?: return@ReleaseClick
+      selectEntry(entry)
+      if (entry.node.folder) {
+        if (clicks == 1) toggleFolder(entry)
       }
-    })
+      else if (clicks == 1) open(entry.node.path, preview = true, entry.root) else if (clicks == 2) open(entry.node.path, preview = false, entry.root)
+    }
+    tree.addMouseListener(rowClick)
+    // Our single click opens and closes a folder: the tree's own double click would turn it back.
+    tree.toggleClickCount = 0
+    // The row under the pointer is lit along its whole width: it is one target.
+    com.intellij.ui.hover.TreeHoverListener.DEFAULT.addTo(tree)
     tree.registerKeyboardAction({ selectedEntry()?.takeIf { !it.node.folder }?.let { open(it.node.path, preview = false, it.root) } }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
     tree.addMouseListener(object : PopupHandler() {
       override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
@@ -763,6 +767,48 @@ internal class FilesTab(
   }
 
   /** Opens the folders on the way to the selected file and selects it, when the tree has it and does not show it selected yet. */
+  /**
+   * For a dev run: a press 80 px right of the label of [path]'s row and a release 2 px from it, as a trackpad gives,
+   * then the pointer left over that row. Says the press point and whether the row is lit.
+   */
+  internal fun clickRightOfLabelForDev(path: String): String {
+    val row = (0 until tree.rowCount).firstOrNull { ((tree.getPathForRow(it)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry)?.node?.path == path } ?: return "no row"
+    val bounds = tree.getRowBounds(row) ?: return "no bounds"
+    val x = bounds.x + bounds.width + 80
+    val y = bounds.y + bounds.height / 2
+    fun send(id: Int, dx: Int, mask: Int) = tree.dispatchEvent(MouseEvent(tree, id, System.currentTimeMillis(), mask, x + dx, y, 1, false, MouseEvent.BUTTON1))
+    send(MouseEvent.MOUSE_PRESSED, 0, MouseEvent.BUTTON1_DOWN_MASK)
+    send(MouseEvent.MOUSE_DRAGGED, 1, MouseEvent.BUTTON1_DOWN_MASK)
+    send(MouseEvent.MOUSE_RELEASED, 2, 0)
+    tree.dispatchEvent(MouseEvent(tree, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, x + 2, y, 0, false, MouseEvent.NOBUTTON))
+    return "row=$row labelEnd=${bounds.x + bounds.width} pressedAt=$x hovered=${com.intellij.ui.hover.TreeHoverListener.getHoveredRow(tree) == row}"
+  }
+
+  /** The row of the file tree under [point], along the whole row's width; null beside the rows and on a folder's handle. */
+  private fun rowAt(point: java.awt.Point): Entry? {
+    val row = tree.getClosestRowForLocation(point.x, point.y).takeIf { it >= 0 } ?: return null
+    val bounds = tree.getRowBounds(row) ?: return null
+    if (point.y < bounds.y || point.y >= bounds.y + bounds.height) return null
+    val entry = (tree.getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry ?: return null
+    return entry.takeIf { j3.ui.rowTakesClick(it.node.folder, point.x, bounds.x) }
+  }
+
+  /** The entry of the tree as it is now with the folder [rootKey] and [path]. */
+  private fun entryOf(rootKey: String, path: String): Entry? = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
+    .mapNotNull { it.userObject as? Entry }.firstOrNull { it.root.key == rootKey && it.node.path == path }
+
+  private fun nodeOf(entry: Entry): DefaultMutableTreeNode? = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>().firstOrNull { it.userObject === entry }
+
+  private fun selectEntry(entry: Entry) {
+    val node = nodeOf(entry) ?: return
+    tree.selectionPath = TreePath(node.path)
+  }
+
+  private fun toggleFolder(entry: Entry) {
+    val path = TreePath((nodeOf(entry) ?: return).path)
+    if (tree.isExpanded(path)) tree.collapsePath(path) else tree.expandPath(path)
+  }
+
   private fun reveal() {
     val only = root ?: return
     val selected = choices.fileOf(only.key) ?: return

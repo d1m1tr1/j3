@@ -328,9 +328,7 @@ private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = 
   font = JBUI.Fonts.smallFont()
   toolTipText = tip
   cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-  addMouseListener(object : MouseAdapter() {
-    override fun mouseClicked(e: MouseEvent) = onPress()
-  })
+  addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> onPress() })
 }
 
 /**
@@ -673,11 +671,7 @@ internal class PdfThumbnails(private val reader: PdfReader, private val sizes: L
 
   init {
     isOpaque = false
-    addMouseListener(object : MouseAdapter() {
-      override fun mouseClicked(e: MouseEvent) {
-        (0 until shown).firstOrNull { box(it).apply { grow(JBUI.scale(GAP), JBUI.scale(GAP) / 2) }.contains(e.point) }?.let(onPick)
-      }
-    })
+    addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point -> (0 until shown).firstOrNull { box(it).apply { grow(JBUI.scale(GAP), JBUI.scale(GAP) / 2) }.contains(point) } }) { page, _ -> onPick(page) })
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
   }
 
