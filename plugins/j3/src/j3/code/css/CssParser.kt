@@ -305,9 +305,11 @@ private class CssFile(private val text: String, fileName: String) {
           k = stringEnd(k)
           continue
         }
+        // An attribute selector: up to its `]` within the selector, its quoted value passed over whole.
         c == '[' -> {
-          val shut = text.indexOf(']', k)
-          k = if (shut in k until e) shut + 1 else e
+          var j = k + 1
+          while (j < e && text[j] != ']') j = if (text[j] == '"' || text[j] == '\'') minOf(e, stringEnd(j)) else j + 1
+          k = minOf(e, j + 1)
           continue
         }
         // What a pseudo-class takes (`:not(.x)`) and a Less mixin's parameters: no declarations of the rule.
@@ -359,10 +361,9 @@ private class CssFile(private val text: String, fileName: String) {
       k++
     }
     val trimmed = text.substring(s, e).trim()
+    // What `&` stands for inside: only a selector that is one class as a whole (`.button`, `&__icon`), where `&-x` makes one class.
     val prefix = when {
-      commas == 0 && made.size == 1 -> made[0]
-      // `&:hover`, `&.active`: the parent still stands for `&` inside it.
-      commas == 0 && made.isEmpty() && trimmed.startsWith("&") -> parent
+      commas == 0 && made.size == 1 && WHOLE_CLASS.matches(trimmed) -> made[0]
       else -> null
     }
     return Opened(prefix, RULE)
@@ -501,6 +502,22 @@ private class CssFile(private val text: String, fileName: String) {
     }
   }
 
+  /** The unquoted family that starts at [from]: its words to the comma, one blank between them, and where it ends. */
+  private fun family(from: Int, to: Int): Pair<String, Int> {
+    val out = StringBuilder()
+    var k = from
+    while (k < to && nameStart(k, to)) {
+      val end = nameEnd(k, to)
+      if (out.isNotEmpty()) out.append(' ')
+      out.append(name(k, end))
+      k = end
+      var j = k
+      while (j < to && (text[j] == ' ' || text[j] == '\t')) j++
+      if (j < to && nameStart(j, to) && j > k) k = j else break
+    }
+    return out.toString() to k
+  }
+
   private fun fontFace(from: Int, to: Int, depth: Int) {
     val k = minOf(to, skipSpace(from))
     if (k >= to) return
@@ -512,7 +529,7 @@ private class CssFile(private val text: String, fileName: String) {
       at = k + 1
     }
     else if (nameStart(k, to)) {
-      named = name(k, nameEnd(k, to))
+      named = family(k, to).first
       at = k
     }
     else return
@@ -614,11 +631,19 @@ private class CssFile(private val text: String, fileName: String) {
           val next = skipSpace(end)
           val named = name(k, end)
           // A function (`cubic-bezier(…)`) names nothing of the stylesheet.
-          if (next >= to || text[next] != '(') {
-            if (animation) use(named, k, SymbolKind.FUNCTION)
-            else if (named.lowercase() !in GENERIC_FONTS) use(named, k, SymbolKind.CONSTANT, CSS_FONT)
+          if (next < to && text[next] == '(') {
+            k = end
+            continue
           }
-          k = end
+          if (animation) {
+            if (named.lowercase() !in ANIMATION_KEYWORDS) use(named, k, SymbolKind.FUNCTION)
+            k = end
+            continue
+          }
+          // A family of several words unquoted (`Open Sans`) is one name, to the comma.
+          val (family, familyEnd) = family(k, to)
+          if (family.lowercase() !in GENERIC_FONTS) use(family, k, SymbolKind.CONSTANT, CSS_FONT)
+          k = familyEnd
           continue
         }
       }
@@ -628,3 +653,12 @@ private class CssFile(private val text: String, fileName: String) {
 }
 
 private val WHITE = Regex("\\s+")
+
+/** A selector that is one class and nothing else: `.name` or `&suffix`. */
+private val WHOLE_CLASS = Regex("""(?:\.|&)[\p{L}\p{N}_\-\\]+""")
+
+/** The words of an `animation` shorthand that are its other parts, never a keyframes name (CSS reads them so first). */
+private val ANIMATION_KEYWORDS = setOf(
+  "none", "linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end", "infinite", "normal", "reverse", "alternate",
+  "alternate-reverse", "forwards", "backwards", "both", "running", "paused", "initial", "inherit", "unset", "revert",
+)

@@ -63,6 +63,8 @@ object CssRules : CrossFile {
     return Resolution.Candidates(name, own + nearestFirst(from, rest, home), distinct.size)
   }
 
+  private const val FILE_FORMS = 6
+
   private fun relative(spec: String): Boolean = spec.startsWith("./") || spec.startsWith("../")
 
   /** The files a path written in [folder] may be, in the order SCSS, Less and CSS look for them. */
@@ -82,7 +84,15 @@ object CssRules : CrossFile {
     if (spec.startsWith("sass:") || spec.contains("://") || spec.startsWith("//") || spec.startsWith("/")) return Resolution.Outside(spec)
     val folder = from.substringBeforeLast('/', "")
     val packaged = spec.startsWith("~")
-    if (!packaged) for (path in candidates(folder, spec)) if (view.file(path) != null && langOf(path) == Lang.CSS) return Resolution.Exact(fileTarget(view, path))
+    if (!packaged) {
+      val all = candidates(folder, spec)
+      // The file forms first (`theme.scss`, `_theme.scss`, …), then a folder's index: two of one rank are the same path twice, which Sass refuses.
+      for (rank in listOf(all.take(FILE_FORMS), all.drop(FILE_FORMS))) {
+        val found = rank.filter { view.file(it) != null && langOf(it) == Lang.CSS }
+        if (found.size == 1) return Resolution.Exact(fileTarget(view, found[0]))
+        if (found.size > 1) return Resolution.Candidates(spec, found.map { fileTarget(view, it) }, found.size)
+      }
+    }
     if (!relative(spec)) {
       // A package's stylesheet under `node_modules`, in the folders above (ruling 6).
       val name = spec.removePrefix("~")

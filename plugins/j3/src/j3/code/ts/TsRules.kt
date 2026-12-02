@@ -325,7 +325,8 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     val brought = binding(file.symbols, name)
     if (brought != null) {
       val module = moduleOf(file, brought.first, brought.required) ?: return if (relative(brought.first) || brought.first.startsWith("#")) unknown() else listOf(OutsideRef(brought.first))
-      if (module.symbols.lang == Lang.CSS) return if (call) unknown() else listOf(ModuleRef(module))
+      // A CSS module's default import is the stylesheet's classes; a named one is one class's name, a string.
+      if (module.symbols.lang == Lang.CSS) return if (call || brought.second != TS_DEFAULT) unknown() else listOf(ModuleRef(module))
       val found = exports(module, brought.second)
       if (found.isEmpty()) return unknown()
       return found.flatMap { valueOf(it, call) }

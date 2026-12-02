@@ -25,10 +25,25 @@ private const val NAME_MAX = 200
 /** The words of [value] that are names of a stylesheet, starting at [from] in the text, as uses of [role]. */
 internal fun markupWords(text: String, from: Int, to: Int, role: SymbolKind, out: MutableList<Use>) {
   var k = from
+  var braces = 0
   while (k < to) {
-    while (k < to && text[k].isWhitespace()) k++
+    // What a template writes in braces (`{ active }`, `{{ x }}`) is code whose value is not known: no word of it is a class.
+    if (text[k] == '{') {
+      braces++
+      k++
+      continue
+    }
+    if (text[k] == '}') {
+      if (braces > 0) braces--
+      k++
+      continue
+    }
+    if (braces > 0 || text[k].isWhitespace()) {
+      k++
+      continue
+    }
     val start = k
-    while (k < to && !text[k].isWhitespace()) k++
+    while (k < to && !text[k].isWhitespace() && text[k] != '{' && text[k] != '}') k++
     if (k > start && k - start <= NAME_MAX && (text[start].isLetter() || text[start] == '_' || text[start] == '-' || text[start].code >= 0x80) &&
         (start until k).all { cssNamePart(text[it]) }) {
       out += Use(text.substring(start, k), start, null, false, role, CSS_MARKUP)

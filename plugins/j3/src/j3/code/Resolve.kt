@@ -263,8 +263,10 @@ fun candidatesTitle(found: Resolution.Candidates): String {
 fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Target? {
   val was = target.decl
   if (was.owner == FILE_TARGET) return target
+  // A stylesheet tells an id from a font of one name, both constants, by their labels only.
+  val byLabels = langOf(target.relative) == Lang.CSS
   var found = fresh.decls
-    .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) }
+    .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) && (!byLabels || it.labels == was.labels) }
     .filter { was.scope == null || it.head == was.head }
   if (was.scope != null && old != null) {
     val home = enclosing(old, was)
