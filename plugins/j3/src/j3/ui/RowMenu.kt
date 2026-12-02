@@ -47,8 +47,9 @@ fun rowMenu(thread: J3Thread, unread: Boolean, scratch: Boolean): List<RowMenuEn
   val out = ArrayList<RowMenuEntry>()
   out += RowMenuEntry(RowAct.RENAME, "Rename…")
   out += if (thread.pinned) RowMenuEntry(RowAct.UNPIN, "Unpin") else RowMenuEntry(RowAct.PIN, "Pin")
-  // Unread means "a finished turn not looked at": a thread that has finished none has nothing to mark.
-  if (thread.finishedAt != null) out += if (unread) RowMenuEntry(RowAct.MARK_READ, "Mark Read") else RowMenuEntry(RowAct.MARK_UNREAD, "Mark Unread")
+  // Unread means "a finished turn not looked at": a thread that has finished none has nothing to mark, and a settled
+  // thread is never unread ([isUnread]): the board's menu of a settled thread has neither entry.
+  if (thread.finishedAt != null && thread.state != ThreadState.SETTLED) out += if (unread) RowMenuEntry(RowAct.MARK_READ, "Mark Read") else RowMenuEntry(RowAct.MARK_UNREAD, "Mark Unread")
   out += RowMenuEntry(RowAct.LABEL, "Colour label", opens = true)
   out += RowMenuEntry(RowAct.COPY, "Copy", sub = listOf(
     RowMenuEntry(RowAct.COPY_LINK, "Thread link"), RowMenuEntry(RowAct.COPY_FOLDER, "Folder path"), RowMenuEntry(RowAct.COPY_BRANCH, "Branch"), RowMenuEntry(RowAct.COPY_SESSION, "Agent session id"),

@@ -39,8 +39,11 @@ class RowMenuTest {
   @Test
   fun `a settled thread's menu gains Archive, first of its own steps, and no other thread's does`() {
     val settled = rowMenu(thread(ThreadState.SETTLED), unread = false, scratch = false)
-    assertEquals(listOf("Rename…", "Pin", "Mark Unread", "Colour label ›", "Copy ›", "| Archive", "Reopen", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(settled))
-    assertEquals(RowAct.ARCHIVE, settled[5].act)
+    assertEquals(listOf("Rename…", "Pin", "Colour label ›", "Copy ›", "| Archive", "Reopen", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(settled))
+    // A settled thread is never unread (isUnread): the board's menu has neither Mark Unread nor Mark Read for it.
+    assertEquals(false, rowMenu(thread(ThreadState.SETTLED), unread = true, scratch = false).any { it.act == RowAct.MARK_UNREAD || it.act == RowAct.MARK_READ })
+    assertEquals(false, isUnread(thread(ThreadState.SETTLED).copy(unreadWhenLeft = true, readAt = 0), inFront = false))
+    assertEquals(RowAct.ARCHIVE, settled[4].act)
     for (state in listOf(ThreadState.IDLE, ThreadState.WORKING, ThreadState.WAITING)) assertEquals(false, rowMenu(thread(state), unread = false, scratch = false).any { it.act == RowAct.ARCHIVE }, "$state")
     // An archived thread is archived already.
     assertEquals(false, rowMenu(thread(ThreadState.SETTLED).copy(archivedAt = 5), unread = false, scratch = false).any { it.act == RowAct.ARCHIVE })
