@@ -123,6 +123,12 @@ private fun textOf(decl: Decl, lang: Lang): String {
  * [FileSymbols.headings] (Go's package clause) stand at their place, at the file's level.
  */
 fun outline(symbols: FileSymbols): List<OutlineRow> {
+  // A stylesheet's structure is its rule sets, at-rules and variables as written, each at the depth its parser gave it.
+  if (symbols.lang == Lang.CSS) {
+    return symbols.headings.sortedBy { it.start }.map {
+      OutlineRow(it.name, it.kind, it.labels?.toIntOrNull()?.coerceIn(0, 32) ?: 0, it.line, it.type ?: kindWord(it.kind), it.name, it.start)
+    }
+  }
   val tops = ArrayList<Decl>()
   val members = ArrayList<Decl>()
   for (decl in symbols.decls) {

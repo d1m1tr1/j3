@@ -8,7 +8,9 @@ import j3.code.Lang
 import j3.code.Resolution
 import j3.code.SymbolKind
 import j3.code.Target
+import j3.code.MARKUP_USE
 import j3.code.Use
+import j3.code.css.CssRules
 import j3.code.jsonObject
 import j3.code.langOf
 import j3.code.nearestFirst
@@ -46,6 +48,7 @@ private val GLOBALS = setOf(
 object TsRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
+    if (use.labels == MARKUP_USE) return CssRules.targets(views, from, symbols, use)
     return TsContext(views, from, symbols, TsShared()).ask(use)
   }
 
@@ -59,6 +62,7 @@ private class TsSession : CrossFile {
 
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
+    if (use.labels == MARKUP_USE) return CssRules.targets(views, from, symbols, use)
     var context = last
     if (context == null || !context.isFor(views, from, symbols)) {
       context = TsContext(views, from, symbols, shared)
@@ -270,6 +274,8 @@ private class TsContext(private val views: List<IndexView>, private val from: St
 
   /** A name of a module as one writes `module.name`: what it exports, or a member of what it exports whole (`module.exports = x`). */
   private fun ofModule(module: Place, name: String): List<Found> {
+    // A CSS module (`import styles from './x.module.css'`): `styles.name` is that stylesheet's class.
+    if (module.symbols.lang == Lang.CSS) return CssRules.moduleClass(module.view, module.path, module.symbols, name).map { Found(module.view, module.path, module.symbols, it.decl) }
     val direct = exports(module, name)
     if (direct.isNotEmpty()) return direct
     val out = ArrayList<Found>()
@@ -319,6 +325,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     val brought = binding(file.symbols, name)
     if (brought != null) {
       val module = moduleOf(file, brought.first, brought.required) ?: return if (relative(brought.first) || brought.first.startsWith("#")) unknown() else listOf(OutsideRef(brought.first))
+      if (module.symbols.lang == Lang.CSS) return if (call) unknown() else listOf(ModuleRef(module))
       val found = exports(module, brought.second)
       if (found.isEmpty()) return unknown()
       return found.flatMap { valueOf(it, call) }

@@ -20,13 +20,16 @@ internal fun offsetAt(text: String, line: Int, column: Int): Int {
  * symbol; and no use in any file of [texts] (root to path to text) that clicks to the symbol may be missing. The
  * counts of each row are what was read off the fixture. Prints the table's line.
  */
-internal fun runUsages(lang: String, views: List<IndexView>, rows: List<U>, texts: Map<String, Map<String, String>>, parser: LanguageParser, rules: CrossFile) {
+internal fun runUsages(
+  lang: String, views: List<IndexView>, rows: List<U>, texts: Map<String, Map<String, String>>, parser: LanguageParser, rules: CrossFile,
+  parserOf: ((String) -> LanguageParser)? = null,
+) {
   val home = views.first()
   val wide = IndexLimits(maxCandidates = 100_000)
   fun same(a: Target, b: Target) = a.root == b.root && a.relative == b.relative && a.decl == b.decl
   fun viewsFrom(root: String) = listOf(views.first { it.root == root }) + views.filter { it.root != root }
   val parsed = HashMap<Pair<String, String>, FileSymbols>()
-  fun symbolsOf(root: String, path: String) = parsed.getOrPut(root to path) { parser.parse(texts.getValue(root).getValue(path), path) }
+  fun symbolsOf(root: String, path: String) = parsed.getOrPut(root to path) { (parserOf?.invoke(path) ?: parser).parse(texts.getValue(root).getValue(path), path) }
   var certain = 0
   var byName = 0
   var wrong = 0

@@ -234,6 +234,7 @@ fun workspaceDirs(packageJson: String, folders: List<String>): List<String> {
 private val EXTENSIONS = listOf(".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs")
 private val WRITTEN = mapOf(".js" to listOf(".ts", ".tsx", ".d.ts", ".js", ".jsx"), ".jsx" to listOf(".tsx", ".jsx"), ".mjs" to listOf(".mts", ".d.mts", ".mjs"), ".cjs" to listOf(".cts", ".d.cts", ".cjs"))
 private val SOURCE = listOf(".ts", ".tsx", ".mts", ".cts")
+private val STYLES = listOf(".css", ".scss", ".less")
 
 /** The file a path without or with an extension stands for: itself, its TypeScript twin for a `.js` name, the extensions in their order, then its `index`. */
 private fun probe(path: String, exists: (String) -> Boolean, read: ((String) -> String?)? = null): String? {
@@ -244,6 +245,8 @@ private fun probe(path: String, exists: (String) -> Boolean, read: ((String) -> 
     for (extension in tried) if (exists(stem + extension)) return stem + extension
   }
   if (SOURCE.any { path.endsWith(it) } && exists(path)) return path
+  // A stylesheet imported for its classes (a CSS module) is itself.
+  if (STYLES.any { path.endsWith(it) } && exists(path)) return path
   for (extension in EXTENSIONS) if (exists(path + extension)) return path + extension
   // A folder with a `package.json` is the file its `types`, `typings` or `main` names, before its index (the compiler's `loadNodeModuleFromDirectory`).
   if (read != null) {

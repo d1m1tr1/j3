@@ -1,7 +1,8 @@
 package j3.code
 
 /** The languages j3 knows by a file's name. Only some have a parser of j3's own; Java goes through the platform. */
-enum class Lang { JAVA, GO, PHP, TS, JS, KOTLIN, PYTHON, RUST, SWIFT }
+/** [CSS] holds SCSS and Less as well; [HTML] is markup (HTML, Vue and Svelte templates), read only for the classes and ids it names. */
+enum class Lang { JAVA, GO, PHP, TS, JS, KOTLIN, PYTHON, RUST, SWIFT, CSS, HTML }
 
 /** The language of a file by its name alone, or null. `.d.ts` and the module forms of TypeScript and JavaScript are theirs. */
 fun langOf(fileName: String): Lang? {
@@ -18,6 +19,8 @@ fun langOf(fileName: String): Lang? {
     "py" -> Lang.PYTHON
     "rs" -> Lang.RUST
     "swift" -> Lang.SWIFT
+    "css", "scss", "less" -> Lang.CSS
+    "html", "htm", "vue", "svelte" -> Lang.HTML
     else -> null
   }
 }

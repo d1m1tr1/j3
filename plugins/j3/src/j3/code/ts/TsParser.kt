@@ -10,6 +10,7 @@ import j3.code.SymbolKind
 import j3.code.Tok
 import j3.code.TokKind
 import j3.code.Use
+import j3.code.css.markupWords
 import j3.code.langOf
 
 /**
@@ -1393,9 +1394,24 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
 
   private fun uses(): List<Use> {
     val out = ArrayList<Use>()
+    var markup = false
     for (i in 0 until n) {
       val tok = t[i]
       if (tok.kind != TokKind.IDENT) continue
+      // A JSX attribute `className="card active"`, `class="…"`, `id="main"`: the stylesheet's classes and id it names.
+      if ((m[i] == MARK_IN_TAG || m[i] == MARK_ATTR) && i + 2 < n && t[i + 1].kind == TokKind.PUNCT && text[t[i + 1].start] == '=' && t[i + 2].kind == TokKind.STRING) {
+        val attribute = w(i)
+        val role = when (attribute) {
+          "className", "class" -> SymbolKind.TYPE
+          "id" -> SymbolKind.CONSTANT
+          else -> null
+        }
+        val value = t[i + 2]
+        if (role != null && value.end - value.start >= 2) {
+          markupWords(text, value.start + 1, value.end - 1, role, out)
+          markup = true
+        }
+      }
       val override = overrides[i]
       if (override != null) {
         out += override
@@ -1436,6 +1452,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       if (kw(i - 1, "break") || kw(i - 1, "continue")) continue
       out += Use(word, tok.start, null, false)
     }
+    if (markup) out.sortBy { it.start }
     return out
   }
 
