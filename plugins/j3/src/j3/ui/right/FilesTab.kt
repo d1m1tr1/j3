@@ -800,6 +800,8 @@ internal class FilesTab(
    */
   internal fun hoverForDev(path: String): String {
     val row = (0 until tree.rowCount).firstOrNull { ((tree.getPathForRow(it)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry)?.node?.path == path } ?: return "no row"
+    // In sight first: the hover service does not know what the scroll pane hides.
+    tree.scrollRowToVisible(row)
     val bounds = tree.getRowBounds(row) ?: return "no bounds"
     val x = tree.visibleRect.let { it.x + it.width } - JBUI.scale(8)
     j3.ui.postPointerMoveForDev(tree, x, bounds.y + bounds.height / 2)

@@ -730,6 +730,8 @@ internal class ChangesTab(
    */
   internal fun hoverForDev(path: String): String {
     val index = rows.items.indexOfFirst { it is ChangeRow.File && it.change.path == path }.takeIf { it >= 0 } ?: return "no row"
+    // In sight first: the hover service does not know what the scroll pane hides.
+    list.ensureIndexIsVisible(index)
     val cell = list.getCellBounds(index, index) ?: return "no bounds"
     j3.ui.postPointerMoveForDev(list, cell.x + cell.width - JBUI.scale(8), cell.y + cell.height / 2)
     return "row=$index width=${cell.width} of ${list.width}"
