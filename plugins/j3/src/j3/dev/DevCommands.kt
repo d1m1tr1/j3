@@ -2510,6 +2510,21 @@ internal class DevCommands : ProjectActivity {
       val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
       if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
     }
+    // In the dev home, every thread that is left is a dev run's too: one that no record names, as two dev apps on one
+    // dev home leave. Its worktree goes only when it lies in the dev home.
+    // Read after those went: a stray that was kept, as one started while its tab closed, is left over now.
+    val leftover = leftoverDevThreads(sessions.store.list(), emptySet(), devHome)
+    for (thread in leftover) {
+      withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
+      sessions.close(thread.id)
+      j3.ui.chat.DraftWrites.await(thread.id)
+      leftoverWorktree(thread) { liesIn(it, J3Paths.home().toString()) }?.let { path ->
+        withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } }
+      }
+      sessions.store.delete(thread.id)
+      val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
+      if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
+    }
     // A dev thread that was deleted left a note of its worktree: the worktree and the note go too.
     val notes = j3.worktrees.LeftWorktrees()
     // In the dev home only, and only a worktree that lies in it: a note is no proof that a dev command made the folder.
@@ -2566,7 +2581,7 @@ internal class DevCommands : ProjectActivity {
     if (removedAdded) LOG.info("j3 dev dev-clean: the folders of added are removed")
     Files.deleteIfExists(devThreadsFile())
     if (removedMany) LOG.info("j3 dev dev-clean: the folder many of dev-many is removed")
-    LOG.info("j3 dev dev-clean: removed ${mine.size - (strays.size - removedStrays)} dev threads ($removedStrays of them opened by the app and never started), ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
+    LOG.info("j3 dev dev-clean: removed ${mine.size - (strays.size - removedStrays)} dev threads ($removedStrays of them opened by the app and never started) and ${leftover.size} left over without a record, ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
 
   /** Adds a review comment to the newest dev thread, the way the "Comment for Agent…" action would, and selects its tab. */
@@ -7321,8 +7336,13 @@ internal class DevCommands : ProjectActivity {
         ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
         "$name=${image.width}x${image.height}"
       }
-      val picture = draw("p10a-settings-${page.name.lowercase().replace('_', '-')}.png")
+      // The window is never shown: a Compose page measures itself only when it is first drawn, and is laid out at
+      // that height after it. The first drawing is for that; the picture is the second.
       draw("dev-settings.png")
+      delay(700)
+      val picture = draw("p10a-settings-${page.name.lowercase().replace('_', '-')}.png")
+      // The height the agents page measured and was laid out at when the picture was drawn.
+      val seen = withContext(Dispatchers.EDT) { j3.settings.AgentsPageSeen.said() }
       val said = withContext(Dispatchers.EDT) {
         val sections = dialog.sections().map { it.title }
         val head = dialog.head
@@ -7345,7 +7365,7 @@ internal class DevCommands : ProjectActivity {
       val agents = if (page != j3.settings.SettingsPage.AGENTS) "" else {
         val states = j3.settings.AgentStatesService.getInstance().states
         val home = System.getProperty("user.home")
-        " agents=" + AgentDefinitions.all().map { definition ->
+        " agentsPage=[$seen] agents=" + AgentDefinitions.all().map { definition ->
           val cli = states.clis.value[definition.id]
           val row = j3.settings.agentRow(j3.settings.AgentShown(definition.id, definition.name, definition.custom?.command), states.checks.value[definition.id], cli, home)
           "${definition.id}[mark=${row.mark.letter} status=${row.status?.meaning ?: "none"} buttons=${row.buttons.map { it.label }} program=${cli?.path != null} version=${cli?.version != null} located=${cli?.located == true} parts=${row.line.split(" · ").size}]"

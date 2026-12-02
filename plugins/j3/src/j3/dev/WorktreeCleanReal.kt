@@ -71,6 +71,22 @@ catch (_: java.io.IOException) {
   false
 }
 
+/**
+ * The threads [threads] that `dev-clean` removes after the ones it [removed] by their record. In the dev home
+ * ([inDevHome]) that is every other thread: only dev builds open the dev home, so each of its threads is a dev
+ * run's, also one that no record names (two dev apps on one dev home leave such a thread). Outside it, none.
+ */
+internal fun leftoverDevThreads(threads: List<j3.threads.J3Thread>, removed: Set<String>, inDevHome: Boolean): List<j3.threads.J3Thread> =
+  if (!inDevHome) emptyList() else threads.filter { it.id !in removed }
+
+/**
+ * The worktree of the leftover [thread] that `dev-clean` removes with it: only one that lies in the dev home, of a
+ * repository that lies there too ([inHome]). Null for any other: a thread's record is no proof that a dev command
+ * made a folder outside the dev home.
+ */
+internal fun leftoverWorktree(thread: j3.threads.J3Thread, inHome: (String) -> Boolean): String? =
+  thread.worktreePath?.takeIf { inHome(it) && inHome(thread.projectPath) }
+
 /** The threads among [threads] that a dev command [recorded]: removed in the dev home only ([inDevHome]). */
 internal fun recordedDevThreads(threads: List<j3.threads.J3Thread>, recorded: Set<String>, inDevHome: Boolean): List<j3.threads.J3Thread> =
   if (!inDevHome) emptyList() else threads.filter { it.id in recorded }

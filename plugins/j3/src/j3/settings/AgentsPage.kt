@@ -427,11 +427,13 @@ internal class J3AgentsConfigurable(
       // As high as its rows until they were measured; the section below follows 18 under them ([J3AgentsSection]).
       it.preferredSize = java.awt.Dimension(560, 200)
       component = it
+      AgentsPageSeen.panel = java.lang.ref.WeakReference(it)
     }
   }
 
   /** The page is as high as its rows ([height] in the window's points), so that what is under it stands right under it. */
   private fun fit(height: Int) {
+    AgentsPageSeen.measured = height
     val panel = component ?: return
     if (height <= 0 || panel.preferredSize.height == height) return
     panel.preferredSize = java.awt.Dimension(560, height)
@@ -466,4 +468,13 @@ internal class J3AgentsConfigurable(
     component = null
     dropHeld()
   }
+}
+
+/** For dev runs: the height the agents of the page last said they need, and the panel they are drawn in. */
+internal object AgentsPageSeen {
+  @Volatile var measured: Int = -1
+  @Volatile var panel: java.lang.ref.WeakReference<JComponent>? = null
+
+  /** One line: the height measured, and the panel's height, preferred height and whether it is shown. */
+  fun said(): String = panel?.get().let { "measured=$measured panel=${it?.height} preferred=${it?.preferredSize?.height} showing=${it?.isShowing}" }
 }
