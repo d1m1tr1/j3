@@ -1009,7 +1009,7 @@ internal class ChangesTab(
     }
     // A file of another repository of the place is chosen: it is no file of the thread's own list, and the list does not say so.
     val elsewhere = j3.ui.diff.diffSource(choice.selected, now.folder, scope, null, now.others) != null
-    val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase).let { if (elsewhere) it.copy(selected = choice.selected) else it }
+    val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase, now.project).let { if (elsewhere) it.copy(selected = choice.selected) else it }
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
     // Review stays off until the read ends.
@@ -1092,7 +1092,7 @@ internal class ChangesTab(
     val files = several.flatMap { it.changes?.files.orEmpty() }
     val read = several.all { it.changes != null || it.notRead }
     val count = j3.changes.repoFileCount(several)
-    val state = ChangesTabState(ChangeScope.UNCOMMITTED, files, "", choice.selected, if (read && count == 0) "Nothing is uncommitted." else choice.notice)
+    val state = ChangesTabState(ChangeScope.UNCOMMITTED, files, "", choice.selected, if (read && count == 0) emptyChangesWords(ChangeScope.UNCOMMITTED, now.project, null) else choice.notice)
     this.state = state
     val whole = several.all { it.changes?.let { changes -> j3.changes.lineTotals(changes) != null } ?: !it.notRead } && files.isNotEmpty()
     // Read, and read well: a read that failed carries a problem and counts no file.

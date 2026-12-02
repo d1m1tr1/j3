@@ -34,18 +34,20 @@ class ChangesTabStateTest {
     assertEquals("src/share/ShareLink.kt", state.selected)
     assertEquals("src/Reverted.kt is not among the changes.", state.note)
     // Also when nothing is left to fall back to.
-    val none = changesTabState(ChangeScope.SINCE_START, ThreadChanges(emptyList(), null), "src/Reverted.kt")
+    val none = changesTabState(ChangeScope.SINCE_START, ThreadChanges(emptyList(), null), "src/Reverted.kt", project = "j3")
     assertNull(none.selected)
-    assertEquals("src/Reverted.kt is not among the changes. No changes yet.", none.note)
+    assertEquals("src/Reverted.kt is not among the changes. No changes in j3.", none.note)
   }
 
   @Test
   fun `no changes, changes not read yet and a problem each say what they are`() {
-    val empty = changesTabState(ChangeScope.SINCE_START, ThreadChanges(emptyList(), null), null)
-    assertEquals("No changes yet.", empty.note)
+    // Board `FilesStates` (section 4): the same words as Files › Changed, `No changes in <project>.`
+    val empty = changesTabState(ChangeScope.SINCE_START, ThreadChanges(emptyList(), null), null, project = "j3")
+    assertEquals("No changes in j3.", empty.note)
     assertEquals("", empty.totals)
     assertNull(empty.selected)
-    assertEquals("Nothing is uncommitted.", changesTabState(ChangeScope.UNCOMMITTED, ThreadChanges(emptyList(), null), null).note)
+    // A scope narrower than the thread's whole work is named: the project may well have other changes.
+    assertEquals("No uncommitted changes in j3.", changesTabState(ChangeScope.UNCOMMITTED, ThreadChanges(emptyList(), null), null, project = "j3").note)
     val unread = changesTabState(ChangeScope.UNCOMMITTED, null, "a.kt")
     assertEquals(ChangesTabState(ChangeScope.UNCOMMITTED, emptyList(), "", null, null), unread)
     val broken = changesTabState(ChangeScope.SINCE_START, ThreadChanges(emptyList(), "git was not found, so changes cannot be listed."), "a.kt")
@@ -235,8 +237,9 @@ class ChangesTabStateTest {
     assertEquals(ChangesSummary("18 files", "+36", "−18", null), changesSummary(ChangeScope.BRANCH, branch.copy(ahead = null), since))
     // A list that is cut counts every file and gives no lines.
     assertEquals(ChangesSummary("58 files · 30 commits ahead", null, null, null), changesSummary(ChangeScope.BRANCH, branch.copy(notListed = 40), since))
-    assertEquals("Nothing differs from develop.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc", ahead = 0), null, base = "develop").note)
-    assertEquals("Nothing differs from main.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc"), null, base = "main").note)
+    assertEquals("No changes in j3 against develop.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc", ahead = 0), null, base = "develop", project = "j3").note)
+    assertEquals("No changes in j3 against main.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc"), null, base = "main", project = "j3").note)
+    assertEquals("No changes in j3 against the base branch.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc"), null, project = "j3").note)
     // A problem is said as it is, in place of the list.
     val gone = changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), "The branch main is gone, so there is nothing to compare with."), "a.kt", base = "main")
     assertEquals(ChangesTabState(ChangeScope.BRANCH, emptyList(), "", null, "The branch main is gone, so there is nothing to compare with.", problem = true, base = "main"), gone)
@@ -266,7 +269,7 @@ class ChangesTabStateTest {
   @Test
   fun `This turn has its totals and says when the turn changed nothing`() {
     assertEquals("+61 −4", changesTabState(ChangeScope.THIS_TURN, three, null).totals)
-    assertEquals("Nothing changed in this turn.", changesTabState(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), null), null).note)
+    assertEquals("No changes in j3 in this turn.", changesTabState(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), null), null, project = "j3").note)
     // Not read yet, as while the snapshot of a turn is on its way.
     assertEquals(ChangesTabState(ChangeScope.THIS_TURN, emptyList(), "", null, null), changesTabState(ChangeScope.THIS_TURN, null, "a.kt"))
   }
@@ -413,5 +416,15 @@ class ChangesTabStateTest {
     assertNull(severalSummary(anyRead = false, count = 0, added = null, removed = null))
     assertEquals(ChangesSummary("0 files", null, null, null), severalSummary(anyRead = true, count = 0, added = null, removed = null))
     assertEquals(ChangesSummary("1 file", "+3", "−1", null), severalSummary(anyRead = true, count = 1, added = "+3", removed = "−1"))
+  }
+
+  @Test
+  fun `the empty words name the project as Files does, and a scope only where the list is narrower than the thread's work`() {
+    assertEquals("No changes in j3.", emptyChangesWords(ChangeScope.SINCE_START, "j3", null))
+    assertEquals("No uncommitted changes in j3.", emptyChangesWords(ChangeScope.UNCOMMITTED, "j3", null))
+    assertEquals("No changes in j3 in this turn.", emptyChangesWords(ChangeScope.THIS_TURN, "j3", null))
+    assertEquals("No changes in j3 against main.", emptyChangesWords(ChangeScope.BRANCH, "j3", "main"))
+    // The name is cut and kept to one line, as Files keeps it.
+    assertEquals(noChangesIn("a\nb"), emptyChangesWords(ChangeScope.SINCE_START, "a\nb", null))
   }
 }
