@@ -297,3 +297,51 @@ internal class ReviewAction(private val shown: () -> j3.ui.right.ReviewShown?, p
     (component as? j3.ui.diff.OutlineButton)?.let { fill(it) }
   }
 }
+
+/**
+ * The count of the files Changes lists, in the header beside Review, as the board `ReviewButton` draws it: `18 files`,
+ * dim, in the small font. Not drawn while nothing is read.
+ */
+internal class FilesCountAction(private val words: () -> String?) : DumbAwareAction(), CustomComponentAction {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun update(e: AnActionEvent) {
+    // Always in the toolbar: the toolbar asks this only now and then, and its label hides itself while there is no count.
+    e.presentation.isVisible = true
+    e.presentation.text = words().orEmpty()
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {}
+
+  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<JBLabel, Boolean>())
+
+  /** Says the count in every header now: the toolbar asks [update] only now and then. */
+  fun refresh() {
+    for (label in made) fill(label)
+  }
+
+  private fun fill(label: JBLabel) {
+    val now = words()
+    label.isVisible = now != null
+    if (now != null && label.text != now) label.text = now
+    label.parent?.revalidate()
+    label.parent?.repaint()
+  }
+
+  /** For a dev run: what the header says, or `none`. */
+  fun said(): String = made.firstOrNull { it.isShowing }?.text ?: "none"
+
+  override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
+    JBLabel().apply {
+      foreground = j3.ui.J3Colors.dim
+      font = JBUI.Fonts.smallFont()
+      border = JBUI.Borders.emptyRight(j3.ui.right.HEADER_COUNT_GAP)
+    }.also {
+      made += it
+      fill(it)
+    }
+
+  override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
+    (component as? JBLabel)?.let { fill(it) }
+  }
+}

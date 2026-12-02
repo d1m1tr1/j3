@@ -185,6 +185,12 @@ const val HEADER_ICON = 26
 fun headerFits(width: Int, labelWidth: Int, reviewWidth: Int = 0): HeaderShown =
   if (width <= 0 || width >= HEADER_FIXED + labelWidth + reviewWidth + CHANGES_HEADER_IDS.size * HEADER_ICON) HeaderShown.ICONS else HeaderShown.MENU
 
+/** The gap between the count of files and Review in the header, at a scale of one. */
+const val HEADER_COUNT_GAP = 8
+
+/** The room the count of files takes beside Review, at a scale of one: its words ([wordsWidth]) and the [gap] before Review; 0 with no count. */
+fun headerCountWidth(wordsWidth: Int?, gap: Int): Int = wordsWidth?.let { it + gap } ?: 0
+
 /**
  * What the [count] scopes of a header are drawn as in a window that is [width] wide, when all of them as tabs are
  * [tabsWidth] wide ([j3.ui.choiceControl]): tabs while every one fits beside the title, the window's two buttons and

@@ -43,15 +43,22 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     changes.scopeSaid = scope::said
     // Review at the right of the scope, first of the header's buttons, as the board `ReviewButton` draws it.
     val review = ReviewAction(changes::reviewShown, changes::askReview)
-    changes.onReview = review::refresh
+    // The count of files before Review, as the board draws it.
+    val count = FilesCountAction { changes.headerFilesText }
+    changes.onReview = {
+      count.refresh()
+      review.refresh()
+    }
     changes.pressReviewInHeader = review::pressDrawn
+    changes.countSaid = count::said
     changes.onFilled = {
       scope.refresh()
+      count.refresh()
       review.refresh()
     }
     (toolWindow as? ToolWindowEx)?.setTabActions(scope)
     val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
-    toolWindow.setTitleActions(listOf(review) + j3.ui.right.CHANGES_HEADER_IDS.mapNotNull { manager.getAction(it) })
+    toolWindow.setTitleActions(listOf(count, review) + j3.ui.right.CHANGES_HEADER_IDS.mapNotNull { manager.getAction(it) })
     // In a narrow window the four icons are entries of the menu of the window instead: the scope is never cut.
     toolWindow.setAdditionalGearActions(com.intellij.openapi.actionSystem.DefaultActionGroup(j3.ui.right.CHANGES_HEADER_IDS.map { j3.ui.right.ChangesMenuAction(it) }))
   }

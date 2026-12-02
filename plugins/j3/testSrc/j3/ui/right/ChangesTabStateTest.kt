@@ -395,4 +395,15 @@ class ChangesTabStateTest {
     // A folder with no repository at all is as it was.
     assertEquals(scopesFor(TurnSnapshot.None), scopesIn("/p/plain", emptyList(), TurnSnapshot.None, null))
   }
+
+  @Test
+  fun `P15C - the count of files stands in the header beside Review, and the line under it keeps the rest`() {
+    val summary = ChangesSummary("18 files", "+40", "−12", "branch: 20 files")
+    assertEquals("18 files", headerFiles(summary))
+    assertNull(headerFiles(null))
+    assertEquals(listOf("+40", "−12", "branch: 20 files"), belowHeader(summary, busy = false))
+    assertEquals(listOf("refreshing…"), belowHeader(null, busy = true))
+    assertEquals(listOf("+40", "−12", "refreshing…", "branch: 20 files"), belowHeader(summary, busy = true))
+    assertEquals(emptyList<String>(), belowHeader(ChangesSummary("2 files", null, null, null), busy = false))
+  }
 }

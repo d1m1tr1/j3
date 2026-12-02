@@ -59,6 +59,13 @@ fun branchSummary(files: Int, ahead: Int?): String = filesText(files) + (ahead?.
  */
 data class ChangesSummary(val files: String, val added: String?, val removed: String?, val branch: String?)
 
+/** What the header says of the files, beside Review (board `ReviewButton`): `18 files`; null while nothing is read. */
+fun headerFiles(summary: ChangesSummary?): String? = summary?.files
+
+/** The words of the line under the header, the count of files aside ([headerFiles]): the lines added and removed, a refresh that runs, the branch's count. */
+fun belowHeader(summary: ChangesSummary?, busy: Boolean): List<String> =
+  listOfNotNull(summary?.added, summary?.removed, if (busy) "refreshing…" else null, summary?.branch)
+
 private fun filesText(count: Int): String = if (count == 1) "1 file" else "$count files"
 
 /** Every changed file of [changes], listed or not. */

@@ -252,4 +252,14 @@ class ChangeTreeTest {
       shape(repoRows(all, listOf(backend, web), "/p/s", grouped = false, collapsed = emptySet(), viewed = emptySet(), pointersOff = emptySet())),
     )
   }
+
+  @Test
+  fun `P15C - the scopes are tabs only where they, the count and Review fit beside the title`() {
+    // The board's 760: the three tabs, `18 files` and Review fit.
+    assertEquals(j3.ui.Control.TABS, headerControl(3, 760, 290, reviewWidth = 60 + 52))
+    // The width the dev window opens Changes at (about 360): they do not; the select says the scope.
+    assertEquals(j3.ui.Control.SELECT, headerControl(3, 360, 290, reviewWidth = 60 + 52))
+    assertEquals(52, headerCountWidth(44, gap = 8))
+    assertEquals(0, headerCountWidth(null, gap = 8))
+  }
 }

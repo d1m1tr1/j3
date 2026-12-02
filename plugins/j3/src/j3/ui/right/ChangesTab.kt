@@ -280,6 +280,9 @@ internal class ChangesTab(
   /** Told when [reviewShown] changed; set by the window. */
   var onReview: () -> Unit = {}
 
+  /** For the dev commands: what the header's count of files draws; set by the window. */
+  var countSaid: () -> String = { "none" }
+
   /** For the dev commands: where Review is drawn and presses it there when it can be pressed; set by the window. */
   var pressReviewInHeader: () -> String = { "none" }
 
@@ -320,7 +323,12 @@ internal class ChangesTab(
   }
 
   /** How wide Review is drawn in the header, at the scale the window has; 0 while it is not drawn. */
-  fun reviewWidth(): Int = reviewShown?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it.words) + JBUI.scale(2 * 10 + 2 + 8) } ?: 0
+  fun reviewWidth(): Int = (reviewShown?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it.words) + JBUI.scale(2 * 10 + 2 + 8) } ?: 0) +
+                           headerCountWidth(headerFilesText?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it) }, JBUI.scale(HEADER_COUNT_GAP))
+
+  /** The count of files the header says beside Review ([headerFiles]); null while nothing is read. */
+  var headerFilesText: String? = null
+    private set
 
   /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
   private val viewedBar = ViewedBar()
@@ -829,15 +837,23 @@ internal class ChangesTab(
   private fun showSummary(summary: ChangesSummary?, busy: Boolean) {
     counts.clear()
     val dim = SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)
-    if (summary != null) {
-      counts.append(summary.files, dim)
-      summary.added?.let { counts.append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
-      summary.removed?.let { counts.append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
+    // The count of files is the header's, beside Review (board `ReviewButton`); the line keeps the lines and the rest.
+    var first = true
+    fun put(text: String, style: SimpleTextAttributes) {
+      counts.append(if (first) text else "  $text", style)
+      first = false
     }
-    if (busy) counts.append(if (summary == null) "refreshing…" else "  refreshing…", dim)
+    summary?.added?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
+    summary?.removed?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
+    if (busy) put("refreshing…", dim)
     branchCount.text = summary?.branch.orEmpty()
     summaryText = listOfNotNull(summary?.files, summary?.added, summary?.removed, if (busy) "refreshing…" else null, summary?.branch).joinToString(" ")
-    summaryLine.isVisible = summary != null || busy
+    summaryLine.isVisible = belowHeader(summary, busy).isNotEmpty()
+    val files = headerFiles(summary)
+    if (files != headerFilesText) {
+      headerFilesText = files
+      onReview()
+    }
   }
 
   fun pickScope(scope: ChangeScope) {

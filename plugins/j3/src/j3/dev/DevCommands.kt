@@ -7048,6 +7048,7 @@ internal class DevCommands : ProjectActivity {
         "generate" -> p15Generate(project)
         "review" -> p15Review(project)
         "agents" -> p15Agents(project)
+        "changes-header" -> p15ChangesHeader(project)
         else -> "no such command"
       }
     }
@@ -7058,6 +7059,38 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p15 $name: $line")
+  }
+
+  /**
+   * `p15 changes-header` (board `ReviewButton`): a Replay thread in the repository of `p15 generate`, and Changes at
+   * the width the window opens with, unchanged. The line says that width, what the scopes are drawn as, how wide the
+   * board's three tabs and the count with Review are, the width the tabs need, and what the header says. The frame
+   * is `dev-frame-p15-changes-header.png`.
+   */
+  private suspend fun p15ChangesHeader(project: Project): String {
+    val repo = J3Paths.home().resolve("p15-generate-repo")
+    if (!Files.exists(repo.resolve(".git"))) return "run p15 generate first"
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(repo.toString(), AgentDefinitions.replay.id, null, "Changes header") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    project.service<j3.ui.panel.ThreadPanelController>().refresh()
+    delay(3500)
+    val changes = changesTab(project) ?: return "no Changes window"
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(4000)
+    val line = withContext(Dispatchers.EDT) {
+      val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
+      val tabs = (j3.ui.J3Tabs.width(listOf("Uncommitted", "Branch vs main", "Last turn").map { j3.ui.TabWord(it) }, changes) / scale).toInt()
+      val right = (changes.reviewWidth() / scale).toInt()
+      val needs = j3.ui.right.HEADER_FIXED + tabs + right
+      val window = (changes.width / scale).toInt()
+      "window=$window control=${changes.scopeControl()} boardTabs=$tabs countAndReview=$right needs=$needs fits=${window >= needs} " +
+      "count='${changes.countSaid()}' scopes=${changes.scopeSaid()} header=[${changes.describeHeader()}]"
+    }
+    frame(project, "p15-changes-header", quiet = true)
+    return line
   }
 
   /**
