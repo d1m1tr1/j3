@@ -32,6 +32,36 @@ class ThreadSessionRewindTest {
   }
 
   @Test
+  fun `going back pressed when the thread says idle and the session has not let go of the turn yet waits for it, and runs`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      f.twoTurns(this)
+      // The session holds on to the third turn after the thread already says it is idle.
+      val letGo = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.session.betweenTurns = suspend { letGo.await() }
+      val third = launch { f.session.send("pwd") }
+      kotlinx.coroutines.withTimeout(10_000) {
+        while (f.thread().state != j3.threads.ThreadState.IDLE || f.store.transcript(f.id).none { it.key.startsWith("t3-") && it is TranscriptItem.AgentMessage }) delay(10)
+      }
+      assertTrue(f.session.busy)
+      var changed: Int? = -1
+      var back: String? = null
+      val press = launch {
+        changed = f.session.changedSince("t2-u")
+        back = f.session.rewind("t2-u", restoreFiles = false)
+      }
+      delay(300)
+      letGo.complete(Unit)
+      press.join()
+      third.join()
+      // Not read as a snapshot that is gone, and not refused: both waited for the session.
+      assertNotNull(changed)
+      assertEquals("two-asks", back)
+      assertEquals("t2-u", f.cut().fromKey)
+    }
+  }
+
+  @Test
   fun `going back without the files hides the later turns and keeps every file`() = checkpointTest { home ->
     agentTest { background ->
       val f = fixture(background, home, wantsWorktree = true)

@@ -408,6 +408,18 @@ class ContinueAtResetTest {
   }
 
   @Test
+  fun `a Cancel written after the thread changed still takes off the wish it was pressed on`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    val pressedOn = f.store.withdrawContinue(f.id)
+    // The turn that hit the limit is still finishing: the thread changes once more before the Cancel is written.
+    f.store.update(f.id) { it.copy(finishedAt = 401) }
+    f.store.cancelContinue(f.id, pressedOn)
+    assertNull(f.thread().continueAt)
+    assertNull(f.thread().continueAskedAt)
+  }
+
+  @Test
   fun `Codex on 93dab6449a - a deleted thread leaves nothing behind about a continue`() = withTempHome {
     val f = fixture()
     f.store.setContinueAt(f.id, reset)

@@ -994,7 +994,9 @@ class ThreadSession(
             reducer.split()
           }
           reducer.apply(event, stopped = stopRequested).also { made ->
-            if (made != null && made !is TranscriptItem.Permission) store.append(threadId, made)
+            // A request or a question is written where it is taken in ([asked], [questionAsked]): shown before, it
+            // could be answered while nothing is there yet to take the answer, and the answer would be lost.
+            if (made != null && made !is TranscriptItem.Permission && !(made is TranscriptItem.Question && event is AgentEvent.QuestionAsked)) store.append(threadId, made)
             // In the same step as the writing of the tool call: no answer is taken between the new text of the
             // call and the new revision of its request.
             if (made is TranscriptItem.ToolCall) requestChanged(made.key)
@@ -1232,8 +1234,13 @@ class ThreadSession(
    * being deleted.
    */
   private suspend fun <T> whileIdle(block: suspend () -> T): T? {
+    // The thread says it is idle a moment before the turn's worker lets go of the session. A press in that moment
+    // waits for it, off the caller's thread and for a bounded time; a turn that really runs is not waited for.
+    val until = System.currentTimeMillis() + FINISHING_WAIT_MS
+    while (synchronized(gate) { workerActive && !retired } && finishing() && System.currentTimeMillis() < until) delay(10)
     var waited = 0
     val token = synchronized(gate) {
+      if (workerActive && !retired && finishing()) LOG.info("j3: thread $threadId was still finishing its turn after $FINISHING_WAIT_MS ms; the press did nothing")
       if (retired || workerActive) return null
       // Not as a worker claims the session: messages that a Stop left waiting are not sent on because of this.
       workerActive = true
@@ -1261,6 +1268,9 @@ class ThreadSession(
       if (goOn) launchWorker(token)
     }
   }
+
+  /** Whether the thread says no turn runs: with the worker still active, it is only finishing the one that ended. */
+  private fun finishing(): Boolean = store.get(threadId)?.state.let { it != ThreadState.WORKING && it != ThreadState.WAITING }
 
   /** The thread's folder when its files may be put back to a snapshot: only a worktree of the thread's own. */
   private fun restorableFolder(thread: j3.threads.J3Thread): String? =
@@ -1850,13 +1860,17 @@ class ThreadSession(
   private suspend fun questionAsked(connection: AgentConnection, item: TranscriptItem.Question, event: AgentEvent.QuestionAsked) = answerGate.withLock {
     if (stopRequested) {
       // Asked after Stop was pressed: nobody is to be kept waiting for it. It is cancelled at once.
+      synchronized(transcriptOrder) { store.append(threadId, item) }
       markQuestion(item.key, null)
       store.flush(threadId)
       cancelQuestions(connection, listOf(event.requestId))
       return@withLock
     }
+    // Taken in before it is shown: an answer given the moment it shows finds it.
     openQuestions[item.key] = event.requestId
-    event.autoAnswerSeconds?.let { store.append(threadId, item.copy(autoAnswerAt = System.currentTimeMillis() + it * 1000)) }
+    synchronized(transcriptOrder) {
+      store.append(threadId, event.autoAnswerSeconds?.let { item.copy(autoAnswerAt = System.currentTimeMillis() + it * 1000) } ?: item)
+    }
     store.flush(threadId)
     // In one step: whoever watches the store must never see a question as an approval first.
     if (store.get(threadId) != null) store.update(threadId) { it.copy(state = ThreadState.WAITING, question = true, waitingOn = item.key) }
@@ -2896,6 +2910,8 @@ class ThreadSession(
 
   private companion object {
     val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java)
+    /** How long a press waits for a turn that ended to let go of the session. */
+    const val FINISHING_WAIT_MS = 5_000L
     const val TITLE_LENGTH = 60
     const val REJECTED = "rejected"
     const val CLOSE_WAIT_MS = 500L

@@ -1749,7 +1749,10 @@ class ChatViewModel(
   suspend fun rewindOffer(messageKey: String): RewindOffer? {
     // All of it off the UI thread: whether a thread has a project is asked of the file system.
     return withContext(Dispatchers.IO) {
+      // Waits for a turn that just ended to let go of the session. Still not let go: what the files would do is not
+      // known yet, and nothing is offered, rather than an offer that says the snapshot is gone.
       val changed = session.changedSince(messageKey)
+      if (changed == null && session.busy) return@withContext null
       val thread = store.get(threadId) ?: return@withContext null
       rewindOffer(thread, store.transcript(threadId), messageKey, changed)
     }
