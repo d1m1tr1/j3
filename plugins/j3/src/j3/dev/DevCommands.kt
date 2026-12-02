@@ -6405,9 +6405,9 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     frameTab(project, "p11-review-confirm", say = false)
     j3.ui.chat.PullReviewDev.asking.value = null
-    reviews.post(reviewId, answer)
-    // A second press while it posts starts nothing.
-    reviews.post(reviewId, answer)
+    // The confirmation's press, and the same confirmation called again: one comment.
+    reviews.post(reviewId, answer, "p11-confirm-1")
+    reviews.post(reviewId, answer, "p11-confirm-1")
     delay(2500)
     val posted = withContext(Dispatchers.IO) { gh.resolveSibling("comment.txt").takeIf { Files.exists(it) }?.let { Files.readString(it) }.orEmpty() }
     val notice = store.transcript(reviewId).filterIsInstance<TranscriptItem.Notice>().lastOrNull()?.text
@@ -6497,10 +6497,10 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.IO) { Files.writeString(gh.resolveSibling("createfails"), "") }
     val before = ship.starts.get()
     // The sheet's own button, pressed as the user presses it; and pressed again while the run goes.
-    j3.ui.right.ShipSheetDev.press.value = thread.id
+    j3.ui.right.ShipSheetDev.pressNow(thread.id, ship)
     delay(300)
     // While it runs the sheet has no button to press: this press is taken back before the run ends.
-    j3.ui.right.ShipSheetDev.press.value = thread.id
+    j3.ui.right.ShipSheetDev.pressNow(thread.id, ship)
     delay(200)
     j3.ui.right.ShipSheetDev.press.value = null
     val stopped = sheet(60_000) as? j3.ui.right.ShipView.Ended
@@ -6510,7 +6510,7 @@ internal class DevCommands : ProjectActivity {
     // Signed in again: Create PR, the one step that is left, by its own button.
     withContext(Dispatchers.IO) { Files.deleteIfExists(gh.resolveSibling("createfails")) }
     val left = stopped?.end?.left.orEmpty()
-    j3.ui.right.ShipSheetDev.press.value = thread.id
+    j3.ui.right.ShipSheetDev.pressNow(thread.id, ship)
     delay(1500)
     j3.ui.right.ShipSheetDev.press.value = null
     val created = sheet(60_000) as? j3.ui.right.ShipView.Ended

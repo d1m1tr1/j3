@@ -71,24 +71,24 @@ internal class PullReviews(private val project: Project, private val scope: Coro
    * The press of `Post comment` for the review thread [threadId], under the exact [text] it showed: `gh pr comment`
    * with the text on its input. The thread says how it went, in one line. Started once while one goes.
    */
-  fun post(threadId: String, text: String) {
-    // Only the press that got in posts: any other meanwhile starts nothing.
-    if (text.isBlank() || !posting.enter(threadId)) return
+  fun post(threadId: String, text: String, confirmation: String) {
+    if (text.isBlank()) return
     scope.launch(Dispatchers.IO) {
-      try {
-        val thread = store.get(threadId) ?: return@launch
-        val review = thread.reviewOfPull ?: return@launch
+      // Once for that confirmation, ever, and one post of a thread at a time: a late or repeated call posts nothing.
+      j3.pulls.postOnce(confirmed, posting, confirmation, threadId) {
+        val thread = store.get(threadId) ?: return@postOnce
+        val review = thread.reviewOfPull ?: return@postOnce
         val said = when (val posted = pulls.gh.comment(thread.workDir, review.slug, review.number, text)) {
           is GhResult.Done -> j3.pulls.postedNotice(review.number)
           is GhResult.Problem -> j3.pulls.notPostedNotice(posted.problem)
         }
         store.append(threadId, TranscriptItem.Notice("pr-post-${System.nanoTime()}", said, isError = said != j3.pulls.postedNotice(review.number)))
       }
-      finally {
-        posting.leave(threadId)
-      }
     }
   }
+
+  /** The confirmations that were posted, by their ids: each posts once. */
+  private val confirmed = j3.pulls.OnceIds()
 }
 
 /**

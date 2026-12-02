@@ -121,7 +121,7 @@ class ThreadTabActions(
   /** The card `Review PR #N` of the new-thread form, with what its press does; null when there is none to offer. */
   val pullReviewCard: () -> Pair<StartCard, () -> Unit>? = { null },
   /** `Post comment` under the exact text shown, for this review thread of a pull request. */
-  val postComment: (String) -> Unit = {},
+  val postComment: (text: String, confirmation: String) -> Unit = { _, _ -> },
   /** `Commit & PR`: the sheet that commits, pushes and creates a pull request, saying all of it before it does it. Null where there is none. */
   val ship: (() -> Unit)? = null,
   /** Runs a script of `j3.json` in a terminal of the thread. */

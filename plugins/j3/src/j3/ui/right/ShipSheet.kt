@@ -93,6 +93,9 @@ internal class ShipController(private val project: Project, private val scope: C
   private val states = j3.pulls.ShipStates<ShipView>()
   val views: StateFlow<Map<String, ShipView>> = states.views
 
+  /** One write of a reading's pull request at a time; never taken on the UI thread. */
+  private val pullWrites = Any()
+
   /** git of a push in a dev home reads no configuration of the user's and has no transport but files. */
   private val gitEnv: Map<String, String> = j3.pulls.shipGitEnvironment(j3.pulls.inDevHome())
   private val store get() = j3.sessions.ThreadSessions.getInstance().store
@@ -139,7 +142,10 @@ internal class ShipController(private val project: Project, private val scope: C
         ShipView.Failed(SHIP_NOT_READ)
       }
       // Only onto the very reading it was asked for; and only then is what gh said of the branch kept.
-      states.read(threadId, asked, view) { if (pullAsked) try { store.setPull(threadId, pullRead, asked = true) } catch (_: Exception) {} }
+      // Decided under the states' lock, written after it: the thread's file is never written while a sheet waits for that lock.
+      if (states.read(threadId, asked, view) && pullAsked) synchronized(pullWrites) {
+        if (states.stillLanded(threadId, asked)) try { store.setPull(threadId, pullRead, asked = true) } catch (_: Exception) {}
+      }
     }
   }
 
@@ -285,7 +291,7 @@ internal class ShipDialog(project: Project, private val ship: ShipController, pr
 
   override fun dispose() {
     // A press of a dev run that this sheet did not take is not left for a later one.
-    ShipSheetDev.press.compareAndSet(threadId, null)
+    ShipSheetDev.press.value?.takeIf { it.threadId == threadId }?.let { ShipSheetDev.press.compareAndSet(it, null) }
     ship.closed(threadId)
     super.dispose()
   }
@@ -293,7 +299,13 @@ internal class ShipDialog(project: Project, private val ship: ShipController, pr
 
 /** For a dev run: the thread whose sheet's main button is pressed, as the user presses it. */
 internal object ShipSheetDev {
-  val press = MutableStateFlow<String?>(null)
+  val press = MutableStateFlow<j3.pulls.ShipPress?>(null)
+
+  /** Presses the main button of the sheet of [threadId] as it is now; nothing when that sheet has none (reading, running). */
+  fun pressNow(threadId: String, ship: ShipController) {
+    val view = ship.views.value[threadId] ?: return
+    press.value = j3.pulls.ShipPress.of(threadId, view) { it is ShipView.Ready || (it is ShipView.Ended && it.end.left.isNotEmpty()) }
+  }
 }
 
 /** What the sheet's buttons do. */
@@ -356,7 +368,8 @@ private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
     // A dev run presses this very button, as the user does.
     val devPress by ShipSheetDev.press.collectAsState()
     androidx.compose.runtime.LaunchedEffect(devPress) {
-      if (devPress == view.facts.threadId && ready && ShipSheetDev.press.compareAndSet(view.facts.threadId, null)) press()
+      val asked = devPress ?: return@LaunchedEffect
+      if (asked.isFor(view.facts.threadId, view) && ready && ShipSheetDev.press.compareAndSet(asked, null)) press()
     }
   }
 }
@@ -381,7 +394,8 @@ private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
       Button(button, primary = true, enabled = true, onClick = press)
       val devPress by ShipSheetDev.press.collectAsState()
       androidx.compose.runtime.LaunchedEffect(devPress) {
-        if (devPress == view.facts.threadId && ShipSheetDev.press.compareAndSet(view.facts.threadId, null)) press()
+        val asked = devPress ?: return@LaunchedEffect
+        if (asked.isFor(view.facts.threadId, view) && ShipSheetDev.press.compareAndSet(asked, null)) press()
       }
     }
   }

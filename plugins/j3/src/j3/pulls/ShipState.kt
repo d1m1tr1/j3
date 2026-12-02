@@ -14,6 +14,7 @@ class ShipStates<V> {
   val views: StateFlow<Map<String, V>> = _views
   private val running = HashMap<String, Long>()
   private val readFor = HashMap<String, Long>()
+  private val landed = HashMap<String, Long>()
   private var next = 0L
 
   private fun set(id: String, view: V?) {
@@ -24,21 +25,26 @@ class ShipStates<V> {
 
   /** A new reading of [id]: its number; null while a run of [id] goes. */
   fun ask(id: String): Long? = synchronized(lock) {
-    if (id in running) null else (++next).also { readFor[id] = it }
+    if (id in running) null else (++next).also { readFor[id] = it; landed.remove(id) }
   }
 
   /** Shows [view] for [id] while no run of it goes: the reading itself, or what a reading said. */
   fun put(id: String, view: V) = synchronized(lock) { if (id !in running) set(id, view) }
 
   /** What the reading [asked] said, shown only when it is still the last reading of [id] and no run started since. */
-  fun read(id: String, asked: Long, view: V, landed: () -> Unit = {}): Boolean = synchronized(lock) {
+  fun read(id: String, asked: Long, view: V): Boolean = synchronized(lock) {
     if (id in running || readFor[id] != asked) return false
     readFor.remove(id)
-    // What the reading keeps is kept in this very step: no run or later reading comes between.
-    landed()
+    landed[id] = asked
     set(id, view)
     true
   }
+
+  /**
+   * Whether the reading [asked] of [id] landed and is still the last word: no reading was asked and no run started
+   * since. What it read is written after the lock is let go, and only while this holds. A quick look: no disk here.
+   */
+  fun stillLanded(id: String, asked: Long): Boolean = synchronized(lock) { landed[id] == asked }
 
   /** A run of [id] starts, shown as [view]: its number; null while another goes. */
   fun start(id: String, view: V): Long? = synchronized(lock) {
@@ -46,6 +52,7 @@ class ShipStates<V> {
     val run = ++next
     running[id] = run
     readFor.remove(id)
+    landed.remove(id)
     set(id, view)
     run
   }
@@ -87,5 +94,38 @@ class OnceGate {
 
   fun leave(key: String) {
     synchronized(inside) { inside.remove(key) }
+  }
+}
+
+/** Ids taken once for good: [take] is true the first time for an id and false ever after. */
+class OnceIds {
+  private val taken = HashSet<String>()
+
+  fun take(id: String): Boolean = synchronized(taken) { taken.add(id) }
+}
+
+/**
+ * Posts [post] for the confirmation [confirmation] of [threadId]: only the first call of that confirmation, ever,
+ * and only while no other post of the thread goes. A late or repeated call of a confirmation posts nothing.
+ */
+fun postOnce(ids: OnceIds, gate: OnceGate, confirmation: String, threadId: String, post: () -> Unit): Boolean {
+  if (!gate.enter(threadId)) return false
+  try {
+    if (!ids.take(confirmation)) return false
+    post()
+    return true
+  }
+  finally {
+    gate.leave(threadId)
+  }
+}
+
+/** A press of a dev run, made for the very view [view] of the sheet of [threadId]: no other view takes it. */
+class ShipPress private constructor(val threadId: String, private val view: Any) {
+  fun isFor(threadId: String, view: Any): Boolean = this.threadId == threadId && this.view === view
+
+  companion object {
+    /** A press for [view] of [threadId]; none for a view that has no button to press ([takes] false: running, reading). */
+    fun of(threadId: String, view: Any, takes: (Any) -> Boolean = { true }): ShipPress? = if (takes(view)) ShipPress(threadId, view) else null
   }
 }

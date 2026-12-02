@@ -92,7 +92,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
     ThreadTabActions(
       ship = { project.service<j3.ui.right.ShipController>().openFromBar(threadId) },
       pullReviewCard = { project.service<PullReviews>().card(threadId) },
-      postComment = { text -> project.service<PullReviews>().post(threadId, text) },
+      postComment = { text, confirmation -> project.service<PullReviews>().post(threadId, text, confirmation) },
       // A script runs in a new terminal of the thread, named after it.
       runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().runScript(threadId, script.name, script.command) },
       addQuickAction = { addQuickAction(project, model) },
@@ -559,11 +559,12 @@ private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: Str
  * Nothing is posted without that second press.
  */
 @Composable
-private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (String) -> Unit) {
-  var asking by androidx.compose.runtime.remember(review) { androidx.compose.runtime.mutableStateOf<String?>(null) }
+private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (String, String) -> Unit) {
+  // The text shown, with the id of this confirmation: a press of it posts that text once, however often it is called.
+  var asking by androidx.compose.runtime.remember(review) { androidx.compose.runtime.mutableStateOf<Pair<String, String>?>(null) }
   // A dev run opens the confirmation as the press does, to draw it.
   val devAsk by PullReviewDev.asking.collectAsState()
-  androidx.compose.runtime.LaunchedEffect(devAsk) { if (devAsk == review.url && !answer.isNullOrBlank()) asking = answer }
+  androidx.compose.runtime.LaunchedEffect(devAsk) { if (devAsk == review.url && !answer.isNullOrBlank()) asking = answer to java.util.UUID.randomUUID().toString() }
   val violet = j3.ui.shadeColor(j3.ui.J3Palette.markVioletText)
   val shape = RoundedCornerShape(4.dp)
   Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -574,10 +575,10 @@ private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (
       Box(Modifier.width(3.dp).fillMaxHeight().background(violet))
       Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(j3.pulls.pullReviewNotice(review.number, review.slug), modifier = Modifier.weight(1f))
-        if (!answer.isNullOrBlank()) PillButton(j3.pulls.postCommentLabel(review.number), primary = false, tip = "Shows the exact text first; nothing is posted before you confirm it") { asking = answer }
+        if (!answer.isNullOrBlank()) PillButton(j3.pulls.postCommentLabel(review.number), primary = false, tip = "Shows the exact text first; nothing is posted before you confirm it") { asking = answer to java.util.UUID.randomUUID().toString() }
       }
     }
-    asking?.let { text ->
+    asking?.let { (text, confirmation) ->
       val frame = RoundedCornerShape(8.dp)
       Column(
         Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), frame).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), frame).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -593,7 +594,7 @@ private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (
           Box(Modifier.weight(1f))
           PillButton("Cancel", primary = false, tip = "Nothing is posted") { asking = null }
           PillButton("Post comment", primary = true, tip = "Posts this text to the pull request through your gh") {
-            post(text)
+            post(text, confirmation)
             asking = null
           }
         }

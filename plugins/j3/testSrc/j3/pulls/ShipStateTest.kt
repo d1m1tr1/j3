@@ -75,14 +75,46 @@ class ShipStateTest {
   }
 
   @Test
-  fun `Codex r2 - what a reading keeps is kept in the same step it lands, and never for one that does not`() {
+  fun `Codex on 7794f9a3b7 - what a reading keeps is written after the lock, and only while that reading is still the last word`() {
     val views = ShipStates<String>()
-    val kept = ArrayList<String>()
     val first = views.ask("t")!!
     val second = views.ask("t")!!
-    assertEquals(false, views.read("t", first, "old") { kept += "old" })
-    assertEquals(true, views.read("t", second, "new") { kept += "new" })
-    assertEquals(listOf("new"), kept)
+    assertEquals(false, views.read("t", first, "old"))
+    assertEquals(true, views.read("t", second, "new"))
+    assertEquals(true, views.stillLanded("t", second))
+    assertEquals(false, views.stillLanded("t", first))
+    // A new reading or a run since: what the landed one read is not written any more.
+    views.ask("t")
+    assertEquals(false, views.stillLanded("t", second))
+    val third = views.ask("t")!!
+    views.read("t", third, "x")
+    views.start("t", "running")
+    assertEquals(false, views.stillLanded("t", third))
+  }
+
+  @Test
+  fun `Codex on 7794f9a3b7 - a press of a dev run is for the very view it was made for, and none is made for a running one`() {
+    val ready = "ready"
+    val running = "running"
+    val press = ShipPress.of("t", ready)!!
+    assertTrue(press.isFor("t", ready))
+    assertEquals(false, press.isFor("t", "ended"), "an ended view is another view: the press made for the ready one is not its")
+    assertEquals(false, press.isFor("u", ready))
+    assertEquals(null, ShipPress.of("t", running) { it != running })
+  }
+
+  @Test
+  fun `Codex on 7794f9a3b7 - a confirmation is taken once for good, so two calls of it post once`() {
+    val ids = OnceIds()
+    val gate = OnceGate()
+    var posts = 0
+    fun call() = postOnce(ids, gate, "confirm-1", "t") { posts++ }
+    call()
+    call()
+    assertEquals(1, posts)
+    // Another confirmation of the same thread posts again, once.
+    postOnce(ids, gate, "confirm-2", "t") { posts++ }
+    assertEquals(2, posts)
   }
 
   @Test
