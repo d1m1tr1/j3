@@ -41,6 +41,12 @@ internal class CommitAreaActions(
   val more: (under: JComponent) -> Unit,
   /** The user chose the repository to commit in, by its root. */
   val pickRepository: (root: String) -> Unit = {},
+  /** The user pressed `Generate`: the thread's agent is asked once for a message. */
+  val generate: () -> Unit = {},
+  /** The user pressed `Use it` on a generated message offered beside the box: it takes the box's place. */
+  val useGenerated: () -> Unit = {},
+  /** The user pressed `Dismiss` on a generated message offered beside the box. */
+  val dismissGenerated: () -> Unit = {},
 )
 
 /**
@@ -81,6 +87,30 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
     j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
   }
+  /** `Generate` at the right of the label, as the board `Generate` draws it. */
+  private val generateButton = OutlineButton("Generate", small = true).apply { border = JBUI.Borders.empty(2, 10); addActionListener { actions.generate() } }
+
+  /** The line under the box while Generate runs, or why it gave no message. */
+  private val generateLine = plainText().apply { font = JBUI.Fonts.smallFont(); isVisible = false }
+
+  /** A generated message offered beside what the user typed: `Generated`, the text, `Use it` and `Dismiss`, in a dashed frame. */
+  private val offeredText = plainText()
+  private val offer = JPanel(VerticalLayout(JBUI.scale(6))).apply {
+    isOpaque = false
+    border = javax.swing.BorderFactory.createCompoundBorder(
+      javax.swing.BorderFactory.createDashedBorder(J3Colors.line, 1f, 4f, 3f, true), JBUI.Borders.empty(6, 8),
+    )
+    add(JBLabel("Generated").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() })
+    add(offeredText)
+    add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+      isOpaque = false
+      add(OutlineButton("Use it", small = true).apply { border = JBUI.Borders.empty(2, 10); addActionListener { actions.useGenerated() } })
+      add(Box.createHorizontalStrut(JBUI.scale(8)))
+      add(OutlineButton("Dismiss", small = true).apply { border = JBUI.Borders.empty(2, 10); addActionListener { actions.dismissGenerated() } })
+    })
+    isVisible = false
+  }
+
   private val message = JBTextArea().apply {
     lineWrap = true
     wrapStyleWord = true
@@ -139,7 +169,11 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     add(repositoryRow)
     add(JPanel(VerticalLayout(JBUI.scale(4))).apply {
       isOpaque = false
-      add(label)
+      add(JPanel(BorderLayout()).apply {
+        isOpaque = false
+        add(label, BorderLayout.WEST)
+        add(generateButton, BorderLayout.EAST)
+      })
       add(object : JPanel(BorderLayout()) {
         init {
           isOpaque = false
@@ -167,6 +201,8 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
         }
       })
     })
+    add(generateLine)
+    add(offer)
     add(amend)
     // The two buttons at the left, 6 px apart, and ⋮ at the right edge, as the board has them.
     add(JPanel(BorderLayout()).apply {
@@ -230,8 +266,28 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
   }
 
   /** Draws [state] with what the user typed and ticked in [draft]. The box is filled only when it says something else. */
-  fun show(state: CommitAreaState, draft: CommitDraft) {
+  fun show(state: CommitAreaState, draft: CommitDraft, generate: GenerateView = GenerateView(), files: Int = 0, agentReady: Boolean = true) {
     this.state = state
+    val button = j3.git.generateButton(generate.state, files, draft.amend, agentReady)
+    generateButton.text = button.label
+    generateButton.isEnabled = button.enabled && !state.running
+    generateButton.toolTipText = button.tooltip
+    when (val now = generate.state) {
+      is j3.git.GenerateState.Running -> {
+        generateLine.text = generatingNote(generate.agent, generate.files)
+        generateLine.foreground = J3Colors.dim
+      }
+      is j3.git.GenerateState.Failed -> {
+        generateLine.text = j3.git.generateFailure(now.reason)
+        generateLine.foreground = J3Colors.red
+      }
+      else -> generateLine.text = ""
+    }
+    generateLine.isVisible = generateLine.text.isNotEmpty()
+    val offered = (generate.state as? j3.git.GenerateState.Offered)?.text
+    // Drawn with each line cut as j3 shows a line; `Use it` takes the message whole.
+    offeredText.text = offered?.lines()?.joinToString("\n") { j3.git.shownLine(it) }.orEmpty()
+    offer.isVisible = offered != null
     filling = true
     try {
       isVisible = state.shown
@@ -275,6 +331,13 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     message.caretPosition = 0
   }
 
+  /** For the dev commands: presses `Generate` when it can be pressed. */
+  fun pressGenerate(): Boolean {
+    if (!generateButton.isVisible || !generateButton.isEnabled) return false
+    generateButton.doClick()
+    return true
+  }
+
   /** For the dev commands: ticks or unticks Amend, as a click does. */
   fun tickAmend(on: Boolean) {
     if (amend.isSelected != on) amend.doClick()
@@ -294,5 +357,6 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     "message='${message.text.lines().firstOrNull().orEmpty()}' rows=${messageScroll.height / rowHeight().coerceAtLeast(1)} amend=${amend.isSelected}${if (amend.isEnabled) "" else " (off)"} " +
     "commit=${if (commitButton.isEnabled) "on" else "off"} '${commitButton.toolTipText}' " +
     "push=${if (!pushButton.isVisible) "none" else if (pushButton.isEnabled) "on" else "off"} '${pushButton.toolTipText}' more='${moreAction.templatePresentation.text}' " +
-    "note='${note.text}'${if (stop.isVisible) " [Stop]" else ""}"
+    "note='${note.text}'${if (stop.isVisible) " [Stop]" else ""} " +
+    "generate=${if (generateButton.isEnabled) "on" else "off"} '${generateButton.text}' tip='${generateButton.toolTipText}' line='${generateLine.text}' offered='${offeredText.text.lines().firstOrNull().orEmpty()}'"
 }

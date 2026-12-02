@@ -360,10 +360,20 @@ private fun SubagentRowView(threadId: String, child: SubagentRow, actions: Threa
 @Composable
 private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-    ThreadRowOwn(row, actions, closed, onToggleChildren)
+    // A review sits under the thread it reviews, 18 in, with the link mark in violet, as the board `ReviewButton` draws it.
+    if (row.reviews) Row(Modifier.fillMaxWidth().padding(start = 18.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(REVIEWS_ABOVE) }) {
+        Text("↳", color = shadeColor(J3Palette.markVioletText), modifier = Modifier.padding(top = 8.dp).semantics { contentDescription = REVIEWS_ABOVE })
+      }
+      Box(Modifier.weight(1f)) { ThreadRowOwn(row, actions, closed, onToggleChildren) }
+    }
+    else ThreadRowOwn(row, actions, closed, onToggleChildren)
     for (child in childrenShown(row, if (closed) setOf(row.threadId) else emptySet())) SubagentRowView(row.threadId, child, actions)
   }
 }
+
+/** What the link mark of a review row says. */
+const val REVIEWS_ABOVE = "Reviews the thread above"
 
 @Composable
 private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {

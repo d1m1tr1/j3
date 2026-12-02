@@ -56,6 +56,24 @@ class ReplayAgentTest {
   }
 
   @Test
+  fun `the requests of the rules scenario carry the command the agent's tool was given`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val asked = ArrayList<AgentEvent.PermissionAsked>()
+    val started = ArrayList<AgentEvent.ToolCallStarted>()
+    c.prompt("rules").collect { e ->
+      if (e is AgentEvent.ToolCallStarted) started += e
+      if (e is AgentEvent.PermissionAsked) {
+        asked += e
+        c.answerPermission(e.requestId, "allow")
+      }
+    }
+    assertEquals(listOf("git stash list", "./gradlew test --tests ComposerPasteTest", "git push origin j3/paste-fix"), asked.map { it.command })
+    assertEquals(asked.map { it.command }, started.map { it.command })
+    c.close()
+  }
+
+  @Test
   fun `a refused permission still ends the turn`() = agentTest { background ->
     val c = ReplayAgent.connect(background)
     c.start(Path.of("/tmp"))

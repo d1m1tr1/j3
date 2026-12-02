@@ -101,4 +101,15 @@ class InlineTextTest {
     assertEquals(hostile, plainLine(hostile))
     assertEquals(true, (System.nanoTime() - started) / 1_000_000 < 2_000)
   }
+
+  @Test
+  fun `a rule in a line is a chip, the words around it are plain, and the spaces beside it are wider`() {
+    val text = chipped("Refused by this project's rule `git stash*` (j3.json). The agent was told no.")
+    assertEquals("Refused by this project's rule git stash* (j3.json). The agent was told no.", text.text)
+    assertEquals(listOf("git stash*"), chipRanges(text).map { text.text.substring(it) })
+    // The space before the chip and the one after it make room for its frame.
+    val wide = text.spanStyles.filter { it.item.letterSpacing == CHIP_ROOM }.map { text.text.substring(it.start, it.end) }
+    assertEquals(listOf(" ", " "), wide)
+    assertEquals(emptyList<IntRange>(), chipRanges(chipped("no rule here")))
+  }
 }

@@ -56,7 +56,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
           interrupted = before.interrupted && !isPlanReview(event.kind),
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
           subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
-          command = before.command ?: event.command,
+          command = laterCommand(before.command, event.command),
         )
       }
       call.also { toolCalls[event.id] = it }
@@ -88,8 +88,9 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         answered = before.answered == true || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && event.output != null && (
           if (before.output != null) event.output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
         exitCode = event.exitCode ?: before.exitCode,
-        // What was said first stays: a call does not become another command afterwards.
-        command = before.command ?: event.command,
+        // What was said first stays: a call does not become another command afterwards. One that names another is
+        // no longer known: it is the empty command, which a project's rules ask about and no allow rule covers.
+        command = laterCommand(before.command, event.command),
       ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.PermissionAsked -> {
@@ -161,4 +162,11 @@ fun storeEach(calls: List<TranscriptItem.ToolCall>, store: (TranscriptItem.ToolC
     }
   }
   return failed
+}
+
+/** The command of a call after an update names [later]: the first one stays, and a different one makes it the empty command (not known). */
+internal fun laterCommand(first: String?, later: String?): String? = when {
+  first == null -> later
+  later == null || later == first -> first
+  else -> ""
 }

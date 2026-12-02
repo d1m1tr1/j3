@@ -122,6 +122,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p12 ")) return@watched p12(project, command.removePrefix("p12 ").trim())
         // The dev commands of part 13a, `p13 <name> …`: each says one line, at its end.
         if (command.startsWith("p13 ")) return@watched p13(project, command.removePrefix("p13 ").trim())
+        // The dev commands of part 15a, `p15 <name>`: each says one line, at its end.
+        if (command.startsWith("p15 ")) return@watched p15(project, command.removePrefix("p15 ").trim())
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
@@ -2470,6 +2472,11 @@ internal class DevCommands : ProjectActivity {
    * so a user's repository that happens to be called `dev-repo`, or a user's thread on the workspace folder, is safe.
    */
   private suspend fun devClean(project: Project) {
+    // Only ever in the dev home: what it removes is found by markers and records in the j3 home, and that is never ~/.j3.
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+      LOG.info("j3 dev dev-clean: not the dev home, nothing was done ($it)")
+      return
+    }
     val sessions = ThreadSessions.getInstance()
     val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
     // In the dev home, also the new-thread tabs the app itself opened for a dev folder (the chooser does, for a
@@ -2500,28 +2507,57 @@ internal class DevCommands : ProjectActivity {
         removedStrays++
       }
       else {
+        // As the app deletes a thread: its turn stopped and its session closed before its record goes. A worktree it
+        // had is noted, and goes below with the notes, once no agent runs in it.
         withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
-        sessions.close(thread.id)
-        thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
-        sessions.store.delete(thread.id)
+        j3.ui.chat.DraftWrites.await(thread.id)
+        sessions.closeAndDelete(thread.id)?.join()
+        if (sessions.store.get(thread.id) != null) continue
       }
       // A dev thread's scratch folder was made for it and holds nothing else.
       // Not if any thread that stays works in it too.
       val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
       if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
     }
+    // In the dev home, every thread that is left and lies in it is a dev run's too: one that no record names, as two
+    // dev apps on one dev home leave. It goes the way the app deletes a thread: its turn stopped, its session closed,
+    // then its record; a worktree it had is noted, and goes below with the notes of the dev threads.
+    // Read after those went: a stray that was kept, as one started while its tab closed, is left over now.
+    val leftover = leftoverDevThreads(sessions.store.list(), emptySet(), devHome) { liesIn(it, J3Paths.home().toString()) }
+    for (thread in leftover) {
+      withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
+      j3.ui.chat.DraftWrites.await(thread.id)
+      sessions.closeAndDelete(thread.id)?.join()
+      if (sessions.store.get(thread.id) != null) continue
+      val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
+      if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
+    }
+    val leftoverIds = leftover.map { it.id }.toSet()
     // A dev thread that was deleted left a note of its worktree: the worktree and the note go too.
     val notes = j3.worktrees.LeftWorktrees()
     // In the dev home only, and only a worktree that lies in it: a note is no proof that a dev command made the folder.
     val home = J3Paths.home().toString()
     val inDevHome = devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
-    val noted = if (!inDevHome) emptyList() else withContext(Dispatchers.IO) { notes.list() }.filter { it.threadId in ids && liesIn(it.path, home) && liesIn(it.repository, home) }
-    for (note in noted) withContext(Dispatchers.IO) {
-      runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
-      notes.remove(note.path)
+    val noted = if (!inDevHome) emptyList() else withContext(Dispatchers.IO) { notes.list() }.filter { (it.threadId in ids || it.threadId in leftoverIds) && liesIn(it.path, home) && liesIn(it.repository, home) }
+    // The worktrees that stay, as repository to path: the folders they belong to stay too.
+    val kept = ArrayList<Pair<String, String>>()
+    for (note in noted) {
+      // An agent that was let go and has not ended may still write there: its worktree stays, with its note.
+      val ends = sessions.endingIn { liesIn(it, note.path) }
+      val ended = withContext(Dispatchers.IO) { ends.all { end -> runCatching { end.get(10, java.util.concurrent.TimeUnit.SECONDS).let { it.notEnded.isEmpty() && !it.unsure } }.getOrDefault(false) } }
+      if (!ended) {
+        kept += note.repository to note.path
+        continue
+      }
+      withContext(Dispatchers.IO) {
+        runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
+        notes.remove(note.path)
+      }
     }
+    /** Whether [folder] stays: a thread that is left, or a worktree that was kept, is in it ([folderInUse]). */
+    fun inUse(folder: java.nio.file.Path) = folderInUse(folder.toString(), sessions.store.list(), kept) { path, of -> liesIn(path, of) }
     var removedRepository = false
-    if (Files.exists(devRepositoryMarker())) {
+    if (Files.exists(devRepositoryMarker()) && !inUse(J3Paths.home().resolve("dev-repo"))) {
       val repository = J3Paths.home().resolve("dev-repo")
       J3Projects().remove(repository.toString())
       withContext(Dispatchers.IO) { repository.toFile().deleteRecursively() }
@@ -2530,7 +2566,7 @@ internal class DevCommands : ProjectActivity {
     }
     // The project folder of several repositories: made by `dev-many`, in the dev home only.
     var removedMany = false
-    if (inDevHome && Files.exists(devManyMarker())) {
+    if (inDevHome && Files.exists(devManyMarker()) && !inUse(J3Paths.home().resolve("many")) && !inUse(J3Paths.home().resolve("many-sources"))) {
       val many = J3Paths.home().resolve("many")
       val sources = J3Paths.home().resolve("many-sources")
       J3Projects().remove(many.resolve("backend").toString())
@@ -2543,7 +2579,7 @@ internal class DevCommands : ProjectActivity {
       removedMany = true
     }
     // The fixture repository of the navigation commands, in the dev home only, and the project it became.
-    if (inDevHome && Files.exists(j3.nav.navFixtureMarker())) {
+    if (inDevHome && Files.exists(j3.nav.navFixtureMarker()) && !inUse(j3.nav.navFixtureFolder())) {
       val fixture = j3.nav.navFixtureFolder()
       J3Projects().remove(J3Projects.normalise(fixture.toString()))
       withContext(Dispatchers.IO) {
@@ -2555,7 +2591,7 @@ internal class DevCommands : ProjectActivity {
     }
     // The folders of `added`, in the dev home only, and the projects they became.
     var removedAdded = false
-    if (inDevHome && Files.exists(devAddedMarker())) {
+    if (inDevHome && Files.exists(devAddedMarker()) && !inUse(devAdded())) {
       val added = devAdded()
       for (path in J3Projects().list()) if (liesIn(path, added.toString())) J3Projects().remove(path)
       withContext(Dispatchers.IO) { if (!Files.isSymbolicLink(added) && liesIn(added.toString(), home)) added.toFile().deleteRecursively() }
@@ -2564,9 +2600,10 @@ internal class DevCommands : ProjectActivity {
       removedAdded = true
     }
     if (removedAdded) LOG.info("j3 dev dev-clean: the folders of added are removed")
-    Files.deleteIfExists(devThreadsFile())
+    // The record stays while a recorded thread or its worktree does: the next dev-clean finds them by it.
+    if (sessions.store.list().none { it.id in ids } && kept.isEmpty()) Files.deleteIfExists(devThreadsFile())
     if (removedMany) LOG.info("j3 dev dev-clean: the folder many of dev-many is removed")
-    LOG.info("j3 dev dev-clean: removed ${mine.size - (strays.size - removedStrays)} dev threads ($removedStrays of them opened by the app and never started), ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
+    LOG.info("j3 dev dev-clean: removed ${mine.size - (strays.size - removedStrays)} dev threads ($removedStrays of them opened by the app and never started) and ${leftover.size} left over without a record, ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
 
   /** Adds a review comment to the newest dev thread, the way the "Comment for Agent…" action would, and selects its tab. */
@@ -7034,6 +7071,235 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev p12 $name: $line")
   }
 
+  /** The dev commands of part 15a: `p15 <name>`. Each runs in the dev home only, plays the Replay agent only, and says one line, at its end. */
+  private suspend fun p15(project: Project, command: String) {
+    val name = command.substringBefore(' ')
+    val line = try {
+      if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
+      else when (name) {
+        "rules" -> p15Rules(project)
+        "generate" -> p15Generate(project)
+        "review" -> p15Review(project)
+        else -> "no such command"
+      }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+    }
+    LOG.info("j3 dev p15 $name: $line")
+  }
+
+  /**
+   * `p15 rules` (section 1, board `Rules`): a project in the dev home whose j3.json never runs `git stash*` and always
+   * asks `git push*`, and a Supervised Replay thread in it that asks for three commands. The stash is refused by the
+   * rule; the card of `./gradlew test` offers `Always for gradlew test` and is drawn, then that button's work is done
+   * (the rule kept, the request approved once); the push is asked because of the rule and drawn; it is declined. Then
+   * the thread and Settings › Permissions are drawn. The allow rule, the project and its folder are removed at the end.
+   */
+  private suspend fun p15Rules(project: Project): String {
+    val folder = J3Paths.home().resolve("p15-rules-project")
+    val path = folder.toString()
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(folder)
+      Files.writeString(folder.resolve("j3.json"), "{\n  \"never\": [\"git stash*\"],\n  \"ask\": [\"git push*\"]\n}\n")
+      j3.projects.J3Projects().add(path)
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(path, AgentDefinitions.replay.id, null, "Fix paste into composer") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val session = sessions.get(thread.id)
+    session.start("rules")
+    suspend fun open(command: String): TranscriptItem.Permission? = withTimeoutOrNull(20_000) {
+      var found: TranscriptItem.Permission?
+      do {
+        found = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved && it.command == command }
+        if (found == null) delay(50)
+      } while (found == null)
+      found
+    }
+    val test = open("./gradlew test --tests ComposerPasteTest") ?: return "the gradlew request never came"
+    val card = j3.ui.chat.approvalCard(test, sessions.store.transcript(thread.id).firstOrNull { it.key == test.toolCallKey } as? TranscriptItem.ToolCall, PermissionMode.SUPERVISED)
+    delay(1500)
+    frameTab(project, "p15-rules-card", say = false)
+    // What `Always for gradlew test` does: the rule is kept for the project, and this request approved once.
+    val kept = withContext(Dispatchers.IO) { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(path, card.always?.pattern ?: "gradlew test*") }
+    session.answer(test.key, "allow", test.revision)
+    val push = open("git push origin j3/paste-fix") ?: return "the push request never came"
+    val pushCard = j3.ui.chat.approvalCard(push, sessions.store.transcript(thread.id).firstOrNull { it.key == push.toolCallKey } as? TranscriptItem.ToolCall, PermissionMode.SUPERVISED)
+    delay(1500)
+    frameTab(project, "p15-rules-asked", say = false)
+    session.answer(push.key, "reject", push.revision)
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state == ThreadState.WORKING || sessions.store.get(thread.id)?.state == ThreadState.WAITING) delay(50) }
+    // A second turn: the allow rule now answers the gradlew request by itself, and the stash is refused a second time.
+    session.start("rules")
+    val pushAgain = open("git push origin j3/paste-fix")
+    if (pushAgain != null) session.answer(pushAgain.key, "reject", pushAgain.revision)
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state == ThreadState.WORKING || sessions.store.get(thread.id)?.state == ThreadState.WAITING) delay(50) }
+    delay(1500)
+    frameTab(project, "p15-rules-thread", say = false)
+    val items = sessions.store.transcript(thread.id)
+    val refused = items.filterIsInstance<TranscriptItem.Permission>().filter { it.rule?.kind == j3.permissions.rules.RuleKind.NEVER }.map { "${it.command}:${it.chosenId}:${it.rule?.nth}" }
+    val allowed = items.filterIsInstance<TranscriptItem.Permission>().filter { it.rule?.kind == j3.permissions.rules.RuleKind.ALLOW }.map { "${it.command}:${it.chosenId}" }
+    val notices = items.filterIsInstance<TranscriptItem.Notice>().filter { it.opens != null }.size
+    val sent = items.filterIsInstance<TranscriptItem.UserMessage>().map { it.rulesSent?.let { r -> "${r.never.size}/${r.ask.size}" } }
+    val page = p10SettingsFrame(project, "permissions")
+    withContext(Dispatchers.IO) {
+      val drawn = J3Paths.home().resolve("p10a-settings-permissions.png")
+      if (Files.exists(drawn)) Files.move(drawn, J3Paths.home().resolve("p15-rules-settings.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).remove(path, "gradlew test*")
+      j3.projects.J3Projects().remove(path)
+    }
+    return "kept=${kept ?: "yes"} buttons=${card.buttons.map { it.label }} asked=[${pushCard.ruleNote}] alwaysOnAsked=${pushCard.always} refused=$refused allowed=$allowed notices=$notices sent=$sent " +
+           "counts=${j3.permissions.rules.ruleCounters.counts(path)} page[${page.take(60)}] pictures=dev-tab-p15-rules-card.png,dev-tab-p15-rules-asked.png,dev-tab-p15-rules-thread.png,p15-rules-settings.png"
+  }
+
+  /**
+   * `p15 generate` (section 2, board `Generate`): a repository of the dev home with one changed file, a Replay thread
+   * in it, and the Changes window. `Generate` is pressed four times with a stand-in for the agent (no agent is asked):
+   * running (drawn), a message into the empty box, a message offered beside typed text (drawn), and no answer in
+   * 60 s (drawn). Then Amend is ticked and the button's tooltip is read. The stand-in is put back at the end.
+   */
+  private suspend fun p15Generate(project: Project): String {
+    val repo = J3Paths.home().resolve("p15-generate-repo")
+    val folder = repo.toString()
+    withContext(Dispatchers.IO) {
+      if (!Files.exists(repo.resolve(".git"))) {
+        Files.createDirectories(repo)
+        devGit(folder, "init", "-q", "-b", "main")
+        devGit(folder, "config", "user.name", "j3 dev")
+        devGit(folder, "config", "user.email", "j3-dev@example.invalid")
+        devGit(folder, "config", "commit.gpgsign", "false")
+        Files.writeString(repo.resolve("Composer.kt"), "class Composer\n")
+        devGit(folder, "add", "-A")
+        devGit(folder, "commit", "-q", "-m", "feat: the composer")
+      }
+      Files.writeString(repo.resolve("Composer.kt"), "class Composer {\n  fun paste() = keepName()\n}\n")
+      Files.writeString(repo.resolve("ComposerPasteTest.kt"), "class ComposerPasteTest\n")
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(folder, AgentDefinitions.replay.id, null, "Fix paste into composer") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    delay(3500)
+    val changes = changesTab(project) ?: return "no Changes window"
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
+    suspend fun area() = withContext(Dispatchers.EDT) { changes.commitArea().describe() }
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    var answer: j3.sessions.OneOffAnswer = j3.sessions.OneOffAnswer.Said("fix: keep the file name of a pasted image\n\nThe composer dropped the name when the clipboard held both a file and a bitmap.")
+    val agentBefore = controller.generateAgent
+    val askBefore = controller.askOnce
+    val prompts = ArrayList<Int>()
+    controller.generateAgent = { AgentDefinitions.replay }
+    controller.askOnce = { _, prompt -> prompts += prompt.length; gate.await(); answer }
+    try {
+      val pressed = withContext(Dispatchers.EDT) { changes.commitArea().pressGenerate() }
+      delay(1200)
+      val running = area()
+      frame(project, "p15-generate-running", quiet = true)
+      gate.complete(Unit)
+      delay(1200)
+      val put = area()
+      // Typed meanwhile: offered beside the text.
+      withContext(Dispatchers.EDT) { changes.commitArea().type("") }
+      delay(400)
+      val gate2 = kotlinx.coroutines.CompletableDeferred<Unit>()
+      controller.askOnce = { _, _ -> gate2.await(); answer }
+      withContext(Dispatchers.EDT) { changes.commitArea().pressGenerate() }
+      delay(600)
+      withContext(Dispatchers.EDT) { changes.commitArea().type("fix paste") }
+      gate2.complete(Unit)
+      delay(1200)
+      val offered = area()
+      frame(project, "p15-generate-offered", quiet = true)
+      withContext(Dispatchers.EDT) { controller.dismissGenerated(thread.id) }
+      // No answer: the reason, and the box untouched.
+      answer = j3.sessions.OneOffAnswer.Failed(j3.sessions.noAnswerIn(60_000))
+      controller.askOnce = { _, _ -> answer }
+      withContext(Dispatchers.EDT) { changes.commitArea().type("") }
+      delay(400)
+      withContext(Dispatchers.EDT) { changes.commitArea().pressGenerate() }
+      delay(1500)
+      val failed = area()
+      frame(project, "p15-generate-failed", quiet = true)
+      withContext(Dispatchers.EDT) { changes.commitArea().tickAmend(true) }
+      delay(1500)
+      val amend = area()
+      withContext(Dispatchers.EDT) { changes.commitArea().tickAmend(false) }
+      return "pressed=$pressed prompts=$prompts running=[${running.substringAfter("generate=")}] put=[${put.substringAfter("message=").substringBefore(" rows")}|${put.substringAfter("generate=")}] " +
+             "offered=[${offered.substringAfter("message=").substringBefore(" rows")}|${offered.substringAfter("generate=")}] failed=[${failed.substringAfter("generate=")}] amend=[${amend.substringAfter("generate=")}] " +
+             "pictures=dev-frame-p15-generate-running.png,dev-frame-p15-generate-offered.png,dev-frame-p15-generate-failed.png"
+    }
+    finally {
+      controller.generateAgent = agentBefore
+      controller.askOnce = askBefore
+    }
+  }
+
+  /**
+   * `p15 review` (section 3, board `ReviewButton`): the repository of `p15 generate` with its change, a Replay thread
+   * in it, and the Changes window. Review is read and pressed: the review thread is made with the Replay agent as
+   * reviewer (a Replay thread is reviewed by Replay only, never by a real agent), and plays its `count` turn.
+   * Pressed again, it opens that thread and makes none. The list, the review thread's head and Settings › Agents are
+   * drawn; then `Send findings` is pressed and the reviewed thread's box is drawn. No real agent is asked.
+   */
+  private suspend fun p15Review(project: Project): String {
+    val repo = J3Paths.home().resolve("p15-generate-repo")
+    if (!Files.exists(repo.resolve(".git"))) return "run p15 generate first"
+    val folder = repo.toString()
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(folder, AgentDefinitions.replay.id, null, "Fix paste into composer") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    delay(3500)
+    val changes = changesTab(project) ?: return "no Changes window"
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
+    frame(project, "p15-review-button", quiet = true)
+    val before = withContext(Dispatchers.EDT) { changes.pressReview() }
+    val review = withTimeoutOrNull(15_000) {
+      var found: j3.threads.J3Thread?
+      do {
+        found = sessions.store.list().firstOrNull { it.reviewOf?.threadId == thread.id }
+        if (found == null) delay(50)
+      } while (found == null)
+      found
+    } ?: return "no review thread was made; button=[$before]"
+    rememberDevThread(review.id)
+    withTimeoutOrNull(15_000) { while (sessions.store.get(review.id)?.state != ThreadState.IDLE || sessions.store.transcript(review.id).none { it is TranscriptItem.AgentMessage }) delay(50) }
+    delay(1500)
+    frame(project, "p15-review-thread", quiet = true)
+    // Back to the reviewed thread: the button now opens the review, and a press makes no second thread.
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    controller.refresh()
+    delay(1000)
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
+    val again = withContext(Dispatchers.EDT) { changes.pressReview() }
+    delay(1500)
+    val reviews = sessions.store.list().count { it.reviewOf?.threadId == thread.id }
+    val reviewed = sessions.store.get(review.id)
+    val prompt = (sessions.store.transcript(review.id).firstOrNull { it is TranscriptItem.UserMessage } as? TranscriptItem.UserMessage)?.text?.lines()?.firstOrNull()
+    val agents = p10SettingsFrame(project, "agents")
+    withContext(Dispatchers.IO) {
+      val drawn = J3Paths.home().resolve("p10a-settings-agents.png")
+      if (Files.exists(drawn)) Files.move(drawn, J3Paths.home().resolve("p15-review-settings.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    return "button=[$before] again=[$again] reviews=$reviews mode=${reviewed?.permissionMode} agent=${reviewed?.agentId} title='${reviewed?.title}' worktree=${reviewed?.worktreePath} " +
+           "head=[${reviewed?.reviewOf?.note}] prompt='${prompt?.take(80)}' settings[${agents.take(40)}] " +
+           "pictures=dev-frame-p15-review-button.png,dev-frame-p15-review-thread.png,p15-review-settings.png"
+  }
+
   /** The dev commands of part 13a: `p13 <name> …`. Each runs in the dev home only and says one line, at its end. */
   private suspend fun p13(project: Project, command: String) {
     val name = command.substringBefore(' ')
@@ -7209,8 +7475,13 @@ internal class DevCommands : ProjectActivity {
         ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
         "$name=${image.width}x${image.height}"
       }
-      val picture = draw("p10a-settings-${page.name.lowercase().replace('_', '-')}.png")
+      // The window is never shown: a Compose page measures itself only when it is first drawn, and is laid out at
+      // that height after it. The first drawing is for that; the picture is the second.
       draw("dev-settings.png")
+      delay(700)
+      val picture = draw("p10a-settings-${page.name.lowercase().replace('_', '-')}.png")
+      // The height the agents page measured and was laid out at when the picture was drawn.
+      val seen = withContext(Dispatchers.EDT) { j3.settings.AgentsPageSeen.said() }
       val said = withContext(Dispatchers.EDT) {
         val sections = dialog.sections().map { it.title }
         val head = dialog.head
@@ -7233,7 +7504,7 @@ internal class DevCommands : ProjectActivity {
       val agents = if (page != j3.settings.SettingsPage.AGENTS) "" else {
         val states = j3.settings.AgentStatesService.getInstance().states
         val home = System.getProperty("user.home")
-        " agents=" + AgentDefinitions.all().map { definition ->
+        " agentsPage=[$seen] agents=" + AgentDefinitions.all().map { definition ->
           val cli = states.clis.value[definition.id]
           val row = j3.settings.agentRow(j3.settings.AgentShown(definition.id, definition.name, definition.custom?.command), states.checks.value[definition.id], cli, home)
           "${definition.id}[mark=${row.mark.letter} status=${row.status?.meaning ?: "none"} buttons=${row.buttons.map { it.label }} program=${cli?.path != null} version=${cli?.version != null} located=${cli?.located == true} parts=${row.line.split(" · ").size}]"

@@ -277,6 +277,125 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** What is known of the last commit of each thread that has Amend ticked. */
   val amends: StateFlow<Map<String, j3.ui.right.AmendView>> = _amends
 
+  private val _generates = MutableStateFlow<Map<String, j3.ui.right.GenerateView>>(emptyMap())
+
+  /** What `Generate` of each thread shows: running, the message offered, or why none came. In memory only. */
+  val generates: StateFlow<Map<String, j3.ui.right.GenerateView>> = _generates
+
+  /** The agent a press of `Generate` asks for a thread; a seam for the dev command, which hands the Replay agent's in. */
+  internal var generateAgent: (j3.threads.J3Thread) -> j3.agents.AgentDefinition? = { j3.agents.AgentDefinitions.byId(it.agentId) }
+
+  /** The one-off asking of an agent; a seam for the dev command. */
+  internal var askOnce: suspend (j3.agents.AgentDefinition, String) -> j3.sessions.OneOffAnswer = { agent, prompt -> j3.sessions.askOnce(agent, prompt) }
+
+  /** Whether the agent of [threadId] can be asked: it is known, and was not found missing. */
+  fun generateReady(threadId: String): Boolean {
+    val thread = sessions.store.get(threadId) ?: return false
+    if (generateAgent(thread) == null) return false
+    val check = j3.settings.AgentStatesService.getInstance().states.checks.value[thread.agentId] as? j3.settings.AgentCheck.Known ?: return true
+    return check.state.found
+  }
+
+  /**
+   * The user pressed `Generate` for [threadId]: the change of [selection] is read in the folder of the thread, or in
+   * the repository at [root] of its place, and the thread's agent is asked once in a session of its own (ruling 9).
+   * The message fills the box only when the box is as it was at the press; else it is offered beside it (ruling 10).
+   * One run per thread at a time.
+   */
+  fun generate(threadId: String, selection: j3.git.CommitSelection, root: String? = null) {
+    val thread = sessions.store.get(threadId)?.takeIf { !Scratch.isScratch(it.projectPath) } ?: return
+    val agent = generateAgent(thread) ?: return
+    val boxAtPress = right.commitDraftOf(threadId).message
+    val running = j3.ui.right.GenerateView(j3.git.GenerateState.Running(System.currentTimeMillis()), agent.name, selection.paths.size, root, selection.paths, boxAtPress = boxAtPress)
+    var started = false
+    _generates.update { if (it[threadId]?.state is j3.git.GenerateState.Running) it else { started = true; it + (threadId to running) } }
+    if (!started) return
+    scope.launch(Dispatchers.IO) {
+      var outcome: j3.ui.right.GenerateOutcome = j3.ui.right.GenerateOutcome.Failed(j3.sessions.ONE_OFF_NOT_STARTED)
+      try {
+        val folder = if (root == null) thread.workDir else namedRepo(thread, root)
+        val signedIn = (j3.settings.AgentStatesService.getInstance().states.checks.value[thread.agentId] as? j3.settings.AgentCheck.Known)?.state?.signedIn
+        outcome = when {
+          folder == null -> j3.ui.right.GenerateOutcome.Failed("this repository is not among those of the thread any more")
+          signedIn == false -> j3.ui.right.GenerateOutcome.Failed(j3.git.GENERATE_NOT_SIGNED_IN)
+          else -> j3.ui.right.generateMessage({ j3.ui.right.readChange(folder, selection) }, { askOnce(agent, it) }, boxAtPress, { right.commitDraftOf(threadId).message })
+        }
+      }
+      finally {
+        // Kept with the repository and the files it was asked for. The commit area puts it into the box only while it
+        // names those, and the box is blank as at the press ([j3.ui.right.generatedShow]); else it is offered.
+        val view = when (val done = outcome) {
+          is j3.ui.right.GenerateOutcome.Put -> running.copy(state = j3.git.GenerateState.Offered(done.text), fill = true)
+          is j3.ui.right.GenerateOutcome.Offer -> running.copy(state = j3.git.GenerateState.Offered(done.text))
+          is j3.ui.right.GenerateOutcome.Failed -> running.copy(state = j3.git.GenerateState.Failed(done.reason))
+        }
+        _generates.update { if (it[threadId] === running) it + (threadId to view) else it }
+      }
+    }
+  }
+
+  /** A generated message the commit area found to go into the box: put in one step with the look at the box, else left offered. */
+  fun fillGenerated(threadId: String, root: String?, paths: List<String>) {
+    val view = _generates.value[threadId] ?: return
+    val text = (view.state as? j3.git.GenerateState.Offered)?.text ?: return
+    // Only into the box of the repository and the files it was asked for, as the commit area names them now.
+    if (!view.fill || view.root != root || view.paths != paths) return
+    val put = right.putGenerated(threadId, view.boxAtPress, text)
+    _generates.update { if (it[threadId] !== view) it else if (put) it - threadId else it + (threadId to view.copy(fill = false)) }
+  }
+
+  /**
+   * The agents that may review a thread of [threadAgent]: found and not known to be signed out. The Replay agent
+   * reviews only a Replay thread, and then it is the only one: no real agent is ever started from a dev thread.
+   */
+  private fun reviewers(threadAgent: String): List<String> {
+    if (threadAgent == j3.agents.AgentDefinitions.replay.id) return listOf(threadAgent)
+    val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
+    return j3.agents.AgentDefinitions.all().map { it.id }.filter { id ->
+      id != j3.agents.AgentDefinitions.replay.id && (checks[id] as? j3.settings.AgentCheck.Known)?.state?.let { it.found && it.signedIn != false } == true
+    }
+  }
+
+  /** The Review button for [threadId] with [files] in the scope the list shows, said in [scopeWords]; and the review that is open, when one is. */
+  fun reviewButton(threadId: String, files: Int, scopeWords: String, scope: j3.ui.right.ChangeScope = j3.ui.right.ChangeScope.UNCOMMITTED): j3.review.ReviewButton {
+    val thread = sessions.store.get(threadId) ?: return j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING)
+    j3.review.reviewOffered(scope, thread.reviewOf != null).second?.let { return j3.review.ReviewButton(false, it) }
+    val open = j3.review.openReview(sessions.store.list(), threadId)
+    val reviewer = j3.review.reviewerFor(thread.agentId, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(thread.agentId))
+    return j3.review.reviewButton(files, reviewer, reviewer?.let { j3.agents.AgentDefinitions.byId(it)?.name }, scopeWords, open != null)
+  }
+
+  /**
+   * The user pressed Review for [threadId]: the review that is open comes to the front; else a read-only thread of
+   * the reviewer is made in the same folder and sent the review prompt (ruling 11). Only ever on this press.
+   */
+  fun review(threadId: String, scope: j3.ui.right.ChangeScope, base: String?, files: Int, scopeWords: String) {
+    this.scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      val reviewer = j3.review.reviewerFor(thread.agentId, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(thread.agentId))
+        ?.let { j3.agents.AgentDefinitions.byId(it) }
+      val open = j3.review.openReview(sessions.store.list(), threadId)
+      val id = when {
+        open != null -> open.id
+        reviewer == null || files <= 0 || !j3.review.reviewOffered(scope, thread.reviewOf != null).first -> return@launch
+        else -> j3.review.startReview(sessions.store, j3.review.ReviewAsk(threadId, thread.title, scope, base, files, thread.workDir), reviewer, scopeWords, thread.baseCommit) { made, prompt ->
+          sessions.get(made).start(prompt)
+        }?.threadId ?: return@launch
+      }
+      withContext(Dispatchers.EDT) { if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(id) }
+    }
+  }
+
+  /** `Use it`: the generated message that is offered takes the box's place, by the user's press. */
+  fun useGenerated(threadId: String) {
+    val offered = (_generates.value[threadId]?.state as? j3.git.GenerateState.Offered)?.text ?: return
+    right.draftCommit(threadId, right.commitDraftOf(threadId).copy(message = offered))
+    _generates.update { it - threadId }
+  }
+
+  /** `Dismiss`: the generated message that is offered goes. */
+  fun dismissGenerated(threadId: String) = _generates.update { if (it[threadId]?.state is j3.git.GenerateState.Running) it else it - threadId }
+
   private val facts = MutableStateFlow<FolderFacts?>(null)
   private val refreshes = MutableStateFlow(0L)
   private val _refreshing = MutableStateFlow(false)

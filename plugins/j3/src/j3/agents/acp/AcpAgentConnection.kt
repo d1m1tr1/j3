@@ -815,6 +815,7 @@ class AcpAgentConnection(
         requestId, toolCallId, toolCall.title ?: j3.agents.PERMISSION_UNTITLED, choices,
         toolKind = toolCall.kind?.name?.lowercase(),
         paths = paths(toolCall.locations, toolCall.content),
+        command = toolCommand(toolCall.rawInput),
       ))
       val chosen = pending.take()
       return RequestPermissionResponse(

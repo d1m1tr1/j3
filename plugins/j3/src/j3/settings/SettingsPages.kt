@@ -353,7 +353,7 @@ fun showsJ3Settings(none: Boolean, default: Boolean, workspace: Boolean, ordinar
  * holds something real: the board's others come with the phase that gives them a setting.
  */
 enum class SettingsPage(val id: String, val title: String) {
-  AGENTS("j3.settings", "Agents"), WORKTREES("j3.settings.worktrees", "Worktrees"), QUICK_ACTIONS("j3.settings.actions", "Quick actions (j3.json)"),
+  AGENTS("j3.settings", "Agents"), WORKTREES("j3.settings.worktrees", "Worktrees"), QUICK_ACTIONS("j3.settings.actions", "Quick actions (j3.json)"), PERMISSIONS("j3.settings.permissions", "Permissions"),
   NOTIFICATIONS("j3.settings.notifications", "Notifications"), KEYS("preferences.keymap", "Keymap"), APPEARANCE("preferences.lookFeel", "Appearance"),
   PLUGINS("j3.settings.plugins", "Plugins");
 

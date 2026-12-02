@@ -28,7 +28,20 @@ data class ApprovalCard(
    * request holds such a character: the card says so, and Enter does not answer it.
    */
   val pieces: List<Piece> = emptyList(), val escaped: Boolean = false,
+  /** The allow rule j3 offers to keep for the command, with the button [ALWAYS_RULE_BUTTON]; null when it offers none. */
+  val always: j3.permissions.rules.AlwaysRule? = null,
+  /** Why the card asks when a project's rule made it ask: a line on the card. */
+  val ruleNote: String? = null,
 )
+
+/** The words of the one-time allow of a card, as the board `Rules` draws it. */
+const val APPROVE_ONCE = "Approve once"
+
+/** The words of the first one-time refusal of a card, as the board `Rules` draws it. */
+const val DENY_ONCE = "Deny"
+
+/** The id of the button that keeps j3's allow rule for a command ([ApprovalCard.always]): no choice of the agent's. */
+const val ALWAYS_RULE_BUTTON = "j3:always-rule"
 
 /** The line of a card whose request holds a character that is not drawn. */
 const val ESCAPED_NOTE = "This request holds characters that are not drawn. Each is shown by its number, as in ⟨U+00AD⟩."
@@ -129,8 +142,8 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
   val escaped = !showsWhole(question) || (whole != null && !showsWhole(whole)) || item.choices.any { !showsWhole(it.label) }
   val pieces = whole?.let { visiblePieces(it) }.orEmpty()
   val detail = whole?.let { visible(it) }
-  // Allow once, then the choice that keeps applying, then the refusals. The one-time allow is `Approve` and the first
-  // one-time refusal `Decline`; every other label stays the agent's own, because what "always" covers is the agent's
+  // Allow once, then the choice that keeps applying, then the refusals. The one-time allow is `Approve once` and the
+  // first one-time refusal `Deny`, as the board `Rules` says them; every other label stays the agent's own, because what "always" covers is the agent's
   // rule and not j3's. With no one-time allow nothing is renamed: j3 does not say what the agent's choices mean then.
   val ordered = item.choices.filter { it.allows && it.once } + item.choices.filter { it.allows && !it.once } + item.choices.filter { !it.allows }
   val default = item.choices.firstOrNull { it.allows && it.once }
@@ -143,6 +156,11 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
   }
   // Never for a request that says another thing than was announced, or that holds a character that is not drawn: it is read first.
   val enter = default?.id?.takeIf { !item.resolved && alone && one && !mismatch && tool != null && !words.differs && !escaped }
+  // j3's own rule for the command, offered beside the one-time allow: never for a card a project's rule asked, never
+  // for a request that says another thing than was announced, and only while it is open (rulings 6 and 7).
+  val always = item.command?.takeIf {
+    kind == "execute" && !item.resolved && default != null && tool != null && !mismatch && !words.differs && !escaped && item.rule?.kind != j3.permissions.rules.RuleKind.ASK
+  }?.let { j3.permissions.rules.alwaysRule(it) }
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
   val outcome = when {
     !item.resolved -> null
@@ -164,17 +182,22 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
       PermissionMode.FULL_ACCESS -> "Full access"
     },
     detail = detail,
-    buttons = ordered.map {
+    buttons = ordered.flatMap {
       val label = when (it) {
-        default -> if (enter != null) "Approve ⏎" else "Approve"
-        decline -> "Decline"
+        default -> if (enter != null) "$APPROVE_ONCE ⏎" else APPROVE_ONCE
+        decline -> DENY_ONCE
         else -> visible(it.label)
       }
-      ApprovalButton(it.id, label, primary = it == default, tip = visible(it.label))
+      val button = ApprovalButton(it.id, label, primary = it == default, tip = visible(it.label))
+      // As the board draws it: right after the one-time allow.
+      if (it == default && always != null) j3.permissions.rules.alwaysButton(always).let { (words, tip) -> listOf(button, ApprovalButton(ALWAYS_RULE_BUTTON, words, primary = false, tip = tip)) }
+      else listOf(button)
     },
     outcome = outcome,
     enterChoice = enter,
     pieces = pieces, escaped = escaped,
+    always = always,
+    ruleNote = item.rule?.let { j3.permissions.rules.askedByRule(it) }.takeIf { !item.resolved },
   )
 }
 

@@ -1,6 +1,7 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
@@ -21,6 +22,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -128,6 +131,14 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       sendTo = { text, itemKey, ask -> showSendPopup(project, model, text, itemKey, ask) },
       openThread = { id -> project.service<j3.ui.ThreadsController>().actions.open(id) },
       openLines = { ref -> j3.ui.files.LiveSelectionWatcher.of(project).openLines(model.threadId, ref.path, ref.startLine) },
+      // The project's own file, never a worktree's copy: the rules are read from it.
+      openRules = {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.EDT).launch {
+          val thread = j3.sessions.ThreadSessions.getInstance().store.get(model.threadId) ?: return@launch
+          if (project.isDisposed) return@launch
+          j3.ui.right.openInEditor(project, thread.projectPath, "j3.json", owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir))
+        }
+      },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -189,12 +200,13 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
   }
   androidx.compose.runtime.CompositionLocalProvider(
-    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread,
+    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalOpenRules provides tab.openRules,
     LocalMarkdownPlace provides place,
   ) {
   ProvideChatMarkdown {
   Column(Modifier.fillMaxSize()) {
   ThreadBar(state, tab)
+  state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, model, tab.openThread) }
   // One readable column in the middle, however wide the window is.
   Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
@@ -494,7 +506,8 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Question -> QuestionView(item, model)
     // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
-    is TranscriptItem.Notice -> if (item.link != null) LinkLine(item.text, item.link)
+    is TranscriptItem.Notice -> if (item.opens != null) RuleNotice(item.text)
+                                else if (item.link != null) LinkLine(item.text, item.link)
                                 else if (item.isError) Text(item.text, color = colors.text.error)
                                 // A line that has more to say says it under the pointer: the names of the files it counts.
                                 else if (item.tip != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(item.tip) }) { Text(styled(item.text), color = colors.text.info) }
@@ -503,6 +516,90 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
     is TranscriptItem.AnswerOffer -> AnswerOfferCard(item, onBack = { model.sendAnswerBack(item.key) }, onDismiss = { model.dismissOffer(item.key) }, notSaved = item.key in model.state.collectAsState().value.offersNotSaved)
   }
+}
+
+/**
+ * The head of a review thread, as the board `ReviewButton` draws it: a line of 3 in violet at the left, `Review of`
+ * the reviewed thread as a link, what was reviewed, `read-only` and the reviewer; at the right `Send findings to
+ * "<title>"`, or, with that thread gone, a dim line that says so.
+ */
+@Composable
+private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: String, model: ChatViewModel, openThread: (String) -> Unit) {
+  val (lead, rest) = j3.review.reviewHead(review, reviewer)
+  val violet = j3.ui.shadeColor(j3.ui.J3Palette.markVioletText)
+  val shape = RoundedCornerShape(4.dp)
+  Row(
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.width(3.dp).fillMaxHeight().background(violet))
+    Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Text("$lead ", maxLines = 1, softWrap = false)
+        if (there) Text(review.title, color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { openThread(review.threadId) })
+        else Text("\"${review.title}\"", maxLines = 1, softWrap = false)
+        Text(rest, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+      }
+      if (there) PillButton(j3.review.sendFindingsLabel(review.title), primary = false, tip = "Puts the reviewer's last answer into that thread's message box. It is not sent.") {
+        model.sendFindings(openThread)
+      }
+      else Text(j3.review.goneNotice(review.title), color = JewelTheme.globalColors.text.info, fontSize = 12.sp, maxLines = 1)
+    }
+  }
+}
+
+/** Opens the `j3.json` of the thread's project; null where there are no tabs. */
+val LocalOpenRules = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * A request refused by the project's rule, as the board `Rules` draws it: a line of 3 in red at the left, on the
+ * panel's ground, the words with the rule as code, and `Open j3.json` at the right.
+ */
+@Composable
+private fun RuleNotice(text: String) {
+  val open = LocalOpenRules.current
+  val shape = RoundedCornerShape(4.dp)
+  Row(
+    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.width(3.dp).fillMaxHeight().background(JewelTheme.globalColors.text.error))
+    Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      ChipText(text, modifier = Modifier.weight(1f))
+      if (open != null) DisableSelection { Text("Open j3.json", color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { open() }) }
+    }
+  }
+}
+
+/**
+ * j3's own words with the code in them as chips ([chipped]), as the board `Rules` draws a rule: mono, on the panel's
+ * ground, a 1 px line round it, corners of 4. A chip that runs over a line end is drawn on each line it is on.
+ */
+@Composable
+internal fun ChipText(text: String, modifier: Modifier = Modifier, color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified, fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified) {
+  val shown = remember(text) { chipped(text) }
+  var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+  val ground = j3.ui.shadeColor(j3.ui.J3Palette.panel)
+  val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
+  Text(shown, color = color, fontSize = fontSize, onTextLayout = { layout = it }, modifier = modifier.drawBehind {
+    val drawn = layout ?: return@drawBehind
+    val chips = chipRanges(drawn.layoutInput.text)
+    if (chips.isEmpty()) return@drawBehind
+    val lines = (0 until drawn.lineCount).map { drawn.getLineStart(it) until drawn.getLineEnd(it, visibleEnd = true) }
+    val beside = 4.dp.toPx()
+    val one = 1.dp.toPx()
+    val round = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+    for (chip in chips) for (piece in linePieces(chip, lines)) {
+      val at = drawn.getLineForOffset(piece.first)
+      val left = drawn.getHorizontalPosition(piece.first, usePrimaryDirection = true)
+      val right = if (piece.last + 1 >= lines[at].last + 1) drawn.getLineRight(at) else drawn.getHorizontalPosition(piece.last + 1, usePrimaryDirection = true)
+      val x = minOf(left, right) - beside
+      val size = androidx.compose.ui.geometry.Size(kotlin.math.abs(right - left) + beside * 2, drawn.getLineBottom(at) - drawn.getLineTop(at))
+      val top = androidx.compose.ui.geometry.Offset(x, drawn.getLineTop(at))
+      drawRoundRect(ground, top, size, round)
+      drawRoundRect(line, top + androidx.compose.ui.geometry.Offset(one / 2, one / 2), androidx.compose.ui.geometry.Size(size.width - one, size.height - one), round, style = androidx.compose.ui.graphics.drawscope.Stroke(one))
+    }
+  })
 }
 
 /** Brings the tab of another thread forward; null where there are no tabs. */
@@ -571,6 +668,8 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
           .focusable().padding(horizontal = 12.dp, vertical = 10.dp),
       )
     }
+    // The project's rules went to the agent in front of this message: one dim line, and the rules under `Show`.
+    item.rulesSent?.let { RulesSentLine(it) }
     if (item.selections.isNotEmpty()) {
       // The lines of files that went with the message, as the chip in the box said them: each opens its file at those lines.
       val open = LocalOpenLines.current
@@ -616,6 +715,23 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
           model.rewind(item.key, restore)
         }
       }
+    }
+  }
+}
+
+/** `This project's rules were sent with it · 1 never, 1 always asked · Show`, as the board `Rules` draws it; `Show` lists them. */
+@Composable
+private fun RulesSentLine(sent: j3.permissions.rules.SentRules) {
+  var open by remember(sent) { mutableStateOf(false) }
+  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
+  Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(j3.permissions.rules.rulesSentLine(sent) + " ·", color = dim, fontSize = 12.sp, maxLines = 1)
+      DisableSelection { Text(if (open) "Hide" else "Show", color = j3.ui.shadeColor(j3.ui.J3Palette.link), fontSize = 12.sp, maxLines = 1, modifier = Modifier.clickable { open = !open }) }
+    }
+    if (open) {
+      for (rule in sent.never) Text(styled("Never run `${rule.replace('`', '\'')}`"), color = dim, fontSize = 12.sp)
+      for (rule in sent.ask) Text(styled("Always asked `${rule.replace('`', '\'')}`"), color = dim, fontSize = 12.sp)
     }
   }
 }
@@ -719,8 +835,15 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
            modifier = Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.window), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
     }
     if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
+    // A project's rule made this ask: the card says which, as the board draws it.
+    card.ruleNote?.let { ChipText(it, color = colors.text.info, fontSize = 12.sp) }
     if (state.takesAnswers) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      for (button in card.buttons) PillButton(button.label, button.primary, button.tip) { model.answer(item.key, button.id, item.revision) }
+      for (button in card.buttons) PillButton(button.label, button.primary, button.tip) {
+        val always = card.always
+        val once = item.choices.firstOrNull { it.allows && it.once }
+        if (button.id == ALWAYS_RULE_BUTTON && always != null && once != null) model.answerAlways(item.key, always.pattern, once.id, item.revision)
+        else if (button.id != ALWAYS_RULE_BUTTON) model.answer(item.key, button.id, item.revision)
+      }
     }
   }
 }

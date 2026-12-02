@@ -569,6 +569,8 @@ private fun staysOut(row: WorkRow): Boolean = when (row) {
 /** What became of a request, as the note on its step. */
 private fun permissionNote(item: TranscriptItem.Permission): String {
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
+  // A rule's answer says so: refused by the project's rule, or allowed by the user's own allow rule.
+  item.rule?.takeIf { item.resolved && (it.kind != j3.permissions.rules.RuleKind.ALLOW || item.automatic) }?.let { j3.permissions.rules.ruleNote(it) }?.let { return it }
   return when {
     item.chosenId == null -> "dismissed"
     chosen == null -> "answered"
@@ -779,6 +781,7 @@ fun stepDetail(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permiss
     took?.let { span(it) },
     when {
       permission == null || !permission.resolved -> null
+      permission.rule?.let { it.kind != j3.permissions.rules.RuleKind.ALLOW || permission.automatic } == true && j3.permissions.rules.ruleNote(permission.rule!!) != null -> j3.permissions.rules.ruleNote(permission.rule!!)
       permission.chosenId == null -> "dismissed"
       chosen == null -> "answered"
       permission.automatic -> (if (chosen.allows) "allowed automatically" else "rejected automatically") + (permission.mode?.let { " · ${it.label}" } ?: "")

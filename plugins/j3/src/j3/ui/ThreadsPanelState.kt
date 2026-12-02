@@ -222,6 +222,8 @@ data class ThreadRow(
   val label: String? = null,
   /** The row is drawn unread ([isUnread]): its title heavier and its time in the colour of the text ([unreadLook]); no dot of its own. */
   val unread: Boolean = false,
+  /** A review thread drawn under the thread it reviews, in the same section: indented, with the link mark. */
+  val reviews: Boolean = false,
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -737,7 +739,6 @@ fun threadsPanelState(
       title = thread.title,
       // The count comes first: the end of a long subtitle is cut off.
       // A check that runs is said before the count: it is what the thread is doing now.
-      subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail).joinToString(" · "),
       checkMarks = thread.checkedBy.take(CHECK_MARKS).map { agentMark(it) to "Checked by $it" },
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectDot = if (scratch) null else projectColor(project(thread)),
@@ -760,6 +761,7 @@ fun threadsPanelState(
       },
       kind = kind,
       label = labelNamed(thread.label),
+      subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail, "read-only".takeIf { thread.reviewOf != null }).joinToString(" · "),
       unread = isUnread(thread, inFront = thread.id == selectedId),
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
@@ -796,6 +798,8 @@ fun threadsPanelState(
   }
   val settled = threads.filter { it.state == ThreadState.SETTLED }
   if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, RowKind.SETTLED) }, SETTLED_ID)
+  // A review stands right under the thread it reviews when both are in one section.
+  for (i in groups.indices) groups[i] = groups[i].copy(rows = reviewsUnder(groups[i].rows, threads.mapNotNull { t -> t.reviewOf?.let { t.id to it.threadId } }.toMap()))
   // The bottom bar counts what the sections hold: its numbers and the heads of the sections agree.
   val summary = listOfNotNull(
     working.size.takeIf { it > 0 }?.let { "$it working" },
@@ -953,6 +957,24 @@ fun archivedList(threads: List<J3Thread>, thisProject: String?, all: Boolean, no
       else -> null
     },
   )
+}
+
+/**
+ * [rows] with each review row ([reviewOf]: review thread to reviewed thread) moved right under the row of the thread
+ * it reviews and marked so, when that row is among them; else the review stays where it was, unmarked.
+ */
+fun reviewsUnder(rows: List<ThreadRow>, reviewOf: Map<String, String>): List<ThreadRow> {
+  val present = rows.mapTo(HashSet()) { it.threadId }
+  val moved = rows.filter { reviewOf[it.threadId]?.let { of -> of in present && of != it.threadId } == true }
+  if (moved.isEmpty()) return rows
+  val movedIds = moved.mapTo(HashSet()) { it.threadId }
+  val out = ArrayList<ThreadRow>(rows.size)
+  for (row in rows) {
+    if (row.threadId in movedIds) continue
+    out += row
+    for (review in moved) if (reviewOf[review.threadId] == row.threadId) out += review.copy(reviews = true)
+  }
+  return out
 }
 
 /**

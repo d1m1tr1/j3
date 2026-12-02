@@ -157,6 +157,9 @@ data class ChatState(
   val usedSkills: Set<String> = emptySet(),
   /** How the thread's agent takes the name of a skill in a message. */
   val skillAgent: j3.setup.AgentKind = j3.setup.AgentKind.OTHER,
+  /** For a review thread: what it reviews, and whether that thread is still there. */
+  val reviewOf: j3.review.ReviewOf? = null,
+  val reviewedThere: Boolean = false,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -1498,6 +1501,37 @@ class ChatViewModel(
     // Null, and nothing answered, while the thread could not be read: the card may not be the request as it is.
     if (!_state.value.takesAnswers) null else j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision)
 
+  /**
+   * `Always for <command>`: keeps j3's allow rule [pattern] for the thread's project in j3's home, approves this
+   * request once ([choiceId]), and keeps the rule only when that answer was taken. A rule that could not be kept is said in the thread.
+   */
+  fun answerAlways(permissionKey: String, pattern: String, choiceId: String, seenRevision: Int): Job? {
+    if (!_state.value.takesAnswers) return null
+    val project = store.get(threadId)?.projectPath ?: return null
+    return scope.launch {
+      // The answer first: a request that changed, or a Stop, refuses it, and then no rule is kept either.
+      j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision).join()
+      val answered = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission
+      if (!j3.permissions.rules.keepsAlwaysRule(answered, choiceId, seenRevision)) return@launch
+      val problem = withContext(Dispatchers.IO) { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(project, pattern) }
+      if (problem != null) store.append(threadId, TranscriptItem.Notice("allow-${System.nanoTime()}", problem, isError = true))
+    }
+  }
+
+  /**
+   * `Send findings to "<title>"` of a review thread: the reviewer's last answer, as a quote, into the message box of the
+   * reviewed thread, unsent. Its tab comes to the front through [open]. False when there is no answer or no such thread.
+   */
+  fun sendFindings(open: (String) -> Unit): Boolean {
+    val thread = store.get(threadId) ?: return false
+    val to = thread.reviewOf?.threadId?.takeIf { store.get(it) != null } ?: return false
+    val items = store.transcript(threadId)
+    val quote = j3.review.findingsQuote(thread.title, turnOf(items).takeIf { it > 0 }, items) ?: return false
+    open(to)
+    ComposerRequests.insertWhenShown(to, quote)
+    return true
+  }
+
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
   fun continueAtReset(): Boolean {
     // Not while the thread could not be read: the note may be about a limit that is no longer so.
@@ -1809,6 +1843,8 @@ class ChatViewModel(
                  else if (thread.continues != null) store.get(thread.continues)
                  else continueCandidate(store.list(), thread, ::hasBegun, scratch = facts.scratch)
     return ChatState(
+      reviewOf = thread?.reviewOf,
+      reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
       gone = gone,
       settled = thread?.state == ThreadState.SETTLED,
       openRequests = requests.count,

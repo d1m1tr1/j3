@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -124,6 +126,8 @@ internal fun AgentsPageContent(
   editable: Boolean = true,
   /** Told the height the content needs, in the points of the window, whenever it changes. */
   measured: (Int) -> Unit = {},
+  /** `Reviewer`: the choices by id (null: Automatic) and name, the one picked, and what a press picks. Null: no such row. */
+  reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>? = null,
 ) {
   val line = shadeColor(FRAME_LINE)
   val density = androidx.compose.ui.platform.LocalDensity.current.density
@@ -140,6 +144,39 @@ internal fun AgentsPageContent(
       }
     }
     Row { RowButton("Add agent…", enabled = editable, press = actions.add) }
+    reviewer?.let { (choices, picked, pick) -> ReviewerRow(choices, picked, editable, pick) }
+  }
+}
+
+const val REVIEWER_SETTING = "Reviewer"
+const val REVIEWER_NOTE = "Runs only when you press Review. Automatic picks a ready agent other than the thread's own."
+
+/** The choices of `Reviewer`: Automatic, then each agent j3 has but the Replay agent, by id and name. */
+fun reviewerChoices(agents: List<Pair<String, String>>): List<Pair<String?, String>> =
+  listOf<Pair<String?, String>>(null to "Automatic") + agents.filter { it.first != "replay" }.map { it.first to it.second }
+
+/** `Reviewer` as the board `ReviewButton` draws it under Settings › Agents: its name, the line under it, and the choices as segments. */
+@Composable
+private fun ReviewerRow(choices: List<Pair<String?, String>>, picked: String?, editable: Boolean, pick: (String?) -> Unit) {
+  val line = shadeColor(FRAME_LINE)
+  val frame = RoundedCornerShape(10.dp)
+  Row(
+    Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame).padding(horizontal = 12.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(Modifier.weight(1f)) {
+      Text(REVIEWER_SETTING)
+      Text(REVIEWER_NOTE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
+    }
+    val shape = RoundedCornerShape(6.dp)
+    Row(Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+      choices.forEachIndexed { i, (id, name) ->
+        if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(shadeColor(J3Palette.strongLine)))
+        Text(name, maxLines = 1, softWrap = false,
+             modifier = Modifier.then(if (id == picked) Modifier.background(shadeColor(J3Palette.selection)) else Modifier)
+               .clickable(enabled = editable, role = androidx.compose.ui.semantics.Role.RadioButton) { pick(id) }.padding(horizontal = 10.dp, vertical = 2.dp))
+      }
+    }
   }
 }
 
@@ -380,16 +417,23 @@ internal class J3AgentsConfigurable(
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
         agentRow(agent, check, clis[agent.id], home, after = signIns[agent.id])
       }
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit)
+      val stored by J3SettingsService.getInstance().values.collectAsState()
+      // Stored at the press: a choice of who reviews starts nothing, and a review starts only on a press of Review.
+      val reviewer = Triple(reviewerChoices(AgentDefinitions.all().filter { it.custom == null }.map { it.id to it.name }), stored.reviewerAgent) { id: String? ->
+        J3SettingsService.getInstance().change { it.copy(reviewerAgent = id) }
+      }
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer)
     }.also {
       // As high as its rows until they were measured; the section below follows 18 under them ([J3AgentsSection]).
       it.preferredSize = java.awt.Dimension(560, 200)
       component = it
+      AgentsPageSeen.panel = java.lang.ref.WeakReference(it)
     }
   }
 
   /** The page is as high as its rows ([height] in the window's points), so that what is under it stands right under it. */
   private fun fit(height: Int) {
+    AgentsPageSeen.measured = height
     val panel = component ?: return
     if (height <= 0 || panel.preferredSize.height == height) return
     panel.preferredSize = java.awt.Dimension(560, height)
@@ -424,4 +468,13 @@ internal class J3AgentsConfigurable(
     component = null
     dropHeld()
   }
+}
+
+/** For dev runs: the height the agents of the page last said they need, and the panel they are drawn in. */
+internal object AgentsPageSeen {
+  @Volatile var measured: Int = -1
+  @Volatile var panel: java.lang.ref.WeakReference<JComponent>? = null
+
+  /** One line: the height measured, and the panel's height, preferred height and whether it is shown. */
+  fun said(): String = panel?.get().let { "measured=$measured panel=${it?.height} preferred=${it?.preferredSize?.height} showing=${it?.isShowing}" }
 }

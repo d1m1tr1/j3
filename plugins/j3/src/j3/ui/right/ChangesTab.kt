@@ -78,6 +78,18 @@ internal class ChangesTabActions(
   val browse: (String) -> Unit = {},
   /** Brings the diff tab of a thread to the front. It shows the file that is chosen for the thread. */
   val openDiff: (threadId: String) -> Unit = {},
+  /** Asks the thread's agent once for a message for the files of the selection, in the repository [root] names (null: the thread's folder). */
+  val generate: (threadId: String, selection: j3.git.CommitSelection, root: String?) -> Unit = { _, _, _ -> },
+  /** Puts the generated message that is offered into the box. */
+  val useGenerated: (threadId: String) -> Unit = {},
+  /** The Review button for a thread with [files] in the scope said in [scopeWords]. */
+  val reviewButton: (threadId: String, files: Int, scopeWords: String, scope: ChangeScope) -> j3.review.ReviewButton = { _, _, _, _ -> j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING) },
+  /** A press of Review: opens the review that is open, else starts one. */
+  val review: (threadId: String, scope: ChangeScope, base: String?, files: Int, scopeWords: String) -> Unit = { _, _, _, _, _ -> },
+  /** Puts a generated message into the box when the box is still as it was at the press. */
+  val fillGenerated: (threadId: String, root: String?, paths: List<String>) -> Unit = { _, _, _ -> },
+  /** Drops the generated message that is offered, or the reason none came. */
+  val dismissGenerated: (threadId: String) -> Unit = {},
   /** Marks a file of a thread as viewed, or takes the mark back. */
   val setViewed: (threadId: String, path: String, viewed: Boolean) -> Unit = { _, _, _ -> },
 )
@@ -228,6 +240,9 @@ private class ViewedBar : javax.swing.JComponent() {
   }
 }
 
+/** `Review` as the header draws it: its words, whether it can be pressed, and its tooltip. */
+data class ReviewShown(val words: String, val enabled: Boolean, val tooltip: String)
+
 /**
  * The Changes window: the files the thread in front changed, as board 2 draws them. A click or Enter on a file
  * opens its diff in the diff tab of the thread; the arrow keys only pick a row. It follows [threadState]; what was
@@ -244,15 +259,68 @@ internal class ChangesTab(
   private val commits: StateFlow<Map<String, j3.git.CommitState>> = MutableStateFlow(emptyMap()),
   private val amends: StateFlow<Map<String, AmendView>> = MutableStateFlow(emptyMap()),
   private val merges: StateFlow<Map<String, j3.git.MergeState>> = MutableStateFlow(emptyMap()),
+  /** What `Generate` of each thread shows. */
+  private val generates: StateFlow<Map<String, GenerateView>> = MutableStateFlow(emptyMap()),
+  /** Whether the agent of a thread can be asked for a message. */
+  private val agentReady: (threadId: String) -> Boolean = { true },
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val counts = SimpleColoredComponent().apply { isOpaque = false; font = JBUI.Fonts.smallFont() }
   private val branchCount = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  /** What a press of Review asks for: the scope, its base, the files and the scope's words, as the list shows them. */
+  private var reviewAsk: (() -> Unit)? = null
+
+  /**
+   * What `Review` says now, or null while it is not drawn. It is drawn in the window's header, at the right of the
+   * scope, as the board `ReviewButton` draws it ([j3.ui.windows.ReviewAction]). Only ever a press starts a review.
+   */
+  var reviewShown: ReviewShown? = null
+    private set
+
+  /** Told when [reviewShown] changed; set by the window. */
+  var onReview: () -> Unit = {}
+
+  /** For the dev commands: where Review is drawn and presses it there when it can be pressed; set by the window. */
+  var pressReviewInHeader: () -> String = { "none" }
+
   private val summaryLine = JPanel(BorderLayout()).apply {
     isOpaque = false
     add(counts, BorderLayout.WEST)
-    add(branchCount, BorderLayout.EAST)
+    add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
+      isOpaque = false
+      add(branchCount)
+    }, BorderLayout.EAST)
   }
+
+  /** Says Review for [threadId] with [files] of [scope] against [base]; not drawn for none ([threadId] null). */
+  private fun showReview(threadId: String?, scope: ChangeScope, base: String?, files: Int) {
+    val before = reviewShown
+    if (threadId == null) {
+      reviewShown = null
+      reviewAsk = null
+    }
+    else {
+      val words = scopeLabel(scope, base)
+      val button = actions.reviewButton(threadId, files, words, scope)
+      reviewShown = ReviewShown(if (button.tooltip == j3.review.REVIEW_OPEN) j3.review.REVIEW_OPEN else "Review", button.enabled, button.tooltip)
+      reviewAsk = { actions.review(threadId, scope, base, files, words) }
+    }
+    if (reviewShown != before) onReview()
+  }
+
+  /** A press of Review: what it asks for as the list shows it now. */
+  fun askReview() {
+    if (reviewShown?.enabled == true) reviewAsk?.invoke()
+  }
+
+  /** For the dev commands: presses Review where it is drawn, when it can be pressed, and says what it says and where. */
+  fun pressReview(): String {
+    val shown = reviewShown ?: return "none"
+    return "${shown.words} ${if (shown.enabled) "on" else "off"} '${shown.tooltip}' at ${pressReviewInHeader()}"
+  }
+
+  /** How wide Review is drawn in the header, at the scale the window has; 0 while it is not drawn. */
+  fun reviewWidth(): Int = reviewShown?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it.words) + JBUI.scale(2 * 10 + 2 + 8) } ?: 0
 
   /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
   private val viewedBar = ViewedBar()
@@ -355,12 +423,33 @@ internal class ChangesTab(
   /** The root of the one repository a press of Commit acts on, in a place of several; null for the folder of the thread. */
   private var commitRoot: String? = null
 
+  /** Draws the commit area for [threadId] with what `Generate` shows for it, for the files of [selection] as it is now. */
+  private fun showCommitArea(threadId: String, area: CommitAreaState, draft: CommitDraft) {
+    val view = generates.value[threadId]
+    val shown = when (generatedShow(view, commitRoot, selection.paths, draft.message)) {
+      GeneratedShow.OFFER, GeneratedShow.FAILED -> view!!
+      GeneratedShow.FILL -> {
+        // Put into the box in one step with a look at it, after this drawing.
+        // The repository and the files are looked at again when it runs: a change of either meanwhile leaves it offered there.
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+          if (thread?.threadId == threadId) actions.fillGenerated(threadId, commitRoot, selection.paths)
+        }
+        GenerateView()
+      }
+      GeneratedShow.NONE -> view?.takeIf { it.state is j3.git.GenerateState.Running } ?: GenerateView()
+    }
+    commitArea.show(area, draft, shown, selection.paths.size, agentReady(threadId))
+  }
+
   /** The branch a push would send from the repository that the commit area names ([pushBranchIn]); null when there is none. */
   private var pushBranch: String? = null
 
   /** The commit area of board 1. It commits what the list shows. */
   private val commitArea = CommitArea(CommitAreaActions(
     commit = { andPush -> thread?.threadId?.let { id -> actions.commit(id, selection, andPush, commitRoot) } },
+    generate = { thread?.threadId?.let { id -> actions.generate(id, selection, commitRoot) } },
+    useGenerated = { thread?.threadId?.let { id -> actions.useGenerated(id) } },
+    dismissGenerated = { thread?.threadId?.let { id -> actions.dismissGenerated(id) } },
     pickRepository = { root -> thread?.threadId?.let { id -> choices.choose(id) { it.copy(commitIn = root) } } },
     stop = { thread?.threadId?.let { id -> actions.stopCommit(id) } },
     drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft, commitRoot) } },
@@ -509,7 +598,7 @@ internal class ChangesTab(
     }
     // The commit area follows what is typed for the thread, where its commit is, and what is known of its last commit.
     scope.launch {
-      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends, merges, project.service<j3.ui.ThreadsController>().projectFilter).collect { render(threadState.value, lastBusy) }
+      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends, merges, generates, project.service<j3.ui.ThreadsController>().projectFilter).collect { render(threadState.value, lastBusy) }
     }
     commitArea.registerKeys(this)
     status.isVisible = false
@@ -593,7 +682,7 @@ internal class ChangesTab(
   fun scopeControl(): j3.ui.Control {
     val menu = scopeMenu() ?: return j3.ui.Control.SELECT
     val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
-    return headerControl(menu.entries.size, (width / scale).toInt(), (scopeTabsWidth(menu) / scale).toInt())
+    return headerControl(menu.entries.size, (width / scale).toInt(), (scopeTabsWidth(menu) / scale).toInt(), (reviewWidth() / scale).toInt())
   }
 
   /** For the dev commands: what the header's scopes draw; set by the window. */
@@ -610,7 +699,7 @@ internal class ChangesTab(
       j3.ui.Control.TEXT -> small
     }
     val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
-    return headerFits((width / scale).toInt(), (drawn / scale).toInt())
+    return headerFits((width / scale).toInt(), (drawn / scale).toInt(), (reviewWidth() / scale).toInt())
   }
 
   /** The button of the header action [id] as it would be drawn now. Null when it is not drawn. */
@@ -813,6 +902,7 @@ internal class ChangesTab(
       state = null
       fill(emptyList(), null)
       showSummary(null, false)
+      showReview(null, ChangeScope.UNCOMMITTED, null, 0)
       showJunk(null, false)
       showViewed(0, 0)
       note.text = ""
@@ -845,6 +935,7 @@ internal class ChangesTab(
     val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase).let { if (elsewhere) it.copy(selected = choice.selected) else it }
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
+    showReview(now.threadId, scope, now.branchBase, if (changes?.problem == null) state.files.size else 0)
     // A path that another repository lists too is shown once, under that repository.
     val unfiltered = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
     val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn.paths)
@@ -892,7 +983,7 @@ internal class ChangesTab(
         commitScope(scope, ownTarget = false), scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, commitRoot), turnRuns = now.running,
         branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
       )
-      commitArea.show(inRepository(area, ofTarget.repo, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
+      showCommitArea(now.threadId, inRepository(area, ofTarget.repo, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
     }
     else {
       pushBranch = pushBranchIn(null, now.branch, null)
@@ -903,7 +994,7 @@ internal class ChangesTab(
         scope, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, null), turnRuns = now.running, branch = now.branch,
         state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
       )
-      commitArea.show(if (choosing && own != null) inRepository(area, own, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
+      showCommitArea(now.threadId, if (choosing && own != null) inRepository(area, own, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
     }
     message.text = ""
     cards.show(center, LIST)
@@ -918,6 +1009,8 @@ internal class ChangesTab(
    * acts on. Only what is uncommitted is listed: the other scopes are of one tree.
    */
   private fun renderSeveral(now: ThreadPanelState, several: List<j3.changes.RepoChanges>, choice: ChangesChoice, busy: Boolean) {
+    // A review is of one repository's changes: a place of several has no Review.
+    showReview(null, ChangeScope.UNCOMMITTED, null, 0)
     val files = several.flatMap { it.changes?.files.orEmpty() }
     val read = several.all { it.changes != null || it.notRead }
     val count = j3.changes.repoFileCount(several)
@@ -952,7 +1045,7 @@ internal class ChangesTab(
       ChangeScope.UNCOMMITTED, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amends.value[now.threadId], commitRoot), turnRuns = now.running,
       branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
     )
-    commitArea.show(inRepository(area, target, j3.changes.commitChoices(several), now.repos, target?.let { j3.changes.submoduleFirstNote(it, several) }), draft)
+    showCommitArea(now.threadId, inRepository(area, target, j3.changes.commitChoices(several), now.repos, target?.let { j3.changes.submoduleFirstNote(it, several) }), draft)
     message.text = ""
     cards.show(center, LIST)
     revalidate()

@@ -50,6 +50,19 @@ class WorkLogTest {
   }
 
   @Test
+  fun `a step a rule answered says so, refused by the project's rule with how often, allowed by the user's rule`() {
+    val refused = perm("1", "reject", automatic = true, mode = PermissionMode.FULL_ACCESS).copy(rule = j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.NEVER, "git stash*", 3))
+    val stash = line(tool("1", "git stash list", "execute", ToolStatus.FAILED), refused)
+    assertEquals(StepEnd.REJECTED to "refused by a rule · 3rd time in this thread", stash.end to stash.note)
+    val allowed = perm("1", "allow", automatic = true, mode = PermissionMode.SUPERVISED).copy(rule = j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.ALLOW, "gradlew test*"))
+    assertEquals("allowed by your rule gradlew test*", line(tool("1", "./gradlew test", "execute"), allowed).note)
+    // A card a rule only asked is answered by the user: said as any answer.
+    val asked = perm("1", "allow").copy(rule = j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.ASK, "git push*"))
+    assertEquals("allowed", line(tool("1", "git push", "execute"), asked).note)
+    assertTrue(stepDetail(tool("1", "git stash list", "execute", ToolStatus.FAILED), refused).footer.endsWith("refused by a rule · 3rd time in this thread"))
+  }
+
+  @Test
   fun `a tool row draws the characters that are not drawn by their number, as the card does`() {
     assertEquals("Ran" to "rm -rf b⟨U+00AD⟩uild", line(tool("1", "rm -rf b\u00ADuild", "execute")).let { it.verb to it.target })
     assertEquals("Fetch ⟨U+202E⟩the page", line(tool("1", "Fetch \u202Ethe page", "other")).verb)

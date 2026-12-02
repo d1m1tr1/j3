@@ -55,6 +55,7 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.WORKTREES, "worktrees.settled", CLEAN_SETTLED_SETTING) { box(it.worktrees.cleanSettled) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.deleted", CLEAN_DELETED_SETTING) { box(it.worktrees.cleanDeleted) },
   SettingEntry(SettingsPage.QUICK_ACTIONS, "actions", null),
+  SettingEntry(SettingsPage.PERMISSIONS, "permissions", null),
 ) + NOTIFY_CHOICES.zip(listOf("approval", "finished", "failed", "limited", "sound", "active")).map { (choice, id) ->
   SettingEntry(SettingsPage.NOTIFICATIONS, "notifications.$id", choice.label) { box(choice.get(it.notify)) }
 } + listOf(
