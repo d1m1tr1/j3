@@ -102,8 +102,17 @@ internal class PluginNav(private val project: Project, private val scope: Corout
   fun tabShown(path: String) {
     if (!pluginLanguage(path)) return
     val root = rootOf(path, roots()) ?: return
-    if (withTab.add(root.root)) sync()
+    if (withTab.add(root.root)) return sync()
+    // A file in no source root found so far (a folder an agent made since, or a root read when it had none): read again.
+    val found = sources[root.root] ?: return
+    if (found.sourceRoots.none { path.startsWith("$it/") } && rescanned.add(path)) {
+      sources.remove(root.root)
+      sync()
+    }
   }
+
+  /** The files that made their root be read again once: each file asks once, so a file no rule places does not read its root at every look. */
+  private val rescanned: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
   /** The roots of the window changed: modules of roots that are gone are taken away. */
   fun rootsChanged() {
@@ -120,10 +129,12 @@ internal class PluginNav(private val project: Project, private val scope: Corout
       }
       catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
-        LOG.warn("j3 plugin modules: sync failed: ${e.message}", e)
+        LOG.warn("j3 plugin modules: sync failed: ${e.javaClass.simpleName}")
       }
       finally {
         syncing.set(false)
+        // Asked for after the last look and before the flag went down: not lost.
+        if (again.get()) sync()
       }
     }
   }
@@ -150,16 +161,41 @@ internal class PluginNav(private val project: Project, private val scope: Corout
     val python = pythonRoots(files.filter { it.endsWith(".py") || it.substringAfterLast('/') in setOf("pyproject.toml", "setup.py", "setup.cfg") })
     val relative = (java + kotlin + python).distinct()
     val langFiles = files.filter(::pluginLanguage)
+    // Links the repository holds: the platform would read what they point to, which may be outside the root.
+    val links = listing.files.filter { it.link }.map { it.relative }
     fun whole(path: String) = if (path.isEmpty()) root else "$root/$path"
-    val content = contentRoots(relative).map { top -> whole(top) to idleFolders(top, folders(Path.of(whole(top))), langFiles).map { whole(if (top.isEmpty()) it else "$top/$it") } }
+    val content = contentRoots(relative).map { top ->
+      // Every folder on the way from the content root to a file of these languages stays; every other folder under
+      // one of those is left out, also one that git does not list (dependencies, build output), and every link.
+      val kept = sortedSetOf(top)
+      for (file in langFiles) {
+        if (top.isNotEmpty() && !file.startsWith("$top/")) continue
+        var folder = file.substringBeforeLast('/', "")
+        while (folder.length > top.length && kept.size < KEPT_FOLDERS) {
+          kept += folder
+          folder = folder.substringBeforeLast('/', "")
+        }
+      }
+      val left = ArrayList<String>()
+      for (folder in kept) {
+        val (dirs, linked) = folders(Path.of(whole(folder)))
+        left += idleFolders(folder, dirs, langFiles).map { if (folder.isEmpty()) it else "$folder/$it" }
+        left += linked.map { if (folder.isEmpty()) it else "$folder/$it" }
+      }
+      left += links.filter { top.isEmpty() || it.startsWith("$top/") }
+      whole(top) to left.distinct().map(::whole)
+    }
     return RootSources(relative.map(::whole).sorted(), content, jvm.isNotEmpty())
   }
 
-  /** The names of the folders right under [folder], not following a link. */
-  private fun folders(folder: Path): List<String> = try {
-    Files.newDirectoryStream(folder).use { stream -> stream.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.map { it.fileName.toString() } }
+  /** The names of the folders right under [folder], and of the links there, not following a link. */
+  private fun folders(folder: Path): Pair<List<String>, List<String>> = try {
+    Files.newDirectoryStream(folder).use { stream ->
+      val all = stream.toList()
+      all.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.map { it.fileName.toString() } to all.filter { Files.isSymbolicLink(it) }.map { it.fileName.toString() }
+    }
   }
-  catch (_: Exception) { emptyList() }
+  catch (_: Exception) { emptyList<String>() to emptyList() }
 
   /** The first bytes of a file, not following a link; empty for one that cannot be read. */
   private fun head(file: Path): String = try {
@@ -307,7 +343,7 @@ internal class PluginNav(private val project: Project, private val scope: Corout
       hits.size < j3.code.USAGES_EXAMINED
     })
     val owner = generateSequence(element.parent) { it.parent }.filterIsInstance<PsiNamedElement>().firstOrNull { it !is com.intellij.psi.PsiFileSystemItem }?.name
-    return UsagesAnswer.Found(pluginUsages(name, owner, hits, all), own.root, own.project)
+    return UsagesAnswer.Found(pluginUsages(name, owner, hits, own, all), own.root, own.project)
   }
 
   /** The structure of the file at [path] from the plugin's own structure view; null where it has none. */
@@ -350,7 +386,8 @@ internal class PluginNav(private val project: Project, private val scope: Corout
   catch (_: IndexNotReadyException) { null }
   catch (e: Exception) {
     if (e is com.intellij.openapi.progress.ProcessCanceledException || e is kotlinx.coroutines.CancellationException) throw e
-    LOG.warn("j3 plugin navigation: ${e.javaClass.simpleName}", e)
+    // The kind of failure only: a plugin's message may name a file or a line of it.
+    LOG.warn("j3 plugin navigation: ${e.javaClass.simpleName}")
     null
   }
 
@@ -391,6 +428,7 @@ internal class PluginNav(private val project: Project, private val scope: Corout
     private const val HEADS_READ = 2_000
     private const val HEAD_BYTES = 4_096
     private const val OUTLINE_MAX = 2_000
+    private const val KEPT_FOLDERS = 5_000
     fun of(project: Project): PluginNav = project.service()
   }
 }

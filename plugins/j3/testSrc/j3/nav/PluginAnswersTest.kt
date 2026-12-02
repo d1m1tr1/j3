@@ -86,9 +86,19 @@ class PluginAnswersTest {
     assertEquals("save", hit.text.substring(hit.match.first, hit.match.last + 1))
     val second = pluginHit("/p/api", "src/A.java", text, text.indexOf("save", first + 1), 4)
     val other = pluginHit("/p/web", "B.java", "save();\n", 0, 4)
-    val result = pluginUsages("save", "Store", listOf(other, second, hit), listOf(api, web))
+    val result = pluginUsages("save", "Store", listOf(other, second, hit), api, listOf(api, web))
     assertEquals(listOf("src/A.java", "B.java"), result.groups.map { it.relative })
     assertEquals(listOf(hit, second), result.groups.first().hits)
     assertEquals(listOf(3, 0, 2, false), listOf(result.certain, result.byName, result.files, result.cut))
+  }
+
+  @Test
+  fun `Codex on 4085aa85d6 - usages from a worktree leave out its main checkout`() {
+    val inMain = pluginHit("/p/api", "src/A.java", "save();\n", 0, 4)
+    val inWorktree = pluginHit("/w/t1", "src/A.java", "save();\n", 0, 4)
+    val inSibling = pluginHit("/p/web", "B.java", "save();\n", 0, 4)
+    val result = pluginUsages("save", null, listOf(inMain, inWorktree, inSibling), t1, roots)
+    assertEquals(listOf("/w/t1", "/p/web"), result.groups.map { it.root })
+    assertEquals(2, result.certain)
   }
 }

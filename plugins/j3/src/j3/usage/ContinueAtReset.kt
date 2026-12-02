@@ -103,7 +103,15 @@ class ContinueAtReset(
       // step that marks it as working, against the moment the wish was made: taking the wish off does not move it.
       val askedAt = thread.continueAskedAt
       // In that look, a Cancel or Dismiss the user pressed counts at once, also before it is written to the thread.
-      if (store.takeContinue(thread.id, time) == ContinueStep.Send) send(thread.id) { asFound(it, askedAt) && !store.continueWithdrawn(it.id, askedAt) }
+      if (store.takeContinue(thread.id, time) == ContinueStep.Send) {
+        try {
+          send(thread.id) { asFound(it, askedAt) && !store.continueWithdrawn(it.id, askedAt) }
+        }
+        finally {
+          // Sent or refused: a Cancel after this has nothing on its way to stop.
+          store.continueSent(thread.id)
+        }
+      }
     }
   }
 }

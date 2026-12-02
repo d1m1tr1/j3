@@ -92,12 +92,17 @@ fun pluginHit(root: String, relative: String, text: String, start: Int, length: 
 
 /**
  * The usages a plugin found of [name] ([owner] is the type it belongs to), as j3's own usages are shown: one group
- * per file, the files in the order of [roots] and then of their paths, the usages of a file in its order. All are
- * certain: the plugin resolved each. More than [j3.code.USAGES_SHOWN] are cut.
+ * per file, the files in the order of the roots [own] resolves into (its own first) and then of their paths, the usages of a file in its order. All are
+ * certain: the plugin resolved each. Usages in a root that [own] does not resolve into are left out. More than
+ * [j3.code.USAGES_SHOWN] are cut.
  */
-fun pluginUsages(name: String, owner: String?, hits: List<j3.code.UsageHit>, roots: List<CodeRoot>): j3.code.UsageResult {
-  val order = roots.withIndex().associate { it.value.root to it.index }
-  val files = hits.groupBy { it.root to it.relative }.entries.sortedWith(compareBy({ order[it.key.first] ?: Int.MAX_VALUE }, { it.key.second }))
+fun pluginUsages(name: String, owner: String?, hits: List<j3.code.UsageHit>, own: CodeRoot, roots: List<CodeRoot>): j3.code.UsageResult {
+  // Only the roots the searched root resolves into, its own first: never a worktree's main checkout or another thread's worktree.
+  val views = viewsFor(own, roots)
+  val order = views.withIndex().associate { it.value.root to it.index }
+  val seen = order.keys
+  val kept = hits.filter { it.root in seen }
+  val files = kept.groupBy { it.root to it.relative }.entries.sortedWith(compareBy({ order[it.key.first] ?: Int.MAX_VALUE }, { it.key.second }))
   var left = j3.code.USAGES_SHOWN
   val groups = ArrayList<j3.code.UsageFile>()
   for ((key, inFile) in files) {
@@ -107,5 +112,5 @@ fun pluginUsages(name: String, owner: String?, hits: List<j3.code.UsageHit>, roo
     left -= shown.size
     groups += j3.code.UsageFile(key.first, key.second, true, shown, sorted.size)
   }
-  return j3.code.UsageResult(name, owner, groups, hits.size, 0, files.size, hits.size > j3.code.USAGES_SHOWN)
+  return j3.code.UsageResult(name, owner, groups, kept.size, 0, files.size, kept.size > j3.code.USAGES_SHOWN)
 }

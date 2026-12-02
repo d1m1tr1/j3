@@ -402,6 +402,11 @@ open class ThreadStore(
     }
   }
 
+  /** The `continue` that [takeContinue] took for the thread [id] was sent, or refused: nothing of it is on its way any more. */
+  fun continueSent(id: String) {
+    taken.remove(id)
+  }
+
   /** The user pressed "Continue at reset" again: that is a new wish, and what [withdrawContinue] took back no longer holds it. */
   fun allowContinue(id: String) {
     withdrawn.remove(id)

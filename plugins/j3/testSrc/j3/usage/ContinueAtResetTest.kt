@@ -310,6 +310,19 @@ class ContinueAtResetTest {
   }
 
   @Test
+  fun `Codex on 4085aa85d6 - a continue that was sent leaves nothing on its way, so a later Cancel with no wish writes nothing`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.scheduler.tick()
+    assertEquals(listOf(f.id), f.sent)
+    val before = f.thread()
+    f.store.withdrawContinue(f.id)
+    f.store.cancelContinue(f.id)
+    assertEquals(before, f.thread())
+  }
+
+  @Test
   fun `Codex on 356d6c4da2 - a Cancel or Dismiss is claimed at the press, so a continue on its way is not sent before the press is written`() = withTempHome {
     // Pressed between the decision and the sending; nothing of the press is written yet.
     val f = fixture()
