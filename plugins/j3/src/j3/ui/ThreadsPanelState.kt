@@ -12,6 +12,7 @@ import j3.threads.TurnOutcome
 import j3.usage.duration
 import j3.usage.isLimited
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.mapLatest
 
 private const val SCRATCH = "Scratch"
 
@@ -821,6 +822,25 @@ fun archivedAgo(thenMs: Long, nowMs: Long, zone: java.time.ZoneId = java.time.Zo
     else -> j3.palette.ago(thenMs, nowMs, zone)
   }
 }
+
+/**
+ * Whether the archived list, [widthDp] wide, is drawn as the board draws it, 400 wide: each row's words and buttons
+ * on one line, and the head with its choice. Narrower, the choice and the buttons go under the words.
+ */
+fun archivedOnOneLine(widthDp: Int): Boolean = widthDp >= ARCHIVED_ONE_LINE_DP
+
+private const val ARCHIVED_ONE_LINE_DP = 360
+
+/**
+ * The archived list while [view] says it is open (true: `All projects`, false: `This project`), read again with
+ * each of [changes] on [on] by [read], which asks the file system; null while it is closed. A list still being read
+ * when the view changes is not shown: Back wins over it.
+ */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+fun archivedFeed(
+  view: kotlinx.coroutines.flow.Flow<Boolean?>, changes: kotlinx.coroutines.flow.Flow<Any?>, on: kotlinx.coroutines.CoroutineDispatcher, read: (all: Boolean) -> ArchivedList,
+): kotlinx.coroutines.flow.Flow<ArchivedList?> =
+  kotlinx.coroutines.flow.combine(view, changes) { open, _ -> open }.mapLatest { open -> open?.let { all -> kotlinx.coroutines.withContext(on) { read(all) } } }
 
 /** What a list of archived threads of only this project says when that project has none. */
 const val ARCHIVED_NONE_HERE = "Nothing of this project is archived."

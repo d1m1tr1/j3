@@ -176,6 +176,14 @@ class PaletteModelTest {
   }
 
   @Test
+  fun `Codex on 921dc87710 - archived threads take no room of the index`() {
+    val index = MessageIndex()
+    val threads = listOf(thread("C", 3).copy(state = ThreadState.SETTLED, archivedAt = 9), thread("B", 2).copy(state = ThreadState.SETTLED, archivedAt = 9), thread("A", 1))
+    MessageIndexFeeder(index, { threads }, { id -> threads.firstOrNull { it.id == id } }, { id -> said("needle $id") }, maxThreads = 2).build()
+    assertEquals(listOf("A"), index.search("needle").map { it.threadId })
+  }
+
+  @Test
   fun `a thread whose transcript cannot be read does not stop the others from being indexed`() {
     val index = MessageIndex()
     val threads = listOf(thread("C", 3), thread("B", 2), thread("A", 1))

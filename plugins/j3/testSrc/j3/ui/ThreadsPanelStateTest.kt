@@ -4,6 +4,7 @@ import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -90,6 +91,43 @@ class ThreadsPanelStateTest {
     assertEquals("Archived · 1", only.archivedLink)
     // Searching the list finds no archived thread.
     assertEquals(emptyList<ThreadGroup>(), only.search("Title Z").groups)
+  }
+
+  @Test
+  fun `Codex on 921dc87710 - Back wins over a list still being read, and the list is read off the caller's thread`() = kotlinx.coroutines.runBlocking {
+    val view = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val reading = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val readOn = java.util.concurrent.atomic.AtomicReference<String>()
+    val out = kotlinx.coroutines.flow.MutableStateFlow<ArchivedList?>(null)
+    val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+      archivedFeed(view, changes, kotlinx.coroutines.Dispatchers.IO) { all ->
+        readOn.set(Thread.currentThread().name)
+        if (!reading.isCompleted) { reading.complete(Unit); kotlinx.coroutines.runBlocking { release.await() } }
+        ArchivedList("Archived · 1", emptyList(), false, all, null)
+      }.collect { out.value = it }
+    }
+    view.value = true
+    kotlinx.coroutines.withTimeout(5_000) { reading.await() }
+    // Back, while that list is read: the read that ends after it is not shown.
+    view.value = null
+    release.complete(Unit)
+    kotlinx.coroutines.delay(300)
+    assertEquals(null, out.value)
+    view.value = false
+    kotlinx.coroutines.withTimeout(5_000) { while (out.value?.all != false) kotlinx.coroutines.delay(10) }
+    assertTrue(readOn.get().contains("DefaultDispatcher"), readOn.get())
+    job.cancel()
+  }
+
+  @Test
+  fun `the archived list keeps the board's one line only where it fits`() {
+    // The board draws it 400 wide; the Threads window starts at about 260: there the choice and the buttons go under the words.
+    assertTrue(archivedOnOneLine(400))
+    assertTrue(archivedOnOneLine(360))
+    assertEquals(false, archivedOnOneLine(359))
+    assertEquals(false, archivedOnOneLine(259))
   }
 
   @Test

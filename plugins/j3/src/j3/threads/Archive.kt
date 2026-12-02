@@ -79,5 +79,8 @@ fun <T> listed(threads: List<T>, archivedAt: (T) -> Long?): List<T> = threads.fi
 /** How many of [threads] are archived, for [archivedLink]. */
 fun <T> archivedCount(threads: List<T>, archivedAt: (T) -> Long?): Int = threads.count { archivedAt(it) != null }
 
+/** The list's bar when a thread link names an archived thread: no tab opens for it. */
+fun archivedOpenNotice(title: String): String = "\"${lineOf(title.take(480), 120)}\" is archived: restore it from Archived to open it."
+
 /** The list's bar when a thread was not archived because it is no longer settled. */
 fun notArchivedNotice(title: String): String = "\"${lineOf(title.take(480), 120)}\" was not archived: it is working again."

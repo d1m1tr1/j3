@@ -90,6 +90,12 @@ class ArchiveTest {
   }
 
   @Test
+  fun `Codex on 921dc87710 - a link to an archived thread opens no tab and says why`() {
+    assertEquals("\"Routes spike\" is archived: restore it from Archived to open it.", archivedOpenNotice("Routes spike"))
+    assertEquals("\"a b\" is archived: restore it from Archived to open it.", archivedOpenNotice("a\nb"))
+  }
+
+  @Test
   fun `Codex on 1692c11 - a clock that fails in any way loses no row`() {
     val rows = archivedRows(listOf(facts("a", 1), facts("b", 2)), null, 5, { _, _ -> throw java.io.IOException("clock") })
     assertEquals(listOf(ArchivedRow("b", "Thread b", "j3", ""), ArchivedRow("a", "Thread a", "j3", "")), rows)

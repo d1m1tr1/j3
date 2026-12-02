@@ -336,8 +336,17 @@ internal class ThreadsController(private val project: Project, private val scope
   /** Opens the archived list ([all]: of every project), or goes back to the thread list (null). Reading it asks the file system. */
   fun showArchived(all: Boolean?) {
     archivedView.value = all
+    // Back is at once; a list still being read is not shown after it ([archivedFeed]).
     if (all == null) _archived.value = null
-    scope.launch(Dispatchers.IO) { refresh() }
+  }
+
+  /** Reads the archived list while it is open, off the UI thread: it asks the file system about the threads' folders. */
+  private fun followArchived() = scope.launch {
+    val changes = kotlinx.coroutines.flow.merge(sessions.store.revision, projectFilter, project.service<ThreadPanelController>().visible)
+    archivedFeed(archivedView, changes.onStart { emit(null) }, Dispatchers.IO) { all ->
+      val everyone = threads().filter { !sessions.isDeleting(it.id) }
+      archivedList(everyone, archivedHere(everyone, project.service<ThreadPanelController>().visible.value), all, System.currentTimeMillis())
+    }.collect { _archived.value = it }
   }
 
   /**
@@ -377,8 +386,6 @@ internal class ThreadsController(private val project: Project, private val scope
     val everyone = threads().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(everyone.firstOrNull { it.id == selected })
-    // The archived list, when it is open: in place of the thread list, of this project or of all of them.
-    archivedView.value?.let { all -> _archived.value = archivedList(everyone, archivedHere(everyone, selected), all, System.currentTimeMillis()) }
     // An archived thread is in no section and counts for nothing of the list: it is only in the link under Settled.
     val archivedCount = j3.threads.archivedCount(inProject(everyone, projectFilter.value)) { it.archivedAt }
     val all = j3.threads.listed(everyone) { it.archivedAt }
@@ -398,7 +405,8 @@ internal class ThreadsController(private val project: Project, private val scope
   /** The switcher's entries. Worked out off the UI thread (it asks the file system about every thread's folder) and kept. */
   fun projectChoices(): List<ProjectChoice> = _choices.value
 
-  private fun readChoices() = projectChoices(threads(), workspaces.projectsOf(workspaceId))
+  // An archived thread is not counted: the switcher counts what the list shows.
+  private fun readChoices() = projectChoices(j3.threads.listed(threads()) { it.archivedAt }, workspaces.projectsOf(workspaceId))
 
   private val workspaces get() = j3.workspaces.WorkspacesService.getInstance()
 
@@ -818,6 +826,7 @@ internal class ThreadsController(private val project: Project, private val scope
       readKept()
     }
     scope.launch(Dispatchers.IO) { followFront() }
+    followArchived()
     // A workspace changed, in this window or another: the list and the chooser's entries are read again.
     scope.launch(Dispatchers.IO) { workspaces.changes.collect { if (it != null) { refresh(); _choices.value = readChoices() } } }
     scope.launch {
@@ -1074,7 +1083,13 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   private fun open(threadId: String) {
-    if (sessions.store.get(threadId) == null || sessions.isDeleting(threadId)) return
+    val thread = sessions.store.get(threadId) ?: return
+    if (sessions.isDeleting(threadId)) return
+    // An archived thread has no tab: it is restored from the archived list first. A link may name one.
+    if (thread.archivedAt != null) {
+      bars.say(SettleBar(threadId, j3.threads.archivedOpenNotice(thread.title), canUndo = false))
+      return
+    }
     FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(threadId), true)
   }
 
