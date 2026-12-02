@@ -303,7 +303,7 @@ class J3SettingsTest {
   fun `every setting is written and read back by the next start`() = withTempHome { home ->
     assertEquals(SettingsValues(), J3Settings().also { it.load() }.values.value)
     assertEquals(
-      SettingsValues(NotifySettings(), NewThreadDefaults(null, null, null, j3.permissions.PermissionMode.SUPERVISED, null), WorktreeSettings(null, false, false), emptyList(), false),
+      SettingsValues(NotifySettings(), NewThreadDefaults(null, null, null, j3.permissions.PermissionMode.AUTO, null), WorktreeSettings(null, false, false), emptyList(), false),
       SettingsValues(),
     )
     J3Settings().also { it.load() }.updateAll { all }
@@ -345,7 +345,8 @@ class J3SettingsTest {
     val settings = J3Settings(notice = { notices += it }).also { it.load() }
     assertEquals(emptyList<String>(), notices)
     // The mode this version does not know gives the default for that one setting.
-    assertEquals(NewThreadDefaults(agentId = "codex", permissionMode = j3.permissions.PermissionMode.SUPERVISED, worktree = true), settings.values.value.defaults)
+    // A mode of a later j3 is the default (P15D: Auto).
+    assertEquals(NewThreadDefaults(agentId = "codex", permissionMode = j3.permissions.PermissionMode.AUTO, worktree = true), settings.values.value.defaults)
     assertEquals(WorktreeSettings(root = "/trees", cleanSettled = true), settings.values.value.worktrees)
     assertEquals(listOf(CustomAgent("custom:x", "X", listOf("x", "--acp"))), settings.values.value.customAgents)
     assertTrue(settings.values.value.welcomed)
@@ -776,13 +777,14 @@ class J3SettingsTest {
     // Another setting is changed: the defaults are written as they were read, migrated.
     J3Settings().also { it.load() }.update { it.copy(sound = true) }
     assertFalse(Files.readString(file).contains("\"PLAN\""), Files.readString(file))
-    assertEquals(NewThreadDefaults("claude", startInPlan = true), J3Settings().also { it.load() }.values.value.defaults)
+    // The Supervised after the plan was the old default, never chosen: a new thread goes on in Auto (P15D).
+    assertEquals(NewThreadDefaults("claude", permissionMode = j3.permissions.PermissionMode.SUPERVISED, startInPlan = true), J3Settings().also { it.load() }.values.value.defaults)
     // From the old file again: Normal mode chosen and applied stays Normal mode.
     Files.writeString(file, """{"defaults":{"agentId":"claude","permissionMode":"PLAN"}}""")
     J3Settings().also { it.load() }.updateAll { it.copy(defaults = it.defaults.copy(startInPlan = false)) }
     val again = J3Settings().also { it.load() }.values.value.defaults
     assertEquals(NewThreadDefaults("claude", permissionMode = j3.permissions.PermissionMode.SUPERVISED, startInPlan = false), again)
-    assertEquals(j3.permissions.PermissionMode.SUPERVISED, j3.ui.chat.newThreadDefaults(emptyList(), null, setOf("claude"), isScratch = { false }, chosen = again, modesOf = { j3.permissions.PermissionMode.entries }).permissionMode)
+    assertEquals(j3.permissions.PermissionMode.AUTO, j3.ui.chat.newThreadDefaults(emptyList(), null, setOf("claude"), isScratch = { false }, chosen = again, modesOf = { j3.permissions.PermissionMode.entries }).permissionMode)
   }
 
   @Test

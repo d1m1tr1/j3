@@ -39,10 +39,10 @@ class AgentDefinition(
   /**
    * The permission modes a thread with this agent can use, in the order of the menu. "Auto" needs an automatic review
    * of the agent's own, and "Plan" a planning mode of the agent's own. For an agent with [learnsModes] this is what a
-   * new thread can be given ahead of a session: Supervised alone.
+   * new thread can be given ahead of a session: the modes j3 applies by its own answers ([J3_ANSWERED_MODES]).
    */
   val modes: List<PermissionMode>
-    get() = if (learnsModes) listOf(PermissionMode.SUPERVISED)
+    get() = if (learnsModes) J3_ANSWERED_MODES
             else PermissionMode.entries.filter { (it != PermissionMode.AUTO && it != PermissionMode.PLAN) || it in modeIds }
 }
 
@@ -286,3 +286,9 @@ object AgentDefinitions {
   /** The agent [id], or what stands in for an agent j3 does not know: it answers nothing and says so. Never another agent. */
   fun orMissing(id: String): AgentDefinition = byId(id) ?: missingAgent(id) { byId(id) }
 }
+
+/**
+ * The modes j3 applies to any agent by answering its permission requests itself: they need no mode of the agent's
+ * own (board `DefaultMode`). Auto and Plan do: the agent reviews its own actions, or plans.
+ */
+val J3_ANSWERED_MODES: List<PermissionMode> = listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.FULL_ACCESS)

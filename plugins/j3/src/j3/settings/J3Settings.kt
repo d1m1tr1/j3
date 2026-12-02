@@ -36,11 +36,13 @@ data class NewThreadDefaults(
   /** Of the agent [agentId], in the agent's own ids. Not used for another agent. */
   val modelId: String? = null,
   val effortId: String? = null,
-  val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
+  val permissionMode: PermissionMode = PermissionMode.AUTO,
   /** True for a worktree of the thread's own, false for the checkout of the project. */
   val worktree: Boolean? = null,
   /** The thread starts in Plan mode, and goes on with [permissionMode] after the plan. Only for an agent that has Plan. */
   val startInPlan: Boolean = false,
+  /** The user picked [permissionMode] on the page: else a Supervised stored before is the old default, not a choice. */
+  val permissionModeChosen: Boolean = false,
 )
 
 /** Where worktrees are made and which are removed without a question. */

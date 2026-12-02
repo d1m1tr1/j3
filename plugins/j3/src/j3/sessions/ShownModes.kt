@@ -18,7 +18,11 @@ data class ReportedModes(
 )
 
 /** One line of the mode menu. [mode] is null for the line that only says where the agent is: it cannot be picked. */
-data class ModeEntry(val label: String, val mode: PermissionMode?)
+data class ModeEntry(
+  val label: String, val mode: PermissionMode?,
+  /** Why a line that cannot be picked is there: `Antigravity has not said it reviews its own actions`. */
+  val note: String? = null,
+)
 
 /** The mode menu of a thread: its lines and the one that is in force. */
 data class ShownModes(val entries: List<ModeEntry>, val selected: Int)
@@ -62,15 +66,30 @@ fun shownModes(agent: AgentDefinition?, fallback: List<PermissionMode>, reported
     val modes = agent?.modes ?: fallback
     return ShownModes(modes.map { ModeEntry(it.label, it) }, modes.indexOf(stored).coerceAtLeast(0))
   }
-  if (reported == null) {
-    // No session yet. A mode the user picked in an earlier session stays on show: it is confirmed, or refused, before
-    // a message goes out. The line above it takes it back.
-    return if (stored == PermissionMode.SUPERVISED) ShownModes(listOf(ModeEntry(OWN_PERMISSIONS, null)), 0)
-    else ShownModes(listOf(ModeEntry(OWN_PERMISSIONS, PermissionMode.SUPERVISED), ModeEntry(stored.label, stored)), 1)
-  }
-  val offered = PermissionMode.entries.filter { it != PermissionMode.PLAN && it in reported.ids }
-  val confirmed = reported.current != null && reported.ids[stored] == reported.current && stored in offered
-  val entries = offered.map { ModeEntry(it.label, it) }
-  return if (confirmed) ShownModes(entries, offered.indexOf(stored))
-  else ShownModes(listOf(ModeEntry(ownModeLabel(reported.current, reported.names), null)) + entries, 0)
+  val answered = j3.agents.J3_ANSWERED_MODES
+  // Supervised, Auto-accept edits and Full access are j3's own answers: they hold from the first message, for an
+  // agent that asks ([answersHold]). Auto needs the agent's own review: offered once a session says the agent has
+  // it, greyed until then.
+  val hold = answersHold(reported)
+  val hasAuto = reported != null && PermissionMode.AUTO in reported.ids
+  val offered = PermissionMode.entries.filter { (it in answered && (hold || it in reported!!.ids)) || (it == PermissionMode.AUTO && hasAuto) || (it != PermissionMode.PLAN && reported != null && it in reported.ids) }
+  val entries = offered.map { ModeEntry(it.label, it) } +
+                listOfNotNull(ModeEntry(PermissionMode.AUTO.label, null, note = "${agent.name} has not said it reviews its own actions").takeIf { !hasAuto && hold })
+  val current = reported?.current
+  val confirmed = stored in offered && (
+    reported == null || hasNoModes(reported) || (current != null && (reported.ids[stored] == current || (stored in answered && reported.ids[PermissionMode.SUPERVISED] == current))))
+  if (confirmed) return ShownModes(entries, offered.indexOf(stored))
+  // A mode of the agent's own that j3 did not put it in: the line in force says where the agent is.
+  return ShownModes(listOf(ModeEntry(ownModeLabel(reported?.current, reported?.names.orEmpty()), null)) + entries, 0)
 }
+
+/**
+ * Whether j3's own answers ([j3.agents.J3_ANSWERED_MODES]) hold for an agent whose session said [reported] (null: no
+ * session yet): an agent that has no modes, or one with an asking mode j3 puts it in. An agent that is only in a
+ * mode of its own that does not ask may act unasked: then only its own modes are offered.
+ */
+fun answersHold(reported: ReportedModes?): Boolean =
+  reported == null || hasNoModes(reported) || PermissionMode.SUPERVISED in reported.ids
+
+/** Whether the session said the agent has no modes at all: none j3 knows, none by name, and none it is in. */
+fun hasNoModes(reported: ReportedModes): Boolean = reported.ids.isEmpty() && reported.names.isEmpty() && reported.current == null

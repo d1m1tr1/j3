@@ -18,6 +18,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import j3.J3Paths
+import j3.permissions.label
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
 import j3.workspace.J3Workspace
@@ -138,7 +139,8 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
 ) {
   private val agentModel = j3.ui.J3ComboBox<Choice<Pair<String?, String?>>>()
   private val effort = j3.ui.J3ComboBox<Choice<String?>>()
-  private val mode = j3.ui.J3ComboBox<Choice<j3.permissions.PermissionMode>>()
+  /** Mode as underlined tabs (board `DefaultMode`): Supervised | Auto-accept edits | Auto | Full access. */
+  private val mode = j3.ui.J3Tabs { index -> if (!showing) DEFAULT_MODE_TABS.getOrNull(index)?.let { picked -> change { it.copy(permissionMode = picked, permissionModeChosen = true) } } }
   private val worktree = j3.ui.J3ComboBox<Choice<Boolean?>>()
   private val start = j3.ui.J3ComboBox<Choice<Boolean>>()
 
@@ -183,14 +185,20 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
       isOpaque = false
       add(settingCell(AGENT_AND_MODEL, agentModel))
       add(settingCell("Effort", effort))
-      add(settingCell("Permissions", mode))
       add(settingCell(WORKS_IN, worktree))
       add(settingCell("Start in", start))
-      add(javax.swing.JPanel().apply { isOpaque = false })
+    }
+    // Mode over the whole width: its four tabs, and the line under them.
+    val modeRow = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(com.intellij.util.ui.JBUI.scale(4))).apply {
+      isOpaque = false
+      add(com.intellij.ui.components.JBLabel(DEFAULT_MODE_SETTING))
+      add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(mode) })
+      add(com.intellij.ui.components.JBLabel(DEFAULT_MODE_NOTE).apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
     }
     return javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(gap)).apply {
       isOpaque = false
-      add(settingsHead("Defaults for a new thread"))
+      add(settingsHead(NEW_THREADS_HEAD))
+      add(modeRow)
       add(grid)
       // The board's 18 between two blocks: 10 of the layout and 8 more above the head.
       add(settingsHead(LIMIT_SETTING).apply {
@@ -216,7 +224,6 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
       }
     }
     effort.addActionListener { if (!showing) change { it.copy(effortId = effort.chosen()) } }
-    mode.addActionListener { if (!showing) change { it.copy(permissionMode = mode.chosen()) } }
     worktree.addActionListener { if (!showing) change { it.copy(worktree = worktree.chosen()) } }
     start.addActionListener { if (!showing) change { it.copy(startInPlan = start.chosen()) } }
     selection.addActionListener { if (!showing) selectionModel.edited = selection.isSelected }
@@ -251,7 +258,8 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     val pair = defaults.agentId to defaults.modelId.takeIf { defaults.agentId != null }
     agentModel.offer(agentModelChoices(AgentDefinitions.all().map { it.id to it.name }, threads, pair) { agent, model -> names[agent]?.get(model) }, pair)
     effort.offer(usedChoices(threads, defaults.agentId, defaults.effortId) { it.effortId }, defaults.effortId)
-    mode.offer(modeChoices(modesOf(defaults.agentId), defaults.permissionMode), defaults.permissionMode)
+    // A mode never chosen is shown as it acts: Auto.
+    mode.show(DEFAULT_MODE_TABS.map { j3.ui.TabWord(it.label) }, DEFAULT_MODE_TABS.indexOf(migrated(defaults).permissionMode))
     worktree.offer(WORKTREE_CHOICES, defaults.worktree)
     start.offer(startChoices(modesOf(defaults.agentId)), defaults.startInPlan)
     effort.isEnabled = defaults.agentId != null

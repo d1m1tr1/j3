@@ -99,8 +99,12 @@ fun startChoices(modes: List<PermissionMode>?): List<Choice<Boolean>> =
   if (modes == null || PermissionMode.PLAN in modes) START_CHOICES else START_CHOICES.filter { !it.value }
 
 /** [defaults] as an older j3 stored them: a default mode Plan is the mode Supervised and a start in Plan mode. */
-fun migrated(defaults: NewThreadDefaults): NewThreadDefaults =
-  if (defaults.permissionMode == PermissionMode.PLAN) defaults.copy(permissionMode = PermissionMode.SUPERVISED, startInPlan = true) else defaults
+fun migrated(defaults: NewThreadDefaults): NewThreadDefaults = when {
+  defaults.permissionMode == PermissionMode.PLAN -> defaults.copy(permissionMode = PermissionMode.SUPERVISED, startInPlan = true)
+  // Supervised was the default before Auto, and every file kept it: one the user never chose is the default now.
+  defaults.permissionMode == PermissionMode.SUPERVISED && !defaults.permissionModeChosen -> defaults.copy(permissionMode = PermissionMode.AUTO)
+  else -> defaults
+}
 
 /**
  * The agent and model a new thread starts with, as one list: no choice first; then per agent the agent with its
@@ -397,3 +401,11 @@ fun sectionsFor(query: String, entries: List<SettingEntry>): List<SettingsPage> 
 /** The words of the setting that lets a selection in a file go with the next message by itself. */
 const val SELECTION_SETTING = "Selection in a file goes with the next message"
 
+
+/** The modes a new thread can start in, as the tabs of Settings › Agents › New threads (board `DefaultMode`). */
+val DEFAULT_MODE_TABS: List<PermissionMode> = listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+
+const val DEFAULT_MODE_NOTE: String = "Where the agent has no Auto of its own, a new thread starts in Auto-accept edits."
+
+const val NEW_THREADS_HEAD: String = "New threads"
+const val DEFAULT_MODE_SETTING: String = "Mode"

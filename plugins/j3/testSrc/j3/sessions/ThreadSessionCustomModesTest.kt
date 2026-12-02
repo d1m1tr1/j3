@@ -98,7 +98,8 @@ class ThreadSessionCustomModesTest {
       val two = fixture(background, definition)
       one.session.send("hello")
       two.session.send("hello")
-      assertEquals(listOf("Supervised", "Full access"), one.labels())
+      // j3's own answers hold for an agent with an asking mode; Auto is greyed until the agent says it has one (P15D).
+      assertEquals(listOf("Supervised", "Auto-accept edits", "Full access", "Auto"), one.labels())
       one.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
       assertEquals("full", first.current)
       one.session.selectPermissionMode(PermissionMode.SUPERVISED)
@@ -106,7 +107,7 @@ class ThreadSessionCustomModesTest {
       assertEquals("default", first.current)
       assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), one.inForce())
       // The other thread's menu is its own.
-      assertEquals(listOf(OWN_PERMISSIONS), two.labels())
+      assertEquals(listOf("Supervised", "Auto-accept edits", "Full access", "Auto"), two.labels())
     }
   }
 
@@ -126,8 +127,8 @@ class ThreadSessionCustomModesTest {
     agentTest { background ->
       val agent = ModeAgent(listOf("full"), "full", names = mapOf("full" to "Full Auto"))
       val f = fixture(background, custom(agent))
-      // Ahead of a session j3 knows nothing of the agent, and says no more than that.
-      assertEquals(listOf(ModeEntry(OWN_PERMISSIONS, null)), f.shown().entries)
+      // Ahead of a session: j3's own answers, and Auto greyed (P15D).
+      assertEquals(listOf("Supervised", "Auto-accept edits", "Full access", "Auto"), f.labels())
       f.session.send("hello")
       assertEquals(ModeEntry("Agent's mode: Full Auto", null), f.inForce())
       assertFalse("Supervised" in f.labels())
@@ -150,30 +151,28 @@ class ThreadSessionCustomModesTest {
       val agent = ModeAgent(emptyList(), null)
       val f = fixture(background, custom(agent))
       f.session.send("hello")
-      assertEquals(listOf(ModeEntry(OWN_PERMISSIONS, null)), f.shown().entries)
+      // j3's own answers apply its modes (P15D): they are offered, and Supervised is in force.
+      assertEquals(listOf("Supervised", "Auto-accept edits", "Full access", "Auto"), f.labels())
+      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
       assertEquals(1, agent.prompts.size)
       assertTrue(f.notices().none { "mode" in it }, f.notices().toString())
-      // No mode can be picked for it.
       f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
-      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+      assertEquals(PermissionMode.FULL_ACCESS, f.store.get(f.id)!!.permissionMode)
     }
   }
 
   @Test
-  fun `a mode the session does not have is not kept, and nothing is sent under it`() = withTempHome {
+  fun `P15D - a mode the session has no word for is j3's own answers - the agent asks, and j3 answers as the mode does`() = withTempHome {
     agentTest { background ->
       val agent = ModeAgent(listOf("default"), "default")
-      val again = ModeAgent(listOf("default"), "default")
-      val f = fixture(background, custom(agent, again), PermissionMode.FULL_ACCESS)
-      // Picked in an earlier session: on show until this session says otherwise, with a way back above it.
-      assertEquals(listOf(ModeEntry(OWN_PERMISSIONS, PermissionMode.SUPERVISED), ModeEntry("Full access", PermissionMode.FULL_ACCESS)), f.shown().entries)
+      val f = fixture(background, custom(agent), PermissionMode.FULL_ACCESS)
+      assertEquals(ModeEntry("Full access", PermissionMode.FULL_ACCESS), f.inForce())
       f.session.send("hello")
-      assertEquals(emptyList<Pair<String, String?>>(), agent.prompts.toList())
-      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
-      assertTrue(f.notices().any { "has no Full access mode" in it && "Nothing was sent" in it }, f.notices().toString())
-      f.session.send("hello")
-      assertEquals(listOf("hello" to "default"), again.prompts.toList())
-      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
+      // Sent with the agent in its asking mode; the thread stays in Full access.
+      assertEquals(listOf("hello" to "default"), agent.prompts.toList())
+      assertEquals(PermissionMode.FULL_ACCESS, f.store.get(f.id)!!.permissionMode)
+      assertTrue(f.notices().none { "has no Full access mode" in it }, f.notices().toString())
+      assertEquals(ModeEntry("Full access", PermissionMode.FULL_ACCESS), f.inForce())
     }
   }
 

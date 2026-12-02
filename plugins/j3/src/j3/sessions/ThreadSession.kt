@@ -2088,7 +2088,8 @@ class ThreadSession(
     // Ahead of a session only a mode is taken back.
     if (agent.learnsModes) {
       val reported = _reportedModes.value
-      if (if (reported == null) mode != PermissionMode.SUPERVISED else mode !in reported.ids) return@withLock null
+      val answered = mode in j3.agents.J3_ANSWERED_MODES && answersHold(reported)
+      if (!answered && (reported == null || mode !in reported.ids)) return@withLock null
     }
     modeRevision++
     store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
@@ -2121,7 +2122,9 @@ class ThreadSession(
       // The mode is read under its lock and the agent is called outside it: an agent that takes its time over the
       // switch, or waits for an answer first, must not keep the mode from being written.
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
-      val agentMode = modeIdsNow()[mode] ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
+      // j3's own answers apply a mode the agent has no word for: the agent is put in its asking mode, and j3 answers.
+      val asking = modeIdsNow()[PermissionMode.SUPERVISED].takeIf { agent.learnsModes && mode in j3.agents.J3_ANSWERED_MODES }
+      val agentMode = modeIdsNow()[mode] ?: asking ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
         // This agent has no mode of its own for it: there is nothing to tell, and nothing it could refuse.
         modeTold = ModeTold(mode, taken = true, revision = revision)
         true
@@ -2222,12 +2225,11 @@ class ThreadSession(
    */
   private suspend fun withoutAMatchingMode(mode: PermissionMode, revision: Long, atStart: Boolean): Boolean? {
     val reported = _reportedModes.value
-    if (mode == PermissionMode.SUPERVISED) {
-      // Said once for a session, and only by an agent that has modes: one without any is shown as such in the menu.
+    if (mode in j3.agents.J3_ANSWERED_MODES && (mode == PermissionMode.SUPERVISED || answersHold(reported))) {
+      // j3's own answers apply the mode. Said once for a session, and only by an agent that has modes.
+      val does = if (mode == PermissionMode.SUPERVISED) "j3 asks you about each request the agent sends." else "j3 answers each request the agent sends as ${mode.label} does."
       if (atStart && reported?.current != null) store.append(threadId, TranscriptItem.Notice(
-        "mode-${System.nanoTime()}",
-        "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} j3 asks you about each request the agent sends.",
-        isError = false,
+        "mode-${System.nanoTime()}", "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} $does", isError = false,
       ))
       return true
     }
