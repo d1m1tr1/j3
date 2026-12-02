@@ -373,6 +373,31 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a line written into a thread whose transcript cannot be read is on the disk all the same, and nothing before it is lost`() = withTempHome {
+    val first = ThreadStore()
+    val id = first.create("/x", "replay", null, "T").id
+    first.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    first.flush(id)
+    val file = j3.J3Paths.threads().resolve(id).resolve("transcript.jsonl")
+    assertTrue(file.exists())
+    // Another run of the app, and the file can be written but not read (a disk that refuses reads, a permission).
+    val store = ThreadStore()
+    file.toFile().setReadable(false, false)
+    try {
+      store.append(id, TranscriptItem.Notice("n1", "\"Tidy routes\" is no longer there.", isError = false))
+      assertTrue(store.appendFlushed(id, TranscriptItem.Notice("n2", "second", isError = false)))
+      store.append(id, TranscriptItem.Notice("n3", "third", isError = false))
+      store.flush(id)
+    }
+    finally {
+      file.toFile().setReadable(true, false)
+    }
+    assertEquals(listOf("u1", "n1", "n2", "n3"), ThreadStore().transcript(id).map { it.key })
+    // The store that could not read it reads it whole once it can.
+    assertEquals(listOf("u1", "n1", "n2", "n3"), store.transcript(id).map { it.key })
+  }
+
+  @Test
   fun `archiving is kept on disk, decided at the write, and deletes nothing`() = withTempHome {
     val store = ThreadStore()
     val settled = store.create("/x", "replay", null, "Settled")

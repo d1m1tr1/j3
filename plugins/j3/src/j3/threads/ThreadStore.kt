@@ -220,6 +220,13 @@ open class ThreadStore(
   fun append(id: String, item: TranscriptItem) {
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
+      if (!readable(id)) {
+        // Its file cannot be read: the line goes onto its end as it is, and nothing is kept in memory that a later
+        // rewrite could put in the place of what is on the disk. Readers see it with the rest once the file reads.
+        unwritten.remove(id)?.takeIf { it.key != item.key }?.let { writeLine(id, it) }
+        writeLine(id, item)
+        return@synchronized
+      }
       val waiting = unwritten[id]
       if (id in stale) rewrite(id) else if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
       unwritten[id] = item
@@ -241,6 +248,18 @@ open class ThreadStore(
       check(id in threads) { "Thread $id does not exist." }
       // A thread whose folder is gone has nowhere to be written: nothing is said to be on the disk.
       if (!folder(id).isDirectory()) return false
+      if (!readable(id)) {
+        // As in [append]: on the disk, and not in memory, which does not hold the rest of the file.
+        try {
+          unwritten.remove(id)?.takeIf { it.key != item.key }?.let { writeLine(id, it) }
+          writeLine(id, item)
+        }
+        catch (_: java.io.IOException) {
+          tailChecked.remove(id)
+          return false
+        }
+        return@synchronized
+      }
       try {
         if (id in stale) rewrite(id) else unwritten[id]?.let { writeLine(id, it) }
         unwritten.remove(id)
@@ -592,6 +611,21 @@ open class ThreadStore(
     _changes.tryEmit(id)
   }
 
+  /**
+   * Whether the transcript of [id] is in memory or can be read into it now. Under [lock]. One that cannot be read is
+   * not put into memory as empty: what is on the disk would be written over with that.
+   */
+  private fun readable(id: String): Boolean {
+    if (id in transcripts) return true
+    return try {
+      loaded(id)
+      true
+    }
+    catch (_: java.io.IOException) {
+      false
+    }
+  }
+
   private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) { readTranscript(id).also { shown[id] = it.values.toList() } }
 
   private fun readTranscript(id: String): LinkedHashMap<String, TranscriptItem> {
@@ -626,10 +660,16 @@ open class ThreadStore(
 
   private fun endsWithoutLineBreak(file: Path): Boolean {
     if (!file.exists()) return false
-    java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
-      if (raf.length() == 0L) return false
-      raf.seek(raf.length() - 1)
-      return raf.read() != '\n'.code
+    return try {
+      java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
+        if (raf.length() == 0L) return false
+        raf.seek(raf.length() - 1)
+        raf.read() != '\n'.code
+      }
+    }
+    catch (_: java.io.IOException) {
+      // Its end cannot be read: a line break first is safe, as an empty line is passed over when the file is read.
+      true
     }
   }
 
