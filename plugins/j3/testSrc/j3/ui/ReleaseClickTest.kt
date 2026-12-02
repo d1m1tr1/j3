@@ -58,5 +58,18 @@ class ReleaseClickTest {
     // A folder: its handle, left of its label, is the tree's own.
     assertEquals(false, rowTakesClick(folder = true, x = 30, labelLeft = 40))
     assertEquals(true, rowTakesClick(folder = true, x = 600, labelLeft = 40))
+    // Codex: only the handle, not the indent left of it.
+    assertEquals(false, rowTakesClick(folder = true, x = 30, labelLeft = 40, handle = 16))
+    assertEquals(true, rowTakesClick(folder = true, x = 10, labelLeft = 40, handle = 16))
+  }
+
+  @Test
+  fun `Codex - a drag past the slop that comes back near the press is no click`() {
+    val acted = ArrayList<String>()
+    val click = ReleaseClick(slop = 4, at = { "row-0" }) { row, _ -> acted += row }
+    click.mousePressed(event(MouseEvent.MOUSE_PRESSED, 10, 5))
+    click.mouseDragged(MouseEvent(source, MouseEvent.MOUSE_DRAGGED, 0L, MouseEvent.BUTTON1_DOWN_MASK, 60, 5, 0, false, MouseEvent.NOBUTTON))
+    click.mouseReleased(event(MouseEvent.MOUSE_RELEASED, 11, 5))
+    assertEquals(emptyList<String>(), acted)
   }
 }

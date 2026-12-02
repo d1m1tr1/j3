@@ -629,9 +629,11 @@ internal class ChangesTab(
 
     // A click on a file opens its diff, and a click on a group opens or closes the group. The arrow keys only pick a row.
     // On the release, along the whole row: a click that moved a pixel still acts, on the row it began on.
-    list.addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point ->
+    val rowClick = j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point ->
       list.locationToIndex(point).takeIf { it >= 0 && list.getCellBounds(it, it)?.let { cell -> point.y >= cell.y && point.y < cell.y + cell.height } == true }?.let { rows.getElementAt(it) }
-    }) { row, _ -> activate(row) })
+    }) { row, _ -> activate(row) }
+    list.addMouseListener(rowClick)
+    list.addMouseMotionListener(rowClick)
     com.intellij.ui.hover.ListHoverListener.DEFAULT.addTo(list)
     // Enter does what a click does. A group also opens and closes with the arrows and with Space, as a folder of a tree does.
     fun onKey(key: Int, act: (ChangeRow) -> Unit) = list.registerKeyboardAction(

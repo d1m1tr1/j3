@@ -19,6 +19,12 @@ class ReleaseClick<T : Any>(private val slop: Int, private val at: (Point) -> T?
     pressed = if (e.button == MouseEvent.BUTTON1 && !e.isPopupTrigger) at(e.point)?.let { e.point to it } else null
   }
 
+  /** A drag past the slop is no click, also when it comes back near the press. Needs the listener as a motion listener too. */
+  override fun mouseDragged(e: MouseEvent) {
+    val where = pressed?.first ?: return
+    if (abs(e.x - where.x) > slop || abs(e.y - where.y) > slop) pressed = null
+  }
+
   override fun mouseReleased(e: MouseEvent) {
     val (where, target) = pressed ?: return
     pressed = null
@@ -35,7 +41,7 @@ class ReleaseClick<T : Any>(private val slop: Int, private val at: (Point) -> T?
 }
 
 /**
- * Whether a press at [x] on a row is the row's: every row along its whole width, but a folder's handle, which stands
- * left of its label ([labelLeft]) and opens or closes the folder itself.
+ * Whether a press at [x] on a row is the row's: every row along its whole width, but a folder's handle, the
+ * [handle] px just left of its label ([labelLeft]), which opens or closes the folder itself.
  */
-fun rowTakesClick(folder: Boolean, x: Int, labelLeft: Int): Boolean = !folder || x >= labelLeft
+fun rowTakesClick(folder: Boolean, x: Int, labelLeft: Int, handle: Int = 0): Boolean = !folder || x >= labelLeft || x < labelLeft - handle
