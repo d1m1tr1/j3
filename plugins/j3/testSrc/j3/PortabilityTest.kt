@@ -81,6 +81,9 @@ class PortabilityTest {
   fun `a program located on Windows is a drive path, and its folder goes first on the Path`() {
     assertEquals("C:\\Users\\me\\claude.exe was not found.", programProblem("C:\\Users\\me\\claude.exe", windows = true))
     assertEquals("Give the whole path of the program.", programProblem("claude.exe", windows = true))
+    // A share as the file picker writes it, with `/`, and as Windows writes it.
+    assertEquals("//server/share/claude.exe was not found.", programProblem("//server/share/claude.exe", windows = true))
+    assertEquals("//server/share/bin", programFolder("//server/share/bin/claude.exe", windows = true))
     assertEquals("C:\\Users\\me\\bin", programFolder("C:\\Users\\me\\bin\\claude.exe", windows = true))
     assertEquals("/usr/local/bin", programFolder("/usr/local/bin/claude", windows = false))
     assertEquals("C:\\", programFolder("C:\\claude.exe", windows = true))

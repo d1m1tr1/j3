@@ -96,10 +96,10 @@ fun agentPath(login: String?, app: String?, home: String, windows: Boolean = ON_
   return out.joinToString(separator)
 }
 
-/** The start of a whole path on Windows: a drive and a slash, or a share. */
-private val WINDOWS_WHOLE = Regex("""^([A-Za-z]:[\\/]|\\\\)""")
+/** The start of a whole path on Windows: a drive and a slash, or a share with `\\` or `/`. */
+private val WINDOWS_WHOLE = Regex("""^([A-Za-z]:[\\/]|[\\/][\\/][^\\/])""")
 
-/** Whether [path] is a whole path on Windows: `C:\...` or `\\server\...`. */
+/** Whether [path] is a whole path on Windows: `C:\...`, or a share (`\\server\...`, or `//server/...` as the file picker writes it). */
 fun isWholeWindowsPath(path: String): Boolean = WINDOWS_WHOLE.containsMatchIn(path)
 
 /** [env] with the PATH of [agentPath]; everything else as it is. On [windows] a `Path` of other letters is that PATH. */
