@@ -7400,7 +7400,7 @@ internal class DevCommands : ProjectActivity {
     } }
     pictures += p9dPicture("p11-artifacts-details", detailsImage)
     val settingsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(560, 150, whole = true) {
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.settings.ArtifactsPageContent(listOf("claude.ai"), {}) }
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.settings.ArtifactsPageContent(listOf("claude.ai", "design.example.com"), {}) }
     } }
     pictures += p9dPicture("p11-artifacts-settings", settingsImage)
     val tabs = j3.artifacts.artifactChips(rows).joinToString(",") { "${it.label} ${it.count}" }

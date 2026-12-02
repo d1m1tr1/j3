@@ -74,6 +74,8 @@ import j3.ui.shadeColor
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.ui.component.Text
@@ -167,7 +169,9 @@ internal class ArtifactsWindowFactory : ToolWindowFactory, DumbAware {
       var more by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
       // Made off the UI thread: it reads conversations and notes, and looks at files. A look whose place, or whose
       // window, is no longer the one on show is given up between two threads.
-      val made by produceState<j3.artifacts.RowsMade?>(null, place, revision, visible, tick) {
+      // The hosts of pages: a host removed takes its pages out at once.
+      val pageHosts by remember { j3.settings.J3SettingsService.getInstance().values.map { it.artifactHosts }.distinctUntilChanged() }.collectAsState(emptyList())
+      val made by produceState<j3.artifacts.RowsMade?>(null, place, revision, visible, tick, pageHosts) {
         if (!visible) return@produceState
         val job = coroutineContext[kotlinx.coroutines.Job]
         val looked = withContext(Dispatchers.IO) { reader.read(place) { job?.isActive != false } } ?: return@produceState
