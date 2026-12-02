@@ -137,7 +137,11 @@ jobs:
           J3_MACOS_KEYCHAIN: ${{ steps.keychain.outputs.identity != '' && env.KEYCHAIN || '' }}
           number: ${{ steps.build.outputs.number }}
         # language=bash
-        run: ./installers.cmd -Dintellij.build.target.os=current -Dintellij.build.target.arch=aarch64 -Dintellij.build.skip.build.steps=maven_artifacts -Dbuild.version="$number"
+        run: |
+          # The runner's disk is small for this build: what is free is said before and after.
+          df -h "$GITHUB_WORKSPACE" | tail -1
+          ./installers.cmd -Dintellij.build.target.os=current -Dintellij.build.target.arch=aarch64 -Dintellij.build.skip.build.steps=maven_artifacts -Dbuild.version="$number"
+          df -h "$GITHUB_WORKSPACE" | tail -1
       - name: Sign, notarize and staple j3-aarch64.dmg
         if: steps.signing.outputs.on == 'true'
         working-directory: out/idea-ce/artifacts
@@ -152,6 +156,7 @@ jobs:
           # The app the build signed, as it lies in the image: checked whole before the image is signed and sent.
           mnt="$RUNNER_TEMP/j3-dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" j3-aarch64.dmg > /dev/null
+          trap 'hdiutil detach "$mnt" > /dev/null 2>&1 || true' EXIT
           codesign --verify --deep --strict --verbose=2 "$mnt/j3.app"
           hdiutil detach "$mnt" > /dev/null
           codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$identity" j3-aarch64.dmg
