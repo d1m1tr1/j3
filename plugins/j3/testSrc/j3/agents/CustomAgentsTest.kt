@@ -101,6 +101,22 @@ class CustomAgentsTest {
   }
 
   @Test
+  fun `P15D - an agent of the user whose command is a catalogue agent's is that agent, not a second one`() {
+    val opencode = AgentDefinitions.byId("opencode")!!
+    val custom = listOf(
+      CustomAgent("custom:oc", "My OpenCode", listOf("/opt/homebrew/bin/opencode", "acp")),
+      CustomAgent("custom:more", "OpenCode with a flag", listOf("opencode", "acp", "--port", "1")),
+    )
+    val all = mergedAgents(builtIn + opencode, custom, emptyList()) { emptyMap() }
+    assertEquals(listOf("claude", "codex", "replay", "opencode", "custom:more"), all.map { it.id })
+    // A thread made with the user's agent goes on with the catalogue's.
+    assertEquals(mapOf("custom:oc" to "opencode"), mergedAliases(builtIn + opencode, custom))
+    // Without the catalogue agent among them, the user's agent stays an agent of its own.
+    assertEquals(listOf("claude", "codex", "replay", "custom:oc", "custom:more"), mergedAgents(builtIn, custom, emptyList()) { emptyMap() }.map { it.id })
+    assertEquals(emptyMap<String, String>(), mergedAliases(builtIn, custom))
+  }
+
+  @Test
   fun `an agent of the user that did not change is the same agent after the settings changed`() {
     val gemini = CustomAgent("custom:gemini", "Gemini", listOf("gemini", "--acp"))
     val first = mergedAgents(builtIn, listOf(gemini), emptyList()) { emptyMap() }

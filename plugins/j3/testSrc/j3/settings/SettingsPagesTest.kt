@@ -237,6 +237,14 @@ class SettingsPagesTest {
   }
 
   @Test
+  fun `P15D - an agent of the user whose command is a catalogue agent's is listed once, as that agent`() {
+    val all = listOf(AgentShown("claude", "Claude Code"), AgentShown("opencode", "OpenCode"))
+    val held = listOf(CustomAgent("custom:oc", "My OpenCode", listOf("opencode", "acp")), CustomAgent("custom:b", "B", listOf("b")))
+    assertEquals(listOf(AgentShown("claude", "Claude Code"), AgentShown("opencode", "OpenCode"), AgentShown("custom:b", "B", listOf("b"))), agentsShown(all, held))
+    assertEquals(listOf("claude", "codex", "opencode", "gemini", "cursor", "copilot", "grok", "antigravity", "custom:b"), pageRows(agentsShown(all, held), j3.agents.AGENT_CATALOG) { it.id })
+  }
+
+  @Test
   fun `Codex on b0788fc268 - an agent of the user's is listed under the id it is set up with, never under a built-in agent's`() {
     val all = listOf(AgentShown("claude", "Claude Code"))
     val held = listOf(CustomAgent("claude", "Mine", listOf("mine")), CustomAgent("custom:b", "B", listOf("b")), CustomAgent("b", "B again", listOf("b2")), CustomAgent(" ", "No id", listOf("x")), CustomAgent("custom:c", " ", listOf("c")), CustomAgent("custom:d", "D", emptyList()))

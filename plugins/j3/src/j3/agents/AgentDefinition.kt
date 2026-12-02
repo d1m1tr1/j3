@@ -266,6 +266,7 @@ object AgentDefinitions {
   /** Takes the agents the user added, as the settings hold them now. Nothing is started. */
   @Synchronized
   fun useCustom(agents: List<j3.settings.CustomAgent>) {
+    aliases = mergedAliases(builtIn, agents)
     val now = mergedAgents(builtIn, agents, merged) { agentEnv() }
     if (now.size == merged.size && now.indices.all { now[it] === merged[it] }) return
     merged = now
@@ -275,7 +276,12 @@ object AgentDefinitions {
   /** The built-in agents and then the ones the user added. */
   fun all(): List<AgentDefinition> = merged
 
-  fun byId(id: String): AgentDefinition? = all().firstOrNull { it.id == id }
+  /** The agents of the user that are a catalogue agent ([mergedAliases]): their id, and that agent's. */
+  @Volatile
+  private var aliases: Map<String, String> = emptyMap()
+
+  /** The agent [id]; for an agent of the user that is a catalogue agent, that agent. */
+  fun byId(id: String): AgentDefinition? = all().firstOrNull { it.id == id } ?: aliases[id]?.let { same -> all().firstOrNull { it.id == same } }
 
   /** The agent [id], or what stands in for an agent j3 does not know: it answers nothing and says so. Never another agent. */
   fun orMissing(id: String): AgentDefinition = byId(id) ?: missingAgent(id) { byId(id) }

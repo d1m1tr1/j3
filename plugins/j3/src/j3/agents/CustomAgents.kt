@@ -309,8 +309,27 @@ internal fun mergedAgents(builtIn: List<AgentDefinition>, custom: List<CustomAge
     if (own.isBlank() || entry.name.isBlank() || entry.command.isEmpty()) continue
     val agent = entry.copy(id = CUSTOM + own, name = entry.name.trim())
     if (!taken.add(agent.id)) continue
+    // A catalogue agent's own command: that agent, listed once ([mergedAliases]).
+    if (asBuiltIn(agent, AGENT_CATALOG)?.id?.let { same -> builtIn.any { it.id == same } } == true) continue
     merged += before.firstOrNull { it.custom == agent } ?: customDefinition(agent, env)
   }
   return merged
 }
 
+
+/**
+ * The agents of [custom] whose command is that of a catalogue agent among [builtIn] ([asBuiltIn]): by the id each is
+ * set up with (`custom:` before its own id), the catalogue agent's id. Such an agent is that agent: it is not set
+ * up twice, and a thread made with it goes on with the catalogue's.
+ */
+internal fun mergedAliases(builtIn: List<AgentDefinition>, custom: List<CustomAgent>): Map<String, String> {
+  val ids = builtIn.map { it.id }.toSet()
+  val out = LinkedHashMap<String, String>()
+  for (entry in custom) {
+    val own = entry.id.trim().removePrefix(CUSTOM)
+    if (own.isBlank() || entry.name.isBlank() || entry.command.isEmpty()) continue
+    val same = asBuiltIn(entry, AGENT_CATALOG)?.id?.takeIf { it in ids } ?: continue
+    out.putIfAbsent(CUSTOM + own, same)
+  }
+  return out
+}

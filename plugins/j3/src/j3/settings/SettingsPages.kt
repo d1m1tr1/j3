@@ -243,9 +243,14 @@ fun signInFacts(facts: AgentRowFacts, agentId: String, state: AgentState, after:
   return facts.copy(line = line, buttons = listOfNotNull(offer) + facts.buttons)
 }
 
-/** The agents the page lists: the built-in ones of [all] in their order, then the user's as the page holds them ([held]), not as they are set up. */
+/**
+ * The agents the page lists: the built-in ones of [all] in their order, then the user's as the page holds them
+ * ([held]), not as they are set up. One whose command is a catalogue agent's ([j3.agents.asBuiltIn]) is listed
+ * once, as that agent: the catalogue's row stands for it.
+ */
 fun agentsShown(all: List<AgentShown>, held: List<CustomAgent>): List<AgentShown> =
-  all.filter { it.command == null } + shownCustom(held).map { (id, entry) -> AgentShown(id, entry.name.trim(), entry.command) }
+  all.filter { it.command == null } + shownCustom(held).filter { (_, entry) -> j3.agents.asBuiltIn(entry, j3.agents.AGENT_CATALOG) == null }
+    .map { (id, entry) -> AgentShown(id, entry.name.trim(), entry.command) }
 
 /**
  * The entries of [held] that are agents, each under the id it is set up with ([j3.agents.mergedAgents]): `custom:`
