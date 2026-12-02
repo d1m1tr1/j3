@@ -7619,7 +7619,7 @@ internal class DevCommands : ProjectActivity {
     val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
     val pictures = ArrayList<String>()
     try {
-      for ((theme, name) in listOf(j3.ui.J3_DARK to "readme-shot-dark.png", "ExperimentalLight" to "readme-shot-light.png")) {
+      for ((theme, name) in listOf(j3.ui.J3_DARK to "readme-shot-dark.png", j3.ui.J3_LIGHT to "readme-shot-light.png")) {
         withContext(Dispatchers.EDT) {
           laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
         }

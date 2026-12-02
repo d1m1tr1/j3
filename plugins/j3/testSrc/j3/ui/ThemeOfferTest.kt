@@ -10,9 +10,9 @@ class ThemeOfferTest {
   )
 
   @Test
-  fun `the list offers j3's theme, the light one, the dark one and the one of high contrast, in this order`() {
+  fun `the list offers j3's theme, the light one with its light header, the dark one and the one of high contrast, in this order`() {
     val offer = offeredThemes(installed, current = "j3 Dark")
-    assertEquals(listOf("j3 Dark", "ExperimentalLight", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
+    assertEquals(listOf("j3 Dark", "ExperimentalLightWithLightHeader", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
     assertEquals(null, offer.kept)
   }
 
@@ -20,8 +20,17 @@ class ThemeOfferTest {
   fun `a user on a theme that is not offered keeps it, as an entry of their own list`() {
     for (theirs in listOf("Darcula", "JetBrainsLightTheme", "IntelliJ", "Islands Dark")) {
       val offer = offeredThemes(installed, current = theirs)
-      assertEquals(listOf("j3 Dark", "ExperimentalLight", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
+      assertEquals(listOf("j3 Dark", "ExperimentalLightWithLightHeader", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
       assertEquals(theirs, offer.kept)
+    }
+  }
+
+  @Test
+  fun `a user on the light theme j3 offered before, with its dark header, is moved to its light header once`() {
+    assertEquals("ExperimentalLightWithLightHeader", lightHeaderTheme("ExperimentalLight", moved = false))
+    assertEquals(null, lightHeaderTheme("ExperimentalLight", moved = true))
+    for (other in listOf("j3 Dark", "ExperimentalDark", "Islands Light", "ExperimentalLightWithLightHeader", null)) {
+      assertEquals(null, lightHeaderTheme(other, moved = false))
     }
   }
 

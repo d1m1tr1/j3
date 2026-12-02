@@ -17,7 +17,6 @@ import com.intellij.openapi.util.Key
 import com.intellij.openapi.wm.impl.ExpandableComboAction
 import com.intellij.openapi.wm.impl.ToolbarComboButton
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
 import j3.ui.panel.ThreadPanelController
 import j3.ui.windows.J3Icons
 import j3.workspace.J3Workspace
@@ -36,12 +35,15 @@ import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.KeyStroke
 
-/** The colour of [tone] in the title bar. */
-internal fun toneColor(tone: Tone): Color = when (tone) {
-  Tone.AMBER -> J3Colors.amber
-  Tone.GREEN -> J3Colors.green
-  Tone.DIM -> J3Colors.dim
+/** The colour of [tone] in the title bar: the shade that fits the header, which may be dark in a light theme. */
+internal fun toneColor(tone: Tone, paint: HeaderPaint = currentHeaderPaint()): Color = when (tone) {
+  Tone.AMBER -> headerShade(J3Palette.amber, paint.dark)
+  Tone.GREEN -> headerShade(J3Palette.green, paint.dark)
+  Tone.DIM -> paint.dim
 }
+
+/** [icon] in the variant that fits the header: a light theme's dark header has the dark variant. */
+private fun headerIcon(icon: Icon, paint: HeaderPaint): Icon = com.intellij.openapi.util.IconLoader.getDarkIcon(icon, paint.dark)
 
 /** The `worktree` mark beside a branch, as the boards draw it: small words on a rounded ground. */
 internal class WordMark(private val words: String) : Icon {
@@ -56,9 +58,10 @@ internal class WordMark(private val words: String) : Icon {
     try {
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
       g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-      g2.color = J3Colors.markGround
+      val dark = currentHeaderPaint().dark
+      g2.color = headerShade(J3Palette.markGround, dark)
       g2.fillRoundRect(x, y, iconWidth, iconHeight, JBUI.scale(16), JBUI.scale(16))
-      g2.color = J3Colors.markText
+      g2.color = headerShade(J3Palette.markText, dark)
       g2.font = font
       val metrics = g2.fontMetrics
       g2.drawString(words, x + JBUI.scale(6), y + (iconHeight - metrics.height) / 2 + metrics.ascent)
@@ -78,7 +81,8 @@ internal class BarButton(private val outlined: Boolean, private val onClick: (JC
   var dot: Color? = null
   var words: String = ""
   var note: String = ""
-  var noteColor: Color = J3Colors.dim
+  /** The colour of the note; null for the header's dimmer words. */
+  var noteColor: Color? = null
   var chevron: Boolean = false
   private var hovered = false
 
@@ -142,18 +146,20 @@ internal class BarButton(private val outlined: Boolean, private val onClick: (JC
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
       g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
       val arc = JBUI.scale(12)
+      // The header's colours, not the panel's: the header of a light theme may be dark.
+      val paint = currentHeaderPaint()
       if (outlined) {
-        g2.color = J3Colors.panel
+        g2.color = paint.pillGround
         g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
         g2.color = if (isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
         g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
       }
       else if (hovered || isFocusOwner) {
-        g2.color = J3Colors.hover
+        g2.color = paint.hover
         g2.fillRoundRect(0, 0, width, height, arc, arc)
       }
       var x = pad
-      icon?.let {
+      icon?.let { headerIcon(it, paint) }?.let {
         it.paintIcon(this, g2, x, (height - it.iconHeight) / 2)
         x += it.iconWidth + gap
       }
@@ -164,19 +170,19 @@ internal class BarButton(private val outlined: Boolean, private val onClick: (JC
       }
       if (words.isNotEmpty()) {
         g2.font = wordsFont
-        g2.color = UIUtil.getLabelForeground()
+        g2.color = paint.foreground
         val metrics = g2.fontMetrics
         g2.drawString(words, x, (height - metrics.height) / 2 + metrics.ascent)
         x += metrics.stringWidth(words) + gap
       }
       if (note.isNotEmpty()) {
         g2.font = noteFont
-        g2.color = noteColor
+        g2.color = noteColor ?: paint.dim
         val metrics = g2.fontMetrics
         g2.drawString(note, x, (height - metrics.height) / 2 + metrics.ascent)
         x += metrics.stringWidth(note) + gap
       }
-      if (chevron) AllIcons.General.ChevronDown.let { it.paintIcon(this, g2, x, (height - it.iconHeight) / 2) }
+      if (chevron) headerIcon(AllIcons.General.ChevronDown, paint).let { it.paintIcon(this, g2, x, (height - it.iconHeight) / 2) }
     }
     finally {
       g2.dispose()
@@ -215,7 +221,7 @@ internal class J3BranchAction : ExpandableComboAction() {
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
     super.updateCustomComponent(component, presentation)
     (component as? ToolbarComboButton)?.let {
-      it.leftIcons = listOf(J3Icons.Branch)
+      it.leftIcons = listOf(headerIcon(J3Icons.Branch, currentHeaderPaint()))
       it.rightIcons = if (presentation.getClientProperty(WORKTREE) == true) listOf(WordMark("worktree")) else emptyList()
       it.isVisible = presentation.isVisible
     }
