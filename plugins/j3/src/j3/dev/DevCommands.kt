@@ -6373,7 +6373,11 @@ internal class DevCommands : ProjectActivity {
       }
     }
     if (!pulls.useForDev(gh)) return "the stand-in was refused, nothing was done"
-    withContext(Dispatchers.IO) { ProcessBuilder("git", "remote", "add", "origin", "https://github.com/$slug.git").directory(java.io.File(repository)).start().waitFor() }
+    // An origin of another dev command is taken off first: this one names the repository on github.com that is never reached.
+    withContext(Dispatchers.IO) {
+      ProcessBuilder("git", "remote", "remove", "origin").directory(java.io.File(repository)).start().waitFor()
+      ProcessBuilder("git", "remote", "add", "origin", "https://github.com/$slug.git").directory(java.io.File(repository)).start().waitFor()
+    }
     // The open list as the Pull requests window reads it.
     pulls.visible = true
     pulls.show(J3Projects.normalise(repository), { emptyMap() })
@@ -6508,6 +6512,7 @@ internal class DevCommands : ProjectActivity {
     val left = stopped?.end?.left.orEmpty()
     j3.ui.right.ShipSheetDev.press.value = thread.id
     delay(1500)
+    j3.ui.right.ShipSheetDev.press.value = null
     val created = sheet(60_000) as? j3.ui.right.ShipView.Ended
     val createdPicture = drawSheet("p11-ship-created.png")
     closeSheet()

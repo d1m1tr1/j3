@@ -31,9 +31,11 @@ class ShipStates<V> {
   fun put(id: String, view: V) = synchronized(lock) { if (id !in running) set(id, view) }
 
   /** What the reading [asked] said, shown only when it is still the last reading of [id] and no run started since. */
-  fun read(id: String, asked: Long, view: V): Boolean = synchronized(lock) {
+  fun read(id: String, asked: Long, view: V, landed: () -> Unit = {}): Boolean = synchronized(lock) {
     if (id in running || readFor[id] != asked) return false
     readFor.remove(id)
+    // What the reading keeps is kept in this very step: no run or later reading comes between.
+    landed()
     set(id, view)
     true
   }
@@ -76,3 +78,14 @@ fun ghRunnerFor(devHome: Boolean, devGh: java.nio.file.Path?, loginEnv: () -> Ma
 
 /** Whether this j3 works in a dev home, by its `j3.home` alone. */
 fun inDevHome(): Boolean = j3.dev.devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
+
+/** One at a time for a key: [enter] is true for the one that got in, until it [leave]s; false for any other meanwhile. */
+class OnceGate {
+  private val inside = HashSet<String>()
+
+  fun enter(key: String): Boolean = synchronized(inside) { inside.add(key) }
+
+  fun leave(key: String) {
+    synchronized(inside) { inside.remove(key) }
+  }
+}

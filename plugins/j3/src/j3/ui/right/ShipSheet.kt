@@ -139,7 +139,7 @@ internal class ShipController(private val project: Project, private val scope: C
         ShipView.Failed(SHIP_NOT_READ)
       }
       // Only onto the very reading it was asked for; and only then is what gh said of the branch kept.
-      if (states.read(threadId, asked, view) && pullAsked) try { store.setPull(threadId, pullRead, asked = true) } catch (_: Exception) {}
+      states.read(threadId, asked, view) { if (pullAsked) try { store.setPull(threadId, pullRead, asked = true) } catch (_: Exception) {} }
     }
   }
 
@@ -284,6 +284,8 @@ internal class ShipDialog(project: Project, private val ship: ShipController, pr
   override fun createSouthPanel(): javax.swing.JComponent? = null
 
   override fun dispose() {
+    // A press of a dev run that this sheet did not take is not left for a later one.
+    ShipSheetDev.press.compareAndSet(threadId, null)
     ship.closed(threadId)
     super.dispose()
   }
@@ -354,10 +356,7 @@ private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
     // A dev run presses this very button, as the user does.
     val devPress by ShipSheetDev.press.collectAsState()
     androidx.compose.runtime.LaunchedEffect(devPress) {
-      if (devPress == view.facts.threadId && ready) {
-        ShipSheetDev.press.value = null
-        press()
-      }
+      if (devPress == view.facts.threadId && ready && ShipSheetDev.press.compareAndSet(view.facts.threadId, null)) press()
     }
   }
 }
@@ -382,10 +381,7 @@ private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
       Button(button, primary = true, enabled = true, onClick = press)
       val devPress by ShipSheetDev.press.collectAsState()
       androidx.compose.runtime.LaunchedEffect(devPress) {
-        if (devPress == view.facts.threadId) {
-          ShipSheetDev.press.value = null
-          press()
-        }
+        if (devPress == view.facts.threadId && ShipSheetDev.press.compareAndSet(view.facts.threadId, null)) press()
       }
     }
   }

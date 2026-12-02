@@ -27,17 +27,16 @@ internal class PullReviews(private val project: Project, private val scope: Coro
   private val pulls get() = project.service<PullsService>()
 
   /** Posts going on, by thread: a second press while one goes starts nothing. */
-  private val _posting = MutableStateFlow<Set<String>>(emptySet())
-  val posting: StateFlow<Set<String>> = _posting
+  private val posting = j3.pulls.OnceGate()
 
   /** The card of the new-thread form of [threadId]: `Review PR #45`, for the newest open pull request read for its project, and what a press does. */
   fun card(threadId: String): Pair<StartCard, () -> Unit>? {
     val thread = store.get(threadId) ?: return null
     if (j3.threads.Scratch.isScratch(thread.projectPath)) return null
     val reviewer = project.service<j3.ui.panel.ThreadPanelController>().reviewerFor(thread.agentId) ?: return null
-    val (card, number) = j3.pulls.reviewPullCard(pulls.openRows(thread.projectPath), reviewer.name) ?: return null
-    // The repository the card was read for goes with the press: a pull request of that number elsewhere is not it.
-    val slug = pulls.openSlug(thread.projectPath) ?: return null
+    // The rows and the repository they were read for, from one reading: a number is never put with another repository.
+    val (slug, rows) = pulls.openRead(thread.projectPath) ?: return null
+    val (card, number) = j3.pulls.reviewPullCard(rows, reviewer.name) ?: return null
     return card to { start(threadId, number, slug) }
   }
 
@@ -73,11 +72,8 @@ internal class PullReviews(private val project: Project, private val scope: Coro
    * with the text on its input. The thread says how it went, in one line. Started once while one goes.
    */
   fun post(threadId: String, text: String) {
-    if (text.isBlank()) return
-    // Marked and unmarked in one step each, whatever other thread posts at the same time.
-    var taken = false
-    _posting.update { now -> if (threadId in now) now else (now + threadId).also { taken = true } }
-    if (!taken) return
+    // Only the press that got in posts: any other meanwhile starts nothing.
+    if (text.isBlank() || !posting.enter(threadId)) return
     scope.launch(Dispatchers.IO) {
       try {
         val thread = store.get(threadId) ?: return@launch
@@ -89,7 +85,7 @@ internal class PullReviews(private val project: Project, private val scope: Coro
         store.append(threadId, TranscriptItem.Notice("pr-post-${System.nanoTime()}", said, isError = said != j3.pulls.postedNotice(review.number)))
       }
       finally {
-        _posting.update { it - threadId }
+        posting.leave(threadId)
       }
     }
   }

@@ -73,4 +73,31 @@ class ShipStateTest {
     assertEquals(GhResult.Problem(GhProblem.NotInstalled), ghRunnerFor(devHome = true, devGh = null) { env }.found(home.toString()))
     assertTrue(ghRunnerFor(devHome = false, devGh = null) { env }.found(home.toString()) is GhResult.Done)
   }
+
+  @Test
+  fun `Codex r2 - what a reading keeps is kept in the same step it lands, and never for one that does not`() {
+    val views = ShipStates<String>()
+    val kept = ArrayList<String>()
+    val first = views.ask("t")!!
+    val second = views.ask("t")!!
+    assertEquals(false, views.read("t", first, "old") { kept += "old" })
+    assertEquals(true, views.read("t", second, "new") { kept += "new" })
+    assertEquals(listOf("new"), kept)
+  }
+
+  @Test
+  fun `Codex r2 - a gate lets one in at a time for a key, under any race`() {
+    val gate = OnceGate()
+    val entered = java.util.concurrent.atomic.AtomicInteger()
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(16)
+    val start = java.util.concurrent.CountDownLatch(1)
+    repeat(500) { pool.submit { start.await(); if (gate.enter("t")) entered.incrementAndGet() } }
+    start.countDown()
+    pool.shutdown()
+    assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals(1, entered.get())
+    gate.leave("t")
+    assertTrue(gate.enter("t"))
+    assertTrue(gate.enter("u"))
+  }
 }

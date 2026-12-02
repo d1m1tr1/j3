@@ -120,8 +120,8 @@ class PullsService(@Suppress("unused") private val project: Project, private val
   /** The open pull requests of the project [folder] as they were read last for the window; empty when none were. */
   fun openRows(folder: String): List<PullRow> = (read[PullsAsk(folder, false)] as? PullsView.Shown)?.rows.orEmpty()
 
-  /** The repository those rows were read for; null when none were. */
-  fun openSlug(folder: String): String? = (read[PullsAsk(folder, false)] as? PullsView.Shown)?.slug
+  /** The repository and the open pull requests read for it, from one reading of the project [folder]; null when none was. */
+  fun openRead(folder: String): Pair<String, List<PullRow>>? = (read[PullsAsk(folder, false)] as? PullsView.Shown)?.let { it.slug to it.rows }
 
   /** The `gh` j3 runs now: the user's own, or in a dev home this run's stand-in or none ([pullsGhPath]). */
   internal val gh: GhRunner get() = runner
