@@ -428,4 +428,17 @@ class RemoteTest {
     assertEquals(null, originSlug(work.toString(), local))
     assertEquals(null, originSlug(home.resolve("not-a-repo").toString(), local))
   }
+
+  @Test
+  fun `the push plan looks at the repository with the environment it was given, as every other git of it`() = j3.withTempHome { home ->
+    val work = home.resolve("probe").also { java.nio.file.Files.createDirectories(it) }
+    git(work, "init", "-q", "-b", "main")
+    git(work, "commit", "-q", "--allow-empty", "-m", "first")
+    git(work, "remote", "add", "origin", home.resolve("bare.git").toString())
+    // A global configuration git cannot read, given only through the environment of the plan.
+    val broken = home.resolve("broken.gitconfig").also { java.nio.file.Files.writeString(it, "[broken\n") }
+    val plan = pushPlan(work.toString(), "main", local + ("GIT_CONFIG_GLOBAL" to broken.toString()))
+    assertEquals(PushPlan.Refused("$work is not a git repository."), plan)
+    assertTrue(pushPlan(work.toString(), "main", local) is PushPlan.Ready)
+  }
 }
