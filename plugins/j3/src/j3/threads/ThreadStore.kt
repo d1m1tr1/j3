@@ -161,7 +161,9 @@ open class ThreadStore(
       // The line counts are about one folder measured from one commit: they do not outlive either.
       val counted = if (changed.workDir != current.workDir || changed.baseCommit != current.baseCommit) changed.copy(linesAdded = null, linesRemoved = null) else changed
       // Only a thread that waits, waits on something.
-      val wanted = if (counted.state != ThreadState.WAITING && counted.waitingOn != null) counted.copy(waitingOn = null) else counted
+      val waits = if (counted.state != ThreadState.WAITING && counted.waitingOn != null) counted.copy(waitingOn = null) else counted
+      // Only a settled thread is archived: one that works again, by a link or a message, is back in the list.
+      val wanted = if (waits.state != ThreadState.SETTLED && waits.archivedAt != null) waits.copy(archivedAt = null) else waits
       wanted.copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
         // In memory first: if the disk refuses, the running app still shows what happened, and the error goes to
         // the caller. The file catches up with the next update that can be written.
@@ -473,6 +475,27 @@ open class ThreadStore(
       threads[id] = changed
     }
     changed(id)
+  }
+
+  /**
+   * Archives the thread ([archive]) or restores it, decided on the thread as it is at the write ([archiveStep]): only
+   * a settled thread is archived, and a restored one is Settled. Nothing of the thread is deleted. Returns the thread
+   * when it was written as asked; null when it is gone or was left as it was.
+   */
+  fun setArchived(id: String, archive: Boolean, now: Long): J3Thread? {
+    var written = false
+    val thread = try {
+      update(id) { current ->
+        when (val step = archiveStep(current.state, current.archivedAt, archive, now)) {
+          is ArchiveStep.Write -> current.copy(archivedAt = step.archivedAt, state = step.state).also { written = true }
+          ArchiveStep.Leave -> current
+        }
+      }
+    }
+    catch (_: IllegalStateException) {
+      return null
+    }
+    return thread.takeIf { written && archiveDone(it.archivedAt, archive) }
   }
 
   /** Gives the thread the colour label [label], one of [j3.ui.LABELS] however it is written, or takes its label off (null, or a name that is no label). Not counted as the thread's last update. */

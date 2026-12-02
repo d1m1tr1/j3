@@ -373,6 +373,46 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `archiving is kept on disk, decided at the write, and deletes nothing`() = withTempHome {
+    val store = ThreadStore()
+    val settled = store.create("/x", "replay", null, "Settled")
+    store.append(settled.id, TranscriptItem.UserMessage("u1", "hello"))
+    store.flush(settled.id)
+    store.update(settled.id) { it.copy(state = ThreadState.SETTLED) }
+    val idle = store.create("/x", "replay", null, "Idle")
+    // A thread file written before the field was there reads as not archived.
+    assertNull(ThreadStore().get(settled.id)!!.archivedAt)
+    assertEquals(100L, store.setArchived(settled.id, archive = true, now = 100)?.archivedAt)
+    assertEquals(100L, ThreadStore().get(settled.id)!!.archivedAt)
+    // Its conversation and its folder are all there.
+    assertEquals(listOf("u1"), ThreadStore().transcript(settled.id).map { it.key })
+    // A thread that is not settled at the write is left as it is.
+    assertNull(store.setArchived(idle.id, archive = true, now = 100))
+    assertNull(ThreadStore().get(idle.id)!!.archivedAt)
+    // Archived once: the first time stays.
+    assertNull(store.setArchived(settled.id, archive = true, now = 200))
+    assertEquals(100L, store.get(settled.id)!!.archivedAt)
+    // Restored: Settled again, and no more archived.
+    val restored = store.setArchived(settled.id, archive = false, now = 300)
+    assertEquals(null, restored?.archivedAt)
+    assertEquals(ThreadState.SETTLED, restored?.state)
+    assertNull(ThreadStore().get(settled.id)!!.archivedAt)
+    assertNull(store.setArchived("no-such-thread", archive = true, now = 1))
+  }
+
+  @Test
+  fun `an archived thread that works again is archived no more`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(state = ThreadState.SETTLED) }
+    store.setArchived(id, archive = true, now = 100)
+    // Reopened, or a message sent to it by a link: it is in the list again, not hidden while it works.
+    store.update(id) { it.copy(state = ThreadState.WORKING) }
+    assertNull(store.get(id)!!.archivedAt)
+    assertNull(ThreadStore().get(id)!!.archivedAt)
+  }
+
+  @Test
   fun `pinning is kept on disk, is not an update of the thread, and stays through settling and reopening`() = withTempHome {
     val store = ThreadStore()
     val created = store.create("/x", "replay", null, "T")

@@ -131,6 +131,11 @@ data class J3Thread(
   val notesDue: String? = null,
   /** The colour label the user gave the thread: one of [j3.ui.LABELS]; null for none. */
   val label: String? = null,
+  /**
+   * When the user archived the thread; null when it is not archived. Only a settled thread is archived, and only by
+   * hand: it leaves the list and the searches, and nothing of it is deleted. A thread that works again is not archived.
+   */
+  val archivedAt: Long? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
