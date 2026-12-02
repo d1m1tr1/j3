@@ -1,6 +1,7 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
@@ -564,10 +565,41 @@ private fun RuleNotice(text: String) {
   ) {
     Box(Modifier.width(3.dp).fillMaxHeight().background(JewelTheme.globalColors.text.error))
     Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(styled(text), modifier = Modifier.weight(1f))
+      ChipText(text, modifier = Modifier.weight(1f))
       if (open != null) DisableSelection { Text("Open j3.json", color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { open() }) }
     }
   }
+}
+
+/**
+ * j3's own words with the code in them as chips ([chipped]), as the board `Rules` draws a rule: mono, on the panel's
+ * ground, a 1 px line round it, corners of 4. A chip that runs over a line end is drawn on each line it is on.
+ */
+@Composable
+internal fun ChipText(text: String, modifier: Modifier = Modifier, color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified, fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified) {
+  val shown = remember(text) { chipped(text) }
+  var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+  val ground = j3.ui.shadeColor(j3.ui.J3Palette.panel)
+  val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
+  Text(shown, color = color, fontSize = fontSize, onTextLayout = { layout = it }, modifier = modifier.drawBehind {
+    val drawn = layout ?: return@drawBehind
+    val chips = chipRanges(drawn.layoutInput.text)
+    if (chips.isEmpty()) return@drawBehind
+    val lines = (0 until drawn.lineCount).map { drawn.getLineStart(it) until drawn.getLineEnd(it, visibleEnd = true) }
+    val beside = 4.dp.toPx()
+    val one = 1.dp.toPx()
+    val round = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+    for (chip in chips) for (piece in linePieces(chip, lines)) {
+      val at = drawn.getLineForOffset(piece.first)
+      val left = drawn.getHorizontalPosition(piece.first, usePrimaryDirection = true)
+      val right = if (piece.last + 1 >= lines[at].last + 1) drawn.getLineRight(at) else drawn.getHorizontalPosition(piece.last + 1, usePrimaryDirection = true)
+      val x = minOf(left, right) - beside
+      val size = androidx.compose.ui.geometry.Size(kotlin.math.abs(right - left) + beside * 2, drawn.getLineBottom(at) - drawn.getLineTop(at))
+      val top = androidx.compose.ui.geometry.Offset(x, drawn.getLineTop(at))
+      drawRoundRect(ground, top, size, round)
+      drawRoundRect(line, top + androidx.compose.ui.geometry.Offset(one / 2, one / 2), androidx.compose.ui.geometry.Size(size.width - one, size.height - one), round, style = androidx.compose.ui.graphics.drawscope.Stroke(one))
+    }
+  })
 }
 
 /** Brings the tab of another thread forward; null where there are no tabs. */
@@ -804,7 +836,7 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
     }
     if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
     // A project's rule made this ask: the card says which, as the board draws it.
-    card.ruleNote?.let { Text(styled(it), color = colors.text.info, fontSize = 12.sp) }
+    card.ruleNote?.let { ChipText(it, color = colors.text.info, fontSize = 12.sp) }
     if (state.takesAnswers) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       for (button in card.buttons) PillButton(button.label, button.primary, button.tip) {
         val always = card.always
