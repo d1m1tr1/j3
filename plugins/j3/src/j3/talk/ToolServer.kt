@@ -221,14 +221,14 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
   }
 }
 
-/** One line of [input], at most [LINE_MAX] bytes, without its line break; null at the end; [TooLong] for a longer one. */
-private fun readLine(input: InputStream): String? {
+/** One line of [input], at most [max] bytes ([LINE_MAX] unless said), without its line break; null at the end; [TooLong] for a longer one. */
+private fun readLine(input: InputStream, max: Int = LINE_MAX): String? {
   val bytes = ByteArrayOutputStream()
   while (true) {
     val b = input.read()
     if (b < 0) return if (bytes.size() == 0) null else bytes.toString(Charsets.UTF_8)
     if (b == '\n'.code) return bytes.toString(Charsets.UTF_8).removeSuffix("\r")
-    if (bytes.size() >= LINE_MAX) throw TooLong()
+    if (bytes.size() >= max) throw TooLong()
     bytes.write(b)
   }
 }
@@ -239,7 +239,11 @@ private class TooLong : IOException("line too long")
  * The sockets of the threads of one j3 [home]. [open] makes a thread's socket and answers on it until [close]. Not
  * for the UI thread: it touches files.
  */
-class ToolServer(private val home: Path, private val host: TalkHost) : AutoCloseable {
+class ToolServer(
+  private val home: Path, private val host: TalkHost,
+  /** How long a connection has to prove its thread (the secret, its first line): after it, it is closed and its place freed. */
+  private val proofMs: Long = 5_000,
+) : AutoCloseable {
   private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel, val secret: ByteArray) {
     /** The connections being served, each with the thread that serves it. */
     val clients: MutableMap<SocketChannel, Thread> = ConcurrentHashMap()
@@ -333,9 +337,19 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
       val input = Channels.newInputStream(client).buffered()
       val output = Channels.newOutputStream(client)
       // The first line proves the thread: the secret of the session the socket was opened for, compared in constant
-      // time. Without it the connection is closed unanswered, and nothing it sent reaches the host.
-      val proof = try { readLine(input) } catch (_: TooLong) { null } ?: return
+      // time. Without it the connection is closed unanswered, and nothing it sent reaches the host. A connection that
+      // has not proved it by the deadline is closed, so that silent ones cannot keep the thread's bridge out.
+      val proved = java.util.concurrent.atomic.AtomicBoolean(false)
+      val deadline = Thread({
+        try { Thread.sleep(proofMs) } catch (_: InterruptedException) { return@Thread }
+        if (!proved.get()) runCatching { client.close() }
+      }, "j3-talk-proof")
+      deadline.isDaemon = true
+      deadline.start()
+      val proof = try { readLine(input, max = opened.secret.size + 1) } catch (_: TooLong) { null } ?: return
       if (!java.security.MessageDigest.isEqual(proof.toByteArray(Charsets.UTF_8), opened.secret)) return
+      proved.set(true)
+      deadline.interrupt()
       while (true) {
         val line = try { readLine(input) } catch (_: TooLong) {
           output.write((error(JsonNull, -32600, "The message is too long.") + "\n").toByteArray())

@@ -48,7 +48,7 @@ class ToolServerTest {
     override fun read(of: ThreadFacts, last: Int) = "User:\n> read ${of.id} $last"
   }
 
-  private val server = ToolServer(home, host)
+  private val server = ToolServer(home, host, proofMs = 500)
 
   @AfterEach
   fun after() {
@@ -107,6 +107,20 @@ class ToolServerTest {
     assertEquals(null, Client(path, secret = SECRET).use { it.answer(PING) }, "an old session's secret")
     assertTrue(Client(path, secret = next).use { it.answer(PING) }!!.contains("\"result\""))
     assertTrue(sent.isEmpty())
+  }
+
+  @Test
+  fun `connections that prove nothing are closed at the deadline, and free their places for the thread's bridge`() {
+    val path = server.open("a", SECRET)
+    val silent = List(CONNECTIONS_MAX) { Client(path, secret = null) }
+    try {
+      Thread.sleep(1_500)
+      assertTrue(Client(path).use { it.answer(PING) }!!.contains("\"result\""), "a bridge gets a place once the silent ones were closed")
+      for (client in silent) assertEquals(null, client.answer(PING))
+    }
+    finally {
+      silent.forEach { runCatching { it.close() } }
+    }
   }
 
   @Test
