@@ -1,5 +1,5 @@
 name: Release
-# Builds j3 for macOS (Apple Silicon), Linux (x64) and Windows (x64) and puts the images on a draft release.
+# Builds j3 for macOS (Apple Silicon, on a Mac), Linux (x64) and Windows (x64) and puts the images on a draft release.
 # It runs only for a pushed version tag (v1.2.3) or when started by hand, because one build takes hours.
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
           if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then echo "not a version: $version"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  # The platform's build makes every system's image on Linux, inside the repository's Docker image.
+  # Linux and Windows are built on Linux, inside the repository's Docker image. macOS is built on a Mac (below).
   distributions:
     needs: version
     runs-on: ubuntu-latest
@@ -52,6 +52,8 @@ jobs:
         with:
           product: intellij_idea
           version: ${{ steps.build.outputs.number }}
+          # The macOS image is made by the macos job, signed by the build itself.
+          options: -Dintellij.build.skip.build.steps=mac_artifacts
       - uses: ./.github/actions/upload_ide
         with:
           name: j3.tar.gz
@@ -64,35 +66,28 @@ jobs:
         with:
           name: j3.win.zip
           artifacts_dir: out/idea-ce/artifacts
-      - uses: ./.github/actions/upload_ide
-        with:
-          name: j3-aarch64.sit
-          artifacts_dir: out/idea-ce/artifacts
-      - name: Upload the .dmg build scripts
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: dmg-build-scripts
-          if-no-files-found: 'error'
-          retention-days: 1
-          path: out/idea-ce/artifacts/macos-dmg-build/
 
-  # A .dmg can only be made on macOS.
-  dmg:
-    needs: distributions
+  # The macOS image is built on a Mac. With the five signing secrets set, the build signs every binary, archive and
+  # bundle through the platform's own signing path (build/src/.../J3MacSigning.kt); the .dmg is then signed, notarized
+  # and stapled. Without them the image stays unsigned, as before.
+  macos:
+    needs: version
     runs-on: macos-latest
+    timeout-minutes: 340
     permissions:
       contents: read
+    env:
+      # Fixed places, known before anything is made there: the cleanup at the end removes them whatever failed.
+      KEYCHAIN: ${{ runner.temp }}/j3-signing.keychain-db
+      P12: ${{ runner.temp }}/j3-signing.p12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: dmg-build-scripts
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: j3-aarch64.sit
-      # Signing runs only when all five secrets are set; without them the .dmg stays unsigned, as before.
+      - name: Build number
+        id: build
+        # language=bash
+        run: echo "number=$(cat build.txt)" >> "$GITHUB_OUTPUT"
       - name: Are the signing secrets set?
         id: signing
         env:
@@ -118,43 +113,48 @@ jobs:
         # language=bash
         run: |
           set -euo pipefail
-          keychain="$RUNNER_TEMP/j3-signing.keychain-db"
+          # The certificate file goes as this step ends, whatever happens in it.
+          trap 'rm -f "$P12"' EXIT
+          umask 077
           keychain_password="$(openssl rand -hex 24)"
-          printf '%s' "$p12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$p12_password" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          identity="$(security find-identity -v -p codesigning "$keychain" | grep "Developer ID Application" | grep "($team_id)" | head -1 | awk '{print $2}')"
+          printf '%s' "$p12" | base64 --decode > "$P12"
+          # security takes these passwords only as arguments: the runner is a machine of its own for this job.
+          security create-keychain -p "$keychain_password" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$keychain_password" "$KEYCHAIN"
+          security import "$P12" -k "$KEYCHAIN" -P "$p12_password" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | grep "($team_id)" | head -1 | awk '{print $2}')"
           test -n "$identity"
+          echo "::add-mask::$identity"
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
-          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
-      - name: Sign j3.app
-        if: steps.signing.outputs.on == 'true'
-        env:
-          identity: ${{ steps.keychain.outputs.identity }}
-          keychain: ${{ steps.keychain.outputs.keychain }}
-        # language=bash
-        run: /bin/bash .github/macos/sign-app.sh j3-aarch64.sit "$identity" "$keychain"
       - name: Build j3-aarch64.dmg
-        shell: bash
+        env:
+          # Empty when signing is off: then the build is as it was, unsigned.
+          J3_MACOS_SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
+          J3_MACOS_KEYCHAIN: ${{ steps.keychain.outputs.identity != '' && env.KEYCHAIN || '' }}
+          number: ${{ steps.build.outputs.number }}
         # language=bash
-        run: /bin/bash ./build.sh
+        run: ./installers.cmd -Dintellij.build.target.os=current -Dintellij.build.target.arch=aarch64 -Dbuild.version="$number"
       - name: Sign, notarize and staple j3-aarch64.dmg
         if: steps.signing.outputs.on == 'true'
+        working-directory: out/idea-ce/artifacts
         env:
           identity: ${{ steps.keychain.outputs.identity }}
-          keychain: ${{ steps.keychain.outputs.keychain }}
           apple_id: ${{ secrets.APPLE_ID }}
           team_id: ${{ secrets.APPLE_TEAM_ID }}
           notary_password: ${{ secrets.NOTARY_PASSWORD }}
         # language=bash
         run: |
           set -euo pipefail
-          codesign --force --timestamp --keychain "$keychain" --sign "$identity" j3-aarch64.dmg
+          # The app the build signed, as it lies in the image: checked whole before the image is signed and sent.
+          mnt="$RUNNER_TEMP/j3-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" j3-aarch64.dmg > /dev/null
+          codesign --verify --deep --strict --verbose=2 "$mnt/j3.app"
+          hdiutil detach "$mnt" > /dev/null
+          codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$identity" j3-aarch64.dmg
+          # notarytool takes its password as an argument or at a prompt: an argument, on this job's own machine.
           if ! xcrun notarytool submit j3-aarch64.dmg --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password" --wait --timeout 2h --output-format json > notary.json; then
             cat notary.json || true
           fi
@@ -167,19 +167,20 @@ jobs:
           fi
           xcrun stapler staple j3-aarch64.dmg
           spctl --assess --type open --context context:primary-signature --verbose=2 j3-aarch64.dmg
-      - name: Remove the temporary keychain
-        if: always() && steps.keychain.outputs.keychain != ''
-        env:
-          keychain: ${{ steps.keychain.outputs.keychain }}
+      - name: Remove the temporary keychain and certificate
+        # Always, also when setting it up failed half way: the places are fixed above.
+        if: always()
         # language=bash
-        run: security delete-keychain "$keychain" || true
+        run: |
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          rm -f "$KEYCHAIN" "$P12"
       - uses: ./.github/actions/upload_ide
         with:
           name: j3-aarch64.dmg
-          artifacts_dir: .
+          artifacts_dir: out/idea-ce/artifacts
 
   release:
-    needs: [version, distributions, dmg]
+    needs: [version, distributions, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -210,5 +211,5 @@ jobs:
             if [ -f "$f.spdx.json" ]; then assets+=("$f.spdx.json"); fi
           done
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "j3 $version" \
-            --notes "Unsigned images. macOS: Apple Silicon. Linux and Windows: x64, not yet tried on those systems." \
+            --notes "macOS: Apple Silicon, signed and notarized when the release was built with the signing secrets. Linux and Windows: x64, unsigned, not yet tried on those systems." \
             "${assets[@]}"

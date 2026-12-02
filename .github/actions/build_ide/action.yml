@@ -5,6 +5,10 @@ inputs:
   version:
     description: 'build number'
     required: true
+  options:
+    description: 'more options for the build, for example -Dintellij.build.skip.build.steps=mac_artifacts'
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -20,5 +24,6 @@ runs:
       env:
         product: ${{inputs.product}}
         version: ${{inputs.version}}
+        options: ${{inputs.options}}
       # language=bash
-      run: docker run --rm --user "$(id -u)" --volume "${PWD}:/community" $product -Dbuild.version=$version
+      run: docker run --rm --user "$(id -u)" --volume "${PWD}:/community" $product -Dbuild.version=$version $options
