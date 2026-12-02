@@ -98,12 +98,13 @@ class SettingsPagesTest {
   fun `Plan is never a permission of a new thread, it is where the thread starts`() {
     assertFalse(PermissionMode.PLAN in modeChoices(null, PermissionMode.PLAN).map { it.value })
     assertFalse(PermissionMode.PLAN in modeChoices(PermissionMode.entries, PermissionMode.SUPERVISED).map { it.value })
-    assertEquals(listOf(false, true), START_CHOICES.map { it.value })
-    assertEquals(listOf("Normal mode", "Plan mode"), START_CHOICES.map { it.label })
-    // Plan is offered with no agent chosen, or one that has a plan mode.
-    assertEquals(listOf(false, true), startChoices(null).map { it.value })
-    assertEquals(listOf(false, true), startChoices(listOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)).map { it.value })
-    assertEquals(listOf(false), startChoices(listOf(PermissionMode.SUPERVISED)).map { it.value })
+    // The board `DefaultMode` (section 2): a switch "Start in Plan" with its line under it, not a list.
+    assertEquals("Start in Plan", START_IN_PLAN_SETTING)
+    assertEquals("Only for an agent that has Plan; the mode above follows the plan.", START_IN_PLAN_NOTE)
+    // The switch can be turned with no agent chosen, or one that has a plan mode.
+    assertTrue(startInPlanOffered(null))
+    assertTrue(startInPlanOffered(listOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)))
+    assertFalse(startInPlanOffered(listOf(PermissionMode.SUPERVISED)))
   }
 
   @Test

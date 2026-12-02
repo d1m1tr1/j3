@@ -14,7 +14,7 @@ class SettingsCatalogTest {
     assertEquals(
       listOf(
         "Settings › Agents",
-        "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Mode", "Settings › Agents › Works in", "Settings › Agents › Start in",
+        "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Mode", "Settings › Agents › Works in", "Settings › Agents › Start in Plan",
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
@@ -54,9 +54,11 @@ class SettingsCatalogTest {
     // Auto by default (P15D), and the setting is Mode, as the board names it.
     assertEquals("Auto", value("Mode", SettingsPage.AGENTS))
     assertEquals("As the last thread of the project", value("Works in", SettingsPage.AGENTS))
-    assertEquals("Normal mode", value("Start in", SettingsPage.AGENTS))
     assertEquals("Pause and ask", value("When a limit is reached", SettingsPage.AGENTS))
     assertEquals("on", value(SELECTION_SETTING, SettingsPage.AGENTS))
+    // Start in Plan is a switch: on or off, as a box.
+    assertEquals("off", value(START_IN_PLAN_SETTING, SettingsPage.AGENTS))
+    assertEquals("on", value(START_IN_PLAN_SETTING, SettingsPage.AGENTS, SettingsValues(defaults = NewThreadDefaults(startInPlan = true))))
     assertEquals("off", value("Play a sound", SettingsPage.NOTIFICATIONS))
     assertEquals("on", value("Finishes", SettingsPage.NOTIFICATIONS))
     assertEquals("off", value(CLEAN_SETTLED_SETTING, SettingsPage.WORKTREES))
@@ -77,7 +79,7 @@ class SettingsCatalogTest {
     assertEquals("high", value("Effort", SettingsPage.AGENTS, stored))
     assertEquals("Auto", value("Mode", SettingsPage.AGENTS, stored))
     assertEquals("New worktree", value("Works in", SettingsPage.AGENTS, stored))
-    assertEquals("Plan mode", value("Start in", SettingsPage.AGENTS, stored))
+    assertEquals("on", value(START_IN_PLAN_SETTING, SettingsPage.AGENTS, stored))
     assertEquals("Resume at reset", value("When a limit is reached", SettingsPage.AGENTS, stored.copy(onLimit = OnLimit.RESUME_AT_RESET)))
     assertEquals("off", value(SELECTION_SETTING, SettingsPage.AGENTS, stored))
     assertEquals("on", value("Play a sound", SettingsPage.NOTIFICATIONS, stored))

@@ -84,19 +84,21 @@ fun usedChoices(threads: List<J3Thread>, agentId: String?, chosen: String?, used
 
 /**
  * The permissions on offer for a new thread: those of the chosen agent, and every one while no agent is chosen.
- * [chosen] stays in the list. Plan is never one of them: it is where a thread starts ([START_CHOICES]).
+ * [chosen] stays in the list. Plan is never one of them: it is where a thread starts ([START_IN_PLAN_SETTING]).
  */
 fun modeChoices(agentModes: List<PermissionMode>?, chosen: PermissionMode): List<Choice<PermissionMode>> {
   val modes = agentModes ?: PermissionMode.entries
   return PermissionMode.entries.filter { it != PermissionMode.PLAN && (it in modes || it == chosen) }.map { Choice(it, it.label) }
 }
 
-/** Where a new thread starts: in its permissions, or in Plan mode. */
-val START_CHOICES: List<Choice<Boolean>> = listOf(Choice(false, "Normal mode"), Choice(true, "Plan mode"))
+/** The switch of Settings › Agents › New threads (board `DefaultMode`, section 2): a new thread starts in Plan mode. */
+const val START_IN_PLAN_SETTING: String = "Start in Plan"
 
-/** [START_CHOICES] for an agent with the [modes] (null for no agent chosen): Plan only when the agent has a plan mode, or none is chosen. */
-fun startChoices(modes: List<PermissionMode>?): List<Choice<Boolean>> =
-  if (modes == null || PermissionMode.PLAN in modes) START_CHOICES else START_CHOICES.filter { !it.value }
+/** The line under [START_IN_PLAN_SETTING]. */
+const val START_IN_PLAN_NOTE: String = "Only for an agent that has Plan; the mode above follows the plan."
+
+/** Whether [START_IN_PLAN_SETTING] can be turned for an agent with the [modes] (null for no agent chosen): when it has a plan mode, or none is chosen. */
+fun startInPlanOffered(modes: List<PermissionMode>?): Boolean = modes == null || PermissionMode.PLAN in modes
 
 /** [defaults] as an older j3 stored them: a default mode Plan is the mode Supervised and a start in Plan mode. */
 fun migrated(defaults: NewThreadDefaults): NewThreadDefaults = when {
