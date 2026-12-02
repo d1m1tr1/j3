@@ -227,7 +227,14 @@ val HIGHLIGHT_SAMPLES: List<HighlightSample> = listOf(
     }"""),
   s("Nginx", "nginx.conf", "nginx", "nginx.conf", """
     # A server
-    server { listen 80; location / { proxy_pass http://app:8080; } }""", least = 1),
+    server {
+      listen 80;
+      server_name example.com;
+      location / {
+        proxy_pass http://app:8080;
+        proxy_set_header Host ${'$'}host;
+      }
+    }""", least = 3),
   s("GraphQL", "schema.graphql", "graphql", "a.graphql", """
     # A draft
     type Draft { id: ID! title: String @deprecated(reason: "old") views(limit: Int = 10): Int }""", least = 3),

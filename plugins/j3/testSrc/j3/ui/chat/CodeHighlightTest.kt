@@ -48,14 +48,14 @@ class CodeHighlightTest {
       "haskell" to "a.hs", "hs" to "a.hs", "zig" to "a.zig", "svelte" to "a.svelte", "astro" to "a.astro", "graphql" to "a.graphql",
       "gql" to "a.graphql", "proto" to "a.proto", "proto3" to "a.proto", "jinja" to "a.jinja", "j2" to "a.jinja", "jinja2" to "a.jinja",
       "nix" to "a.nix", "sol" to "a.sol", "solidity" to "a.sol", "ocaml" to "a.ml", "ml" to "a.ml", "mli" to "a.mli", "csv" to "a.csv",
-      "blade" to "a.blade.php", "erb" to "a.erb", "rhtml" to "a.erb",
+      "blade" to "a.blade.php", "erb" to "a.erb", "rhtml" to "a.erb", "nginx" to "nginx.conf",
     )
     for ((word, file) in files) assertEquals(file, languageFor(word), word)
     val labels = mapOf(
       "scala" to "Scala", "sc" to "Scala", "sbt" to "sbt", "exs" to "Elixir", "eex" to "EEx", "heex" to "HEEx", "hs" to "Haskell",
       "zig" to "Zig", "svelte" to "Svelte", "astro" to "Astro", "gql" to "GraphQL", "proto3" to "Protocol Buffers", "j2" to "Jinja",
       "nix" to "Nix", "sol" to "Solidity", "ml" to "OCaml", "mli" to "OCaml", "csv" to "CSV", "blade" to "Blade", "erb" to "ERB",
-      "rhtml" to "ERB",
+      "rhtml" to "ERB", "nginx" to "Nginx",
     )
     for ((word, label) in labels) assertEquals(label, languageLabel(word), word)
   }

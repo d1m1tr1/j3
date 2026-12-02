@@ -234,11 +234,13 @@ class GrammarsTest {
       override fun read(bytes: ByteArray): Plist = error("j3's grammars are JSON")
     }
     val claimed = HashMap<String, String>()
+    val named = HashMap<String, String>()
     for (name in bundleNames(files)) {
       val reader = readVSCBundle(JsonOrXmlOrYamlPlistReader(xmlReader = noXml), TextMateNioResourceReader(folder.resolve(name)))!!
       for (grammar in reader.readGrammars()) {
         for (matcher in grammar.fileNameMatchers) {
           if (matcher is TextMateFileNameMatcher.Extension) claimed[matcher.extension.lowercase()] = name
+          if (matcher is TextMateFileNameMatcher.Name) named[matcher.fileName] = name
         }
       }
     }
@@ -249,5 +251,8 @@ class GrammarsTest {
       "ml" to "ocaml", "mli" to "ocaml", "csv" to "csv", "blade.php" to "blade", "erb" to "erb", "html.erb" to "erb",
     )
     for ((extension, bundle) in expected) assertEquals(bundle, claimed[extension], extension)
+    assertEquals("nginx", named["nginx.conf"], "nginx.conf")
+    // Not every `.conf` is nginx's: the grammar's own list is not taken.
+    assertNull(claimed["conf"], ".conf")
   }
 }

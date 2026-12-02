@@ -39,7 +39,7 @@ class HighlightSamplesTest {
   fun `each language of the grammars j3 ships has a sample that asks for three colours`() {
     val shipped = listOf(
       "Scala", "Elixir", "HEEx", "Haskell", "Zig", "Svelte", "Astro", "GraphQL", "Protocol Buffers", "Jinja", "Nix", "Solidity", "OCaml",
-      "OCaml interface", "CSV", "Blade", "ERB",
+      "OCaml interface", "CSV", "Blade", "ERB", "Nginx",
     )
     for (name in shipped) {
       val sample = HIGHLIGHT_SAMPLES.single { it.name == name }
