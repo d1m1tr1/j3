@@ -143,8 +143,14 @@ class BrandingTest {
   private fun isGrammarBody(place: String): Boolean =
     place.startsWith("j3/grammars/") && place.endsWith(".json") && !place.endsWith("/package.json") && place.count { it == '/' } >= 3
 
-  /** The name a grammar gives itself, the first `"name"` of its text; none when it gives none. */
-  private fun grammarName(text: String): List<String> = listOfNotNull(Regex("\"name\"\\s*:\\s*\"([^\"]*)\"").find(text)?.groupValues?.get(1))
+  /** JSON as the TextMate plugin reads a grammar and a language configuration: with comments and trailing commas. */
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  private val grammarJson = kotlinx.serialization.json.Json { isLenient = true; allowComments = true; allowTrailingComma = true }
+
+  /** The name a grammar gives itself: the `name` of its top object; none when it gives none. */
+  private fun grammarName(text: String): List<String> =
+    listOfNotNull((grammarJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject)?.get("name")
+                    ?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.takeIf { it.isString }?.content)
 
   @Test
   fun `of a grammar only its name is read, and its bundle's package json and licence are read whole`() {
@@ -154,6 +160,8 @@ class BrandingTest {
     assertFalse(isGrammarBody("j3/grammars/index.txt"))
     assertFalse(isGrammarBody("j3/grammars/csv/LICENSE"))
     assertFalse(isGrammarBody("themes/j3Dark.theme.json"))
+    assertEquals(listOf("Scala"), grammarName("{ \"patterns\": [{\"name\": \"meta.bracket.scala\"}], \"name\": \"Scala\" }"))
+    assertEquals(emptyList<String>(), grammarName("{ // brackets\n \"brackets\": [[\"{\", \"}\"],], }"))
     assertEquals(listOf("Solidity"), grammarName("{ \"fileTypes\": [\"sol\"], \"name\": \"Solidity\", \"patterns\": [{\"match\": \"IDEA\", \"name\": \"x\"}] }"))
   }
 

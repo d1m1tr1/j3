@@ -44,7 +44,7 @@ class GrammarsTest {
   @Test
   fun `a path that leaves the folder or names no bundle is refused`() {
     val hash = "b".repeat(64)
-    for (path in listOf("../x/a", "/etc/a", "scala/../../a", "scala\\a", "scala//a", "a.json", "scala/./a", "")) {
+    for (path in listOf("../x/a", "/etc/a", "scala/../../a", "scala\\a", "scala//a", "a.json", "scala/./a", "", "C:/outside/a.json", "scala/C:a")) {
       assertThrows(IllegalArgumentException::class.java, { parseIndex("$hash $path") }, path)
     }
     assertThrows(IllegalArgumentException::class.java) { parseIndex("nothex scala/a") }
@@ -68,7 +68,36 @@ class GrammarsTest {
     assertEquals(2, reads)
     assertEquals(folder, unpackGrammars(root, text, list) { reads++; content[it] })
     assertEquals(2, reads, "a folder that is there is used as it is")
-    assertEquals(listOf(folder.fileName.toString()), Files.list(root).use { s -> s.map { it.fileName.toString() }.toList() })
+    assertEquals(listOf(folder.fileName.toString()), Files.list(root).use { s -> s.map { it.fileName.toString() }.filter { it != UNPACK_LOCK }.toList() })
+  }
+
+  @Test
+  fun `a folder left without its mark is replaced, and a whole one is kept`(@TempDir root: Path) {
+    val bytes = "{}".toByteArray()
+    val list = listOf(GrammarFile("x/package.json", sha(bytes)))
+    val text = "index".toByteArray()
+    val target = root.resolve(unpackedName(text))
+    Files.createDirectories(target.resolve("x"))
+    Files.write(target.resolve("x/package.json"), "broken".toByteArray())
+    assertEquals(target, unpackGrammars(root, text, list) { bytes })
+    assertEquals("{}", Files.readString(target.resolve("x/package.json")))
+    assertTrue(Files.isRegularFile(target.resolve(UNPACKED_MARK)))
+  }
+
+  @Test
+  fun `two starts that unpack at once both get the same whole folder`(@TempDir root: Path) {
+    val bytes = ByteArray(200_000) { (it % 251).toByte() }
+    val list = (1..20).map { GrammarFile("x/f$it.json", sha(bytes)) }
+    val text = "index".toByteArray()
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+    try {
+      val results = (1..4).map { pool.submit<Path?> { unpackGrammars(root, text, list) { bytes } } }.map { it.get() }
+      assertEquals(setOf(root.resolve(unpackedName(text))), results.toSet())
+      assertEquals(20L, Files.list(root.resolve(unpackedName(text)).resolve("x")).use { it.count() })
+    }
+    finally {
+      pool.shutdownNow()
+    }
   }
 
   @Test
@@ -78,7 +107,7 @@ class GrammarsTest {
     val text = "index".toByteArray()
     assertNull(unpackGrammars(root, text, list) { if (it == "x/b.json") "{ }".toByteArray() else good })
     assertNull(unpackGrammars(root, text, list) { if (it == "x/b.json") null else good })
-    assertEquals(0L, Files.list(root).use { it.count() }, "nothing is left behind")
+    assertEquals(emptyList<String>(), Files.list(root).use { l -> l.map { it.fileName.toString() }.filter { it != UNPACK_LOCK }.toList() }, "nothing is left behind")
   }
 
   @Test
