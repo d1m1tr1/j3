@@ -28,12 +28,55 @@ object CssRules : CrossFile {
     if (views.isEmpty()) return null
     if (use.labels == CSS_IMPORT) return imported(views[0], from, use.name)
     val fits = wanted(use) ?: return Resolution.Nothing
-    return declared(views, from, use.name, fits)
+    // A component's own styles (`<style scoped>`) are seen from its own file only.
+    val own = symbols.decls.filter { it.type == CSS_SCOPED && it.name == use.name && fits(it) }.map { Target(views[0].root, from, it) }
+    return declared(views, from, use.name, fits, own)
   }
 
-  /** The classes called [name] that the stylesheet [file] of [view] declares: what a CSS module's `styles.name` means. */
-  fun moduleClass(view: IndexView, file: String, symbols: FileSymbols, name: String): List<Target> =
-    symbols.decls.filter { it.name == name && it.kind == SymbolKind.TYPE && it.labels == CSS_CLASS && it.scope == null }.map { Target(view.root, file, it) }
+  /** The classes a CSS module's `styles.name` means, and whether that is certain: the bundler's naming may make it a list. */
+  class ModuleClasses(val targets: List<Target>, val certain: Boolean)
+
+  /**
+   * The classes called [name] that the stylesheet [file] of [view] declares, as a CSS module exports them: as written,
+   * and, unless the project's config keeps the names as written (`localsConvention: 'asIs'`), a camelCase [name]
+   * as the kebab-case or snake_case class it is made of (`cardTitle` → `card-title`). A config that names its
+   * convention other than as plain data makes the answer a list.
+   */
+  fun moduleClass(view: IndexView, file: String, symbols: FileSymbols, name: String): ModuleClasses {
+    val convention = convention(view)
+    val spellings = LinkedHashSet<String>()
+    spellings += name
+    if (convention != AS_IS) {
+      val kebab = name.replace(CAMEL) { "-" + it.value.lowercase() }
+      spellings += kebab
+      spellings += kebab.replace('-', '_')
+    }
+    val found = symbols.decls.filter { it.name in spellings && it.kind == SymbolKind.TYPE && it.labels == CSS_CLASS && it.scope == null }.map { Target(view.root, file, it) }
+    return ModuleClasses(found, convention != UNREAD)
+  }
+
+  private const val AS_IS = "asIs"
+  private const val UNREAD = "?"
+  private val CAMEL = Regex("[A-Z]")
+  private val CONFIGS = listOf("vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "webpack.config.js", "webpack.config.ts", "webpack.config.cjs")
+  private val CONVENTION = Regex("""(?:exportLocalsConvention|localsConvention)\s*:\s*(?:(['"])([\w-]+)\1)?""")
+
+  /** What the bundler's config says of a CSS module's names: [AS_IS], another convention, [UNREAD], or null when no config says. */
+  private fun convention(view: IndexView): String? {
+    val said = LinkedHashSet<String>()
+    for (config in CONFIGS) for (path in view.find(config).take(8)) {
+      val text = view.read(path)?.take(200_000) ?: continue
+      for (match in CONVENTION.findAll(text)) {
+        val value = match.groups[2]?.value ?: return UNREAD
+        said += if (value == "asIs" || value == "as-is") AS_IS else value
+      }
+    }
+    return when (said.size) {
+      0 -> null
+      1 -> said.first()
+      else -> UNREAD
+    }
+  }
 
   private fun wanted(use: Use): ((Decl) -> Boolean)? = when (use.role) {
     SymbolKind.TYPE -> if (use.name.startsWith("%")) { decl -> decl.kind == SymbolKind.INTERFACE } else { decl -> decl.kind == SymbolKind.TYPE && decl.labels == CSS_CLASS }
@@ -46,11 +89,15 @@ object CssRules : CrossFile {
     else -> null
   }
 
-  private fun declared(views: List<IndexView>, from: String, name: String, fits: (Decl) -> Boolean): Resolution {
-    val found = ArrayList<Target>()
+  private fun declared(views: List<IndexView>, from: String, name: String, fits: (Decl) -> Boolean, own: List<Target>): Resolution {
+    val found = ArrayList<Target>(own)
     for (view in views) {
       for (target in view.named(name)) {
-        if (langOf(target.relative) != Lang.CSS || vendoredPath(target.relative) || target.decl.scope != null || !fits(target.decl)) continue
+        // A stylesheet's names, and those of a component's `<style>` that is not scoped.
+        val lang = langOf(target.relative)
+        if ((lang != Lang.CSS && lang != Lang.HTML) || vendoredPath(target.relative) || target.decl.scope != null || !fits(target.decl)) continue
+        // A CSS module's names are its importers' (`styles.name`), made unique by the bundler: no markup's class.
+        if (cssModule(target.relative)) continue
         found += target
       }
     }
@@ -64,6 +111,9 @@ object CssRules : CrossFile {
   }
 
   private const val FILE_FORMS = 7
+
+  /** Whether a stylesheet is a CSS module (`card.module.css`): its classes are local to what imports it. */
+  fun cssModule(path: String): Boolean = path.substringAfterLast('/').lowercase().let { it.contains(".module.css") || it.contains(".module.scss") || it.contains(".module.less") }
 
   private fun relative(spec: String): Boolean = spec.startsWith("./") || spec.startsWith("../")
 

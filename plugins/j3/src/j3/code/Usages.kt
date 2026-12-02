@@ -180,7 +180,7 @@ fun usages(
     val paths = if (local) listOf(wanted.relative) else view.paths().sorted()
     val around = listOf<IndexView>(view) + seen.filter { it !== view }
     for (path in paths) {
-      if (!(sameFamily(langOf(path), lang) || (lang == Lang.CSS && langOf(path) in MARKUP_HOLDERS)) || vendoredPath(path)) continue
+      if (!(sameFamily(langOf(path), lang) || ((lang == Lang.CSS || lang == Lang.HTML) && langOf(path) in MARKUP_HOLDERS)) || vendoredPath(path)) continue
       val symbols = view.file(path) ?: continue
       val rules = if (symbols.lang in sessions) sessions[symbols.lang] else rulesOf(symbols.lang)?.session().also { sessions[symbols.lang] = it }
       val home = view.root == wanted.root && path == wanted.relative
@@ -206,7 +206,7 @@ fun usages(
  * nothing, every declaration of that name.
  */
 /** The languages whose files name a stylesheet's classes and ids (markup, JSX, a CSS module's `styles.name`). */
-private val MARKUP_HOLDERS = setOf(Lang.TS, Lang.JS, Lang.HTML)
+private val MARKUP_HOLDERS = setOf(Lang.TS, Lang.JS, Lang.HTML, Lang.CSS)
 
 private fun means(views: List<IndexView>, path: String, symbols: FileSymbols, use: Use, rules: CrossFile?, wanted: Target): Boolean? {
   val decl = wanted.decl

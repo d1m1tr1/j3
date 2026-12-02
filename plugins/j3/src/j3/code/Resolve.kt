@@ -92,7 +92,7 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   // In Swift a name of the file level is one of all the module's of that name, told apart by their argument labels: the rules say which.
   if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
   // A stylesheet's names of the file level are the document's: every declaration of that name counts, the rules list them.
-  if (best != null && best.scope == null && symbols.lang == Lang.CSS) return null
+  if (best != null && best.scope == null && (symbols.lang == Lang.CSS || symbols.lang == Lang.HTML)) return null
   // In Rust a name of the file level is its module's, which may be an inline module that sees nothing of the file around it: the rules say.
   if (best != null && best.scope == null && symbols.lang == Lang.RUST) return null
   // Two items of one name in one block stand under build conditions: either may be meant, the rules list both.
@@ -264,7 +264,7 @@ fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Targ
   val was = target.decl
   if (was.owner == FILE_TARGET) return target
   // A stylesheet tells an id from a font of one name, both constants, by their labels only.
-  val byLabels = langOf(target.relative) == Lang.CSS
+  val byLabels = langOf(target.relative) == Lang.CSS || langOf(target.relative) == Lang.HTML
   var found = fresh.decls
     .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) && (!byLabels || it.labels == was.labels) }
     .filter { was.scope == null || it.head == was.head }

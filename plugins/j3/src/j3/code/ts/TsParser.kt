@@ -10,6 +10,8 @@ import j3.code.SymbolKind
 import j3.code.Tok
 import j3.code.TokKind
 import j3.code.Use
+import j3.code.css.codeClose
+import j3.code.css.expressionClasses
 import j3.code.css.markupWords
 import j3.code.langOf
 
@@ -52,6 +54,9 @@ internal fun tsParse(text: String, fileName: String): FileSymbols {
 }
 
 /** The alias of the [Import] that says what a file exports, and of the one that passes on all of another module. */
+/** How far a JSX attribute's expression is read for the class names it writes. */
+private const val EXPRESSION_MAX = 10_000
+
 internal const val TS_EXPORT = "export"
 internal const val TS_EXPORT_ALL = "export*"
 
@@ -1411,6 +1416,14 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
           markupWords(text, value.start + 1, value.end - 1, role, out, templates = false)
           markup = true
         }
+      }
+      // `className={cx('a', { b: on })}`, `` className={`card ${x}`} ``: the plain names the expression writes.
+      if ((m[i] == MARK_IN_TAG || m[i] == MARK_ATTR) && (w(i) == "className" || w(i) == "class") && i + 2 < n &&
+          t[i + 1].kind == TokKind.PUNCT && text[t[i + 1].start] == '=' && t[i + 2].kind == TokKind.PUNCT && text[t[i + 2].start] == '{') {
+        val open = t[i + 2].start
+        val close = codeClose(text, open, minOf(text.length, open + EXPRESSION_MAX))
+        expressionClasses(text, open + 1, close, out)
+        markup = true
       }
       val override = overrides[i]
       if (override != null) {

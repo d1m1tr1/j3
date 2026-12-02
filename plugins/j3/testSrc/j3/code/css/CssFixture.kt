@@ -95,7 +95,7 @@ internal val CSS_WEB: Map<String, String> = mapOf(
     }
   """.trimIndent() + "\n",
 
-  "src/Card.module.css" to ".badge {\n  color: red;\n}\n",
+  "src/Card.module.css" to ".badge {\n  color: red;\n}\n\n.badge-dot {\n  width: 4px;\n}\n",
 
   "src/App.tsx" to """
     import styles from './Card.module.css'
@@ -122,6 +122,47 @@ internal val CSS_WEB: Map<String, String> = mapOf(
       <script>const card = "class='card'"</script>
     </body>
     </html>
+  """.trimIndent() + "\n",
+
+  // N13: a component's own `<style>` (scoped in Vue, always in Svelte), bound classes, class helpers and template literals.
+  "src/Panel.vue" to """
+    <template>
+      <div class="panel" :class="{ open: isOpen, 'is-wide': wide }">
+        <span :class="['panel-title', big ? 'large' : 'small']">t</span>
+        <b class="card">x</b>
+      </div>
+    </template>
+    <script>
+    export default { data: () => ({ isOpen: true, wide: false, big: true }) }
+    </script>
+    <style scoped>
+    .panel { padding: 4px; }
+    .open { color: red; }
+    .panel-title { font-weight: bold; }
+    </style>
+    <style lang="scss">
+    ${D}pad: 2px;
+    .is-wide { margin: ${D}pad; }
+    .large { font-size: 2em; }
+    </style>
+  """.trimIndent() + "\n",
+
+  "src/Other.vue" to "<template>\n  <p class=\"panel\">x</p>\n</template>\n",
+
+  "src/Badge.svelte" to "<span class=\"badge-dot\">.</span>\n<style>\n  .badge-dot { width: 4px; }\n</style>\n",
+
+  "src/List.tsx" to """
+    import cx from 'classnames'
+    import styles from './Card.module.css'
+
+    export function List({ on }: { on: boolean }) {
+      return (
+        <ul className={cx('card', { active: on })}>
+          <li className={`title ${D}{on ? 'dark' : ''}`}>{styles.badgeDot}</li>
+          <li className={t('ghost')} />
+        </ul>
+      )
+    }
   """.trimIndent() + "\n",
 
   "src/Widget.vue" to """

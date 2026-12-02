@@ -25,6 +25,8 @@ class CssClicksTest {
   private val app = "src/App.tsx"
   private val html = "public/index.html"
   private val vue = "src/Widget.vue"
+  private val panel = "src/Panel.vue"
+  private val list = "src/List.tsx"
   private val d = "$"
 
   private val table = listOf(
@@ -79,6 +81,24 @@ class CssClicksTest {
     Click(html, "<!-- <p class=\"dark\"> -->", "dark", N),
     Click(html, "const card = ", "card", N),
     Click(vue, "class=\"box\"", "box", E(less, ".box {")),
+    // N13: a component's own styles, bound classes, class helpers, template literals, a CSS module's camelCase
+    Click(panel, "class=\"panel\"", "panel", E(panel, ".panel { padding")),
+    Click(panel, "{ open: isOpen", "open", E(panel, ".open {")),
+    Click(panel, "'is-wide': wide", "is-wide", E(panel, ".is-wide {")),
+    Click(panel, "['panel-title'", "panel-title", E(panel, ".panel-title {")),
+    Click(panel, "? 'large'", "large", E(panel, ".large {")),
+    Click(panel, ": 'small'", "small", N),
+    Click(panel, "{ open: isOpen", "isOpen", N),
+    Click(panel, "class=\"card\"", "card", C(5, base)),
+    Click(panel, "margin: ${d}pad", "${d}pad", E(panel, "${d}pad: 2px;")),
+    Click("src/Other.vue", "class=\"panel\"", "panel", N),
+    Click("src/Badge.svelte", "class=\"badge-dot\"", "badge-dot", E("src/Badge.svelte", ".badge-dot {")),
+    Click(list, "cx('card'", "card", C(5, base)),
+    Click(list, "{ active: on }", "active", E(base, ".card.active {")),
+    Click(list, "`title ", "title", E(base, "#main > .card .title {")),
+    Click(list, "'dark'", "dark", E(base, ".dark {")),
+    Click(list, "t('ghost')", "ghost", N),
+    Click(list, "styles.badgeDot", "badgeDot", E(module, ".badge-dot {")),
   )
 
   private val parserOf = { path: String -> parserFor(path) }
@@ -113,12 +133,15 @@ class CssClicksTest {
     U(theme, "width: ${d}size", "${d}size", 1, 0),
     U(less, "solid @accent", "@accent", 2, 0),
     U(less, ".bordered();", "bordered", 1, 0),
-    U(app, "className=\"card active\"", "active", 1, 0),
+    U(app, "className=\"card active\"", "active", 2, 0),
     U(app, "id=\"main\"", "main", 2, 0),
     U(app, "styles.badge", "badge", 1, 0),
     U(app, "\"button__icon title\"", "button__icon", 1, 0),
     U(html, "\"button button--primary\"", "button", 1, 0),
     U(vue, "class=\"box\"", "box", 1, 0),
+    U(panel, "class=\"panel\"", "panel", 1, 0),
+    U(panel, "{ open: isOpen", "open", 1, 0),
+    U(panel, "'is-wide': wide", "is-wide", 1, 0),
   )
 
   @Test

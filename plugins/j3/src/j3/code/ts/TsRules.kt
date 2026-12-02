@@ -275,7 +275,11 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   /** A name of a module as one writes `module.name`: what it exports, or a member of what it exports whole (`module.exports = x`). */
   private fun ofModule(module: Place, name: String): List<Found> {
     // A CSS module (`import styles from './x.module.css'`): `styles.name` is that stylesheet's class.
-    if (module.symbols.lang == Lang.CSS) return CssRules.moduleClass(module.view, module.path, module.symbols, name).map { Found(module.view, module.path, module.symbols, it.decl) }
+    if (module.symbols.lang == Lang.CSS) {
+      val classes = CssRules.moduleClass(module.view, module.path, module.symbols, name)
+      if (!classes.certain) lost = true
+      return classes.targets.map { Found(module.view, module.path, module.symbols, it.decl) }
+    }
     val direct = exports(module, name)
     if (direct.isNotEmpty()) return direct
     val out = ArrayList<Found>()

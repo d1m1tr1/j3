@@ -124,7 +124,7 @@ private fun textOf(decl: Decl, lang: Lang): String {
  */
 fun outline(symbols: FileSymbols): List<OutlineRow> {
   // A stylesheet's structure is its rule sets, at-rules and variables as written, each at the depth its parser gave it.
-  if (symbols.lang == Lang.CSS) {
+  if (symbols.lang == Lang.CSS || symbols.lang == Lang.HTML) {
     return symbols.headings.sortedBy { it.start }.map {
       OutlineRow(it.name, it.kind, it.labels?.toIntOrNull()?.coerceIn(0, 32) ?: 0, it.line, it.type ?: kindWord(it.kind), it.name, it.start)
     }

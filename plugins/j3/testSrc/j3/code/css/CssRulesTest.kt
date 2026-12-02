@@ -96,4 +96,14 @@ class CssRulesTest {
     assertTrue(click(files, "a.css", "animation-name: linear", "linear") is Resolution.Exact, "animation-name names a keyframes, whatever its word")
     assertTrue(click(files, "a.tsx", "{ active }", "active") is Resolution.Exact, "braces in a JSX string are letters")
   }
+
+  @Test
+  fun `a CSS module's camelCase name finds the kebab class unless the config says otherwise`() {
+    val base = mapOf("x.module.css" to ".card-title {}\n", "a.ts" to "import s from './x.module.css'\ns.cardTitle\n")
+    assertTrue(click(base, "a.ts", "s.cardTitle", "cardTitle") is Resolution.Exact, "no config: camelCase as the bundlers offer it")
+    val asIs = base + ("vite.config.ts" to "export default { css: { modules: { localsConvention: 'asIs' } } }\n")
+    assertTrue(click(asIs, "a.ts", "s.cardTitle", "cardTitle") !is Resolution.Exact, "the names as they are written")
+    val unread = base + ("vite.config.ts" to "const convention = pick()\nexport default { css: { modules: { localsConvention: convention } } }\n")
+    assertTrue(click(unread, "a.ts", "s.cardTitle", "cardTitle") is Resolution.Candidates, "a config not read as data: a list, not a guess")
+  }
 }
