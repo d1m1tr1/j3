@@ -255,6 +255,7 @@ internal class DevCommands : ProjectActivity {
           }
           "files" -> files(project)
           "hover" -> hover(project)
+          "changes-empty" -> changesEmpty(project)
           "pdf-quote" -> pdfQuote(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
@@ -2280,6 +2281,33 @@ internal class DevCommands : ProjectActivity {
       withContext(Dispatchers.IO) { temp.toFile().deleteRecursively() }
       LOG.info("j3 dev clone-clean: temp removed=${!Files.exists(temp)} j3-projects exists=${Files.exists(j3.projects.cloneRoot())}")
     }
+  }
+
+  /**
+   * An empty Changes (P15E.2, board `FilesStates`, 4): a Replay thread on the dev repository that changed nothing, its
+   * Changes window shown in Since start and in Uncommitted. The line says the note of each; the window is drawn to
+   * `dev-frame-changes-empty.png` in Since start.
+   */
+  private suspend fun changesEmpty(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    delay(3000)
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+    }
+    val since = withContext(Dispatchers.EDT) { tab?.describe()?.substringAfter("note=")?.substringBefore(" viewed=") }
+    frame(project, "changes-empty", quiet = true, logs = false)
+    project.service<j3.ui.panel.ThreadPanelController>().right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
+    val uncommitted = withContext(Dispatchers.EDT) { tab?.describe()?.substringAfter("note=")?.substringBefore(" viewed=") }
+    LOG.info("j3 dev changes-empty: since-start='$since' uncommitted='$uncommitted' picture=dev-frame-changes-empty.png")
   }
 
   /**
