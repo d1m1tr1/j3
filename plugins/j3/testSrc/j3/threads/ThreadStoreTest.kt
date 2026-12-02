@@ -422,6 +422,19 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `the pull request of a thread's branch is kept on disk, with whether gh was asked, and is no update of the thread`() = withTempHome {
+    val store = ThreadStore()
+    val created = store.create("/x", "replay", null, "T")
+    val ref = j3.pulls.PullRef(45, j3.pulls.PullState.OPEN, true, "https://github.com/o/n/pull/45", 7)
+    store.setPull(created.id, ref)
+    assertEquals(ref, ThreadStore().get(created.id)!!.pull)
+    assertFalse(ThreadStore().get(created.id)!!.pullAsked)
+    store.setPull(created.id, null, asked = true)
+    assertEquals(null to true, ThreadStore().get(created.id)!!.let { it.pull to it.pullAsked })
+    assertEquals(created.updatedAt, store.get(created.id)!!.updatedAt)
+  }
+
+  @Test
   fun `archiving is kept on disk, decided at the write, and deletes nothing`() = withTempHome {
     val store = ThreadStore()
     val settled = store.create("/x", "replay", null, "Settled")

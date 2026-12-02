@@ -92,6 +92,10 @@ internal class ChangesTabActions(
   val dismissGenerated: (threadId: String) -> Unit = {},
   /** Marks a file of a thread as viewed, or takes the mark back. */
   val setViewed: (threadId: String, path: String, viewed: Boolean) -> Unit = { _, _, _ -> },
+  /** `Push & create PR…` of the Pull request block: the sheet of [threadId] with the files the list shows ([selection]). */
+  val ship: (threadId: String, selection: j3.git.CommitSelection) -> Unit = { _, _ -> },
+  /** The list shows these files for [threadId] now: what `Commit & PR` of the thread bar commits. */
+  val selectionShown: (threadId: String, selection: j3.git.CommitSelection) -> Unit = { _, _ -> },
 )
 
 /** The line under the commit area about a thread's push, and the buttons that go with it: label to what it does. */
@@ -506,6 +510,60 @@ internal class ChangesTab(
     "${mergeButton.text} ${if (mergeButton.isEnabled) "on" else "off"} '${mergeButton.toolTipText}' note='${mergeNote.text}'" +
     "${if (mergeStop.isVisible) " [Stop]" else ""}${if (settleLink.isVisible) " [${settleLink.text}]" else ""} more='${mergeMoreAction.templatePresentation.text}'"
 
+  /** The Pull request block (boards `Review` and `Pulls` 4): its head with the chip and the base, then `Push & create PR…`, or `Open in browser` and when it was read. */
+  private val pullChip = JBLabel().apply { font = JBUI.Fonts.smallFont() }
+  private val pullLine = JBLabel().apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }
+  private val pullButton = j3.ui.diff.OutlineButton(j3.pulls.PUSH_AND_CREATE, main = true).apply {
+    border = JBUI.Borders.empty(4, 12)
+    toolTipText = "Push the branch and open a pull request"
+    addActionListener { thread?.threadId?.let { id -> actions.ship(id, selection) } }
+  }
+  private var shownPullUrl: String? = null
+  private val pullOpen = com.intellij.ui.components.ActionLink("Open in browser") { shownPullUrl?.takeIf { it.startsWith("https://github.com/") }?.let { actions.browse(it) } }
+  private val pullRead = JBLabel().apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }
+  private val pullArea = JPanel(VerticalLayout(JBUI.scale(8))).apply {
+    isOpaque = false
+    add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+      isOpaque = false
+      add(JBLabel("Pull request").apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }, BorderLayout.WEST)
+      add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(6), 0)).apply { isOpaque = false; add(pullChip); add(pullLine) }, BorderLayout.EAST)
+    })
+    add(JPanel(BorderLayout()).apply {
+      isOpaque = false
+      add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(pullButton); add(pullOpen) }, BorderLayout.WEST)
+      add(pullRead, BorderLayout.EAST)
+    })
+    isVisible = false
+  }
+
+  /** Draws the Pull request block of [now]'s thread, from what is known of its branch's pull request; nothing for a thread without a branch. In memory only. */
+  private fun showPull(now: ThreadPanelState?) {
+    val thread = now?.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it) }
+    val branch = thread?.branch
+    pullArea.isVisible = thread != null && branch != null && now.scratch != true
+    if (!pullArea.isVisible || thread == null) return
+    val block = j3.pulls.pullBlock(thread.pull, thread.pullAsked, thread.baseBranch ?: "main", System.currentTimeMillis())
+    pullChip.text = block.chip.orEmpty()
+    pullChip.isVisible = block.chip != null
+    pullChip.foreground = when (block.tone) {
+      j3.pulls.PullTone.OPEN -> J3Colors.green
+      j3.pulls.PullTone.MERGED -> com.intellij.ui.JBColor(0x6B3FC0, 0xC7B0FA)
+      j3.pulls.PullTone.CLOSED -> J3Colors.red
+      else -> J3Colors.dim
+    }
+    pullLine.text = block.line
+    pullButton.isVisible = block.button != null
+    shownPullUrl = block.openUrl
+    pullOpen.isVisible = block.openUrl != null && block.button == null
+    pullRead.text = block.readLine.orEmpty()
+    pullRead.isVisible = block.readLine != null && block.button == null
+    actions.selectionShown(thread.id, selection)
+  }
+
+  /** The Pull request block, for whoever checks the window without looking at it. */
+  fun describePull(): String = if (!pullArea.isVisible) "hidden" else
+    "chip='${if (pullChip.isVisible) pullChip.text else ""}' line='${pullLine.text}' button=${if (pullButton.isVisible) pullButton.text else "none"} open=${pullOpen.isVisible} read='${pullRead.text}'"
+
   private val pushText = plainText()
   private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> shownAsking?.let { shown -> actions.confirmPush(id, shown) } } } }
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
@@ -542,6 +600,7 @@ internal class ChangesTab(
       border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(10, 12))
       add(commitArea)
       add(mergeArea)
+      add(pullArea)
       add(status)
       add(pushText)
       add(pushButtons.apply {
@@ -868,6 +927,7 @@ internal class ChangesTab(
 
   private fun render(thread: ThreadPanelState?, busy: Boolean) {
     renderAll(thread, busy)
+    showPull(thread)
     // While the documents of a turn are listed alone there is no Commit: it would take files that are not listed.
     if (!commitShown(filter)) {
       selection = j3.git.CommitSelection(emptyList(), emptyList(), null)

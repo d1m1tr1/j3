@@ -140,6 +140,8 @@ data class J3Thread(
   val archivedAt: Long? = null,
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
+  /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */
+  val pullAsked: Boolean = false,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

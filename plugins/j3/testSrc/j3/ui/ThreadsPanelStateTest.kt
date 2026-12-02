@@ -88,6 +88,9 @@ class ThreadsPanelStateTest {
     assertEquals("#41 merged" to j3.pulls.PullTone.MERGED, rows.getValue("A").pull to rows.getValue("A").pullTone)
     assertEquals("#44 open" to j3.pulls.PullTone.OPEN, rows.getValue("B").pull to rows.getValue("B").pullTone)
     assertEquals(null, rows.getValue("C").pull)
+    // gh was asked for C's branch and named none: `no PR`, dim.
+    val asked = threadsPanelState(listOf(none.copy(pullAsked = true)), now).groups.flatMap { it.rows }.single()
+    assertEquals("no PR" to null, asked.pull to asked.pullTone)
   }
 
   @Test

@@ -26,6 +26,8 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
         askPush = { id, root -> controller.askPush(id, root) }, confirmPush = { id, shown -> controller.confirmPush(id, shown) }, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
         setViewed = controller::setViewed,
+        ship = { id, selection -> project.service<j3.ui.right.ShipController>().open(id, selection) },
+        selectionShown = { id, selection -> project.service<j3.ui.right.ShipController>().shown(id, selection) },
         openDiff = controller::openDiffTab,
         generate = { id, selection, root -> controller.generate(id, selection, root) }, useGenerated = controller::useGenerated, fillGenerated = { id, root, paths -> controller.fillGenerated(id, root, paths) },
         reviewButton = { id, files, words, scope -> controller.reviewButton(id, files, words, scope) }, review = { id, scope, base, files, words -> controller.review(id, scope, base, files, words) }, dismissGenerated = controller::dismissGenerated,

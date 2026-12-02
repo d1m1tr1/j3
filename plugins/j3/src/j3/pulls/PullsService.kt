@@ -92,7 +92,7 @@ class PullsService(@Suppress("unused") private val project: Project, private val
         // Left, hidden, or asked for the project less than a minute ago: gh is not asked.
         if (!pullsStillWanted(ask, wanted, visible) || !pullsDue(asked[folder], at)) return@withLock
         asked[folder] = at
-        val slug = j3.git.originSlug(folder)
+        val slug = slugOf(folder)
         // Asked again after git: the window may have been hidden or left while git waited.
         if (!pullsStillWanted(ask, wanted, visible)) return@withLock
         val result = slug?.let { runner.list(folder, it, ask.mine) }
@@ -116,6 +116,23 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     _view.value = view
     shownCount.value++
   }
+
+  /** The `gh` j3 runs now: the user's own, or in a dev home this run's stand-in or none ([pullsGhPath]). */
+  internal val gh: GhRunner get() = runner
+
+  /**
+   * The repository on github.com of the project [folder]: `origin`'s; in a dev home the one named in
+   * `<j3 home>/fake-gh/slug` when there is that file ([shipSlug]), for a dev run that pushes to a local bare
+   * repository. Outside a dev home that file is never read. Runs git: not for the UI thread.
+   */
+  fun slugOf(folder: String): String? = shipSlug(devHome, readDev = {
+    try {
+      j3.J3Paths.home().resolve("fake-gh").resolve(DEV_SLUG_FILE).toFile().takeIf { it.isFile && it.length() < 400 }?.readText()
+    }
+    catch (_: java.io.IOException) {
+      null
+    }
+  }) { j3.git.originSlug(folder) }
 
   /**
    * For a dev run only: `gh` is the program [gh] (a stand-in in the dev home), found on a `PATH` of its folder alone,

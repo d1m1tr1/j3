@@ -89,6 +89,7 @@ import org.jetbrains.jewel.ui.component.Text
 fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = j3.ui.j3ComposePanel {
   val tab = remember {
     ThreadTabActions(
+      ship = { project.service<j3.ui.right.ShipController>().openFromBar(threadId) },
       // A script runs in a new terminal of the thread, named after it.
       runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().runScript(threadId, script.name, script.command) },
       addQuickAction = { addQuickAction(project, model) },

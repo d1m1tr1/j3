@@ -500,11 +500,11 @@ open class ThreadStore(
    * Notes the pull request of the thread's branch as `gh` said it ([pull]). Like a pin, it is about what the list
    * shows, not a change to the thread: not its last update. Nothing is written when it is as it was.
    */
-  fun setPull(id: String, pull: j3.pulls.PullRef?) {
+  fun setPull(id: String, pull: j3.pulls.PullRef?, asked: Boolean? = null) {
     settled(id) {
       val current = threads[id] ?: return
-      if (current.pull == pull) return
-      val changed = current.copy(pull = pull)
+      val changed = current.copy(pull = pull, pullAsked = asked ?: current.pullAsked)
+      if (changed == current) return
       write(changed)
       threads[id] = changed
     }

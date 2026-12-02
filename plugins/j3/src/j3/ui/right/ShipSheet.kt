@@ -1,0 +1,380 @@
+package j3.ui.right
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
+import j3.git.PushPlan
+import j3.git.PushResult
+import j3.pulls.GhProblem
+import j3.pulls.GhResult
+import j3.pulls.PullRef
+import j3.pulls.PullState
+import j3.pulls.PullsService
+import j3.pulls.ShipEnd
+import j3.pulls.ShipPlan
+import j3.pulls.ShipSheet
+import j3.pulls.ShipStep
+import j3.pulls.StepEnd
+import j3.ui.J3Palette
+import j3.ui.Shade
+import j3.ui.shadeColor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.ui.component.Checkbox
+import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.TextArea
+import org.jetbrains.jewel.ui.component.TextField
+
+/*
+ * The sheet behind `Commit & PR` and `Push & create PR…` (board `Ship` 1–3): everything it will do, before it does
+ * it; then each step as it runs; and when it stopped half-way, what was done and only the step that is left. One
+ * press of the button, whose words name every step, does them; nothing is pushed or created without it.
+ */
+
+/** What the sheet needs of a thread at the press: its folder and branch, the files to commit and the message. */
+internal data class ShipFacts(
+  val threadId: String, val threadTitle: String, val workDir: String, val branch: String, val base: String, val baseCommit: String?,
+  val selection: j3.git.CommitSelection, val message: String, val push: PushPlan, val slug: String?, val pull: PullRef?,
+)
+
+/** Where the sheet of a thread stands. */
+internal sealed interface ShipView {
+  data object Reading : ShipView
+  data class Ready(val facts: ShipFacts, val plan: ShipPlan, val sheet: ShipSheet) : ShipView
+  data class Running(val facts: ShipFacts, val steps: List<ShipStep>, val done: List<ShipStep>, val commit: String?, val button: String) : ShipView
+  data class Ended(val facts: ShipFacts, val end: ShipEnd, val problem: GhProblem?, val title: String, val body: String, val draft: Boolean) : ShipView
+}
+
+/** The sheet of each thread and its runs: reads off the UI thread, one run at a time per thread. */
+@Service(Service.Level.PROJECT)
+internal class ShipController(private val project: Project, private val scope: CoroutineScope) {
+  private val _views = MutableStateFlow<Map<String, ShipView>>(emptyMap())
+  val views: StateFlow<Map<String, ShipView>> = _views
+  private val store get() = j3.sessions.ThreadSessions.getInstance().store
+  private val pulls get() = project.service<PullsService>()
+
+  /** How many runs started: what a dev run checks a second press against. */
+  val starts = java.util.concurrent.atomic.AtomicInteger()
+
+  /** The files the Changes list showed last for each thread: what `Commit & PR` of the thread bar commits. */
+  private val shownSelections = java.util.concurrent.ConcurrentHashMap<String, j3.git.CommitSelection>()
+
+  fun shown(threadId: String, selection: j3.git.CommitSelection) {
+    shownSelections[threadId] = selection
+  }
+
+  /** `Commit & PR` of the thread bar: the sheet, with what the Changes list shows for the thread; nothing to commit when it shows nothing. */
+  fun openFromBar(threadId: String) = open(threadId, shownSelections[threadId] ?: j3.git.CommitSelection(emptyList(), emptyList(), null))
+
+  private fun put(threadId: String, view: ShipView?) {
+    _views.value = if (view == null) _views.value - threadId else _views.value + (threadId to view)
+  }
+
+  /**
+   * A press of `Commit & PR` or `Push & create PR…` for [threadId], with the files the Changes list shows
+   * ([selection]): the sheet opens and says what it will do. `gh` is asked for the branch's pull request now, as
+   * this is a press. Nothing else runs.
+   */
+  fun open(threadId: String, selection: j3.git.CommitSelection, show: Boolean = true) {
+    if (_views.value[threadId] is ShipView.Running) {
+      if (show) ShipDialog(project, this, threadId).show()
+      return
+    }
+    put(threadId, ShipView.Reading)
+    if (show) ShipDialog(project, this, threadId).show()
+    scope.launch(Dispatchers.IO) {
+      val view = try { read(threadId, selection) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+      if (view == null) put(threadId, null) else put(threadId, view)
+    }
+  }
+
+  private fun read(threadId: String, selection: j3.git.CommitSelection): ShipView.Ready? {
+    val thread = store.get(threadId) ?: return null
+    val branch = thread.branch ?: return null
+    if (j3.threads.Scratch.isScratch(thread.projectPath)) return null
+    val workDir = thread.workDir
+    val base = thread.baseBranch ?: DEFAULT_BASE
+    val message = project.service<j3.ui.panel.ThreadPanelController>().right.commitDraftOf(threadId).message
+    val slug = pulls.slugOf(workDir)
+    var problem: GhProblem? = null
+    var pull = thread.pull
+    if (slug != null) when (val read = pulls.gh.ofBranch(workDir, slug, branch)) {
+      is GhResult.Done -> j3.pulls.parsePulls(read.output, slug)?.let { list ->
+        pull = j3.pulls.branchPull(list, branch, System.currentTimeMillis())
+        store.setPull(threadId, pull, asked = true)
+      }
+      is GhResult.Problem -> problem = read.problem
+    }
+    val push = j3.git.pushPlan(workDir, branch)
+    val ahead = runCatching { j3.git.readBranchState(workDir, thread.baseBranch, thread.baseCommit)?.ahead }.getOrNull()
+    val facts = ShipFacts(threadId, thread.title, workDir, branch, base, thread.baseCommit, selection, message, push, slug, pull)
+    val plan = j3.pulls.shipPlan(selection.paths.size, message, ahead, pushed(workDir, branch), pull, problem, slug, push)
+    return ShipView.Ready(facts, plan, j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base, pull?.takeIf { it.state == PullState.OPEN }))
+  }
+
+  /** Whether the branch's head is where `origin` has it: nothing to push then. */
+  private fun pushed(workDir: String, branch: String): Boolean = try {
+    val head = j3.git.runGit(workDir, "rev-parse", "--verify", "-q", "HEAD")
+    val remote = j3.git.runGit(workDir, "rev-parse", "--verify", "-q", "refs/remotes/origin/$branch")
+    head.ok && remote.ok && head.output.isNotEmpty() && head.output == remote.output
+  }
+  catch (_: Exception) {
+    false
+  }
+
+  /**
+   * The press of the sheet's button for [threadId]: its [steps] run in order, the pull request made with [title],
+   * [body] and [draft]. While a run of the thread goes, another press starts nothing.
+   */
+  fun run(threadId: String, facts: ShipFacts, steps: List<ShipStep>, button: String, title: String, body: String, draft: Boolean) {
+    synchronized(this) {
+      if (_views.value[threadId] is ShipView.Running) return
+      put(threadId, ShipView.Running(facts, steps, emptyList(), null, button))
+    }
+    starts.incrementAndGet()
+    scope.launch(Dispatchers.IO) {
+      var commit: String? = null
+      var problem: GhProblem? = null
+      val end = j3.pulls.runShip(steps, { step ->
+        when (step) {
+          ShipStep.COMMIT -> when (val made = j3.git.commitFiles(facts.workDir, facts.selection, facts.message, amend = false, base = facts.baseCommit)) {
+            is j3.git.CommitResult.Done -> {
+              commit = made.id
+              // The message went into the commit: the box is emptied, as after a press of Commit.
+              project.service<j3.ui.panel.ThreadPanelController>().right.draftCommit(threadId, CommitDraft())
+              StepEnd.Done(commit = made.id)
+            }
+            is j3.git.CommitResult.Refused -> StepEnd.Failed(j3.git.shownLine(made.reason))
+          }
+          ShipStep.PUSH -> {
+            val plan = j3.git.pushPlan(facts.workDir, facts.branch)
+            if (plan !is PushPlan.Ready) StepEnd.Failed((plan as PushPlan.Refused).reason)
+            // The address the sheet showed, and no other.
+            else if (facts.push is PushPlan.Ready && plan.address != facts.push.address) StepEnd.Failed("The address of origin changed since the sheet was shown. Nothing was pushed.")
+            else when (val pushed = j3.git.pushBranch(facts.workDir, facts.branch, plan.address)) {
+              PushResult.Done -> StepEnd.Done()
+              is PushResult.Refused -> StepEnd.Failed(pushed.reason)
+            }
+          }
+          ShipStep.CREATE -> {
+            val slug = facts.slug
+            if (slug == null) StepEnd.Failed(j3.pulls.ghSentence(GhProblem.NotThisRepository))
+            else when (val made = pulls.gh.create(facts.workDir, slug, facts.branch, facts.base, title, draft, body)) {
+              is GhResult.Done -> {
+                val number = j3.pulls.createdNumber(made.output, slug)
+                if (number != null) store.setPull(threadId, PullRef(number, PullState.OPEN, draft, "https://github.com/$slug/pull/$number", System.currentTimeMillis()), asked = true)
+                StepEnd.Done(number = number)
+              }
+              is GhResult.Problem -> {
+                problem = made.problem
+                StepEnd.Failed(j3.pulls.ghSentence(made.problem))
+              }
+            }
+          }
+        }
+      }) { done -> put(threadId, ShipView.Running(facts, steps, done, commit, button)) }
+      put(threadId, ShipView.Ended(facts, end, problem, title, body, draft))
+      project.service<j3.ui.panel.ThreadPanelController>().refresh()
+    }
+  }
+
+  /** The sheet was closed: a run that goes on is kept; anything else of the thread is let go. */
+  fun closed(threadId: String) {
+    if (_views.value[threadId] !is ShipView.Running) put(threadId, null)
+  }
+
+  /** `gh auth login` in a terminal of the project, shown; in a dev run the stand-in, by its full path, and with none nothing. */
+  fun signIn(folder: String) {
+    val dev = pulls.devGh
+    if (dev == null && pulls.inDevHome) return
+    val command = if (dev != null) "'" + dev.toString().replace("'", "'\\''") + "' auth login" else "gh auth login"
+    project.service<j3.ui.panel.ThreadTerminals>().openIn(j3.ui.windows.projectOwner(folder), folder, "gh auth login") { entry ->
+      if (entry == null) return@openIn
+      com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.show()
+      entry.widget.widget.sendCommandToExecute(command)
+    }
+  }
+
+  private companion object {
+    /** The base of a thread whose base branch was not chosen: what a pull request goes into. */
+    const val DEFAULT_BASE = "main"
+  }
+}
+
+/** The sheet as a dialog of its own: no buttons of the platform's, only the board's. */
+internal class ShipDialog(project: Project, private val ship: ShipController, private val threadId: String) : DialogWrapper(project, false) {
+  init {
+    title = "Commit & PR"
+    isModal = false
+    init()
+  }
+
+  override fun createCenterPanel(): javax.swing.JComponent = j3.ui.j3ComposePanel {
+    val views by ship.views.collectAsState()
+    Box(Modifier.width(560.dp)) { ShipSheetView(views[threadId], ShipSheetActions(
+      close = { close(CANCEL_EXIT_CODE) },
+      run = { facts, steps, button, title, body, draft -> ship.run(threadId, facts, steps, button, title, body, draft) },
+      signIn = { folder -> ship.signIn(folder) },
+    )) }
+  }.apply { preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(580), com.intellij.util.ui.JBUI.scale(380)) }
+
+  override fun createActions(): Array<javax.swing.Action> = emptyArray()
+  override fun createSouthPanel(): javax.swing.JComponent? = null
+
+  override fun dispose() {
+    ship.closed(threadId)
+    super.dispose()
+  }
+}
+
+/** What the sheet's buttons do. */
+internal class ShipSheetActions(
+  val close: () -> Unit = {},
+  val run: (facts: ShipFacts, steps: List<ShipStep>, button: String, title: String, body: String, draft: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+  val signIn: (folder: String) -> Unit = {},
+)
+
+private val EDGE = Shade(0xB4B8C4, 0x4E5157)
+private val BLUE = Shade(0x3574F0, 0x3574F0)
+
+/** The sheet's content, for each of its states (board `Ship` 1–3). */
+@Composable
+internal fun ShipSheetView(view: ShipView?, actions: ShipSheetActions) {
+  val dim = JewelTheme.globalColors.text.info
+  Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    when (view) {
+      null, ShipView.Reading -> Text("Reading the branch…", color = dim)
+      is ShipView.Ready -> Ready(view, actions)
+      is ShipView.Running -> {
+        for ((done, words) in j3.pulls.shipProgress(view.steps, view.done, view.commit, view.facts.branch)) Step(done, words)
+        Row(Modifier.fillMaxWidth()) { Box(Modifier.weight(1f)); Button(view.button, primary = true, enabled = false) {} }
+      }
+      is ShipView.Ended -> Ended(view, actions)
+    }
+  }
+}
+
+@Composable
+private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
+  val sheet = view.sheet
+  val title = remember(view) { TextFieldState(sheet.title) }
+  val body = remember(view) { TextFieldState(sheet.body) }
+  var draft by remember(view) { mutableStateOf(true) }
+  Text(sheet.heading, fontWeight = FontWeight.SemiBold)
+  sheet.commitLine?.let { Line("Commit", it) }
+  sheet.pushLine?.let { Line("Push", it) }
+  sheet.pullLine?.let { Line("Pull request", it) }
+  if (ShipStep.CREATE in view.plan.steps || (view.plan.refusal != null && "create" in sheet.button.lowercase())) {
+    Field("Title") { TextField(title, Modifier.fillMaxWidth()) }
+    Field("Description") { TextArea(body, Modifier.fillMaxWidth().heightIn(min = 54.dp)) }
+  }
+  sheet.refusal?.let { Text(it, color = shadeColor(J3Palette.red)) }
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (ShipStep.CREATE in view.plan.steps) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Checkbox(draft, { draft = it })
+      Text("Draft", modifier = Modifier.clickable { draft = !draft })
+    }
+    Box(Modifier.weight(1f))
+    Button("Cancel", primary = false, enabled = true, onClick = actions.close)
+    val text = title.text.toString().trim()
+    val ready = sheet.refusal == null && (ShipStep.CREATE !in view.plan.steps || text.isNotEmpty())
+    Button(sheet.button, primary = true, enabled = ready) {
+      actions.run(view.facts, view.plan.steps, sheet.button, text, body.text.toString(), draft)
+    }
+  }
+}
+
+@Composable
+private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
+  val end = view.end
+  val done = end.copy(failed = null, reason = null).sentence(view.facts.branch).takeIf { end.done.isNotEmpty() }
+  val failed = end.failed?.let { j3.pulls.shipEnded(emptyList(), it, end.reason, null, null) }
+  Text(buildString {
+    if (done != null) append(done)
+  }.ifEmpty { if (failed == null) end.sentence(view.facts.branch) else "" })
+  failed?.let { Text(it, color = shadeColor(J3Palette.red)) }
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (view.problem == GhProblem.NotSignedIn) Button("Sign in in terminal", primary = false, enabled = true) { actions.signIn(view.facts.workDir) }
+    Box(Modifier.weight(1f))
+    Button("Close", primary = false, enabled = true, onClick = actions.close)
+    if (end.left.isNotEmpty()) {
+      val button = j3.pulls.shipButton(end.left)
+      // Only the step that is left, with what was written for the pull request.
+      Button(button, primary = true, enabled = true) { actions.run(view.facts, end.left, button, view.title, view.body, view.draft) }
+    }
+  }
+}
+
+@Composable
+private fun Line(label: String, value: String) {
+  Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Text(label, color = JewelTheme.globalColors.text.info, modifier = Modifier.width(92.dp))
+    Text(value, modifier = Modifier.weight(1f), fontFamily = if (label == "Push") null else null)
+  }
+}
+
+@Composable
+private fun Field(label: String, content: @Composable () -> Unit) {
+  Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Text(label, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+    content()
+  }
+}
+
+@Composable
+private fun Step(done: Boolean?, words: String) {
+  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(if (done == true) "✓" else "…", color = if (done == true) shadeColor(J3Palette.green) else JewelTheme.globalColors.text.info, modifier = Modifier.width(14.dp))
+    Text(words, fontFamily = null)
+  }
+}
+
+@Composable
+private fun Button(text: String, primary: Boolean, enabled: Boolean, onClick: () -> Unit) {
+  val shape = RoundedCornerShape(6.dp)
+  val ground = if (primary) shadeColor(BLUE) else androidx.compose.ui.graphics.Color.Transparent
+  Text(
+    text, color = if (primary) androidx.compose.ui.graphics.Color.White else JewelTheme.globalColors.text.normal, maxLines = 1,
+    modifier = Modifier.semantics { role = Role.Button }.then(if (!enabled) Modifier.padding(0.dp) else Modifier)
+      .background(ground.copy(alpha = if (enabled) 1f else 0.45f), shape).border(1.dp, if (primary) ground.copy(alpha = if (enabled) 1f else 0.45f) else shadeColor(EDGE), shape)
+      .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 10.dp, vertical = 3.dp),
+  )
+}
+
+@Suppress("unused")
+private val MONO = FontFamily.Monospace

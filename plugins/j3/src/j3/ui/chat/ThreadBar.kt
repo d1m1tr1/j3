@@ -2,6 +2,8 @@ package j3.ui.chat
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -116,6 +118,8 @@ fun commandsFolder(projectPath: String, worktreePath: String?, inWorktree: Boole
 
 /** What the thread's tab can do outside the conversation. Each is the user's click. */
 class ThreadTabActions(
+  /** `Commit & PR`: the sheet that commits, pushes and creates a pull request, saying all of it before it does it. Null where there is none. */
+  val ship: (() -> Unit)? = null,
   /** Runs a script of `j3.json` in a terminal of the thread. */
   val runScript: (ProjectScript) -> Unit = {},
   /** Opens the dialog "Project commands", which creates and changes `j3.json`; null where there is none. */
@@ -221,11 +225,21 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
       }
     }
     val planning = state.permissionMode == PermissionMode.PLAN
-    if (planning || state.quick.scripts.isNotEmpty() || (state.quick.canAdd && actions.addQuickAction != null)) {
+    val ship = actions.ship?.takeIf { state.placeHasBranch }
+    if (planning || ship != null || state.quick.scripts.isNotEmpty() || (state.quick.canAdd && actions.addQuickAction != null)) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.align(Alignment.CenterVertically)) {
         for (script in state.quick.scripts) ScriptButton(script) { actions.runScript(script) }
         if (state.quick.canAdd && actions.addQuickAction != null) {
           IconBox("Add quick action: set up the project's commands", onClick = actions.addQuickAction) { ink -> plusGlyph(ink) }
+        }
+        // `Commit & PR` at the right of the quick actions, after a thin rule, as the board `Main` draws it.
+        if (ship != null) {
+          Box(Modifier.align(Alignment.CenterVertically).size(width = 1.dp, height = 18.dp).background(themeColor(ThemeKeys.LINE, J3Palette.line)))
+          Tooltip(tooltip = { Text("Commit, push and open a pull request") }) {
+            val shape = RoundedCornerShape(6.dp)
+            Text("Commit & PR", color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                 modifier = Modifier.clip(shape).background(Color(0xFF3574F0), shape).clickable(onClick = ship).padding(horizontal = 10.dp, vertical = 3.dp))
+          }
         }
         // The chip of plan mode, at the right end of the line, as the board `Plan` draws it: 12 px, 1 by 8 around, corners of 8.
         if (planning) {
