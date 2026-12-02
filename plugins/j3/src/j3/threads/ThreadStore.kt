@@ -220,6 +220,13 @@ open class ThreadStore(
   fun append(id: String, item: TranscriptItem) {
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
+      if (!readable(id)) {
+        // Its file cannot be read: the line goes onto its end as it is, and nothing is kept in memory that a later
+        // rewrite could put in the place of what is on the disk. Readers see it with the rest once the file reads.
+        unwritten.remove(id)?.takeIf { it.key != item.key }?.let { writeLine(id, it) }
+        writeLine(id, item)
+        return@synchronized
+      }
       val waiting = unwritten[id]
       if (id in stale) rewrite(id) else if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
       unwritten[id] = item
@@ -241,6 +248,18 @@ open class ThreadStore(
       check(id in threads) { "Thread $id does not exist." }
       // A thread whose folder is gone has nowhere to be written: nothing is said to be on the disk.
       if (!folder(id).isDirectory()) return false
+      if (!readable(id)) {
+        // As in [append]: on the disk, and not in memory, which does not hold the rest of the file.
+        try {
+          unwritten.remove(id)?.takeIf { it.key != item.key }?.let { writeLine(id, it) }
+          writeLine(id, item)
+        }
+        catch (_: java.io.IOException) {
+          tailChecked.remove(id)
+          return false
+        }
+        return@synchronized
+      }
       try {
         if (id in stale) rewrite(id) else unwritten[id]?.let { writeLine(id, it) }
         unwritten.remove(id)
@@ -478,6 +497,51 @@ open class ThreadStore(
   }
 
   /**
+   * Notes the pull request of the thread's branch as `gh` said it ([pull]). Like a pin, it is about what the list
+   * shows, not a change to the thread: not its last update. Nothing is written when it is as it was.
+   */
+  /** How many times each thread's pull request was written in this run: a refresh writes only while none came since it asked. */
+  private val pullGenerations = HashMap<String, Long>()
+
+  /** Where the pull request of [id] stands now: a refresh notes it before it asks gh ([setPullIf]). */
+  fun pullGeneration(id: String): Long = synchronized(pullGenerations) { pullGenerations[id] ?: 0 }
+
+  private fun nextPullGeneration(id: String) = synchronized(pullGenerations) { pullGenerations[id] = (pullGenerations[id] ?: 0) + 1 }
+
+  /**
+   * Writes [pull] as the thread's pull request only while no write of it came since [generation] was noted
+   * ([pullGeneration]), checked and written in one step: a refresh never writes over one a run stored meanwhile,
+   * whatever the clock says. True when it stands as asked.
+   */
+  fun setPullIf(id: String, generation: Long, pull: j3.pulls.PullRef?): Boolean {
+    var wrote = false
+    settled(id) {
+      val current = threads[id] ?: return false
+      if (pullGeneration(id) != generation) return false
+      val changed = current.copy(pull = pull)
+      if (changed == current) return true
+      write(changed)
+      threads[id] = changed
+      nextPullGeneration(id)
+      wrote = true
+    }
+    if (wrote) changed(id)
+    return true
+  }
+
+  fun setPull(id: String, pull: j3.pulls.PullRef?, asked: Boolean? = null) {
+    settled(id) {
+      val current = threads[id] ?: return
+      val changed = current.copy(pull = pull, pullAsked = asked ?: current.pullAsked)
+      if (changed == current) return
+      write(changed)
+      threads[id] = changed
+      nextPullGeneration(id)
+    }
+    changed(id)
+  }
+
+  /**
    * Archives the thread ([archive]) or restores it, decided on the thread as it is at the write ([archiveStep]): only
    * a settled thread is archived, and a restored one is Settled. Nothing of the thread is deleted. Returns the thread
    * when it was written as asked; null when it is gone or was left as it was.
@@ -592,6 +656,21 @@ open class ThreadStore(
     _changes.tryEmit(id)
   }
 
+  /**
+   * Whether the transcript of [id] is in memory or can be read into it now. Under [lock]. One that cannot be read is
+   * not put into memory as empty: what is on the disk would be written over with that.
+   */
+  private fun readable(id: String): Boolean {
+    if (id in transcripts) return true
+    return try {
+      loaded(id)
+      true
+    }
+    catch (_: java.io.IOException) {
+      false
+    }
+  }
+
   private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) { readTranscript(id).also { shown[id] = it.values.toList() } }
 
   private fun readTranscript(id: String): LinkedHashMap<String, TranscriptItem> {
@@ -621,15 +700,28 @@ open class ThreadStore(
     // A crash can leave the last line unfinished. Without a line break first, this item would be glued onto that
     // fragment and lost with it the next time the file is read.
     val repair = if (tailChecked.add(id) && endsWithoutLineBreak(file)) "\n" else ""
-    Files.writeString(file, repair + line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+    try {
+      Files.writeString(file, repair + line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+    }
+    catch (e: java.io.IOException) {
+      // Nothing, or part of a line, may have reached the file: its end is looked at again before the next line.
+      tailChecked.remove(id)
+      throw e
+    }
   }
 
   private fun endsWithoutLineBreak(file: Path): Boolean {
     if (!file.exists()) return false
-    java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
-      if (raf.length() == 0L) return false
-      raf.seek(raf.length() - 1)
-      return raf.read() != '\n'.code
+    return try {
+      java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
+        if (raf.length() == 0L) return false
+        raf.seek(raf.length() - 1)
+        raf.read() != '\n'.code
+      }
+    }
+    catch (_: java.io.IOException) {
+      // Its end cannot be read: a line break first is safe, as an empty line is passed over when the file is read.
+      true
     }
   }
 

@@ -409,4 +409,36 @@ class RemoteTest {
     assertEquals("the start (${start.take(8)})", readBranchState(work.toString(), "main~0", start)?.base)
     assertEquals("the start (${start.take(8)})", readBranchState(work.toString(), "j3/work^", start)?.base)
   }
+
+  @Test
+  fun `the repository on github dot com that origin pushes to, by owner and name`() = j3.withTempHome { home ->
+    val work = home.resolve("slug").also { java.nio.file.Files.createDirectories(it) }
+    git(work, "init", "-q", "-b", "main")
+    assertEquals(null, originSlug(work.toString(), local), "no origin")
+    git(work, "remote", "add", "origin", "git@github.com:you/sintick-platform.git")
+    assertEquals("you/sintick-platform", originSlug(work.toString(), local))
+    git(work, "remote", "set-url", "origin", "https://gitlab.com/you/sintick-platform.git")
+    assertEquals(null, originSlug(work.toString(), local), "another host")
+    git(work, "remote", "set-url", "origin", "https://user:secret@github.com/you/sintick-platform.git")
+    assertEquals(null, originSlug(work.toString(), local), "an address with a password is not used")
+    // Two places to push to: none of them is the one.
+    git(work, "remote", "set-url", "origin", "https://github.com/you/a.git")
+    git(work, "remote", "set-url", "--add", "--push", "origin", "https://github.com/you/a.git")
+    git(work, "remote", "set-url", "--add", "--push", "origin", "https://github.com/you/b.git")
+    assertEquals(null, originSlug(work.toString(), local))
+    assertEquals(null, originSlug(home.resolve("not-a-repo").toString(), local))
+  }
+
+  @Test
+  fun `the push plan looks at the repository with the environment it was given, as every other git of it`() = j3.withTempHome { home ->
+    val work = home.resolve("probe").also { java.nio.file.Files.createDirectories(it) }
+    git(work, "init", "-q", "-b", "main")
+    git(work, "commit", "-q", "--allow-empty", "-m", "first")
+    git(work, "remote", "add", "origin", home.resolve("bare.git").toString())
+    // A global configuration git cannot read, given only through the environment of the plan.
+    val broken = home.resolve("broken.gitconfig").also { java.nio.file.Files.writeString(it, "[broken\n") }
+    val plan = pushPlan(work.toString(), "main", local + ("GIT_CONFIG_GLOBAL" to broken.toString()))
+    assertEquals(PushPlan.Refused("$work is not a git repository."), plan)
+    assertTrue(pushPlan(work.toString(), "main", local) is PushPlan.Ready)
+  }
 }

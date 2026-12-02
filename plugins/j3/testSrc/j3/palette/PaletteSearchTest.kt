@@ -217,6 +217,13 @@ class PaletteSearchTest {
     PaletteSources(threads, { _, limit, only -> hits.filter { it.threadId in only }.distinctBy { it.threadId }.take(limit) }, commands)
 
   @Test
+  fun `a thread whose branch has a pull request says it in its row, as the palette board does`() {
+    val withPull = thread("A", "Fix paste into composer", state = ThreadState.SETTLED).copy(pull = j3.pulls.PullRef(45, j3.pulls.PullState.OPEN, false, "u", 1))
+    assertEquals("postplan · settled · PR #45", searchThreads(listOf(withPull), "paste", 8, now) { "postplan" }.single().detail)
+    assertEquals("postplan · settled", searchThreads(listOf(thread("B", "Paste", state = ThreadState.SETTLED)), "paste", 8, now) { "postplan" }.single().detail)
+  }
+
+  @Test
   fun `an archived thread's title, messages and link give no row`() {
     val archived = thread("gone", "Paste: first attempt", updatedAt = now, state = ThreadState.SETTLED).copy(archivedAt = now - 1)
     val kept = thread("kept", "Paste images", updatedAt = now - 1, state = ThreadState.SETTLED)

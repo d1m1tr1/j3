@@ -373,6 +373,84 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a line written into a thread whose transcript cannot be read is on the disk all the same, and nothing before it is lost`() = withTempHome {
+    val first = ThreadStore()
+    val id = first.create("/x", "replay", null, "T").id
+    first.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    first.flush(id)
+    val file = j3.J3Paths.threads().resolve(id).resolve("transcript.jsonl")
+    assertTrue(file.exists())
+    // Another run of the app, and the file can be written but not read (a disk that refuses reads, a permission).
+    val store = ThreadStore()
+    file.toFile().setReadable(false, false)
+    try {
+      store.append(id, TranscriptItem.Notice("n1", "\"Tidy routes\" is no longer there.", isError = false))
+      assertTrue(store.appendFlushed(id, TranscriptItem.Notice("n2", "second", isError = false)))
+      store.append(id, TranscriptItem.Notice("n3", "third", isError = false))
+      store.flush(id)
+    }
+    finally {
+      file.toFile().setReadable(true, false)
+    }
+    assertEquals(listOf("u1", "n1", "n2", "n3"), ThreadStore().transcript(id).map { it.key })
+    // The store that could not read it reads it whole once it can.
+    assertEquals(listOf("u1", "n1", "n2", "n3"), store.transcript(id).map { it.key })
+  }
+
+  @Test
+  fun `Codex on d54433ad85 - a write that failed leaves the end of the file to be looked at again`() = withTempHome {
+    val first = ThreadStore()
+    val id = first.create("/x", "replay", null, "T").id
+    first.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    first.flush(id)
+    val file = j3.J3Paths.threads().resolve(id).resolve("transcript.jsonl")
+    // A crash left half a line at the end.
+    java.nio.file.Files.writeString(file, "{\"type\":\"Notice\",\"key\":\"half", java.nio.file.StandardOpenOption.APPEND)
+    val store = ThreadStore()
+    file.toFile().setReadable(false, false)
+    file.toFile().setWritable(false, false)
+    try {
+      org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) { store.append(id, TranscriptItem.Notice("n1", "lost", isError = false)) }
+      file.toFile().setWritable(true, false)
+      assertTrue(store.appendFlushed(id, TranscriptItem.Notice("n2", "kept", isError = false)))
+    }
+    finally {
+      file.toFile().setReadable(true, false)
+      file.toFile().setWritable(true, false)
+    }
+    assertEquals(listOf("u1", "n2"), ThreadStore().transcript(id).map { it.key })
+  }
+
+  @Test
+  fun `the pull request of a thread's branch is kept on disk, with whether gh was asked, and is no update of the thread`() = withTempHome {
+    val store = ThreadStore()
+    val created = store.create("/x", "replay", null, "T")
+    val ref = j3.pulls.PullRef(45, j3.pulls.PullState.OPEN, true, "https://github.com/o/n/pull/45", 7)
+    store.setPull(created.id, ref)
+    assertEquals(ref, ThreadStore().get(created.id)!!.pull)
+    assertFalse(ThreadStore().get(created.id)!!.pullAsked)
+    store.setPull(created.id, null, asked = true)
+    assertEquals(null to true, ThreadStore().get(created.id)!!.let { it.pull to it.pullAsked })
+    assertEquals(created.updatedAt, store.get(created.id)!!.updatedAt)
+  }
+
+  @Test
+  fun `follow-up 1 - a refresh writes a thread's pull request only while no write came since it asked, whatever the clock says`() = withTempHome {
+    val store = ThreadStore()
+    val created = store.create("/x", "replay", null, "T")
+    store.setPull(created.id, j3.pulls.PullRef(44, j3.pulls.PullState.OPEN, false, "u44", 1))
+    // The refresh notes where the thread stands, then asks gh.
+    val asked = store.pullGeneration(created.id)
+    // A run stores its new pull request meanwhile, with the very same millisecond as the list or an older one.
+    val made = j3.pulls.PullRef(46, j3.pulls.PullState.OPEN, false, "u46", 0)
+    store.setPull(created.id, made, asked = true)
+    assertFalse(store.setPullIf(created.id, asked, pull = null))
+    assertEquals(made, ThreadStore().get(created.id)!!.pull)
+    assertTrue(store.setPullIf(created.id, store.pullGeneration(created.id), pull = null))
+    assertEquals(null, ThreadStore().get(created.id)!!.pull)
+  }
+
+  @Test
   fun `archiving is kept on disk, decided at the write, and deletes nothing`() = withTempHome {
     val store = ThreadStore()
     val settled = store.create("/x", "replay", null, "Settled")

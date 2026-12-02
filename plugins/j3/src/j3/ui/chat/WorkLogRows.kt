@@ -280,7 +280,7 @@ private fun AgentCardView(row: WorkRow.Agent, card: AgentCard, open: Boolean, st
       DisableSelection {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
           if (folded.more) Text(if (all) "Show less" else "Show all", color = shadeColor(J3Palette.link), fontSize = 12.sp, modifier = Modifier.clickable { toggled["result:${row.line.key}"] = !all })
-          Text("Copy", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(result) })
+          CopyButton({ result })
           // What a check or a subagent answered can go to another thread, through the user's own send there.
           SendLinks(result, row.line.key)
         }
@@ -334,8 +334,8 @@ private fun StepView(line: StepLine, context: LogContext) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(opened.detail.footer, color = dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
       DisableSelection {
-        Text(opened.copyLabel, color = dim, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(opened.command) })
-        opened.output?.let { output -> Text("Copy output", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(output) }) }
+        CopyButton({ opened.command }, label = opened.copyLabel)
+        opened.output?.let { output -> CopyButton({ output }, label = "Copy output") }
       }
     }
   }

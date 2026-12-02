@@ -53,8 +53,13 @@ fun pictureSource(address: String, folder: Path?, base: Path? = folder): Picture
 fun pictureHost(host: String): Boolean =
   host.length in 1..253 && host.all { it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '-' } && !host.startsWith(".") && !host.contains("..")
 
-/** A picture that stands on its own in the text: its [address] and the words that stand for it. */
-data class PictureBlock(val address: String, val alt: String) : MarkdownBlock.CustomBlock
+/**
+ * A picture that stands on its own in the text: its [address] and the words that stand for it; from an `<img>`, the
+ * [width] and [height] it asks and the side it stands to ([align]); from a `<picture>`, the address for the dark theme.
+ */
+data class PictureBlock(
+  val address: String, val alt: String, val width: Int? = null, val height: Int? = null, val dark: String? = null, val align: HtmlAlign? = null,
+) : MarkdownBlock.CustomBlock
 
 /** The kinds of picture j3 draws, read from their first bytes. */
 enum class PictureType(val label: String) { PNG("PNG"), JPEG("JPEG"), GIF("GIF"), WEBP("WebP"), SVG("SVG") }
@@ -120,12 +125,12 @@ internal object PicturesAsBlocks : MarkdownProcessorExtension {
   override val blockProcessorExtension: MarkdownBlockProcessorExtension = object : MarkdownBlockProcessorExtension {
     override fun canProcess(block: CustomBlock): Boolean = block is PictureNode
     override fun processMarkdownBlock(block: CustomBlock, processor: MarkdownProcessor): MarkdownBlock.CustomBlock =
-      (block as PictureNode).let { PictureBlock(it.address, it.alt) }
+      (block as PictureNode).let { PictureBlock(it.address, it.alt, it.html?.width, it.html?.height, it.html?.dark, it.html?.align) }
   }
 }
 
 /** A picture taken out of its paragraph. */
-private class PictureNode(val address: String, val alt: String) : CustomBlock()
+private class PictureNode(val address: String, val alt: String, val html: HtmlImage? = null) : CustomBlock()
 
 private fun lift(parent: Node) {
   var node = parent.firstChild
@@ -150,7 +155,7 @@ private fun split(paragraph: Paragraph) {
     val next = child.next
     if (child is Image) {
       close()
-      paragraph.insertBefore(PictureNode(child.destination.orEmpty(), pictureAlt(child)))
+      paragraph.insertBefore(PictureNode(child.destination.orEmpty(), pictureAlt(child), child as? HtmlImage))
       child.unlink()
     }
     else piece.appendChild(child)

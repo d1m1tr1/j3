@@ -306,9 +306,10 @@ internal object StartFromSeen {
  * else: nothing is sent to an agent before Start. With no card the heading is not drawn.
  */
 @Composable
-internal fun StartFrom(state: ChatState, model: ChatViewModel) {
-  // One card to continue a thread, and up to two prompts used before.
-  val cards = listOfNotNull(state.continueCard?.let { it to { model.toggleContinue(state.continueSource); Unit } }) + state.recent.map { (card, text) -> card to { model.useRecent(text) } }
+internal fun StartFrom(state: ChatState, model: ChatViewModel, pullCard: () -> Pair<StartCard, () -> Unit>? = { null }) {
+  // One card to continue a thread, `Review PR #N` for the newest open pull request read for the project, and up to two prompts used before.
+  val pull = androidx.compose.runtime.remember(state) { pullCard() }
+  val cards = listOfNotNull(state.continueCard?.let { it to { model.toggleContinue(state.continueSource); Unit } }, pull) + state.recent.map { (card, text) -> card to { model.useRecent(text) } }
   androidx.compose.runtime.SideEffect { StartFromSeen.at[model.threadId] = cards.map { it.first } }
   if (cards.isEmpty()) return
   StartFromCards(cards)
@@ -351,7 +352,7 @@ internal fun NewThreadForm(state: ChatState, model: ChatViewModel, tab: ThreadTa
       state.readProblem?.let { Text(it, color = JewelTheme.globalColors.text.warning) }
       state.gone?.let { gone -> GoneFolderBar(gone, model, tab.settle) }
       box()
-      if (first == null) StartFrom(state, model)
+      if (first == null) StartFrom(state, model, tab.pullReviewCard)
       if (first != null) {
         FirstStepsBlock(first, { model.initGit() }, tab.firstSteps)
         Spacer(Modifier.weight(1f))

@@ -56,10 +56,20 @@ class WindowLayoutTest {
 
   @Test
   fun `the windows have the titles of the boards`() {
-    assertEquals(listOf("Threads", "Files", "Artifacts", "Terminal", "Git log", "Usages", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
+    assertEquals(listOf("Threads", "Files", "Artifacts", "Pull requests", "Terminal", "Git log", "Usages", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
     assertEquals("j3.Terminal", J3Window.TERMINAL.id)
     assertEquals(J3Window.GIT_LOG, J3Window.of("Version Control"))
     assertNull(J3Window.of("Project"))
+  }
+
+  @Test
+  fun `the Pull requests window stands on the left stripe after Artifacts, off until opened, and comes to a layout applied before it`() {
+    val pulls = J3Window.of("j3.Pulls")!!
+    assertEquals("Pull requests", pulls.title)
+    assertEquals(Placement(Anchor.LEFT, secondary = false, order = 3, visible = false, weight = 0.19f), pulls.placement)
+    assertEquals(J3Window.ARTIFACTS, pulls.drawnAfter)
+    assertEquals(WindowRule.PLACED, windowRule("j3.Pulls"))
+    assertEquals(listOf("j3.Pulls"), toPlace(LAYOUT_VERSION, setOf("Threads", "Files", "Artifacts", "Changes"), listOf("Threads", "Files", "Artifacts", "j3.Pulls", "Changes")))
   }
 
   @Test

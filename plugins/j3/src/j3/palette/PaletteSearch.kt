@@ -334,7 +334,9 @@ fun searchThreads(
   return found.map { thread ->
     // In small letters, as the board writes it: `j3 · settled`.
     val status = threadStatus(thread, nowMs = nowMs).label.lowercase()
-    PaletteItem.ThreadItem(thread.id, thread.title, listOf(project(thread), status).filter { it.isNotEmpty() }.joinToString(" · "), threadStatus(thread, nowMs = nowMs))
+    // The pull request of its branch, as last read: `j3 · settled · PR #45`.
+    val pull = thread.pull?.let { "PR #${it.number}" }.orEmpty()
+    PaletteItem.ThreadItem(thread.id, thread.title, listOf(project(thread), status, pull).filter { it.isNotEmpty() }.joinToString(" · "), threadStatus(thread, nowMs = nowMs))
   }
 }
 

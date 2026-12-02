@@ -27,6 +27,9 @@ enum class J3Window(val id: String, val title: String, val anchor: Anchor, val s
 
   /** What the agents made, in one place (board `Artifacts`): after Files. */
   ARTIFACTS("Artifacts", "Artifacts", Anchor.LEFT, false, 2),
+
+  /** The pull requests of the project in front, through the user's own `gh` (board `Pulls`): after Artifacts, off until opened. */
+  PULLS("j3.Pulls", "Pull requests", Anchor.LEFT, false, 3),
   TERMINAL("j3.Terminal", "Terminal", Anchor.BOTTOM, false, 0),
 
   /** The platform's Version Control window. */

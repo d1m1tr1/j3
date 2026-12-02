@@ -16,6 +16,7 @@ enum class PullState { OPEN, MERGED, CLOSED }
 data class Pull(val number: Int, val title: String, val state: PullState, val draft: Boolean, val head: String, val base: String, val url: String, val updatedAt: Long?)
 
 /** The pull request of a thread's branch as it was last read, at [readAt]. */
+@kotlinx.serialization.Serializable
 data class PullRef(val number: Int, val state: PullState, val draft: Boolean, val url: String, val readAt: Long)
 
 sealed interface GhProblem {

@@ -826,7 +826,7 @@ class ThreadSession(
         }
         was = it
         it.copy(
-          state = ThreadState.WORKING, title = if (first && it.reviewOf == null) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
+          state = ThreadState.WORKING, title = if (first && !it.isReview) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
           subagents = emptyList(), subagentsRan = 0,
           // A new turn is the user acting: what was noted about a limit that ended the last one is over.
@@ -1894,7 +1894,7 @@ class ThreadSession(
     if (modeRevision != modeSeen) return@withLock ProvisionalMode(modeRevision, thread.permissionMode, thread.modeBeforePlan, kept = true)
     val mode = when {
       // A review thread is read-only: an accepted plan goes on asking for everything.
-      thread.reviewOf != null -> PermissionMode.SUPERVISED
+      thread.isReview -> PermissionMode.SUPERVISED
       else -> when (choice.id) {
       in agent.planOptionModes -> agent.planOptionModes.getValue(choice.id)
       // A thread that is not in Plan for j3 (the agent planned in a way of its own, or the user picked another
@@ -2084,7 +2084,7 @@ class ThreadSession(
   /** Writes [mode] as the thread's. Gives the writing, null when nothing was written: an agent the user added takes only a mode its session has. */
   private suspend fun writeMode(mode: PermissionMode): Long? = modeLock.withLock {
     // A review thread is read-only: it plans or asks for everything, and takes no other mode.
-    if (store.get(threadId)?.reviewOf != null && mode != PermissionMode.PLAN && mode != PermissionMode.SUPERVISED) return@withLock null
+    if (store.get(threadId)?.isReview == true && mode != PermissionMode.PLAN && mode != PermissionMode.SUPERVISED) return@withLock null
     // Ahead of a session only a mode is taken back.
     if (agent.learnsModes) {
       val reported = _reportedModes.value
@@ -2456,7 +2456,7 @@ class ThreadSession(
   private fun rulesVerdict(thread: j3.threads.J3Thread, kind: String, command: String?): j3.permissions.rules.RuleVerdict {
     val rules = projectRulesOf(thread.projectPath)
     // A review thread is read-only: j3's allow rules answer nothing in it.
-    val allow = if (kind.equals("execute", ignoreCase = true) && thread.reviewOf == null) allowRulesOf(thread.projectPath) else emptyList()
+    val allow = if (kind.equals("execute", ignoreCase = true) && !thread.isReview) allowRulesOf(thread.projectPath) else emptyList()
     val verdict = j3.permissions.rules.ruleVerdict(kind, command, rules, allow, System.getProperty("user.home"))
     // A command that names j3.json is the user's in every project, with rules or none (ruling 4).
     return if (kind.equals("execute", ignoreCase = true) && verdict !is j3.permissions.rules.RuleVerdict.Never && j3.permissions.rules.namesRulesFile(command))

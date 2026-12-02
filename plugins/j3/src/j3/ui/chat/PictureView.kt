@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -78,6 +79,24 @@ internal object PictureRenderer : MarkdownRendererExtension {
  */
 @Composable
 internal fun PictureView(block: PictureBlock, modifier: Modifier = Modifier) {
+  // A `<picture>`'s source for the dark theme, in the dark; else its own. Each under the same rules of pictures.
+  val dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark
+  val chosen = if (dark && block.dark != null) block.copy(address = block.dark) else block
+  // The size an `<img>` asks is the most it is drawn at.
+  val sized = modifier
+    .then(chosen.width?.let { Modifier.widthIn(max = it.dp) } ?: Modifier)
+    .then(chosen.height?.let { Modifier.heightIn(max = it.dp) } ?: Modifier)
+  val side = when (chosen.align) {
+    HtmlAlign.CENTER -> Alignment.TopCenter
+    HtmlAlign.RIGHT -> Alignment.TopEnd
+    else -> null
+  }
+  if (side == null) PictureOf(chosen, sized)
+  else androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth(), contentAlignment = side) { PictureOf(chosen, sized) }
+}
+
+@Composable
+private fun PictureOf(block: PictureBlock, modifier: Modifier) {
   val place = LocalMarkdownPlace.current
   val source = remember(block.address, place) { pictureSource(block.address, place?.folder, place?.base) }
   when (source) {

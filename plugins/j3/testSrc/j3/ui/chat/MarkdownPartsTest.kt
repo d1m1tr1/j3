@@ -113,8 +113,8 @@ class MarkdownPartsTest {
     assertTrue(pictureSource("https://example.invalid/c.png", folder) is PictureSource.Web)
     // The renderer draws a picture only through j3's own picture view: the platform's image extension is never given.
     val drawn = chatRendererExtensions(object : org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension {})
-    // The table, struck text, and j3's alerts, details, footnotes, pictures and kept tags.
-    assertEquals(7, drawn.size)
+    // The table, struck text, and j3's alerts, HTML blocks set to a side (M.5), HTML tables (M.5), details, footnotes, pictures and kept tags.
+    assertEquals(9, drawn.size)
     assertTrue(drawn.all { it.imageRendererExtension == null })
     // A link is followed only by a click, and then only one to the web ([opensInBrowser]).
     assertTrue(opensInBrowser("https://example.invalid/x") && opensInBrowser("http://example.invalid/x"))
@@ -129,7 +129,7 @@ class MarkdownPartsTest {
     val said = all.filterIsInstance<MarkdownPart.Blocks>().joinToString(" ") { it.blocks.toString() }
     assertTrue("Image(" !in said, said)
     for (letter in listOf("h", "t")) assertTrue("Link(destination='http://example.invalid/$letter.png'" in said, "$letter: $said")
-    assertTrue("PictureBlock(address=http://example.invalid/q.png, alt=q)" in said, said)
+    assertTrue("PictureBlock(address=http://example.invalid/q.png, alt=q," in said, said)
     assertTrue("Code(content='![c](http://example.invalid/c.png)')" in said, said)
     assertEquals(listOf("![f](http://example.invalid/f.png)"), all.filterIsInstance<MarkdownPart.Code>().map { it.code })
   }

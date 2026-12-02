@@ -123,15 +123,18 @@ class MarkdownGfmTest {
   fun `any other tag is shown as the text it is, and a comment is not shown`() {
     assertEquals("a <span style=\"x\">b</span> c", words(inlines("a <span style=\"x\">b</span> c")))
     assertEquals("an unclosed <sub>tag", words(inlines("an unclosed <sub>tag")))
-    val block = blocks("<div align=\"center\">\n<script>alert(1)</script>\n</div>").single() as MarkdownBlock.Paragraph
-    assertEquals("<div align=\"center\">\n<script>alert(1)</script>\n</div>", words(block.inlineContent))
+    // M.5: the div is kept, as GitHub keeps it; the script in it is the text it is.
+    val block = (blocks("<div align=\"center\">\n<script>alert(1)</script>\n</div>").single() as AlignedBlock).children.single() as MarkdownBlock.Paragraph
+    assertEquals("<script>alert(1)</script>", words(block.inlineContent))
     assertEquals("before  after", words(inlines("before <!-- hidden --> after")))
     assertTrue(blocks("<!-- a comment\nover lines -->").isEmpty())
   }
 
   @Test
   fun `an img tag is a picture like one written in markdown`() {
-    assertEquals(blocks("![The flow](docs/a.png)"), blocks("<img src=\"docs/a.png\" alt=\"The flow\" width=\"200\">"))
+    assertEquals(blocks("![The flow](docs/a.png)"), blocks("<img src=\"docs/a.png\" alt=\"The flow\">"))
+    // M.5: its width is kept, as GitHub keeps it.
+    assertEquals(PictureBlock("docs/a.png", "The flow", width = 200), blocks("<img src=\"docs/a.png\" alt=\"The flow\" width=\"200\">").single())
     assertEquals(PictureBlock("docs/a.png", "The flow"), blocks("<img src=\"docs/a.png\" alt=\"The flow\">").single())
   }
 

@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -273,6 +276,77 @@ private object DetailsRenderer : MarkdownBlockRendererExtension {
   }
 }
 
+/** A block of HTML set to a side: what it holds, one under another, each standing to that side. */
+@OptIn(ExperimentalJewelApi::class)
+private object AlignedRenderer : MarkdownBlockRendererExtension {
+  override fun canRender(block: MarkdownBlock.CustomBlock): Boolean = block is AlignedBlock
+
+  @Composable
+  override fun RenderCustomBlock(
+    block: MarkdownBlock.CustomBlock, blockRenderer: MarkdownBlockRenderer, inlineRenderer: InlineMarkdownRenderer, enabled: Boolean, modifier: Modifier, onUrlClick: (String) -> Unit,
+  ) {
+    val aligned = block as AlignedBlock
+    val side = when (aligned.align) {
+      HtmlAlign.CENTER -> Alignment.CenterHorizontally
+      HtmlAlign.RIGHT -> Alignment.End
+      else -> Alignment.Start
+    }
+    Column(modifier.fillMaxWidth(), horizontalAlignment = side, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      for (child in aligned.children) blockRenderer.RenderBlock(child, enabled, onUrlClick, Modifier)
+    }
+  }
+}
+
+/** An HTML `<table>`: a frame 6 round, a line between rows and between cells, head cells bold on a faint ground. */
+@OptIn(ExperimentalJewelApi::class)
+private object HtmlTableRenderer : MarkdownBlockRendererExtension {
+  override fun canRender(block: MarkdownBlock.CustomBlock): Boolean = block is HtmlTableBlock
+
+  @Composable
+  override fun RenderCustomBlock(
+    block: MarkdownBlock.CustomBlock, blockRenderer: MarkdownBlockRenderer, inlineRenderer: InlineMarkdownRenderer, enabled: Boolean, modifier: Modifier, onUrlClick: (String) -> Unit,
+  ) {
+    val table = block as HtmlTableBlock
+    val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
+    val shape = RoundedCornerShape(6.dp)
+    val plain = InlinesStyling.create(JewelTheme.defaultTextStyle)
+    // As many columns as the widest row: a shorter row keeps its cells in their columns and leaves the rest empty.
+    val columns = table.rows.maxOfOrNull { it.size } ?: 0
+    if (columns == 0) return
+    // Lined up only while that stays small, as the table was made square: else each row draws the cells it has.
+    val square = columns.toLong() * table.rows.size <= HTML_TABLE_CELLS_MAX
+    Column(modifier.border(1.dp, line, shape).clip(shape)) {
+      table.rows.forEachIndexed { index, row ->
+        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+        Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+          for (column in 0 until if (square) columns else row.size) {
+            if (column > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(line))
+            val cell = row.getOrNull(column)
+            if (cell == null) {
+              Box(Modifier.weight(1f).fillMaxHeight())
+              continue
+            }
+            val words = remember(cell, plain) { inlineRenderer.renderAsAnnotatedString(cell.content, plain, enabled, onUrlClick) }
+            Text(
+              words,
+              // A head cell is bold, as the head row of a Markdown table is.
+              fontWeight = if (cell.header) androidx.compose.ui.text.font.FontWeight.SemiBold else null,
+              textAlign = when (cell.align) {
+                HtmlAlign.CENTER -> androidx.compose.ui.text.style.TextAlign.Center
+                HtmlAlign.RIGHT -> androidx.compose.ui.text.style.TextAlign.End
+                else -> androidx.compose.ui.text.style.TextAlign.Start
+              },
+              modifier = Modifier.weight(1f).fillMaxHeight()
+                .then(if (cell.header) Modifier.background(line.copy(alpha = 0.35f)) else Modifier)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
 /** The footnotes at the end: a rule, then each with its raised number, in the dim text, 12 high. */
 @OptIn(ExperimentalJewelApi::class)
 private object FootnotesRenderer : MarkdownBlockRendererExtension {
@@ -339,6 +413,8 @@ private object SpanRenderer : MarkdownDelimitedInlineRendererExtension {
 internal object GfmRenderers : MarkdownRendererExtension {
   val blocks: List<MarkdownRendererExtension> = listOf(
     object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = AlertRenderer },
+    object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = AlignedRenderer },
+    object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = HtmlTableRenderer },
     object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = DetailsRenderer },
     object : MarkdownRendererExtension { override val blockRenderer: MarkdownBlockRendererExtension = FootnotesRenderer },
     PictureRenderer,

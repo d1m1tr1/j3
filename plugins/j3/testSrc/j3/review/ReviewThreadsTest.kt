@@ -86,6 +86,32 @@ class ReviewThreadsTest {
   }
 
   @Test
+  fun `Codex on 4786efb76e - a review thread of a pull request is a review as any, read-only, its title kept, and no allow rule answers in it`() = withTempHome { home ->
+    agentTest { background ->
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.toRealPath().resolve("p"))
+      val pull = j3.pulls.Pull(45, "Fix paste", j3.pulls.PullState.OPEN, false, "j3/paste-fix", "main", "https://github.com/o/n/pull/45", null)
+      val made = j3.ui.chat.makePullReview(store, project.toString(), AgentDefinitions.replay, pull, "o/n")
+      assertTrue(store.get(made)!!.isReview)
+      val session = j3.sessions.ThreadSession(made, store, AgentDefinitions.replay, background)
+      session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals(PermissionMode.PLAN, store.get(made)?.permissionMode)
+      assertNull(j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(project.toString(), "gradlew test*"))
+      val turn = background.launch { session.send("run: ./gradlew test") }
+      val asked = withTimeout(10_000) {
+        var p: TranscriptItem.Permission?
+        do { p = store.transcript(made).filterIsInstance<TranscriptItem.Permission>().firstOrNull(); if (p == null) delay(20) } while (p == null)
+        p
+      }
+      delay(300)
+      assertNull(store.transcript(made).filterIsInstance<TranscriptItem.Permission>().single { it.key == asked.key }.chosenId)
+      session.stop()
+      turn.join()
+      assertEquals("Review PR #45: Fix paste", store.get(made)?.title)
+    }
+  }
+
+  @Test
   fun `a review thread stays read-only, no mode but Plan and Supervised is taken, an accepted plan goes on in Supervised, and no allow rule answers in it`() = withTempHome { home ->
     agentTest { background ->
       val store = ThreadStore()

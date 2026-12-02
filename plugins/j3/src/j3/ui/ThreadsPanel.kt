@@ -421,6 +421,8 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         Text(row.projectLabel, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (row.pinMark) Canvas(Modifier.size(10.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
       }
+      // The pull request of the thread's branch, as the board draws it at the row's right: `#41 merged`.
+      row.pull?.let { PullChip(it, row.pullTone) }
       when (row.kind) {
         RowKind.NEEDS_YOU -> {
           Chip(row.chip, red = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED)
@@ -455,6 +457,8 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (row.unread) FontWeight(unreadLook(true).titleWeight) else if (oneLine) null else FontWeight.Medium,
       )
       if (oneLine) {
+        // A settled row is one line, as on the board: its pull request's chip at the right of the title.
+        row.pull?.let { PullChip(it, row.pullTone) }
         if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
         for (control in controls) when (control) {
           RowControl.REOPEN -> RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
@@ -620,3 +624,23 @@ private fun Segments(choices: List<String>, on: Int, pick: (Int) -> Unit) {
     }
   }
 }
+
+/** The chip of a thread's pull request (board `Main`): purple when merged, green when open, red when closed, dim when a draft. */
+@Composable
+private fun PullChip(text: String, tone: j3.pulls.PullTone?) {
+  val (ink, ground) = when (tone) {
+    j3.pulls.PullTone.MERGED -> PULL_MERGED to PULL_MERGED_GROUND
+    j3.pulls.PullTone.OPEN -> J3Palette.green to PULL_OPEN_GROUND
+    j3.pulls.PullTone.CLOSED -> J3Palette.red to J3Palette.redGround
+    else -> J3Palette.dim to null
+  }
+  Text(
+    text, color = shadeColor(ink), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1,
+    modifier = Modifier.semantics { contentDescription = "Pull request $text" }
+      .then(if (ground != null) Modifier.background(shadeColor(ground), RoundedCornerShape(9.dp)) else Modifier).padding(horizontal = 7.dp),
+  )
+}
+
+private val PULL_MERGED = Shade(0x6B3FC0, 0xC7B0FA)
+private val PULL_MERGED_GROUND = Shade(0xEDE3FD, 0x352A4D)
+private val PULL_OPEN_GROUND = Shade(0xE3F2E5, 0x1F3326)

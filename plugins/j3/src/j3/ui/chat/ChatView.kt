@@ -1,6 +1,7 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -89,6 +90,9 @@ import org.jetbrains.jewel.ui.component.Text
 fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = j3.ui.j3ComposePanel {
   val tab = remember {
     ThreadTabActions(
+      ship = { project.service<j3.ui.right.ShipController>().openFromBar(threadId) },
+      pullReviewCard = { project.service<PullReviews>().card(threadId) },
+      postComment = { text, confirmation -> project.service<PullReviews>().post(threadId, text, confirmation) },
       // A script runs in a new terminal of the thread, named after it.
       runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().runScript(threadId, script.name, script.command) },
       addQuickAction = { addQuickAction(project, model) },
@@ -209,6 +213,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   Column(Modifier.fillMaxSize()) {
   ThreadBar(state, tab)
   state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, model, tab.openThread) }
+  state.reviewOfPull?.let { PullReviewHead(it, state.lastAnswer, tab.postComment) }
   // One readable column in the middle, however wide the window is.
   Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
@@ -551,6 +556,61 @@ private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: Str
   }
 }
 
+/**
+ * The head of a review thread of a pull request (board `Ship`, 4): the notice in violet, `Post comment to PR #45`
+ * when the reviewer has answered, and on its press the confirmation with the exact text, `Cancel` and `Post comment`.
+ * Nothing is posted without that second press.
+ */
+@Composable
+private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (String, String) -> Unit) {
+  // The text shown, with the id of this confirmation: a press of it posts that text once, however often it is called.
+  var asking by androidx.compose.runtime.remember(review) { androidx.compose.runtime.mutableStateOf<Pair<String, String>?>(null) }
+  // A dev run opens the confirmation as the press does, to draw it.
+  val devAsk by PullReviewDev.asking.collectAsState()
+  androidx.compose.runtime.LaunchedEffect(devAsk) { if (devAsk == review.url && !answer.isNullOrBlank()) asking = answer to java.util.UUID.randomUUID().toString() }
+  val violet = j3.ui.shadeColor(j3.ui.J3Palette.markVioletText)
+  val shape = RoundedCornerShape(4.dp)
+  Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+      Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(Modifier.width(3.dp).fillMaxHeight().background(violet))
+      Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(j3.pulls.pullReviewNotice(review.number, review.slug), modifier = Modifier.weight(1f))
+        if (!answer.isNullOrBlank()) PillButton(j3.pulls.postCommentLabel(review.number), primary = false, tip = "Shows the exact text first; nothing is posted before you confirm it") { asking = answer to java.util.UUID.randomUUID().toString() }
+      }
+    }
+    asking?.let { (text, confirmation) ->
+      val frame = RoundedCornerShape(8.dp)
+      Column(
+        Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), frame).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), frame).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(j3.pulls.postConfirmTitle(review.number), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+        Text(j3.pulls.postConfirmNote(review.slug), color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+        Box(
+          Modifier.fillMaxWidth().heightIn(max = 96.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), RoundedCornerShape(6.dp))
+            .background(j3.ui.shadeColor(j3.ui.J3Palette.window), RoundedCornerShape(6.dp)).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
+        ) { Text(text) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          Box(Modifier.weight(1f))
+          PillButton("Cancel", primary = false, tip = "Nothing is posted") { asking = null }
+          PillButton("Post comment", primary = true, tip = "Posts this text to the pull request through your gh") {
+            post(text, confirmation)
+            asking = null
+          }
+        }
+      }
+    }
+  }
+}
+
+/** For a dev run: the review whose confirmation is opened as a press of `Post comment to PR #N` opens it. */
+internal object PullReviewDev {
+  val asking = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+}
+
 /** Opens the `j3.json` of the thread's project; null where there are no tabs. */
 val LocalOpenRules = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
@@ -773,7 +833,7 @@ private fun EditFromHereLink(onClick: () -> Unit) {
 private fun CopyLink(text: String) {
   // Kept out of text selection: dragging over a message should not pick up the word "Copy".
   DisableSelection {
-    Text("Copy", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(text) })
+    CopyButton({ text })
   }
 }
 

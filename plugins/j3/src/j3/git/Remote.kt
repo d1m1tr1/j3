@@ -127,7 +127,7 @@ internal fun carriesSecret(url: String): Boolean = secretIn(url) != null
  */
 internal fun pushPlan(workDir: String, branch: String, environment: Map<String, String> = emptyMap()): PushPlan {
   try {
-    if (!WorktreeManager().isRepository(workDir)) return PushPlan.Refused("$workDir is not a git repository.")
+    if (!isRepositoryTop(workDir, environment)) return PushPlan.Refused("$workDir is not a git repository.")
     val head = runGit(workDir, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment)
     if (!head.ok || head.output.isEmpty()) return PushPlan.Refused("The folder is not on a branch, so there is nothing to push.")
     if (head.output != branch) return PushPlan.Refused("The folder is on the branch ${head.output}, not on the thread's branch $branch. Nothing was pushed.")
@@ -139,6 +139,35 @@ internal fun pushPlan(workDir: String, branch: String, environment: Map<String, 
   }
   catch (_: GitUnavailable) {
     return PushPlan.Refused("git was not found.")
+  }
+}
+
+/**
+ * `owner/name` of the repository on github.com that `origin` of [workDir] pushes to: the one a pull request goes to
+ * (ruling 13). Null when there is no such remote, it pushes to more than one place, its address holds a secret, or
+ * it is not on github.com. Reading only; runs git: not for the UI thread.
+ */
+internal fun originSlug(workDir: String, environment: Map<String, String> = emptyMap()): String? = try {
+  pushAddresses(workDir, environment)?.singleOrNull()?.takeIf { secretIn(it) == null }?.let { j3.pulls.repoSlug(it) }
+}
+catch (_: GitUnavailable) {
+  null
+}
+
+/**
+ * Whether [workDir] is the top of a git repository, asked of git with [environment] as every other git of a push
+ * plan is: in a dev home no configuration of the user's is read here either.
+ */
+private fun isRepositoryTop(workDir: String, environment: Map<String, String>): Boolean {
+  val path = java.nio.file.Path.of(workDir)
+  if (!java.nio.file.Files.isDirectory(path)) return false
+  val top = runGit(workDir, "rev-parse", "--show-toplevel", extraEnvironment = environment)
+  if (!top.ok || top.output.isEmpty()) return false
+  return try {
+    java.nio.file.Path.of(top.output).toRealPath() == path.toRealPath()
+  }
+  catch (_: java.io.IOException) {
+    false
   }
 }
 
