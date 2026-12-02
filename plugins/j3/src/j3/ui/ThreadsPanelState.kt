@@ -13,6 +13,9 @@ import j3.usage.duration
 import j3.usage.isLimited
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val SCRATCH = "Scratch"
 
@@ -831,16 +834,60 @@ fun archivedOnOneLine(widthDp: Int): Boolean = widthDp >= ARCHIVED_ONE_LINE_DP
 
 private const val ARCHIVED_ONE_LINE_DP = 360
 
+/** An ask for the archived list: [all] projects or this one, and its [number]: the list shown is that of the last ask. */
+data class ArchivedAsk(val all: Boolean, val number: Long)
+
 /**
- * The archived list while [view] says it is open (true: `All projects`, false: `This project`), read again with
- * each of [changes] on [on] by [read], which asks the file system; null while it is closed. A list still being read
- * when the view changes is not shown: Back wins over it.
+ * The archived list that is shown, and the asks for it. A list read for an ask that is not the last one, a Back
+ * pressed meanwhile among them, is never shown however late its reading ends: the ask and the showing are one step.
+ */
+class ArchivedShown {
+  private var number = 0L
+  private val _asks = kotlinx.coroutines.flow.MutableStateFlow<ArchivedAsk?>(null)
+  private val _shown = kotlinx.coroutines.flow.MutableStateFlow<ArchivedList?>(null)
+
+  /** The last ask; null while the list is closed. */
+  val asks: kotlinx.coroutines.flow.StateFlow<ArchivedAsk?> = _asks
+
+  /** The list on show; null while it is closed or not read yet. */
+  val shown: kotlinx.coroutines.flow.StateFlow<ArchivedList?> = _shown
+
+  /** Opens the list ([all]: of every project) or closes it (null): closed at once. */
+  @Synchronized
+  fun ask(all: Boolean?) {
+    number++
+    _asks.value = all?.let { ArchivedAsk(it, number) }
+    if (all == null) _shown.value = null
+  }
+
+  /** Shows [list], read for [ask], if that is still the last ask. Says whether it is shown. */
+  @Synchronized
+  fun publish(ask: ArchivedAsk, list: ArchivedList): Boolean {
+    if (_asks.value != ask) return false
+    _shown.value = list
+    return true
+  }
+}
+
+/**
+ * The archived list for each ask of [asks], read again with each of [changes], on [on] by [read], which asks the
+ * file system. A read under way is given up for a newer ask or change. Each list goes with the ask it was read for:
+ * [ArchivedShown.publish] shows it only for the last ask.
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 fun archivedFeed(
-  view: kotlinx.coroutines.flow.Flow<Boolean?>, changes: kotlinx.coroutines.flow.Flow<Any?>, on: kotlinx.coroutines.CoroutineDispatcher, read: (all: Boolean) -> ArchivedList,
-): kotlinx.coroutines.flow.Flow<ArchivedList?> =
-  kotlinx.coroutines.flow.combine(view, changes) { open, _ -> open }.mapLatest { open -> open?.let { all -> kotlinx.coroutines.withContext(on) { read(all) } } }
+  asks: kotlinx.coroutines.flow.Flow<ArchivedAsk?>, changes: kotlinx.coroutines.flow.Flow<Any?>, on: kotlinx.coroutines.CoroutineDispatcher, read: (all: Boolean) -> ArchivedList,
+): kotlinx.coroutines.flow.Flow<Pair<ArchivedAsk, ArchivedList>> =
+  kotlinx.coroutines.flow.combine(asks, changes) { ask, _ -> ask }
+    .mapLatest { ask -> ask?.let { it to kotlinx.coroutines.withContext(on) { read(it.all) } } }
+    .filterNotNull()
+
+/**
+ * What the archived list is read again for: [facts] (what it shows depends on) at each of [revisions], only when
+ * they changed. A thread that streams changes the store many times a second and the list not at all.
+ */
+fun archivedChanges(revisions: kotlinx.coroutines.flow.Flow<Any?>, facts: () -> Any?): kotlinx.coroutines.flow.Flow<Any?> =
+  revisions.map { facts() }.distinctUntilChanged()
 
 /** What a list of archived threads of only this project says when that project has none. */
 const val ARCHIVED_NONE_HERE = "Nothing of this project is archived."

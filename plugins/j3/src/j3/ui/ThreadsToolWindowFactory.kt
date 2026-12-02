@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -323,11 +324,10 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   /** The archived list is open in place of the thread list: true with `All projects`, false with `This project`; null while it is closed. Declared before `_state`: reading the list uses it. */
-  private val archivedView = MutableStateFlow<Boolean?>(null)
-  private val _archived = MutableStateFlow<ArchivedList?>(null)
+  private val archivedShown = ArchivedShown()
 
   /** The archived list while it is open; null while the thread list is shown. */
-  val archived: StateFlow<ArchivedList?> = _archived
+  val archived: StateFlow<ArchivedList?> = archivedShown.shown
 
   /** The project the archived list's `This project` is: the one picked in the switcher, else the one of the thread in front. */
   private fun archivedHere(threads: List<J3Thread>, selected: String?): String? =
@@ -335,18 +335,25 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Opens the archived list ([all]: of every project), or goes back to the thread list (null). Reading it asks the file system. */
   fun showArchived(all: Boolean?) {
-    archivedView.value = all
-    // Back is at once; a list still being read is not shown after it ([archivedFeed]).
-    if (all == null) _archived.value = null
+    // Back is at once; a list still being read is not shown after it ([ArchivedShown]).
+    archivedShown.ask(all)
   }
 
   /** Reads the archived list while it is open, off the UI thread: it asks the file system about the threads' folders. */
   private fun followArchived() = scope.launch {
-    val changes = kotlinx.coroutines.flow.merge(sessions.store.revision, projectFilter, project.service<ThreadPanelController>().visible)
-    archivedFeed(archivedView, changes.onStart { emit(null) }, Dispatchers.IO) { all ->
+    val front = project.service<ThreadPanelController>().visible
+    // The store, the workspace (which threads this window has), the switcher and the thread in front. Only what the
+    // list shows is compared, in memory: a thread that streams does not give up each reading of the list.
+    val revisions = kotlinx.coroutines.flow.merge(sessions.store.revision, workspaces.changes, projectFilter, front).onStart { emit(null) }
+    val changes = archivedChanges(revisions) {
+      val mine = threads()
+      listOf(mine.filter { it.archivedAt != null }.map { listOf(it.id, it.title, it.projectPath, it.archivedAt, sessions.isDeleting(it.id)) },
+             projectFilter.value, mine.firstOrNull { it.id == front.value }?.projectPath)
+    }.flowOn(Dispatchers.Default)
+    archivedFeed(archivedShown.asks, changes, Dispatchers.IO) { all ->
       val everyone = threads().filter { !sessions.isDeleting(it.id) }
-      archivedList(everyone, archivedHere(everyone, project.service<ThreadPanelController>().visible.value), all, System.currentTimeMillis())
-    }.collect { _archived.value = it }
+      archivedList(everyone, archivedHere(everyone, front.value), all, System.currentTimeMillis())
+    }.collect { (ask, list) -> archivedShown.publish(ask, list) }
   }
 
   /**

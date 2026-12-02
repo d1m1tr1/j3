@@ -5,6 +5,7 @@ import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.toList
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -95,30 +96,58 @@ class ThreadsPanelStateTest {
 
   @Test
   fun `Codex on 921dc87710 - Back wins over a list still being read, and the list is read off the caller's thread`() = kotlinx.coroutines.runBlocking {
-    val view = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
-    val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val shown = ArchivedShown()
+    val changes = kotlinx.coroutines.flow.MutableStateFlow<Any?>(0L)
     val reading = kotlinx.coroutines.CompletableDeferred<Unit>()
     val release = kotlinx.coroutines.CompletableDeferred<Unit>()
     val readOn = java.util.concurrent.atomic.AtomicReference<String>()
-    val out = kotlinx.coroutines.flow.MutableStateFlow<ArchivedList?>(null)
     val job = launch(kotlinx.coroutines.Dispatchers.Default) {
-      archivedFeed(view, changes, kotlinx.coroutines.Dispatchers.IO) { all ->
+      archivedFeed(shown.asks, changes, kotlinx.coroutines.Dispatchers.IO) { all ->
         readOn.set(Thread.currentThread().name)
         if (!reading.isCompleted) { reading.complete(Unit); kotlinx.coroutines.runBlocking { release.await() } }
         ArchivedList("Archived · 1", emptyList(), false, all, null)
-      }.collect { out.value = it }
+      }.collect { (ask, list) -> shown.publish(ask, list) }
     }
-    view.value = true
+    shown.ask(true)
     kotlinx.coroutines.withTimeout(5_000) { reading.await() }
     // Back, while that list is read: the read that ends after it is not shown.
-    view.value = null
+    shown.ask(null)
     release.complete(Unit)
     kotlinx.coroutines.delay(300)
-    assertEquals(null, out.value)
-    view.value = false
-    kotlinx.coroutines.withTimeout(5_000) { while (out.value?.all != false) kotlinx.coroutines.delay(10) }
+    assertEquals(null, shown.shown.value)
+    shown.ask(false)
+    kotlinx.coroutines.withTimeout(5_000) { while (shown.shown.value?.all != false) kotlinx.coroutines.delay(10) }
     assertTrue(readOn.get().contains("DefaultDispatcher"), readOn.get())
     job.cancel()
+  }
+
+  @Test
+  fun `Codex on 0234ea7769 - a list read for an earlier ask is never shown, however late it comes`() {
+    val shown = ArchivedShown()
+    val list = ArchivedList("Archived · 1", emptyList(), false, true, null)
+    shown.ask(true)
+    val first = shown.asks.value!!
+    // It was read; Back comes before it is put up.
+    shown.ask(null)
+    assertEquals(false, shown.publish(first, list))
+    assertEquals(null, shown.shown.value)
+    shown.ask(false)
+    assertEquals(false, shown.publish(first, list), "an older ask of the same kind")
+    assertEquals(true, shown.publish(shown.asks.value!!, list))
+    assertEquals(list, shown.shown.value)
+    shown.ask(null)
+    assertEquals(null, shown.shown.value)
+  }
+
+  @Test
+  fun `Codex on 0234ea7769 - the list is read again when what it shows changes, not with every streamed word`() = kotlinx.coroutines.runBlocking {
+    val revisions = kotlinx.coroutines.flow.flow { for (i in 0 until 100) emit(i.toLong()) }
+    var facts = "a"
+    val seen = archivedChanges(revisions) { facts.also { if (it == "a") facts = "a" } }.toList(ArrayList<Any?>())
+    assertEquals(1, seen.size)
+    var n = 0
+    val changing = archivedChanges(revisions) { if (n++ < 50) "a" else "b" }.toList(ArrayList<Any?>())
+    assertEquals(listOf<Any?>("a", "b"), changing)
   }
 
   @Test
