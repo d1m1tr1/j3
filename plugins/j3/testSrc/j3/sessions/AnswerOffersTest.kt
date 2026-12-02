@@ -85,4 +85,34 @@ class AnswerOffersTest {
     assertEquals(listOf("/tmp/p", null), boxes.of(asker).map { it.fromProject })
     assertEquals(emptyList<ThreadQuote>(), quotesOfProject(boxes.of(asker), "/tmp/q") { false }.first)
   }
+
+  @Test
+  fun `the questions a thread was asked and did not answer, for when it is deleted`() {
+    // q1 is asked twice (with the message and with a steer), q3 once, q2 asks for nothing.
+    assertEquals(listOf("q1", "q3"), unansweredAsks(items) { false }.map { it.id })
+    assertEquals(listOf("q3"), unansweredAsks(items) { it.id == "q1" }.map { it.id })
+    assertEquals("\"Tidy routes\" is no longer there.", askedGoneNotice("Tidy routes"))
+    assertEquals("\"a b\" is no longer there.", askedGoneNotice("a\nb"))
+  }
+
+  @Test
+  fun `a thread that is deleted before it answers tells each thread that asked it, once the deletion went through`() = j3.withTempHome {
+    val store = j3.threads.ThreadStore()
+    val asker = store.create("/tmp/p", "replay", null, "Fix paste").id
+    val answered = store.create("/tmp/p", "replay", null, "Answered asker").id
+    val asked = store.create("/tmp/p", "replay", null, "Tidy routes").id
+    val open = QuoteRef("qa", asker, "Fix paste", 2, ask = true)
+    val done = QuoteRef("qb", answered, "Answered asker", 1, ask = true)
+    store.append(asked, TranscriptItem.UserMessage("t1-u", "which file?", quotes = listOf(open, done, QuoteRef("qc", asker, "Fix paste", 2, ask = false))))
+    store.append(answered, TranscriptItem.AnswerOffer(offerKey("qb"), asked, "Tidy routes", 1, "routes.go", "Answered asker"))
+    // A deletion that fails tells nobody.
+    val failing = tellingAskers(store) { throw IllegalStateException("disk") }
+    org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) { failing(asked) }
+    assertEquals(0, store.transcript(asker).size)
+    tellingAskers(store) { store.delete(it) }(asked)
+    assertNull(store.get(asked))
+    assertEquals(listOf("\"Tidy routes\" is no longer there."), store.transcript(asker).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+    // The thread whose question was answered already hears nothing more.
+    assertEquals(1, store.transcript(answered).size)
+  }
 }

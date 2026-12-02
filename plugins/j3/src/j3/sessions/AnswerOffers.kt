@@ -107,3 +107,39 @@ fun settleOfferSaid(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadI
     else -> OfferSettled.DONE
   }
 }
+
+/**
+ * The questions [items] (the transcript of a thread) was asked with its messages and has not answered: each once, in
+ * the order they came, without those whose asking thread was offered an answer already ([offered]).
+ */
+fun unansweredAsks(items: List<TranscriptItem>, offered: (QuoteRef) -> Boolean): List<QuoteRef> =
+  items.asSequence().filterIsInstance<TranscriptItem.UserMessage>().flatMap { it.quotes.asSequence() }.filter { it.ask }
+    .distinctBy { it.id }.filterNot(offered).toList()
+
+/** What a thread that asked another one is told when that one was deleted before it answered. */
+fun askedGoneNotice(title: String): String =
+  "\"${title.replace(Regex("\\s+"), " ").trim().take(120).ifEmpty { "thread" }}\" is no longer there."
+
+/**
+ * [delete], which removes a thread from [store], made to tell every thread that asked it a question it did not answer
+ * ([unansweredAsks]) that it is gone ([askedGoneNotice]), once the deletion went through. A deletion that fails tells
+ * nobody. Nothing is sent to an agent: a line in the asking thread, that is all.
+ */
+fun tellingAskers(store: j3.threads.ThreadStore, delete: (String) -> Unit): (String) -> Unit = { id ->
+  val title = store.get(id)?.title.orEmpty()
+  val asks = try {
+    unansweredAsks(store.transcript(id)) { ask -> store.transcript(ask.fromThread).any { it.key == offerKey(ask.id) } }
+  }
+  catch (e: kotlinx.coroutines.CancellationException) { throw e }
+  catch (_: Exception) { emptyList() }
+  delete(id)
+  for (ask in asks) {
+    if (ask.fromThread == id || store.get(ask.fromThread) == null) continue
+    try {
+      store.append(ask.fromThread, TranscriptItem.Notice("gone-${ask.id}", askedGoneNotice(title), isError = false))
+      store.flush(ask.fromThread)
+    }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (_: Exception) {}
+  }
+}

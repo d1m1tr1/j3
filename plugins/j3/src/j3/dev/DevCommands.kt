@@ -209,6 +209,7 @@ internal class DevCommands : ProjectActivity {
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
+          "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
@@ -6137,6 +6138,38 @@ internal class DevCommands : ProjectActivity {
     return "menu=$rows archived=$pasteArchived tabClosed=$tabClosed filesKept=${filesAfter >= filesBefore} paletteFindsArchived=$palette link=$link " +
            "list=${shown?.title}:${shown?.rows?.map { it.title + "|" + it.project + "|" + it.ago }} scopes=${shown?.scopes} bar=$bar restored=$restored empty=$empty " +
            "tidyUntouched=${store.get(tidy.id)?.archivedAt == null} pictures=$menuPicture,$listPicture,$archivedPicture,$noticePicture,$emptyPicture"
+  }
+
+  /**
+   * `p11-gone` (phase 11, 7a): in the dev repository, thread "Fix paste" asks thread "Tidy routes" a question (its
+   * message is written as the question's quoted block would make it; no turn runs, no agent is asked anything) and
+   * "Tidy routes" is deleted before it answered. "Fix paste" is drawn to `dev-tab-p11-gone.png`. The line says the
+   * notice it got, that no prompt went to any agent, and that "Tidy routes" is gone.
+   */
+  private suspend fun p11Gone(project: Project): String {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val asker = p7lThread(project, "Fix paste into composer")
+    val asked = p7lThread(project, "Tidy routes")
+    val ask = j3.sessions.QuoteRef("p11-${asker.id.take(8)}", asker.id, asker.title, 1, ask = true)
+    store.append(asker.id, TranscriptItem.UserMessage("t1-u", "Which file holds the routes table now?", seconds = 1))
+    store.append(asked.id, TranscriptItem.UserMessage("t1-u", "Which file holds the routes table now?", quotes = listOf(ask)))
+    store.append(asker.id, TranscriptItem.Notice("sent-${ask.id}", j3.sessions.sentLine(asked.title, 1, 1), isError = false, link = asked.id))
+    // Whatever either thread would hand its agent is counted: nothing must be.
+    val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+    sessions.get(asker.id).sentToAgent = { sent += it }
+    sessions.get(asked.id).sentToAgent = { sent += it }
+    withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(asked.id) }
+    sessions.closeAndDelete(asked.id)?.join()
+    delay(1000)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(asker.id), true) }
+    delay(2000)
+    frameTab(project, "p11-gone", say = false)
+    val notice = store.transcript(asker.id).filterIsInstance<TranscriptItem.Notice>().firstOrNull { it.key.startsWith("gone-") }?.text
+    return "notice=$notice askedGone=${store.get(asked.id) == null} promptsSent=${sent.size} picture=dev-tab-p11-gone.png"
   }
 
   /** The picture [file] of the dev home, under the name [name]; `none` stays `none`. */
