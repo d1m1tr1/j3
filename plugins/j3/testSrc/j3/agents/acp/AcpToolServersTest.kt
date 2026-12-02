@@ -1,0 +1,30 @@
+package j3.agents.acp
+
+import com.agentclientprotocol.model.NewSessionRequest
+import com.agentclientprotocol.rpc.ACPJson
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+/**
+ * What a session is given as its tool server, on the wire. The handshake of 2026-12-02 read both adapters' schemas:
+ * Claude's (0.112.0) takes a stdio server with `"type": "stdio"` or without `type`; Codex's (2.12.1) takes either and
+ * needs the command as a whole path.
+ */
+class AcpToolServersTest {
+  @Test
+  fun `the bridge goes to the agent as one stdio server named j3, with its whole path and no environment`() {
+    assertEquals(emptyList<Any>(), toolServers(null))
+    assertEquals(emptyList<Any>(), toolServers(emptyList()))
+    assertEquals(emptyList<Any>(), toolServers(listOf("nc", "-U", "/tmp/x.sock")), "a command that is no whole path is not handed over")
+    @OptIn(com.agentclientprotocol.annotations.UnstableApi::class)
+    val wire = ACPJson.encodeToString(NewSessionRequest.serializer(), NewSessionRequest("/w", toolServers(listOf("/usr/bin/nc", "-U", "/tmp/j3/run/talk-a.sock"))))
+    val servers = Json.parseToJsonElement(wire).jsonObject["mcpServers"]!!.jsonArray
+    assertEquals(
+      Json.parseToJsonElement("""{"type":"stdio","name":"j3","command":"/usr/bin/nc","args":["-U","/tmp/j3/run/talk-a.sock"],"env":[]}"""),
+      servers.single(),
+    )
+  }
+}

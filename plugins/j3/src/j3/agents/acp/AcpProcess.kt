@@ -304,7 +304,9 @@ class ProcessAgentConnection(
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = kotlinx.coroutines.flow.flow { delegate?.modeAnnouncements?.let { emitAll(it) } }
 
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
+
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: List<String>?): SessionInfo {
     val resolved = command(cwd, onStatus)
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env, { started = it }) { exit.complete(it) }
@@ -314,7 +316,7 @@ class ProcessAgentConnection(
       // Caught where it happens: a failed start must not end this scope before the process's exit has been asked about.
       val started = async {
         try {
-          Result.success(connection.start(cwd, resumeSessionId))
+          Result.success(connection.start(cwd, resumeSessionId, {}, tools))
         }
         catch (e: kotlinx.coroutines.CancellationException) {
           // The protocol library reports a closed conversation as a cancellation. Only a cancel of this start is one.

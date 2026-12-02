@@ -112,6 +112,9 @@ object ReplayAgent {
   /** By session id. Empty outside tests. */
   internal val modeProbes = ConcurrentHashMap<String, ModeProbe>()
 
+  /** For tests: every tool server a session of Replay was given, as it came over the protocol. */
+  internal val toolServers = java.util.concurrent.CopyOnWriteArrayList<com.agentclientprotocol.model.McpServer.Stdio>()
+
   private const val STEERING = "_session/steering"
 
   /** The option Replay adds for [ReplayShape.UNKNOWN_OPTION_KIND], as the library writes it before its kind is changed. */
@@ -165,17 +168,25 @@ private class ReplaySupport(private val modelsAsConfigOption: Boolean, private v
     if (shape == ReplayShape.AUTH_REQUIRED_AT_START) throw com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required")
     val id = "replay-" + UUID.randomUUID()
     ReplayAgent.remembered[id] = AtomicInteger()
-    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd, shape).also { sessions[id] = it }
+    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd, shape, toolsOf(sessionParameters)).also { sessions[id] = it }
   }
 
   @UnstableApi
   override suspend fun resumeSession(sessionId: SessionId, sessionParameters: SessionCreationParameters): AgentSession {
     check(ReplayAgent.remembered.containsKey(sessionId.value)) { "Session ${sessionId.value} is not known." }
-    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd, shape).also { sessions[sessionId.value] = it }
+    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd, shape, toolsOf(sessionParameters)).also { sessions[sessionId.value] = it }
   }
+
+  /** The stdio tool server the session was given, as it came over the protocol; null for none. */
+  private fun toolsOf(parameters: SessionCreationParameters): com.agentclientprotocol.model.McpServer.Stdio? =
+    parameters.mcpServers.filterIsInstance<com.agentclientprotocol.model.McpServer.Stdio>().firstOrNull()?.also { ReplayAgent.toolServers += it }
 }
 
-private class ReplaySession(override val sessionId: SessionId, private val modelsAsConfigOption: Boolean, private val cwd: String, private val shape: ReplayShape? = null) : AgentSession {
+private class ReplaySession(
+  override val sessionId: SessionId, private val modelsAsConfigOption: Boolean, private val cwd: String, private val shape: ReplayShape? = null,
+  /** The stdio tool server of the session: Replay starts it, as an agent does, for a `talk:` line. */
+  private val tools: com.agentclientprotocol.model.McpServer.Stdio? = null,
+) : AgentSession {
   /** Scenarios name files relative to the project; agents must send absolute paths, so they are placed under the session's folder. */
   private fun absolute(path: String) = if (path.startsWith("/")) path else cwd.trimEnd('/') + "/" + path
 
@@ -295,8 +306,22 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     val unquoted = heard.lines().filterNot { it.startsWith(">") || it.startsWith(j3.sessions.QUOTE_START) }.joinToString("\n")
     // The project's rules stand first of all, between their two marks.
     val unruled = if (unquoted.startsWith(j3.permissions.rules.RULES_PREFACE_FIRST)) unquoted.substringAfter(j3.permissions.rules.RULES_PREFACE_LAST + "\n\n", "") else unquoted
-    val prompt = unruled.substringAfterLast(j3.sessions.HANDOFF_END).let { said -> if (said.trimStart().startsWith(j3.threads.NOTES_MARK)) said.substringAfter("\n\n", "") else said }
+    // A message of another thread, as j3 hands it over: its own text picks the scenario.
+    val from = ReplayTalk.received(heard)
+    val prompt = from?.second ?: unruled.substringAfterLast(j3.sessions.HANDOFF_END).let { said -> if (said.trimStart().startsWith(j3.threads.NOTES_MARK)) said.substringAfter("\n\n", "") else said }
     val seen = ReplayAgent.remembered.getOrPut(sessionId.value) { AtomicInteger() }.incrementAndGet()
+    val talk = prompt.trim().lines().filter { it.isNotBlank() }
+    if (talk.isNotEmpty() && (prompt.trim() == "talk-back" || talk.all { it.trim().startsWith("talk:") })) {
+      synchronized(steerLock) { playing = true }
+      val finished = try {
+        playTalk(talk, from?.first)
+      }
+      finally {
+        echoSteered(last = true)
+      }
+      emit(Event.PromptResponseEvent(PromptResponse(if (finished) StopReason.END_TURN else StopReason.CANCELLED)))
+      return@flow
+    }
     if (prompt.trim() == "count") {
       // Says how many prompts this session has seen, so a test can tell a resumed session from a new one.
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(seen.toString()))))
@@ -371,6 +396,40 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       echoSteered(last = true)
     }
     emit(Event.PromptResponseEvent(PromptResponse(if (finished) StopReason.END_TURN else StopReason.CANCELLED)))
+  }
+
+  /**
+   * Calls j3's tools as the [lines] say, each as a tool call of its own: `talk: <tool> <arguments as JSON>`, or
+   * `talk-back`, which sends `talk-back` to the thread called [fromTitle] (the one whose message this turn answers).
+   * False when the turn was cancelled part-way.
+   */
+  private suspend fun FlowCollector<Event>.playTalk(lines: List<String>, fromTitle: String?): Boolean {
+    val server = tools
+    if (server == null) {
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("j3 gave this session no tools."))))
+      return true
+    }
+    for (line in lines) {
+      if (cancelled) return false
+      val call = if (line.trim() == "talk-back") {
+        val list = kotlinx.coroutines.withContext(Dispatchers.IO) { ReplayTalk.call(server, j3.talk.TOOL_LIST, JsonObject(emptyMap())) }.first
+        val to = fromTitle?.let { ReplayTalk.idOf(list, it) }
+        if (to == null) null else j3.talk.TOOL_SEND to buildJsonObject { put("to", to); put("text", "talk-back") }
+      }
+      else ReplayTalk.parse(line)
+      if (call == null) {
+        emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("No thread to answer. "))))
+        continue
+      }
+      val id = ToolCallId("talk-${UUID.randomUUID()}")
+      emit(Event.SessionUpdateEvent(SessionUpdate.ToolCall(id, "j3 · ${call.first}", ToolKind.OTHER, ToolCallStatus.IN_PROGRESS)))
+      val (reply, failed) = kotlinx.coroutines.withContext(Dispatchers.IO) { ReplayTalk.call(server, call.first, call.second) }
+      emit(Event.SessionUpdateEvent(SessionUpdate.ToolCallUpdate(
+        id, status = if (failed) ToolCallStatus.FAILED else ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(reply))),
+      )))
+    }
+    emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("Done."))))
+    return true
   }
 
   /** Returns false when the turn was cancelled part-way. */

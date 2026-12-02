@@ -112,6 +112,19 @@ internal fun exitCode(rawOutput: JsonElement?): Int? {
   return if (value.isString) null else value.content.toIntOrNull()
 }
 
+/** The name of j3's tool server in a session: the agent shows its tools under it (`mcp__j3__send_message`). */
+const val TOOL_SERVER_NAME: String = "j3"
+
+/**
+ * The tool servers a session is given: none for no [tools], else one stdio server that runs the argv [tools] with no
+ * environment of its own. Both adapters take a stdio server (handshake of 2026-12-02), and both need its command as a
+ * whole path.
+ */
+internal fun toolServers(tools: List<String>?): List<com.agentclientprotocol.model.McpServer> {
+  val command = tools?.firstOrNull()?.takeIf { it.startsWith("/") } ?: return emptyList()
+  return listOf(com.agentclientprotocol.model.McpServer.Stdio(TOOL_SERVER_NAME, command, tools.drop(1), emptyList()))
+}
+
 /** Whether an agent's `initialize` answer announces steering: `_meta.steering.supported` is `true`. */
 internal fun steeringAnnounced(meta: JsonElement?): Boolean =
   (((meta as? JsonObject)?.get("steering") as? JsonObject)?.get("supported") as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true } ?: false
@@ -355,8 +368,10 @@ class AcpAgentConnection(
   internal var implementation: Pair<String, String>? = null
     private set
 
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
+
   @OptIn(UnstableApi::class)
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: List<String>?): SessionInfo {
     val protocol = Protocol(scope, transport(scope))
     this.protocol = protocol
     val client = Client(protocol)
@@ -373,7 +388,7 @@ class AcpAgentConnection(
     implementation = agent.implementation?.let { it.name to it.version }
     canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
     val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
-    val parameters = SessionCreationParameters(cwd.toString(), emptyList())
+    val parameters = SessionCreationParameters(cwd.toString(), toolServers(tools))
     var resumed = false
     val session = if (resumeSessionId != null && agent.capabilities.sessionCapabilities.resume != null) {
       try {

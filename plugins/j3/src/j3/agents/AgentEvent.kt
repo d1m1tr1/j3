@@ -240,6 +240,12 @@ interface AgentConnection {
    */
   suspend fun start(cwd: Path, resumeSessionId: String? = null, onStatus: (String) -> Unit = {}): SessionInfo
 
+  /**
+   * [start], and the session gets [tools]: the argv of a stdio tool server (j3's messaging tools, plan phase 11
+   * section 7c), or null for none. A connection that cannot hand a tool server over starts without it.
+   */
+  suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: List<String>?): SessionInfo = start(cwd, resumeSessionId, onStatus)
+
   /** The flow completes after [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It never throws for agent or transport errors. */
   fun prompt(text: String): Flow<AgentEvent>
 
