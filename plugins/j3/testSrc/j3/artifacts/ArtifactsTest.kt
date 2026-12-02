@@ -90,4 +90,11 @@ class ArtifactsTest {
     for (bad in listOf("", "https://x.com", "x.com/path", "user@x.com", "x..com", ".x.com", "x com", "x.com:443")) assertEquals(listOf("claude.ai"), withHost(listOf("claude.ai"), bad), bad)
     assertEquals(listOf("claude.ai"), DEFAULT_PAGE_HOSTS)
   }
+
+  @Test
+  fun `a pin goes last and is kept once, and unpinning takes it out`() {
+    assertEquals(listOf("a", "b"), pinsAfter(listOf("a"), "b", pin = true))
+    assertEquals(listOf("b", "a"), pinsAfter(listOf("a", "b"), "a", pin = true))
+    assertEquals(listOf("b"), pinsAfter(listOf("a", "b"), "a", pin = false))
+  }
 }

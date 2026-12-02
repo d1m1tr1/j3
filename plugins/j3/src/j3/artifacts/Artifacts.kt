@@ -145,3 +145,6 @@ fun withHost(hosts: List<String>, raw: String): List<String> {
   if (!j3.ui.chat.pictureHost(host)) return hosts
   return if (host in hosts) hosts else hosts + host
 }
+
+/** The pins after [id] was pinned ([pin]) or unpinned: a new pin goes last, kept once. */
+fun pinsAfter(pins: List<String>, id: String, pin: Boolean): List<String> = if (pin) (pins - id) + id else pins - id

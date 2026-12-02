@@ -84,4 +84,31 @@ class ArtifactsReaderTest {
     assertNull(reader.rows(ArtifactPlace.All) { asked++ < 1 })
     assertEquals(2, asked)
   }
+
+  @Test
+  fun `7b - pages of the hosts asked, pictures inside the folder through no link, and the links left out`() = withTempHome { home ->
+    val project = Files.createDirectories(home.resolve("work/site"))
+    Files.createDirectories(project.resolve("screens"))
+    Files.write(project.resolve("screens/before.png"), byteArrayOf(1))
+    val outside = Files.createDirectories(home.resolve("elsewhere"))
+    Files.write(outside.resolve("secret.png"), byteArrayOf(1))
+    // A link inside the folder that leads out of it: not listed.
+    Files.createSymbolicLink(project.resolve("screens/link.png"), outside.resolve("secret.png"))
+    val store = ThreadStore()
+    val a = store.create(project.toString(), "replay", null, "Fix paste").id
+    store.append(a, TranscriptItem.UserMessage("u1", "go"))
+    val many = (1..60).joinToString(" ") { "https://claude.ai/artifact/p$it" }
+    store.append(a, TranscriptItem.AgentMessage("m1", "[Release checklist](https://claude.ai/artifact/r1) and https://other.example/artifact/x $many. See screens/before.png, screens/gone.png, screens/link.png and $outside/secret.png"))
+    var hosts = listOf("claude.ai")
+    val reader = ArtifactsReader(store, hosts = { hosts })
+    val read = reader.read(ArtifactPlace.Thread(a, project.toString()))!!
+    val pages = read.rows.filter { it.kind == j3.artifacts.ArtifactKind.PAGE }
+    assertEquals(50, pages.size)
+    assertEquals("Release checklist", pages.first().title)
+    assertEquals(listOf("screens/before.png|false", "screens/gone.png · removed|true"), read.rows.filter { it.kind == j3.artifacts.ArtifactKind.PICTURE }.map { "${it.title}|${it.dim}" })
+    assertEquals(listOf(a to "and 11 more links in «Fix paste»"), read.more)
+    // Another host asked: read again at once, not kept from before.
+    hosts = listOf("other.example")
+    assertEquals(listOf("other.example"), reader.read(ArtifactPlace.Thread(a, project.toString()))!!.rows.filter { it.kind == j3.artifacts.ArtifactKind.PAGE }.map { it.detail })
+  }
 }

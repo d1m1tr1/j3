@@ -334,9 +334,9 @@ class SettingsPagesTest {
 
   @Test
   fun `the sections are those of the board that hold something real, in its order`() {
-    assertEquals(listOf("Agents", "Worktrees", "Quick actions (j3.json)", "Permissions", "Git and pull requests", "Notifications", "Keymap", "Appearance", "Plugins"), SettingsPage.entries.map { it.title })
+    assertEquals(listOf("Agents", "Worktrees", "Quick actions (j3.json)", "Permissions", "Git and pull requests", "Artifacts", "Notifications", "Keymap", "Appearance", "Plugins"), SettingsPage.entries.map { it.title })
     assertEquals(
-      listOf("j3.settings", "j3.settings.worktrees", "j3.settings.actions", "j3.settings.permissions", "j3.settings.git", "j3.settings.notifications", "preferences.keymap", "preferences.lookFeel", "j3.settings.plugins"),
+      listOf("j3.settings", "j3.settings.worktrees", "j3.settings.actions", "j3.settings.permissions", "j3.settings.git", "j3.settings.artifacts", "j3.settings.notifications", "preferences.keymap", "preferences.lookFeel", "j3.settings.plugins"),
       SettingsPage.entries.map { it.id },
     )
     assertEquals(SettingsPage.AGENTS, SettingsPage.named(" agents"))

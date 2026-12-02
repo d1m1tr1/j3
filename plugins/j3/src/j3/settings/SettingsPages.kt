@@ -354,7 +354,7 @@ fun showsJ3Settings(none: Boolean, default: Boolean, workspace: Boolean, ordinar
  */
 enum class SettingsPage(val id: String, val title: String) {
   AGENTS("j3.settings", "Agents"), WORKTREES("j3.settings.worktrees", "Worktrees"), QUICK_ACTIONS("j3.settings.actions", "Quick actions (j3.json)"), PERMISSIONS("j3.settings.permissions", "Permissions"),
-  GIT("j3.settings.git", "Git and pull requests"),
+  GIT("j3.settings.git", "Git and pull requests"), ARTIFACTS("j3.settings.artifacts", "Artifacts"),
   NOTIFICATIONS("j3.settings.notifications", "Notifications"), KEYS("preferences.keymap", "Keymap"), APPEARANCE("preferences.lookFeel", "Appearance"),
   PLUGINS("j3.settings.plugins", "Plugins");
 

@@ -21,7 +21,7 @@ class SettingsCatalogTest {
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
         "Settings › Quick actions (j3.json)",
-        "Settings › Permissions", "Settings › Git and pull requests", "Settings › Git and pull requests › Create pull requests as drafts",
+        "Settings › Permissions", "Settings › Git and pull requests", "Settings › Git and pull requests › Create pull requests as drafts", "Settings › Artifacts › Pages from",
         "Settings › Notifications › Needs an approval or asks a question", "Settings › Notifications › Finishes", "Settings › Notifications › Fails",
         "Settings › Notifications › Reaches a usage limit", "Settings › Notifications › Play a sound", "Settings › Notifications › Also for the thread in front while j3 is active",
         "Settings › Keymap", "Settings › Appearance",

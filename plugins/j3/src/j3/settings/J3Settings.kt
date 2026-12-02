@@ -104,6 +104,10 @@ data class SettingsValues(
   val reviewerAgent: String? = null,
   /** Settings › Git and pull requests › Create pull requests as drafts: the sheet's Draft box starts ticked. */
   val pullDrafts: Boolean = true,
+  /** Settings › Artifacts › Pages from: the hosts whose `https://<host>/artifact/…` links are listed as pages. */
+  val artifactHosts: List<String> = j3.artifacts.DEFAULT_PAGE_HOSTS,
+  /** The rows pinned in the Artifacts window, by their ids, in the order they were pinned. */
+  val artifactPins: List<String> = emptyList(),
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
