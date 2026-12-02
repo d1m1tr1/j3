@@ -28,7 +28,16 @@ internal class J3GrammarProvider : TextMateBundleProvider {
       }
       else {
         // The grammars of an older j3 are not read again: their folders go once this one is whole.
-        removeOlderGrammars(root, folder) { old, e -> LOG.warn("j3 grammars: $old not removed", e) }
+        try {
+          removeOlderGrammars(root, folder) { old, e -> LOG.warn("j3 grammars: $old not removed", e) }
+        }
+        catch (e: UnsupportedOperationException) {
+          // The grammars that were unpacked are used all the same.
+          LOG.warn("j3 grammars: older folders not removed", e)
+        }
+        catch (e: SecurityException) {
+          LOG.warn("j3 grammars: older folders not removed", e)
+        }
         bundleNames(files).map { TextMateBundleProvider.PluginBundle("j3 $it", folder.resolve(it)) }
       }
     }

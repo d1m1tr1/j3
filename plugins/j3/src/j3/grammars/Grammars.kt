@@ -4,6 +4,7 @@ import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
@@ -71,7 +72,7 @@ fun unpackGrammars(root: Path, index: ByteArray, files: List<GrammarFile>, read:
     }
     Files.write(work.resolve(UNPACKED_MARK), ByteArray(0))
     synchronized(PUBLISHING) {
-      FileChannel.open(root.resolve(UNPACK_LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+      FileChannel.open(root.resolve(UNPACK_LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { channel ->
         channel.lock().use {
           // Another start may have put a whole folder there while this one read its files.
           if (Files.isRegularFile(target.resolve(UNPACKED_MARK))) return target
@@ -108,32 +109,82 @@ private val UNPACKED_NAME = Regex("[0-9a-f]{16}")
 
 /**
  * Removes the folders of older grammars from [root], once [current] (a folder in it) is whole, and gives the folders
- * removed. Only a folder of [root] that is named as [unpackedName] names one, and is no link, is removed; nothing is
- * removed when [root] is itself a link. A link in a removed folder is removed, never followed. A folder that cannot
- * be removed is given to [failed] and the rest are still removed. Done under the lock of [unpackGrammars], so a start
- * that is putting its folder in place is not raced.
+ * removed. Only a folder of [root] named as [unpackedName] names one is removed, and never [current] under any spelling.
+ * Every folder is opened from the one it is in, without following a link, so nothing outside [root] is reached: a link
+ * is removed as a link, and a [root] or [current] that is a link removes nothing. Where the file system cannot open
+ * a folder that way (Windows), nothing is removed. Done under the lock of [unpackGrammars], and [current] is checked
+ * again under it. A failure is given to [failed] with the folder it happened in, never thrown, and the rest still go.
  */
 fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOException) -> Unit = { _, _ -> }): List<Path> {
-  if (current.parent != root || !Files.isRegularFile(current.resolve(UNPACKED_MARK), LinkOption.NOFOLLOW_LINKS)) return emptyList()
-  if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+  if (current.parent != root) return emptyList()
+  val fs = j3.checkpoints.jdkFileSystem()
+  val jdkRoot = fs.getPath(root.toString())
+  val parent = jdkRoot.parent ?: return emptyList()
+  val rootName = jdkRoot.fileName
+  val currentName = current.fileName.toString()
   val removed = ArrayList<Path>()
-  synchronized(PUBLISHING) {
-    FileChannel.open(root.resolve(UNPACK_LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
-      channel.lock().use {
-        val older = Files.list(root).use { paths ->
-          paths.filter { it != current && UNPACKED_NAME.matches(it.fileName.toString()) && Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.toList()
-        }
-        for (folder in older) {
-          try {
-            deleteFolder(folder)
-            removed.add(folder)
-          }
-          catch (e: java.io.IOException) {
-            failed(folder, e)
+  try {
+    synchronized(PUBLISHING) {
+      FileChannel.open(jdkRoot.resolve(UNPACK_LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { channel ->
+        channel.lock().use {
+          val above = Files.newDirectoryStream(parent) as? SecureDirectoryStream<Path> ?: return emptyList()
+          above.use {
+            val folder = above.newDirectoryStream(rootName, LinkOption.NOFOLLOW_LINKS)
+            folder.use {
+              val key = wholeFolderKey(folder, fs.getPath(currentName)) ?: return emptyList()
+              val names = folder.map { it.fileName }.filter { name ->
+                val text = name.toString()
+                UNPACKED_NAME.matches(text) && !text.equals(currentName, ignoreCase = true) && attributes(folder, name)?.let { it.isDirectory && it.fileKey() != key } == true
+              }
+              for (name in names) {
+                try {
+                  removeIn(folder, name)
+                  removed.add(root.resolve(name.toString()))
+                }
+                catch (e: java.io.IOException) {
+                  failed(root.resolve(name.toString()), e)
+                }
+              }
+            }
           }
         }
       }
     }
   }
+  catch (e: java.io.IOException) {
+    failed(root, e)
+  }
+  catch (e: java.io.UncheckedIOException) {
+    failed(root, e.cause ?: java.io.IOException(e))
+  }
   return removed
+}
+
+/** The attributes of [name] in [folder], the link itself when it is one; null when it is not there. */
+private fun attributes(folder: SecureDirectoryStream<Path>, name: Path): java.nio.file.attribute.BasicFileAttributes? = try {
+  folder.getFileAttributeView(name, java.nio.file.attribute.BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes()
+}
+catch (_: java.nio.file.NoSuchFileException) {
+  null
+}
+
+/** The file key of the folder [name] in [folder] when it is a folder (no link) with its mark; else null. */
+private fun wholeFolderKey(folder: SecureDirectoryStream<Path>, path: Path): Any? {
+  val own = attributes(folder, path)?.takeIf { it.isDirectory } ?: return null
+  return folder.newDirectoryStream(path, LinkOption.NOFOLLOW_LINKS).use { inside ->
+    own.fileKey().takeIf { attributes(inside, path.fileSystem.getPath(UNPACKED_MARK))?.isRegularFile == true }
+  }
+}
+
+/** Removes [name] from [folder]: a folder with what is in it, each opened from the one it is in; a link as a link. */
+private fun removeIn(folder: SecureDirectoryStream<Path>, name: Path) {
+  val found = attributes(folder, name) ?: return
+  if (found.isDirectory) {
+    folder.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { inside ->
+      val names = inside.map { it.fileName }
+      for (child in names) removeIn(inside, child)
+    }
+    folder.deleteDirectory(name)
+  }
+  else folder.deleteFile(name)
 }

@@ -208,6 +208,47 @@ class GrammarsTest {
   }
 
   @Test
+  fun `a current folder that is a link to another folder removes nothing`(@TempDir temp: Path) {
+    val root = temp.resolve("j3-grammars")
+    val other = root.resolve("2222222222222222")
+    Files.createDirectories(other)
+    Files.write(other.resolve(UNPACKED_MARK), ByteArray(0))
+    val current = root.resolve("1111111111111111")
+    linkOrSkip(current, other)
+    assertEquals(emptyList<Path>(), removeOlderGrammars(root, current))
+    assertTrue(Files.isRegularFile(other.resolve(UNPACKED_MARK)))
+  }
+
+  @Test
+  fun `the current folder named in other letters is still the current folder`(@TempDir temp: Path) {
+    val root = temp.resolve("j3-grammars")
+    val current = root.resolve("abcdefabcdefabcd")
+    Files.createDirectories(current)
+    Files.write(current.resolve(UNPACKED_MARK), ByteArray(0))
+    // On a file system that ignores case this names the same folder; on another it names none, and nothing goes.
+    assertEquals(emptyList<Path>(), removeOlderGrammars(root, root.resolve("ABCDEFABCDEFABCD")))
+    assertTrue(Files.isRegularFile(current.resolve(UNPACKED_MARK)))
+  }
+
+  @Test
+  fun `a lock that is a link is not followed, and the failure is given, not thrown`(@TempDir temp: Path) {
+    val root = temp.resolve("j3-grammars")
+    val current = root.resolve("1111111111111111")
+    Files.createDirectories(current)
+    Files.write(current.resolve(UNPACKED_MARK), ByteArray(0))
+    val old = root.resolve("2222222222222222")
+    Files.createDirectories(old)
+    val outside = temp.resolve("outside.txt")
+    Files.write(outside, "mine".toByteArray())
+    linkOrSkip(root.resolve(UNPACK_LOCK), outside)
+    val failures = ArrayList<Path>()
+    assertEquals(emptyList<Path>(), removeOlderGrammars(root, current) { at, _ -> failures.add(at) })
+    assertEquals(listOf(root), failures)
+    assertTrue(Files.isDirectory(old))
+    assertEquals("mine", Files.readString(outside))
+  }
+
+  @Test
   fun `a file that differs from its index, or is missing, unpacks nothing`(@TempDir root: Path) {
     val good = "{}".toByteArray()
     val list = listOf(GrammarFile("x/package.json", sha(good)), GrammarFile("x/b.json", sha(good)))
