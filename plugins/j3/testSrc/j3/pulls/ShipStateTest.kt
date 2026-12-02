@@ -105,16 +105,65 @@ class ShipStateTest {
 
   @Test
   fun `Codex on 7794f9a3b7 - a confirmation is taken once for good, so two calls of it post once`() {
-    val ids = OnceIds()
-    val gate = OnceGate()
-    var posts = 0
-    fun call() = postOnce(ids, gate, "confirm-1", "t") { posts++ }
-    call()
-    call()
-    assertEquals(1, posts)
+    val posts = PostTurns()
+    var posted = 0
+    fun call() = posts.post("confirm-1", "t") { posted++ }
+    assertEquals(PostTurns.Result.POSTED, call())
+    assertEquals(PostTurns.Result.ALREADY, call())
+    assertEquals(1, posted)
     // Another confirmation of the same thread posts again, once.
-    postOnce(ids, gate, "confirm-2", "t") { posts++ }
-    assertEquals(2, posts)
+    assertEquals(PostTurns.Result.POSTED, posts.post("confirm-2", "t") { posted++ })
+    assertEquals(2, posted)
+  }
+
+  @Test
+  fun `Codex on 606b1aea23 - a confirmation made while another comment posts waits its turn and posts, and is not dropped`() {
+    val posts = PostTurns()
+    val order = java.util.Collections.synchronizedList(ArrayList<String>())
+    val inside = java.util.concurrent.CountDownLatch(1)
+    val letGo = java.util.concurrent.CountDownLatch(1)
+    val first = Thread { posts.post("a", "t") { order += "a in"; inside.countDown(); letGo.await(); order += "a out" } }.apply { start() }
+    inside.await()
+    val second = Thread { posts.post("b", "t") { order += "b" } }.apply { start() }
+    // b waits while a posts: nothing of it lands before a is done.
+    Thread.sleep(200)
+    assertEquals(listOf("a in"), order.toList())
+    letGo.countDown()
+    first.join(5_000); second.join(5_000)
+    assertEquals(listOf("a in", "a out", "b"), order.toList())
+    // A late call of b posts nothing more.
+    assertEquals(PostTurns.Result.ALREADY, posts.post("b", "t") { order += "b again" })
+  }
+
+  @Test
+  fun `Codex on 606b1aea23 - a reading that landed writes before a run that starts after it, never after, and a closed sheet's reading writes nothing`() {
+    val views = ShipStates<String>()
+    val asked = views.ask("t")!!
+    assertTrue(views.read("t", asked, "read"))
+    val order = java.util.Collections.synchronizedList(ArrayList<String>())
+    val runWrote = java.util.concurrent.CountDownLatch(1)
+    var runner: Thread? = null
+    // The reading is in its write when the run starts and wants to write its own: the run's waits for it.
+    assertTrue(views.keepRead("t", asked) {
+      val run = views.start("t", "running")!!
+      runner = Thread { views.keepRun { order += "run" }; runWrote.countDown() }.apply { start() }
+      Thread.sleep(200)
+      order += "read"
+      assertTrue(run > 0)
+    })
+    runWrote.await(5, java.util.concurrent.TimeUnit.SECONDS)
+    runner!!.join(5_000)
+    assertEquals(listOf("read", "run"), order.toList())
+    // A reading that lands after the run began writes nothing.
+    assertEquals(false, views.keepRead("t", asked) { order += "stale" })
+    // A reading that landed, then the sheet was closed: nothing written.
+    val other = ShipStates<String>()
+    val second = other.ask("u")!!
+    assertTrue(other.read("u", second, "read"))
+    other.close("u")
+    assertEquals(false, other.stillLanded("u", second))
+    assertEquals(false, other.keepRead("u", second) { order += "closed" })
+    assertEquals(listOf("read", "run"), order.toList())
   }
 
   @Test

@@ -27,7 +27,6 @@ internal class PullReviews(private val project: Project, private val scope: Coro
   private val pulls get() = project.service<PullsService>()
 
   /** Posts going on, by thread: a second press while one goes starts nothing. */
-  private val posting = j3.pulls.OnceGate()
 
   /** The card of the new-thread form of [threadId]: `Review PR #45`, for the newest open pull request read for its project, and what a press does. */
   fun card(threadId: String): Pair<StartCard, () -> Unit>? {
@@ -69,15 +68,15 @@ internal class PullReviews(private val project: Project, private val scope: Coro
 
   /**
    * The press of `Post comment` for the review thread [threadId], under the exact [text] it showed: `gh pr comment`
-   * with the text on its input. The thread says how it went, in one line. Started once while one goes.
+   * with the text on its input. The thread says how it went, in one line. Each confirmation posts once; the posts of a thread go one after another.
    */
   fun post(threadId: String, text: String, confirmation: String) {
     if (text.isBlank()) return
     scope.launch(Dispatchers.IO) {
       // Once for that confirmation, ever, and one post of a thread at a time: a late or repeated call posts nothing.
-      j3.pulls.postOnce(confirmed, posting, confirmation, threadId) {
-        val thread = store.get(threadId) ?: return@postOnce
-        val review = thread.reviewOfPull ?: return@postOnce
+      posts.post(confirmation, threadId) {
+        val thread = store.get(threadId) ?: return@post
+        val review = thread.reviewOfPull ?: return@post
         val said = when (val posted = pulls.gh.comment(thread.workDir, review.slug, review.number, text)) {
           is GhResult.Done -> j3.pulls.postedNotice(review.number)
           is GhResult.Problem -> j3.pulls.notPostedNotice(posted.problem)
@@ -87,8 +86,8 @@ internal class PullReviews(private val project: Project, private val scope: Coro
     }
   }
 
-  /** The confirmations that were posted, by their ids: each posts once. */
-  private val confirmed = j3.pulls.OnceIds()
+  /** The posts of comments: each confirmation once, one thread's in turn. */
+  private val posts = j3.pulls.PostTurns()
 }
 
 /**

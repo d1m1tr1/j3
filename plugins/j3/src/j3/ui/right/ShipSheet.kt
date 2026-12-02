@@ -93,9 +93,6 @@ internal class ShipController(private val project: Project, private val scope: C
   private val states = j3.pulls.ShipStates<ShipView>()
   val views: StateFlow<Map<String, ShipView>> = states.views
 
-  /** One write of a reading's pull request at a time; never taken on the UI thread. */
-  private val pullWrites = Any()
-
   /** git of a push in a dev home reads no configuration of the user's and has no transport but files. */
   private val gitEnv: Map<String, String> = j3.pulls.shipGitEnvironment(j3.pulls.inDevHome())
   private val store get() = j3.sessions.ThreadSessions.getInstance().store
@@ -143,9 +140,7 @@ internal class ShipController(private val project: Project, private val scope: C
       }
       // Only onto the very reading it was asked for; and only then is what gh said of the branch kept.
       // Decided under the states' lock, written after it: the thread's file is never written while a sheet waits for that lock.
-      if (states.read(threadId, asked, view) && pullAsked) synchronized(pullWrites) {
-        if (states.stillLanded(threadId, asked)) try { store.setPull(threadId, pullRead, asked = true) } catch (_: Exception) {}
-      }
+      if (states.read(threadId, asked, view) && pullAsked) try { states.keepRead(threadId, asked) { store.setPull(threadId, pullRead, asked = true) } } catch (_: Exception) {}
     }
   }
 
@@ -223,13 +218,13 @@ internal class ShipController(private val project: Project, private val scope: C
             if (slug == null) StepEnd.Failed(j3.pulls.ghSentence(GhProblem.NotThisRepository))
             else if (cleanTitle.isEmpty()) StepEnd.Failed("The pull request needs a title.")
             else if (there != null) {
-              store.setPull(threadId, there, asked = true)
+              states.keepRun { store.setPull(threadId, there, asked = true) }
               StepEnd.Done(number = there.number)
             }
             else when (val made = pulls.gh.create(facts.workDir, slug, facts.branch, facts.base, cleanTitle, draft, body)) {
               is GhResult.Done -> {
                 val number = j3.pulls.createdNumber(made.output, slug)
-                if (number != null) store.setPull(threadId, PullRef(number, PullState.OPEN, draft, "https://github.com/$slug/pull/$number", System.currentTimeMillis()), asked = true)
+                if (number != null) states.keepRun { store.setPull(threadId, PullRef(number, PullState.OPEN, draft, "https://github.com/$slug/pull/$number", System.currentTimeMillis()), asked = true) }
                 StepEnd.Done(number = number)
               }
               is GhResult.Problem -> {

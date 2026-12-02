@@ -46,6 +46,22 @@ class ShipStates<V> {
    */
   fun stillLanded(id: String, asked: Long): Boolean = synchronized(lock) { landed[id] == asked }
 
+  /** One write of what the sheet keeps at a time, a reading's or a run's: never under [lock], never on the UI thread. */
+  private val writes = Any()
+
+  /**
+   * Writes what the reading [asked] of [id] read, while it is still the last word. Checked and written in one step of
+   * the writes: a run that starts meanwhile writes its own after this, never before.
+   */
+  fun keepRead(id: String, asked: Long, write: () -> Unit): Boolean = synchronized(writes) {
+    if (!stillLanded(id, asked)) return false
+    write()
+    true
+  }
+
+  /** Writes what a run found, after any reading's write that is going. */
+  fun <T> keepRun(write: () -> T): T = synchronized(writes) { write() }
+
   /** A run of [id] starts, shown as [view]: its number; null while another goes. */
   fun start(id: String, view: V): Long? = synchronized(lock) {
     if (id in running) return null
@@ -69,6 +85,7 @@ class ShipStates<V> {
   fun close(id: String) = synchronized(lock) {
     if (id in running) return
     readFor.remove(id)
+    landed.remove(id)
     set(id, null)
   }
 }
@@ -105,18 +122,20 @@ class OnceIds {
 }
 
 /**
- * Posts [post] for the confirmation [confirmation] of [threadId]: only the first call of that confirmation, ever,
- * and only while no other post of the thread goes. A late or repeated call of a confirmation posts nothing.
+ * The posts of comments, each for one confirmation: a confirmation posts the first time it is called and never again;
+ * the posts of one thread go one after another, so a confirmation made while another posts waits its turn. Blocks:
+ * off the UI thread.
  */
-fun postOnce(ids: OnceIds, gate: OnceGate, confirmation: String, threadId: String, post: () -> Unit): Boolean {
-  if (!gate.enter(threadId)) return false
-  try {
-    if (!ids.take(confirmation)) return false
+class PostTurns {
+  enum class Result { POSTED, ALREADY }
+
+  private val confirmed = OnceIds()
+  private val turns = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+  fun post(confirmation: String, threadId: String, post: () -> Unit): Result = synchronized(turns.computeIfAbsent(threadId) { Any() }) {
+    if (!confirmed.take(confirmation)) return Result.ALREADY
     post()
-    return true
-  }
-  finally {
-    gate.leave(threadId)
+    Result.POSTED
   }
 }
 
