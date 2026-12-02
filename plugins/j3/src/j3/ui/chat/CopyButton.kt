@@ -3,7 +3,7 @@ package j3.ui.chat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +37,8 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -74,6 +76,23 @@ fun copyLook(hovered: Boolean, focused: Boolean, copiedAt: Long?, now: Long, lab
   }
 }
 
+/** The keys of the button: Enter or Space copies on its press, once however long it is held; it copies again after it is let go. */
+class CopyKeys {
+  private var held = false
+
+  /** Whether this key event copies: [down] or up, and whether its key is Enter or Space ([activates]). */
+  fun key(down: Boolean, activates: Boolean): Boolean {
+    if (!activates) return false
+    if (!down) {
+      held = false
+      return false
+    }
+    if (held) return false
+    held = true
+    return true
+  }
+}
+
 /** The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard. A second press while it says Copied copies again and starts the 1.5 s anew. */
 @Composable
 fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy") {
@@ -87,6 +106,8 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
     val at = copiedAt ?: return@LaunchedEffect
     now = System.currentTimeMillis()
     delay((at + COPIED_MS - now).coerceAtLeast(0))
+    // Back to Copy whatever the clock did meanwhile.
+    copiedAt = null
     now = System.currentTimeMillis()
   }
   fun copy() {
@@ -108,6 +129,7 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
     CopyTone.COPIED -> j3.ui.shadeColor(j3.ui.J3Palette.green)
   }
   val shape = RoundedCornerShape(5.dp)
+  val keys = remember { CopyKeys() }
   Tooltip(tooltip = { Text(COPY_TIP) }) {
     Row(
       modifier
@@ -119,12 +141,16 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
           role = Role.Button
           liveRegion = LiveRegionMode.Polite
           stateDescription = look.label
+          onClick { copy(); true }
         }
+        // One focus stop and one key handler: Enter or Space copies once per press. The pointer's press is a tap.
         .onKeyEvent { event ->
-          if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.Spacebar || event.key == Key.NumPadEnter)) { copy(); true } else false
+          val activates = event.key == Key.Enter || event.key == Key.Spacebar || event.key == Key.NumPadEnter
+          if (activates && keys.key(event.type == KeyEventType.KeyDown, activates)) copy()
+          activates
         }
         .focusable(interactionSource = source)
-        .clickable(interactionSource = source, indication = null) { copy() }
+        .pointerInput(Unit) { detectTapGestures(onTap = { copy() }) }
         .padding(horizontal = 7.dp, vertical = 1.dp),
       horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -154,7 +180,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.tickGlyph(ink: Colo
   drawPath(path, ink, style = Stroke(width = 1.5f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
-/** For the dev pictures only: every Copy button drawn as `hover`, `copied` or `ring`; null draws them as they are. Nothing is copied. */
+/** For the dev pictures only (the dev home only): every Copy button drawn as `hover`, `copied` or `ring`; null draws them as they are. Nothing is copied. */
 internal object CopyButtonDev {
   val forced = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 }

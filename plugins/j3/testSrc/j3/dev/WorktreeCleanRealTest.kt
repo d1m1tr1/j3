@@ -18,6 +18,9 @@ class WorktreeCleanRealTest {
       assertNotNull(devOnlyProblem(command, null, "/Users/u", same), command)
       assertNotNull(devOnlyProblem(command, "/Users/u/elsewhere", "/Users/u", same), command)
     }
+    // Codex on 45bcd8a335: the Copy pictures make a thread and draw every Copy button another way.
+    assertEquals("the j3 home is the user's .j3", devOnlyProblem("m6-copy", "/Users/u/.j3", "/Users/u", same))
+    assertNotNull(devOnlyProblem("m6-copy", null, "/Users/u", same))
     // A command that only looks is not held back by this.
     assertNull(devOnlyProblem("wheel", "/Users/u/.j3", "/Users/u", same))
     // A name that only begins like one of them is another command.

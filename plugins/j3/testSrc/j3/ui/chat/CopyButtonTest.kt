@@ -21,4 +21,18 @@ class CopyButtonTest {
     assertEquals("Copy to clipboard", COPY_TIP)
     assertEquals(1_500L, COPIED_MS)
   }
+
+  @Test
+  fun `Codex on 45bcd8a335 - Enter or Space copies once per press, however long it is held`() {
+    val keys = CopyKeys()
+    assertEquals(true, keys.key(down = true, activates = true))
+    // The key held: the system repeats its press, nothing more is copied.
+    assertEquals(false, keys.key(down = true, activates = true))
+    assertEquals(false, keys.key(down = true, activates = true))
+    assertEquals(false, keys.key(down = false, activates = true))
+    assertEquals(true, keys.key(down = true, activates = true))
+    // Another key copies nothing, and does not let a held one copy again.
+    assertEquals(false, keys.key(down = true, activates = false))
+    assertEquals(false, keys.key(down = true, activates = true))
+  }
 }
