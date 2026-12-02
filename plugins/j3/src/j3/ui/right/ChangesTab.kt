@@ -1033,10 +1033,11 @@ internal class ChangesTab(
     val state = ChangesTabState(ChangeScope.UNCOMMITTED, files, "", choice.selected, if (read && count == 0) "Nothing is uncommitted." else choice.notice)
     this.state = state
     val whole = several.all { it.changes?.let { changes -> j3.changes.lineTotals(changes) != null } ?: !it.notRead } && files.isNotEmpty()
-    showSummary(ChangesSummary(if (count == 1) "1 file" else "$count files", if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null, null), busy || !read)
+    val anyRead = several.any { it.changes != null }
+    showSummary(severalSummary(anyRead, count, if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null), busy || !read)
     // With the filter on: the documents of the turn alone, in whichever repository they are.
     val listed = filter?.let { filterRepoChanges(several, now.folder, it.paths) } ?: several
-    if (filter != null) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole), busy || !read)
+    if (filter != null && anyRead) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole), busy || !read)
     val said = filter?.takeIf { listed.isEmpty() }?.let { filterEmpty(it) } ?: state.note
     note.text = said.orEmpty()
     note.isVisible = said != null

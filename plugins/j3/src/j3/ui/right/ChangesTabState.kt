@@ -66,6 +66,10 @@ fun headerFiles(summary: ChangesSummary?): String? = summary?.files
 fun belowHeader(summary: ChangesSummary?, busy: Boolean): List<String> =
   listOfNotNull(summary?.added, summary?.removed, if (busy) "refreshing…" else null, summary?.branch)
 
+/** The summary of a place of several repositories: none while no repository of it was read ([anyRead]), so the header says no count. */
+fun severalSummary(anyRead: Boolean, count: Int, added: String?, removed: String?): ChangesSummary? =
+  if (!anyRead) null else ChangesSummary(filesText(count), added, removed, null)
+
 private fun filesText(count: Int): String = if (count == 1) "1 file" else "$count files"
 
 /** Every changed file of [changes], listed or not. */

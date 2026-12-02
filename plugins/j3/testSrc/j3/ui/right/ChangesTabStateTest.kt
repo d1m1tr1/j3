@@ -406,4 +406,11 @@ class ChangesTabStateTest {
     assertEquals(listOf("+40", "−12", "refreshing…", "branch: 20 files"), belowHeader(summary, busy = true))
     assertEquals(emptyList<String>(), belowHeader(ChangesSummary("2 files", null, null, null), busy = false))
   }
+
+  @Test
+  fun `P15C Codex - a place of several repositories none of which was read has no count`() {
+    assertNull(severalSummary(anyRead = false, count = 0, added = null, removed = null))
+    assertEquals(ChangesSummary("0 files", null, null, null), severalSummary(anyRead = true, count = 0, added = null, removed = null))
+    assertEquals(ChangesSummary("1 file", "+3", "−1", null), severalSummary(anyRead = true, count = 1, added = "+3", removed = "−1"))
+  }
 }
