@@ -35,6 +35,9 @@ private val FILE_OF_WORD = mapOf(
   "make" to "Makefile", "makefile" to "Makefile", "patch" to DIFF_FILE, "ruby" to "a.rb", "markdown" to "a.md",
   "powershell" to "a.ps1", "terraform" to "a.tf", "perl" to "a.pl", "haskell" to "a.hs", "elixir" to "a.ex", "erlang" to "a.erl",
   "f#" to "a.fs", "fsharp" to "a.fs", "clojure" to "a.clj", "julia" to "a.jl", "latex" to "a.tex", "batch" to "a.bat",
+  "starlark" to "a.bzl", "dotenv" to ".env", "env" to ".env", "razor" to "a.cshtml", "blade" to "a.blade.php",
+  "jinja2" to "a.jinja", "j2" to "a.jinja", "django" to "a.jinja", "ps1" to "a.ps1", "pwsh" to "a.ps1", "gql" to "a.graphql",
+  "protobuf" to "a.proto", "nginx" to "nginx.conf", "jade" to "a.pug", "ocaml" to "a.ml", "solidity" to "a.sol", "jsonl" to "a.jsonl",
 )
 
 /** The names of languages as people write them, by the file that stands for the language. */
@@ -42,13 +45,19 @@ private val LABEL_OF_FILE = mapOf(
   "a.ts" to "TypeScript", "a.tsx" to "TSX", "a.js" to "JavaScript", "a.jsx" to "JSX", "a.py" to "Python", "a.sh" to "Shell",
   "a.yml" to "YAML", "a.kt" to "Kotlin", "a.kts" to "Kotlin", "a.rs" to "Rust", "a.go" to "Go", "a.cpp" to "C++", "a.c" to "C",
   "a.h" to "C", "a.cs" to "C#", "a.m" to "Objective-C", "Dockerfile" to "Dockerfile", "Makefile" to "Makefile", "a.diff" to "Diff",
-  "a.json" to "JSON", "a.jsonc" to "JSON", "a.json5" to "JSON5", "a.html" to "HTML", "a.css" to "CSS", "a.scss" to "SCSS",
+  "a.json" to "JSON", "a.jsonc" to "JSONC", "a.json5" to "JSON5", "a.html" to "HTML", "a.css" to "CSS", "a.scss" to "SCSS",
   "a.less" to "Less", "a.sql" to "SQL", "a.xml" to "XML", "a.md" to "Markdown", "a.mdx" to "MDX", "a.java" to "Java",
   "a.swift" to "Swift", "a.rb" to "Ruby", "a.php" to "PHP", "a.toml" to "TOML", "a.lua" to "Lua", "a.dart" to "Dart",
   "a.ps1" to "PowerShell", "a.tf" to "Terraform", "a.hcl" to "HCL", "a.pl" to "Perl", "a.r" to "R", "a.scala" to "Scala",
   "a.hs" to "Haskell", "a.ex" to "Elixir", "a.erl" to "Erlang", "a.fs" to "F#", "a.clj" to "Clojure", "a.jl" to "Julia",
   "a.tex" to "LaTeX", "a.bat" to "Batch", "a.groovy" to "Groovy", "a.gradle" to "Gradle", "a.vue" to "Vue", "a.ini" to "INI",
-  "a.graphql" to "GraphQL", "a.proto" to "Protocol Buffers", "a.zig" to "Zig",
+  "a.graphql" to "GraphQL", "a.proto" to "Protocol Buffers", "a.zig" to "Zig", "a.cmake" to "CMake", "a.bzl" to "Starlark",
+  "a.bazel" to "Bazel", ".env" to ".env", "nginx.conf" to "Nginx", "a.svelte" to "Svelte", "a.astro" to "Astro", "a.cshtml" to "Razor",
+  "a.razor" to "Razor", "a.blade.php" to "Blade", "a.twig" to "Twig", "a.erb" to "ERB", "a.jinja" to "Jinja",
+  "a.handlebars" to "Handlebars", "a.hbs" to "Handlebars", "a.pug" to "Pug", "a.yaml" to "YAML",
+  "a.ml" to "OCaml", "a.nix" to "Nix", "a.sol" to "Solidity", "a.csv" to "CSV", "a.exs" to "Elixir", "a.mjs" to "JavaScript",
+  "a.cjs" to "JavaScript", "a.mts" to "TypeScript", "a.cts" to "TypeScript", "a.vb" to "Visual Basic", "a.jsonl" to "JSON Lines",
+  "a.bash" to "Shell", "a.zsh" to "Shell", "a.htm" to "HTML", "a.hpp" to "C++", "a.cc" to "C++",
 )
 
 /** The first word of what stands after a fence, in small letters. Empty when there is none. */

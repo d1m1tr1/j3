@@ -29,6 +29,19 @@ class CodeHighlightTest {
   }
 
   @Test
+  fun `the other names of templates, configs and schemas are known`() {
+    val expected = mapOf(
+      "starlark" to "a.bzl", "dotenv" to ".env", "env" to ".env", "razor" to "a.cshtml", "blade" to "a.blade.php", "j2" to "a.jinja",
+      "jinja2" to "a.jinja", "django" to "a.jinja", "gql" to "a.graphql", "protobuf" to "a.proto", "pwsh" to "a.ps1", "ps1" to "a.ps1",
+      "jade" to "a.pug", "hbs" to "a.hbs",
+    )
+    for ((word, file) in expected) assertEquals(file, languageFor(word), word)
+    assertEquals("Handlebars", languageLabel("hbs"))
+    assertEquals("JSONC", languageLabel("jsonc"))
+    assertEquals("Jinja", languageLabel("django"))
+  }
+
+  @Test
   fun `words for plain text, and no word, name no language`() {
     for (word in listOf("console", "text", "plain", "", "   ", "txt", "plaintext", "output")) assertNull(languageFor(word), word)
   }

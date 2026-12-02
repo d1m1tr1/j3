@@ -124,6 +124,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p13 ")) return@watched p13(project, command.removePrefix("p13 ").trim())
         // The dev commands of part 15a, `p15 <name>`: each says one line, at its end.
         if (command.startsWith("p15 ")) return@watched p15(project, command.removePrefix("p15 ").trim())
+        // The dev commands of part 16, `p16 <name>`: each says one line, at its end.
+        if (command.startsWith("p16 ")) return@watched LOG.info("j3 dev p16 " + p16(project, command.removePrefix("p16 ").trim()))
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
