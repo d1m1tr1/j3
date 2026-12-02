@@ -1,0 +1,42 @@
+name: Tests
+# Runs j3's own tests on macOS, Linux and Windows. j3 is built and tried on macOS; the other two show what still breaks there.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - j3/main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # Linux and Windows are not yet supported: their results are reported, but they do not fail the run.
+    continue-on-error: ${{ matrix.os != 'macos-latest' }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/free_disk_space_and_expand_swap
+      - name: j3 tests
+        if: runner.os != 'Windows'
+        shell: bash
+        # language=bash
+        run: ./bazel.cmd test //plugins/j3:j3-tests_test --test_output=errors
+      - name: j3 tests (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: bazel.cmd test //plugins/j3:j3-tests_test --test_output=errors
