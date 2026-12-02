@@ -1509,7 +1509,7 @@ class ChatViewModel(
       // The answer first: a request that changed, or a Stop, refuses it, and then no rule is kept either.
       j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision).join()
       val answered = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission
-      if (!j3.permissions.rules.keepsAlwaysRule(answered, choiceId)) return@launch
+      if (!j3.permissions.rules.keepsAlwaysRule(answered, choiceId, seenRevision)) return@launch
       val problem = withContext(Dispatchers.IO) { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).add(project, pattern) }
       if (problem != null) store.append(threadId, TranscriptItem.Notice("allow-${System.nanoTime()}", problem, isError = true))
     }

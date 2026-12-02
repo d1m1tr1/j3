@@ -143,11 +143,15 @@ class EvidenceCardTest {
     assertNull(declaredFor(call("a", "make all").copy(command = list), scripts))
     assertNull(j3.agents.acp.toolCommand(null))
     assertNull(j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"description":"build"}""")))
-    // Kept with the call from the first time it is said.
+    // Kept with the call from the first time it is said; the same said again keeps it.
     val reducer = j3.threads.TranscriptReducer(1) { 5 }
     reducer.apply(j3.agents.AgentEvent.ToolCallStarted("a", "Build", "execute", command = "make all"), stopped = false)
+    val same = reducer.apply(j3.agents.AgentEvent.ToolCallUpdated("a", null, null, null, null, command = "make all"), stopped = false) as TranscriptItem.ToolCall
+    assertEquals("make all", same.command)
+    // A call that later names another command is no longer known to run either: the empty command, and no card.
     val later = reducer.apply(j3.agents.AgentEvent.ToolCallUpdated("a", ToolStatus.DONE, null, null, null, command = "true"), stopped = false) as TranscriptItem.ToolCall
-    assertEquals("make all", later.command)
+    assertEquals("", later.command)
+    assertNull(declaredFor(later, scripts))
   }
 
   @Test

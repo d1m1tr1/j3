@@ -2250,9 +2250,29 @@ class ThreadSession(
         // The rules said their word when the request came: a request a rule asks stays asked whatever the mode.
         // Read for the request as it was when the files were read: one that changed since is left for the next look.
         if (open !== waiting) return@synchronized null
-        val decision = j3.permissions.rules.decideWithRules(mode, open.request, thread.projectPath, fresh, notesPaths(), thread.workDir) as? j3.permissions.rules.RuleDecision.Answer
-                       ?: return@synchronized null
-        if (openPermissions.remove(key) == null) null else open to decision.choiceId
+        val decision = j3.permissions.rules.decideWithRules(mode, open.request, thread.projectPath, fresh, notesPaths(), thread.workDir)
+        val choice = when (decision) {
+          is j3.permissions.rules.RuleDecision.Answer -> decision.choiceId
+          // A never rule written while the request waited refuses it now, as it would have at the request.
+          is j3.permissions.rules.RuleDecision.Refuse -> decision.choiceId
+          j3.permissions.rules.RuleDecision.Ask -> return@synchronized null
+        }
+        if (openPermissions.remove(key) == null) null else Triple(open, choice, decision as? j3.permissions.rules.RuleDecision.Refuse)
+      }?.let { (open, choice, refusal) ->
+        if (refusal != null) {
+          val delivered = try { connection.deliverPermission(open.requestId, choice) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+          withContext(NonCancellable) {
+            val nth = 1 + store.transcript(threadId).count { it is TranscriptItem.Permission && it.rule?.kind == j3.permissions.rules.RuleKind.NEVER && it.rule.pattern == refusal.rule }
+            (store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { shown ->
+              store.append(threadId, shown.copy(chosenId = choice.takeIf { delivered }, resolved = true, automatic = delivered, mode = mode.takeIf { delivered },
+                                                rule = j3.permissions.rules.RuleMark(j3.permissions.rules.RuleKind.NEVER, refusal.rule, nth)))
+            }
+            store.append(threadId, TranscriptItem.Notice("$key-refused", j3.permissions.rules.refusedNotice(refusal.rule), isError = true, opens = rulesFileOf(thread.projectPath)))
+            j3.permissions.rules.ruleCounters.fired(thread.projectPath, refusal.rule)
+          }
+          null
+        }
+        else if (choice == null) null else open to choice
       } ?: continue
       var delivered = false
       try {

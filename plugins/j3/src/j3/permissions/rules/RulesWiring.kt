@@ -130,8 +130,8 @@ fun requestCommand(asked: String?, announced: String?): String? = when {
 fun withRules(preface: String?, text: String): String = if (preface == null) text else "$preface\n\n$text"
 
 /** Whether `Always for <command>` keeps its rule: only when the press's own answer [choiceId] is what the request [answered] took. */
-fun keepsAlwaysRule(answered: j3.threads.TranscriptItem.Permission?, choiceId: String): Boolean =
-  answered != null && answered.resolved && answered.chosenId == choiceId
+fun keepsAlwaysRule(answered: j3.threads.TranscriptItem.Permission?, choiceId: String, seenRevision: Int? = null): Boolean =
+  answered != null && answered.resolved && answered.chosenId == choiceId && (seenRevision == null || answered.revision == seenRevision)
 
 /**
  * The command as it is kept with a request in the thread: line by line through [j3.git.shownLine], so a token, a
@@ -140,4 +140,5 @@ fun keepsAlwaysRule(answered: j3.threads.TranscriptItem.Permission?, choiceId: S
 fun keptCommand(command: String?): String? = command?.let { text -> text.take(8_000).lines().joinToString("\n") { j3.git.shownLine(it) } }
 
 /** Whether [command] names the rules file: such a command is never approved by a mode (ruling 4). */
-fun namesRulesFile(command: String?): Boolean = command != null && command.contains("j3.json", ignoreCase = true)
+fun namesRulesFile(command: String?): Boolean =
+  command != null && command.filterNot { it == '\'' || it == '"' || it == '\\' }.let { it.contains("j3.json", ignoreCase = true) || it.contains("j3.js*", ignoreCase = true) || it.contains("j3?json", ignoreCase = true) }

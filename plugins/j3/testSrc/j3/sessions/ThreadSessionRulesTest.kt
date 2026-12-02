@@ -208,9 +208,11 @@ class ThreadSessionRulesTest {
       val push = awaitAny(f)
       Files.writeString(f.project.resolve("j3.json"), """{"never": ["git push*"]}""")
       f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
-      delay(500)
-      assertTrue(f.permissions().single { it.key == push.key }.chosenId != "allow")
-      f.session.stop()
+      // The rule written meanwhile refuses it, as it would have at the request.
+      withTimeout(5_000) { while (!f.permissions().single { it.key == push.key }.resolved) delay(20) }
+      val refused = f.permissions().single { it.key == push.key }
+      assertEquals("reject", refused.chosenId)
+      assertEquals(j3.permissions.rules.RuleKind.NEVER, refused.rule?.kind)
       turn.join()
 
       val g = fixture(background, home, PermissionMode.SUPERVISED, "{}")
@@ -245,6 +247,33 @@ class ThreadSessionRulesTest {
   }
 
   @Test
+  fun `a command announced with one command and changed to another under its request is asked`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, PermissionMode.PLAN, "{}")
+      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "gradlew test*"))
+      val turn = launch { f.session.send("rules-change-announced") }
+      val asked = awaitAny(f)
+      withTimeout(5_000) { while (f.permissions().single().revision == asked.revision) delay(20) }
+      f.session.selectPermissionMode(PermissionMode.SUPERVISED)
+      delay(500)
+      assertNull(f.permissions().single().chosenId)
+      f.session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
+  fun `a command that names j3_json in quotes is asked too`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, PermissionMode.FULL_ACCESS, "{}")
+      val turn = launch { f.session.send("run: printf x > j3.''json") }
+      awaitAny(f)
+      f.session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
   fun `a command that names j3_json is asked in Full access, also in a project without rules`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, PermissionMode.FULL_ACCESS, "{}")
@@ -272,6 +301,9 @@ class ThreadSessionRulesTest {
     val allow = j3.agents.PermissionChoice("allow", "Allow", allows = true, once = true)
     fun item(chosen: String?, resolved: Boolean) = TranscriptItem.Permission("p", "t", "x", listOf(allow), chosen, resolved)
     assertTrue(j3.permissions.rules.keepsAlwaysRule(item("allow", true), "allow"))
+    // An answer to another revision than the press saw is not the press's.
+    assertTrue(!j3.permissions.rules.keepsAlwaysRule(item("allow", true).copy(revision = 2), "allow", seenRevision = 1))
+    assertTrue(j3.permissions.rules.keepsAlwaysRule(item("allow", true).copy(revision = 1), "allow", seenRevision = 1))
     assertTrue(!j3.permissions.rules.keepsAlwaysRule(item(null, false), "allow"))
     assertTrue(!j3.permissions.rules.keepsAlwaysRule(item(null, true), "allow"))
     assertTrue(!j3.permissions.rules.keepsAlwaysRule(null, "allow"))
