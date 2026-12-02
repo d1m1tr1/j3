@@ -38,20 +38,40 @@ private fun pageOf(raw: String, hosts: Set<String>): String? {
   return "https://$host/artifact/$id"
 }
 
-/** Every page of [text], once each, in the order written. */
-private fun allLinks(text: String, hosts: List<String>): List<String> {
+/** The most different links past [PAGE_LINKS_MAX] that are told apart; past them each link is counted as one more. */
+private const val EXTRA_KEPT = 10_000
+
+/** Counts the links past the first [PAGE_LINKS_MAX]: each one once while at most [EXTRA_KEPT] are held, then each as it comes. Memory stays bounded. */
+private class Extras {
+  private val seen = HashSet<String>()
+  var count = 0
+    private set
+
+  fun add(url: String) {
+    if (seen.size < EXTRA_KEPT) { if (seen.add(url)) count++ }
+    else if (url !in seen) count++
+  }
+}
+
+/** The first [PAGE_LINKS_MAX] pages of [text], once each, in the order written, and how many more there were: collected within bounds. */
+private fun boundedLinks(text: String, hosts: List<String>): Pair<List<String>, Int> {
   val allowed = hosts.mapTo(HashSet()) { it.lowercase() }
-  if (allowed.isEmpty()) return emptyList()
-  val out = LinkedHashSet<String>()
-  for (found in CANDIDATE.findAll(text)) pageOf(found.value, allowed)?.let { out += it }
-  return out.toList()
+  if (allowed.isEmpty()) return emptyList<String>() to 0
+  val first = LinkedHashSet<String>()
+  val extras = Extras()
+  for (found in CANDIDATE.findAll(text)) {
+    val url = pageOf(found.value, allowed) ?: continue
+    if (url in first) continue
+    if (first.size < PAGE_LINKS_MAX) first += url else extras.add(url)
+  }
+  return first.toList() to extras.count
 }
 
 /** The pages [text] links to (the spec's rules: https only, a host exactly one of [hosts], no user part, path `/artifact/<id>`, query and fragment dropped), at most [PAGE_LINKS_MAX]. */
-fun artifactLinks(text: String, hosts: List<String>): List<String> = allLinks(text, hosts).take(PAGE_LINKS_MAX)
+fun artifactLinks(text: String, hosts: List<String>): List<String> = boundedLinks(text, hosts).first
 
 /** How many pages of [text] [artifactLinks] left out: for `and 250 more links in «…»`. */
-fun moreLinks(text: String, hosts: List<String>): Int = maxOf(allLinks(text, hosts).size - PAGE_LINKS_MAX, 0)
+fun moreLinks(text: String, hosts: List<String>): Int = boundedLinks(text, hosts).second
 
 private val LINK_WORDS = Regex("\\[([^\\]\\n]{1,300})]\\(\\s*<?(https://[^\\s)>]+)")
 
@@ -67,19 +87,25 @@ private fun turns(items: List<TranscriptItem>): List<Int> {
 /** The pages the agent's messages of [items] link to: one per link, with its latest turn and the words of its first link that had any. */
 fun artifactPages(items: List<TranscriptItem>, hosts: List<String>): PagesFound {
   val allowed = hosts.mapTo(HashSet()) { it.lowercase() }
+  // At most [PAGE_LINKS_MAX] pages are held, with their words; the rest are only counted.
   val latest = LinkedHashMap<String, Int>()
   val words = HashMap<String, String>()
+  val extras = Extras()
+  if (allowed.isEmpty()) return PagesFound(emptyList(), 0)
   for ((item, turn) in items.zip(turns(items))) {
     if (item !is TranscriptItem.AgentMessage) continue
-    for (url in allLinks(item.text, hosts)) latest[url] = turn
+    for (found in CANDIDATE.findAll(item.text)) {
+      val url = pageOf(found.value, allowed) ?: continue
+      if (url in latest || latest.size < PAGE_LINKS_MAX) latest[url] = turn else extras.add(url)
+    }
     for (found in LINK_WORDS.findAll(item.text)) {
       val url = pageOf(found.groupValues[2], allowed) ?: continue
+      if (url !in latest || url in words) continue
       val said = lineOf(found.groupValues[1], 120).trim()
-      if (said.isNotEmpty()) words.putIfAbsent(url, said)
+      if (said.isNotEmpty()) words[url] = said
     }
   }
-  val pages = latest.entries.take(PAGE_LINKS_MAX).map { (url, turn) -> PageFacts(url, words[url], turn) }
-  return PagesFound(pages, maxOf(latest.size - PAGE_LINKS_MAX, 0))
+  return PagesFound(latest.map { (url, turn) -> PageFacts(url, words[url], turn) }, extras.count)
 }
 
 private val PICTURE_END = Regex("\\.(?:png|jpe?g|gif|webp|svg)$", RegexOption.IGNORE_CASE)

@@ -59,4 +59,14 @@ class MarkdownFallbackTest {
     once.log("StackOverflowError"); once.log("StackOverflowError"); once.log("IllegalStateException")
     assertEquals(listOf("StackOverflowError", "IllegalStateException"), written)
   }
+
+  @Test
+  fun `Codex on 448f2091fd - marks nested deep inside a table's cell are too deep too`() {
+    // Each mark opened before a word and closed after one: `*a _a x_ b* …` nests one in the other.
+    val marks = (1..MARKDOWN_DEPTH_MAX + 6).map { if (it % 2 == 0) "*" else "_" }
+    val cell = marks.joinToString("") { "${it}a " } + "x" + marks.reversed().joinToString(" b")
+    val text = "| a |\n|---|\n| $cell |"
+    assertEquals(listOf(MarkdownPart.Unreadable("TooDeep")), readMarkdown(text, chatMarkdownProcessor(), log = {}))
+    assertTrue(readMarkdown("| a |\n|---|\n| **b** |", chatMarkdownProcessor(), log = {}).single() is MarkdownPart.Blocks)
+  }
 }

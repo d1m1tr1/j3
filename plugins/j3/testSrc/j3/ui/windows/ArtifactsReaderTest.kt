@@ -111,4 +111,15 @@ class ArtifactsReaderTest {
     hosts = listOf("other.example")
     assertEquals(listOf("other.example"), reader.read(ArtifactPlace.Thread(a, project.toString()))!!.rows.filter { it.kind == j3.artifacts.ArtifactKind.PAGE }.map { it.detail })
   }
+
+  @Test
+  fun `Codex on 697facac90 - a picture whose place could not be checked is not listed`() = withTempHome { home ->
+    // The thread's folder is not there: nothing can be checked, and nothing is listed.
+    val store = ThreadStore()
+    val a = store.create(home.resolve("work/gone").toString(), "replay", null, "Gone folder").id
+    store.append(a, TranscriptItem.UserMessage("u1", "go"))
+    store.append(a, TranscriptItem.AgentMessage("m1", "See screens/a.png"))
+    val read = ArtifactsReader(store, hosts = { listOf("claude.ai") }).read(ArtifactPlace.Thread(a, null))!!
+    assertEquals(emptyList<String>(), read.rows.filter { it.kind == j3.artifacts.ArtifactKind.PICTURE }.map { it.title })
+  }
 }

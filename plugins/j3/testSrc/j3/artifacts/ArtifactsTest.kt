@@ -157,4 +157,15 @@ class ArtifactsTest {
     dropPinsOf("t1", { pins }, ::change)
     assertEquals(1, writes)
   }
+
+  @Test
+  fun `Codex on 697facac90 - a hundred thousand different links are read within bounds and counted`() {
+    val text = (1..100_000).joinToString(" ") { "https://claude.ai/artifact/x$it" }
+    val began = System.nanoTime()
+    assertEquals(50, artifactLinks(text, hosts).size)
+    assertEquals(99_950, moreLinks(text, hosts))
+    val found = artifactPages(listOf(TranscriptItem.UserMessage("u", "go"), TranscriptItem.AgentMessage("m", text)), hosts)
+    assertEquals(50 to 99_950, found.pages.size to found.more)
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 5_000)
+  }
 }

@@ -72,10 +72,10 @@ internal class ArtifactsReader(
     val pages = j3.artifacts.artifactPages(items, hosts)
     // A picture is listed only when it lies inside the folder, also through what its path passes: never through a link out of it.
     val pictures = j3.artifacts.picturesOf(items, thread.workDir).mapNotNull { picture ->
+      // Listed only when it was seen to lie inside: a look that failed lists nothing.
       when (val look = runCatching { j3.ui.right.lookInside(folder, picture.path) }.getOrNull()) {
-        j3.ui.right.Inside.Outside -> null
         is j3.ui.right.Inside.Found -> picture.copy(removed = runCatching { !Files.isRegularFile(look.file.file, LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false))
-        else -> picture
+        else -> null
       }
     }
     return facts(thread, items, scripts, notes, folder, now).copy(pages = pages.pages, moreLinks = pages.more, pictures = pictures)
