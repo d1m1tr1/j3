@@ -55,12 +55,14 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val threads = remember { project.service<j3.ui.ThreadsController>() }
       val filter by threads.projectFilter.collectAsState()
       var picked by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+      val artifactsReader = remember { ArtifactsReader(sessions.store, deleting = { sessions.isDeleting(it) }) }
       val model = remember {
         j3.ui.details.DetailsModel(
           thread = { sessions.store.get(it) }, threads = { sessions.store.list().filter { thread -> !sessions.isDeleting(thread.id) } },
           transcript = { sessions.store.peekTranscript(it) }, projects = { j3.projects.J3Projects().list() },
           repos = { j3.repos.RepoService.getInstance().lists()[it].orEmpty() },
           notes = { id -> runCatching { sessions.store.notesFile(id) }.getOrNull() },
+          artifacts = { thread -> artifactsReader.rows(j3.artifacts.ArtifactPlace.Thread(thread.id, thread.projectPath)) },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
@@ -98,6 +100,8 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         // To the thread whose card was drawn: a key is a thread's own, and names nothing in another thread.
         answer = { card, choice -> facts.threadId?.let { controller.answer(it, card.key, choice, card.revision) } },
         showInThread = { key -> threadId?.let { showInThread(project, it, key) } },
+        openArtifact = { row -> act(project, artifactsReader, row, "Open") },
+        allArtifacts = { threadId?.let { id -> showArtifactsOf(project, id, sessions.store.get(id)?.projectPath) } },
         openTerminal = controller.actions.openTerminal,
         pickLabel = { facts.threadId?.let { project.service<j3.ui.ThreadsController>().pickLabel(it) } },
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },

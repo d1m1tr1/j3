@@ -200,20 +200,8 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
   var parts by remember { mutableStateOf(ParsedMessages.get(text)) }
   LaunchedEffect(text) {
     // While a message is arriving the last parse stays on screen until the next one is ready.
-    parts = ParsedMessages.get(text) ?: try {
-      withContext(Dispatchers.Default) { parseMessage(text, processor) }.also { ParsedMessages.put(text, it) }
-    }
-    catch (e: kotlinx.coroutines.CancellationException) {
-      throw e
-    }
-    catch (e: Exception) {
-      // Text the parser cannot take is shown as it is. Never an earlier version of the message in its place.
-      null
-    }
-    catch (e: StackOverflowError) {
-      // Nesting too deep for the parser: the text as it is, too.
-      null
-    }
+    // Text the parser cannot take is kept as unreadable, so it is neither read nor logged again; never an earlier version in its place.
+    parts = ParsedMessages.get(text) ?: withContext(Dispatchers.Default) { readMarkdown(text, processor) }.also { ParsedMessages.put(text, it) }
   }
   val place = LocalMarkdownPlace.current
   val shown = parts
@@ -234,6 +222,11 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
           }
         })
         is MarkdownPart.Code -> CodeBlock(part)
+        is MarkdownPart.Unreadable -> {
+          // The text as it was written, before anything was read in it.
+          Text(markdown, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp)
+          Text(UNREADABLE_MARKDOWN, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+        }
       }
     }
   }
@@ -341,9 +334,11 @@ private fun j3TableStyling(): GfmTableStyling = GfmTableStyling.create(metrics =
 
 /**
  * What j3 adds to the renderer of markdown, in a message, a card and a page: [table], struck-through text, and
- * [GfmRenderers] (alerts, details, footnotes, the kept inline tags). Nothing that draws a picture: the renderer
- * loads one only through an extension made for it. So drawing what an agent wrote never fetches anything and opens
- * no file.
+ * [GfmRenderers] (alerts, details, footnotes, the kept inline tags, HTML blocks and tables, and pictures through
+ * [PictureRenderer]). The platform's own image extension is never given. A picture of the thread's folder is read
+ * from the disk, through no link; a picture from the web is fetched only after the user presses Load under it, or
+ * at once for a host the user said to always load from for that project (plan 2026-12-01, ruling 1). Nothing else
+ * is fetched, and no other file is opened.
  */
 internal fun chatRendererExtensions(table: org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension): List<org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension> =
   listOf(table, GitHubStrikethroughRendererExtension) + GfmRenderers.blocks + GfmRenderers

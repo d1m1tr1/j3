@@ -27,25 +27,27 @@ class ArtifactRowsTest {
       ),
       rows,
     )
-    assertEquals(listOf("All 5", "Documents 1", "Plans 1", "Results 2", "Notes 1"), artifactChips(rows).map { "${it.label} ${it.count}" })
+    // Board `ArtifactsMore`: every tab, also one with no row.
+    assertEquals(listOf("All 5", "Pages 0", "Documents 1", "Pictures 0", "Plans 1", "Results 2", "Notes 1"), artifactChips(rows).map { "${it.label} ${it.count}" })
     assertEquals(rows.filter { it.kind == ArtifactKind.RESULT }, shownArtifacts(rows, ArtifactKind.RESULT))
     assertEquals(rows, shownArtifacts(rows, null))
-    assertEquals(listOf("Open", "Open Source", "Show in Thread", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[1]))
-    assertEquals(listOf("Open", "Show in Thread", "Send to thread…", "Ask another thread…"), artifactActions(rows[0]))
+    assertEquals(listOf("Open", "Open Source", "Show in Thread", "Pin", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[1]))
+    assertEquals(listOf("Open", "Show in Thread", "Unpin", "Send to thread…", "Ask another thread…"), artifactActions(rows[0], pinned = true))
     assertEquals("Nothing yet. Documents, plans, test and build results and checks of this thread appear here.", ARTIFACTS_EMPTY)
     assertEquals(emptyList<ArtifactRow>(), artifactsOf(emptyList()))
-    assertEquals(listOf("All 0"), artifactChips(emptyList()).map { "${it.label} ${it.count}" })
+    assertEquals(listOf("All 0", "Pages 0", "Documents 0", "Pictures 0", "Plans 0", "Results 0", "Notes 0"), artifactChips(emptyList()).map { "${it.label} ${it.count}" })
     // As tabs: the count beside its word.
-    assertEquals(listOf(j3.ui.TabWord("All", 5), j3.ui.TabWord("Documents", 1)), artifactTabs(artifactChips(rows)).take(2))
+    assertEquals(listOf(j3.ui.TabWord("All", 5), j3.ui.TabWord("Pages", 0), j3.ui.TabWord("Documents", 1)), artifactTabs(artifactChips(rows)).take(3))
   }
 
   @Test
   fun `a removed file stays as a dim row, and what a thread did not make gives no row`() {
     val rows = artifactsOf(listOf(ArtifactFacts("t2", "Other", documents = listOf(FileFacts("a.md", "A", 3, removed = true), FileFacts("b.md", "", 3)), plans = listOf(FileFacts("p.md", "P", 1, approved = false, removed = true)))))
-    assertEquals(listOf("p.md · removed" to true, "a.md · removed" to true, "b.md" to false), rows.map { it.detail to it.dim })
+    // b.md has no title: it goes by its path, said once.
+    assertEquals(listOf("p.md · removed" to true, "a.md · removed" to true, "" to false), rows.map { it.detail to it.dim })
     assertEquals(listOf("turn 1", "turn 3", "turn 3"), rows.map { it.tail })
     assertEquals("b.md", rows[2].title, "a document without a title goes by its file's name")
-    assertEquals(listOf("Show in Thread", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[0]), "what is gone is not opened")
+    assertEquals(listOf("Show in Thread", "Pin", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[0]), "what is gone is not opened")
     val counted = artifactsOf(listOf(ArtifactFacts("t3", "T", notes = NotesFacts(1, 0, 0), tests = listOf(TestFacts(1, 1, "t", 2, null), TestFacts(0, 3, "t", 2, 59)), checks = listOf(CheckFacts("Claude", 1, 2), CheckFacts("", 0, 2)))))
     assertEquals(listOf("1 decision · 0 open", "", "", "", ""), counted.map { if (it.kind == ArtifactKind.NOTES) it.detail else "" })
     assertEquals(listOf("Notes of this thread", "1 passing · 1 failing", "0 passing · 3 failing", "Checked by Claude · 1 finding", "Checked · no findings"), counted.map { it.title })

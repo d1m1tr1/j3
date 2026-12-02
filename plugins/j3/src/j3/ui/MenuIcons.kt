@@ -20,7 +20,7 @@ private val MENU_ICONS: Map<String, String> = mapOf(
   "Reopen" to "reopen", "Archive" to "archive", "New Thread on This Branch" to "clone", "Continue in New Thread" to "continue", "Delete…" to "delete",
   // The Artifacts row menu.
   "Open" to "open", "Open Source" to "cmd", "Show in Thread" to "continue", "Send to thread…" to "send", "Ask another thread…" to "send",
-  "Copy Path" to "copy",
+  "Copy Path" to "copy", "Open the thread" to "continue", "Copy link" to "link",
 )
 
 /** j3's line icons of menus, by the names [menuIcon] gives. The current workspace's is `stackCurrent`, in the text colour. */

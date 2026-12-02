@@ -14,6 +14,122 @@ sealed interface MarkdownPart {
 
   /** A fenced code block at the top level of the message: drawn by j3, with its language and a copy button. */
   data class Code(val language: String, val code: String) : MarkdownPart
+
+  /** Text the parser could not take ([readMarkdown]): shown as it is, in monospace, with [UNREADABLE_MARKDOWN] under it. [error] is the class of what it threw. */
+  data class Unreadable(val error: String) : MarkdownPart
+}
+
+/** The line under text that could not be shown as Markdown. */
+const val UNREADABLE_MARKDOWN: String = "This text could not be shown as Markdown."
+
+private val MarkdownLog = com.intellij.openapi.diagnostic.logger<MarkdownPart>()
+
+/** Writes each name once in a run: a failure of the same kind in another text, or in each version of one arriving, is not written again. */
+class LoggedOnce(private val write: (String) -> Unit) {
+  private val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+  fun log(name: String) {
+    if (seen.add(name)) write(name)
+  }
+}
+
+private val MarkdownFailures = LoggedOnce { MarkdownLog.warn("A text could not be shown as Markdown: $it") }
+
+/** The deepest blocks and marks go in one another that the renderer is given: deeper text is shown as it is. */
+const val MARKDOWN_DEPTH_MAX = 64
+
+private const val PLATFORM_MARKDOWN = "org.jetbrains.jewel.markdown."
+
+/**
+ * What a block of the platform's own holds, its types being its own (a table: its head, rows and cells, and their
+ * marks): read off its fields, as blocks, marks and the platform's pieces, in lists or alone. Nothing else is taken.
+ */
+private fun platformParts(node: Any, read: (java.lang.reflect.Field, Any) -> Any?): List<Any>? {
+  if (!node.javaClass.name.startsWith(PLATFORM_MARKDOWN)) return emptyList()
+  val out = ArrayList<Any>()
+  fun take(value: Any?) {
+    when (value) {
+      null -> {}
+      is MarkdownBlock, is org.jetbrains.jewel.markdown.InlineMarkdown -> out += value
+      is List<*> -> value.forEach { item -> if (item != null && (item is MarkdownBlock || item is org.jetbrains.jewel.markdown.InlineMarkdown || item.javaClass.name.startsWith(PLATFORM_MARKDOWN))) out += item }
+      else -> if (value.javaClass.name.startsWith(PLATFORM_MARKDOWN)) out += value
+    }
+  }
+  var type: Class<*>? = node.javaClass
+  while (type != null && type != Any::class.java) {
+    for (field in type.declaredFields) {
+      if (java.lang.reflect.Modifier.isStatic(field.modifiers)) continue
+      // A field that cannot be read leaves the block unchecked: it is taken as too deep.
+      take(try { read(field, node) } catch (_: Exception) { return null })
+    }
+    type = type.superclass
+  }
+  return out
+}
+
+/** Whether [parts] nest deeper than [max], blocks and marks together. Walked without recursion, and only as deep as needed. */
+@OptIn(ExperimentalJewelApi::class)
+internal fun nestsDeeper(
+  parts: List<MarkdownPart>, max: Int = MARKDOWN_DEPTH_MAX,
+  /** How a field of the platform's own pieces is read: for a test. */ read: (java.lang.reflect.Field, Any) -> Any? = { field, node -> field.isAccessible = true; field.get(node) },
+): Boolean {
+  val stack = ArrayDeque<Pair<Any, Int>>()
+  for (part in parts) if (part is MarkdownPart.Blocks) part.blocks.forEach { stack.addLast(it to 1) }
+  while (stack.isNotEmpty()) {
+    val (node, depth) = stack.removeLast()
+    if (depth > max) return true
+    val inside: List<Any> = when (node) {
+      is MarkdownBlock.BlockQuote -> node.children
+      is MarkdownBlock.ListBlock -> node.children
+      is MarkdownBlock.ListItem -> node.children
+      is AlignedBlock -> node.children
+      is DetailsBlock -> node.children
+      is FootnotesBlock -> node.entries.flatMap { it.blocks }
+      is HtmlTableBlock -> node.rows.flatMap { row -> row.flatMap { it.content } }
+      is org.jetbrains.jewel.markdown.WithInlineMarkdown -> node.inlineContent
+      is MarkdownBlock -> alertOf(node)?.blocks ?: platformParts(node, read) ?: return true
+      // The platform's own pieces of a block (a table's head, rows and cells): walked into as well.
+      else -> if (node.javaClass.name.startsWith(PLATFORM_MARKDOWN)) platformParts(node, read) ?: return true else emptyList()
+    }
+    for (child in inside) stack.addLast(child to depth + 1)
+  }
+  return false
+}
+
+/**
+ * [text] read into its parts ([parseMessage] with [processor]), or, when the parser throws anything at all (nesting
+ * too deep for its stack, a bug of its own), one [MarkdownPart.Unreadable]: the message stays, shown as it is. What
+ * was thrown is [log]ged once, by its class alone: never a word of the text. A cancelled read is no failure.
+ */
+fun readMarkdown(
+  text: String, processor: MarkdownProcessor? = null,
+  log: (String) -> Unit = MarkdownFailures::log,
+  parse: (String) -> List<MarkdownPart> = { parseMessage(it, processor!!) },
+): List<MarkdownPart> = try {
+  parse(text).let { parts ->
+    // Read, but deeper than the renderer may go on the UI thread: shown as it is, before it is drawn.
+    if (nestsDeeper(parts)) {
+      log("TooDeep")
+      listOf(MarkdownPart.Unreadable("TooDeep"))
+    }
+    else parts
+  }
+}
+catch (e: kotlinx.coroutines.CancellationException) {
+  throw e
+}
+catch (e: StackOverflowError) {
+  log("StackOverflowError")
+  listOf(MarkdownPart.Unreadable("StackOverflowError"))
+}
+catch (e: VirtualMachineError) {
+  // Out of memory and the like are the machine's, not the text's: not hidden here.
+  throw e
+}
+catch (e: Throwable) {
+  val name = e.javaClass.simpleName.ifEmpty { "Throwable" }
+  log(name)
+  listOf(MarkdownPart.Unreadable(name))
 }
 
 /** What a picture is drawn as: the words that stand for it ([alt]), or its [address] when it has none that can be seen. */

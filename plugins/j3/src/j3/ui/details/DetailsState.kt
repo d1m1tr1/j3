@@ -33,7 +33,7 @@ import j3.ui.shortElapsed
 
 /** The blocks of the Details window, in the order of the boards. The boards call the second `Workspace`: that word now names the sets of projects. */
 enum class BlockId(val title: String) {
-  NEEDS_YOU("Needs you"), WORKSPACE("Works in"), NOW("Now"), DOCUMENTS("Documents"), SETUP("Agent setup"), USAGE("Usage"),
+  NEEDS_YOU("Needs you"), WORKSPACE("Works in"), NOW("Now"), DOCUMENTS("Documents"), ARTIFACTS("Artifacts"), SETUP("Agent setup"), USAGE("Usage"),
   SNAPSHOTS("Snapshots"), THREAD("Thread"), PROJECT("Project"), COMMANDS("Project commands"), PROJECTS("Projects"),
   SPACE("Workspace"),
 }
@@ -234,7 +234,18 @@ data class DetailsFacts(
   val footer: String? = null,
   /** With no thread in front, the workspace of the window; null when it is not known. */
   val space: SpaceFacts? = null,
+  /** The thread's artifacts: how many, and the newest (board `ArtifactsMore`, 3); null for none. */
+  val artifacts: DetailsArtifacts? = null,
 )
+
+/** Details › Artifacts: how many the thread has ([count]) and the [newest] three. */
+data class DetailsArtifacts(val count: Int, val newest: List<j3.artifacts.ArtifactRow>)
+
+/** The link under them: the Artifacts window, filtered to this thread. */
+const val ALL_ARTIFACTS = "All artifacts…"
+
+/** Details › Artifacts of the thread's [rows]; null for none. */
+fun detailsArtifacts(rows: List<j3.artifacts.ArtifactRow>): DetailsArtifacts? = if (rows.isEmpty()) null else DetailsArtifacts(rows.size, j3.artifacts.newestArtifacts(rows, 3))
 
 const val QUIET_FOOTER = "Now, Documents, Usage and Snapshots appear once the thread has something to show in them."
 const val NONE_FOOTER = "Open a thread to see what its agent is doing, what it wrote and what it costs. With no project chosen this window lists the projects, one row each."
@@ -258,6 +269,7 @@ fun detailsBlocks(facts: DetailsFacts, folded: Set<String>): List<Block> {
     facts.workspace?.let { add(BlockId.WORKSPACE, it.summary) }
     facts.now?.let { add(BlockId.NOW, it.summary) }
     if (facts.documents.isNotEmpty() || facts.notes != null) add(BlockId.DOCUMENTS, documentCount(facts).toString())
+    facts.artifacts?.let { add(BlockId.ARTIFACTS, it.count.toString()) }
     facts.setup?.let { add(BlockId.SETUP, it.summary) }
     facts.usage?.let { add(BlockId.USAGE, it.summary) }
     facts.snapshots?.takeIf { it.rows.isNotEmpty() }?.let { add(BlockId.SNAPSHOTS, it.rows.size.toString()) }

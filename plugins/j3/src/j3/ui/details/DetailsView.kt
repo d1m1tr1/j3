@@ -82,6 +82,10 @@ class DetailsActions(
   val sendDocument: ((row: DocumentRow, ask: Boolean) -> Unit)? = null,
   /** Opens the notes of the thread in a tab the user can write in. */
   val openNotes: () -> Unit = {},
+  /** Opens an artifact of Details › Artifacts, as the Artifacts window's Open does. */
+  val openArtifact: (j3.artifacts.ArtifactRow) -> Unit = {},
+  /** `All artifacts…`: the Artifacts window, filtered to this thread. */
+  val allArtifacts: () -> Unit = {},
   val openSetupFile: (SetupFile, () -> Unit) -> Unit = { _, _ -> },
   val openSetupFolder: () -> Unit = {},
   val manageSetup: () -> Unit = {},
@@ -415,6 +419,25 @@ internal fun DocumentsBody(rows: List<DocumentRow>, notes: NotesRow?, actions: D
   }
 }
 
+/** Details › Artifacts as board `ArtifactsMore` draws it: the three newest, each with its icon and `claude.ai · turn 6`, then `All artifacts…`. */
+@Composable
+internal fun ArtifactsBody(artifacts: DetailsArtifacts, actions: DetailsActions) {
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    for (row in artifacts.newest) {
+      val open = if (row.dim) Modifier else Modifier.clickable { actions.openArtifact(row) }
+      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(open).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        j3.ui.chat.LineIcon(j3.ui.windows.artifactIcon(row.kind), dim())
+        Column(Modifier.weight(1f)) {
+          Text(row.title, color = if (row.dim) dim() else j3.ui.shadeColor(j3.ui.J3Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+          val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
+          if (under.isNotEmpty()) Text(under.joinToString(" · "), color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+    }
+    Text(ALL_ARTIFACTS, color = link(), modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { actions.allArtifacts() }.padding(horizontal = 8.dp, vertical = 4.dp))
+  }
+}
+
 @Composable
 private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
   // What the user opened, closed or asked more of, for this thread.
@@ -624,6 +647,9 @@ fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsAction
             BlockView(block, first, last, 8.dp, null, toggle, right = { Text(now.head, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false) }) { NowBody(now, actions) }
           }
           BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, documentCount(facts).toString(), toggle) { DocumentsBody(facts.documents, facts.notes, actions) }
+          BlockId.ARTIFACTS -> facts.artifacts?.let { artifacts ->
+            BlockView(block, first, last, 6.dp, artifacts.count.toString(), toggle) { ArtifactsBody(artifacts, actions) }
+          }
           BlockId.SETUP -> facts.setup?.let { setup ->
             BlockView(block, first, last, 10.dp, setup.agent, toggle, right = {
               Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

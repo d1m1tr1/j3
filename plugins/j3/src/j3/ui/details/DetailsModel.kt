@@ -92,6 +92,8 @@ internal class DetailsModel(
   private val home: String = System.getProperty("user.home"),
   /** Where the notes of a thread are, by its id; null for nowhere. Names a path. */
   private val notes: (String) -> Path? = { null },
+  /** The rows of the Artifacts window for a thread (reads its conversation and looks at files); null for none read. */
+  private val artifacts: (J3Thread) -> List<j3.artifacts.ArtifactRow>? = { null },
 ) {
   fun facts(ask: DetailsAsk, nowMs: Long = System.currentTimeMillis()): DetailsFacts {
     val state = ask.state
@@ -140,6 +142,7 @@ internal class DetailsModel(
       snapshots = snapshots(state.snapshots, messages, worktree != null),
       thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started),
       started = started,
+      artifacts = (if (started) artifacts(shown) else null)?.let { detailsArtifacts(it) },
     ))
   }
 

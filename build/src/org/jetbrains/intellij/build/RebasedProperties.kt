@@ -37,6 +37,8 @@ internal fun createCommunityBuildContext(
     projectHome = projectHome,
     productProperties = RebasedProperties(COMMUNITY_ROOT.communityRoot),
     setupTracer = true,
+    // j3: the macOS image is signed on this Mac when J3_MACOS_SIGN_IDENTITY and J3_MACOS_KEYCHAIN are set; else as before.
+    proprietaryBuildTools = j3ProprietaryBuildTools(System.getenv(), COMMUNITY_ROOT.communityRoot),
     options = options,
     lifetime = lifetime,
   )

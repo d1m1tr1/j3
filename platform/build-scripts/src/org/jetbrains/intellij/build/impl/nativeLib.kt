@@ -172,6 +172,8 @@ private fun unpackNativeLibraries(
 ) {
   val signTool = context.proprietaryBuildTools.signTool
   val unsignedFiles = TreeMap<OsFamily, MutableList<Path>>()
+  // j3: whether a file was unpacked to be signed here, for a tool that gave no presigned one.
+  var signedHere = false
 
   // Assumes that 'sourceFile' is in maven-like format: $name-$version$packaging (e.g. '.jar')
   // For now this is true for both Bazel and JPS-based builds
@@ -217,8 +219,10 @@ private fun unpackNativeLibraries(
         null
       }
       else {
+        // j3: a tool that gives no presigned file ("not fatal", as SignTool says) has it signed here, as it is unpacked.
         val presignedFile = signTool.getPresignedLibraryFile(path = path, libName = libName, libVersion = libVersion, context = context)
-        presignedFile ?: error("Presigned file is not found. Path='$path', libName='$libName', libVersion='$libVersion'")
+        if (presignedFile == null) signedHere = true
+        presignedFile
       }
 
       // add an executable flag for native packaged files without an extension on POSIX OS (as it can be executed directly, opposite to lib)
@@ -246,7 +250,7 @@ private fun unpackNativeLibraries(
     }
   }
 
-  if (signTool.signNativeFileMode == SignNativeFileMode.PREPARE) {
+  if (signTool.signNativeFileMode == SignNativeFileMode.PREPARE || signedHere) {
     val versionOption = mapOf(SignTool.LIB_VERSION_OPTION_NAME to libVersion)
     taskScope {
       fork("signing macOS binaries") {
