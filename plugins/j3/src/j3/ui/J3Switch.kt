@@ -60,11 +60,19 @@ class J3Switch(name: String, private val turned: (Boolean) -> Unit) : JToggleBut
       g2.fillOval(x0 + if (on) w - knob - inset else inset, y0 + inset, knob, knob)
       if (isFocusOwner) {
         g2.color = if (on) J3Colors.onAccent else J3Colors.accent
-        g2.stroke = java.awt.BasicStroke(JBUI.scale(1).toFloat())
-        g2.drawRoundRect(x0, y0, w - 1, h - 1, h, h)
+        val stroke = JBUI.scale(1).toFloat()
+        g2.stroke = java.awt.BasicStroke(stroke)
+        g2.draw(focusRing(x0, y0, w, h, stroke))
       }
     } finally {
       g2.dispose()
     }
   }
+}
+
+/** The focus ring of a switch at [x], [y] of [w] by [h]: its path inset by half the [stroke], so no part of it is cut. */
+internal fun focusRing(x: Int, y: Int, w: Int, h: Int, stroke: Float): java.awt.geom.RoundRectangle2D.Float {
+  val half = stroke / 2
+  val arc = h - stroke
+  return java.awt.geom.RoundRectangle2D.Float(x + half, y + half, w - stroke, h - stroke, arc, arc)
 }

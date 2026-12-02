@@ -271,7 +271,7 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     // A mode never chosen is shown as it acts: Auto.
     mode.show(DEFAULT_MODE_TABS.map { j3.ui.TabWord(it.label) }, DEFAULT_MODE_TABS.indexOf(migrated(defaults).permissionMode))
     worktree.offer(WORKTREE_CHOICES, defaults.worktree)
-    start.on = defaults.startInPlan
+    start.on = startInPlanShown(defaults.startInPlan, modesOf(defaults.agentId))
     start.isEnabled = startInPlanOffered(modesOf(defaults.agentId))
     effort.isEnabled = defaults.agentId != null
   }

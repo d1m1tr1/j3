@@ -100,6 +100,9 @@ const val START_IN_PLAN_NOTE: String = "Only for an agent that has Plan; the mod
 /** Whether [START_IN_PLAN_SETTING] can be turned for an agent with the [modes] (null for no agent chosen): when it has a plan mode, or none is chosen. */
 fun startInPlanOffered(modes: List<PermissionMode>?): Boolean = modes == null || PermissionMode.PLAN in modes
 
+/** What the switch shows: [stored], unless the agent with the [modes] has no Plan, where a new thread does not start in it. */
+fun startInPlanShown(stored: Boolean, modes: List<PermissionMode>?): Boolean = stored && startInPlanOffered(modes)
+
 /** [defaults] as an older j3 stored them: a default mode Plan is the mode Supervised and a start in Plan mode. */
 fun migrated(defaults: NewThreadDefaults): NewThreadDefaults = when {
   defaults.permissionMode == PermissionMode.PLAN -> defaults.copy(permissionMode = PermissionMode.SUPERVISED, startInPlan = true)

@@ -105,6 +105,11 @@ class SettingsPagesTest {
     assertTrue(startInPlanOffered(null))
     assertTrue(startInPlanOffered(listOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)))
     assertFalse(startInPlanOffered(listOf(PermissionMode.SUPERVISED)))
+    // Codex on ca92015a4c: a stored "on" for an agent without Plan is shown as it acts, off.
+    assertFalse(startInPlanShown(true, listOf(PermissionMode.SUPERVISED)))
+    assertTrue(startInPlanShown(true, listOf(PermissionMode.PLAN)))
+    assertTrue(startInPlanShown(true, null))
+    assertFalse(startInPlanShown(false, null))
   }
 
   @Test
