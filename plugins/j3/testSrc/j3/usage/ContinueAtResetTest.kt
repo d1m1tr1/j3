@@ -388,6 +388,40 @@ class ContinueAtResetTest {
   }
 
   @Test
+  fun `Codex on 93dab6449a - a Cancel written late, after a later limit's continue was taken, leaves that one alone`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    // Cancel pressed on limit A; its write waits.
+    val pressedOn = f.store.withdrawContinue(f.id)
+    // Meanwhile a turn ran and limit B ended it; its wish is noted, comes due and is taken.
+    f.store.update(f.id) { it.copy(outcome = TurnOutcome.LIMITED, limitedUntil = reset + 3600) }
+    f.store.setContinueAt(f.id, reset + 3600)
+    f.time = reset + 3600
+    f.queued = true
+    f.scheduler.tick()
+    val before = f.thread()
+    // The Cancel of A is written now: it was not pressed on B.
+    f.store.cancelContinue(f.id, pressedOn)
+    assertEquals(before, f.thread())
+    assertEquals(true, f.start())
+    assertEquals(listOf(f.id), f.sent)
+  }
+
+  @Test
+  fun `Codex on 93dab6449a - a deleted thread leaves nothing behind about a continue`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.queued = true
+    f.scheduler.tick()
+    f.store.withdrawContinue(f.id)
+    assertTrue(f.store.continueTaken(f.id) != null)
+    f.store.delete(f.id)
+    assertNull(f.store.continueTaken(f.id))
+    assertEquals(false, f.store.continueWithdrawn(f.id, 0))
+  }
+
+  @Test
   fun `Codex round 2 - once the turn started, a Cancel on a later limit before the sending returned writes nothing`() = withTempHome {
     val f = fixture()
     f.store.setContinueAt(f.id, reset)

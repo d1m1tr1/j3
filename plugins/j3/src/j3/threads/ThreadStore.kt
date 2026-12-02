@@ -349,11 +349,14 @@ open class ThreadStore(
    * The user's Cancel of a wish to go on at the reset. A wish still on the thread is taken off, as [setContinueAt]
    * with null does: no change to the thread. A wish the scheduler already took ([takeContinue]) may be on its way:
    * then the Cancel counts as the user's act on the thread, and the look before the turn starts ([j3.usage.asFound])
-   * sends nothing. With no wish on the thread and none on its way, nothing is written.
+   * sends nothing. With no wish on the thread and none on its way, nothing is written. [pressedOn] is the thread's
+   * last update as the user saw it at the press ([withdrawContinue]): written after the thread moved on (a later
+   * turn, a later limit and its wish, perhaps taken), the Cancel was not pressed on that, and nothing is written.
    */
-  fun cancelContinue(id: String) {
+  fun cancelContinue(id: String, pressedOn: Long? = null) {
     settled(id) {
       val current = threads[id] ?: return
+      if (pressedOn != null && current.updatedAt > pressedOn) return
       // Written late: a wish asked after the press is a later limit's, and the Cancel was not pressed on it.
       if (current.continueAskedAt != null && withdrawn[id] != null && !continueWithdrawn(id, current.continueAskedAt)) return
       val onItsWay = taken.remove(id) != null
@@ -388,10 +391,12 @@ open class ThreadStore(
   /**
    * The user pressed Cancel or Dismiss on the note of a limit: every wish asked up to now is taken back, at once
    * and before anything is written ([continueWithdrawn]). [cancelContinue] or the Dismiss writes it afterwards.
+   * Returns the thread's last update as seen at the press, for [cancelContinue]; null for a thread that is not there.
    */
-  fun withdrawContinue(id: String) {
-    val seen = get(id)?.updatedAt ?: return
+  fun withdrawContinue(id: String): Long? {
+    val seen = get(id)?.updatedAt ?: return null
     withdrawn.merge(id, seen, ::maxOf)
+    return seen
   }
 
   /**
@@ -678,6 +683,9 @@ open class ThreadStore(
       transcripts.remove(id)
       shown.remove(id)
       threads.remove(id)
+      // Nothing about a continue outlives the thread.
+      taken.remove(id)
+      withdrawn.remove(id)
       tailChecked.remove(id)
       moved
     }
