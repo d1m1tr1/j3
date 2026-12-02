@@ -190,3 +190,40 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
     withContext(Dispatchers.IO) { dir.toFile().deleteRecursively() }
   }
 }
+
+/**
+ * `p15 files-states` (board `FilesStates`, sections 1–4): the row of tabs `All | Changed 0` after a click (no ring)
+ * and reached by the keyboard (the thin ring), then the list's states, each 330 wide as the board draws them:
+ * Files reading, Changes reading, an empty Changed, and a failed read with Try again. Drawn to
+ * `p15-files-states.png`. The line says what each part says. Nothing is read and no agent runs.
+ */
+internal suspend fun p15FilesStates(pictures: Path): String = withContext(ANY_EDT) {
+  val clicked = j3.ui.J3Tabs {}.apply { show(listOf(j3.ui.TabWord("All"), j3.ui.TabWord("Changed", 0)), 1); pressedByPointer(); ringForDev = true }
+  val keyed = j3.ui.J3Tabs {}.apply { show(listOf(j3.ui.TabWord("All"), j3.ui.TabWord("Changed", 0)), 1); ringForDev = true }
+  val counting = j3.ui.J3Tabs {}.apply { show(listOf(j3.ui.TabWord("All"), j3.ui.TabWord("Changed", countText = j3.ui.right.countShown(0, readEnded = false))), 1) }
+  val root = j3.ui.right.rootRow("j3", System.getProperty("user.home") + "/XcodeProjects/j3", System.getProperty("user.home"))
+  val states = listOf(
+    j3.ui.right.listShown(false, 200, 0, null, j3.ui.right.Reading.CHANGES, "j3") to root,
+    j3.ui.right.listShown(false, 200, 0, null, j3.ui.right.Reading.SINCE_START, "j3") to null,
+    j3.ui.right.listShown(true, 0, 0, null, j3.ui.right.Reading.CHANGES, "j3") to root,
+    j3.ui.right.listShown(true, 0, 0, "Changes could not be read: git did not answer in 30 s.", j3.ui.right.Reading.CHANGES, "j3") to root,
+  )
+  val views = states.map { (shown, row) -> j3.ui.right.ReadingView(if (row == null) 10 else 24) {}.also { it.show(shown, row) } }
+  val sheet = javax.swing.JPanel().apply {
+    layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+    background = j3.ui.J3Colors.panel
+    border = com.intellij.util.ui.JBUI.Borders.empty(16)
+    fun line(c: javax.swing.JComponent) = add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 6)).apply { isOpaque = false; add(c) })
+    line(clicked); line(keyed); line(counting)
+    for (view in views) add(view.apply { alignmentX = 0f; border = javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createLineBorder(j3.ui.J3Colors.line), com.intellij.util.ui.JBUI.Borders.empty(4, 0)) })
+  }
+  val holder = javax.swing.JWindow().apply { contentPane.add(sheet); setSize(380, 640); addNotify(); validate() }
+  try {
+    delay(300)
+    val drawn = draw(sheet, pictures.resolve("p15-files-states.png"))
+    "$drawn clicked=${clicked.ringWhenFocused()} keyed=${keyed.ringWhenFocused()} count=${counting.said()} states=${views.map { it.said }}"
+  }
+  finally {
+    holder.dispose()
+  }
+}

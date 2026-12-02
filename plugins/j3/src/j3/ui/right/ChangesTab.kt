@@ -403,6 +403,62 @@ internal class ChangesTab(
   var grouped: Boolean = changesGrouped()
     private set
   private val listScroll = JBScrollPane(list).apply { border = JBUI.Borders.empty() }
+  /** Before the first read of the scope ends, and a read that failed (board `FilesStates`, section 3). */
+  private val reading = ReadingView(10) { actions.refresh() }
+
+  /** The thread and scope whose first read is awaited, and since when: the reading state shows once it ran [READING_SHOWN_AFTER_MS]. */
+  private var readingOf: Pair<String, ChangeScope>? = null
+  private var readingSince = 0L
+  private val readingTimer = javax.swing.Timer(READING_SHOWN_AFTER_MS.toInt()) { showReadState(lastBusy) }.apply { isRepeats = false }
+
+  /** Whether the header turns its mark: a refresh after the first read, which keeps the rows. */
+  var headerTurning: Boolean = false
+    private set
+
+  /** What the list shows now, for a dev run. */
+  fun readSaid(): String = if (reading.isShowing) reading.said else "list"
+
+  /**
+   * Before the first read of the scope ends: the turning mark, its words and the row shapes, and Review off. A read
+   * that failed: its reason in amber with Try again. A later refresh keeps the rows, and the header turns its mark.
+   */
+  private fun showReadState(busy: Boolean) {
+    val now = thread
+    val listed = state
+    if (now == null || listed == null || now.repoChanges != null) {
+      readingOf = null
+      setTurning(false)
+      return
+    }
+    val changes = when (listed.scope) {
+      ChangeScope.SINCE_START -> now.sinceStart
+      ChangeScope.THIS_TURN -> now.thisTurn
+      ChangeScope.UNCOMMITTED -> now.uncommitted
+      ChangeScope.BRANCH -> now.branchScope
+    }
+    val key = now.threadId to listed.scope
+    if (readingOf != key) {
+      readingOf = key
+      readingSince = System.currentTimeMillis()
+    }
+    val ended = changes != null
+    val words = if (listed.scope == ChangeScope.SINCE_START) Reading.SINCE_START else Reading.CHANGES
+    // Rows or not, the list says the rest itself: only reading and a failure are this state's.
+    val shown = listShown(ended, System.currentTimeMillis() - readingSince, 1, changes?.problem, words, now.project)
+    if (shown == ListShown.Waiting && !readingTimer.isRunning) readingTimer.restart()
+    setTurning(headerTurns(ended, busy))
+    if (shown is ListShown.Reading || shown is ListShown.Failed) {
+      reading.show(shown)
+      cards.show(center, READING)
+    }
+  }
+
+  private fun setTurning(turning: Boolean) {
+    if (turning == headerTurning) return
+    headerTurning = turning
+    onReview()
+  }
+
   private val cards = CardLayout()
   private val center = JPanel(cards)
   private val message = plainText().apply { border = JBUI.Borders.empty(14); foreground = UIUtil.getContextHelpForeground() }
@@ -545,6 +601,7 @@ internal class ChangesTab(
     }
     center.add(message, MESSAGE)
     center.add(listScroll, LIST)
+    center.add(reading, READING)
     // As board 1 draws the bottom of Changes: a line above, 10 by 12 px around, 8 px between the parts.
     val bottom = JPanel(VerticalLayout(JBUI.scale(8))).apply {
       border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(10, 12))
@@ -845,9 +902,8 @@ internal class ChangesTab(
     }
     summary?.added?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
     summary?.removed?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
-    if (busy) put("refreshing…", dim)
     branchCount.text = summary?.branch.orEmpty()
-    summaryText = listOfNotNull(summary?.files, summary?.added, summary?.removed, if (busy) "refreshing…" else null, summary?.branch).joinToString(" ")
+    summaryText = listOfNotNull(summary?.files, summary?.added, summary?.removed, summary?.branch).joinToString(" ")
     summaryLine.isVisible = belowHeader(summary, busy).isNotEmpty()
     val files = headerFiles(summary)
     if (files != headerFilesText) {
@@ -884,6 +940,7 @@ internal class ChangesTab(
 
   private fun render(thread: ThreadPanelState?, busy: Boolean) {
     renderAll(thread, busy)
+    showReadState(busy)
     // While the documents of a turn are listed alone there is no Commit: it would take files that are not listed.
     if (!commitShown(filter)) {
       selection = j3.git.CommitSelection(emptyList(), emptyList(), null)
@@ -951,7 +1008,8 @@ internal class ChangesTab(
     val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase).let { if (elsewhere) it.copy(selected = choice.selected) else it }
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
-    showReview(now.threadId, scope, now.branchBase, if (changes?.problem == null) state.files.size else 0)
+    // Review stays off until the read ends.
+    showReview(now.threadId, scope, now.branchBase, if (changes != null && changes.problem == null) state.files.size else 0)
     // A path that another repository lists too is shown once, under that repository.
     val unfiltered = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
     val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn.paths)
@@ -1104,6 +1162,7 @@ internal class ChangesTab(
   private companion object {
     const val MESSAGE = "message"
     const val LIST = "list"
+    const val READING = "reading"
     const val ROW_MENU = "j3.Changes.RowMenu"
   }
 }

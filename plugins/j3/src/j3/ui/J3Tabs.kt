@@ -49,19 +49,26 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
     for (code in listOf(KeyEvent.VK_LEFT, KeyEvent.VK_RIGHT, KeyEvent.VK_UP, KeyEvent.VK_DOWN, KeyEvent.VK_HOME, KeyEvent.VK_END)) {
       val key = tabKey(code) ?: continue
       registerKeyboardAction({
+        // A key was used: the ring shows where the keyboard is.
+        byPointer = false
         val next = tabMove(picked, words.map { it.enabled }, key)
         if (isEnabled && next >= 0 && next != picked) onPick(next)
       }, KeyStroke.getKeyStroke(code, 0), WHEN_FOCUSED)
     }
     addFocusListener(object : FocusAdapter() {
       override fun focusGained(e: FocusEvent) = repaint()
-      override fun focusLost(e: FocusEvent) = repaint()
+      override fun focusLost(e: FocusEvent) {
+        // Reached again with the Tab key, the row shows its ring.
+        byPointer = false
+        repaint()
+      }
     })
     addMouseListener(object : MouseAdapter() {
       override fun mousePressed(e: MouseEvent) {
         if (!isEnabled || e.button != MouseEvent.BUTTON1) return
+        pressedByPointer()
         requestFocusInWindow()
-        clickAt(e.x)
+        clickAt(e.x - ringRoom())
       }
 
       override fun mouseExited(e: MouseEvent) {
@@ -70,13 +77,27 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
     })
     addMouseMotionListener(object : MouseMotionAdapter() {
       override fun mouseMoved(e: MouseEvent) {
-        val at = tabAt(e.x, wordWidths(), gap())
+        val at = tabAt(e.x - ringRoom(), wordWidths(), gap())
         cursor = if (at != null && at != picked && words[at].enabled && isEnabled) Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
       }
     })
     // Asked for by the tooltip manager once a tip may be there.
     toolTipText = ""
   }
+
+  /** For a dev picture: draws the ring as if the keyboard had reached the row. */
+  internal var ringForDev: Boolean = false
+
+  /** A press of the mouse gave the row the keyboard: no ring is drawn until a key is used. */
+  private var byPointer = false
+
+  internal fun pressedByPointer() {
+    byPointer = true
+    repaint()
+  }
+
+  /** Whether the ring is drawn while the row has the keyboard. */
+  internal fun ringWhenFocused(): Boolean = tabRing(focused = true, byPointer = byPointer)
 
   /** Says the [words] of the row and which is [picked]. On the UI thread. */
   fun show(words: List<TabWord>, picked: Int) {
@@ -90,7 +111,7 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
   }
 
   /** The words of the row, for whoever checks it without looking: `All`, `Changed 14`. */
-  fun said(): List<String> = words.map { it.label + (it.count?.let { count -> " $count" } ?: "") }
+  fun said(): List<String> = words.map { it.label + (it.countShown()?.let { count -> " $count" } ?: "") }
 
   /** Between two words, at the scale of the screen. */
   internal fun gap(): Int = JBUI.scale(TABS_LOOK.gap)
@@ -112,21 +133,27 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
     return true
   }
 
-  override fun getToolTipText(event: MouseEvent): String? = tabAt(event.x, wordWidths(), gap())?.let { words[it].tip }
+  override fun getToolTipText(event: MouseEvent): String? = tabAt(event.x - ringRoom(), wordWidths(), gap())?.let { words[it].tip }
 
   override fun getPreferredSize(): Dimension {
     if (isPreferredSizeSet) return super.getPreferredSize()
     val look = TABS_LOOK
-    return Dimension(tabsWidth(wordWidths(), gap()), getFontMetrics(wordFont()).height + JBUI.scale(look.padY * 2 + look.line))
+    // Room for the ring round every side: it stands a little away from the word and its line, inside the row.
+    return Dimension(tabsWidth(wordWidths(), gap()) + 2 * ringRoom(), getFontMetrics(wordFont()).height + JBUI.scale(look.padY * 2 + look.line) + 2 * ringRoom())
   }
 
   override fun getMinimumSize(): Dimension = preferredSize
   override fun getMaximumSize(): Dimension = preferredSize
 
+  /** The room round the words that the keyboard's ring takes ([TAB_RING]): its distance and its width. */
+  internal fun ringRoom(): Int = JBUI.scale(TAB_RING.offset + TAB_RING.width)
+
   override fun getBaseline(width: Int, height: Int): Int = getFontMetrics(wordFont()).let { (height - JBUI.scale(TABS_LOOK.line) - it.height) / 2 + it.ascent }
 
   override fun paintComponent(g: Graphics) {
-    val g2 = g.create() as Graphics2D
+    val room = ringRoom()
+    // The words in the room the ring leaves round them.
+    val g2 = g.create(room, room, (width - 2 * room).coerceAtLeast(0), (height - 2 * room).coerceAtLeast(0)) as Graphics2D
     try {
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
       com.intellij.ide.ui.UISettings.setupAntialiasing(g2)
@@ -134,7 +161,8 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
       val dark = darkTheme()
       val count = g2.getFontMetrics(countFont())
       val line = JBUI.scale(look.line)
-      val baseline = getBaseline(width, height)
+      val height = this.height - 2 * room
+      val baseline = getBaseline(this.width - 2 * room, height)
       var left = 0
       for ((index, width) in wordWidths().withIndex()) {
         val word = words[index]
@@ -142,7 +170,7 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
         g2.font = wordFont()
         g2.color = Color(tab.text)
         g2.drawString(word.label, left, baseline)
-        word.count?.let {
+        word.countShown()?.let {
           g2.font = countFont()
           g2.color = Color(tab.count)
           g2.drawString(it.toString(), left + width - count.stringWidth(it.toString()), baseline)
@@ -151,10 +179,21 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
           g2.color = Color(it)
           g2.fillRect(left, height - line, width, line)
         }
-        // The keyboard is here: the picked word says so, in the colour of the platform's focus.
-        if (isFocusOwner && index == picked.coerceAtLeast(0)) {
-          g2.color = JBUI.CurrentTheme.Focus.focusColor()
-          g2.drawRoundRect(left - JBUI.scale(3), 0, width + JBUI.scale(6) - 1, height - line - JBUI.scale(1), JBUI.scale(6), JBUI.scale(6))
+        // The keyboard reached the row: a thin ring a little away from the picked word. A click leaves none.
+        if (tabRing(isFocusOwner || ringForDev, byPointer) && index == picked.coerceAtLeast(0)) {
+          val away = JBUI.scale(TAB_RING.offset)
+          g2.color = Color(if (dark) J3Palette.link.dark else J3Palette.link.light)
+          g2.stroke = java.awt.BasicStroke(JBUI.scale(TAB_RING.width).toFloat())
+          val ring = g.create() as Graphics2D
+          try {
+            ring.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            ring.color = g2.color
+            ring.stroke = g2.stroke
+            ring.drawRoundRect(room + left - away, room - away, width + 2 * away - 1, height + 2 * away - 1, JBUI.scale(2 * TAB_RING.corner), JBUI.scale(2 * TAB_RING.corner))
+          }
+          finally {
+            ring.dispose()
+          }
         }
         left += width + gap()
       }
@@ -192,7 +231,7 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
     private fun widths(words: List<TabWord>, on: JComponent): List<Int> {
       val text = on.getFontMetrics(JBUI.Fonts.label(TABS_LOOK.textSize.toFloat()))
       val count = on.getFontMetrics(JBUI.Fonts.label(TABS_LOOK.countSize.toFloat()))
-      return words.map { word -> text.stringWidth(word.label) + (word.count?.let { JBUI.scale(TABS_LOOK.countGap) + count.stringWidth(it.toString()) } ?: 0) }
+      return words.map { word -> text.stringWidth(word.label) + (word.countShown()?.let { JBUI.scale(TABS_LOOK.countGap) + count.stringWidth(it) } ?: 0) }
     }
 
     /** How wide a row of [words] is drawn, by the fonts as [on] has them. */

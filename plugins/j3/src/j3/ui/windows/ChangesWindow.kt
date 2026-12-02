@@ -44,7 +44,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     // Review at the right of the scope, first of the header's buttons, as the board `ReviewButton` draws it.
     val review = ReviewAction(changes::reviewShown, changes::askReview)
     // The count of files before Review, as the board draws it.
-    val count = FilesCountAction { changes.headerFilesText }
+    val count = FilesCountAction({ changes.headerFilesText }) { changes.headerTurning }
     changes.onReview = {
       count.refresh()
       review.refresh()

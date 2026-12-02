@@ -402,8 +402,9 @@ class ChangesTabStateTest {
     assertEquals("18 files", headerFiles(summary))
     assertNull(headerFiles(null))
     assertEquals(listOf("+40", "−12", "branch: 20 files"), belowHeader(summary, busy = false))
-    assertEquals(listOf("refreshing…"), belowHeader(null, busy = true))
-    assertEquals(listOf("+40", "−12", "refreshing…", "branch: 20 files"), belowHeader(summary, busy = true))
+    // A refresh is the header's turning mark now (board `FilesStates`), no word of the line.
+    assertEquals(emptyList<String>(), belowHeader(null, busy = true))
+    assertEquals(listOf("+40", "−12", "branch: 20 files"), belowHeader(summary, busy = true))
     assertEquals(emptyList<String>(), belowHeader(ChangesSummary("2 files", null, null, null), busy = false))
   }
 

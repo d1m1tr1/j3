@@ -302,7 +302,11 @@ internal class ReviewAction(private val shown: () -> j3.ui.right.ReviewShown?, p
  * The count of the files Changes lists, in the header beside Review, as the board `ReviewButton` draws it: `18 files`,
  * dim, in the small font. Not drawn while nothing is read.
  */
-internal class FilesCountAction(private val words: () -> String?) : DumbAwareAction(), CustomComponentAction {
+internal class FilesCountAction(
+  private val words: () -> String?,
+  /** Whether a refresh runs after the first read: the turning mark stands before the count. */
+  private val turning: () -> Boolean = { false },
+) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
@@ -322,8 +326,10 @@ internal class FilesCountAction(private val words: () -> String?) : DumbAwareAct
 
   private fun fill(label: JBLabel) {
     val now = words()
-    label.isVisible = now != null
-    if (now != null && label.text != now) label.text = now
+    val turns = turning()
+    label.isVisible = now != null || turns
+    label.icon = if (turns) com.intellij.ui.AnimatedIcon.Default.INSTANCE else null
+    if (label.text != now.orEmpty()) label.text = now.orEmpty()
     label.parent?.revalidate()
     label.parent?.repaint()
   }

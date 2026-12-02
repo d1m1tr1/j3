@@ -318,6 +318,41 @@ internal class FilesTab(
   /** Goes up when this window changed the folder itself: the folder is listed again. */
   private var ownReads = 0L
 
+  private val treeScroll = JBScrollPane(tree).apply { border = JBUI.Borders.empty(0, 6) }
+
+  /** Before the first read ends, and after it ended with nothing (board `FilesStates`). */
+  private val reading = ReadingView(24) { project.getService(j3.ui.panel.ThreadPanelController::class.java)?.refresh(); ownReads++; render() }.apply { isVisible = false }
+
+  /** When the read of the folders shown now began: the reading state shows once it ran [READING_SHOWN_AFTER_MS]. */
+  private var readingSince = System.currentTimeMillis()
+  private val readingTimer = javax.swing.Timer(READING_SHOWN_AFTER_MS.toInt()) { showReadState() }.apply { isRepeats = false }
+
+  /** What the list shows now, for a dev run. */
+  fun readSaid(): String = if (reading.isVisible) reading.said else "rows"
+
+  /**
+   * The reading state, or the rows: before the files are listed, and in Changed before the changes are read, the
+   * turning mark with its words; an empty Changed says so; a failed read of the changes says why, with Try again.
+   */
+  private fun showReadState() {
+    val only = root
+    val show = showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL
+    val changesRead = only == null || thread?.sinceStart != null
+    val listedEnded = listed != null
+    val changed = show == FilesShow.CHANGED && listedEnded && only != null && shows.contains(FilesShow.CHANGED)
+    val ended = listedEnded && (!changed || changesRead)
+    // All lists what is there, also nothing; Changed says when nothing changed.
+    val rows = if (changed && ended && only != null) shownOf(only).size else 1
+    val problem = if (changed) thread?.sinceStart?.problem else null
+    val state = if (roots.isEmpty()) ListShown.Rows
+                else listShown(ended, System.currentTimeMillis() - readingSince, rows, problem, if (show == FilesShow.CHANGED) Reading.CHANGES else Reading.FILES, only?.name.orEmpty())
+    if (state == ListShown.Waiting && !readingTimer.isRunning) readingTimer.restart()
+    val shown = state != ListShown.Rows && state != ListShown.Waiting
+    reading.isVisible = shown
+    if (shown) reading.show(state, only?.let { rootRow(it.name, it.folder, System.getProperty("user.home")) })
+    treeScroll.isVisible = !shown
+  }
+
   /** True while the tree is filled: a selection made then is not the user's. */
   private var filling = false
 
@@ -361,7 +396,11 @@ internal class FilesTab(
       add(filterRow)
       add(pillRow)
     }, BorderLayout.NORTH)
-    add(JBScrollPane(tree).apply { border = JBUI.Borders.empty(0, 6) }, BorderLayout.CENTER)
+    add(JPanel(BorderLayout()).apply {
+      isOpaque = false
+      add(reading, BorderLayout.NORTH)
+      add(treeScroll, BorderLayout.CENTER)
+    }, BorderLayout.CENTER)
     add(JPanel(BorderLayout()).apply {
       isOpaque = false
       add(status, BorderLayout.NORTH)
@@ -565,6 +604,7 @@ internal class FilesTab(
     if (wanted != roots) {
       // Nothing of the place that was shown stays: its files, its filter, the entries of its switch and its legend go.
       roots = wanted
+      readingSince = System.currentTimeMillis()
       listed = null
       rows = null
       built = null
@@ -596,6 +636,7 @@ internal class FilesTab(
     listWanted.value = work
     // The colours follow the changes, also when the list of files is the same; so do the switch and the selection.
     if (work != null && listed != null) showRows()
+    showReadState()
   }
 
   /** The changes of [root]: known for the folder of the thread in front, of its own repository and of every other one in it. */
@@ -628,11 +669,14 @@ internal class FilesTab(
     }
     built = keys
     val one = root?.let { read[it.key] }
-    val words = if (one != null) showTabs(if (one.repository) changedCount(one.paths, changes(root!!)) else null, one.paths.any { it in one.touched }) else showTabs(null, false)
+    val words = (if (one != null) showTabs(if (one.repository) changedCount(one.paths, changes(root!!)) else null, one.paths.any { it in one.touched }) else showTabs(null, false))
+      // Until the changes are read, Changed counts «…», never 0.
+      .map { (show, word) -> show to if (show == FilesShow.CHANGED && thread?.sinceStart == null) word.copy(countText = countShown(word.count, readEnded = false)) else word }
     // A choice that has no entry any more is All again.
     val shownAs = show.takeIf { wanted -> words.any { it.first == wanted } } ?: FilesShow.ALL
     shows = words.map { it.first }
     tabs.show(words.map { it.second }, shows.indexOf(shownAs))
+    showReadState()
     pillRow.revalidate()
     pillRow.repaint()
     legend.isVisible = one?.repository == true

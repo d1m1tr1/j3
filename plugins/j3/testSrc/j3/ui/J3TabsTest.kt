@@ -90,7 +90,8 @@ class J3TabsTest {
     tabs.show(listOf(TabWord("All"), TabWord("Changed", 14)), picked = 0)
     val widths = tabs.wordWidths()
     assertEquals(2, widths.size)
-    assertEquals(tabsWidth(widths, tabs.gap()), tabs.preferredSize.width)
+    // With the room for the keyboard's ring on each side.
+    assertEquals(tabsWidth(widths, tabs.gap()) + 2 * tabs.ringRoom(), tabs.preferredSize.width)
     assertFalse(tabs.preferredSize.height <= 0)
     tabs.clickAt(widths[0] + tabs.gap() + 1)
     assertEquals(listOf(1), picks)
@@ -99,5 +100,19 @@ class J3TabsTest {
     tabs.clickAt(1)
     assertEquals(listOf(1), picks)
     assertEquals("Changed, 14", (tabs as JComponent).accessibleContext.getAccessibleChild(1).accessibleContext.accessibleName)
+  }
+
+  @Test
+  fun `P15D - a click leaves no ring round the tab, the keyboard shows the thin one`() {
+    val tabs = J3Tabs {}
+    tabs.show(listOf(TabWord("All"), TabWord("Changed", 3)), picked = 0)
+    // Reached with the Tab key: the ring.
+    assertTrue(tabs.ringWhenFocused())
+    // A press of the mouse: the underline alone says which is picked.
+    tabs.pressedByPointer()
+    assertFalse(tabs.ringWhenFocused())
+    // A key moves it: the ring again.
+    press(tabs, KeyEvent.VK_RIGHT)
+    assertTrue(tabs.ringWhenFocused())
   }
 }

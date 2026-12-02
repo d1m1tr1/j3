@@ -62,9 +62,13 @@ data class ChangesSummary(val files: String, val added: String?, val removed: St
 /** What the header says of the files, beside Review (board `ReviewButton`): `18 files`; null while nothing is read. */
 fun headerFiles(summary: ChangesSummary?): String? = summary?.files
 
-/** The words of the line under the header, the count of files aside ([headerFiles]): the lines added and removed, a refresh that runs, the branch's count. */
+/**
+ * The words of the line under the header, the count of files aside ([headerFiles]): the lines added and removed,
+ * the branch's count. A refresh that runs is the header's turning mark ([headerTurns]), no word here.
+ */
+@Suppress("UNUSED_PARAMETER")
 fun belowHeader(summary: ChangesSummary?, busy: Boolean): List<String> =
-  listOfNotNull(summary?.added, summary?.removed, if (busy) "refreshing…" else null, summary?.branch)
+  listOfNotNull(summary?.added, summary?.removed, summary?.branch)
 
 /** The summary of a place of several repositories: none while no repository of it was read ([anyRead]), so the header says no count. */
 fun severalSummary(anyRead: Boolean, count: Int, added: String?, removed: String?): ChangesSummary? =
