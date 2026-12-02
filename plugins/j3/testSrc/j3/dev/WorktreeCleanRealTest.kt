@@ -112,6 +112,16 @@ class WorktreeCleanRealTest {
   }
 
   @Test
+  fun `a dev folder stays while a thread that is left works in it, or a worktree of it was kept`() {
+    val inside: (String, String) -> Boolean = { path, folder -> path == folder || path.startsWith("$folder/") }
+    val left = listOf(thread("t", "/dev/dev-repo"))
+    assertEquals(true, folderInUse("/dev/dev-repo", left, emptyList(), inside))
+    assertEquals(true, folderInUse("/dev/dev-repo", emptyList(), listOf("/dev/dev-repo" to "/dev/worktrees/a"), inside))
+    assertEquals(true, folderInUse("/dev/many", listOf(thread("w", "/dev/x").copy(worktreePath = "/dev/many/wt")), emptyList(), inside))
+    assertEquals(false, folderInUse("/dev/dev-repo", listOf(thread("o", "/dev/many")), listOf("/dev/many" to "/dev/worktrees/b"), inside))
+  }
+
+  @Test
   fun `the threads a dev command recorded are removed in the dev home only`() {
     val threads = listOf(thread("recorded", "/dev/many"), thread("other", "/dev/many"))
     assertEquals(listOf("recorded"), recordedDevThreads(threads, setOf("recorded"), inDevHome = true).map { it.id })

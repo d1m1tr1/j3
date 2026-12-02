@@ -2470,6 +2470,11 @@ internal class DevCommands : ProjectActivity {
    * so a user's repository that happens to be called `dev-repo`, or a user's thread on the workspace folder, is safe.
    */
   private suspend fun devClean(project: Project) {
+    // Only ever in the dev home: what it removes is found by markers and records in the j3 home, and that is never ~/.j3.
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+      LOG.info("j3 dev dev-clean: not the dev home, nothing was done ($it)")
+      return
+    }
     val sessions = ThreadSessions.getInstance()
     val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
     // In the dev home, also the new-thread tabs the app itself opened for a dev folder (the chooser does, for a
@@ -2500,10 +2505,12 @@ internal class DevCommands : ProjectActivity {
         removedStrays++
       }
       else {
+        // As the app deletes a thread: its turn stopped and its session closed before its record goes. A worktree it
+        // had is noted, and goes below with the notes, once no agent runs in it.
         withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
-        sessions.close(thread.id)
-        thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
-        sessions.store.delete(thread.id)
+        j3.ui.chat.DraftWrites.await(thread.id)
+        sessions.closeAndDelete(thread.id)?.join()
+        if (sessions.store.get(thread.id) != null) continue
       }
       // A dev thread's scratch folder was made for it and holds nothing else.
       // Not if any thread that stays works in it too.
@@ -2530,18 +2537,25 @@ internal class DevCommands : ProjectActivity {
     val home = J3Paths.home().toString()
     val inDevHome = devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
     val noted = if (!inDevHome) emptyList() else withContext(Dispatchers.IO) { notes.list() }.filter { (it.threadId in ids || it.threadId in leftoverIds) && liesIn(it.path, home) && liesIn(it.repository, home) }
+    // The worktrees that stay, as repository to path: the folders they belong to stay too.
+    val kept = ArrayList<Pair<String, String>>()
     for (note in noted) {
       // An agent that was let go and has not ended may still write there: its worktree stays, with its note.
       val ends = sessions.endingIn { liesIn(it, note.path) }
       val ended = withContext(Dispatchers.IO) { ends.all { end -> runCatching { end.get(10, java.util.concurrent.TimeUnit.SECONDS).let { it.notEnded.isEmpty() && !it.unsure } }.getOrDefault(false) } }
-      if (!ended) continue
+      if (!ended) {
+        kept += note.repository to note.path
+        continue
+      }
       withContext(Dispatchers.IO) {
         runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
         notes.remove(note.path)
       }
     }
+    /** Whether [folder] stays: a thread that is left, or a worktree that was kept, is in it ([folderInUse]). */
+    fun inUse(folder: java.nio.file.Path) = folderInUse(folder.toString(), sessions.store.list(), kept) { path, of -> liesIn(path, of) }
     var removedRepository = false
-    if (Files.exists(devRepositoryMarker())) {
+    if (Files.exists(devRepositoryMarker()) && !inUse(J3Paths.home().resolve("dev-repo"))) {
       val repository = J3Paths.home().resolve("dev-repo")
       J3Projects().remove(repository.toString())
       withContext(Dispatchers.IO) { repository.toFile().deleteRecursively() }
@@ -2550,7 +2564,7 @@ internal class DevCommands : ProjectActivity {
     }
     // The project folder of several repositories: made by `dev-many`, in the dev home only.
     var removedMany = false
-    if (inDevHome && Files.exists(devManyMarker())) {
+    if (inDevHome && Files.exists(devManyMarker()) && !inUse(J3Paths.home().resolve("many")) && !inUse(J3Paths.home().resolve("many-sources"))) {
       val many = J3Paths.home().resolve("many")
       val sources = J3Paths.home().resolve("many-sources")
       J3Projects().remove(many.resolve("backend").toString())
@@ -2563,7 +2577,7 @@ internal class DevCommands : ProjectActivity {
       removedMany = true
     }
     // The fixture repository of the navigation commands, in the dev home only, and the project it became.
-    if (inDevHome && Files.exists(j3.nav.navFixtureMarker())) {
+    if (inDevHome && Files.exists(j3.nav.navFixtureMarker()) && !inUse(j3.nav.navFixtureFolder())) {
       val fixture = j3.nav.navFixtureFolder()
       J3Projects().remove(J3Projects.normalise(fixture.toString()))
       withContext(Dispatchers.IO) {
@@ -2575,7 +2589,7 @@ internal class DevCommands : ProjectActivity {
     }
     // The folders of `added`, in the dev home only, and the projects they became.
     var removedAdded = false
-    if (inDevHome && Files.exists(devAddedMarker())) {
+    if (inDevHome && Files.exists(devAddedMarker()) && !inUse(devAdded())) {
       val added = devAdded()
       for (path in J3Projects().list()) if (liesIn(path, added.toString())) J3Projects().remove(path)
       withContext(Dispatchers.IO) { if (!Files.isSymbolicLink(added) && liesIn(added.toString(), home)) added.toFile().deleteRecursively() }
@@ -2584,7 +2598,8 @@ internal class DevCommands : ProjectActivity {
       removedAdded = true
     }
     if (removedAdded) LOG.info("j3 dev dev-clean: the folders of added are removed")
-    Files.deleteIfExists(devThreadsFile())
+    // The record stays while a recorded thread or its worktree does: the next dev-clean finds them by it.
+    if (sessions.store.list().none { it.id in ids } && kept.isEmpty()) Files.deleteIfExists(devThreadsFile())
     if (removedMany) LOG.info("j3 dev dev-clean: the folder many of dev-many is removed")
     LOG.info("j3 dev dev-clean: removed ${mine.size - (strays.size - removedStrays)} dev threads ($removedStrays of them opened by the app and never started) and ${leftover.size} left over without a record, ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
