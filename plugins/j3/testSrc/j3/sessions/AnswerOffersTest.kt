@@ -115,4 +115,25 @@ class AnswerOffersTest {
     // The thread whose question was answered already hears nothing more.
     assertEquals(1, store.transcript(answered).size)
   }
+
+  @Test
+  fun `Codex on ed5f965e66 - one asker that cannot be read keeps no other from being told, and another project is told nothing`() = j3.withTempHome {
+    val broken = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val store = object : j3.threads.ThreadStore() {
+      override fun transcript(id: String): List<TranscriptItem> = if (id == broken.get()) throw java.io.UncheckedIOException(java.io.IOException("disk")) else super.transcript(id)
+    }
+    val unreadable = store.create("/tmp/p", "replay", null, "Unreadable").id
+    val readable = store.create("/tmp/p", "replay", null, "Readable").id
+    val elsewhere = store.create("/tmp/other", "replay", null, "Elsewhere").id
+    val asked = store.create("/tmp/p", "replay", null, "Tidy routes").id
+    store.append(asked, TranscriptItem.UserMessage("t1-u", "which file?", quotes = listOf(
+      QuoteRef("q1", unreadable, "Unreadable", 1, ask = true), QuoteRef("q2", readable, "Readable", 1, ask = true), QuoteRef("q3", elsewhere, "Elsewhere", 1, ask = true))))
+    broken.set(unreadable)
+    tellingAskers(store) { store.delete(it) }(asked)
+    broken.set(null)
+    assertEquals(listOf("\"Tidy routes\" is no longer there."), store.transcript(readable).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+    // Whether it was answered could not be read: it is told all the same.
+    assertEquals(1, store.transcript(unreadable).filterIsInstance<TranscriptItem.Notice>().size)
+    assertEquals(0, store.transcript(elsewhere).size)
+  }
 }

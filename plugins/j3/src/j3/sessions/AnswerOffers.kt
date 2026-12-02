@@ -126,15 +126,23 @@ fun askedGoneNotice(title: String): String =
  * nobody. Nothing is sent to an agent: a line in the asking thread, that is all.
  */
 fun tellingAskers(store: j3.threads.ThreadStore, delete: (String) -> Unit): (String) -> Unit = { id ->
-  val title = store.get(id)?.title.orEmpty()
+  val gone = store.get(id)
+  val title = gone?.title.orEmpty()
   val asks = try {
-    unansweredAsks(store.transcript(id)) { ask -> store.transcript(ask.fromThread).any { it.key == offerKey(ask.id) } }
+    unansweredAsks(store.transcript(id)) { ask ->
+      // Each asker on its own: one whose conversation cannot be read is told, as one that was not answered is.
+      try { store.transcript(ask.fromThread).any { it.key == offerKey(ask.id) } }
+      catch (e: kotlinx.coroutines.CancellationException) { throw e }
+      catch (_: Exception) { false }
+    }
   }
   catch (e: kotlinx.coroutines.CancellationException) { throw e }
   catch (_: Exception) { emptyList() }
   delete(id)
   for (ask in asks) {
-    if (ask.fromThread == id || store.get(ask.fromThread) == null) continue
+    val asker = store.get(ask.fromThread) ?: continue
+    // Only a thread of the same project hears of it, as only such a thread is offered an answer.
+    if (ask.fromThread == id || gone == null || !ofSameProject(gone.projectPath, asker.projectPath)) continue
     try {
       store.append(ask.fromThread, TranscriptItem.Notice("gone-${ask.id}", askedGoneNotice(title), isError = false))
       store.flush(ask.fromThread)
