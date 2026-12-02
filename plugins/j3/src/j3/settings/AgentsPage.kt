@@ -208,8 +208,9 @@ internal fun talkProjects(threads: List<j3.threads.J3Thread>, max: Int = 6): Lis
 
 /**
  * `Threads may message each other` as the board `Talk` (5) draws it: per project, the project's name and that j3
- * keeps it on this Mac, `Off | Ask each time | Allowed` as segments, and the line of limits under the rows. Stored at
- * the press: a level starts nothing, and only a session that starts afterwards gets the tools.
+ * keeps it on this Mac, when a level takes effect ([j3.talk.TALK_WHEN]), `Off | Ask each time | Allowed` as segments,
+ * and the line of limits under the rows. Stored at the press: a level starts nothing, and only a session that starts
+ * afterwards gets the tools; Off refuses every call at once.
  */
 @Composable
 private fun TalkRows(rows: List<TalkRow>, pick: (TalkRow, j3.talk.Level) -> Unit) {
@@ -221,6 +222,7 @@ private fun TalkRows(rows: List<TalkRow>, pick: (TalkRow, j3.talk.Level) -> Unit
         Column(Modifier.weight(1f)) {
           Text(j3.talk.TALK_SETTING)
           Text("${row.name} · ${j3.talk.TALK_KEPT}", color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(j3.talk.TALK_WHEN, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val shape = RoundedCornerShape(6.dp)
         Row(Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {

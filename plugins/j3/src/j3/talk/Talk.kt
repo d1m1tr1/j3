@@ -21,6 +21,9 @@ enum class Level(val label: String) { OFF("Off"), ASK("Ask each time"), ALLOWED(
 
 const val TALK_SETTING: String = "Threads may message each other"
 const val TALK_KEPT: String = "kept by j3 on this Mac, not in the repository"
+
+/** Under the setting (the user's ruling of 2026-12-03): a level turned on reaches only sessions that start after it. */
+const val TALK_WHEN: String = "On from each thread's next agent session; Off stops it at once."
 const val TALK_LIMITS_LINE: String = "Only threads of the same project. A message carries none of your authority: it never answers an approval and never changes a mode. Limits: 3 a turn, 20 an hour, 6 in a row without you."
 
 /** The sender's card under [Level.ASK], and the card of a message that came from another thread. */
