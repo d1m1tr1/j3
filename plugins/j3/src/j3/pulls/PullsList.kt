@@ -49,6 +49,21 @@ private fun age(ms: Long): String {
   }
 }
 
+/** How the chip of [ref] is drawn. */
+fun pullTone(ref: PullRef): PullTone = when (ref.state) {
+  PullState.MERGED -> PullTone.MERGED
+  PullState.CLOSED -> PullTone.CLOSED
+  PullState.OPEN -> if (ref.draft) PullTone.DRAFT else PullTone.OPEN
+}
+
+/**
+ * The pull requests of threads, from a list `gh` gave ([pulls]): the thread on a branch ([branchThreads]) whose head
+ * a pull request is gets it, read at [now]. A thread whose branch has none in the list is not named: the list holds
+ * only open ones, and a pull request that was merged is not in it.
+ */
+fun threadPulls(branchThreads: Map<String, String>, pulls: List<Pull>, now: Long): Map<String, PullRef> =
+  pulls.mapNotNull { pull -> branchThreads[pull.head]?.let { it to PullRef(pull.number, pull.state, pull.draft, pull.url, now) } }.toMap()
+
 /** The rows of [pulls], in `gh`'s order; [branchThreads] gives the thread whose branch a pull request's head is. */
 fun pullRows(pulls: List<Pull>, branchThreads: Map<String, String>, now: Long): List<PullRow> = pulls.map { pull ->
   val (chip, tone) = when (pull.state) {
@@ -93,4 +108,23 @@ fun pullsView(slug: String?, result: GhResult?, mine: Boolean, branchThreads: Ma
 fun pullsCompareUrl(slug: String, branch: String?): String? {
   if (!slugOk(slug)) return null
   return if (branch.isNullOrBlank()) "https://github.com/$slug/compare" else j3.git.compareUrl("https://github.com/$slug", branch, null)
+}
+
+/** What the window asked for: the pull requests of the project [folder], `Mine` or not. */
+data class PullsAsk(val folder: String, val mine: Boolean)
+
+/** Whether a read [asked] for is still wanted when it would start: the window is on that very project and choice ([now]) and shown. */
+fun pullsStillWanted(asked: PullsAsk, now: PullsAsk?, visible: Boolean): Boolean = visible && now == asked
+
+const val PULLS_TOO_SOON: String = "gh was asked less than a minute ago. Refresh in a moment."
+
+/**
+ * What the window shows until its read ends: what was read for this very project and choice ([read]); else nothing
+ * of another's. When `gh` was asked for the project less than a minute ago ([askedLately]) and nothing was read for
+ * this choice, it says so: `gh` is not asked again so soon.
+ */
+fun pullsMeanwhile(read: PullsView?, askedLately: Boolean): PullsView = when {
+  read != null -> read
+  askedLately -> PullsView.Failed(PULLS_TOO_SOON, GhProblem.Other(PULLS_TOO_SOON))
+  else -> PullsView.Waiting
 }

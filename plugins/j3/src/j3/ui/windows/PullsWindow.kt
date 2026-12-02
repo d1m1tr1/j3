@@ -91,15 +91,16 @@ internal class PullsWindowFactory : ToolWindowFactory, DumbAware {
       }
       val branch = (place as? j3.repos.Place.Thread)?.let { j3.sessions.ThreadSessions.getInstance().store.get(it.threadId)?.branch }
       fun ask() = pulls.show(folder, { branchThreads(folder) }, branch)
-      // Asked while shown only: a hidden window asks gh nothing.
-      LaunchedEffect(visible, folder, mine) { if (visible) ask() }
+      // Asked while shown only: a hidden window asks gh nothing, and a read it asked for before does not start.
+      LaunchedEffect(visible) { pulls.visible = visible }
+      LaunchedEffect(visible, folder, mine, branch) { if (visible) ask() }
       PullsPanel(shown, mine, folder != null, actions = PullsActions(
         pick = { pulls.mine.value = it },
         refresh = { ask() },
         open = { row -> openPage(row.url) },
         thread = { id -> j3.ui.ThreadLinks.open(id) },
         compare = { url -> openPage(url) },
-        signIn = { folder?.let { signIn(project, it) } },
+        signIn = { folder?.let { signIn(project, it, pulls.devGh) } },
       ))
     }
   }
@@ -118,10 +119,16 @@ private fun openPage(url: String) {
   if (url.startsWith("https://github.com/")) com.intellij.ide.BrowserUtil.browse(url)
 }
 
-/** `gh auth login` in a terminal tab of the project, which the user sees and answers; j3 reads nothing of it. */
-private fun signIn(project: Project, folder: String) {
+/**
+ * `gh auth login` in a terminal tab of the project, shown to the user, who answers it; j3 reads nothing of it. In a
+ * dev run the stand-in [devGh] is what runs, by its full path: the user's own gh is never started from a dev run.
+ */
+private fun signIn(project: Project, folder: String, devGh: java.nio.file.Path?) {
+  val command = if (devGh != null) "'" + devGh.toString().replace("'", "'\\''") + "' auth login" else "gh auth login"
   project.service<j3.ui.panel.ThreadTerminals>().openIn(projectOwner(folder), folder, "gh auth login") { entry ->
-    entry?.widget?.widget?.sendCommandToExecute("gh auth login")
+    if (entry == null) return@openIn
+    com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(J3Window.TERMINAL.id)?.show()
+    entry.widget.widget.sendCommandToExecute(command)
   }
 }
 

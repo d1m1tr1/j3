@@ -87,4 +87,28 @@ class PullsListTest {
     // Any other problem offers no page.
     assertNull((pullsView(slug, GhResult.Problem(GhProblem.Network), false, emptyMap(), now, branch = "x") as PullsView.Failed).compare)
   }
+
+  @Test
+  fun `the open pull requests read for the window are the pull requests of the threads on their branches`() {
+    val pulls = listOf(pull(45, "a", "j3/paste-fix", draft = true), pull(44, "b", "j3/routes"))
+    val refs = threadPulls(mapOf("j3/paste-fix" to "t1", "j3/other" to "t2", "j3/routes" to "t3"), pulls, now)
+    assertEquals(mapOf("t1" to PullRef(45, PullState.OPEN, true, "https://github.com/$slug/pull/45", now), "t3" to PullRef(44, PullState.OPEN, false, "https://github.com/$slug/pull/44", now)), refs)
+  }
+
+  @Test
+  fun `Codex on 1d374949ad - once a minute for a project whatever the choice, nothing for a window left, nothing stale shown`() {
+    // A read asked for a project, a choice and a shown window runs only while all three still hold.
+    assertTrue(pullsStillWanted(PullsAsk("/p", false), PullsAsk("/p", false), visible = true))
+    assertFalse(pullsStillWanted(PullsAsk("/p", false), PullsAsk("/q", false), visible = true), "another project now")
+    assertFalse(pullsStillWanted(PullsAsk("/p", false), PullsAsk("/p", true), visible = true), "the other choice now")
+    assertFalse(pullsStillWanted(PullsAsk("/p", false), PullsAsk("/p", false), visible = false), "the window was hidden")
+    assertFalse(pullsStillWanted(PullsAsk("/p", false), null, visible = true))
+    // What is shown while a read is due: what was read for this very project and choice, or nothing of another.
+    val read = PullsView.Shown(slug, emptyList(), now, false)
+    assertEquals(read, pullsMeanwhile(read, askedLately = false))
+    assertEquals(PullsView.Waiting, pullsMeanwhile(null, askedLately = false))
+    // Nothing read for this choice, and gh was asked for the project less than a minute ago: said so, gh not asked.
+    assertEquals(PullsView.Failed(PULLS_TOO_SOON, GhProblem.Other(PULLS_TOO_SOON)), pullsMeanwhile(null, askedLately = true))
+    assertEquals("gh was asked less than a minute ago. Refresh in a moment.", PULLS_TOO_SOON)
+  }
 }

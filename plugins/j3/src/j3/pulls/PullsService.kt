@@ -27,45 +27,65 @@ class PullsService(@Suppress("unused") private val project: Project, private val
   val mine = MutableStateFlow(false)
 
   /** The project folder the view is of; null for none. */
-  @Volatile
-  var folder: String? = null
-    private set
+  val folder: String? get() = wanted?.folder
 
+  /** What the window is on now: its project and choice; null with no project. */
+  @Volatile
+  private var wanted: PullsAsk? = null
+
+  /** Whether the window is shown: a read that would start while it is hidden does not start. */
+  @Volatile
+  var visible: Boolean = false
+
+  /** When `gh` was last asked for a project, whatever the choice: once a minute for a project. */
   private val asked = ConcurrentHashMap<String, Long>()
-  private val read = ConcurrentHashMap<String, PullsView>()
+  private val read = ConcurrentHashMap<PullsAsk, PullsView>()
   private val reading = Mutex()
 
   @Volatile
   private var runner: GhRunner = GhRunner()
+
+  /** The stand-in `gh` of a dev run; null for the user's own. */
+  @Volatile
+  internal var devGh: java.nio.file.Path? = null
+    private set
 
   /** How many times a view was put up: a dev run waits for the one after its ask. */
   val shownCount = MutableStateFlow(0L)
 
   /**
    * Shows the pull requests of the project [folder] (null: no project in front) for the choice [mine] at this
-   * moment. `gh` is asked only when a minute has passed since it was asked for the same; else what was read last is
-   * shown. [branchThreads] gives the thread of a branch, asked when the rows are made.
+   * moment. `gh` is asked only when a minute has passed since it was asked for the project, and only while the
+   * window is on that project and choice and shown when the read would start. Meanwhile the window shows what was
+   * read for that very project and choice, and nothing of another's. [branchThreads] gives the thread of a branch.
    */
   fun show(folder: String?, branchThreads: () -> Map<String, String>, branch: String? = null, now: () -> Long = System::currentTimeMillis) {
-    this.folder = folder
-    val mineNow = mine.value
     if (folder == null) {
+      wanted = null
       put(PullsView.Waiting)
       return
     }
-    val key = "$folder\u0000$mineNow"
-    read[key]?.let { put(it) }
+    val ask = PullsAsk(folder, mine.value)
+    wanted = ask
+    put(pullsMeanwhile(read[ask], askedLately = !pullsDue(asked[folder], now()) && read[ask] == null))
     scope.launch(Dispatchers.IO) {
       reading.withLock {
         val at = now()
-        if (!pullsDue(asked[key], at) && read[key] != null) return@withLock
-        asked[key] = at
+        // Left, hidden, or asked for the project less than a minute ago: gh is not asked.
+        if (!pullsStillWanted(ask, wanted, visible) || !pullsDue(asked[folder], at)) return@withLock
+        asked[folder] = at
         val slug = j3.git.originSlug(folder)
-        val result = slug?.let { runner.list(folder, it, mineNow) }
-        val view = pullsView(slug, result, mineNow, branchThreads(), now(), branch)
-        read[key] = view
+        val result = slug?.let { runner.list(folder, it, ask.mine) }
+        val view = pullsView(slug, result, ask.mine, branchThreads(), now(), branch)
+        read[ask] = view
+        // The threads on the branches of the open pull requests carry their chips. Of the whole list only, not of `Mine`.
+        if (view is PullsView.Shown && !ask.mine && result is GhResult.Done) {
+          val store = j3.sessions.ThreadSessions.getInstance().store
+          val pulls = parsePulls(result.output, view.slug).orEmpty()
+          for ((id, ref) in threadPulls(branchThreads(), pulls, at)) try { store.setPull(id, ref) } catch (_: Exception) {}
+        }
         // Still what the window is on: an answer for a project or a choice that was left is kept, not shown.
-        if (this@PullsService.folder == folder && mine.value == mineNow) put(view)
+        if (wanted == ask) put(view)
       }
     }
   }
@@ -84,6 +104,7 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     if (!gh.startsWith(j3.J3Paths.home())) return false
     val folder = gh.parent.toString()
     runner = GhRunner(loginEnv = { j3.agents.agentEnv() + ("PATH" to folder) })
+    devGh = gh
     asked.clear()
     read.clear()
     return true

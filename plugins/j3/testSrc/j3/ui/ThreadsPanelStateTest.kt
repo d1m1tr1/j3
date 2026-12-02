@@ -80,6 +80,17 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a thread whose branch has a pull request carries its chip`() {
+    val merged = thread("A", "/x/alpha", ThreadState.SETTLED).copy(branch = "j3/a", pull = j3.pulls.PullRef(41, j3.pulls.PullState.MERGED, false, "https://github.com/o/n/pull/41", 1))
+    val open = thread("B", "/x/alpha", ThreadState.SETTLED).copy(branch = "j3/b", pull = j3.pulls.PullRef(44, j3.pulls.PullState.OPEN, false, "https://github.com/o/n/pull/44", 1))
+    val none = thread("C", "/x/alpha", ThreadState.SETTLED).copy(branch = "j3/c")
+    val rows = threadsPanelState(listOf(merged, open, none), now).groups.flatMap { it.rows }.associateBy { it.threadId }
+    assertEquals("#41 merged" to j3.pulls.PullTone.MERGED, rows.getValue("A").pull to rows.getValue("A").pullTone)
+    assertEquals("#44 open" to j3.pulls.PullTone.OPEN, rows.getValue("B").pull to rows.getValue("B").pullTone)
+    assertEquals(null, rows.getValue("C").pull)
+  }
+
+  @Test
   fun `an archived thread is in no section, and the link under Settled counts what is archived`() {
     val archived = thread("Z", "/x/alpha", ThreadState.SETTLED).copy(archivedAt = 5)
     val state = threadsPanelState(listOf(thread("D", "/x/beta", ThreadState.SETTLED), archived), now, archived = 14)

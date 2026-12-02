@@ -6266,8 +6266,16 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.IO) {
       ProcessBuilder("git", "remote", "add", "origin", "https://github.com/$slug.git").directory(java.io.File(repository)).start().waitFor()
     }
+    val store = ThreadSessions.getInstance().store
+    // Three threads on branches: two of them have open pull requests in the stand-in's list; the third is given a
+    // merged one here, as a later read would say it.
+    val routes = p7lThread(project, "Tidy routes")
+    store.update(routes.id) { it.copy(branch = "j3/routes", finishedAt = System.currentTimeMillis() - 3_600_000, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p11-r") }
+    val stop = p7lThread(project, "Stop button and bar")
+    store.update(stop.id) { it.copy(branch = "j3/stop", state = ThreadState.SETTLED, finishedAt = System.currentTimeMillis() - 7_200_000, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p11-s") }
+    store.setPull(stop.id, j3.pulls.PullRef(41, j3.pulls.PullState.MERGED, false, "https://github.com/$slug/pull/41", System.currentTimeMillis()))
     val thread = p7lThread(project, "Fix paste into composer")
-    ThreadSessions.getInstance().store.update(thread.id) { it.copy(branch = "j3/paste-fix") }
+    store.update(thread.id) { it.copy(branch = "j3/paste-fix", finishedAt = System.currentTimeMillis() - 600_000, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p11-p") }
     delay(1500)
     val window = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("j3.Pulls") } ?: return "no Pull requests window"
     suspend fun shown(after: Long): j3.pulls.PullsView {
@@ -6286,6 +6294,12 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.EDT) { window.show() }
     val open = shown(count)
     val openPicture = draw("p11-pulls-open.png")
+    // The list gave the threads on those branches their chips: the thread list draws them.
+    delay(1500)
+    val chips = listOf(thread, routes, stop).map { store.get(it.id)?.pull?.let { ref -> j3.pulls.pullChip(ref, false, "x") } }
+    val chipPicture = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component }), "p11-pulls-chips.png")
+    // As a minute later: the stand-in again, which forgets when gh was asked.
+    pulls.useForDev(gh)
     count = pulls.shownCount.value
     pulls.mine.value = true
     val mine = shown(count)
@@ -6309,8 +6323,8 @@ internal class DevCommands : ProjectActivity {
     val calls = withContext(Dispatchers.IO) { gh.resolveSibling("calls.txt").takeIf { Files.exists(it) }?.let { Files.readAllLines(it) }.orEmpty() }
     val writes = calls.count { call -> listOf("create", "comment", "merge", "close", "edit", "review", "api", "auth").any { " $it" in " $call" } }
     val marker = listOf(view(open), view(mine), view(signedOut), view(noGh)).any { "MARKERP11" in it }
-    return "open[${said(open)}] mine[${said(mine)}] signedOut[${said(signedOut)}] noGh[${said(noGh)}] calls=$calls writeCalls=$writes markerShown=$marker " +
-           "pictures=$openPicture,$minePicture,$signInPicture,$noGhPicture"
+    return "open[${said(open)}] mine[${said(mine)}] signedOut[${said(signedOut)}] noGh[${said(noGh)}] calls=$calls writeCalls=$writes markerShown=$marker chips=$chips " +
+           "pictures=$openPicture,$chipPicture,$minePicture,$signInPicture,$noGhPicture"
   }
 
   private fun view(view: j3.pulls.PullsView): String = view.toString()

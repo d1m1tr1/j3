@@ -497,6 +497,21 @@ open class ThreadStore(
   }
 
   /**
+   * Notes the pull request of the thread's branch as `gh` said it ([pull]). Like a pin, it is about what the list
+   * shows, not a change to the thread: not its last update. Nothing is written when it is as it was.
+   */
+  fun setPull(id: String, pull: j3.pulls.PullRef?) {
+    settled(id) {
+      val current = threads[id] ?: return
+      if (current.pull == pull) return
+      val changed = current.copy(pull = pull)
+      write(changed)
+      threads[id] = changed
+    }
+    changed(id)
+  }
+
+  /**
    * Archives the thread ([archive]) or restores it, decided on the thread as it is at the write ([archiveStep]): only
    * a settled thread is archived, and a restored one is Settled. Nothing of the thread is deleted. Returns the thread
    * when it was written as asked; null when it is gone or was left as it was.

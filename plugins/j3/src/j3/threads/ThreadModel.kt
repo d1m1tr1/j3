@@ -138,6 +138,8 @@ data class J3Thread(
    * hand: it leaves the list and the searches, and nothing of it is deleted. A thread that works again is not archived.
    */
   val archivedAt: Long? = null,
+  /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
+  val pull: j3.pulls.PullRef? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
