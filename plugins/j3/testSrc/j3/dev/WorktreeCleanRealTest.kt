@@ -37,6 +37,20 @@ class WorktreeCleanRealTest {
   }
 
   @Test
+  fun `each checkout has a dev home of its own beside the user's j3`() {
+    val same: (String) -> String = { it }
+    // `tools/dev-app.sh <checkout>`: the main checkout keeps `.j3-dev`, another one `.j3-dev-<its name>`.
+    assertNull(devHomeProblem("/Users/u/.j3-dev-nav", "/Users/u", same))
+    assertNull(devHomeProblem("/Users/u/.j3-dev-b2", "/Users/u", same))
+    for (other in listOf("/Users/u/.j3-dev-", "/Users/u/.j3-dev-nav/inner", "/Users/u/.j3-dev-Nav", "/Users/u/.j3-dev-a.b", "/Users/u/.j3-dev-a b",
+                         "/Users/u/x/.j3-dev-nav", "/Users/u/.j3-dev-" + "n".repeat(33))) {
+      assertNotNull(devHomeProblem(other, "/Users/u", same), other)
+    }
+    // A dev home that is a link into the user's .j3 is the user's .j3.
+    assertEquals("the j3 home is the user's .j3", devHomeProblem("/Users/u/.j3-dev-nav", "/Users/u") { if (it.endsWith("-nav")) "/Users/u/.j3/x" else it })
+  }
+
+  @Test
   fun `a dev home that is a link to the user's home does not pass`(@TempDir dir: Path) {
     val live = Files.createDirectories(dir.resolve(".j3"))
     Files.createSymbolicLink(dir.resolve(".j3-dev"), live)

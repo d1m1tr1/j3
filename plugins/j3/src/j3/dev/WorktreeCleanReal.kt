@@ -18,13 +18,17 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
-/** The one home in which `worktree-clean-real` runs: the home of the dev build, beside the user's `.j3`. */
+/** The home of the dev build of the main checkout, beside the user's `.j3`. Another checkout's is `.j3-dev-<its name>`. */
 internal const val DEV_HOME_NAME = ".j3-dev"
 
+/** The name of a checkout's own dev home after `.j3-dev-`: small letters and digits, 1 to 32 of them. */
+private val CHECKOUT_NAME = Regex("[a-z0-9]{1,32}")
+
 /**
- * Why `worktree-clean-real` does not run in this app; null when it can. It removes worktrees, so it runs only when
- * the `j3.home` property ([homeProperty]) is set and names `.j3-dev` in [userHome]. The installed j3 has no such
- * property and works in `.j3`. [real] gives the folder a path names: a link to another home does not pass.
+ * Why the dev commands that make or remove things do not run in this app; null when they can. They run only when
+ * the `j3.home` property ([homeProperty]) is set and names a dev home in [userHome]: `.j3-dev`, or `.j3-dev-<name>`
+ * of another checkout (`tools/dev-app.sh <checkout>`). The installed j3 has no such property and works in `.j3`.
+ * [real] gives the folder a path names: a link to another home does not pass.
  */
 internal fun devHomeProblem(homeProperty: String?, userHome: String, real: (String) -> String = ::realFolder): String? {
   if (homeProperty.isNullOrBlank()) return "the j3.home property is not set: this is not the dev home"
@@ -32,8 +36,13 @@ internal fun devHomeProblem(homeProperty: String?, userHome: String, real: (Stri
   val live = Path.of(userHome, ".j3").toString()
   val home = real(homeProperty)
   if (home == real(live) || home.startsWith(real(live) + "/")) return "the j3 home is the user's .j3"
-  if (home != real(dev)) return "the j3 home $homeProperty is not $dev"
-  return null
+  if (home == real(dev)) return null
+  // Another checkout's own: named as such in the user's home, and that very folder.
+  val asked = Path.of(homeProperty)
+  val name = asked.fileName?.toString().orEmpty()
+  if (asked.parent?.toString() == userHome && name.startsWith("$DEV_HOME_NAME-") && CHECKOUT_NAME.matches(name.removePrefix("$DEV_HOME_NAME-")) &&
+      home == real(Path.of(userHome, name).toString())) return null
+  return "the j3 home $homeProperty is not $dev or $dev-<checkout>"
 }
 
 /** The dev commands that make threads, folders or pictures of their own: they run in the dev home only. The word before the first space names a command. */
