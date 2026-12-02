@@ -153,6 +153,17 @@ class ChangeTreeTest {
   }
 
   @Test
+  fun `Review in the header takes its room before the scopes and the icons do`() {
+    val icons = CHANGES_HEADER_IDS.size * HEADER_ICON
+    // As the board `ReviewButton` draws it: the title, the scopes, and Review at the right of the same row.
+    assertEquals(HeaderShown.ICONS, headerFits(HEADER_FIXED + 118 + icons + 64, 118, reviewWidth = 64))
+    assertEquals(HeaderShown.MENU, headerFits(HEADER_FIXED + 118 + icons + 63, 118, reviewWidth = 64))
+    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = HEADER_FIXED + 150 + 64, tabsWidth = 150, reviewWidth = 64))
+    // One pixel less: a tab would be cut, or Review pushed out, so the scopes are a select.
+    assertEquals(j3.ui.Control.SELECT, headerControl(count = 2, width = HEADER_FIXED + 150 + 63, tabsWidth = 150, reviewWidth = 64))
+  }
+
+  @Test
   fun `the scopes of the header are tabs while all of them fit beside the title, and a select when they do not`() {
     // Two scopes, 150 wide as tabs, in the board's window at its narrowest: tabs.
     assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = 345, tabsWidth = 150))

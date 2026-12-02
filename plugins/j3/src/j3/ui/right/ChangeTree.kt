@@ -178,19 +178,21 @@ const val HEADER_ICON = 26
 
 /**
  * Whether a header that is [width] wide has room for the four icons beside a scope label that is [labelWidth]
- * wide. Where it has not, the icons go into the menu: the label is never cut. Both widths are at a scale of one.
+ * wide, and `Review` that is [reviewWidth] wide. Where it has not, the icons go into the menu: the label is never cut.
+ * All widths are at a scale of one.
  * A [width] of zero is a window that is not laid out yet, and says nothing.
  */
-fun headerFits(width: Int, labelWidth: Int): HeaderShown =
-  if (width <= 0 || width >= HEADER_FIXED + labelWidth + CHANGES_HEADER_IDS.size * HEADER_ICON) HeaderShown.ICONS else HeaderShown.MENU
+fun headerFits(width: Int, labelWidth: Int, reviewWidth: Int = 0): HeaderShown =
+  if (width <= 0 || width >= HEADER_FIXED + labelWidth + reviewWidth + CHANGES_HEADER_IDS.size * HEADER_ICON) HeaderShown.ICONS else HeaderShown.MENU
 
 /**
  * What the [count] scopes of a header are drawn as in a window that is [width] wide, when all of them as tabs are
- * [tabsWidth] wide ([j3.ui.choiceControl]): tabs while every one fits beside the title and the window's two buttons,
- * else a select, which says the scope whole. Both widths are at a scale of one; a [width] of zero says nothing.
+ * [tabsWidth] wide ([j3.ui.choiceControl]): tabs while every one fits beside the title, the window's two buttons and
+ * `Review` ([reviewWidth] wide), else a select, which says the scope whole. All widths are at a scale of one; a
+ * [width] of zero says nothing.
  */
-fun headerControl(count: Int, width: Int, tabsWidth: Int): j3.ui.Control =
-  j3.ui.choiceControl(count, grows = false, fits = width <= 0 || width >= HEADER_FIXED + tabsWidth)
+fun headerControl(count: Int, width: Int, tabsWidth: Int, reviewWidth: Int = 0): j3.ui.Control =
+  j3.ui.choiceControl(count, grows = false, fits = width <= 0 || width >= HEADER_FIXED + tabsWidth + reviewWidth)
 
 /**
  * The icon buttons of the header of Changes. [thread] is false with no thread in front and for a thread with no

@@ -240,6 +240,9 @@ private class ViewedBar : javax.swing.JComponent() {
   }
 }
 
+/** `Review` as the header draws it: its words, whether it can be pressed, and its tooltip. */
+data class ReviewShown(val words: String, val enabled: Boolean, val tooltip: String)
+
 /**
  * The Changes window: the files the thread in front changed, as board 2 draws them. A click or Enter on a file
  * opens its diff in the diff tab of the thread; the arrow keys only pick a row. It follows [threadState]; what was
@@ -267,44 +270,57 @@ internal class ChangesTab(
   /** What a press of Review asks for: the scope, its base, the files and the scope's words, as the list shows them. */
   private var reviewAsk: (() -> Unit)? = null
 
-  /** `Review` at the right of the count, as the board `ReviewButton` draws it beside the scope. Only ever a press starts a review. */
-  private val reviewButton = j3.ui.diff.OutlineButton("Review", small = true).apply {
-    border = JBUI.Borders.empty(1, 10)
-    isVisible = false
-    addActionListener { reviewAsk?.invoke() }
-  }
+  /**
+   * What `Review` says now, or null while it is not drawn. It is drawn in the window's header, at the right of the
+   * scope, as the board `ReviewButton` draws it ([j3.ui.windows.ReviewAction]). Only ever a press starts a review.
+   */
+  var reviewShown: ReviewShown? = null
+    private set
+
+  /** Told when [reviewShown] changed; set by the window. */
+  var onReview: () -> Unit = {}
+
+  /** For the dev commands: where Review is drawn and presses it there when it can be pressed; set by the window. */
+  var pressReviewInHeader: () -> String = { "none" }
+
   private val summaryLine = JPanel(BorderLayout()).apply {
     isOpaque = false
     add(counts, BorderLayout.WEST)
     add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
       isOpaque = false
       add(branchCount)
-      add(reviewButton)
     }, BorderLayout.EAST)
   }
 
-  /** Draws Review for [threadId] with [files] of [scope] against [base]; hidden for none ([threadId] null). */
+  /** Says Review for [threadId] with [files] of [scope] against [base]; not drawn for none ([threadId] null). */
   private fun showReview(threadId: String?, scope: ChangeScope, base: String?, files: Int) {
+    val before = reviewShown
     if (threadId == null) {
-      reviewButton.isVisible = false
+      reviewShown = null
       reviewAsk = null
-      return
     }
-    val words = scopeLabel(scope, base)
-    val button = actions.reviewButton(threadId, files, words, scope)
-    reviewButton.isVisible = true
-    reviewButton.isEnabled = button.enabled
-    reviewButton.text = if (button.tooltip == j3.review.REVIEW_OPEN) j3.review.REVIEW_OPEN else "Review"
-    reviewButton.toolTipText = button.tooltip
-    reviewAsk = { actions.review(threadId, scope, base, files, words) }
+    else {
+      val words = scopeLabel(scope, base)
+      val button = actions.reviewButton(threadId, files, words, scope)
+      reviewShown = ReviewShown(if (button.tooltip == j3.review.REVIEW_OPEN) j3.review.REVIEW_OPEN else "Review", button.enabled, button.tooltip)
+      reviewAsk = { actions.review(threadId, scope, base, files, words) }
+    }
+    if (reviewShown != before) onReview()
   }
 
-  /** For the dev commands: presses Review when it can be pressed, and says what it says. */
-  fun pressReview(): String {
-    val said = "${reviewButton.text} ${if (reviewButton.isEnabled) "on" else "off"} '${reviewButton.toolTipText}'"
-    if (reviewButton.isVisible && reviewButton.isEnabled) reviewButton.doClick()
-    return said
+  /** A press of Review: what it asks for as the list shows it now. */
+  fun askReview() {
+    if (reviewShown?.enabled == true) reviewAsk?.invoke()
   }
+
+  /** For the dev commands: presses Review where it is drawn, when it can be pressed, and says what it says and where. */
+  fun pressReview(): String {
+    val shown = reviewShown ?: return "none"
+    return "${shown.words} ${if (shown.enabled) "on" else "off"} '${shown.tooltip}' at ${pressReviewInHeader()}"
+  }
+
+  /** How wide Review is drawn in the header, at the scale the window has; 0 while it is not drawn. */
+  fun reviewWidth(): Int = reviewShown?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it.words) + JBUI.scale(2 * 10 + 2 + 8) } ?: 0
 
   /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
   private val viewedBar = ViewedBar()
@@ -666,7 +682,7 @@ internal class ChangesTab(
   fun scopeControl(): j3.ui.Control {
     val menu = scopeMenu() ?: return j3.ui.Control.SELECT
     val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
-    return headerControl(menu.entries.size, (width / scale).toInt(), (scopeTabsWidth(menu) / scale).toInt())
+    return headerControl(menu.entries.size, (width / scale).toInt(), (scopeTabsWidth(menu) / scale).toInt(), (reviewWidth() / scale).toInt())
   }
 
   /** For the dev commands: what the header's scopes draw; set by the window. */
@@ -683,7 +699,7 @@ internal class ChangesTab(
       j3.ui.Control.TEXT -> small
     }
     val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
-    return headerFits((width / scale).toInt(), (drawn / scale).toInt())
+    return headerFits((width / scale).toInt(), (drawn / scale).toInt(), (reviewWidth() / scale).toInt())
   }
 
   /** The button of the header action [id] as it would be drawn now. Null when it is not drawn. */

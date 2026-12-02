@@ -240,3 +240,60 @@ internal class DimTitleAction(private val words: () -> String?) : DumbAwareActio
     }
   }
 }
+
+/**
+ * `Review` in the header of Changes, at the right of the scope, as the board `ReviewButton` draws it: an outlined
+ * button that says [shown]'s words, dim while it cannot be pressed, its tooltip under the pointer. A press runs
+ * [press]. Not drawn while [shown] is null.
+ */
+internal class ReviewAction(private val shown: () -> j3.ui.right.ReviewShown?, private val press: () -> Unit) : DumbAwareAction(), CustomComponentAction {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun update(e: AnActionEvent) {
+    val now = shown()
+    e.presentation.isVisible = now != null
+    e.presentation.isEnabled = now?.enabled == true
+    e.presentation.text = now?.words.orEmpty()
+    e.presentation.description = now?.tooltip
+  }
+
+  override fun actionPerformed(e: AnActionEvent) = press()
+
+  /** The buttons that were made for this action. One that is gone is forgotten. */
+  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<j3.ui.diff.OutlineButton, Boolean>())
+
+  /** Says Review in every header now: the toolbar asks [update] only now and then. */
+  fun refresh() {
+    for (button in made) fill(button)
+  }
+
+  private fun fill(button: j3.ui.diff.OutlineButton) {
+    val now = shown()
+    button.isVisible = now != null
+    if (now == null) return
+    if (button.text != now.words) button.text = now.words
+    button.isEnabled = now.enabled
+    button.toolTipText = now.tooltip
+    button.parent?.revalidate()
+  }
+
+  /** For a dev run: presses the Review that is drawn, when it can be pressed. Says where it is: `header`, or `none`. */
+  fun pressDrawn(): String {
+    val button = made.firstOrNull { it.isShowing } ?: return "none"
+    if (button.isEnabled) button.doClick()
+    return "header"
+  }
+
+  override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
+    j3.ui.diff.OutlineButton("Review", small = true).apply {
+      border = JBUI.Borders.empty(1, 10)
+      addActionListener { press() }
+    }.also {
+      made += it
+      fill(it)
+    }
+
+  override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
+    (component as? j3.ui.diff.OutlineButton)?.let { fill(it) }
+  }
+}
