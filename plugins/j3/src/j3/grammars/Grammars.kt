@@ -125,12 +125,13 @@ fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOExce
   val removed = ArrayList<Path>()
   try {
     synchronized(PUBLISHING) {
-      FileChannel.open(jdkRoot.resolve(UNPACK_LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { channel ->
-        channel.lock().use {
-          val above = Files.newDirectoryStream(parent) as? SecureDirectoryStream<Path> ?: return emptyList()
-          above.use {
-            val folder = above.newDirectoryStream(rootName, LinkOption.NOFOLLOW_LINKS)
-            folder.use {
+      Files.newDirectoryStream(parent).use { opened ->
+        val above = opened as? SecureDirectoryStream<Path> ?: return emptyList()
+        above.newDirectoryStream(rootName, LinkOption.NOFOLLOW_LINKS).use { folder ->
+          // The lock is opened from the folder that is held, so a link in place of the folder or of the lock is not followed.
+          val options = setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+          (folder.newByteChannel(fs.getPath(UNPACK_LOCK), options) as? FileChannel ?: return emptyList()).use { channel ->
+            channel.lock().use {
               val key = wholeFolderKey(folder, fs.getPath(currentName)) ?: return emptyList()
               val names = folder.map { it.fileName }.filter { name ->
                 val text = name.toString()
@@ -144,6 +145,9 @@ fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOExce
                 catch (e: java.io.IOException) {
                   failed(root.resolve(name.toString()), e)
                 }
+                catch (e: java.nio.file.DirectoryIteratorException) {
+                  failed(root.resolve(name.toString()), e.cause ?: java.io.IOException(e))
+                }
               }
             }
           }
@@ -153,6 +157,9 @@ fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOExce
   }
   catch (e: java.io.IOException) {
     failed(root, e)
+  }
+  catch (e: java.nio.file.DirectoryIteratorException) {
+    failed(root, e.cause ?: java.io.IOException(e))
   }
   catch (e: java.io.UncheckedIOException) {
     failed(root, e.cause ?: java.io.IOException(e))

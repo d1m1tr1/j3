@@ -141,12 +141,19 @@ class GrammarsTest {
     org.junit.jupiter.api.Assumptions.assumeTrue(made, "links cannot be made here")
   }
 
+  /** Older folders are removed only where a folder can be opened without following a link; the test is skipped elsewhere. */
+  private fun secureOrSkip(folder: Path) {
+    val secure = Files.newDirectoryStream(folder).use { it is java.nio.file.SecureDirectoryStream<*> }
+    org.junit.jupiter.api.Assumptions.assumeTrue(secure, "folders cannot be opened without following a link here")
+  }
+
   @Test
   fun `once the folder of this index is whole, the folders of older ones are removed, and nothing else`(@TempDir root: Path) {
     val bytes = "{}".toByteArray()
     val list = listOf(GrammarFile("x/package.json", sha(bytes)))
     val text = "index".toByteArray()
     val current = unpackGrammars(root, text, list) { bytes }!!
+    secureOrSkip(root)
     val old = root.resolve("0123456789abcdef")
     Files.createDirectories(old.resolve("x/syntaxes"))
     Files.write(old.resolve("x/syntaxes/g.json"), bytes)
@@ -188,6 +195,7 @@ class GrammarsTest {
     Files.createDirectories(old)
     linkOrSkip(old.resolve("away"), outside)
     linkOrSkip(root.resolve("3333333333333333"), outside)
+    secureOrSkip(root)
 
     assertEquals(listOf(old), removeOlderGrammars(root, current))
     assertTrue(Files.isSymbolicLink(root.resolve("3333333333333333")), "a link named as a folder is not a folder of grammars")
@@ -205,6 +213,7 @@ class GrammarsTest {
     linkOrSkip(root, real)
     assertEquals(emptyList<Path>(), removeOlderGrammars(root, root.resolve("1111111111111111")))
     assertTrue(Files.isDirectory(real.resolve("2222222222222222")))
+    assertTrue(!Files.exists(real.resolve(UNPACK_LOCK)), "no lock is made through the link")
   }
 
   @Test
