@@ -39,12 +39,18 @@ class HighlightSamplesTest {
   fun `each language of the grammars j3 ships has a sample that asks for three colours`() {
     val shipped = listOf(
       "Scala", "Elixir", "HEEx", "Haskell", "Zig", "Svelte", "Astro", "GraphQL", "Protocol Buffers", "Jinja", "Nix", "Solidity", "OCaml",
-      "OCaml interface", "CSV", "Blade", "ERB", "Nginx",
+      "OCaml interface", "CSV", "Blade", "ERB",
     )
     for (name in shipped) {
       val sample = HIGHLIGHT_SAMPLES.single { it.name == name }
       assertTrue(sample.grammar && sample.least >= 3, name)
     }
+  }
+
+  @Test
+  fun `nginx is drawn by no grammar of j3's, and asks for one colour`() {
+    val sample = HIGHLIGHT_SAMPLES.single { it.name == "Nginx" }
+    assertTrue(sample.least == 1, "nginx.conf has comments only, from the .conf grammar")
   }
 
   @Test

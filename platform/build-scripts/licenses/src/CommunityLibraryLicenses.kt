@@ -1154,9 +1154,6 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   netty("netty-handler-proxy"),
   netty("netty-tcnative-boringssl"),
 
-  LibraryLicense("nginx for Sublime Text (grammar)", version = "1.0.0", attachedTo = "intellij.j3", url = "https://github.com/SublimeText/nginx")
-    .mit("https://github.com/SublimeText/nginx/blob/f7a08a8c40caae3e423805dfe7b644d06c9ceff4/LICENSE.md"),
-
   LibraryLicense(libraryName = "ngram-slp", url = "https://github.com/SLP-team/SLP-Core")
     .mit("https://github.com/SLP-team/SLP-Core/blob/master/LICENSE")
     .suppliedByOrganizations("SLP-team"),

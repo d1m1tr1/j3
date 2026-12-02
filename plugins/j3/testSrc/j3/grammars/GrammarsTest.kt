@@ -375,9 +375,21 @@ class GrammarsTest {
       "ml" to "ocaml", "mli" to "ocaml", "csv" to "csv", "blade.php" to "blade", "erb" to "erb", "html.erb" to "erb",
     )
     for ((extension, bundle) in expected) assertEquals(bundle, claimed[extension], extension)
-    assertEquals("nginx", named["nginx.conf"], "nginx.conf")
-    for (extension in listOf("nginx", "ngx")) assertEquals("nginx", claimed[extension], extension)
-    // Not every `.conf` is nginx's: the grammar's own list is not taken.
-    assertNull(claimed["conf"], ".conf")
+    // No grammar of j3's claims nginx's files: `nginx.conf` is coloured as the TextMate plugin's `.conf` (INI).
+    for (name in listOf("nginx.conf")) assertNull(named[name], name)
+    for (extension in listOf("conf", "nginx", "ngx")) assertNull(claimed[extension], extension)
+  }
+
+  @Test
+  fun `no nginx grammar ships`() {
+    // Its only grammar of an accepted licence grew from bundles that have none; the user chose to ship none.
+    assertTrue(bundleNames(files).none { it.contains("nginx", ignoreCase = true) }, "a bundle of nginx")
+    for (file in files) {
+      assertTrue(!file.path.contains("nginx", ignoreCase = true), file.path)
+      if (file.path.endsWith(".json")) {
+        val text = resource("$GRAMMARS_RESOURCE/${file.path}")!!.decodeToString()
+        assertTrue("source.nginx" !in text, "${file.path} names source.nginx")
+      }
+    }
   }
 }
