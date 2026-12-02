@@ -46,10 +46,16 @@ runs:
       # language=bash
       run: |
         # The IDE build may hit OOM (exit 137) with the default 16 GB RAM and 4 GB swap.
-        # /mnt on hosted runners has ~70 GB free, so move swap there and grow it.
+        # Swap moves to /mnt, which on hosted runners usually has more room than /.
+        set -euo pipefail
+        # Use what /mnt really has: keep 10 GB free for the build, and at most the asked size.
+        avail_g=$(( $(df --output=avail -k /mnt | tail -1) / 1024 / 1024 ))
+        want_g=${swap_size%G}
+        size_g=$(( avail_g - 10 < want_g ? avail_g - 10 : want_g ))
+        if [ "$size_g" -lt 4 ]; then echo "only ${avail_g} GB free on /mnt: swap left as it is"; free -h; exit 0; fi
         sudo swapoff -a || true
         sudo rm -f /mnt/swapfile /swapfile
-        sudo fallocate -l $swap_size /mnt/swapfile
+        sudo fallocate -l "${size_g}G" /mnt/swapfile
         sudo chmod 600 /mnt/swapfile
         sudo mkswap /mnt/swapfile
         sudo swapon /mnt/swapfile

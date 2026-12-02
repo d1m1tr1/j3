@@ -36,7 +36,7 @@ jobs:
   distributions:
     needs: version
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 340
     permissions:
       contents: read
     steps:
@@ -121,6 +121,17 @@ jobs:
           cd images
           files=(j3-aarch64.dmg j3.tar.gz j3.exe j3.win.zip)
           for f in "${files[@]}"; do test -f "$f"; test -f "$f.sha256"; done
-          gh release create "v$version" --repo "$GITHUB_REPOSITORY" --draft --title "j3 $version" \
+          tag="v$version"
+          # The release must point at the commit these images were built from.
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$tag" >/dev/null 2>&1; then
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then echo "$tag points at $tagged, but the images were built from $GITHUB_SHA"; exit 1; fi
+          fi
+          assets=()
+          for f in "${files[@]}"; do
+            assets+=("$f" "$f.sha256")
+            if [ -f "$f.spdx.json" ]; then assets+=("$f.spdx.json"); fi
+          done
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "j3 $version" \
             --notes "Unsigned images. macOS: Apple Silicon. Linux and Windows: x64, not yet tried on those systems." \
-            "${files[@]}" ./*.sha256 ./*.spdx.json
+            "${assets[@]}"
