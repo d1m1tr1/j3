@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 
 /**
@@ -15,16 +16,17 @@ import org.junit.jupiter.api.Test
  */
 class AcpToolServersTest {
   @Test
-  fun `the bridge goes to the agent as one stdio server named j3, with its whole path and no environment`() {
+  fun `the bridge goes to the agent as one stdio server named j3, with its whole path, the secret in its environment only`() {
     assertEquals(emptyList<Any>(), toolServers(null))
-    assertEquals(emptyList<Any>(), toolServers(emptyList()))
-    assertEquals(emptyList<Any>(), toolServers(listOf("nc", "-U", "/tmp/x.sock")), "a command that is no whole path is not handed over")
+    assertEquals(emptyList<Any>(), toolServers(j3.agents.AgentTools(emptyList())))
+    assertEquals(emptyList<Any>(), toolServers(j3.agents.AgentTools(listOf("nc", "-U", "/tmp/x.sock"))), "a command that is no whole path is not handed over")
     @OptIn(com.agentclientprotocol.annotations.UnstableApi::class)
-    val wire = ACPJson.encodeToString(NewSessionRequest.serializer(), NewSessionRequest("/w", toolServers(listOf("/usr/bin/nc", "-U", "/tmp/j3/run/talk-a.sock"))))
+    val wire = ACPJson.encodeToString(NewSessionRequest.serializer(), NewSessionRequest("/w", toolServers(j3.agents.AgentTools(listOf("/bin/sh", "-c", "script", "j3-talk", "/tmp/j3/run/talk-a.sock"), mapOf("J3_TALK_SECRET" to "s3cr3t")))))
     val servers = Json.parseToJsonElement(wire).jsonObject["mcpServers"]!!.jsonArray
     assertEquals(
-      Json.parseToJsonElement("""{"type":"stdio","name":"j3","command":"/usr/bin/nc","args":["-U","/tmp/j3/run/talk-a.sock"],"env":[]}"""),
+      Json.parseToJsonElement("""{"type":"stdio","name":"j3","command":"/bin/sh","args":["-c","script","j3-talk","/tmp/j3/run/talk-a.sock"],"env":[{"name":"J3_TALK_SECRET","value":"s3cr3t"}]}"""),
       servers.single(),
     )
+    assertFalse(j3.agents.AgentTools(listOf("/bin/sh"), mapOf("J3_TALK_SECRET" to "s3cr3t")).toString().contains("s3cr3t"))
   }
 }

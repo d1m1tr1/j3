@@ -56,10 +56,24 @@ class ToolServerTest {
     home.deleteRecursively()
   }
 
-  private class Client(path: Path) : AutoCloseable {
+  /** A connection as the bridge makes it: the session's [secret] as its first line, unless it is null. */
+  private class Client(path: Path, secret: String? = SECRET) : AutoCloseable {
     val channel: SocketChannel = SocketChannel.open(StandardProtocolFamily.UNIX).apply { connect(UnixDomainSocketAddress.of(path)) }
     private val reader = BufferedReader(InputStreamReader(Channels.newInputStream(channel), Charsets.UTF_8))
     private val writer = Channels.newOutputStream(channel)
+
+    init {
+      if (secret != null) tell(secret)
+    }
+
+    /** The answer to [line]; null when the server closed the connection instead. */
+    fun answer(line: String): String? = try {
+      tell(line)
+      reader.readLine()
+    }
+    catch (_: IOException) {
+      null
+    }
 
     fun ask(line: String): JsonObject {
       writer.write((line + "\n").toByteArray())
@@ -75,6 +89,49 @@ class ToolServerTest {
     override fun close() = channel.close()
   }
 
+  private companion object {
+    val SECRET = "s".repeat(64)
+    const val PING = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+  }
+
+  @Test
+  fun `a connection proves its thread with the session's secret, and none, a wrong one and an old session's are closed unanswered`() {
+    val path = server.open("a", SECRET)
+    assertEquals(null, Client(path, secret = null).use { it.answer(PING) }, "no secret: the first line is no secret")
+    assertEquals(null, Client(path, secret = "t".repeat(64)).use { it.answer(PING) }, "a wrong secret")
+    assertEquals(null, Client(path, secret = SECRET.dropLast(1)).use { it.answer(PING) }, "a secret one short")
+    assertTrue(Client(path).use { it.answer(PING) }!!.contains("\"result\""), "the right secret")
+    // The next session of the thread has a secret of its own: the old one is refused.
+    val next = "n".repeat(64)
+    server.open("a", next)
+    assertEquals(null, Client(path, secret = SECRET).use { it.answer(PING) }, "an old session's secret")
+    assertTrue(Client(path, secret = next).use { it.answer(PING) }!!.contains("\"result\""))
+    assertTrue(sent.isEmpty())
+  }
+
+  @Test
+  fun `the bridge sends the secret of its environment first, and takes none from its argv`() {
+    val path = server.open("a", SECRET)
+    fun bridged(env: Map<String, String>): String? {
+      val process = ProcessBuilder(bridgeCommand(home, "a")).redirectError(ProcessBuilder.Redirect.DISCARD).also { it.environment().remove("J3_TALK_SECRET"); it.environment().putAll(env) }.start()
+      try {
+        process.outputStream.write((PING + "\n").toByteArray())
+        process.outputStream.flush()
+        val reader = BufferedReader(InputStreamReader(process.inputStream))
+        // A refused bridge gets no answer: macOS's nc stays while its input is open, so no answer in time is none.
+        return try { java.util.concurrent.CompletableFuture.supplyAsync { reader.readLine() }.get(3, java.util.concurrent.TimeUnit.SECONDS) }
+        catch (_: java.util.concurrent.TimeoutException) { null }
+      }
+      finally {
+        process.destroy()
+      }
+    }
+    assertTrue(bridged(mapOf(TALK_SECRET_ENV to SECRET))!!.contains("\"result\""))
+    assertEquals(null, bridged(emptyMap()))
+    assertEquals(null, bridged(mapOf(TALK_SECRET_ENV to "x".repeat(64))))
+    assertFalse(bridgeCommand(home, "a").any { SECRET in it })
+  }
+
   private fun call(id: Int, name: String, arguments: String) = """{"jsonrpc":"2.0","id":$id,"method":"tools/call","params":{"name":"$name","arguments":$arguments}}"""
 
   private fun text(reply: JsonObject) = reply["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
@@ -83,9 +140,9 @@ class ToolServerTest {
 
   @Test
   fun `list, send and read go round over the thread's own socket`() {
-    val path = server.open("a")
+    val path = server.open("a", SECRET)
     assertEquals(talkSocket(home, "a"), path)
-    assertEquals(listOf("/usr/bin/nc", "-U", path.toString()), bridgeCommand(home, "a"))
+    assertEquals(listOf("/bin/sh", "-c", "{ printf '%s\\n' \"\$J3_TALK_SECRET\"; exec /bin/cat; } | /usr/bin/nc -U \"\$1\"", "j3-talk", path.toString()), bridgeCommand(home, "a"))
     Client(path).use { client ->
       val hello = client.ask("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}""")
       assertEquals("j3", hello["result"]!!.jsonObject["serverInfo"]!!.jsonObject["name"]!!.jsonPrimitive.content)
@@ -111,7 +168,7 @@ class ToolServerTest {
 
   @Test
   fun `an unknown method is an error reply, an unknown tool an error result, and a broken line a parse error`() {
-    Client(server.open("a")).use { client ->
+    Client(server.open("a", SECRET)).use { client ->
       val unknown = client.ask("""{"jsonrpc":"2.0","id":7,"method":"resources/list"}""")
       assertEquals(-32601, unknown["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
       assertEquals(7, unknown["id"]!!.jsonPrimitive.int)
@@ -126,7 +183,7 @@ class ToolServerTest {
 
   @Test
   fun `a closed thread's socket is gone, and a second connection to it fails`() {
-    val path = server.open("a")
+    val path = server.open("a", SECRET)
     Client(path).use { it.ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""") }
     server.close("a")
     assertFalse(Files.exists(path))
@@ -136,7 +193,7 @@ class ToolServerTest {
 
   @Test
   fun `a connection open when its thread closes is ended`() {
-    val path = server.open("a")
+    val path = server.open("a", SECRET)
     Client(path).use { client ->
       client.ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""")
       server.close("a")
@@ -148,8 +205,8 @@ class ToolServerTest {
   fun `the run folder is the user's alone, also when it was there before, and a socket per thread`() {
     Files.createDirectories(runFolder(home))
     Files.setPosixFilePermissions(runFolder(home), PosixFilePermissions.fromString("rwxr-xr-x"))
-    val a = server.open("a")
-    val b = server.open("b")
+    val a = server.open("a", SECRET)
+    val b = server.open("b", SECRET)
     assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(runFolder(home)))
     assertTrue(a != b && Files.exists(a) && Files.exists(b))
     Client(b).use { client -> client.ask(call(1, TOOL_SEND, """{"to":"a","text":"x"}""")) }
@@ -158,11 +215,11 @@ class ToolServerTest {
 
   @Test
   fun `an id that could leave the folder names no socket, and a run folder that is a link is refused`() {
-    for (id in listOf("../x", ".hidden", "a/b", "", "x".repeat(81))) assertThrows<IllegalArgumentException>(id) { server.open(id) }
+    for (id in listOf("../x", ".hidden", "a/b", "", "x".repeat(81))) assertThrows<IllegalArgumentException>(id) { server.open(id, SECRET) }
     val elsewhere = Files.createTempDirectory(Path.of("/tmp"), "j3u")
     try {
       Files.createSymbolicLink(runFolder(home), elsewhere)
-      assertThrows<IOException> { server.open("a") }
+      assertThrows<IOException> { server.open("a", SECRET) }
       assertEquals(0L, Files.list(elsewhere).use { it.count() })
     }
     finally {
@@ -172,7 +229,7 @@ class ToolServerTest {
 
   @Test
   fun `a line longer than the limit ends the connection`() {
-    Client(server.open("a")).use { client ->
+    Client(server.open("a", SECRET)).use { client ->
       val reply = client.ask("x".repeat(LINE_MAX + 10))
       assertTrue(reply.containsKey("error"))
     }
@@ -198,7 +255,7 @@ class ToolServerTest {
     }
     val server = ToolServer(home, slow)
     try {
-      val path = server.open("a")
+      val path = server.open("a", SECRET)
       Client(path).use { client ->
         client.tell(call(1, TOOL_SEND, """{"to":"b","text":"x"}"""))
         assertTrue(waiting.await(10, java.util.concurrent.TimeUnit.SECONDS))
@@ -217,7 +274,7 @@ class ToolServerTest {
     try {
       repeat(5) {
         val go = java.util.concurrent.CountDownLatch(1)
-        val tasks = List(16) { i -> pool.submit { go.await(); if (i % 2 == 0) runCatching { server.open("a") } else server.close("a") } }
+        val tasks = List(16) { i -> pool.submit { go.await(); if (i % 2 == 0) runCatching { server.open("a", SECRET) } else server.close("a") } }
         go.countDown()
         tasks.forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
         server.close("a")
@@ -231,7 +288,7 @@ class ToolServerTest {
 
   @Test
   fun `more connections than the limit are closed at once`() {
-    val path = server.open("a")
+    val path = server.open("a", SECRET)
     val clients = List(CONNECTIONS_MAX) { Client(path) }
     try {
       clients.last().ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""")
@@ -260,7 +317,7 @@ class ToolServerTest {
     }
     val server = ToolServer(home, stubborn)
     try {
-      Client(server.open("a")).use { client ->
+      Client(server.open("a", SECRET)).use { client ->
         client.tell(call(1, TOOL_SEND, """{"to":"b","text":"x"}"""))
         assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
         server.close("a")

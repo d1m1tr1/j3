@@ -22,10 +22,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** What a thread's session needs of the messaging tools. */
 interface TalkLink {
   /**
-   * The argv of the bridge a new session of [thread] is given, its socket open; null when the thread's project is
+   * The bridge a new session of [thread] is given (its argv, and its secret in the environment), its socket open; null when the thread's project is
    * off, and when the socket cannot be made. Touches files: not for the UI thread.
    */
-  fun toolsFor(thread: J3Thread): List<String>? = null
+  fun toolsFor(thread: J3Thread): j3.agents.AgentTools? = null
 
   /** The session of [threadId] ended: its socket closes, and a call still waiting in it delivers nothing. */
   fun ended(threadId: String) {}
@@ -146,11 +146,13 @@ class TalkService(
     return REFUSED_OFF
   }
 
-  override fun toolsFor(thread: J3Thread): List<String>? {
+  override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     if (levels(thread.projectPath) == Level.OFF) return null
     return try {
-      server.open(thread.id)
-      bridgeCommand(home, thread.id)
+      // A secret of this session's own: the bridge proves the thread with it, and it goes when the session ends.
+      val secret = newSecret()
+      server.open(thread.id, secret)
+      j3.agents.AgentTools(bridgeCommand(home, thread.id), mapOf(TALK_SECRET_ENV to secret))
     }
     catch (e: Exception) {
       // The reason is j3's own (a path too long, a run folder that is wrong); nothing of a thread is in it.

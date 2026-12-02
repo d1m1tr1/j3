@@ -306,7 +306,7 @@ class ProcessAgentConnection(
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: List<String>?): SessionInfo {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
     val resolved = command(cwd, onStatus)
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env, { started = it }) { exit.complete(it) }

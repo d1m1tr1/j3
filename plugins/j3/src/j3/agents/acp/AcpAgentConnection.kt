@@ -116,13 +116,14 @@ internal fun exitCode(rawOutput: JsonElement?): Int? {
 const val TOOL_SERVER_NAME: String = "j3"
 
 /**
- * The tool servers a session is given: none for no [tools], else one stdio server that runs the argv [tools] with no
- * environment of its own. Both adapters take a stdio server (handshake of 2026-12-02), and both need its command as a
- * whole path.
+ * The tool servers a session is given: none for no [tools], else one stdio server that runs the argv of [tools] with
+ * its environment (the session's secret goes there, never in the argv). Both adapters take a stdio server (handshake
+ * of 2026-12-02), and both need its command as a whole path.
  */
-internal fun toolServers(tools: List<String>?): List<com.agentclientprotocol.model.McpServer> {
-  val command = tools?.firstOrNull()?.takeIf { it.startsWith("/") } ?: return emptyList()
-  return listOf(com.agentclientprotocol.model.McpServer.Stdio(TOOL_SERVER_NAME, command, tools.drop(1), emptyList()))
+internal fun toolServers(tools: j3.agents.AgentTools?): List<com.agentclientprotocol.model.McpServer> {
+  val command = tools?.command?.firstOrNull()?.takeIf { it.startsWith("/") } ?: return emptyList()
+  val env = tools.env.map { (name, value) -> com.agentclientprotocol.model.EnvVariable(name, value) }
+  return listOf(com.agentclientprotocol.model.McpServer.Stdio(TOOL_SERVER_NAME, command, tools.command.drop(1), env))
 }
 
 /** Whether an agent's `initialize` answer announces steering: `_meta.steering.supported` is `true`. */
@@ -371,7 +372,7 @@ class AcpAgentConnection(
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
   @OptIn(UnstableApi::class)
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: List<String>?): SessionInfo {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
     val protocol = Protocol(scope, transport(scope))
     this.protocol = protocol
     val client = Client(protocol)

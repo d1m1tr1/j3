@@ -49,7 +49,9 @@ internal object ReplayTalk {
    */
   fun call(server: McpServer.Stdio, name: String, arguments: JsonObject, limitMs: Long = 120_000): Pair<String, Boolean> {
     val process = try {
-      ProcessBuilder(listOf(server.command) + server.args).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+      // With the environment it was given, as an agent starts it: the session's secret is there.
+      ProcessBuilder(listOf(server.command) + server.args).redirectError(ProcessBuilder.Redirect.DISCARD)
+        .also { builder -> for (variable in server.env) builder.environment()[variable.name] = variable.value }.start()
     }
     catch (e: java.io.IOException) {
       return "The tool server could not be started." to true

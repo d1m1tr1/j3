@@ -223,6 +223,14 @@ class AgentEnd(val notEnded: List<ProcessHandle> = emptyList(), val unsure: Bool
   val allEnded: Boolean get() = !unsure && notEnded.none { it.isAlive }
 }
 
+/**
+ * A stdio tool server for an agent's session: the argv [command] and what is put in its environment, [env]. The
+ * environment can hold a secret: it is never logged, and [toString] leaves it out.
+ */
+class AgentTools(val command: List<String>, val env: Map<String, String> = emptyMap()) {
+  override fun toString(): String = "AgentTools($command, env ${env.keys})"
+}
+
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
   /**
@@ -241,10 +249,10 @@ interface AgentConnection {
   suspend fun start(cwd: Path, resumeSessionId: String? = null, onStatus: (String) -> Unit = {}): SessionInfo
 
   /**
-   * [start], and the session gets [tools]: the argv of a stdio tool server (j3's messaging tools, plan phase 11
-   * section 7c), or null for none. A connection that cannot hand a tool server over starts without it.
+   * [start], and the session gets [tools]: a stdio tool server (j3's messaging tools, plan phase 11 section 7c),
+   * or null for none. A connection that cannot hand a tool server over starts without it.
    */
-  suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: List<String>?): SessionInfo = start(cwd, resumeSessionId, onStatus)
+  suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo = start(cwd, resumeSessionId, onStatus)
 
   /** The flow completes after [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It never throws for agent or transport errors. */
   fun prompt(text: String): Flow<AgentEvent>

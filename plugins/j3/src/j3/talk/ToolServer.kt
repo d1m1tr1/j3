@@ -28,8 +28,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /*
  * The agents' messaging tools reach j3 here (plan phase 11 section 7c, ruling 19): one Unix socket per thread in
- * `<j3 home>/run/` (a folder only its user may enter, `0700`), no network port, no token. The socket says which
- * thread calls. The agent starts the bridge `/usr/bin/nc -U <socket>` as a stdio tool server of its session, so what
+ * `<j3 home>/run/` (a folder only its user may enter, `0700`), no network port. The socket says which thread calls,
+ * and a connection proves it with the secret of that thread's session as its first line (the user's ruling of
+ * 2026-12-03). The agent starts the bridge `/usr/bin/nc -U <socket>` as a stdio tool server of its session, so what
  * comes over the socket is that protocol: JSON-RPC, one message a line (`initialize`, `tools/list`, `tools/call`,
  * `ping`). A tool call is answered by `toolAnswer`; what it asks of j3 (to deliver, to read) is the [TalkHost]'s.
  *
@@ -64,8 +65,23 @@ fun runFolder(home: Path): Path = home.resolve("run")
 /** The socket of thread [threadId] in [home]. */
 fun talkSocket(home: Path, threadId: String): Path = runFolder(home).resolve("talk-$threadId.sock")
 
-/** The argv of the bridge a session of thread [threadId] is given as its tool server. */
-fun bridgeCommand(home: Path, threadId: String): List<String> = listOf("/usr/bin/nc", "-U", talkSocket(home, threadId).toString())
+/** The name of the variable of the bridge's environment that holds the session's secret. */
+const val TALK_SECRET_ENV: String = "J3_TALK_SECRET"
+
+/**
+ * What the bridge runs: the secret of its environment as the first line, then what the agent writes, into the socket
+ * (`$1`); what comes back goes to the agent. The secret is never in the argv.
+ */
+private const val BRIDGE_SCRIPT = "{ printf '%s\\n' \"\$$TALK_SECRET_ENV\"; exec /bin/cat; } | /usr/bin/nc -U \"\$1\""
+
+/**
+ * The argv of the bridge a session of thread [threadId] is given as its tool server: `/bin/sh` runs [BRIDGE_SCRIPT]
+ * with the socket as its one argument. The secret goes in the environment ([TALK_SECRET_ENV]).
+ */
+fun bridgeCommand(home: Path, threadId: String): List<String> = listOf("/bin/sh", "-c", BRIDGE_SCRIPT, "j3-talk", talkSocket(home, threadId).toString())
+
+/** A fresh secret for one session: 32 random bytes, in hex. */
+fun newSecret(): String = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
 /** A thread id that may name a socket: letters, digits, `-`, `_`, `.`, not starting with `.`; at most 80. */
 private val SOCKET_ID = Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}")
@@ -224,7 +240,7 @@ private class TooLong : IOException("line too long")
  * for the UI thread: it touches files.
  */
 class ToolServer(private val home: Path, private val host: TalkHost) : AutoCloseable {
-  private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel) {
+  private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel, val secret: ByteArray) {
     /** The connections being served, each with the thread that serves it. */
     val clients: MutableMap<SocketChannel, Thread> = ConcurrentHashMap()
     @Volatile var closed = false
@@ -267,8 +283,9 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
    * Opens the socket of thread [threadId] and answers on it; its path. An earlier socket of the thread is closed
    * first. Throws for an id that cannot name a socket, a path too long for one, or a run folder that is wrong.
    */
-  fun open(threadId: String): Path = synchronized(lock) {
+  fun open(threadId: String, secret: String): Path = synchronized(lock) {
     require(SOCKET_ID.matches(threadId)) { "not a thread id" }
+    require(secret.length >= 32) { "a secret is too short" }
     folder()
     val path = talkSocket(home, threadId)
     require(path.toString().toByteArray().size <= SOCKET_PATH_MAX) { "The path of the socket is too long." }
@@ -284,7 +301,7 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
       server.close()
       throw e
     }
-    val opened = Open(threadId, path, server)
+    val opened = Open(threadId, path, server, secret.toByteArray(Charsets.UTF_8))
     open[threadId] = opened
     val accepting = Thread({ accept(opened) }, "j3-talk-$threadId")
     accepting.isDaemon = true
@@ -315,6 +332,10 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
     try {
       val input = Channels.newInputStream(client).buffered()
       val output = Channels.newOutputStream(client)
+      // The first line proves the thread: the secret of the session the socket was opened for, compared in constant
+      // time. Without it the connection is closed unanswered, and nothing it sent reaches the host.
+      val proof = try { readLine(input) } catch (_: TooLong) { null } ?: return
+      if (!java.security.MessageDigest.isEqual(proof.toByteArray(Charsets.UTF_8), opened.secret)) return
       while (true) {
         val line = try { readLine(input) } catch (_: TooLong) {
           output.write((error(JsonNull, -32600, "The message is too long.") + "\n").toByteArray())
