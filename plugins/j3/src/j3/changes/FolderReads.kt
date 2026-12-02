@@ -82,10 +82,14 @@ internal fun <T> readInside(
     throw IOException("$path could not be read in time")
   }
   catch (_: InterruptedException) {
-    // Whoever asked was told to stop: the flag is kept for it. A reader stuck on a FIFO is freed as at the limit.
+    // Whoever asked was told to stop: the flag is kept for it, whatever the freeing below does. A reader stuck on a FIFO is freed as at the limit.
     reading.cancel(true)
-    release(pending)
-    Thread.currentThread().interrupt()
+    try {
+      release(pending)
+    }
+    finally {
+      Thread.currentThread().interrupt()
+    }
     throw java.io.InterruptedIOException("the read of $path was stopped")
   }
 }
@@ -142,16 +146,17 @@ internal fun <T> readInsideNow(
   val rootPath = try { files.getPath(root.toString()) } catch (_: java.nio.file.InvalidPathException) { gone() }
   // The root opened is the folder it was looked at as: one swapped between the look and the open is no way in. A root
   // the caller resolved ([rootIsReal]) is no link either, at its last name too.
+  // Asked only where a folder can be held open (a system without that has no key, as Windows, and reads as before).
   val rootKey = try {
     val follow = if (rootIsReal) arrayOf(LinkOption.NOFOLLOW_LINKS) else emptyArray()
     Files.readAttributes(rootPath, BasicFileAttributes::class.java, *follow).takeIf { it.isDirectory }?.fileKey()
   }
-  catch (_: IOException) { null } ?: gone()
+  catch (_: IOException) { null }
   val top = Files.newDirectoryStream(rootPath)
   var opened = (top as? SecureDirectoryStream<Path>).takeIf { secure }
   if (opened != null) {
     val openedKey = try { opened.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() } catch (_: IOException) { null }
-    if (openedKey != rootKey) {
+    if (rootKey == null || openedKey != rootKey) {
       top.close()
       gone()
     }
