@@ -254,20 +254,36 @@ fun cannotResumeNotice(agent: String): String = lineOf(agent.take(400), 100) + "
 /** What a check says of a program that is there and whose `--help` names no ACP mode ([offersAcp]). */
 const val NO_ACP_MODE: String = "has no ACP mode"
 
-private const val HELP_SEPARATORS = " \t\r\n,;|[]()<>=\"'`"
-
 /**
- * Whether [help], what `<command> --help` printed (`agy acp --help`, as the vendor's page checks it), names every word of [command] after the program, each as a word
- * of its own: `acp` among the subcommands, `--acp` among the flags. Case counts: `ACP` in a sentence is not the
- * word. False for no help and for a command of one word. A program whose help does not name them is never started
- * with them: an older one can take an unknown word for a prompt.
+ * Whether [help], what [helpArgv] of [command] printed (`agy acp --help`, as the vendor's page checks it), offers
+ * the agent protocol: the words of the command after the program stand in it after the program's name, as a usage
+ * line names them (`agy acp`), and each flag starts a line of its own, as a list of flags has it (`  --acp  …`,
+ * `  -a, --acp  …`). Case counts. A help that only mentions them (`Unknown command: acp`, `ACP mode`) does not.
+ * False for no help and for a command of one word. A program whose help does not offer it is never started with
+ * the command: an older one can take an unknown word for a prompt.
  */
 fun offersAcp(command: List<String>, help: String?): Boolean {
-  val words = command.drop(1)
-  if (help == null || words.isEmpty()) return false
-  val said = help.split(*HELP_SEPARATORS.toCharArray()).map { it.trimEnd(':', '.') }.filter { it.isNotEmpty() }.toHashSet()
-  return words.all { it in said }
+  val rest = command.drop(1)
+  if (help == null || rest.isEmpty()) return false
+  val program = command.first().substringAfterLast('/')
+  val words = rest.filter { !it.startsWith("-") }
+  val flags = rest.filter { it.startsWith("-") }
+  val lines = help.lines()
+  val phrase = (listOf(program) + words).joinToString(" ")
+  val named = words.isEmpty() || lines.any { line -> Regex("(^|\\s)" + Regex.escape(phrase) + "(\\s|$)").containsMatchIn(line) }
+  fun listed(flag: String) = lines.any { line ->
+    val text = line.trimStart()
+    text.startsWith("$flag ") || text == flag || text.startsWith("$flag,") || text.startsWith("$flag=") || Regex("^-\\w, " + Regex.escape(flag) + "(\\s|,|=|$)").containsMatchIn(text)
+  }
+  return named && flags.all(::listed)
 }
+
+/**
+ * The argv that asks [command] for its help: a command of flags alone asks its program (`gemini --help`), which
+ * lists them; one with a word asks that word (`agy acp --help`). Never the command itself without `--help`.
+ */
+fun helpArgv(command: List<String>): List<String> =
+  if (command.drop(1).all { it.startsWith("-") }) listOf(command.first(), "--help") else command.takeWhile { !it.startsWith("-") } + "--help"
 
 /** What a thread says when its agent started anew after a restart and did not take its session up again. */
 const val RESTARTED_NOTICE: String = "The agent was restarted and does not remember the earlier messages in this thread."

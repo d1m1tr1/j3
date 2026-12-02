@@ -194,7 +194,7 @@ class AgentCatalogTest {
     // agy 1.2.6 lists its subcommands, and acp is not among them: `agy acp` could be taken as a prompt.
     val agy126 = "Usage of agy:\n  --print   Run a single prompt\nAvailable subcommands:\n  agent   List available agents\n  models  List available models\n"
     assertFalse(offersAcp(listOf("agy", "acp"), agy126))
-    assertTrue(offersAcp(listOf("agy", "acp"), agy126 + "  acp     Run as an ACP agent\n"))
+    assertTrue(offersAcp(listOf("agy", "acp"), agy126 + "  agy acp   Run as an ACP agent\n"))
     // What `agy acp --help` prints: 1.5.22 names its ACP server; 1.2.6 prints its generic usage.
     assertTrue(offersAcp(listOf("agy", "acp"), "Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n"))
     assertFalse(offersAcp(listOf("agy", "acp"), "Usage of agy:\n  --add-dir   Add a directory to the workspace (repeatable) (default [])\n  --print   Run a single prompt non-interactively and print the response\nAvailable subcommands:\n  agent   List available agents\n  update  Update CLI\n"))
@@ -207,6 +207,16 @@ class AgentCatalogTest {
     assertFalse(offersAcp(listOf("copilot", "--acp", "--stdio"), "  --acp  Start as an ACP server\n"))
     assertTrue(offersAcp(listOf("copilot", "--acp", "--stdio"), "  --acp  Start as an ACP server\n  --stdio  Over stdio\n"))
     assertTrue(offersAcp(listOf("opencode", "acp"), "Commands:\n  opencode acp   start ACP (Agent Client Protocol) server\n"))
+    // A help that rejects the words names them too, but not as the command's own.
+    assertFalse(offersAcp(listOf("agy", "acp"), "Unknown command: acp\nUsage of agy:\n"))
+    assertFalse(offersAcp(listOf("agy", "acp"), "acp is not supported"))
+    assertFalse(offersAcp(listOf("gemini", "--acp"), "Unknown arguments: --acp\n  --help  Show help\n"))
+    assertTrue(offersAcp(listOf("gemini", "--acp"), "  -a, --acp   Starts the agent in ACP mode\n"))
+    assertTrue(offersAcp(listOf("/opt/bin/agy", "acp"), "Usage: agy acp [flags]\n"))
+    // A command of flags alone is asked with the program's own help; one with a word, with the word's.
+    assertEquals(listOf("gemini", "--help"), helpArgv(listOf("gemini", "--acp")))
+    assertEquals(listOf("copilot", "--help"), helpArgv(listOf("copilot", "--acp", "--stdio")))
+    assertEquals(listOf("/x/agy", "acp", "--help"), helpArgv(listOf("/x/agy", "acp")))
     // No help: not asked.
     assertFalse(offersAcp(listOf("agy", "acp"), null))
     assertFalse(offersAcp(listOf("agy"), "agy"))

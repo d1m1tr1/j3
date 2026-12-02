@@ -123,7 +123,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   }
 
   /**
-   * What [command] followed by `--help` prints (`agy acp --help`), its errors with it (a usage often goes there), as [cli] runs `--version`: in an
+   * What [helpArgv] of [command] prints (`agy acp --help`, `gemini --help`), its errors with it (a usage often goes there), as [cli] runs `--version`: in an
    * empty folder, sent nothing, for [limitMs] at most, the first 64 KiB. Only [offersAcp] reads it; nothing of it is
    * kept or logged. Null for a program that did not start or did not answer in time.
    */
@@ -131,7 +131,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     if (command.isEmpty() || j3.settings.programProblem(command.first()) != null) return@withContext null
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      printed(command + "--help", env, folder, limitMs, HELP_READ, withErrors = true)
+      printed(helpArgv(command), env, folder, limitMs, HELP_READ, withErrors = true)
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
