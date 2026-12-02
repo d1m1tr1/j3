@@ -879,7 +879,20 @@ fun archivedFeed(
   asks: kotlinx.coroutines.flow.Flow<ArchivedAsk?>, changes: kotlinx.coroutines.flow.Flow<Any?>, on: kotlinx.coroutines.CoroutineDispatcher, read: (all: Boolean) -> ArchivedList,
 ): kotlinx.coroutines.flow.Flow<Pair<ArchivedAsk, ArchivedList>> =
   kotlinx.coroutines.flow.combine(asks, changes) { ask, _ -> ask }
-    .mapLatest { ask -> ask?.let { it to kotlinx.coroutines.withContext(on) { read(it.all) } } }
+    .mapLatest { ask ->
+      ask?.let {
+        try {
+          it to kotlinx.coroutines.withContext(on) { read(it.all) }
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        }
+        catch (_: Exception) {
+          // A list that could not be read is not shown; the next ask or change reads it again.
+          null
+        }
+      }
+    }
     .filterNotNull()
 
 /**
@@ -887,7 +900,33 @@ fun archivedFeed(
  * they changed. A thread that streams changes the store many times a second and the list not at all.
  */
 fun archivedChanges(revisions: kotlinx.coroutines.flow.Flow<Any?>, facts: () -> Any?): kotlinx.coroutines.flow.Flow<Any?> =
-  revisions.map { facts() }.distinctUntilChanged()
+  revisions.map {
+    try {
+      Read(facts())
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      // Not read this time: the next revision asks again.
+      null
+    }
+  }.filterNotNull().map { it.facts }.distinctUntilChanged()
+
+private class Read(val facts: Any?)
+
+/**
+ * What the archived list shows depends on, compared as it is in memory: the archived threads among [threads] (with
+ * whether each is being deleted, [deleting]), the project picked in the switcher ([picked]), the project of the
+ * thread in front ([front]) unless it is being deleted, and the hour of [nowMs], for the ages the rows say.
+ */
+fun archivedFacts(threads: List<J3Thread>, deleting: (String) -> Boolean, picked: String?, front: String?, nowMs: Long): Any =
+  listOf(
+    threads.filter { it.archivedAt != null }.map { listOf(it.id, it.title, it.projectPath, it.archivedAt, deleting(it.id)) },
+    picked,
+    threads.firstOrNull { it.id == front && !deleting(it.id) }?.projectPath,
+    nowMs / 3_600_000L,
+  )
 
 /** What a list of archived threads of only this project says when that project has none. */
 const val ARCHIVED_NONE_HERE = "Nothing of this project is archived."

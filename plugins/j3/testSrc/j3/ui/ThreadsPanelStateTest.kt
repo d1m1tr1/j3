@@ -151,6 +151,43 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `Codex on 3a60df175c - the list is read again for a deletion, the hour and the thread in front`() {
+    val a = thread("a", "/x/alpha", ThreadState.SETTLED).copy(archivedAt = 5)
+    val b = thread("b", "/x/beta", ThreadState.IDLE)
+    val hour = 3_600_000L
+    val base = archivedFacts(listOf(a, b), { false }, null, "b", now)
+    assertEquals(base, archivedFacts(listOf(a, b), { false }, null, "b", now + 60_000 - now % 60_000), "a minute later, within the hour")
+    assertTrue(base != archivedFacts(listOf(a, b), { it == "a" }, null, "b", now), "a deletion begun")
+    assertTrue(base != archivedFacts(listOf(a, b), { false }, null, "b", now + hour), "the ages may say something else")
+    // The thread in front that is being deleted is no thread in front.
+    assertEquals(archivedFacts(listOf(a, b), { it == "b" }, null, null, now), archivedFacts(listOf(a, b), { it == "b" }, null, "b", now))
+    // A thread that is not archived and not in front changes nothing.
+    assertEquals(base, archivedFacts(listOf(a, b.copy(title = "streaming")), { false }, null, "b", now))
+  }
+
+  @Test
+  fun `Codex on 3a60df175c - a fault in reading the facts or the list stops nothing after it`() = kotlinx.coroutines.runBlocking {
+    var n = 0
+    val facts = archivedChanges(kotlinx.coroutines.flow.flowOf(1, 2, 3)) { if (++n == 2) throw SecurityException("no") else n }.toList(ArrayList<Any?>())
+    assertEquals(listOf<Any?>(1, 3), facts)
+    val shown = ArchivedShown()
+    val changes = kotlinx.coroutines.flow.MutableStateFlow<Any?>(0)
+    var reads = 0
+    val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+      archivedFeed(shown.asks, changes, kotlinx.coroutines.Dispatchers.IO) { all ->
+        if (++reads == 1) throw java.io.UncheckedIOException(java.io.IOException("disk"))
+        ArchivedList("Archived · 1", emptyList(), false, all, null)
+      }.collect { (ask, list) -> shown.publish(ask, list) }
+    }
+    shown.ask(true)
+    kotlinx.coroutines.delay(300)
+    assertEquals(null, shown.shown.value)
+    changes.value = 1
+    kotlinx.coroutines.withTimeout(5_000) { while (shown.shown.value == null) kotlinx.coroutines.delay(10) }
+    job.cancel()
+  }
+
+  @Test
   fun `the archived list keeps the board's one line only where it fits`() {
     // The board draws it 400 wide; the Threads window starts at about 260: there the choice and the buttons go under the words.
     assertTrue(archivedOnOneLine(400))

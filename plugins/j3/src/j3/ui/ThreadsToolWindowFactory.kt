@@ -344,11 +344,11 @@ internal class ThreadsController(private val project: Project, private val scope
     val front = project.service<ThreadPanelController>().visible
     // The store, the workspace (which threads this window has), the switcher and the thread in front. Only what the
     // list shows is compared, in memory: a thread that streams does not give up each reading of the list.
-    val revisions = kotlinx.coroutines.flow.merge(sessions.store.revision, workspaces.changes, projectFilter, front).onStart { emit(null) }
+    // A deletion begins and ends with no revision of the store, and the ages move with the clock: looked at every few seconds too.
+    val ticks = kotlinx.coroutines.flow.flow { while (true) { emit(Unit); delay(ARCHIVED_TICK_MS) } }
+    val revisions = kotlinx.coroutines.flow.merge(sessions.store.revision, workspaces.changes, projectFilter, front, ticks).onStart { emit(null) }
     val changes = archivedChanges(revisions) {
-      val mine = threads()
-      listOf(mine.filter { it.archivedAt != null }.map { listOf(it.id, it.title, it.projectPath, it.archivedAt, sessions.isDeleting(it.id)) },
-             projectFilter.value, mine.firstOrNull { it.id == front.value }?.projectPath)
+      archivedFacts(threads(), sessions::isDeleting, projectFilter.value, front.value, System.currentTimeMillis())
     }.flowOn(Dispatchers.Default)
     archivedFeed(archivedShown.asks, changes, Dispatchers.IO) { all ->
       val everyone = threads().filter { !sessions.isDeleting(it.id) }
@@ -1141,6 +1141,9 @@ private const val FRONT_EVERY_MS = 500L
 /** How long after the start the worktrees of the settled threads are looked at: the start itself is not slowed by it. */
 private const val KEPT_READ_AFTER_MS = 10_000L
 private const val SEARCH_PAUSE_MS = 150L
+
+/** How often the facts of the archived list are compared while nothing else says they changed. */
+private const val ARCHIVED_TICK_MS = 2_000L
 
 /** However many messages hold the query, the list takes this many threads at most, of the ones it shows. */
 private const val MESSAGE_HITS = 50
