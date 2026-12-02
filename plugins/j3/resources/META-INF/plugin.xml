@@ -89,6 +89,8 @@
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
     <!-- A removed line of a diff on the red ground of the boards, an added one on the green: in the viewer and in the chat. -->
     <additionalTextAttributes scheme="Islands Dark" file="colorSchemes/j3IslandsDark.xml"/>
+    <!-- Comments and markup tags of the light theme's code at 4.5:1 at least. -->
+    <additionalTextAttributes scheme="Light" file="colorSchemes/j3Light.xml"/>
     <!-- The list of themes: j3 Dark, Light, Dark, High Contrast. The platform's other themes carry the names of other products. -->
     <applicationService serviceInterface="com.intellij.ide.ui.ThemeListProvider" serviceImplementation="j3.ui.J3ThemeListProvider" overrides="true"/>
     <applicationService serviceInterface="com.intellij.openapi.editor.colors.EditorColorSchemesSorter" serviceImplementation="j3.ui.J3EditorSchemesSorter"

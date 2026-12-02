@@ -1,6 +1,7 @@
 <?xml version='1.0'?>
 <!-- The grounds of a removed and an added line as j3's boards draw them. The scheme itself has a grey ground for a
-     removed line. Who cannot tell red from green keeps the grounds the scheme had for them. The diff viewer and the diff blocks of the chat both read these two keys. -->
+     removed line. Who cannot tell red from green keeps the grounds the scheme had for them. The diff viewer and the diff blocks of the chat both read these two keys.
+     Comments as readable as words: 4.5:1 at least on the editor and in a message (the scheme's were 4.0:1 and 3.8:1). -->
 <list>
   <option name="DIFF_DELETED">
     <value>
@@ -12,6 +13,22 @@
     <value>
       <option name="BACKGROUND" value="253A2B" deuteranopia="29452E" protanopia="29452E"/>
       <option name="ERROR_STRIPE_COLOR" value="7FB08A" deuteranopia="468058" protanopia="468058"/>
+    </value>
+  </option>
+  <option name="DEFAULT_LINE_COMMENT">
+    <value>
+      <option name="FOREGROUND" value="868A91" />
+    </value>
+  </option>
+  <option name="DEFAULT_BLOCK_COMMENT">
+    <value>
+      <option name="FOREGROUND" value="868A91" />
+    </value>
+  </option>
+  <option name="DEFAULT_DOC_COMMENT">
+    <value>
+      <option name="FOREGROUND" value="6C9379" />
+      <option name="FONT_TYPE" value="2" />
     </value>
   </option>
 </list>

@@ -400,6 +400,10 @@ class TextMateServiceImpl(private val myScope: CoroutineScope) : TextMateService
           val newName = fileNameMatcher.fileName.lowercase()
           extensionMapping.put(fileNameMatcher.copy(fileName = newName), rootScopeName)
         }
+        else if (fileNameMatcher is TextMateFileNameMatcher.Extension) {
+          // j3: looked up in small letters (getLanguageDescriptorByExtension), so kept so: R's grammar gives `.R` only
+          extensionMapping.put(fileNameMatcher.copy(extension = fileNameMatcher.extension.lowercase()), rootScopeName)
+        }
         else {
           extensionMapping.put(fileNameMatcher, rootScopeName)
         }
