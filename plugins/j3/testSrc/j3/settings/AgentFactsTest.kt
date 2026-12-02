@@ -227,4 +227,13 @@ class AgentFactsTest {
     assertEquals(listOf("codex"), flipped(emptyList(), "codex"))
     assertEquals(listOf("claude"), flipped(listOf("claude", "codex"), "codex"))
   }
+
+  @Test
+  fun `P15C Codex - an agent the user added that is not found is not in the pickers, and a chosen one that failed says set up`() {
+    val ids = listOf("claude" to "Claude Code", "custom:gone" to "Gone", "custom:here" to "Here")
+    val checks = mapOf("claude" to known(true, null, true), "custom:gone" to known(false, null, null, "not found"), "custom:here" to known(true, null, null, "not started"))
+    assertEquals(listOf("claude", "custom:here"), pickerChoices(ids, checks, emptySet(), chosen = "claude").first.map { it.first })
+    assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(known(true, null, null, j3.agents.NO_ACP_MODE)))
+    assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(known(true, null, null, "did not answer in time")))
+  }
 }

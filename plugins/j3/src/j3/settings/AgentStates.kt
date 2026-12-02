@@ -55,16 +55,17 @@ class AgentStates(
     _checks.update { known -> known.filterKeys { it in ids } }
     _clis.update { known -> known.filterKeys { it in ids } }
     for (definition in now) {
-      if (unasked && definition.id in _checks.value) continue
-      if (only == null || definition.id == only) start(definition, anew)
+      if (only == null || definition.id == only) start(definition, anew, unasked)
     }
   }
 
   /** The agents that were asked about anew while a question of theirs ran: each is asked once more when it ends. */
   private val again = HashSet<String>()
 
-  private fun start(definition: AgentDefinition, anew: Boolean = false) {
+  private fun start(definition: AgentDefinition, anew: Boolean = false, unasked: Boolean = false) {
     synchronized(lock) {
+      // Asked under the lock: two pickers that open at once ask an agent once.
+      if (unasked && definition.id in _checks.value) return
       // One question per agent at a time. One that runs for an agent as it was set up before is followed by a new one when it ends.
       if (definition.id in running) {
         if (anew) again += definition.id

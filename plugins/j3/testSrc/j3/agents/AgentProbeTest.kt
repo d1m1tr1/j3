@@ -123,6 +123,22 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `P15C Codex - a thread never starts a catalogue agent with its ACP words when its help does not name them`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val started = dir.resolve("started")
+    program(bin, "agy", "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '  agent  List agents' >&2; exit 2; fi\necho \"$@\" >> '$started'\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    val failure = runBlocking {
+      withTimeout(30_000) {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        try { runCatching { definition.connect(scope).start(dir, null) {} }.exceptionOrNull() } finally { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+      }
+    }
+    assertEquals("Antigravity has no ACP mode in this version. Update it, then try again.", failure?.message?.substringAfter(": "))
+    assertFalse(Files.exists(started), "agy acp was never started")
+  }
+
+  @Test
   fun `P15C - a catalogue agent whose help names its ACP words gets the handshake`(@TempDir dir: Path) {
     val bin = dir.resolve("bin")
     program(bin, "opencode", "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '  opencode acp   start ACP server'; exit 0; fi\n" +

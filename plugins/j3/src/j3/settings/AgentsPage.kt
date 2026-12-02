@@ -458,7 +458,7 @@ internal class J3AgentsConfigurable(
       }
       // Stored at the press: a choice of who reviews starts nothing, and a review starts only on a press of Review.
       // The agents that can run, as the pickers list them, and the one picked whatever it is.
-      val reviewers = pickerChoices(AgentDefinitions.all().filter { it.custom == null }.map { it.id to it.name }, checks, emptySet(), stored.reviewerAgent).first
+      val reviewers = pickerChoices(AgentDefinitions.all().filter { it.custom == null }.map { it.id to it.name }, checks, hidden, stored.reviewerAgent).first
       val reviewer = Triple(reviewerChoices(reviewers), stored.reviewerAgent) { id: String? ->
         J3SettingsService.getInstance().change { it.copy(reviewerAgent = id) }
       }

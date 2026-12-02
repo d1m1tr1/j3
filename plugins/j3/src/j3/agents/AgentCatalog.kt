@@ -282,7 +282,10 @@ fun restartNotice(agentId: String, name: String): String =
 fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (() -> Map<String, String>)? = null, env: () -> Map<String, String>): AgentDefinition? {
   val command = entry.commands.firstOrNull()
   if (entry.builtIn || command.isNullOrEmpty()) return null
-  val started = customDefinition(CustomAgent(entry.id, entry.name, command), env)
+  // A thread starts it only when its help names its ACP words, as a check does: never with words it could take for a prompt.
+  val started = customDefinition(CustomAgent(entry.id, entry.name, command), env, refuse = { argv, found ->
+    if (offersAcp(command, AgentProbe().helpOf(argv.first(), found))) null else "${entry.name} has no ACP mode in this version. Update it, then try again."
+  })
   return AgentDefinition(
     entry.id, entry.name, learnsModes = true,
     probe = ProbeWay.Handshake(

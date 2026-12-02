@@ -244,7 +244,8 @@ fun catalogPageRow(entry: j3.agents.AgentCatalogEntry, name: String, check: Agen
 private fun pickerStates(ids: List<String>, checks: Map<String, AgentCheck>): Map<String, j3.agents.AgentRowState> = ids.mapNotNull { id ->
   val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == id }
   val state = when {
-    entry == null -> j3.agents.AgentRowState.Ready(null)
+    // An agent the user added runs when its program was found; Replay is j3's own.
+    entry == null -> if ((checks[id] as? AgentCheck.Known)?.state?.found == false) j3.agents.AgentRowState.NotInstalled else j3.agents.AgentRowState.Ready(null)
     else -> catalogRowState(entry, checks[id], null) ?: j3.agents.AgentRowState.Found(null).takeIf { entry.builtIn }
   }
   state?.let { id to it }

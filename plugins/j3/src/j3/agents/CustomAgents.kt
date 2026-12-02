@@ -256,11 +256,17 @@ private fun programOf(command: List<String>, env: Map<String, String>): String {
  * environment [env]: the one of the user's login shell. It has j3's Supervised mode alone until a session of it
  * reports its modes.
  */
-fun customDefinition(agent: CustomAgent, env: () -> Map<String, String> = { agentEnv() }, startLimitMs: Long = CUSTOM_START_MS): AgentDefinition {
-  fun command(env: Map<String, String>): List<String> {
+fun customDefinition(
+  agent: CustomAgent, env: () -> Map<String, String> = { agentEnv() }, startLimitMs: Long = CUSTOM_START_MS,
+  /** Asked with the command found and its environment before the program is started: why it must not be, or null. */
+  refuse: (suspend (command: List<String>, env: Map<String, String>) -> String?)? = null,
+): AgentDefinition {
+  suspend fun command(env: Map<String, String>): List<String> {
     try {
       customAgentProblem(agent.name, agent.command)?.let { throw IllegalStateException(it) }
-      return listOf(programOf(agent.command, env)) + agent.command.drop(1)
+      val found = listOf(programOf(agent.command, env)) + agent.command.drop(1)
+      refuse?.invoke(found, env)?.let { throw IllegalStateException(it) }
+      return found
     }
     catch (e: IllegalStateException) {
       throw IllegalStateException("Could not start ${agent.name}: ${e.message}")
