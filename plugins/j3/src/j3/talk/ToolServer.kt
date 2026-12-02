@@ -53,6 +53,9 @@ interface TalkHost {
 
   /** [of]'s last [last] messages as `readThread` gives them. */
   fun read(of: ThreadFacts, last: Int): String
+
+  /** Why [self] may use no tool now (its project turned off), as the reply; null when it may. Asked at every call. */
+  fun refusal(self: ThreadFacts): String? = null
 }
 
 /** The folder of the sockets in [home]. */
@@ -185,6 +188,7 @@ private inline fun gated(gate: CallGate, block: () -> JsonObject): JsonObject {
 private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, gate: CallGate): JsonObject {
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
+    host.refusal(self)?.let { return toolResult(it, true) }
     when (val answer = toolAnswer(name, arguments, self, host.all())) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)

@@ -140,6 +140,26 @@ class ThreadSessionTalkTest {
     assertEquals("Refused: threads may not message each other in this project.", f.tools(a).last().output)
     assertTrue("Refused: threads may not message each other in this project." in f.notices(a))
     assertTrue(f.from(b).isEmpty())
+    // Off is asked at every call: the tools the session still has list and read nothing.
+    f.session(a).send("talk: list_threads")
+    assertEquals("Refused: threads may not message each other in this project.", f.tools(a).last().output)
+    assertEquals(j3.agents.ToolStatus.FAILED, f.tools(a).last().status)
+  }
+
+  @Test
+  fun `a card answered after the sender's turn was stopped sends nothing`() = run(Level.ASK) { f ->
+    val a = f.thread("Alpha")
+    val b = f.thread("Bravo")
+    f.session(a).start(f.send(b, "Which file?"))
+    f.until("the card in A") { f.items(a).any { it is TranscriptItem.TalkAsk } }
+    val card = f.items(a).filterIsInstance<TranscriptItem.TalkAsk>().single()
+    f.session(a).stop()
+    f.until("A's turn over") { f.store.get(a)?.turnStartedAt == null }
+    f.talk.answerAsk(a, card.key, send = true)
+    f.until("the card answered") { (f.items(a).last { it.key == card.key } as TranscriptItem.TalkAsk).state != "asked" }
+    delay(500)
+    assertEquals("gone", (f.items(a).last { it.key == card.key } as TranscriptItem.TalkAsk).state)
+    assertTrue(f.from(b).isEmpty())
   }
 
   @Test

@@ -33,6 +33,9 @@ interface TalkLink {
   /** The user sent a message in [threadId]: a row of messages between it and another thread without the user ends. */
   fun userSpoke(threadId: String) {}
 
+  /** The user stopped [threadId]'s turn: a card of it that waits for the user is withdrawn, and sends nothing. */
+  fun stopped(threadId: String) {}
+
   companion object {
     val NONE: TalkLink = object : TalkLink {}
   }
@@ -86,13 +89,24 @@ class TalkService(
   private val hops = ArrayList<Hop>()
 
   /** The cards that wait for the user, by key: completed with true for `Send once`, false for `Deny`. */
-  private val asks = ConcurrentHashMap<String, CompletableFuture<Boolean>>()
+  private val asks = ConcurrentHashMap<String, Pair<String, CompletableFuture<Boolean>>>()
 
   /** The hops as they are now, oldest first. For tests. */
   internal fun hops(): List<Hop> = synchronized(lock) { hops.toList() }
 
+  /**
+   * The pairs of threads that are paused, until the user's word in either: kept apart from [hops], so that no
+   * eviction of old hops lifts a pause.
+   */
+  private val paused = HashSet<Set<String>>()
+
   private fun record(hop: Hop) {
     hops += hop
+    if (hop.byUser) paused.removeAll { hop.to in it }
+    if (hops.size <= HOPS_MAX) return
+    // Hops older than an hour go first: the hour's counts keep what they count.
+    val hourAgo = hop.at - 3_600_000L
+    hops.removeAll { it.at < hourAgo }
     if (hops.size > HOPS_MAX) hops.subList(0, hops.size - HOPS_MAX).clear()
   }
 
@@ -104,6 +118,9 @@ class TalkService(
   override fun all(): List<ThreadFacts> = store.list().map(::factsOf)
 
   override fun read(of: ThreadFacts, last: Int): String = readThread(store.transcript(of.id), last)
+
+  // A project turned off after its sessions got their tools: no list, no read, no message from then on.
+  override fun refusal(self: ThreadFacts): String? = if (levels(self.project) == Level.OFF) REFUSED_OFF.also { notice(self.id, it) } else null
 
   override fun toolsFor(thread: J3Thread): List<String>? {
     if (levels(thread.projectPath) == Level.OFF) return null
@@ -120,6 +137,10 @@ class TalkService(
 
   override fun ended(threadId: String) {
     server.close(threadId)
+  }
+
+  override fun stopped(threadId: String) {
+    for ((key, ask) in asks.entries.toList()) if (ask.first == threadId && asks.remove(key, ask)) ask.second.cancel(false)
   }
 
   override fun userSpoke(threadId: String) {
@@ -140,7 +161,9 @@ class TalkService(
   /** What the rules say now of a message of [from] for [to], and the hop of it recorded when it goes: one step. */
   private fun decide(from: ThreadFacts, to: ThreadFacts, asked: Boolean): Pair<Delivery, Hop?> = synchronized(lock) {
     val now = clock()
-    val decision = mayDeliver(levels(from.project), from, to, countsOf(hops, from.id, to.id, turnStart(from.id, now), now))
+    val counts = countsOf(hops, from.id, to.id, turnStart(from.id, now), now)
+    val decision = mayDeliver(levels(from.project), from, to, if (setOf(from.id, to.id) in paused) counts.copy(chain = maxOf(counts.chain, CHAIN_LIMIT)) else counts)
+    if (decision == Delivery.Paused) paused += setOf(from.id, to.id)
     // A message the user let go with `Send once` is not asked about a second time.
     val goes = decision == Delivery.Deliver || (asked && decision == Delivery.Ask)
     val hop = if (goes) Hop(from.id, to.id, now, byUser = false).also(::record) else null
@@ -197,8 +220,10 @@ class TalkService(
   /** `Ask each time`: the sender's card, and nothing leaves before the user's answer. Interrupted, it delivers nothing. */
   private fun ask(from: ThreadFacts, to: ThreadFacts, text: String): String {
     val key = "talk-ask-${UUID.randomUUID()}"
+    // The turn the agent asked in: a press after it ended (Stop, a failure) is answered by nobody.
+    val turn = store.get(from.id)?.turnStartedAt
     val answer = CompletableFuture<Boolean>()
-    asks[key] = answer
+    asks[key] = from.id to answer
     store.append(from.id, TranscriptItem.TalkAsk(key, to.id, to.title, to.agent, projectName(to.project), text, from.agent))
     val send = try {
       answer.get(askLimitMs, TimeUnit.MILLISECONDS)
@@ -216,8 +241,9 @@ class TalkService(
     finally {
       asks.remove(key)
     }
-    setAsk(from.id, key, when (send) { true -> "sent"; false -> "denied"; null -> "gone" })
-    if (send != true) return if (send == false) DENIED else NOT_ANSWERED
+    val stillAsked = send != true || store.get(from.id)?.turnStartedAt.let { it != null && it == turn }
+    setAsk(from.id, key, when { !stillAsked -> "gone"; send == true -> "sent"; send == false -> "denied"; else -> "gone" })
+    if (send != true || !stillAsked) return if (send == false) DENIED else NOT_ANSWERED
     // `Send once` is the user's word in the sender's thread: a row of messages without the user ends there.
     userSpoke(from.id)
     // What changed while the card waited counts: the receiver settled, the project turned off.
@@ -245,7 +271,7 @@ class TalkService(
    * waits no more (the agent stopped waiting, j3 restarted) is marked as gone, and nothing is sent.
    */
   fun answerAsk(threadId: String, key: String, send: Boolean) {
-    if (asks.remove(key)?.complete(send) == true) return
+    if (asks.remove(key)?.second?.complete(send) == true) return
     setAsk(threadId, key, "gone")
   }
 
@@ -262,7 +288,7 @@ class TalkService(
 
   override fun close() {
     // A card that waits is nobody's answer: nothing is sent, and it is marked as gone.
-    for (waiting in asks.values) waiting.cancel(false)
+    for ((_, waiting) in asks.values) waiting.cancel(false)
     server.close()
   }
 

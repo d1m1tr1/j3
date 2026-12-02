@@ -882,7 +882,8 @@ class ThreadSession(
       val other = if (handsOverNow) readContinued() else null
       // The worktree is made before the message is recorded. A first message whose worktree cannot be made leaves
       // no trace: the thread is not started, and the sender has the message back with the reason.
-      val made = if (other?.gone == true) null else makeWorktree(text)
+      // Another agent's words never name this thread's branch or folder: its title does.
+      val made = if (other?.gone == true) null else makeWorktree(if (from != null) store.get(threadId)?.title.orEmpty() else text)
       val problem = if (other?.gone == true) continueGone(other.title) else made?.problem
       // The thread that was to be continued is gone: said once, and the next press starts this thread by itself.
       if (other?.gone == true) store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
@@ -2528,6 +2529,8 @@ class ThreadSession(
   }
 
   suspend fun stop() {
+    // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
+    talk.stopped(threadId)
     val turn = synchronized(gate) {
       if (!workerActive) return
       // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.

@@ -288,8 +288,11 @@ fun customDefinition(
 
 /** [delegate] with a limit on its start: a program that is no agent answers nothing, and the thread must not wait for it. */
 private class StartLimit(private val delegate: AgentConnection, private val limitMs: Long, private val name: String) : AgentConnection by delegate {
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo =
-    withTimeoutOrNull(limitMs) { delegate.start(cwd, resumeSessionId, onStatus) } ?: run {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
+
+  // Both forms of the start are limited: a delegated one would wait for ever on a program that answers nothing.
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: List<String>?): SessionInfo =
+    withTimeoutOrNull(limitMs) { if (tools == null) delegate.start(cwd, resumeSessionId, onStatus) else delegate.start(cwd, resumeSessionId, onStatus, tools) } ?: run {
       delegate.close()
       throw IllegalStateException("$name did not answer as an agent does within ${limitMs / 1000} s. Check its command in Settings.")
     }
