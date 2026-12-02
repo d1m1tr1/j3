@@ -162,5 +162,94 @@ class PdfTabTest {
     assertTrue(Files.isDirectory(Path.of(folder)), folder)
   }
 
+  @Test
+  fun `Codex on 6ac4dab9c7 - the width a page is asked at is the width the library draws, so a drawn page is not asked again`() {
+    val document = (openPdf(samplePdf(pages = 1), "spec.pdf") as PdfOpened.Open).document
+    try {
+      for (scale in listOf(0.33, 0.5, 0.67, 1.25, 2.0)) assertEquals(pdfPixelWidth(612f, scale), document.render(0, scale).width, "scale $scale")
+      // The library never draws past the cap of pixels, whatever it is asked.
+      val large = document.render(0, 50.0)
+      assertTrue(large.width.toLong() * large.height <= PDF_MAX_PAGE_PIXELS, "${large.width} x ${large.height}")
+    }
+    finally {
+      document.close()
+    }
+  }
+
+  @Test
+  fun `Codex on 6ac4dab9c7 - the sizes of the pages are read on the reader, and a page of no sane size gets one`() {
+    val document = (openPdf(samplePdf(pages = 3), "spec.pdf") as PdfOpened.Open).document
+    try {
+      val layout = document.layout()
+      assertEquals(3, layout.count)
+      assertEquals(listOf(PdfSize(612f, 792f)), layout.sizes.distinct())
+    }
+    finally {
+      document.close()
+    }
+    assertEquals(PdfSize(PDF_MAX_PAGE_POINTS, 1f), pdfSaneSize(1e9f, 0.001f))
+    assertEquals(PdfSize(612f, 792f), pdfSaneSize(Float.NaN, -3f))
+  }
+
+  @Test
+  fun `Codex on 6ac4dab9c7 - a small picture of a page stays small, also for a long thin page`() {
+    val screen = 2.0
+    assertEquals(46 * 2.0 / 612, pdfThumbScale(612f, 792f, screen), 1e-9)
+    val thin = pdfThumbScale(10f, 14400f, screen)
+    assertTrue(10 * thin * 14400 * thin <= PDF_MAX_THUMB_PIXELS + 1)
+  }
+
+  @Test
+  fun `Codex on 6ac4dab9c7 - find keeps to its budgets of letters and passages`() {
+    val document = (openPdf(samplePdf(pages = 2), "spec.pdf") as PdfOpened.Open).document
+    try {
+      val cut = document.text(0, maxLetters = 10)
+      assertEquals(10, cut.text.length)
+      assertTrue(cut.cut)
+      assertFalse(document.text(0).cut)
+    }
+    finally {
+      document.close()
+    }
+    val hits = pdfFind(listOf("a".repeat(50)), "a", maxHits = 7)
+    assertEquals(7, hits.size)
+  }
+
+  @Test
+  fun `Codex on 6ac4dab9c7 - the font list goes to a folder that can be written, never to the user's own`(@TempDir dir: Path) {
+    val home = dir.resolve("home")
+    val expected = home.resolve("cache").resolve("pdfbox")
+    assertEquals(expected, pdfFontCacheFolder(dir.resolve("missing").toString()) { home })
+    assertEquals(expected, pdfFontCacheFolder(null) { home })
+    assertTrue(Files.isDirectory(expected))
+    val own = Files.createDirectories(dir.resolve("own"))
+    assertEquals(own, pdfFontCacheFolder(own.toString()) { home })
+    val locked = Files.createDirectories(dir.resolve("locked"))
+    locked.toFile().setWritable(false)
+    try {
+      assertEquals(expected, pdfFontCacheFolder(locked.toString()) { home })
+    }
+    finally {
+      locked.toFile().setWritable(true)
+    }
+  }
+
+  @Test
+  fun `Codex on 6ac4dab9c7 - on a turned page the letters are where the page shows them`() {
+    val document = (openPdf(samplePdf(pages = 1, turned = 90), "spec.pdf") as PdfOpened.Open).document
+    try {
+      assertEquals(PdfSize(792f, 612f), document.pageSize(0))
+      val text = document.text(0)
+      val first = text.boxes[text.text.indexOf("Paste")]!!
+      // The heading stood at the top left; turned a quarter to the right it stands at the top right.
+      assertTrue(first.x > 792 / 2, "x ${first.x}")
+      assertTrue(first.y < 612 / 2, "y ${first.y}")
+      for (box in text.boxes.filterNotNull()) assertTrue(box.x >= 0 && box.maxX <= 792 && box.y >= 0 && box.maxY <= 612, "$box")
+    }
+    finally {
+      document.close()
+    }
+  }
+
   private fun box(x: Float) = Rectangle2D.Float(x, 0f, 10f, 10f)
 }

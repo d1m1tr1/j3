@@ -102,6 +102,56 @@ fun pdfRenderScale(width: Float, height: Float, percent: Int, screenScale: Doubl
   return if (pixels <= PDF_MAX_PAGE_PIXELS) wanted else Math.sqrt(PDF_MAX_PAGE_PIXELS / (width.toDouble() * height))
 }
 
+/** The width in pixels the library draws a page [width] points wide at [scale] pixels per point: it rounds down. */
+fun pdfPixelWidth(width: Float, scale: Double): Int = Math.floor(width * scale).toInt().coerceAtLeast(1)
+
+/** The widest and the highest page the tab lays out, in points: 200 inches, the most a PDF page can be. */
+const val PDF_MAX_PAGE_POINTS: Float = 14400f
+
+/** A page size a PDF gave, made sane: a size that is no number or not above 0 is a letter page; at most [PDF_MAX_PAGE_POINTS]. */
+fun pdfSaneSize(width: Float, height: Float): PdfSize {
+  fun sane(value: Float, otherwise: Float) = if (value.isNaN() || value <= 0f) otherwise else value.coerceIn(1f, PDF_MAX_PAGE_POINTS)
+  return if (width.isNaN() || width <= 0f || height.isNaN() || height <= 0f) PdfSize(612f, 792f) else PdfSize(sane(width, 612f), sane(height, 792f))
+}
+
+/** The most pixels a small picture of a page is drawn with. */
+const val PDF_MAX_THUMB_PIXELS: Long = 100_000L
+
+/** The pixels per point of the small picture of a page: 46 points wide on a screen of [screenScale], within [PDF_MAX_THUMB_PIXELS]. */
+fun pdfThumbScale(width: Float, height: Float, screenScale: Double): Double =
+  minOf(46 * screenScale / width, Math.sqrt(PDF_MAX_THUMB_PIXELS / (width.toDouble() * height)))
+
+/** The letters of one page that are kept for find and copy. */
+const val PDF_MAX_PAGE_LETTERS: Int = 200_000
+
+/** The letters of all pages that a tab reads for find, and keeps. */
+const val PDF_MAX_FIND_LETTERS: Int = 2_000_000
+
+/** The passages find marks, at most. */
+const val PDF_MAX_HITS: Int = 1000
+
+/** The count of found passages: `3 of 42`, `1 of 1000+` at the cap, with the pages read when not all were. */
+fun pdfFindLine(hit: Int, hits: Int, searched: Int, shown: Int): String {
+  val count = if (hits >= PDF_MAX_HITS) "$PDF_MAX_HITS+" else "$hits"
+  val words = if (hits == 0) "Not found" else "${hit + 1} of $count"
+  return if (searched < shown) "$words in the first $searched pages" else words
+}
+
+/** The layout of a PDF, read on the reader: the count of its pages and the sane size of each page shown. */
+class PdfLayout(val count: Int, val sizes: List<PdfSize>)
+
+/**
+ * The folder where the PDF library keeps its list of the fonts of this computer: [current] when it is a folder that
+ * can be written, else `cache/pdfbox` of the j3 home ([home]), else a new temporary folder; null when none can be
+ * written. Never the user's own folder: the library writes there when its folder cannot be written.
+ */
+fun pdfFontCacheFolder(current: String?, home: () -> Path): Path? {
+  fun writable(path: Path) = java.nio.file.Files.isDirectory(path) && java.nio.file.Files.isWritable(path)
+  current?.let { runCatching { Path.of(it) }.getOrNull() }?.takeIf(::writable)?.let { return it }
+  runCatching { home().resolve("cache").resolve("pdfbox").also { java.nio.file.Files.createDirectories(it) } }.getOrNull()?.takeIf(::writable)?.let { return it }
+  return runCatching { java.nio.file.Files.createTempDirectory("j3-pdfbox") }.getOrNull()?.takeIf(::writable)
+}
+
 /** The most pages the tab shows. */
 const val PDF_MAX_PAGES: Int = 300
 
@@ -161,13 +211,13 @@ class PdfPageCache(private val maxBytes: Long) {
 /** A found passage: on [page] (from 0), the letters [start] to [end] (not included) of its text. */
 data class PdfHit(val page: Int, val start: Int, val end: Int)
 
-/** Each place [query] stands in the texts of [pages], small and capital letters alike. Blank finds nothing. */
-fun pdfFind(pages: List<String>, query: String): List<PdfHit> {
+/** Each place [query] stands in the texts of [pages], small and capital letters alike, at most [maxHits]. Blank finds nothing. */
+fun pdfFind(pages: List<String>, query: String, maxHits: Int = PDF_MAX_HITS): List<PdfHit> {
   if (query.isBlank()) return emptyList()
   val hits = ArrayList<PdfHit>()
   for ((page, text) in pages.withIndex()) {
     var from = 0
-    while (true) {
+    while (hits.size < maxHits) {
       val at = text.indexOf(query, from, ignoreCase = true)
       if (at < 0) break
       hits += PdfHit(page, at, at + query.length)
@@ -178,10 +228,10 @@ fun pdfFind(pages: List<String>, query: String): List<PdfHit> {
 }
 
 /**
- * The text of a page and the box of each of its letters, in points from the top left of the page. A space or a line
- * break that the reader put in has no box (null).
+ * The text of a page and the box of each of its letters, in points from the top left of the page as it is shown. A
+ * space or a line break that the reader put in has no box (null). [cut]: the page had more letters than were kept.
  */
-class PdfPageText(val text: String, val boxes: List<Rectangle2D.Float?>) {
+class PdfPageText(val text: String, val boxes: List<Rectangle2D.Float?>, val cut: Boolean = false) {
   /** The place of the letter nearest to [point]; null for a page with no letters. */
   fun nearest(point: Point2D): Int? {
     var best: Int? = null
@@ -267,7 +317,7 @@ private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = 
  * The reader of one PDF: every call to [document] runs on [reader], one at a time, since the library is not made
  * for more. What it gives is shown on the UI thread.
  */
-internal class PdfReader(val document: PdfDocument, private val reader: ExecutorService) {
+internal class PdfReader(private val document: PdfDocument, private val reader: ExecutorService) {
   private val ended = java.util.concurrent.atomic.AtomicBoolean()
 
   val closed: Boolean get() = ended.get()
@@ -303,12 +353,32 @@ internal class PdfReader(val document: PdfDocument, private val reader: Executor
 }
 
 /** The pages of a PDF, under each other and in the middle, at [percent] of their size. */
-internal class PdfPagesPane(private val reader: PdfReader, private val shown: Int, private val onChange: () -> Unit) : JComponent(), Scrollable, UiDataProvider {
-  private val sizes = (0 until shown).map { reader.document.pageSize(it) }
+internal class PdfPagesPane(private val reader: PdfReader, private val sizes: List<PdfSize>, private val onChange: () -> Unit) : JComponent(), Scrollable, UiDataProvider {
+  private val shown = sizes.size
   private val cache = PdfPageCache(PDF_CACHE_BYTES)
   private val asked = HashSet<Pair<Int, Int>>()
-  private val texts = HashMap<Int, PdfPageText>()
   private val failed = HashSet<Int>()
+
+  /** The width in pixels each kept page was asked at: what the library gives can be less, at its cap. */
+  private val drawnAt = HashMap<Int, Int>()
+
+  /** The texts read, the one used least lately going first past [PDF_MAX_FIND_LETTERS] letters in all. */
+  private val texts = LinkedHashMap<Int, PdfPageText>(16, 0.75f, true)
+  private var textLetters = 0
+  private val textAsked = HashSet<Int>()
+
+  private fun keep(page: Int, text: PdfPageText) {
+    texts.remove(page)?.let { textLetters -= it.text.length }
+    texts[page] = text
+    textLetters += text.text.length
+    val oldest = texts.entries.iterator()
+    while (textLetters > PDF_MAX_FIND_LETTERS && texts.size > 1 && oldest.hasNext()) {
+      val entry = oldest.next()
+      if (entry.key == page) continue
+      textLetters -= entry.value.text.length
+      oldest.remove()
+    }
+  }
 
   var percent: Int = 100
     set(value) {
@@ -364,20 +434,39 @@ internal class PdfPagesPane(private val reader: PdfReader, private val shown: In
   /** The text of the page [page], read once; [then] when it is there. */
   fun text(page: Int, then: (PdfPageText) -> Unit) {
     texts[page]?.let { then(it); return }
-    reader.ask({ it.text(page) }) { result -> result.onSuccess { texts[page] = it; then(it) } }
+    if (!textAsked.add(page)) return
+    reader.ask({ it.text(page) }) { result ->
+      textAsked.remove(page)
+      result.onSuccess { keep(page, it); then(it) }
+    }
   }
 
-  /** The texts of all shown pages, read on the reader; [then] with them. A page whose text fails has none. */
+  /**
+   * The texts of the shown pages from the first on, read on the reader until [PDF_MAX_FIND_LETTERS] letters are read;
+   * [then] with them, one for each page read. A page whose text fails has none.
+   */
   fun allTexts(then: (List<String>) -> Unit) {
-    if (texts.size == shown) { then((0 until shown).map { texts[it]!!.text }); return }
     val known = HashMap(texts)
-    reader.ask({ document -> (0 until shown).map { known[it] ?: try { document.text(it) } catch (_: Exception) { PdfPageText("", emptyList()) } } }) { result ->
-      result.onSuccess { all ->
-        all.forEachIndexed { page, text -> texts[page] = text }
-        then(all.map { it.text })
+    reader.ask({ document ->
+      val read = ArrayList<PdfPageText>()
+      var letters = 0
+      for (page in 0 until shown) {
+        if (letters >= PDF_MAX_FIND_LETTERS) break
+        val text = known[page] ?: try { document.text(page, minOf(PDF_MAX_PAGE_LETTERS, PDF_MAX_FIND_LETTERS - letters)) } catch (_: Exception) { PdfPageText("", emptyList()) }
+        letters += text.text.length
+        read += text
+      }
+      read
+    }) { result ->
+      result.onSuccess { read ->
+        read.forEachIndexed { page, text -> keep(page, text) }
+        then(read.map { it.text })
       }
     }
   }
+
+  /** The count of shown pages. */
+  val pageCount: Int get() = shown
 
   /** The box of [page] in this pane. */
   fun pageBox(page: Int): Rectangle {
@@ -443,8 +532,8 @@ internal class PdfPagesPane(private val reader: PdfReader, private val shown: In
           }
         }
         val scale = pdfRenderScale(sizes[page].width, sizes[page].height, percent, screen)
-        val pixels = Math.round(sizes[page].width * scale).toInt()
-        if (page !in failed && (image == null || image.width != pixels)) draw(page, scale, pixels)
+        val pixels = pdfPixelWidth(sizes[page].width, scale)
+        if (page !in failed && (image == null || drawnAt[page] != pixels)) draw(page, scale, pixels)
         marks(g2, page, box)
       }
     }
@@ -455,7 +544,12 @@ internal class PdfPagesPane(private val reader: PdfReader, private val shown: In
 
   /** The found passages and the selection on [page]. */
   private fun marks(g2: Graphics2D, page: Int, box: Rectangle) {
-    val text = texts[page] ?: return
+    val marked = hits.any { it.page == page } || selection?.first == page
+    val text = texts[page] ?: run {
+      // A text let go of for the budget is read again when its marks come into sight.
+      if (marked) text(page) { repaint(pageBox(page)) }
+      return
+    }
     val scale = percent / 100.0
     fun fill(range: IntRange, color: Color) {
       g2.color = color
@@ -483,7 +577,13 @@ internal class PdfPagesPane(private val reader: PdfReader, private val shown: In
       else document.render(page, scale)
     }) { result ->
       asked.remove(page to pixels)
-      result.onSuccess { image -> if (image != null) { cache.put(page, image); repaint(pageBox(page)) } }
+      result.onSuccess { image ->
+        if (image != null) {
+          cache.put(page, image)
+          drawnAt[page] = pixels
+          repaint(pageBox(page))
+        }
+      }
       result.onFailure { failed += page; repaint(pageBox(page)) }
     }
   }
@@ -535,10 +635,11 @@ internal class PdfPagesPane(private val reader: PdfReader, private val shown: In
 }
 
 /** The small pictures of the pages at the left: 46 points wide, the page in front outlined. */
-internal class PdfThumbnails(private val reader: PdfReader, private val shown: Int, private val onPick: (Int) -> Unit) : JComponent() {
-  private val sizes = (0 until shown).map { reader.document.pageSize(it) }
+internal class PdfThumbnails(private val reader: PdfReader, private val sizes: List<PdfSize>, private val onPick: (Int) -> Unit) : JComponent() {
+  private val shown = sizes.size
   private val cache = PdfPageCache(PDF_CACHE_BYTES / 8)
   private val asked = HashSet<Int>()
+  private val failed = HashSet<Int>()
 
   var picked: Int = 0
     set(value) {
@@ -588,7 +689,7 @@ internal class PdfThumbnails(private val reader: PdfReader, private val shown: I
         else {
           g2.color = Color(0xDFE1E5)
           g2.fillRect(box.x, box.y, box.width, box.height)
-          draw(page, JBUI.scale(WIDTH) * screen / sizes[page].width)
+          if (page !in failed) draw(page, pdfThumbScale(sizes[page].width, sizes[page].height, screen * JBUI.scale(1f)))
         }
         g2.composite = AlphaComposite.SrcOver
         if (page == picked) {
@@ -608,7 +709,9 @@ internal class PdfThumbnails(private val reader: PdfReader, private val shown: I
     if (!asked.add(page)) return
     // A page that fails stays grey here; the pane says it cannot be drawn.
     reader.ask({ document -> document.render(page, scale) }) { result ->
+      asked.remove(page)
       result.onSuccess { cache.put(page, it); repaint() }
+      result.onFailure { failed += page }
     }
   }
 
@@ -620,11 +723,11 @@ internal class PdfThumbnails(private val reader: PdfReader, private val shown: I
 }
 
 /** The PDF tab's panel: the bar, the small pictures at the left, the pages, and the cap line when a cap holds. */
-internal class PdfTabPanel(private val reader: PdfReader) : JPanel(BorderLayout()) {
-  private val count = reader.document.pageCount
-  private val shown = pdfShownPages(count)
-  val pages = PdfPagesPane(reader, shown) { said() }
-  val thumbnails = PdfThumbnails(reader, shown) { go(it) }
+internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(BorderLayout()) {
+  private val count = layout.count
+  private val shown = layout.sizes.size
+  val pages = PdfPagesPane(reader, layout.sizes) { said() }
+  val thumbnails = PdfThumbnails(reader, layout.sizes) { go(it) }
   private val scroll = JBScrollPane(pages).apply { border = JBUI.Borders.empty() }
   private val pageLine = JLabel(pdfPageLine(1, count)).apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont() }
   private val zoom = pressWord("Fit width", "Fit width") { fitWidth() }
@@ -711,10 +814,33 @@ internal class PdfTabPanel(private val reader: PdfReader) : JPanel(BorderLayout(
     pages.requestFocusInWindow()
   }
 
-  /** Finds [query] on the shown pages; the first passage comes into sight. [then] when the passages are known. */
+  /** A find that runs, and whether the words changed meanwhile: then it runs once more, for the words as they are. */
+  private var finding = false
+  private var findAgain = false
+  private var findThen: () -> Unit = {}
+  private var searched = 0
+
+  /**
+   * Finds [query] on the shown pages; the first passage comes into sight. [then] when the passages are known. While
+   * a find runs, a new one waits for it and then finds the words of the field.
+   */
   fun find(query: String, then: () -> Unit = {}) {
+    if (finding) {
+      findAgain = true
+      findThen = then
+      return
+    }
+    finding = true
     pages.allTexts { texts ->
-      if (findField.text != query && findField.isVisible) return@allTexts
+      finding = false
+      if (findAgain) {
+        findAgain = false
+        val next = findThen
+        findThen = {}
+        find(findField.text) { then(); next() }
+        return@allTexts
+      }
+      searched = texts.size
       pages.hits = pdfFind(texts, query)
       pages.hit = if (pages.hits.isEmpty()) -1 else 0
       showHit()
@@ -730,11 +856,7 @@ internal class PdfTabPanel(private val reader: PdfReader) : JPanel(BorderLayout(
 
   private fun showHit() {
     val hits = pages.hits
-    findCount.text = when {
-      findField.text.isBlank() -> ""
-      hits.isEmpty() -> "Not found"
-      else -> "${pages.hit + 1} of ${hits.size}"
-    }
+    findCount.text = if (findField.text.isBlank()) "" else pdfFindLine(pages.hit, hits.size, searched, shown)
     hits.getOrNull(pages.hit)?.let { pages.show(it.page, it.start until it.end) }
   }
 
@@ -802,7 +924,19 @@ internal class PdfFileEditor(private val file: VirtualFile) : UserDataHolderBase
       val read = try { readPdfFile(file.toNioPath(), PDF_MAX_BYTES) } catch (_: Exception) { PdfRead.Unread }
       val opened = if (read is PdfRead.Bytes) openPdf(read.bytes, file.name) else PdfOpened.Problem(pdfReadWords(file.name, read))
       openMillis = (System.nanoTime() - start) / 1_000_000
-      val made = (opened as? PdfOpened.Open)?.let { PdfReader(it.document, executor) }
+      // The layout is read here, on the reader: a page tree that fails gives the tab its sentence, not an error.
+      var problem = (opened as? PdfOpened.Problem)?.words
+      val layout = (opened as? PdfOpened.Open)?.let { open ->
+        try { open.document.layout() }
+        catch (_: Exception) { null }
+        catch (_: StackOverflowError) { null }
+          ?: run {
+            open.document.close()
+            problem = "${file.name} is no PDF j3 can read."
+            null
+          }
+      }
+      val made = if (layout != null) PdfReader((opened as PdfOpened.Open).document, executor) else null
       reader = made
       // A tab closed while the file was read: [dispose] saw no reader, or sees this one; it is closed once.
       if (disposed) {
@@ -812,7 +946,7 @@ internal class PdfFileEditor(private val file: VirtualFile) : UserDataHolderBase
       ApplicationManager.getApplication().invokeLater {
         if (disposed) return@invokeLater
         panel.removeAll()
-        panel.add(if (made != null) PdfTabPanel(made) else words((opened as PdfOpened.Problem).words), BorderLayout.CENTER)
+        panel.add(if (made != null && layout != null) PdfTabPanel(made, layout) else words(problem.orEmpty()), BorderLayout.CENTER)
         panel.revalidate()
         panel.repaint()
       }
@@ -855,3 +989,4 @@ internal class PdfFileEditorProvider : FileEditorProvider, DumbAware {
   // No other editor of the platform opens a PDF beside this one, nor reads it past j3's cap.
   override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_OTHER_EDITORS
 }
+

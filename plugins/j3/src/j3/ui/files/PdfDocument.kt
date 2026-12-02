@@ -31,6 +31,17 @@ data class PdfSize(val width: Float, val height: Float)
 /**
  * An open PDF. Not for two threads at once: the tab asks it from one reader thread ([PdfReader]).
  */
+/**
+ * [box], in points from the top left of a page [width] × [height] that is not turned, where the page shows it when it
+ * is turned [turn] degrees to the right (0, 90, 180, 270).
+ */
+private fun shown(box: Rectangle2D.Float, width: Float, height: Float, turn: Int): Rectangle2D.Float = when (turn) {
+  90 -> Rectangle2D.Float(height - box.y - box.height, box.x, box.height, box.width)
+  180 -> Rectangle2D.Float(width - box.x - box.width, height - box.y - box.height, box.width, box.height)
+  270 -> Rectangle2D.Float(box.y, width - box.x - box.width, box.height, box.width)
+  else -> box
+}
+
 class PdfDocument internal constructor(private val document: PDDocument) {
   private val renderer = PDFRenderer(document)
   private var closed = false
@@ -40,48 +51,70 @@ class PdfDocument internal constructor(private val document: PDDocument) {
   /** Whether the PDF lets its text be copied. A PDF opened with no password can say it does not. */
   val textAllowed: Boolean get() = document.currentAccessPermission.canExtractContent()
 
+  /** The size of page [index] as it is shown: turned when the page says so. As the PDF gives it; see [layout]. */
   fun pageSize(index: Int): PdfSize {
     val page = document.getPage(index)
     val box = page.cropBox
     return if (page.rotation % 180 != 0) PdfSize(box.height, box.width) else PdfSize(box.width, box.height)
   }
 
-  /** The page [index] drawn at [scale] pixels per point, on white. */
-  fun render(index: Int, scale: Double): BufferedImage = renderer.renderImage(index, scale.toFloat(), ImageType.RGB)
+  /** The count of pages and the sane size of each page the tab shows. */
+  fun layout(): PdfLayout {
+    val count = pageCount
+    return PdfLayout(count, (0 until pdfShownPages(count)).map { pageSize(it).let { size -> pdfSaneSize(size.width, size.height) } })
+  }
 
-  /** The text of page [index] and the box of each letter; none when the PDF does not let its text be copied. */
-  fun text(index: Int): PdfPageText {
+  /**
+   * The page [index] drawn at [scale] pixels per point, on white; at a lower scale when [scale] would pass
+   * [PDF_MAX_PAGE_PIXELS] for the page as the PDF gives it.
+   */
+  fun render(index: Int, scale: Double): BufferedImage {
+    val size = pageSize(index)
+    val area = size.width.toDouble() * size.height
+    val capped = if (area > 0 && area * scale * scale > PDF_MAX_PAGE_PIXELS) Math.sqrt(PDF_MAX_PAGE_PIXELS / area) * 0.999 else scale
+    return renderer.renderImage(index, capped.toFloat(), ImageType.RGB)
+  }
+
+  /**
+   * The text of page [index] and the box of each letter, at most [maxLetters] of them; none when the PDF does not let
+   * its text be copied. The boxes are where the page shows the letters: turned with the page.
+   */
+  fun text(index: Int, maxLetters: Int = PDF_MAX_PAGE_LETTERS): PdfPageText {
     if (!textAllowed) return PdfPageText("", emptyList())
+    val page = document.getPage(index)
+    val crop = page.cropBox
+    val turn = ((page.rotation % 360) + 360) % 360
     val letters = StringBuilder()
     val boxes = ArrayList<Rectangle2D.Float?>()
+    var cut = false
+    fun add(letter: Char, box: Rectangle2D.Float?) {
+      if (letters.length >= maxLetters) {
+        cut = true
+        return
+      }
+      letters.append(letter)
+      boxes += box
+    }
     val stripper = object : PDFTextStripper() {
       override fun writeString(text: String, textPositions: List<TextPosition>) {
         for (position in textPositions) {
           val unicode = position.unicode ?: continue
           val height = position.heightDir.coerceAtLeast(1f)
-          val box = Rectangle2D.Float(position.xDirAdj, position.yDirAdj - height, position.widthDirAdj, height)
-          for (letter in unicode) {
-            letters.append(letter)
-            boxes += box
-          }
+          // From the top left of the page as it is drawn, not turned; then turned as the page is shown.
+          val box = shown(Rectangle2D.Float(position.xDirAdj, position.yDirAdj - height, position.widthDirAdj, height), crop.width, crop.height, turn)
+          for (letter in unicode) add(letter, box)
         }
       }
 
-      override fun writeWordSeparator() {
-        letters.append(' ')
-        boxes += null
-      }
+      override fun writeWordSeparator() = add(' ', null)
 
-      override fun writeLineSeparator() {
-        letters.append('\n')
-        boxes += null
-      }
+      override fun writeLineSeparator() = add('\n', null)
     }
     stripper.sortByPosition = true
     stripper.startPage = index + 1
     stripper.endPage = index + 1
     stripper.getText(document)
-    return PdfPageText(letters.toString(), boxes)
+    return PdfPageText(letters.toString(), boxes, cut)
   }
 
   fun close() {
@@ -92,24 +125,19 @@ class PdfDocument internal constructor(private val document: PDDocument) {
 }
 
 /**
- * Where the library keeps what it learned of the fonts of this computer: in the j3 home. Asked before the library
- * is first touched; without a folder it would write `.pdfbox.cache` into the user's own folder.
+ * Gives the library a folder for its list of the fonts of this computer ([pdfFontCacheFolder]); false when there is
+ * none. Asked before the library is first touched: without a folder it writes `.pdfbox.cache` into the user's own.
  */
-private fun fontCacheIn() {
-  if (System.getProperty("pdfbox.fontcache") != null) return
-  val folder = try {
-    j3.J3Paths.home().resolve("cache").resolve("pdfbox").also { java.nio.file.Files.createDirectories(it) }
-  }
-  catch (_: Exception) {
-    java.nio.file.Files.createTempDirectory("j3-pdfbox")
-  }
+private fun fontCacheIn(): Boolean {
+  val folder = pdfFontCacheFolder(System.getProperty("pdfbox.fontcache")) { j3.J3Paths.home() } ?: return false
   System.setProperty("pdfbox.fontcache", folder.toString())
+  return true
 }
 
 /** [bytes] of the PDF [name] opened; a plain sentence for one that is locked or broken. */
 fun openPdf(bytes: ByteArray, name: String): PdfOpened {
-  fontCacheIn()
   return try {
+    if (!fontCacheIn()) return PdfOpened.Problem("j3 has no folder for the list of fonts, so it cannot show $name.")
     val document = PDDocument.load(bytes, "", null, null, MemoryUsageSetting.setupMainMemoryOnly(PDF_SCRATCH_BYTES))
     if (document.numberOfPages == 0) {
       document.close()
@@ -131,13 +159,14 @@ fun openPdf(bytes: ByteArray, name: String): PdfOpened {
 
 /**
  * A PDF of [pages] letter pages, each with a heading `Page n` and lines of text, for tests and the dev command. With
- * [password] it is locked: it opens only with that password.
+ * [password] it is locked: it opens only with that password. [turned]: the pages are shown turned that many degrees.
  */
-internal fun samplePdf(pages: Int, password: String? = null, title: String = "Paste flow"): ByteArray {
-  fontCacheIn()
+internal fun samplePdf(pages: Int, password: String? = null, title: String = "Paste flow", turned: Int = 0): ByteArray {
+  check(fontCacheIn()) { "no folder for the list of fonts" }
   PDDocument().use { document ->
     for (n in 1..pages) {
       val page = PDPage(PDRectangle.LETTER)
+      page.rotation = turned
       document.addPage(page)
       PDPageContentStream(document, page).use { stream ->
         stream.beginText()
