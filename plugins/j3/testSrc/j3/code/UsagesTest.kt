@@ -42,22 +42,22 @@ class UsagesTest {
     val save = target(view, goFiles, "cmd/main.go", "s.Save(1)", "Save", GoParser, GoRules)
     assertEquals("store/store.go", save.relative)
     val result = usages(listOf(view), save)
-    assertEquals(listOf("cmd/main.go:12"), places(result, true))
-    assertEquals(listOf("cmd/main.go:14", "cmd/main.go:18"), places(result, false), "a value of a call's result is not known: by name; the cache's own Save is left out")
-    assertEquals(1, result.certain)
-    assertEquals(2, result.byName)
+    assertEquals(listOf("cmd/main.go:12", "cmd/main.go:18"), places(result, true), "a value of a call whose result is a named type is of that type")
+    assertEquals(listOf("cmd/main.go:14"), places(result, false), "a value of a call whose result is no named type is not known: by name; the cache's own Save is left out")
+    assertEquals(2, result.certain)
+    assertEquals(1, result.byName)
     assertEquals(1, result.files)
     assertFalse(result.cut)
     assertEquals("Usages of Store.Save", usagesTitle(result))
-    assertEquals("1 certain · 2 by name · 1 file", usagesHeader(result))
+    assertEquals("2 certain · 1 by name · 1 file", usagesHeader(result))
     assertNull(usagesCutLine(result))
-    val hit = result.groups.first().hits.single()
+    val hit = result.groups.first().hits.first()
     assertEquals("s.Save(1)", hit.text)
     assertEquals(2..5, hit.match)
     assertEquals(4, hit.column, "the column counts the tab before it")
     assertTrue(hit.certain)
     assertEquals(listOf(true, false), result.groups.map { it.certain }, "the certain ones first, then those by name")
-    assertEquals(listOf(1, 2), result.groups.map { it.count })
+    assertEquals(listOf(2, 1), result.groups.map { it.count })
 
     val helper = Target("/p", "store/store.go", view.named("helper").single().decl)
     val none = usages(listOf(view), helper)
@@ -209,7 +209,7 @@ class UsagesTest {
       files["lib/lib.go"] = "package lib\n\ntype T struct{}\n\nfunc (t *T) Get() int { return 1 }\n\nfunc Make() *T { return &T{} }\n"
       for (i in 0 until count) {
         files["p$i/a.go"] = "package p$i\n\nimport \"example.com/big/lib\"\n\ntype Own$i struct{}\n\nfunc (o *Own$i) Get() int { return 2 }\n\n" +
-          "func use$i() int {\n\tvar t lib.T\n\tx := lib.Make()\n\treturn t.Get() + x.Get() + t.Get()\n}\n"
+          "func use$i() int {\n\tvar t lib.T\n\tx := lib.Make().Self()\n\treturn t.Get() + x.Get() + t.Get()\n}\n"
       }
       return files
     }

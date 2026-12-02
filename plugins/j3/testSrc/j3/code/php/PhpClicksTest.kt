@@ -30,6 +30,8 @@ class PhpClicksTest {
   private val tests = "tests/ServiceTest.php"
   private val multi = "legacy/multi.php"
   private val lists = "legacy/lists.php"
+  private val user = "src/Models/User.php"
+  private val profile = "src/Models/Profile.php"
   private val d = "$"
 
   private val table = listOf(
@@ -160,6 +162,13 @@ class PhpClicksTest {
     // legacy/lists.php: a value read far into a long list keeps its type; a list given values after an if's head takes it away
     Click(lists, "${d}pen->stamp() + count", "stamp", E(lists, "class Pen")),
     Click(lists, "${d}pen->stamp() * 2", "stamp", C(2, lists)),
+    // N11 (src/Models): a class's `@property` and `@method`, as phpactor reads them.
+    Click(profile, "${d}user->touch();", "touch", E(user, "* @method void touch()")),
+    Click(profile, "User::findByEmail(", "findByEmail", E(user, "* @method static User findByEmail(")),
+    Click(profile, "findByEmail(${d}user->email)", "email", E(user, "* @property string ${d}email")),
+    Click(profile, "->displayName()", "displayName", E(user, "public function displayName()")),
+    Click(profile, "${d}user->id .", "id", E(user, "* @property-read int ${d}id")),
+    Click(profile, "${d}user->missing", "missing", N),
   )
 
   private val shop = indexOfTexts(PHP_ROOT, PHP_SHOP) { PhpParser }

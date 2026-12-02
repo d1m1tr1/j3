@@ -232,6 +232,86 @@ internal val GO_SHOP: Map<String, String> = mapOf(
     func run(f func(int) string) string { return f(0) }
   """.trimIndent() + "\n",
 
+  // N11: what the open Go plugin resolves (call results, ranges, type switches, dot imports, conversions) and generics.
+  "store/open.go" to """
+    package store
+
+    // Open opens a store by its name.
+    func Open(name string) (*Store, error) { return &Store{}, nil }
+
+    func (s *Store) Orders() []Order { return nil }
+
+    func (s *Store) Index() map[string]*Order { return nil }
+
+    type Box[T any] struct{ Value T }
+
+    func (b *Box[T]) Get() T { return b.Value }
+
+    type Shelf struct{ Boxes []Item }
+  """.trimIndent() + "\n",
+
+  "testkit/kit.go" to """
+    package testkit
+
+    func Check(n int) bool { return n > 0 }
+
+    type Kit struct{}
+
+    func (k *Kit) Probe() {}
+  """.trimIndent() + "\n",
+
+  "cmd/more.go" to """
+    package main
+
+    import (
+        . "example.com/shop/testkit"
+        . "github.com/onsi/gomega"
+
+        "example.com/shop/store"
+    )
+
+    func more() {
+        st, err := store.Open("a")
+        _ = err
+        db := st.Orders()
+        for _, ord := range db {
+            _ = ord.Items
+        }
+        idx := st.Index()
+        for key, ptr := range idx {
+            _ = ptr.ID
+            _ = key
+        }
+        b := store.Box[int]{Value: 1}
+        _ = b.Get()
+        conv := store.Store(*st)
+        conv.Save(store.Order{})
+        var x any = st
+        switch v := x.(type) {
+        case *store.Store:
+            v.Save(store.Order{})
+        case store.Shelf:
+            _ = v.Boxes
+            for _, it := range v.Boxes {
+                _ = it.Name
+            }
+        case int, string:
+            _ = v.Save
+        default:
+            _ = v
+        }
+        Check(1)
+        Expect(2)
+        var kit Kit
+        kit.Probe()
+        _ = store.Default.Save
+        got := pick()
+        got.Save(store.Order{})
+    }
+
+    func pick() store.Saver { return nil }
+  """.trimIndent() + "\n",
+
   "vendor/github.com/x/y/y.go" to "package y\n\n// Do does it.\nfunc Do() {}\n",
   "vendor/github.com/x/y/y_test.go" to "package y\n\nfunc Do() {}\n",
 )

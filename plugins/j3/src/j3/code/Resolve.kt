@@ -68,6 +68,8 @@ fun declAt(symbols: FileSymbols, offset: Int): Decl? =
  */
 fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (use.member) return null
+  // A class or id that markup names is a stylesheet's, never a name of the file's code.
+  if (use.labels == MARKUP_USE) return null
   if (symbols.lang == Lang.RUST && use.labels == RUST_MACRO_CALL) return null
   var best: Decl? = null
   var ofFile = 0
@@ -89,6 +91,10 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (best != null && best.scope == null && inAnyCase > 1) return null
   // In Swift a name of the file level is one of all the module's of that name, told apart by their argument labels: the rules say which.
   if (best != null && best.scope == null && symbols.lang == Lang.SWIFT) return null
+  // A stylesheet's names of the file level are the document's: every declaration of that name counts, the rules list them.
+  if (best != null && best.scope == null && (symbols.lang == Lang.CSS || symbols.lang == Lang.HTML)) return null
+  // A component's own style names are its file's, of which there may be several: the rules list them.
+  if (best != null && best.type == COMPONENT_SCOPED && symbols.lang == Lang.HTML) return null
   // In Rust a name of the file level is its module's, which may be an inline module that sees nothing of the file around it: the rules say.
   if (best != null && best.scope == null && symbols.lang == Lang.RUST) return null
   // Two items of one name in one block stand under build conditions: either may be meant, the rules list both.
@@ -98,6 +104,15 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (best != null && symbols.lang == Lang.SWIFT && (underCondition(best) || swiftRivalsOf(symbols, use, best).isNotEmpty())) return null
   return best
 }
+
+/** [Use.labels] of a class or id that markup names (`class="card"`, `className="card"`): the stylesheets' rules answer it. */
+const val MARKUP_USE = "markup"
+
+/** [Decl.type] of a name a component's own `<style>` declares (Vue's `scoped`, every Svelte `<style>`): its file's alone. */
+const val COMPONENT_SCOPED = "scoped"
+
+/** [Decl.owner] of a target that is a file itself (an `@import`'s), at its start: [relocate] keeps it as it is. */
+const val FILE_TARGET = "\u0000file"
 
 /** How Rust's parser marks a macro's call ([Use.labels]) and a macro's definition ([Decl.type]). */
 internal const val RUST_MACRO_CALL = "!"
@@ -252,8 +267,11 @@ fun candidatesTitle(found: Resolution.Candidates): String {
  */
 fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Target? {
   val was = target.decl
+  if (was.owner == FILE_TARGET) return target
+  // A stylesheet tells an id from a font of one name, both constants, by their labels only.
+  val byLabels = langOf(target.relative) == Lang.CSS || langOf(target.relative) == Lang.HTML
   var found = fresh.decls
-    .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) }
+    .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) && (!byLabels || it.labels == was.labels) }
     .filter { was.scope == null || it.head == was.head }
   if (was.scope != null && old != null) {
     val home = enclosing(old, was)

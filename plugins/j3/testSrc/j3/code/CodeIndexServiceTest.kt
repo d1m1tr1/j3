@@ -88,7 +88,11 @@ class CodeIndexServiceTest {
   private fun write(root: Path, relative: String, text: String) {
     val file = root.resolve(relative)
     Files.createDirectories(file.parent)
-    Files.writeString(file, text)
+    // Each version whole at once, by a move from beside the root: a reader never sees a file cut off midway, which
+    // would be a version of its own (a truncated `main.go` has no call of `helper` to click).
+    val next = root.resolveSibling(".writing-" + root.fileName)
+    Files.writeString(next, text)
+    Files.move(next, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
     // Each writing a later time, so a change is seen whatever the clock of the disk.
     stamp += 2_000
     Files.setLastModifiedTime(file, FileTime.fromMillis(stamp))

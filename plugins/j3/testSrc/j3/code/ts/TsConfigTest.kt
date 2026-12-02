@@ -117,4 +117,39 @@ class TsConfigTest {
     assertNull(file(""))
     assertEquals("src/a/c.ts", moduleFile("src/a/b.ts", "./c", null, emptyMap(), { it in files }))
   }
+
+  @Test
+  fun `a package's own imports and a folder's package json`() {
+    val files = setOf(
+      "src/use.ts", "node_modules/dep/index.d.ts", "src/node_modules/dep/index.d.ts", "fallback/feature/x.ts", "src/lib/index.ts", "src/lib/actual.d.ts",
+      "src/ok/index.ts", "src/ok/real.d.ts", "sub/a.ts", "sub/inner.ts",
+    )
+    val many = (0 until 500).joinToString("") { "\"#unused$it\": null, " }
+    val texts = mapOf(
+      "package.json" to "{\"imports\": {\"#*\": \"./fallback/*.ts\", $many\"#feature/*\": null, \"#dep\": \"dep\"}}",
+      "node_modules/dep/package.json" to "{\"types\": \"./index.d.ts\"}",
+      "src/node_modules/dep/package.json" to "{\"types\": \"./index.d.ts\"}",
+      "src/lib/package.json" to "{\"types\": \"./actual.d.ts\",",
+      "src/ok/package.json" to "{\"types\": \"./real.d.ts\"}",
+      "sub/package.json" to "{\"imports\": {\"#in\": \"./inner.ts\", \"#up\": \"../src/use.ts\", \"#loop\": \"#in\"}}",
+    )
+    fun file(specifier: String, from: String = "src/use.ts") = moduleFile(from, specifier, null, emptyMap(), { it in files }, { texts[it] })
+    assertEquals("node_modules/dep/index.d.ts", file("#dep"), "a package an import maps to is looked for from the package that maps it")
+    assertNull(file("#feature/x"), "past the patterns read nothing is certain")
+    assertNull(file("./lib"), "a half-written package.json says nothing of its folder")
+    assertEquals("src/ok/real.d.ts", file("./ok"))
+    assertEquals("sub/inner.ts", file("#in", "sub/a.ts"), "the nearest package.json above the file")
+    assertNull(file("#up", "sub/a.ts"), "an entry that leaves the package")
+    assertNull(file("#loop", "sub/a.ts"), "an entry that is another # name")
+    val nested = setOf("src/use.ts", "node_modules/dep/index.d.ts", "src/node_modules/dep/index.d.ts", "src/node_modules/dep/package.json", "node_modules/dep/package.json")
+    val broken = mapOf("src/node_modules/dep/package.json" to "{\"types\":", "node_modules/dep/package.json" to "{\"types\": \"./index.d.ts\"}")
+    assertNull(moduleFile("src/use.ts", "dep", null, emptyMap(), { it in nested }, { broken[it] }), "a half-written nearer package hides the outer one")
+    // The nearer package.json is written meanwhile: whole at the first read, half at the next.
+    var reads = 0
+    val changing = { path: String ->
+      if (path == "src/node_modules/dep/package.json") (if (reads++ == 0) "{\"types\": \"./local.d.ts\"}" else "{\"types\":") else broken[path]
+    }
+    assertEquals("src/node_modules/dep/index.d.ts", moduleFile("src/use.ts", "dep", null, emptyMap(), { it in nested }, changing),
+                 "a package.json read once: the nearer package answers as that reading says, the outer one never")
+  }
 }

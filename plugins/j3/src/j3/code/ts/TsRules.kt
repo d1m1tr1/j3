@@ -8,7 +8,9 @@ import j3.code.Lang
 import j3.code.Resolution
 import j3.code.SymbolKind
 import j3.code.Target
+import j3.code.MARKUP_USE
 import j3.code.Use
+import j3.code.css.CssRules
 import j3.code.jsonObject
 import j3.code.langOf
 import j3.code.nearestFirst
@@ -46,6 +48,7 @@ private val GLOBALS = setOf(
 object TsRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
+    if (use.labels == MARKUP_USE) return CssRules.targets(views, from, symbols, use)
     return TsContext(views, from, symbols, TsShared()).ask(use)
   }
 
@@ -59,6 +62,7 @@ private class TsSession : CrossFile {
 
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
+    if (use.labels == MARKUP_USE) return CssRules.targets(views, from, symbols, use)
     var context = last
     if (context == null || !context.isFor(views, from, symbols)) {
       context = TsContext(views, from, symbols, shared)
@@ -195,7 +199,8 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     return Place(view, path, parsed)
   }
 
-  private fun missing(specifier: String): Resolution = if (relative(specifier)) Resolution.Nothing else Resolution.Outside(specifier)
+  /** A module not found: a path or a package's own `#` name that leads nowhere is nothing, a package's name is outside. */
+  private fun missing(specifier: String): Resolution = if (relative(specifier) || specifier.startsWith("#")) Resolution.Nothing else Resolution.Outside(specifier)
 
   /** What a file brings in under [name]: the module's specifier ([first]), the name it has there ([second]), and whether a `require` brought it. */
   private class Brought(val first: String, val second: String, val required: Boolean)
@@ -247,7 +252,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
       if (next != null) out += exports(next, imported, depth + 1, seen)
       else {
         lost = true
-        if (!relative(specifier) && passedFrom == null) passedFrom = specifier
+        if (!relative(specifier) && !specifier.startsWith("#") && passedFrom == null) passedFrom = specifier
       }
     }
     if (out.isNotEmpty() || said) return out
@@ -269,6 +274,12 @@ private class TsContext(private val views: List<IndexView>, private val from: St
 
   /** A name of a module as one writes `module.name`: what it exports, or a member of what it exports whole (`module.exports = x`). */
   private fun ofModule(module: Place, name: String): List<Found> {
+    // A CSS module (`import styles from './x.module.css'`): `styles.name` is that stylesheet's class.
+    if (module.symbols.lang == Lang.CSS) {
+      val classes = CssRules.moduleClass(module.view, module.path, module.symbols, name)
+      if (!classes.certain) lost = true
+      return classes.targets.map { Found(module.view, module.path, module.symbols, it.decl) }
+    }
     val direct = exports(module, name)
     if (direct.isNotEmpty()) return direct
     val out = ArrayList<Found>()
@@ -289,7 +300,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
         val import = found.symbols.imports.lastOrNull { it.alias == decl.name } ?: return unknown()
         val specifier = import.target
         val module = moduleOf(found, specifier, import.required)
-        if (module != null) listOf(ModuleRef(module)) else if (relative(specifier)) unknown() else listOf(OutsideRef(specifier))
+        if (module != null) listOf(ModuleRef(module)) else if (relative(specifier) || specifier.startsWith("#")) unknown() else listOf(OutsideRef(specifier))
       }
       isType(decl.kind) -> if (call) unknown() else listOf(TypeRef(found))
       (decl.kind == SymbolKind.FUNCTION || decl.kind == SymbolKind.METHOD) != call -> unknown()
@@ -317,7 +328,9 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     if (local != null) return valueOf(Found(file.view, file.path, file.symbols, local), call)
     val brought = binding(file.symbols, name)
     if (brought != null) {
-      val module = moduleOf(file, brought.first, brought.required) ?: return if (relative(brought.first)) unknown() else listOf(OutsideRef(brought.first))
+      val module = moduleOf(file, brought.first, brought.required) ?: return if (relative(brought.first) || brought.first.startsWith("#")) unknown() else listOf(OutsideRef(brought.first))
+      // A CSS module's default import is the stylesheet's classes; a named one is one class's name, a string.
+      if (module.symbols.lang == Lang.CSS) return if (call || brought.second != TS_DEFAULT) unknown() else listOf(ModuleRef(module))
       val found = exports(module, brought.second)
       if (found.isEmpty()) return unknown()
       return found.flatMap { valueOf(it, call) }

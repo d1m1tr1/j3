@@ -57,7 +57,7 @@ class TsUsagesTest {
     U(app, "<Card>", "Card", 3, 0),
     U(app, "<Title title={label} />", "Title", 1, 0),
     U(app, "<Title title={label} />", "label", 1, 0),
-    U(app, "<Button label=\"Save\"", "Button", 6, 0),
+    U(app, "<Button label=\"Save\"", "Button", 9, 0),
     U(app, "props.onSave(); setCount", "onSave", 1, 2),
     U(app, "props.onSave(); setCount", "props", 1, 0),
     U(app, "setCount(count + 1)", "setCount", 1, 0),
@@ -72,6 +72,10 @@ class TsUsagesTest {
     U(app, "type ButtonProps } from", "ButtonProps", 3, 0),
     U(button, "onClick={onSave}>{label}{children}", "onSave", 1, 0),
     U(tests, "repo.find('1')", "find", 1, 0),
+    // N11: names brought through a package's `imports` and a folder's `package.json`.
+    U("src/subpaths.ts", "shout(String(", "shout", 2, 0),
+    U("src/subpaths.ts", "config.port))", "config", 2, 0),
+    U("src/subpaths.ts", "legacyThing()\n", "legacyThing", 2, 0),
   )
 
   private val javascript = listOf(

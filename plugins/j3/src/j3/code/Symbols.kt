@@ -1,7 +1,8 @@
 package j3.code
 
 /** The languages j3 knows by a file's name. Only some have a parser of j3's own; Java goes through the platform. */
-enum class Lang { JAVA, GO, PHP, TS, JS, KOTLIN, PYTHON, RUST, SWIFT }
+/** [CSS] holds SCSS and Less as well; [HTML] is markup (HTML, Vue and Svelte templates), read only for the classes and ids it names. */
+enum class Lang { JAVA, GO, PHP, TS, JS, KOTLIN, PYTHON, RUST, SWIFT, CSS, HTML }
 
 /** The language of a file by its name alone, or null. `.d.ts` and the module forms of TypeScript and JavaScript are theirs. */
 fun langOf(fileName: String): Lang? {
@@ -18,6 +19,8 @@ fun langOf(fileName: String): Lang? {
     "py" -> Lang.PYTHON
     "rs" -> Lang.RUST
     "swift" -> Lang.SWIFT
+    "css", "scss", "less" -> Lang.CSS
+    "html", "htm", "vue", "svelte" -> Lang.HTML
     else -> null
   }
 }
@@ -78,7 +81,8 @@ data class Import(val alias: String?, val target: String, val names: Map<String,
 /**
  * What a parser found in one file. [unit] is the language's unit of the file (the Go package, the PHP namespace).
  * [broken] says a brace, a string or a comment is left open, so the file is probably half-written.
- * [uses] are in the order of their offsets.
+ * [uses] are in the order of their offsets. [headings] are what the file's structure shows and no lookup ever finds
+ * (Go's package clause): each of kind IMPORT, its [Decl.type] the word the structure shows for it (`package`).
  */
 data class FileSymbols(
   val lang: Lang,
@@ -87,6 +91,7 @@ data class FileSymbols(
   val uses: List<Use>,
   val imports: List<Import>,
   val broken: Boolean,
+  val headings: List<Decl> = emptyList(),
 )
 
 /** Turns one file's text into its symbols. Never throws, whatever the text; takes time in proportion to its length. */

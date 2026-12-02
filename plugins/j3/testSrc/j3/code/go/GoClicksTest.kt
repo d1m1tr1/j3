@@ -23,7 +23,7 @@ class GoClicksTest {
     Click("cmd/main.go", "s := store.New()", "New", E("store/store.go", "func New()", line = 7)),
     Click("cmd/main.go", "s := store.New()", "store", E("cmd/main.go", "\"example.com/shop/store\"")),
     Click("cmd/main.go", "s.Save(o); err", "s", E("cmd/main.go", "s := store.New()")),
-    Click("cmd/main.go", "s.Save(o); err", "Save", C(3, "store/store.go")),
+    Click("cmd/main.go", "s.Save(o); err", "Save", E("store/store.go", "func (s *Store) Save", line = 5)),
     Click("cmd/main.go", "fmt.Println(err)", "Println", O("fmt")),
     Click("cmd/main.go", "fmt.Println(err)", "err", E("cmd/main.go", "if err := s.Save(o)")),
     Click("cmd/main.go", "fmt.Println(err)", "fmt", E("cmd/main.go", "\"fmt\"")),
@@ -49,7 +49,7 @@ class GoClicksTest {
     Click("cmd/main.go", "fmt.Sprint(code, n)", "code", E("cmd/main.go", "run(func(code int) string {")),
     Click("cmd/main.go", "range o.Items", "Items", E("store/store.go", "Items []Item")),
     Click("cmd/main.go", "range o.Items", "o", E("cmd/main.go", "o := store.Order{")),
-    Click("cmd/main.go", "fmt.Println(i, item.Name)", "Name", C(2, "store/store.go")),
+    Click("cmd/main.go", "fmt.Println(i, item.Name)", "Name", E("store/store.go", "type Item struct{ Name string }")),
     Click("cmd/main.go", "fmt.Println(i, item.Name)", "item", E("cmd/main.go", "for i, item := range")),
     Click("cmd/main.go", "`store.New() in a raw string`", "New", N),
     Click("cmd/main.go", "// main wires the Store together.", "Store", N),
@@ -98,6 +98,26 @@ class GoClicksTest {
     Click("store/store_test.go", "s := New()", "New", E("store/store.go", "func New()")),
     Click("store/store_test.go", "t *testing.T", "T", O("testing")),
     Click("store/ext_test.go", "fresh := store.New()", "New", E("store/store.go", "func New()")),
+    // N11 (cmd/more.go): a call's result by its position, a range's element, a type switch's case, a conversion, a dot import, generics.
+    Click("cmd/more.go", "db := st.Orders()", "Orders", E("store/open.go", "func (s *Store) Orders()")),
+    Click("cmd/more.go", "db := st.Orders()", "st", E("cmd/more.go", "st, err := store.Open(")),
+    Click("cmd/more.go", "_ = ord.Items", "Items", E("store/store.go", "Items []Item")),
+    Click("cmd/more.go", "_ = ptr.ID", "ID", E("store/store.go", "ID    int")),
+    Click("cmd/more.go", "_ = b.Get()", "Get", E("store/open.go", "func (b *Box[T]) Get()")),
+    Click("cmd/more.go", "{Value: 1}", "Value", E("store/open.go", "type Box[T any] struct{ Value T }")),
+    Click("cmd/more.go", "store.Box[int]{", "Box", E("store/open.go", "type Box[T any]")),
+    Click("cmd/more.go", "conv.Save(store.Order{})", "Save", E("store/store.go", "func (s *Store) Save", line = 5)),
+    Click("cmd/more.go", "    v.Save(store.Order{})", "Save", E("store/store.go", "func (s *Store) Save", line = 5)),
+    Click("cmd/more.go", "_ = v.Boxes", "Boxes", E("store/open.go", "type Shelf struct")),
+    Click("cmd/more.go", "_ = it.Name", "Name", E("store/store.go", "type Item struct{ Name string }")),
+    Click("cmd/more.go", "_ = v.Save", "Save", C(3, "store/store.go")),
+    Click("cmd/more.go", "_ = v\n", "v", E("cmd/more.go", "switch v := x.(type)")),
+    Click("cmd/more.go", "Check(1)", "Check", E("testkit/kit.go", "func Check(")),
+    Click("cmd/more.go", "Expect(2)", "Expect", O("github.com/onsi/gomega")),
+    Click("cmd/more.go", "var kit Kit", "Kit", E("testkit/kit.go", "type Kit struct")),
+    Click("cmd/more.go", "kit.Probe()", "Probe", E("testkit/kit.go", "func (k *Kit) Probe()")),
+    Click("cmd/more.go", "_ = store.Default.Save", "Save", E("store/store.go", "func (s *Store) Save", line = 5)),
+    Click("cmd/more.go", "got.Save(store.Order{})", "Save", E("store/store.go", "Save(o Order) error")),
   )
 
   private val shop = indexOfTexts(SHOP, GO_SHOP) { GoParser }
@@ -131,14 +151,15 @@ class GoClicksTest {
     val files = GO_SHOP + ("store/store.go" to changed)
     val rows = listOf(
       Click("cmd/main.go", "s := store.New()", "New", E("store/store.go", "func New()", root = "/w/t1", line = 8)),
-      Click("cmd/main.go", "s.Save(o); err", "Save", C(3, "store/store.go")),
+      Click("cmd/main.go", "s.Save(o); err", "Save", E("store/store.go", "func (s *Store) Save", root = "/w/t1")),
+      Click("cmd/more.go", "_ = v.Save", "Save", C(3, "store/store.go")),
       Click("cmd/main.go", "n := helper(store.Max)", "helper", E("cmd/util.go", "func helper(", root = "/w/t1")),
       Click("cache/cache.go", "return c.inner.Save(o)", "Save", E("store/store.go", "func (s *Store) Save", root = "/w/t1")),
       Click("store/files.go", "return open() +", "open", C(2, "store/file_darwin.go")),
     )
     run(listOf(worktree, lib), rows, files)
-    val found = resolve(listOf(worktree, lib), "cmd/main.go", GoParser.parse(files.getValue("cmd/main.go"), "cmd/main.go"),
-                        offsetOf(files.getValue("cmd/main.go"), "s.Save(o); err", "Save"), GoRules, IndexLimits()) as Resolution.Candidates
+    val found = resolve(listOf(worktree, lib), "cmd/more.go", GoParser.parse(files.getValue("cmd/more.go"), "cmd/more.go"),
+                        offsetOf(files.getValue("cmd/more.go"), "_ = v.Save", "Save"), GoRules, IndexLimits()) as Resolution.Candidates
     assertTrue(found.targets.all { it.root == "/w/t1" }, "no candidate is the main checkout's copy")
   }
 }

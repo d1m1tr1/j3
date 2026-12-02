@@ -165,6 +165,8 @@ fun usages(
   val folds = foldsCase(lang, decl.kind)
   val names = HashSet<String>()
   names += decl.name
+  // A CSS module's class is used under its camelCase name too (`styles.cardTitle` for `.card-title`).
+  if (lang == Lang.CSS && decl.kind == SymbolKind.TYPE && j3.code.css.CssRules.cssModule(wanted.relative)) names += cssCamel(decl.name)
   var partial = false
   if (!local && !memberOfType(decl)) partial = !otherNames(seen, lang, names, folds)
   // A Go import is met by its package's own name where that is not the last part of its path: every plain name of the file is asked.
@@ -180,7 +182,7 @@ fun usages(
     val paths = if (local) listOf(wanted.relative) else view.paths().sorted()
     val around = listOf<IndexView>(view) + seen.filter { it !== view }
     for (path in paths) {
-      if (!sameFamily(langOf(path), lang) || vendoredPath(path)) continue
+      if (!(sameFamily(langOf(path), lang) || ((lang == Lang.CSS || lang == Lang.HTML) && langOf(path) in MARKUP_HOLDERS)) || vendoredPath(path)) continue
       val symbols = view.file(path) ?: continue
       val rules = if (symbols.lang in sessions) sessions[symbols.lang] else rulesOf(symbols.lang)?.session().also { sessions[symbols.lang] = it }
       val home = view.root == wanted.root && path == wanted.relative
@@ -205,6 +207,11 @@ fun usages(
  * not. The steps are those of [resolve]: the file's own scopes, the language's rules, and where the rules say
  * nothing, every declaration of that name.
  */
+private fun cssCamel(name: String): String = name.replace(Regex("[-_]([a-z0-9])")) { it.groupValues[1].uppercase() }
+
+/** The languages whose files name a stylesheet's classes and ids (markup, JSX, a CSS module's `styles.name`). */
+private val MARKUP_HOLDERS = setOf(Lang.TS, Lang.JS, Lang.HTML, Lang.CSS)
+
 private fun means(views: List<IndexView>, path: String, symbols: FileSymbols, use: Use, rules: CrossFile?, wanted: Target): Boolean? {
   val decl = wanted.decl
   // Two declarations may stand at one place (a constructor's parameter and the property it makes): the kind and the owner tell them apart.

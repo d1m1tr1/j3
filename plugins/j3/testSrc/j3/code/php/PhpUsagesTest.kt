@@ -83,6 +83,9 @@ class PhpUsagesTest {
     U(multi, "${d}mine->run();", "run", 1, 0),
     U(multi, "A\\build()->run();", "build", 1, 0),
     U(service, "${d}this->repo->save(${d}o);", "save", 1, 1),
+    // N11: members a class's doc comment declares.
+    U("src/Models/Profile.php", "${d}user->touch();", "touch", 1, 0),
+    U("src/Models/Profile.php", "findByEmail(${d}user->email)", "email", 2, 0),
   )
 
   @Test

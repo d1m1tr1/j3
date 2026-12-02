@@ -159,33 +159,48 @@ fun packageEntry(packageJson: String, subpath: String, require: Boolean = false)
     val exports = root["exports"]
     val keyed = exports is Map<*, *> && exports.keys.any { it is String && it.startsWith(".") }
     if (!keyed) return if (subpath == ".") open(condition(exports, 0, order)) else null
-    val map = exports as Map<*, *>
-    if (subpath in map) return open(condition(map[subpath], 0, order))
-    // The pattern with the longest part before its star is the one, of two such the longer pattern; what it gives, or that it is closed, is the answer.
-    var best: Any? = null
-    var bestMiddle = ""
-    var bestPrefix = -1
-    var bestLength = -1
-    var count = 0
-    for ((key, value) in map) {
-      if (key !is String || count++ > PATHS_MAX) continue
-      val star = key.indexOf('*')
-      if (star < 0 || key.indexOf('*', star + 1) >= 0) continue
-      val prefix = key.substring(0, star)
-      val suffix = key.substring(star + 1)
-      if (subpath.length < prefix.length + suffix.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue
-      if (prefix.length < bestPrefix || (prefix.length == bestPrefix && key.length <= bestLength)) continue
-      best = value
-      bestLength = key.length
-      bestMiddle = subpath.substring(prefix.length, subpath.length - suffix.length)
-      bestPrefix = prefix.length
-    }
-    if (bestPrefix < 0) return null
-    return open(condition(best, 0, order))?.replace("*", bestMiddle)
+    return keyedEntry(exports as Map<*, *>, subpath, order)
   }
   if (subpath != ".") return subpath
   val fields = if (require) listOf("types", "typings", "main", "module") else listOf("types", "typings", "module", "main")
   return fields.firstNotNullOfOrNull { root[it] as? String }
+}
+
+/**
+ * What a package's own `imports` give for [specifier] (`#util/x`), as written there: a path in the package
+ * (`./src/x.ts`) or another package's name; null when they map nothing (the compiler's `loadModuleFromImports`).
+ */
+fun packageImport(packageJson: String, specifier: String, require: Boolean = false): String? {
+  val imports = jsonObject(packageJson)?.get("imports") as? Map<*, *> ?: return null
+  return keyedEntry(imports, specifier, if (require) REQUIRE_CONDITIONS else CONDITIONS)
+}
+
+/** The entry of a map keyed by subpaths (`exports`, `imports`) for [subpath]: an exact key, else the pattern of one `*` that fits best. */
+private fun keyedEntry(map: Map<*, *>, subpath: String, order: Set<String>): String? {
+  if (subpath in map) return open(condition(map[subpath], 0, order))
+  // The pattern with the longest part before its star is the one, of two such the longer pattern; what it gives, or that it is closed, is the answer.
+  var best: Any? = null
+  var bestMiddle = ""
+  var bestPrefix = -1
+  var bestLength = -1
+  var count = 0
+  for ((key, value) in map) {
+    // Past the entries read a more fitting one may stand: then nothing is certain.
+    if (count++ > PATHS_MAX) return null
+    if (key !is String) continue
+    val star = key.indexOf('*')
+    if (star < 0 || key.indexOf('*', star + 1) >= 0) continue
+    val prefix = key.substring(0, star)
+    val suffix = key.substring(star + 1)
+    if (subpath.length < prefix.length + suffix.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue
+    if (prefix.length < bestPrefix || (prefix.length == bestPrefix && key.length <= bestLength)) continue
+    best = value
+    bestLength = key.length
+    bestMiddle = subpath.substring(prefix.length, subpath.length - suffix.length)
+    bestPrefix = prefix.length
+  }
+  if (bestPrefix < 0) return null
+  return open(condition(best, 0, order))?.replace("*", bestMiddle)
 }
 
 private fun segmentFits(pattern: String, name: String): Boolean {
@@ -219,9 +234,10 @@ fun workspaceDirs(packageJson: String, folders: List<String>): List<String> {
 private val EXTENSIONS = listOf(".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs")
 private val WRITTEN = mapOf(".js" to listOf(".ts", ".tsx", ".d.ts", ".js", ".jsx"), ".jsx" to listOf(".tsx", ".jsx"), ".mjs" to listOf(".mts", ".d.mts", ".mjs"), ".cjs" to listOf(".cts", ".d.cts", ".cjs"))
 private val SOURCE = listOf(".ts", ".tsx", ".mts", ".cts")
+private val STYLES = listOf(".css", ".scss", ".less")
 
 /** The file a path without or with an extension stands for: itself, its TypeScript twin for a `.js` name, the extensions in their order, then its `index`. */
-private fun probe(path: String, exists: (String) -> Boolean): String? {
+private fun probe(path: String, exists: (String) -> Boolean, read: ((String) -> String?)? = null): String? {
   if (path.isEmpty()) return null
   for ((written, tried) in WRITTEN) {
     if (!path.endsWith(written)) continue
@@ -229,15 +245,27 @@ private fun probe(path: String, exists: (String) -> Boolean): String? {
     for (extension in tried) if (exists(stem + extension)) return stem + extension
   }
   if (SOURCE.any { path.endsWith(it) } && exists(path)) return path
+  // A stylesheet imported for its classes (a CSS module) is itself.
+  if (STYLES.any { path.endsWith(it) } && exists(path)) return path
   for (extension in EXTENSIONS) if (exists(path + extension)) return path + extension
+  // A folder with a `package.json` is the file its `types`, `typings` or `main` names, before its index (the compiler's `loadNodeModuleFromDirectory`).
+  if (read != null) {
+    val manifest = read("$path/package.json")
+    val fields = manifest?.let { jsonObject(it) }
+    // A package.json that cannot be read (half-written) may name another file: its folder is not answered by its index.
+    if (manifest != null && fields == null) return null
+    val entry = listOf("types", "typings", "main").firstNotNullOfOrNull { fields?.get(it) as? String }
+    if (entry != null) joinInside(path, entry)?.let { inside -> probe(inside, exists)?.let { return it } }
+  }
   for (extension in EXTENSIONS) if (exists("$path/index$extension")) return "$path/index$extension"
   return null
 }
 
 /** The file of [subpath] of the package in [folder], through its `package.json` when [read] gives one. */
-private fun inPackage(folder: String, subpath: String, exists: (String) -> Boolean, read: (String) -> String?, require: Boolean): String? {
-  val text = read("$folder/package.json")
+private fun inPackage(folder: String, subpath: String, exists: (String) -> Boolean, read: (String) -> String?, require: Boolean, manifest: String? = read("$folder/package.json")): String? {
+  val text = manifest
   if (text != null) {
+    if (jsonObject(text) == null) return null
     val entry = packageEntry(text, subpath, require)
     if (entry != null) joinInside(folder, entry)?.let { inside -> probe(inside, exists)?.let { return it } }
     if (jsonObject(text)?.containsKey("exports") == true) return null
@@ -265,7 +293,24 @@ fun moduleFile(
   if (specifier.isEmpty() || specifier.length > 500 || specifier.startsWith("/") || specifier.indexOf('\\') >= 0) return null
   val folder = folderOf(from)
   if (specifier == "." || specifier == ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
-    return joinInside(folder, specifier)?.let { probe(it, exists) }
+    return joinInside(folder, specifier)?.let { probe(it, exists, read) }
+  }
+  if (specifier.startsWith("#")) {
+    // A package's own `imports`: those of the nearest `package.json` above the file, whether or not it has any.
+    var above = folder
+    while (true) {
+      val text = read(if (above.isEmpty()) "package.json" else "$above/package.json")
+      if (text != null) {
+        val entry = packageImport(text, specifier, require) ?: return null
+        if (entry.startsWith("./")) return joinInside(above, entry)?.let { probe(it, exists, read) }
+        // Another package's name, as Node allows; never another `#` name or a path out of the package.
+        if (entry.startsWith("#") || entry.startsWith("/") || entry.startsWith(".")) return null
+        // Looked for from the package that maps it, not from the file that imports it.
+        return moduleFile(if (above.isEmpty()) "package.json" else "$above/package.json", entry, config, packages, exists, read, require)
+      }
+      if (above.isEmpty()) return null
+      above = folderOf(above)
+    }
   }
   if (specifier.split('/').any { it == ".." || it == "." }) return null
   if (config != null) {
@@ -290,9 +335,9 @@ fun moduleFile(
       bestPrefix = prefix.length
       middle = specifier.substring(prefix.length, specifier.length - suffix.length)
     }
-    if (best != null) for (target in best) joinInside("", target.replace("*", middle))?.let { inside -> probe(inside, exists)?.let { return it } }
+    if (best != null) for (target in best) joinInside("", target.replace("*", middle))?.let { inside -> probe(inside, exists, read)?.let { return it } }
     val base = config.baseUrl
-    if (base != null) joinInside(base, specifier)?.let { inside -> probe(inside, exists)?.let { return it } }
+    if (base != null) joinInside(base, specifier)?.let { inside -> probe(inside, exists, read)?.let { return it } }
   }
   val parts = specifier.split('/')
   val nameParts = if (specifier.startsWith("@")) 2 else 1
@@ -304,7 +349,12 @@ fun moduleFile(
   var above = folder
   while (true) {
     val home = if (above.isEmpty()) "node_modules/$name" else "$above/node_modules/$name"
-    if (exists("$home/package.json")) inPackage(home, subpath, exists, read, require)?.let { return it }
+    if (exists("$home/package.json")) {
+      // Read once: a half-written package.json of the nearer package hides the outer ones, nothing is certain there.
+      val manifest = read("$home/package.json")
+      if (manifest != null && jsonObject(manifest) == null) return null
+      inPackage(home, subpath, exists, read, require, manifest)?.let { return it }
+    }
     else if (subpath != ".") probe("$home/${subpath.substring(2)}", exists)?.let { return it }
     else probe(home, exists)?.let { return it }
     if (above.isEmpty()) return null

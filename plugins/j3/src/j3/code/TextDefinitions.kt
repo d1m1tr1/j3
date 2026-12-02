@@ -38,6 +38,9 @@ fun definitionPatterns(word: String, fileName: String): List<Regex> {
     )
     Lang.RUST -> listOf(after("fn|struct|enum|trait|type|mod|const|static|union"), raw("""${NO_NAME_BEFORE}let\s+(?:mut\s+)?NAME"""), after("macro_rules!"))
     Lang.SWIFT -> listOf(after("func|class|struct|enum|protocol|extension|typealias|actor|let|var|case"))
+    // A class or id in a selector before its brace, a variable given a value, a keyframes or mixin name.
+    Lang.CSS -> listOf(raw("""[.#%]NAME(?![\w-])[^;{}]*\{"""), raw("""(?:--|\${'$'}|@)NAME\s*:"""), after("@keyframes|@mixin"))
+    Lang.HTML -> emptyList()
     null -> listOf(
       after("function|def|fn|func|fun|class|interface|struct|enum|trait|type|module|sub"),
       raw("""$NO_NAME_BEFORE(?:const|let|var|val)\s+NAME\s*(?::[^=]+)?=(?!=)"""),

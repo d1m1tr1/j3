@@ -51,6 +51,9 @@ internal const val SWIFT_EXTENDED = "self@extension"
 /** The alias of an import written `@testable import`. */
 internal const val SWIFT_TESTABLE = "testable"
 
+/** The start of a value's type that is the element of the sequence a chain of names gives (`for x in notes`): `in:notes`. */
+internal const val SWIFT_ELEMENT = "in:"
+
 /** The marks before the labels of a declaration: it stands under a build condition; it overrides what its type inherits; it stands in an extension that holds under a condition only (`where`); it stands in a protocol's own body. */
 internal const val SWIFT_CONDITIONAL = '#'
 internal const val SWIFT_OVERRIDE = '^'
@@ -167,6 +170,10 @@ private class SwiftFile(private val text: String) {
   private val stmtEnd = IntArray(n + 1)
   private var broken = lexed.open
   private val lines = Lines(text)
+  private val headings = ArrayList<Decl>()
+
+  /** The type parameters whose bound written in `<…>` is no one named type, by their offset. */
+  private val unboundable = HashSet<Int>()
   private val decls = ArrayList<Decl>()
   private val imports = ArrayList<Import>()
 
@@ -212,7 +219,7 @@ private class SwiftFile(private val text: String) {
   fun parse(): FileSymbols {
     match()
     walk()
-    return FileSymbols(Lang.SWIFT, null, decls, uses(), imports, broken)
+    return FileSymbols(Lang.SWIFT, null, decls, uses(), imports, broken, headings)
   }
 
   /**
@@ -347,6 +354,21 @@ private class SwiftFile(private val text: String) {
   /** The named type that starts at [from], without what it is made generic by, with a `?` after it where it is stated optional: `Store`, `Outer.Inner`, `Note?`; null for any other type. */
   private fun typeName(from: Int): String? {
     val j = typeStart(from)
+    // An array of a named type, `[Note]`: what a `for … in` over it gives each name (a dictionary `[K: V]` is none).
+    if (p(j, '[') && closed[j]) {
+      // One level only: an array of arrays is not followed, and brackets nested ever deeper are not walked.
+      if (p(typeStart(j + 1), '[')) return null
+      val element = typeName(j + 1)
+      if (element == null || typeNameEnd != end[j]) return null
+      var k = end[j] + 1
+      val out = StringBuilder("[").append(element).append(']')
+      if (p(k, '?') && adjacent(k)) {
+        out.append('?')
+        k++
+      }
+      typeNameEnd = k
+      return out.toString()
+    }
     if (!(name(j) || kw(j, "Self"))) return null
     val out = StringBuilder(w(j))
     var k = j + 1
@@ -706,12 +728,54 @@ private class SwiftFile(private val text: String) {
       }
       else if (p(k, ',') && depth == 0) first = true
       else if (first && depth == 0 && name(k) && !(kw(k, "each") && ident(k + 1))) {
-        declare(k, SymbolKind.TYPE, null, scope, if (p(k + 1, ':')) statedType(k + 2) else null)
+        val bound = if (p(k + 1, ':')) statedType(k + 2) else null
+        // A bound written but not one named type (`A & B`): no `where` may make it one.
+        if (p(k + 1, ':') && bound == null) unboundable += t[k].start
+        declare(k, SymbolKind.TYPE, null, scope, bound)
         first = false
       }
       k++
     }
     return close + 1
+  }
+
+  /**
+   * The bounds a `where` between [from] and [stop] puts on the type parameters declared over [scope]
+   * (`where T: Store, U == V`): `T: Store` gives T the type Store where its own `<…>` gave it none.
+   */
+  private fun whereBounds(from: Int, stop: Int, own: Int) {
+    if (own >= decls.size) return
+    // A parameter bound twice (`<T: A> where T: B`, `where T: A, T: B`) has no one bound that answers: none is kept.
+    val twice = HashSet<Int>()
+    val bound = HashSet<Int>()
+    var m = from
+    while (m < stop && !kw(m, "where")) m = if (opener(m)) after(m) else m + 1
+    if (m >= stop) return
+    var k = m + 1
+    var first = true
+    var steps = 0
+    while (k < stop && steps++ < HEAD_MAX) {
+      if (p(k, ',')) first = true
+      else if (first && name(k) && p(k + 1, ':')) {
+        val named = w(k)
+        var index = -1
+        for (d in own until decls.size) if (decls[d].name == named && decls[d].kind == SymbolKind.TYPE) index = d
+        if (index >= 0 && index !in twice) {
+          val stated = statedType(k + 2)
+          if (decls[index].type != null || index in bound || stated == null || decls[index].start in unboundable) {
+            twice += index
+            decls[index] = decls[index].copy(type = null)
+          }
+          else {
+            bound += index
+            decls[index] = decls[index].copy(type = stated)
+          }
+        }
+        first = false
+      }
+      else first = false
+      k = if (p(k, '<')) angleClose(k).let { if (it > k) it + 1 else k + 1 } else if (opener(k)) after(k) else k + 1
+    }
   }
 
   private fun typeDecl(i: Int) {
@@ -745,6 +809,8 @@ private class SwiftFile(private val text: String) {
     val public = access(i) > 0
     val local = top != null && top.kind != TYPE_BODY
     val scope = if (local && top != null) t[j].start..maxOf(t[j].start, blockEnd() ?: bodyEnd) else null
+    // An extension of the file's level heads the structure where it stands, as the type it extends is written (openidea's outline has it).
+    if (extension && top == null) headings += Decl(path, SymbolKind.IMPORT, null, t[j].start, lines.lineOf(t[j].start), null, false, headOf(t[j].start), "extension")
     if (!extension) {
       val owner = if (top != null && top.kind == TYPE_BODY) top.owner else null
       declare(j, if (kw(i, "protocol")) SymbolKind.INTERFACE else SymbolKind.TYPE, owner, scope, null, public)
@@ -880,7 +946,11 @@ private class SwiftFile(private val text: String) {
     val start = t[i].start
     val scopeEnd = if (body >= 0) endOffset(body) else if (m in 1..n) t[m - 1].end else text.length
     val scope = start..maxOf(start, scopeEnd)
-    if (generics >= 0) typeParameters(generics, scope)
+    if (generics >= 0) {
+      val own = decls.size
+      typeParameters(generics, scope)
+      whereBounds(k, if (body >= 0) body else m, own)
+    }
     val labels = StringBuilder()
     parameters(params, scope, labels)
     val said = labels.toString().trimEnd()
@@ -1100,9 +1170,16 @@ private class SwiftFile(private val text: String) {
     val scope = scopeBetween(t[if (where >= 0) where else body].start, endOffset(body))
     when {
       kw(i + 1, "case") -> pattern(i + 2, inAt, false, scope)
-      name(i + 1) && (inAt == i + 2 || p(i + 2, ':')) -> bind(i + 1, scope, if (p(i + 2, ':')) statedType(i + 3) else null)
+      name(i + 1) && (inAt == i + 2 || p(i + 2, ':')) -> bind(i + 1, scope, if (p(i + 2, ':')) statedType(i + 3) else forElement(inAt + 1, if (where >= 0) where else body))
       else -> pattern(i + 1, inAt, true, scope)
     }
+  }
+
+  /** What a `for` over a chain of plain names that ends at [stop] gives each name: `in:` and the chain, for the rules to follow; null for any other sequence. */
+  private fun forElement(from: Int, stop: Int): String? {
+    val (chain, e) = chainFrom(from) ?: return null
+    if (e != stop || '(' in chain || '?' in chain || '!' in chain) return null
+    return SWIFT_ELEMENT + chain
   }
 
   private fun switchHead(i: Int) {

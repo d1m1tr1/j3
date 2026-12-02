@@ -6,10 +6,14 @@ import j3.code.Import
 import j3.code.Lang
 import j3.code.LanguageParser
 import j3.code.Lines
+import j3.code.MARKUP_USE
 import j3.code.SymbolKind
 import j3.code.Tok
 import j3.code.TokKind
 import j3.code.Use
+import j3.code.css.codeClose
+import j3.code.css.expressionClasses
+import j3.code.css.markupWords
 import j3.code.langOf
 
 /**
@@ -51,6 +55,9 @@ internal fun tsParse(text: String, fileName: String): FileSymbols {
 }
 
 /** The alias of the [Import] that says what a file exports, and of the one that passes on all of another module. */
+/** How far a JSX attribute's expression is read for the class names it writes. */
+private const val EXPRESSION_MAX = 10_000
+
 internal const val TS_EXPORT = "export"
 internal const val TS_EXPORT_ALL = "export*"
 
@@ -1124,7 +1131,9 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
         stated = true
         j = typeEnd(j + 1, n)
       }
-      var kind = SymbolKind.VARIABLE
+      // A `const` of the file's level is a constant; a `let`, a `var` and a local `const` are variables.
+      val fileConstant = if (constant && scopes.isEmpty() && !header) SymbolKind.CONSTANT else SymbolKind.VARIABLE
+      var kind = fileConstant
       var value = -1
       var brought = false
       var read = false
@@ -1182,7 +1191,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
           val start = t[k].start
           val one = if (k == single) type else null
           if (header && !function) declare(k, kind, null, start..maxOf(start, headerEnd), one)
-          else declareHere(k, if (k == single) kind else SymbolKind.VARIABLE, one, exports, hoisted = function, ofFunction = function)
+          else declareHere(k, if (k == single) kind else fileConstant, one, exports, hoisted = function, ofFunction = function)
           if (read && !constant && k == single) inferred.getOrPut(w(k)) { ArrayList(1) } += decls.size - 1
         }
       }
@@ -1391,9 +1400,35 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
 
   private fun uses(): List<Use> {
     val out = ArrayList<Use>()
+    var markup = false
     for (i in 0 until n) {
       val tok = t[i]
       if (tok.kind != TokKind.IDENT) continue
+      // A JSX attribute `className="card active"`, `class="…"`, `id="main"`: the stylesheet's classes and id it names.
+      if ((m[i] == MARK_IN_TAG || m[i] == MARK_ATTR) && i + 2 < n && t[i + 1].kind == TokKind.PUNCT && text[t[i + 1].start] == '=' && t[i + 2].kind == TokKind.STRING) {
+        val attribute = w(i)
+        val role = when (attribute) {
+          "className", "class" -> SymbolKind.TYPE
+          "id" -> SymbolKind.CONSTANT
+          else -> null
+        }
+        val value = t[i + 2]
+        if (role != null && value.end - value.start >= 2) {
+          markupWords(text, value.start + 1, value.end - 1, role, out, templates = false)
+          markup = true
+        }
+      }
+      // `className={cx('a', { b: on })}`, `` className={`card ${x}`} ``: the plain names the expression writes.
+      if ((m[i] == MARK_IN_TAG || m[i] == MARK_ATTR) && (w(i) == "className" || w(i) == "class") && i + 2 < n &&
+          t[i + 1].kind == TokKind.PUNCT && text[t[i + 1].start] == '=' && t[i + 2].kind == TokKind.PUNCT && text[t[i + 2].start] == '{') {
+        val open = t[i + 2].start
+        // An expression cut off by the cap or never closed names nothing.
+        val close = codeClose(text, open, minOf(text.length, open + EXPRESSION_MAX))
+        if (close >= 0) {
+          expressionClasses(text, open + 1, close, out)
+          markup = true
+        }
+      }
       val override = overrides[i]
       if (override != null) {
         out += override
@@ -1433,6 +1468,12 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       }
       if (kw(i - 1, "break") || kw(i - 1, "continue")) continue
       out += Use(word, tok.start, null, false)
+    }
+    if (markup) {
+      out.sortBy { it.start }
+      // A class map's key (`{ active: on }`) read as markup is no name of the code at that place.
+      val classes = out.filter { it.labels == MARKUP_USE }.mapTo(HashSet()) { it.start }
+      out.removeAll { it.labels != MARKUP_USE && it.start in classes }
     }
     return out
   }

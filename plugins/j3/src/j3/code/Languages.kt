@@ -1,5 +1,8 @@
 package j3.code
 
+import j3.code.css.CssParser
+import j3.code.css.CssRules
+import j3.code.css.MarkupParser
 import j3.code.go.GoParser
 import j3.code.go.GoRules
 import j3.code.php.PhpParser
@@ -18,6 +21,8 @@ fun parserFor(fileName: String): LanguageParser? = when (langOf(fileName)) {
   Lang.TS, Lang.JS -> TsParser
   Lang.SWIFT -> SwiftParser
   Lang.RUST -> RustParser
+  Lang.CSS -> CssParser
+  Lang.HTML -> MarkupParser
   else -> null
 }
 
@@ -28,11 +33,12 @@ fun rulesFor(lang: Lang): CrossFile? = when (lang) {
   Lang.TS, Lang.JS -> TsRules
   Lang.SWIFT -> SwiftRules
   Lang.RUST -> RustRules
+  Lang.CSS, Lang.HTML -> CssRules
   else -> null
 }
 
 /** The languages j3 indexes itself, in the order the status shows them. */
-val INDEXED_LANGUAGES: List<Lang> = listOf(Lang.GO, Lang.PHP, Lang.TS, Lang.JS, Lang.SWIFT, Lang.RUST)
+val INDEXED_LANGUAGES: List<Lang> = listOf(Lang.GO, Lang.PHP, Lang.TS, Lang.JS, Lang.SWIFT, Lang.RUST, Lang.CSS, Lang.HTML)
 
 /** A language's name as it is shown. */
 fun langName(lang: Lang): String = when (lang) {
@@ -45,6 +51,8 @@ fun langName(lang: Lang): String = when (lang) {
   Lang.PYTHON -> "Python"
   Lang.RUST -> "Rust"
   Lang.SWIFT -> "Swift"
+  Lang.CSS -> "CSS"
+  Lang.HTML -> "HTML"
 }
 
 /** A count as it is shown: `4,210`. */

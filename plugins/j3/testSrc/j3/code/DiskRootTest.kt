@@ -38,6 +38,21 @@ class DiskRootTest {
   }
 
   @Test
+  fun `a file empty for a moment keeps its names for a while, as a broken one does`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    val go: (String) -> LanguageParser? = { if (langOf(it) == Lang.GO) j3.code.go.GoParser else null }
+    write(root, "a.go", "package a\n\nfunc A() {}\n", 1_000)
+    val first = refreshDisk(root, null, go, limits, now = 10_000)
+    assertEquals(1, first.index.named("A").size)
+    write(root, "a.go", "", 2_000)
+    val emptied = refreshDisk(root, first, go, limits, now = 20_000)
+    assertEquals(1, emptied.index.named("A").size, "an agent's file truncated before it is written again")
+    write(root, "a.go", "", 3_000)
+    val later = refreshDisk(root, emptied, go, limits, now = 80_000)
+    assertEquals(0, later.index.named("A").size, "still empty a minute later: the names are gone")
+  }
+
+  @Test
   fun `a file changed after the build is parsed again, an unchanged one is not`(@TempDir dir: Path) {
     val root = Files.createDirectories(dir.resolve("repo"))
     write(root, "a.go", "def A\n", 1_000)
@@ -306,7 +321,8 @@ class DiskRootTest {
   @Test
   fun `speed of a refresh from the disk`(@TempDir dir: Path) {
     val root = Files.createDirectories(dir.resolve("repo"))
-    val samples = j3.code.go.GO_SHOP.filterKeys { it.endsWith(".go") }.values.map { it.replace("Save", "SaveNAME").replace("helper", "helperNAME") }
+    // A sample that is a generated file would make every file that starts with it be skipped.
+    val samples = j3.code.go.GO_SHOP.filterKeys { it.endsWith(".go") }.values.filter { !generatedByHead(it) }.map { it.replace("Save", "SaveNAME").replace("helper", "helperNAME") }
     val count = 1_500
     var bytes = 0L
     for (i in 0 until count) {

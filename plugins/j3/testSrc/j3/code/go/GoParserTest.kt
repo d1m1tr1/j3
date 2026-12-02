@@ -132,7 +132,12 @@ class GoParserTest {
     assertEquals("Store", file.one("local").type)
     assertEquals("Store", file.one("s").type)
     assertEquals("pkg.Point", file.one("p").type)
-    assertNull(file.one("x").type)
+    assertEquals("()${text.indexOf("load()")}:load#0", file.one("x").type, "a call's first result, for the rules to work out")
+    assertEquals("()${text.lastIndexOf("load()")}:load#0", file.one("y").type)
+    assertEquals("range:${text.indexOf("in {")}:in#1", file.one("item").type)
+    val switched = text.indexOf("_ = kind")
+    assertTrue(file.one("kind").type!!.startsWith("case:") && "=int;" in file.one("kind").type!!, "found ${file.one("kind").type}")
+    assertTrue(switched > 0)
     val a = file.one("a")
     assertTrue(text.indexOf("return a + x") in a.scope!!)
     assertFalse(text.indexOf("s := &Store") in a.scope!!)
@@ -216,6 +221,23 @@ class GoParserTest {
       }
     }
     return stack.isNotEmpty()
+  }
+
+  @Test
+  fun `results, slices and maps are written for the rules`() {
+    val text = "package a\n\nfunc Open(name string) (*Store, error) { return nil, nil }\n\nfunc New() *Store { return nil }\n\n" +
+               "func Pair() (a, b int) { return }\n\nfunc Many() map[string]*pkg.Order { return nil }\n\nfunc none() {}\n\n" +
+               "type S struct {\n\tItems []Item\n\tGrid [4]*Cell\n\tByID map[int]Item\n}\n\nfunc v(xs ...Item) {}\n"
+    val file = parse(text)
+    assertEquals("Store,error", file.one("Open").type)
+    assertEquals("Store", file.one("New").type)
+    assertEquals("int,int", file.one("Pair").type)
+    assertEquals("map[string]pkg.Order", file.one("Many").type)
+    assertNull(file.one("none").type)
+    assertEquals("[]Item", file.one("Items").type)
+    assertEquals("[]Cell", file.one("Grid").type)
+    assertEquals("map[int]Item", file.one("ByID").type)
+    assertEquals("[]Item", file.one("xs").type)
   }
 
   @Test

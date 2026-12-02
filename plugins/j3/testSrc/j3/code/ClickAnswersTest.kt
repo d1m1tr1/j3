@@ -34,7 +34,7 @@ class ClickAnswersTest {
 
   @Test
   fun `why there is a list - by name, build variants, several declarations`() {
-    val byName = go("cmd/main.go", "s.Save(o); err", "Save") as Resolution.Candidates
+    val byName = go("cmd/more.go", "_ = v.Save", "Save") as Resolution.Candidates
     assertEquals(ListReason.BY_NAME, listReason(byName))
     assertEquals("By name: Save · 3", listTitle(byName))
     assertEquals("found by name: the type is not known here", listFooter(byName))
