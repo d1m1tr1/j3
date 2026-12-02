@@ -123,4 +123,33 @@ class AgentShapesTest {
       assertEquals(2, f.errors().size)
     }
   }
+
+  @Test
+  fun `P15D - Authentication required on a message shows the sign-in notice, and j3 sends nothing more`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, ReplayShape.AUTH_REQUIRED)
+      f.session.send("count")
+      val notice = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().single { it.isError }
+      assertEquals(j3.agents.SIGN_IN_NEEDED to true, notice.text to notice.signIn)
+      assertFalse(f.store.get(f.id)?.state == ThreadState.WORKING)
+    }
+  }
+
+  @Test
+  fun `P15D - Authentication required when the session is made shows the same notice`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, ReplayShape.AUTH_REQUIRED_AT_START)
+      f.session.send("count")
+      val notice = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().single { it.isError }
+      assertEquals(j3.agents.SIGN_IN_NEEDED to true, notice.text to notice.signIn)
+    }
+  }
+
+  @Test
+  fun `P15D - only the code -32000 asks for a sign-in, also when it is the cause`() {
+    assertTrue(j3.agents.needsSignIn(com.agentclientprotocol.protocol.JsonRpcException(-32000, "Authentication required")))
+    assertTrue(j3.agents.needsSignIn(RuntimeException("wrapped", com.agentclientprotocol.protocol.JsonRpcException(-32000, "x"))))
+    assertFalse(j3.agents.needsSignIn(com.agentclientprotocol.protocol.JsonRpcException(-32603, "Authentication required")))
+    assertFalse(j3.agents.needsSignIn(RuntimeException("Authentication required")))
+  }
 }

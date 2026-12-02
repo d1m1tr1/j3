@@ -7053,6 +7053,7 @@ internal class DevCommands : ProjectActivity {
         "changes-header" -> p15ChangesHeader(project)
         "agy-fake" -> p15AgyFake()
         "agent-update" -> p15AgentUpdate(project, ::rememberDevThread)
+        "sign-in-notice" -> p15SignInNotice(project)
         else -> "no such command"
       }
     }
@@ -7095,6 +7096,24 @@ internal class DevCommands : ProjectActivity {
     }
     frame(project, "p15-changes-header", quiet = true, logs = false)
     return line
+  }
+
+  /**
+   * `p15 sign-in-notice` (item 4): an Antigravity thread of the dev home whose agent answered "Authentication
+   * required": the notice the turn ends with is put in its log as the session puts it, and the tab is drawn to
+   * `dev-tab-p15-sign-in-notice.png`. No agent is started and nothing is pressed.
+   */
+  private suspend fun p15SignInNotice(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(J3Paths.home().toString(), "antigravity", null, "Sign-in asked") }
+    rememberDevThread(thread.id)
+    val notice = j3.threads.TranscriptReducer(1).apply(j3.agents.AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true))
+    sessions.store.append(thread.id, TranscriptItem.UserMessage("t1-user", "Read the README and say what this project is."))
+    if (notice != null) sessions.store.append(thread.id, notice)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(2500)
+    frameTab(project, "p15-sign-in-notice", say = false)
+    return "notice=[${(notice as? TranscriptItem.Notice)?.let { "${it.text} signIn=${it.signIn}" }}] offered=${j3.settings.SignInTerminal.offered("antigravity")} picture=dev-tab-p15-sign-in-notice.png"
   }
 
   /**

@@ -299,6 +299,15 @@ class ChatViewModel(
    * folder the card names, which must lie in the thread's folder as every terminal's. Only a press of the user
    * comes here. While the command runs a second press does nothing. What the command prints is never logged.
    */
+  /** Whether the thread's agent has a sign-in j3 can open in a terminal ([j3.settings.SignInTerminal]). */
+  fun canSignIn(): Boolean = store.get(threadId)?.agentId?.let { j3.settings.SignInTerminal.offered(it) } == true
+
+  /** Opens the agent's own sign-in in a terminal, as Settings › Agents does. j3 reads nothing from it. On the UI thread. */
+  fun signIn() {
+    val agentId = store.get(threadId)?.agentId ?: return
+    if (j3.settings.SignInTerminal.offered(agentId)) j3.settings.SignInTerminal.open(null, null, agentId, agentName)
+  }
+
   fun runYourself(key: String): Job = scope.launch(Dispatchers.IO) {
     val terminal = runTerminal ?: return@launch
     val item = runItem(key) ?: return@launch

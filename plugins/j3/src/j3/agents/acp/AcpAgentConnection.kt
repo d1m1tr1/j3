@@ -513,7 +513,8 @@ class AcpAgentConnection(
       throw e
     }
     catch (e: Throwable) {
-      send(AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
+      // The agent asks for a sign-in: the thread offers one. The agent's own words are not shown for it.
+      send(if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
     }
     finally {
       turn = null

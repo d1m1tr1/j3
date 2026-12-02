@@ -2928,7 +2928,8 @@ class ThreadSession(
     catch (e: Throwable) {
       ending.note(thread.workDir, fresh.ended)
       fresh.close()
-      reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
+      val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: "The agent could not be started.")
+      reducer.apply(failed)?.let { store.append(threadId, it) }
       return null
     }
   }

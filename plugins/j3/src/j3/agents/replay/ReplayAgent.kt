@@ -82,7 +82,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * decoded by the same [AcpAgentConnection] that talks to real agents.
  */
 /** A shape an agent can have, which Replay then plays: what such an agent does not offer, or how it fails. */
-enum class ReplayShape { NO_MODES, NO_MODELS, NO_USAGE, NO_RESUME, UNKNOWN_OPTION_KIND, EXIT_DURING_INITIALIZE }
+enum class ReplayShape { NO_MODES, NO_MODELS, NO_USAGE, NO_RESUME, UNKNOWN_OPTION_KIND, EXIT_DURING_INITIALIZE, AUTH_REQUIRED, AUTH_REQUIRED_AT_START }
 
 object ReplayAgent {
   /** Sessions this agent still "remembers": session id to the number of prompts it has seen. Lives as long as the app. */
@@ -162,6 +162,7 @@ private class ReplaySupport(private val modelsAsConfigOption: Boolean, private v
                                                                                                                                         sessionCapabilities = if (shape == ReplayShape.NO_RESUME) SessionCapabilities() else SessionCapabilities(resume = SessionResumeCapabilities())))
 
   override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession {
+    if (shape == ReplayShape.AUTH_REQUIRED_AT_START) throw com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required")
     val id = "replay-" + UUID.randomUUID()
     ReplayAgent.remembered[id] = AtomicInteger()
     return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd, shape).also { sessions[id] = it }
@@ -284,6 +285,8 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   }
 
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
+    // As Antigravity answers a message before its user signed in.
+    if (shape == ReplayShape.AUTH_REQUIRED) throw com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required")
     cancelled = false
     val heard = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
     // A conversation handed over by j3 comes before the message itself: the message is what picks the scenario.
