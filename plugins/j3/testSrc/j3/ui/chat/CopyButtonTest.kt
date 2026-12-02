@@ -25,14 +25,26 @@ class CopyButtonTest {
   @Test
   fun `Codex on 45bcd8a335 - Enter or Space copies once per press, however long it is held`() {
     val keys = CopyKeys()
-    assertEquals(true, keys.key(down = true, activates = true))
+    assertEquals(true, keys.key(down = true, key = "space"))
     // The key held: the system repeats its press, nothing more is copied.
-    assertEquals(false, keys.key(down = true, activates = true))
-    assertEquals(false, keys.key(down = true, activates = true))
-    assertEquals(false, keys.key(down = false, activates = true))
-    assertEquals(true, keys.key(down = true, activates = true))
-    // Another key copies nothing, and does not let a held one copy again.
-    assertEquals(false, keys.key(down = true, activates = false))
-    assertEquals(false, keys.key(down = true, activates = true))
+    assertEquals(false, keys.key(down = true, key = "space"))
+    assertEquals(false, keys.key(down = false, key = "space"))
+    assertEquals(true, keys.key(down = true, key = "space"))
+    // Another key copies nothing.
+    assertEquals(false, keys.key(down = true, key = null))
+    assertEquals(false, keys.key(down = true, key = "space"))
+  }
+
+  @Test
+  fun `Codex on 1baaa8ce6e - each key is held on its own, and focus that leaves lets every key go`() {
+    val keys = CopyKeys()
+    assertEquals(true, keys.key(down = true, key = "space"))
+    assertEquals(true, keys.key(down = true, key = "enter"))
+    assertEquals(false, keys.key(down = false, key = "enter"))
+    // Space is still held: its repeat copies nothing.
+    assertEquals(false, keys.key(down = true, key = "space"))
+    // Focus leaves while Space is held and it is let go elsewhere: back on the button, Space copies.
+    keys.letGo()
+    assertEquals(true, keys.key(down = true, key = "space"))
   }
 }

@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -76,21 +78,24 @@ fun copyLook(hovered: Boolean, focused: Boolean, copiedAt: Long?, now: Long, lab
   }
 }
 
-/** The keys of the button: Enter or Space copies on its press, once however long it is held; it copies again after it is let go. */
+/**
+ * The keys of the button: Enter or Space copies on its press, once however long it is held; it copies again after it
+ * is let go. Each key is held on its own; focus that leaves lets them all go ([letGo]).
+ */
 class CopyKeys {
-  private var held = false
+  private val held = HashSet<String>()
 
-  /** Whether this key event copies: [down] or up, and whether its key is Enter or Space ([activates]). */
-  fun key(down: Boolean, activates: Boolean): Boolean {
-    if (!activates) return false
+  /** Whether this key event copies: [down] or up, of the activating [key] (`enter`, `space`), null for any other key. */
+  fun key(down: Boolean, key: String?): Boolean {
+    if (key == null) return false
     if (!down) {
-      held = false
+      held.remove(key)
       return false
     }
-    if (held) return false
-    held = true
-    return true
+    return held.add(key)
   }
+
+  fun letGo() = held.clear()
 }
 
 /** The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard. A second press while it says Copied copies again and starts the 1.5 s anew. */
@@ -110,8 +115,11 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
     copiedAt = null
     now = System.currentTimeMillis()
   }
+  // The text as it is at the press: a code block that grows is copied whole.
+  val current by androidx.compose.runtime.rememberUpdatedState(text)
+  val focus = remember { androidx.compose.ui.focus.FocusRequester() }
   fun copy() {
-    copyToClipboard(text())
+    copyToClipboard(current())
     copiedAt = System.currentTimeMillis()
     now = copiedAt!!
   }
@@ -137,7 +145,7 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
         .then(if (look.ring) Modifier.border(1.dp, colors.outlines.focused, shape) else Modifier)
         .pointerHoverIcon(PointerIcon.Hand)
         .hoverable(source)
-        .semantics {
+        .semantics(mergeDescendants = true) {
           role = Role.Button
           liveRegion = LiveRegionMode.Polite
           stateDescription = look.label
@@ -145,12 +153,19 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
         }
         // One focus stop and one key handler: Enter or Space copies once per press. The pointer's press is a tap.
         .onKeyEvent { event ->
-          val activates = event.key == Key.Enter || event.key == Key.Spacebar || event.key == Key.NumPadEnter
-          if (activates && keys.key(event.type == KeyEventType.KeyDown, activates)) copy()
-          activates
+          val key = when (event.key) {
+            Key.Enter, Key.NumPadEnter -> "enter"
+            Key.Spacebar -> "space"
+            else -> null
+          }
+          if (keys.key(event.type == KeyEventType.KeyDown, key)) copy()
+          key != null
         }
+        .focusRequester(focus)
+        .onFocusChanged { if (!it.isFocused) keys.letGo() }
         .focusable(interactionSource = source)
-        .pointerInput(Unit) { detectTapGestures(onTap = { copy() }) }
+        // A click takes the keyboard too: Space then copies this button, not the one focused before.
+        .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); copy() }) }
         .padding(horizontal = 7.dp, vertical = 1.dp),
       horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
