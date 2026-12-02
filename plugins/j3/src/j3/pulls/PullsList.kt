@@ -150,6 +150,8 @@ fun threadPullsAfter(branchThreads: Map<String, String>, stored: Map<String, Pul
   val out = HashMap<String, PullRef?>()
   for (id in branchThreads.values) {
     val was = stored[id]
+    // Stored after the list was asked (by a run that made it): newer than what the list says, and left as it is.
+    if (was != null && was.readAt > now) continue
     val now0 = found[id] ?: if (was?.state == PullState.OPEN) null else was
     if (now0 != was) out[id] = now0
   }

@@ -104,7 +104,8 @@ class PullsService(@Suppress("unused") private val project: Project, private val
           val pulls = parsePulls(result.output, view.slug).orEmpty()
           val branches = branchThreads()
           val stored = branches.values.associateWith { store.get(it)?.pull }
-          for ((id, ref) in threadPullsAfter(branches, stored, pulls, at)) try { store.setPull(id, ref) } catch (_: Exception) {}
+          // Each written only over the very one read here: one a run stored since is newer than this list and stays.
+          for ((id, ref) in threadPullsAfter(branches, stored, pulls, at)) try { store.setPullIf(id, expected = stored[id], pull = ref) } catch (_: Exception) {}
         }
         // Still what the window is on: an answer for a project or a choice that was left is kept, not shown.
         synchronized(shownLock) { if (wanted == ask) put(view) }

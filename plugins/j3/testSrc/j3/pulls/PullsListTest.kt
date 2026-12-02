@@ -131,4 +131,12 @@ class PullsListTest {
     // t1 was open and is in the list no more: merged or closed, not known which; t2 keeps what was read of it; t4 is read anew.
     assertEquals(mapOf("t1" to null, "t4" to PullRef(44, PullState.OPEN, false, "https://github.com/$slug/pull/44", now)), after)
   }
+
+  @Test
+  fun `follow-up 1 - a pull request stored after the list was asked is newer than the list, and the refresh leaves it`() {
+    // t1's was stored by a run after the list was asked (read at `now`): not in the list yet, and not to be cleared.
+    val stored = mapOf("t1" to PullRef(46, PullState.OPEN, false, "u46", now + 5), "t2" to PullRef(45, PullState.OPEN, false, "u45", now - 60_000))
+    val after = threadPullsAfter(mapOf("j3/new" to "t1", "j3/old" to "t2"), stored, emptyList(), now)
+    assertEquals(mapOf("t2" to null), after)
+  }
 }
