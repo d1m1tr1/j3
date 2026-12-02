@@ -2510,30 +2510,35 @@ internal class DevCommands : ProjectActivity {
       val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
       if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
     }
-    // In the dev home, every thread that is left is a dev run's too: one that no record names, as two dev apps on one
-    // dev home leave. Its worktree goes only when it lies in the dev home.
+    // In the dev home, every thread that is left and lies in it is a dev run's too: one that no record names, as two
+    // dev apps on one dev home leave. It goes the way the app deletes a thread: its turn stopped, its session closed,
+    // then its record; a worktree it had is noted, and goes below with the notes of the dev threads.
     // Read after those went: a stray that was kept, as one started while its tab closed, is left over now.
-    val leftover = leftoverDevThreads(sessions.store.list(), emptySet(), devHome)
+    val leftover = leftoverDevThreads(sessions.store.list(), emptySet(), devHome) { liesIn(it, J3Paths.home().toString()) }
     for (thread in leftover) {
       withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
-      sessions.close(thread.id)
       j3.ui.chat.DraftWrites.await(thread.id)
-      leftoverWorktree(thread) { liesIn(it, J3Paths.home().toString()) }?.let { path ->
-        withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } }
-      }
-      sessions.store.delete(thread.id)
+      sessions.closeAndDelete(thread.id)?.join()
+      if (sessions.store.get(thread.id) != null) continue
       val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
       if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
     }
+    val leftoverIds = leftover.map { it.id }.toSet()
     // A dev thread that was deleted left a note of its worktree: the worktree and the note go too.
     val notes = j3.worktrees.LeftWorktrees()
     // In the dev home only, and only a worktree that lies in it: a note is no proof that a dev command made the folder.
     val home = J3Paths.home().toString()
     val inDevHome = devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
-    val noted = if (!inDevHome) emptyList() else withContext(Dispatchers.IO) { notes.list() }.filter { it.threadId in ids && liesIn(it.path, home) && liesIn(it.repository, home) }
-    for (note in noted) withContext(Dispatchers.IO) {
-      runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
-      notes.remove(note.path)
+    val noted = if (!inDevHome) emptyList() else withContext(Dispatchers.IO) { notes.list() }.filter { (it.threadId in ids || it.threadId in leftoverIds) && liesIn(it.path, home) && liesIn(it.repository, home) }
+    for (note in noted) {
+      // An agent that was let go and has not ended may still write there: its worktree stays, with its note.
+      val ends = sessions.endingIn { liesIn(it, note.path) }
+      val ended = withContext(Dispatchers.IO) { ends.all { end -> runCatching { end.get(10, java.util.concurrent.TimeUnit.SECONDS).let { it.notEnded.isEmpty() && !it.unsure } }.getOrDefault(false) } }
+      if (!ended) continue
+      withContext(Dispatchers.IO) {
+        runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
+        notes.remove(note.path)
+      }
     }
     var removedRepository = false
     if (Files.exists(devRepositoryMarker())) {

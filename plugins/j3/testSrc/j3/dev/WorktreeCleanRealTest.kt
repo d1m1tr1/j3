@@ -98,22 +98,17 @@ class WorktreeCleanRealTest {
   }
 
   @Test
-  fun `in the dev home every thread is the dev run's, also one that was started and that no dev command recorded`() {
-    // As two dev apps on one dev home leave it: a started `pwd` thread of the dev repository that no record names.
-    val left = listOf(thread("pwd", "/dev/dev-repo", session = "replay-1"), thread("elsewhere", "/Users/u/code", session = "s"), thread("removed", "/dev/many"))
-    assertEquals(listOf("pwd", "elsewhere"), leftoverDevThreads(left, removed = setOf("removed"), inDevHome = true).map { it.id })
-    // Outside the dev home, nothing is left over: only what a dev command recorded is ever removed there.
-    assertEquals(emptyList<String>(), leftoverDevThreads(left, removed = emptySet(), inDevHome = false).map { it.id })
-  }
-
-  @Test
-  fun `the worktree of a leftover thread is removed only when it and its repository lie in the dev home`() {
+  fun `in the dev home every thread that lies in it is the dev run's, also one that was started and that no dev command recorded`() {
     val inHome: (String) -> Boolean = { it.startsWith("/dev/") }
-    fun worktree(project: String, path: String?) = thread("w", project).copy(worktreePath = path)
-    assertEquals("/dev/worktrees/a", leftoverWorktree(worktree("/dev/dev-repo", "/dev/worktrees/a"), inHome))
-    assertNull(leftoverWorktree(worktree("/Users/u/code", "/dev/worktrees/a"), inHome))
-    assertNull(leftoverWorktree(worktree("/dev/dev-repo", "/Users/u/code-wt"), inHome))
-    assertNull(leftoverWorktree(worktree("/dev/dev-repo", null), inHome))
+    // As two dev apps on one dev home leave it: a started `pwd` thread of the dev repository that no record names.
+    val left = listOf(
+      thread("pwd", "/dev/dev-repo", session = "replay-1"), thread("elsewhere", "/Users/u/code", session = "s"), thread("removed", "/dev/many"),
+      thread("out-worktree", "/dev/dev-repo").copy(worktreePath = "/Users/u/wt"), thread("in-worktree", "/dev/dev-repo").copy(worktreePath = "/dev/worktrees/a"),
+    )
+    // A thread whose repository or worktree is outside the dev home stays: deleting it would remove its checkpoints there.
+    assertEquals(listOf("pwd", "in-worktree"), leftoverDevThreads(left, removed = setOf("removed"), inDevHome = true, inHome).map { it.id })
+    // Outside the dev home, nothing is left over: only what a dev command recorded is ever removed there.
+    assertEquals(emptyList<String>(), leftoverDevThreads(left, removed = emptySet(), inDevHome = false, inHome).map { it.id })
   }
 
   @Test
