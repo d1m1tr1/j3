@@ -398,6 +398,30 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `Codex on d54433ad85 - a write that failed leaves the end of the file to be looked at again`() = withTempHome {
+    val first = ThreadStore()
+    val id = first.create("/x", "replay", null, "T").id
+    first.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    first.flush(id)
+    val file = j3.J3Paths.threads().resolve(id).resolve("transcript.jsonl")
+    // A crash left half a line at the end.
+    java.nio.file.Files.writeString(file, "{\"type\":\"Notice\",\"key\":\"half", java.nio.file.StandardOpenOption.APPEND)
+    val store = ThreadStore()
+    file.toFile().setReadable(false, false)
+    file.toFile().setWritable(false, false)
+    try {
+      org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) { store.append(id, TranscriptItem.Notice("n1", "lost", isError = false)) }
+      file.toFile().setWritable(true, false)
+      assertTrue(store.appendFlushed(id, TranscriptItem.Notice("n2", "kept", isError = false)))
+    }
+    finally {
+      file.toFile().setReadable(true, false)
+      file.toFile().setWritable(true, false)
+    }
+    assertEquals(listOf("u1", "n2"), ThreadStore().transcript(id).map { it.key })
+  }
+
+  @Test
   fun `archiving is kept on disk, decided at the write, and deletes nothing`() = withTempHome {
     val store = ThreadStore()
     val settled = store.create("/x", "replay", null, "Settled")

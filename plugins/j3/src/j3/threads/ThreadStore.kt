@@ -655,7 +655,14 @@ open class ThreadStore(
     // A crash can leave the last line unfinished. Without a line break first, this item would be glued onto that
     // fragment and lost with it the next time the file is read.
     val repair = if (tailChecked.add(id) && endsWithoutLineBreak(file)) "\n" else ""
-    Files.writeString(file, repair + line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+    try {
+      Files.writeString(file, repair + line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+    }
+    catch (e: java.io.IOException) {
+      // Nothing, or part of a line, may have reached the file: its end is looked at again before the next line.
+      tailChecked.remove(id)
+      throw e
+    }
   }
 
   private fun endsWithoutLineBreak(file: Path): Boolean {
