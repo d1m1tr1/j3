@@ -47,4 +47,16 @@ class CopyButtonTest {
     keys.letGo()
     assertEquals(true, keys.key(down = true, key = "space"))
   }
+
+  @Test
+  fun `follow-up Codex - Enter and the keypad's Enter are held each on its own`() {
+    val keys = CopyKeys()
+    assertEquals(true, keys.key(down = true, key = "enter"))
+    assertEquals(true, keys.key(down = true, key = "numpad-enter"))
+    assertEquals(false, keys.key(down = false, key = "numpad-enter"))
+    // Enter is still held: its repeat copies nothing.
+    assertEquals(false, keys.key(down = true, key = "enter"))
+    // The keys of the keyboard are named each its own; any other key copies nothing.
+    assertEquals(listOf("enter", "numpad-enter", "space", null), listOf(androidx.compose.ui.input.key.Key.Enter, androidx.compose.ui.input.key.Key.NumPadEnter, androidx.compose.ui.input.key.Key.Spacebar, androidx.compose.ui.input.key.Key.A).map(::copyKeyName))
+  }
 }

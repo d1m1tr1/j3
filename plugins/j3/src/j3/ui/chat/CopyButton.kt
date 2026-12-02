@@ -98,6 +98,14 @@ class CopyKeys {
   fun letGo() = held.clear()
 }
 
+/** The name of an activating [key], each its own (Enter, the keypad's Enter, Space); null for any other key. */
+fun copyKeyName(key: Key): String? = when (key) {
+  Key.Enter -> "enter"
+  Key.NumPadEnter -> "numpad-enter"
+  Key.Spacebar -> "space"
+  else -> null
+}
+
 /** The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard. A second press while it says Copied copies again and starts the 1.5 s anew. */
 @Composable
 fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy") {
@@ -163,11 +171,7 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
         }
         // One focus stop and one key handler: Enter or Space copies once per press. The pointer's press is a tap.
         .onKeyEvent { event ->
-          val key = when (event.key) {
-            Key.Enter, Key.NumPadEnter -> "enter"
-            Key.Spacebar -> "space"
-            else -> null
-          }
+          val key = copyKeyName(event.key)
           if (keys.key(event.type == KeyEventType.KeyDown, key)) copy()
           key != null
         }

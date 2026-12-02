@@ -500,19 +500,29 @@ open class ThreadStore(
    * Notes the pull request of the thread's branch as `gh` said it ([pull]). Like a pin, it is about what the list
    * shows, not a change to the thread: not its last update. Nothing is written when it is as it was.
    */
+  /** How many times each thread's pull request was written in this run: a refresh writes only while none came since it asked. */
+  private val pullGenerations = HashMap<String, Long>()
+
+  /** Where the pull request of [id] stands now: a refresh notes it before it asks gh ([setPullIf]). */
+  fun pullGeneration(id: String): Long = synchronized(pullGenerations) { pullGenerations[id] ?: 0 }
+
+  private fun nextPullGeneration(id: String) = synchronized(pullGenerations) { pullGenerations[id] = (pullGenerations[id] ?: 0) + 1 }
+
   /**
-   * Writes [pull] as the thread's pull request only while the one stored is still [expected], in one step: a refresh
-   * never writes over one a run stored after the refresh read the thread. True when written.
+   * Writes [pull] as the thread's pull request only while no write of it came since [generation] was noted
+   * ([pullGeneration]), checked and written in one step: a refresh never writes over one a run stored meanwhile,
+   * whatever the clock says. True when it stands as asked.
    */
-  fun setPullIf(id: String, expected: j3.pulls.PullRef?, pull: j3.pulls.PullRef?): Boolean {
+  fun setPullIf(id: String, generation: Long, pull: j3.pulls.PullRef?): Boolean {
     var wrote = false
     settled(id) {
       val current = threads[id] ?: return false
-      if (current.pull != expected) return false
+      if (pullGeneration(id) != generation) return false
       val changed = current.copy(pull = pull)
       if (changed == current) return true
       write(changed)
       threads[id] = changed
+      nextPullGeneration(id)
       wrote = true
     }
     if (wrote) changed(id)
@@ -526,6 +536,7 @@ open class ThreadStore(
       if (changed == current) return
       write(changed)
       threads[id] = changed
+      nextPullGeneration(id)
     }
     changed(id)
   }

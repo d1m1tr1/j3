@@ -687,7 +687,19 @@ private class HtmlTree {
       node.unlink()
       return true
     }
-    endSummary()
+    // A summary parted by blank lines: what stands between is its words.
+    summary?.let { words ->
+      fun gather(from: Node) {
+        for (inside in children(from)) when (inside) {
+          is Text -> words.append(' ').append(inside.literal)
+          is Code -> words.append(' ').append(inside.literal)
+          else -> gather(inside)
+        }
+      }
+      gather(node)
+      node.unlink()
+      return true
+    }
     val holder = stack.lastOrNull { it.node is AlignNode || it.node is org.commonmark.node.BlockQuote || it.node is org.commonmark.node.ListItem || it.node is DetailsNode }
     if (holder == null) {
       closeAll()
@@ -742,10 +754,13 @@ private class HtmlTree {
       if (tag != null && tag.closing && tag.name == "pre") closePre()
       return
     }
-    // In a summary only its words count; its close ends it.
+    // In a summary only its words count; its close ends it, and so does the close of its details, which then closes.
     if (summary != null) {
-      if (tag != null && tag.closing && tag.name == "summary") endSummary()
-      return
+      if (tag != null && tag.closing && tag.name == "details") endSummary()
+      else {
+        if (tag != null && tag.closing && tag.name == "summary") endSummary()
+        return
+      }
     }
     val top = stack.lastOrNull()?.node
     if (top is PictureHolder) {

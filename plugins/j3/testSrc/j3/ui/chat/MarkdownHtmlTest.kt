@@ -216,4 +216,14 @@ class MarkdownHtmlTest {
     assertEquals(true, (apart.children.single() as DetailsBlock).open)
     assertEquals("Inside.", shown((apart.children.single() as DetailsBlock).children))
   }
+
+  @Test
+  fun `follow-up Codex - a summary left open ends at its details' close, and one parted by blank lines keeps all its words`() {
+    val read = blocks("<details><summary>S</details><p>Outside</p>")
+    assertEquals("S", (read[0] as DetailsBlock).summary)
+    assertEquals("Outside", shown(read.drop(1)))
+    val apart = blocks("<details><summary>A\n\nB\n\n</summary></details>").single() as DetailsBlock
+    assertEquals("A B", apart.summary)
+    assertTrue(apart.children.isEmpty(), "${apart.children}")
+  }
 }

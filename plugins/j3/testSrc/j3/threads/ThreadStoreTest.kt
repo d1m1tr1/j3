@@ -435,17 +435,18 @@ class ThreadStoreTest {
   }
 
   @Test
-  fun `follow-up 1 - a refresh writes a thread's pull request only over the one it read, never over one written since`() = withTempHome {
+  fun `follow-up 1 - a refresh writes a thread's pull request only while no write came since it asked, whatever the clock says`() = withTempHome {
     val store = ThreadStore()
     val created = store.create("/x", "replay", null, "T")
-    val old = j3.pulls.PullRef(44, j3.pulls.PullState.OPEN, false, "u44", 1)
-    store.setPull(created.id, old)
-    // A run stores its new pull request after the refresh read the thread.
-    val made = j3.pulls.PullRef(46, j3.pulls.PullState.OPEN, false, "u46", 9)
+    store.setPull(created.id, j3.pulls.PullRef(44, j3.pulls.PullState.OPEN, false, "u44", 1))
+    // The refresh notes where the thread stands, then asks gh.
+    val asked = store.pullGeneration(created.id)
+    // A run stores its new pull request meanwhile, with the very same millisecond as the list or an older one.
+    val made = j3.pulls.PullRef(46, j3.pulls.PullState.OPEN, false, "u46", 0)
     store.setPull(created.id, made, asked = true)
-    assertFalse(store.setPullIf(created.id, expected = old, pull = null))
+    assertFalse(store.setPullIf(created.id, asked, pull = null))
     assertEquals(made, ThreadStore().get(created.id)!!.pull)
-    assertTrue(store.setPullIf(created.id, expected = made, pull = null))
+    assertTrue(store.setPullIf(created.id, store.pullGeneration(created.id), pull = null))
     assertEquals(null, ThreadStore().get(created.id)!!.pull)
   }
 
