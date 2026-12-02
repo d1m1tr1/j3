@@ -70,4 +70,31 @@ class PictureTabTest {
     }
     org.junit.jupiter.api.Assertions.assertNull(read, "read ${read?.toList()} through the link")
   }
+
+  @Test
+  fun `follow-up 1 - a project reached through a linked folder shows its pictures, and nothing below it may be a link`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val dir = dir.toRealPath()
+    val project = java.nio.file.Files.createDirectories(dir.resolve("real/project/screens"))
+    java.nio.file.Files.write(project.resolve("a.png"), byteArrayOf(7))
+    // As /var and /tmp are on macOS: the folder the project is reached by is a link.
+    val linked = java.nio.file.Files.createSymbolicLink(dir.resolve("link"), dir.resolve("real"))
+    val root = linked.resolve("project")
+    assertEquals(listOf<Byte>(7), readPictureFile(root.resolve("screens/a.png"), 100, roots = listOf(root))?.toList())
+    // Without that root it is a link on the way, as before.
+    org.junit.jupiter.api.Assertions.assertNull(readPictureFile(root.resolve("screens/a.png"), 100, roots = emptyList()))
+    // Below the root, a folder swapped for a link after the look leads nowhere.
+    val outside = java.nio.file.Files.createDirectories(dir.resolve("outside"))
+    java.nio.file.Files.write(outside.resolve("a.png"), byteArrayOf(9))
+    val read = readPictureFile(root.resolve("screens/a.png"), 100, roots = listOf(root)) {
+      java.nio.file.Files.delete(project.resolve("a.png"))
+      java.nio.file.Files.delete(project)
+      java.nio.file.Files.createSymbolicLink(project, outside)
+    }
+    org.junit.jupiter.api.Assertions.assertNull(read)
+    // A PDF of the same project, the same way.
+    java.nio.file.Files.createDirectories(dir.resolve("real/project/docs"))
+    java.nio.file.Files.write(dir.resolve("real/project/docs/a.pdf"), byteArrayOf(1, 2))
+    assertTrue(readPdfFile(root.resolve("docs/a.pdf"), 100, roots = listOf(root)) is PdfRead.Bytes)
+    assertEquals(PdfRead.Unread, readPdfFile(root.resolve("docs/a.pdf"), 100, roots = emptyList()))
+  }
 }

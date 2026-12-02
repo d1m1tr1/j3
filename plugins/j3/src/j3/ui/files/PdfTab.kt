@@ -288,15 +288,10 @@ sealed interface PdfRead {
   data object Unread : PdfRead
 }
 
-/** The bytes of the PDF file [path], at most [max]; [PdfRead.Unread] for a link on the way or a file not read. */
-fun readPdfFile(path: Path, max: Int): PdfRead = try {
-  val whole = path.toAbsolutePath().normalize()
-  // No link anywhere on the way: the path as written is the place it names.
-  if (whole.toRealPath() != whole) PdfRead.Unread
-  else java.nio.file.Files.newByteChannel(whole, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
-    val bytes = java.nio.channels.Channels.newInputStream(channel).readNBytes(max + 1)
-    if (bytes.size > max) PdfRead.TooLarge else PdfRead.Bytes(bytes)
-  }
+/** The bytes of the PDF file [path], at most [max]; [PdfRead.Unread] for a link on the way below a trusted root ([readBelowRoot]) or a file not read. */
+fun readPdfFile(path: Path, max: Int, roots: List<Path> = trustedRoots()): PdfRead = try {
+  val bytes = readBelowRoot(path, max + 1, roots)
+  if (bytes.size > max) PdfRead.TooLarge else PdfRead.Bytes(bytes)
 }
 catch (_: Exception) {
   PdfRead.Unread

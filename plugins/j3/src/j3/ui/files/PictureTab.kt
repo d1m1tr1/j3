@@ -70,21 +70,37 @@ fun zoomStep(percent: Int, up: Boolean): Int =
   if (up) ZOOM_STEPS.firstOrNull { it > percent } ?: ZOOM_STEPS.last() else ZOOM_STEPS.lastOrNull { it < percent } ?: ZOOM_STEPS.first()
 
 /**
- * The bytes of the picture file [path], at most [max]; null for a link on the way, a file past [max], or one that
- * cannot be read. Read through the strict folder-relative reader: each folder is opened from the one above it and
- * no link is followed, so a folder swapped for a link after the path was looked at leads nowhere.
+ * The folders a file tab trusts as they are, links on the way to them too: the user's home and j3's projects. On
+ * macOS `/var`, `/tmp` and `/etc` are links into `/private`: a project there is reached through one.
  */
-fun readPictureFile(path: java.nio.file.Path, max: Int, /** For a test: what happens between the look at the path and the read. */ afterLook: () -> Unit = {}): ByteArray? = try {
+internal fun trustedRoots(): List<java.nio.file.Path> =
+  (listOfNotNull(System.getProperty("user.home")) + runCatching { j3.projects.J3Projects().list() }.getOrDefault(emptyList()))
+    .mapNotNull { runCatching { java.nio.file.Path.of(it).toAbsolutePath().normalize() }.getOrNull() }
+
+/**
+ * Up to [limit] bytes of the file [path], read strictly below a trusted root: the deepest of [roots] it lies in is
+ * resolved once, and below it each folder is opened from the one above, no link followed — a folder swapped for a
+ * link after the look leads nowhere. A path under no root must have no link on the way at all. Throws when it cannot be read.
+ */
+internal fun readBelowRoot(path: java.nio.file.Path, limit: Int, roots: List<java.nio.file.Path>, afterLook: () -> Unit = {}): ByteArray {
   val whole = path.toAbsolutePath().normalize()
-  // No link anywhere on the way: the path as written is the place it names.
-  if (whole.toRealPath() != whole) null
-  else {
-    afterLook()
-    val root = whole.root
-    j3.changes.readInside(root, root.relativize(whole).joinToString("/"), strict = true) { channel ->
-      java.nio.channels.Channels.newInputStream(channel).readNBytes(max + 1)
-    }.takeIf { it.size <= max }
-  }
+  val root = roots.filter { whole.startsWith(it) && whole != it }.maxByOrNull { it.nameCount }
+  val (top, below) = if (root != null) root.toRealPath() to root.relativize(whole).joinToString("/")
+    else {
+      // No link anywhere on the way: the path as written is the place it names.
+      if (whole.toRealPath() != whole) throw java.nio.file.NoSuchFileException(whole.toString())
+      whole.root to whole.root.relativize(whole).joinToString("/")
+    }
+  afterLook()
+  return j3.changes.readInside(top, below, strict = true) { channel -> java.nio.channels.Channels.newInputStream(channel).readNBytes(limit) }
+}
+
+/** The bytes of the picture file [path], at most [max]; null for a link on the way below a trusted root, a file past [max], or one that cannot be read. */
+fun readPictureFile(
+  path: java.nio.file.Path, max: Int, roots: List<java.nio.file.Path> = trustedRoots(),
+  /** For a test: what happens between the look at the path and the read. */ afterLook: () -> Unit = {},
+): ByteArray? = try {
+  readBelowRoot(path, max + 1, roots, afterLook).takeIf { it.size <= max }
 }
 catch (_: Exception) {
   null

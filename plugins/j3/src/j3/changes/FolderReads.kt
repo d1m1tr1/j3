@@ -56,8 +56,17 @@ fun linkPlace(root: Path, path: String): String? {
  * The file is opened and read on a thread of its own, and [block] runs there. After [timeoutMs] the caller goes on
  * with an [IOException]: a pipe that took the place of the file after it was looked at would hold the open for good.
  */
-internal fun <T> readInside(root: Path, path: String, timeoutMs: Long = READ_LIMIT_MS, strict: Boolean = false, block: (SeekableByteChannel) -> T): T {
-  val reading = readers.submit(java.util.concurrent.Callable { readInsideNow(root, path, strict, block = block) })
+internal fun <T> readInside(
+  root: Path, path: String, timeoutMs: Long = READ_LIMIT_MS, strict: Boolean = false,
+  /** For a test: what happens right before the file is opened. */ beforeOpen: () -> Unit = {},
+  block: (SeekableByteChannel) -> T,
+): T {
+  val reading = try {
+    readers.submit(java.util.concurrent.Callable { readInsideNow(root, path, strict, beforeOpen = beforeOpen, block = block) })
+  }
+  catch (_: java.util.concurrent.RejectedExecutionException) {
+    throw IOException("too many files are being read: $path is not read now")
+  }
   try {
     return reading.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
   }
@@ -66,6 +75,9 @@ internal fun <T> readInside(root: Path, path: String, timeoutMs: Long = READ_LIM
   }
   catch (_: java.util.concurrent.TimeoutException) {
     reading.cancel(true)
+    // An open that waits on a FIFO does not hear the cancel: the FIFO is opened for writing, and closed, so the open
+    // returns and the reader is free again. Nothing is written.
+    release(root, path)
     throw IOException("$path could not be read in time")
   }
   catch (_: InterruptedException) {
@@ -79,10 +91,32 @@ internal fun <T> readInside(root: Path, path: String, timeoutMs: Long = READ_LIM
 /** How long one file may take to open and read: as long as a git command may take. */
 private const val READ_LIMIT_MS = 60_000L
 
-private val readers = java.util.concurrent.Executors.newCachedThreadPool { work -> Thread(work, "j3-folder-read").also { it.isDaemon = true } }
+/** The most files read at once; more wait their turn, and past a queue of [READS_WAITING] a read is refused. */
+internal const val READERS_MAX = 8
+private const val READS_WAITING = 256
+
+private val readers = java.util.concurrent.ThreadPoolExecutor(
+  READERS_MAX, READERS_MAX, 30, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue(READS_WAITING),
+  { work -> Thread(work, "j3-folder-read").also { it.isDaemon = true } },
+).apply { allowCoreThreadTimeOut(true) }
+
+/** How many readers are reading now. */
+internal fun readersBusy(): Int = readers.activeCount
+
+/** Frees a reader that waits in the open of the FIFO at [path] of [root]: opens it for writing for a moment, on a thread of its own that gives up after 2 s. */
+private fun release(root: Path, path: String) {
+  val file = try { root.resolve(path) } catch (_: Exception) { return }
+  val isFifo = try { Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isOther } catch (_: Exception) { false }
+  if (!isFifo) return
+  val opener = Thread({
+    try { java.nio.channels.FileChannel.open(file, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).close() } catch (_: Exception) {}
+  }, "j3-folder-read-release").also { it.isDaemon = true }
+  opener.start()
+  opener.join(2_000)
+}
 
 /** As [readInside], on this thread. Without [secure] it reads as a system does that cannot open a folder from the one above it. */
-internal fun <T> readInsideNow(root: Path, path: String, strict: Boolean = false, secure: Boolean = true, block: (SeekableByteChannel) -> T): T {
+internal fun <T> readInsideNow(root: Path, path: String, strict: Boolean = false, secure: Boolean = true, beforeOpen: () -> Unit = {}, block: (SeekableByteChannel) -> T): T {
   val names = namesOf(path) ?: throw NoSuchFileException(path)
   val files = jdkFileSystem()
   val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
@@ -95,6 +129,7 @@ internal fun <T> readInsideNow(root: Path, path: String, strict: Boolean = false
     if (strict) throw IOException("this system cannot open a folder without following links")
     val file = root.resolve(path)
     if (!leadsThroughFolders(root, file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) gone()
+    beforeOpen()
     val answer = Files.newByteChannel(file, read).use(block)
     if (!leadsThroughFolders(root, file)) gone()
     return answer
@@ -119,6 +154,7 @@ internal fun <T> readInsideNow(root: Path, path: String, strict: Boolean = false
     catch (e: java.nio.file.AccessDeniedException) { throw e }
     catch (_: IOException) { gone() }
     if (!kind.isRegularFile) gone()
+    beforeOpen()
     val channel = try {
       opened!!.newByteChannel(name, read)
     }
