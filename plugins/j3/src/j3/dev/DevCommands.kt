@@ -7249,9 +7249,14 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.EDT) { popup?.cancel() }
     j3.settings.J3SettingsService.getInstance().change { it.copy(artifactPins = previous) }
     val details = j3.ui.details.detailsArtifacts(rows.filter { it.threadId == "t1" })!!
-    val detailsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(320, 200, whole = true) { j3.ui.details.ArtifactsBody(details, j3.ui.details.DetailsActions()) } }
+    val detailsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(320, 200, whole = true) {
+      // On the window's own ground, as in the app.
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.ui.details.ArtifactsBody(details, j3.ui.details.DetailsActions()) }
+    } }
     pictures += p9dPicture("p11-artifacts-details", detailsImage)
-    val settingsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(560, 150, whole = true) { j3.settings.ArtifactsPageContent(listOf("claude.ai"), {}) } }
+    val settingsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(560, 150, whole = true) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.settings.ArtifactsPageContent(listOf("claude.ai"), {}) }
+    } }
     pictures += p9dPicture("p11-artifacts-settings", settingsImage)
     val tabs = j3.artifacts.artifactChips(rows).joinToString(",") { "${it.label} ${it.count}" }
     return "pictures=$pictures tabs=[$tabs] menu=$menuRows details=${details.count}/${details.newest.map { it.title }}"
