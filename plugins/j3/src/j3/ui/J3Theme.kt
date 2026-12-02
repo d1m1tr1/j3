@@ -44,13 +44,20 @@ internal fun applyJ3Theme() {
   // Decided once, whatever was decided: a user who goes back to the platform's theme later keeps it. A change that
   // the platform did not make is tried again at the next start: it reports a failed change and leaves the old theme on.
   if (themeDecided(wanted, manager.currentUIThemeLookAndFeel?.id)) properties.setValue(APPLIED_KEY, true)
-  val lighter = lightHeaderTheme(manager.currentUIThemeLookAndFeel?.id, properties.getBoolean(LIGHT_HEADER_KEY))
+  val moved = properties.getBoolean(LIGHT_HEADER_KEY)
+  // A theme that follows the system puts its light theme back on at the next change of the system: that one moves
+  // too, also while the system is dark.
+  val preferLighter = lightHeaderTheme(manager.preferredLightThemeId, moved)
+  preferLighter?.let { id -> manager.installedThemes.firstOrNull { it.id == id } }?.let { manager.setPreferredLightLaf(it) }
+  val lighter = lightHeaderTheme(manager.currentUIThemeLookAndFeel?.id, moved)
   val light = lighter?.let { id -> manager.installedThemes.firstOrNull { it.id == id } }
   if (light != null) {
     manager.setCurrentLookAndFeel(light, false)
     manager.updateUI()
   }
-  if (themeDecided(lighter, manager.currentUIThemeLookAndFeel?.id)) properties.setValue(LIGHT_HEADER_KEY, true)
+  if (themeDecided(lighter, manager.currentUIThemeLookAndFeel?.id) && themeDecided(preferLighter, manager.preferredLightThemeId)) {
+    properties.setValue(LIGHT_HEADER_KEY, true)
+  }
   Logger.getInstance("j3.ui.J3Theme").info("j3 theme: was=$current applied=${(light ?: theme)?.id} now=${manager.currentUIThemeLookAndFeel?.id}")
 }
 

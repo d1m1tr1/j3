@@ -80,6 +80,12 @@ public abstract class LafManager {
     return null;
   }
 
+  /** The light theme that a theme following the system's light and dark puts on in light; null for the default one. */
+  @ApiStatus.Internal
+  public @Nullable String getPreferredLightThemeId() {
+    return null;
+  }
+
   public abstract void setPreferredDarkLaf(@NotNull UIThemeLookAndFeelInfo value);
 
   public abstract void setPreferredLightLaf(@NotNull UIThemeLookAndFeelInfo value);
