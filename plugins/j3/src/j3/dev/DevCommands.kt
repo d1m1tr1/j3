@@ -215,6 +215,7 @@ internal class DevCommands : ProjectActivity {
           "p11-pulls" -> LOG.info("j3 dev p11-pulls: " + p11Pulls(project))
           "p11-ship" -> LOG.info("j3 dev p11-ship: " + p11Ship(project))
           "p11-review" -> LOG.info("j3 dev p11-review: " + p11Review(project))
+          "p11-artifacts" -> LOG.info("j3 dev p11-artifacts: " + p11Artifacts(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
@@ -7202,6 +7203,60 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** A picture of part 9d in the dev home: `p9d-<name>.png`. */
+  /**
+   * `p11-artifacts` (7b, board `ArtifactsMore`): its four parts drawn with the board's own rows, made up here — the
+   * window with two pinned rows, pages, pictures, a removed document and the more line
+   * (`p9d-p11-artifacts-window.png`), the menu of a page row as it opens (`p9d-p11-artifacts-menu.png`), Details ›
+   * Artifacts (`p9d-p11-artifacts-details.png`) and Settings › Artifacts (`p9d-p11-artifacts-settings.png`). No
+   * thread, no file and no page is read or fetched. The line says the pictures, the tabs and the menu's rows.
+   */
+  private suspend fun p11Artifacts(project: Project): String {
+    val facts = listOf(
+      j3.artifacts.ArtifactFacts("t1", "Fix paste into composer",
+        pages = listOf(j3.artifacts.PageFacts("https://claude.ai/artifact/r1", "Release checklist", 4), j3.artifacts.PageFacts("https://claude.ai/artifact/d1", "Paste flow diagram", 6)),
+        documents = listOf(j3.artifacts.FileFacts("docs/paste-flow.md", "docs/paste-flow.md", 3)),
+        pictures = listOf(j3.artifacts.FileFacts("screens/paste-before.png", "", 5), j3.artifacts.FileFacts("screens/paste-after.png", "", 6)), moreLinks = 250),
+      j3.artifacts.ArtifactFacts("t2", "Tidy routes",
+        documents = listOf(j3.artifacts.FileFacts("docs/old-notes.md", "docs/old-notes.md", 2, removed = true)),
+        pages = listOf(j3.artifacts.PageFacts("https://claude.ai/artifact/rt", "Routes table", 1))),
+    )
+    val rows = j3.artifacts.artifactsOf(facts)
+    val pins = listOf("t1:page:https://claude.ai/artifact/r1", "t1:doc:docs/paste-flow.md")
+    val more = facts.mapNotNull { f -> j3.artifacts.moreLine(f)?.let { f.threadId to it } }
+    val place = j3.artifacts.ArtifactPlace.Project("/w/j3")
+    val pictures = ArrayList<String>()
+    val window = withContext(Dispatchers.EDT) {
+      StatesSheet.compose(420, 560, whole = true) { j3.ui.windows.ArtifactsContent(place, rows, null, {}, {}, {}, pinned = pins, more = more) }
+    }
+    pictures += p9dPicture("p11-artifacts-window", window)
+    // The menu of the page row, as it opens; pinned as on the board.
+    val previous = j3.settings.J3SettingsService.getInstance().values.value.artifactPins
+    j3.settings.J3SettingsService.getInstance().change { it.copy(artifactPins = pins) }
+    val reader = j3.ui.windows.ArtifactsReader(ThreadSessions.getInstance().store)
+    val page = rows.first { it.title == "Release checklist" }
+    val popup = withContext(Dispatchers.EDT) { j3.ui.windows.rowMenuPopup(project, reader, page)?.also { it.showCenteredInCurrentWindow(project) } }
+    delay(900)
+    val menuRows = popup?.let { p -> withContext(Dispatchers.EDT) { j3.ui.popupRowsSaid(p) } }
+    popup?.let { p -> withContext(Dispatchers.EDT) {
+      val drawn = javax.swing.SwingUtilities.getWindowAncestor(p.content) ?: p.content
+      BufferedImage(drawn.width * 2, drawn.height * 2, BufferedImage.TYPE_INT_RGB).also { image ->
+        val graphics = image.createGraphics()
+        graphics.scale(2.0, 2.0)
+        drawn.paint(graphics)
+        graphics.dispose()
+      }
+    } }?.let { pictures += p9dPicture("p11-artifacts-menu", it) }
+    withContext(Dispatchers.EDT) { popup?.cancel() }
+    j3.settings.J3SettingsService.getInstance().change { it.copy(artifactPins = previous) }
+    val details = j3.ui.details.detailsArtifacts(rows.filter { it.threadId == "t1" })!!
+    val detailsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(320, 200, whole = true) { j3.ui.details.ArtifactsBody(details, j3.ui.details.DetailsActions()) } }
+    pictures += p9dPicture("p11-artifacts-details", detailsImage)
+    val settingsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(560, 150, whole = true) { j3.settings.ArtifactsPageContent(listOf("claude.ai"), {}) } }
+    pictures += p9dPicture("p11-artifacts-settings", settingsImage)
+    val tabs = j3.artifacts.artifactChips(rows).joinToString(",") { "${it.label} ${it.count}" }
+    return "pictures=$pictures tabs=[$tabs] menu=$menuRows details=${details.count}/${details.newest.map { it.title }}"
+  }
+
   private suspend fun p9dPicture(name: String, image: BufferedImage): String {
     withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p9d-$name.png").toFile()) }
     return "p9d-$name.png"
