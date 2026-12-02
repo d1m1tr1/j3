@@ -34,6 +34,12 @@ data class ApprovalCard(
   val ruleNote: String? = null,
 )
 
+/** The words of the one-time allow of a card, as the board `Rules` draws it. */
+const val APPROVE_ONCE = "Approve once"
+
+/** The words of the first one-time refusal of a card, as the board `Rules` draws it. */
+const val DENY_ONCE = "Deny"
+
 /** The id of the button that keeps j3's allow rule for a command ([ApprovalCard.always]): no choice of the agent's. */
 const val ALWAYS_RULE_BUTTON = "j3:always-rule"
 
@@ -136,8 +142,8 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
   val escaped = !showsWhole(question) || (whole != null && !showsWhole(whole)) || item.choices.any { !showsWhole(it.label) }
   val pieces = whole?.let { visiblePieces(it) }.orEmpty()
   val detail = whole?.let { visible(it) }
-  // Allow once, then the choice that keeps applying, then the refusals. The one-time allow is `Approve` and the first
-  // one-time refusal `Decline`; every other label stays the agent's own, because what "always" covers is the agent's
+  // Allow once, then the choice that keeps applying, then the refusals. The one-time allow is `Approve once` and the
+  // first one-time refusal `Deny`, as the board `Rules` says them; every other label stays the agent's own, because what "always" covers is the agent's
   // rule and not j3's. With no one-time allow nothing is renamed: j3 does not say what the agent's choices mean then.
   val ordered = item.choices.filter { it.allows && it.once } + item.choices.filter { it.allows && !it.once } + item.choices.filter { !it.allows }
   val default = item.choices.firstOrNull { it.allows && it.once }
@@ -178,8 +184,8 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     detail = detail,
     buttons = ordered.flatMap {
       val label = when (it) {
-        default -> if (enter != null) "Approve ⏎" else "Approve"
-        decline -> "Decline"
+        default -> if (enter != null) "$APPROVE_ONCE ⏎" else APPROVE_ONCE
+        decline -> DENY_ONCE
         else -> visible(it.label)
       }
       val button = ApprovalButton(it.id, label, primary = it == default, tip = visible(it.label))

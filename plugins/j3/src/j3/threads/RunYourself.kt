@@ -232,7 +232,7 @@ fun runResultMessage(command: String, folder: String, exit: Int?, tail: String):
 
 /** Why a step of an agent did not run. */
 enum class Refusal {
-  /** The user pressed `Decline`. */
+  /** The user pressed `Deny`. */
   DECLINED_BY_USER,
 
   /** A rule of j3 answered the request with a no for the user. */

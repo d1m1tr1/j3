@@ -56,9 +56,9 @@ class ApprovalCardTest {
   }
 
   @Test
-  fun `the one-time allow is Approve, the first one-time refusal is Decline, and every other choice keeps the agent's word`() {
+  fun `the one-time allow is Approve once, the first one-time refusal is Deny, and every other choice keeps the agent's word`() {
     val card = approvalCard(ask(reject, always, allow), tool("execute", "Run x"), PermissionMode.SUPERVISED)
-    assertEquals(listOf("Approve ⏎", "Always allow this command", "Decline"), card.buttons.map { it.label })
+    assertEquals(listOf("Approve once ⏎", "Always allow this command", "Deny"), card.buttons.map { it.label })
     assertEquals(listOf("allow", "always", "reject"), card.buttons.map { it.id })
     assertEquals(listOf(true, false, false), card.buttons.map { it.primary })
     // What the agent called each choice is its tooltip.
@@ -66,11 +66,11 @@ class ApprovalCardTest {
   }
 
   @Test
-  fun `of two refusals the first one-time one is Decline and the other keeps the agent's word`() {
+  fun `of two refusals the first one-time one is Deny and the other keeps the agent's word`() {
     val why = PermissionChoice("reject-why", "Reject and say why", allows = false, once = true)
     val never = PermissionChoice("never", "Never allow", allows = false, once = false)
     val card = approvalCard(ask(never, reject, why, allow), tool("execute", "Run x"), PermissionMode.SUPERVISED)
-    assertEquals(listOf("Approve ⏎", "Never allow", "Decline", "Reject and say why"), card.buttons.map { it.label })
+    assertEquals(listOf("Approve once ⏎", "Never allow", "Deny", "Reject and say why"), card.buttons.map { it.label })
     assertEquals(listOf("allow", "never", "reject", "reject-why"), card.buttons.map { it.id })
   }
 
@@ -100,7 +100,7 @@ class ApprovalCardTest {
       approvalCard(ask(allow, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED, alone = false),
     )) {
       assertNull(card.enterChoice)
-      assertEquals("Approve", card.buttons.first().label)
+      assertEquals("Approve once", card.buttons.first().label)
       assertEquals(true, card.buttons.first().primary)
     }
     // An answered request has no key.
@@ -194,7 +194,7 @@ class ApprovalCardTest {
     assertEquals("announced: pwd\nasked: rm -rf build", card.detail)
     // Such a request is read before it is answered: Enter is not for it. Its buttons stay.
     assertNull(card.enterChoice)
-    assertEquals(listOf("Approve", "Decline"), card.buttons.map { it.label })
+    assertEquals(listOf("Approve once", "Deny"), card.buttons.map { it.label })
     // A file request with words of its own shows them over the files.
     assertEquals("announced: Edit a.txt\nasked: Edit b.txt\n/r/a.txt", approvalCard(ask(allow, reject, title = "Edit b.txt"), tool("edit", "Edit a.txt", "/r/a.txt"), PermissionMode.SUPERVISED).detail)
   }
@@ -207,7 +207,7 @@ class ApprovalCardTest {
     assertEquals(listOf(Piece("rm -rf bu", false), Piece("⟨U+00AD⟩", true), Piece("ild", false)), soft.pieces)
     assertNull(soft.enterChoice)
     // The buttons stay: it is answered in the thread, with the character in sight.
-    assertEquals(listOf("Approve", "Decline"), soft.buttons.map { it.label })
+    assertEquals(listOf("Approve once", "Deny"), soft.buttons.map { it.label })
     // In a path, in the words of the request, and in the heading of a request j3 has no word for.
     val path = approvalCard(ask(allow, reject), tool("edit", "Edit notes", "/r/no\u200Btes.txt"), PermissionMode.SUPERVISED)
     assertEquals("Edit notes\n/r/no⟨U+200B⟩tes.txt" to true, path.detail to path.escaped)

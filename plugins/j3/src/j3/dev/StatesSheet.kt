@@ -147,10 +147,10 @@ internal fun StateRow(title: String, content: @Composable () -> Unit) {
 internal fun ButtonStatesPage(long: String) {
   Column(Modifier.fillMaxWidth().background(shadeColor(J3Palette.panel)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     StateRow("PillButton: main, plain, both disabled; then all hovered") {
-      j3.ui.chat.PillButton("Approve", primary = true, tip = null) {}
-      j3.ui.chat.PillButton("Decline", primary = false, tip = null) {}
-      j3.ui.chat.PillButton("Approve", primary = true, tip = null, enabled = false) {}
-      j3.ui.chat.PillButton("Decline", primary = false, tip = null, enabled = false) {}
+      j3.ui.chat.PillButton(j3.ui.chat.APPROVE_ONCE, primary = true, tip = null) {}
+      j3.ui.chat.PillButton(j3.ui.chat.DENY_ONCE, primary = false, tip = null) {}
+      j3.ui.chat.PillButton(j3.ui.chat.APPROVE_ONCE, primary = true, tip = null, enabled = false) {}
+      j3.ui.chat.PillButton(j3.ui.chat.DENY_ONCE, primary = false, tip = null, enabled = false) {}
     }
     StateRow("PillButton with a long label") { j3.ui.chat.PillButton(long, primary = false, tip = null) {} }
     StateRow("Icon buttons: enabled, disabled, of Details; then hovered") {
