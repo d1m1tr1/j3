@@ -8,6 +8,7 @@
     <plugin id="Git4Idea"/>
     <plugin id="org.jetbrains.plugins.terminal"/>
     <plugin id="com.intellij.modules.compose"/>
+    <plugin id="org.jetbrains.plugins.textmate"/>
     <module name="intellij.platform.vcs"/>
     <module name="intellij.platform.vcs.impl"/>
     <module name="intellij.platform.vcs.log"/>
@@ -33,6 +34,7 @@
     <module name="intellij.libraries.compose.foundation.desktop"/>
     <module name="intellij.libraries.compose.runtime.desktop"/>
     <module name="intellij.libraries.jna"/>
+    <module name="intellij.textmate"/>
   </dependencies>
 
   <!-- The j3 plugin sits in the platform's own namespace so it can depend on platform-internal library modules. -->
@@ -89,6 +91,8 @@
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
     <!-- A removed line of a diff on the red ground of the boards, an added one on the green: in the viewer and in the chat. -->
     <additionalTextAttributes scheme="Islands Dark" file="colorSchemes/j3IslandsDark.xml"/>
+    <!-- Comments and markup tags of the light theme's code at 4.5:1 at least. -->
+    <additionalTextAttributes scheme="Light" file="colorSchemes/j3Light.xml"/>
     <!-- The list of themes: j3 Dark, Light, Dark, High Contrast. The platform's other themes carry the names of other products. -->
     <applicationService serviceInterface="com.intellij.ide.ui.ThemeListProvider" serviceImplementation="j3.ui.J3ThemeListProvider" overrides="true"/>
     <applicationService serviceInterface="com.intellij.openapi.editor.colors.EditorColorSchemesSorter" serviceImplementation="j3.ui.J3EditorSchemesSorter"
@@ -114,6 +118,10 @@
     <diff.DiffExtension implementation="j3.ui.right.J3DiffExtension"/>
     <!-- A diff that the platform makes (Git log, the files of a commit, a comparison of branches, the preview of a push) is coloured as j3's own are. -->
     <diff.DiffExtension implementation="j3.ui.diff.DiffColoursExtension"/>
+    <!-- A script with a shebang and no extension, and Dockerfile.dev and its kind, coloured as their language is. -->
+    <!-- The grammars j3 ships (Scala, Elixir, Svelte, ...), after the TextMate plugin's own. -->
+    <textmate.bundleProvider implementation="j3.grammars.J3GrammarProvider"/>
+    <editorHighlighterProvider filetype="PLAIN_TEXT" implementationClass="j3.ui.files.ScriptHighlighterProvider" order="first"/>
     <editorTabTitleProvider implementation="j3.ui.diff.LogDiffTitleProvider" order="first"/>
     <!-- One tool window per panel, as on the boards. j3.ui.windows.J3WindowShell places them and names their stripe buttons. -->
     <toolWindow id="Threads" anchor="left" secondary="false" icon="/icons/j3/threads.svg" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
@@ -162,12 +170,17 @@
     <action id="j3.Changes.CollapseAll" class="j3.ui.right.CollapseAllChangesAction" text="Collapse All Groups of Changes"
             description="Close every group of changed files in Changes"/>
     <action id="j3.AddSelectionToMessage" class="j3.ui.files.AddSelectionToMessageAction" text="Add Selection to Message"
-            description="Pin the selected lines to the next message of this file's thread">
+            description="Pin the selected lines, or quote the selected passage of a PDF, in the next message of this file's thread">
       <add-to-group group-id="EditorPopupMenu" anchor="after" relative-to-action="j3.CommentForAgent"/>
       <add-to-group group-id="Diff.EditorPopupMenu" anchor="after" relative-to-action="j3.CommentForAgent"/>
       <keyboard-shortcut keymap="$default" first-keystroke="control alt A"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="control alt A" replace-all="true"/>
     </action>
+    <!-- The menu of the pages of a PDF tab, as a read-only text tab has it: Copy, and Add Selection to Message (board Viewers, 2). -->
+    <group id="j3.PdfPopupMenu">
+      <reference ref="$Copy"/>
+      <reference ref="j3.AddSelectionToMessage"/>
+    </group>
     <!-- At the right of the tab row of a file, as the boards draw it: Add file to message, then Tab options. -->
     <group id="j3.FileTab">
       <action id="j3.File.AddToMessage" class="j3.ui.files.AddFileToMessageAction" text="Add file to message"

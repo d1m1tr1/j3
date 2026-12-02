@@ -1,6 +1,7 @@
 package j3
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.DataInputStream
@@ -126,6 +127,8 @@ class BrandingTest {
           file.extension == "class" -> namedByClass(place, literals(file.readBytes()))
           // Of the plugin's declaration, what the app shows: names, descriptions, the texts of actions and the names of tool windows.
           place == "META-INF/plugin.xml" -> shownByPluginXml(file.readText())
+          // A grammar's rules are patterns that match code, never said to a person: of its body only its name is read.
+          isGrammarBody(place) -> grammarName(file.readText())
           file.extension == "properties" -> java.util.Properties().apply { load(file.readText().reader()) }.values.map { it.toString() }
           file.extension in setOf("json", "svg", "txt", "html", "md", "xml") -> listOf(file.readText())
           else -> emptyList()
@@ -134,6 +137,32 @@ class BrandingTest {
       }.distinct()
     }
     assertEquals(emptyList<String>(), found)
+  }
+
+  /** A grammar j3 ships, other than its bundle's package.json and its licence: `j3/grammars/scala/syntaxes/Scala.tmLanguage.json`. */
+  private fun isGrammarBody(place: String): Boolean =
+    place.startsWith("j3/grammars/") && place.endsWith(".json") && !place.endsWith("/package.json") && place.count { it == '/' } >= 3
+
+  /** JSON as the TextMate plugin reads a grammar and a language configuration: with comments and trailing commas. */
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  private val grammarJson = kotlinx.serialization.json.Json { isLenient = true; allowComments = true; allowTrailingComma = true }
+
+  /** The name a grammar gives itself: the `name` of its top object; none when it gives none. */
+  private fun grammarName(text: String): List<String> =
+    listOfNotNull((grammarJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject)?.get("name")
+                    ?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.takeIf { it.isString }?.content)
+
+  @Test
+  fun `of a grammar only its name is read, and its bundle's package json and licence are read whole`() {
+    assertTrue(isGrammarBody("j3/grammars/solidity/syntaxes/solidity.json"))
+    assertTrue(isGrammarBody("j3/grammars/haskell/haskell-configuration.json"))
+    assertFalse(isGrammarBody("j3/grammars/solidity/package.json"))
+    assertFalse(isGrammarBody("j3/grammars/index.txt"))
+    assertFalse(isGrammarBody("j3/grammars/csv/LICENSE"))
+    assertFalse(isGrammarBody("themes/j3Dark.theme.json"))
+    assertEquals(listOf("Scala"), grammarName("{ \"patterns\": [{\"name\": \"meta.bracket.scala\"}], \"name\": \"Scala\" }"))
+    assertEquals(emptyList<String>(), grammarName("{ // brackets\n \"brackets\": [[\"{\", \"}\"],], }"))
+    assertEquals(listOf("Solidity"), grammarName("{ \"fileTypes\": [\"sol\"], \"name\": \"Solidity\", \"patterns\": [{\"match\": \"IDEA\", \"name\": \"x\"}] }"))
   }
 
   /** What a plugin.xml shows to a person: the texts of its elements for names, and the attributes that are shown. */

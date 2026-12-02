@@ -101,6 +101,25 @@ class CustomAgentsTest {
   }
 
   @Test
+  fun `P15D - an agent of the user whose command is a catalogue agent's is that agent, not a second one`() {
+    val opencode = AgentDefinitions.byId("opencode")!!
+    val custom = listOf(
+      CustomAgent("custom:oc", "My OpenCode", listOf("/opt/homebrew/bin/opencode", "acp")),
+      CustomAgent("custom:more", "OpenCode with a flag", listOf("opencode", "acp", "--port", "1")),
+    )
+    val all = mergedAgents(builtIn + opencode, custom, emptyList()) { emptyMap() }
+    // A program given by its path is the user's own choice: that agent stays its own (Codex).
+    assertEquals(listOf("claude", "codex", "replay", "opencode", "custom:oc", "custom:more"), all.map { it.id })
+    val bare = listOf(CustomAgent("custom:oc", "My OpenCode", listOf("opencode", "acp")))
+    assertEquals(listOf("claude", "codex", "replay", "opencode"), mergedAgents(builtIn + opencode, bare, emptyList()) { emptyMap() }.map { it.id })
+    // A thread made with the user's agent goes on with the catalogue's.
+    assertEquals(mapOf("custom:oc" to "opencode"), mergedAliases(builtIn + opencode, bare))
+    // Without the catalogue agent among them, the user's agent stays an agent of its own.
+    assertEquals(listOf("claude", "codex", "replay", "custom:oc", "custom:more"), mergedAgents(builtIn, custom, emptyList()) { emptyMap() }.map { it.id })
+    assertEquals(emptyMap<String, String>(), mergedAliases(builtIn, bare))
+  }
+
+  @Test
   fun `an agent of the user that did not change is the same agent after the settings changed`() {
     val gemini = CustomAgent("custom:gemini", "Gemini", listOf("gemini", "--acp"))
     val first = mergedAgents(builtIn, listOf(gemini), emptyList()) { emptyMap() }
@@ -115,8 +134,8 @@ class CustomAgentsTest {
   @Test
   fun `the definition of an agent of the user holds no modes, and the modes a session reports are matched to j3's by name`() {
     val definition = mergedAgents(emptyList(), listOf(CustomAgent("custom:x", "X", listOf("x"))), emptyList()) { emptyMap() }.single()
-    // What a new thread can be given ahead of a session.
-    assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
+    // What a new thread can be given ahead of a session: j3's own answers (P15D).
+    assertEquals(J3_ANSWERED_MODES, definition.modes)
     assertEquals(emptyMap<PermissionMode, String>(), definition.modeIds)
     assertEquals(
       mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits", PermissionMode.AUTO to "auto", PermissionMode.FULL_ACCESS to "bypassPermissions"),
@@ -146,7 +165,7 @@ class CustomAgentsTest {
       val session = ThreadSession(id, store, definition, background)
       session.send("hello")
       assertEquals(mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits"), session.reportedModes.value!!.ids)
-      assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
+      assertEquals(J3_ANSWERED_MODES, definition.modes)
     }
   }
 
@@ -310,13 +329,17 @@ class CustomAgentsTest {
   }
 
   @Test
-  fun `a thread in a mode its agent does not report goes back to Supervised when the session starts`() = withTempHome {
+  fun `P15D - a thread in a mode its agent does not report keeps it, as j3's own answers, when the agent has an asking mode`() = withTempHome {
     agentTest { background ->
       val definition = AgentDefinition("custom:x", "X", learnsModes = true) { Reporting(listOf("default", "acceptEdits")) }
       val store = ThreadStore()
       val id = store.create("/tmp", definition.id, null, "Thread", permissionMode = PermissionMode.FULL_ACCESS).id
       ThreadSession(id, store, definition, background).send("hello")
-      assertEquals(PermissionMode.SUPERVISED, store.get(id)!!.permissionMode)
+      assertEquals(PermissionMode.FULL_ACCESS, store.get(id)!!.permissionMode)
+      // Auto it does not report: back to Supervised.
+      val auto = store.create("/tmp", definition.id, null, "Thread", permissionMode = PermissionMode.AUTO).id
+      ThreadSession(auto, store, definition, background).send("hello")
+      assertEquals(PermissionMode.SUPERVISED, store.get(auto)!!.permissionMode)
       // A mode it does report stays.
       val kept = store.create("/tmp", definition.id, null, "Thread", permissionMode = PermissionMode.AUTO_ACCEPT_EDITS).id
       ThreadSession(kept, store, definition, background).send("hello")

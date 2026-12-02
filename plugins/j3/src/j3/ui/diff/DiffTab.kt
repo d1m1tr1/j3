@@ -763,15 +763,16 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val absolute = Path.of(key.workDir, key.change.path).toString()
     // A file of that name and no content stands for the type: a grammar is found by the name of a file, and the
     // type that the name alone gives is unknown for every language the platform colours by grammar.
-    val named = highlightFile(highlightAs(key.change.path))
-    fun side(text: String) = contents.create(project, text, named).also {
+    // Each side by its own first line: a script whose shebang changed is coloured as it was on each side.
+    fun named(text: String, other: String) = highlightFile(j3.ui.chat.colourName(key.change.path, j3.ui.chat.firstLineOf(text.ifEmpty { other })))
+    fun side(text: String, other: String) = contents.create(project, text, named(text, other)).also {
       it.document.putUserData(J3_DIFF_PATH, absolute)
       it.document.putUserData(J3_DIFF_THREAD, key.threadId)
     }
     viewer = null
     // No titles, and no row for them: j3 draws the label over each side itself.
     // The side that shows the file as it is now: what is selected there can go with the next message.
-    val request = SimpleDiffRequest(key.change.path, side(read.before), side(read.after).also {
+    val request = SimpleDiffRequest(key.change.path, side(read.before, read.after), side(read.after, read.before).also {
       it.document.putUserData(j3.ui.files.J3_DIFF_NOW, true)
       nowDocument = it.document
       // The text of this side was read from that file: what is selected gives its text only while the file is that one.

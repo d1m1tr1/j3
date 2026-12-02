@@ -295,6 +295,8 @@ sealed interface TranscriptItem {
     val link: String? = null,
     /** A file the line opens with `Open j3.json`: the project's rules file; null for a line that opens none. */
     val opens: String? = null,
+    /** The agent asked for a sign-in: the line offers `Sign in in a terminal`. */
+    val signIn: Boolean = false,
   ) : TranscriptItem
 
   /**

@@ -1,0 +1,30 @@
+{
+  "name": "j3-solidity",
+  "displayName": "solidity",
+  "version": "0.0.187",
+  "license": "MIT",
+  "repository": "https://github.com/juanfranblanco/vscode-solidity",
+  "j3": {
+    "commit": "3757fdb6e9bd4202d0dfcca771b825c4d0c75062",
+    "upstreamName": "solidity",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "solidity",
+        "extensions": [
+          ".sol"
+        ],
+        "configuration": "./solidity.configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "solidity",
+        "scopeName": "source.solidity",
+        "path": "./syntaxes/solidity.json"
+      }
+    ]
+  }
+}

@@ -124,6 +124,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p13 ")) return@watched p13(project, command.removePrefix("p13 ").trim())
         // The dev commands of part 15a, `p15 <name>`: each says one line, at its end.
         if (command.startsWith("p15 ")) return@watched p15(project, command.removePrefix("p15 ").trim())
+        // The dev commands of part 16, `p16 <name>`: each says one line, at its end.
+        if (command.startsWith("p16 ")) return@watched LOG.info("j3 dev p16 " + p16(project, command.removePrefix("p16 ").trim()))
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
@@ -259,6 +261,9 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev statusbar: ${j3.ui.J3StatusWidgetFactory.describe(project)} widgets=$on")
           }
           "files" -> files(project)
+          "hover" -> hover(project)
+          "changes-empty" -> changesEmpty(project)
+          "pdf-quote" -> pdfQuote(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
           "details" -> details(project)
@@ -1101,29 +1106,31 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** Renders the j3 window (only that window) to `~/.j3/dev-frame.png` and logs the state of the Threads tool window. */
-  private suspend fun frame(project: Project, name: String = "", quiet: Boolean = false) = withContext(Dispatchers.EDT) {
+  private suspend fun frame(project: Project, name: String = "", quiet: Boolean = false, logs: Boolean = true) = withContext(Dispatchers.EDT) {
     val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Threads")
     val component = toolWindow?.component
     // A command that draws the window on its way says one line of its own, at its end: the lines here are then not lines of a dev command.
+    // With [logs] false it logs nothing at all: the command's own line names the picture.
+    fun note(text: String) { if (logs) LOG.info(text) }
     val said = if (quiet) "j3 frame (quiet)" else "j3 dev frame"
-    LOG.info("$said: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
+    note("$said: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
              "anchor=${toolWindow?.anchor} type=${toolWindow?.type} size=${component?.width}x${component?.height} showing=${component?.isShowing} " +
              "openProjects=${ProjectManager.getInstance().openProjects.map { it.basePath }}")
     // A window of j3 that is open over the main window, such as the settings, is what is drawn: it is what is in front.
     val over = java.awt.Window.getWindows().lastOrNull { it.isShowing && it !== WindowManager.getInstance().getFrame(project) && (it is java.awt.Dialog || it is java.awt.Frame) && it.width > 200 }
     val frame = over ?: WindowManager.getInstance().getFrame(project)
     if (frame == null) {
-      LOG.info("$said: no frame")
+      note("$said: no frame")
       return@withContext
     }
-    if (over != null) LOG.info("$said: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
+    if (over != null) note("$said: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
     val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
     frame.paint(graphics)
     graphics.dispose()
     val file = J3Paths.home().resolve(if (name.isEmpty()) "dev-frame.png" else "dev-frame-$name.png")
     ImageIO.write(image, "png", file.toFile())
-    LOG.info("$said: wrote $file ${frame.width}x${frame.height}")
+    note("$said: wrote $file ${frame.width}x${frame.height}")
   }
 
   /** Plays a turn with two permission requests on a full-access Replay thread: both must be answered without anyone clicking. */
@@ -2340,6 +2347,137 @@ internal class DevCommands : ProjectActivity {
   }
 
   /**
+   * An empty Changes (P15E.2, board `FilesStates`, 4): a Replay thread on the dev repository that changed nothing, its
+   * Changes window shown in Since start and in Uncommitted. The line says the note of each; the window is drawn to
+   * `dev-frame-changes-empty.png` in Since start.
+   */
+  private suspend fun changesEmpty(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    delay(3000)
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+    }
+    val since = withContext(Dispatchers.EDT) { tab?.describe()?.substringAfter("note=")?.substringBefore(" viewed=") }
+    frame(project, "changes-empty", quiet = true, logs = false)
+    project.service<j3.ui.panel.ThreadPanelController>().right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(2500)
+    val uncommitted = withContext(Dispatchers.EDT) { tab?.describe()?.substringAfter("note=")?.substringBefore(" viewed=") }
+    LOG.info("j3 dev changes-empty: since-start='$since' uncommitted='$uncommitted' picture=dev-frame-changes-empty.png")
+  }
+
+  /**
+   * A passage of a PDF quoted into a message (P15E.4, board `Viewers`, 2): `spec.pdf` in the dev repository of a
+   * Replay thread opens in its tab, a passage of page 2 is selected, the menu of the pages is opened on it and drawn to
+   * `dev-frame-pdf-menu.png`, and `Add Selection to Message` runs as a press of its entry does. The line says the
+   * entries of the menu, the block in the thread's box and its head; the window is drawn to `dev-frame-pdf-quote.png`.
+   */
+  private suspend fun pdfQuote(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val file = withContext(Dispatchers.IO) {
+      Files.write(java.nio.file.Path.of(repository, "spec.pdf"), j3.dev.plainPdf(14, "Paste flow"))
+      com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(java.nio.file.Path.of(repository, "spec.pdf"))
+    } ?: return LOG.info("j3 dev pdf-quote: not run: no spec.pdf")
+    // Opened for the thread, as its Files window opens a file: the file is that thread's.
+    file.putUserData(j3.ui.files.OWNER, j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir))
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(file, true).firstOrNull() } as? j3.ui.files.PdfFileEditor
+      ?: return LOG.info("j3 dev pdf-quote: not run: no PDF tab")
+    var panel: j3.ui.files.PdfTabPanel? = null
+    for (i in 0 until 500) {
+      panel = withContext(Dispatchers.EDT) { editor.pdfPanel }
+      if (panel != null) break
+      delay(20)
+    }
+    if (panel == null) return LOG.info("j3 dev pdf-quote: not run: the PDF did not open")
+    withContext(Dispatchers.EDT) { panel.go(1) }
+    delay(1500)
+    val selected = kotlinx.coroutines.CompletableDeferred<Unit>()
+    withContext(Dispatchers.EDT) { panel.pages.selectForDev(1, 0..40) { selected.complete(Unit) } }
+    kotlinx.coroutines.withTimeoutOrNull(10_000) { selected.await() }
+    val passage = withContext(Dispatchers.EDT) { panel.pages.selectedPassage() }
+    // The menu of the pages, as a right click opens it over the passage.
+    withContext(Dispatchers.EDT) {
+      val pages = panel.pages
+      val box = pages.pageBox(1)
+      pages.dispatchEvent(java.awt.event.MouseEvent(pages, java.awt.event.MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(), java.awt.event.InputEvent.BUTTON3_DOWN_MASK, box.x + 120, box.y + 120, 1, true, java.awt.event.MouseEvent.BUTTON3))
+      pages.dispatchEvent(java.awt.event.MouseEvent(pages, java.awt.event.MouseEvent.MOUSE_RELEASED, System.currentTimeMillis(), 0, box.x + 120, box.y + 120, 1, true, java.awt.event.MouseEvent.BUTTON3))
+    }
+    delay(1200)
+    val entries = withContext(Dispatchers.EDT) {
+      val popup = java.awt.Window.getWindows().flatMap { com.intellij.util.ui.UIUtil.uiTraverser(it).filterIsInstance<javax.swing.JPopupMenu>().toList() }.firstOrNull { it.isShowing }
+      val items = popup?.components?.filterIsInstance<javax.swing.JMenuItem>()?.map { "${it.text}${if (it.isEnabled) "" else " (off)"}" }.orEmpty()
+      frame(project, "pdf-menu", quiet = true, logs = false)
+      popup?.let { ImageIO.write(j3.dev.drawnAt(it, it.width, it.height), "png", J3Paths.home().resolve("dev-frame-pdf-menu-items.png").toFile()) }
+      popup?.isVisible = false
+      items
+    }
+    // The entry's press: the action with the pages as its place, as the menu runs it.
+    withContext(Dispatchers.EDT) {
+      val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+      manager.getAction("j3.AddSelectionToMessage")?.let { manager.tryToExecute(it, null, panel.pages, "J3PdfPages", true) }
+    }
+    delay(2000)
+    val box = j3.sessions.ThreadQuotes.shared.of(thread.id).map { "${it.title}: '${it.text}' plain=${it.plain}" }
+    frame(project, "pdf-quote", quiet = true, logs = false)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(file) }
+    LOG.info("j3 dev pdf-quote: menu=$entries passage=${passage?.let { "page ${it.page + 1} '${it.text.replace("\n", "⏎")}'" }} box=${box.map { it.replace("\n", "⏎") }} pictures=dev-frame-pdf-menu.png dev-frame-pdf-menu-items.png dev-frame-pdf-quote.png")
+  }
+
+  /**
+   * The row under the pointer in Files and in Changes, lit along its whole width (P15E.3): a thread on the dev
+   * repository with a changed README and a new note, the pointer moved through the event queue near the right edge of its row in
+   * each window, and a picture of each. The line says the row the move was sent to and the row each list has as hovered.
+   */
+  private suspend fun hover(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    withContext(Dispatchers.IO) {
+      Files.writeString(java.nio.file.Path.of(repository, "README.md"), "j3 dev repository\nchanged by the hover command\n")
+      Files.writeString(java.nio.file.Path.of(repository, "hover-note.txt"), "a second change, so that a row stands unselected\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    delay(3000)
+    val files = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
+    }
+    val filesSent = withContext(Dispatchers.EDT) { files?.hoverForDev("README.md") }
+    delay(800)
+    val filesHovered = withContext(Dispatchers.EDT) { files?.hoveredForDev() }
+    frame(project, "files-hover", quiet = true)
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    delay(3000)
+    val changes = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+    }
+    // A row that is not the selected one: a selected row shows its selection, not the hover.
+    val changesSent = withContext(Dispatchers.EDT) { changes?.hoverForDev("hover-note.txt") }
+    delay(800)
+    val changesHovered = withContext(Dispatchers.EDT) { changes?.hoveredForDev() }
+    frame(project, "changes-hover", quiet = true)
+    LOG.info("j3 dev hover: files=[$filesSent hovered=$filesHovered] changes=[$changesSent hovered=$changesHovered] pictures=dev-frame-files-hover.png dev-frame-changes-hover.png")
+  }
+
+  /**
    * A thread on the dev repository with a changed file, a new one, a picture and a link that leads out of the folder.
    * The Files tab is shown, a file is picked, and what the tab holds is logged, also for the link and after "Add to message".
    */
@@ -2372,6 +2510,12 @@ internal class DevCommands : ProjectActivity {
       return withContext(Dispatchers.EDT) { tab?.describe() }
     }
     val all = seen(0)
+    // Item 9: a press right of a name and a release 2 px away open the file, and the row is lit along its width.
+    val clicked = withContext(Dispatchers.EDT) { tab?.clickRightOfLabelForDev("README.md") }
+    delay(1500)
+    val afterClick = withContext(Dispatchers.EDT) { com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).openFiles.map { it.name } }
+    frame(project, "files-click", quiet = true)
+    LOG.info("j3 files-click (quiet): $clicked opened=$afterClick picture=dev-frame-files-click.png")
     // What a click does: a link out of the folder and a binary file are not opened, a text file is, in the tab of a click.
     withContext(Dispatchers.EDT) { tab?.open("leak", preview = true) }
     val link = seen()
@@ -7520,6 +7664,12 @@ internal class DevCommands : ProjectActivity {
         "rules" -> p15Rules(project)
         "generate" -> p15Generate(project)
         "review" -> p15Review(project)
+        "agents" -> p15Agents(project)
+        "changes-header" -> p15ChangesHeader(project)
+        "agy-fake" -> p15AgyFake()
+        "agent-update" -> p15AgentUpdate(project, ::rememberDevThread)
+        "sign-in-notice" -> p15SignInNotice(project)
+        "files-states" -> p15FilesStates(J3Paths.home())
         else -> "no such command"
       }
     }
@@ -7530,6 +7680,156 @@ internal class DevCommands : ProjectActivity {
       "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
     }
     LOG.info("j3 dev p15 $name: $line")
+  }
+
+  /**
+   * `p15 changes-header` (board `ReviewButton`): a Replay thread in the repository of `p15 generate`, and Changes at
+   * the width the window opens with, unchanged. The line says that width, what the scopes are drawn as, how wide the
+   * board's three tabs and the count with Review are, the width the tabs need, and what the header says. The frame
+   * is `dev-frame-p15-changes-header.png`.
+   */
+  private suspend fun p15ChangesHeader(project: Project): String {
+    val repo = J3Paths.home().resolve("p15-generate-repo")
+    if (!Files.exists(repo.resolve(".git"))) return "run p15 generate first"
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(repo.toString(), AgentDefinitions.replay.id, null, "Changes header") }
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    project.service<j3.ui.panel.ThreadPanelController>().refresh()
+    delay(3500)
+    val changes = changesTab(project) ?: return "no Changes window"
+    withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(4000)
+    val line = withContext(Dispatchers.EDT) {
+      val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
+      val tabs = (j3.ui.J3Tabs.width(listOf("Uncommitted", "Branch vs main", "Last turn").map { j3.ui.TabWord(it) }, changes) / scale).toInt()
+      val right = (changes.reviewWidth() / scale).toInt()
+      val needs = j3.ui.right.HEADER_FIXED + tabs + right
+      val window = (changes.width / scale).toInt()
+      "window=$window control=${changes.scopeControl()} boardTabs=$tabs countAndReview=$right needs=$needs fits=${window >= needs} " +
+      "count='${changes.countSaid()}' scopes=${changes.scopeSaid()} header=[${changes.describeHeader()}]"
+    }
+    frame(project, "p15-changes-header", quiet = true, logs = false)
+    return line
+  }
+
+  /**
+   * `p15 sign-in-notice` (item 4): an Antigravity thread of the dev home whose agent answered "Authentication
+   * required": the notice the turn ends with is put in its log as the session puts it, and the tab is drawn to
+   * `dev-tab-p15-sign-in-notice.png`. No agent is started and nothing is pressed.
+   */
+  private suspend fun p15SignInNotice(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val thread = withContext(Dispatchers.IO) { sessions.store.create(J3Paths.home().toString(), "antigravity", null, "Sign-in asked") }
+    rememberDevThread(thread.id)
+    val notice = j3.threads.TranscriptReducer(1).apply(j3.agents.AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true))
+    sessions.store.append(thread.id, TranscriptItem.UserMessage("t1-user", "Read the README and say what this project is."))
+    if (notice != null) sessions.store.append(thread.id, notice)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(2500)
+    frameTab(project, "p15-sign-in-notice", say = false)
+    return "notice=[${(notice as? TranscriptItem.Notice)?.let { "${it.text} signIn=${it.signIn}" }}] offered=${j3.settings.SignInTerminal.offered("antigravity")} picture=dev-tab-p15-sign-in-notice.png"
+  }
+
+  /**
+   * `p15 agy-fake` (section 6, Antigravity): a fake `agy` in the dev home that speaks as the vendor's page describes
+   * (`agy acp --help` names the ACP server; `agy acp` answers `initialize` as "Antigravity ACP Server"), and a fake
+   * of the installed 1.2.6 (its help is the generic usage). Each is checked as Settings checks Antigravity, with its
+   * folder first on PATH. The line says each row and every argv the fakes were started with. No real `agy` runs.
+   */
+  private suspend fun p15AgyFake(): String = withContext(Dispatchers.IO) {
+    val entry = j3.agents.AGENT_CATALOG.first { it.id == "antigravity" }
+    suspend fun check(name: String, script: String): String {
+      val bin = J3Paths.home().resolve("p15-fake-$name")
+      // Made inside the try: a folder half made is removed too.
+      try {
+        Files.createDirectories(bin)
+        val seen = bin.resolve("seen.txt")
+        Files.deleteIfExists(seen)
+        val agy = bin.resolve("agy")
+        Files.writeString(agy, "#!/bin/sh\necho \"$@\" >> '$seen'\n$script")
+        agy.toFile().setExecutable(true)
+        val env = mapOf("PATH" to "$bin:/usr/bin:/bin", "HOME" to J3Paths.home().toString())
+        val definition = j3.agents.catalogDefinition(entry) { env }!!
+        val state = j3.agents.AgentProbe().probe(definition)
+        val cli = j3.agents.AgentProbe().cli(entry.id, env, null)
+        val row = j3.settings.catalogPageRow(entry, entry.name, j3.settings.AgentCheck.Known(state), cli, emptySet())
+        val argv = if (Files.exists(seen)) Files.readAllLines(seen) else emptyList()
+        return "$name[row='${row.words}' ${row.actions.map { it.label }} switch=${row.switch?.let { "${it.on}/${it.enabled}" }} started=$argv]"
+      }
+      finally {
+        bin.toFile().deleteRecursively()
+      }
+    }
+    val withAcp = check("acp", "case \"$*\" in\n  --version) echo 1.3.0; exit 0;;\n  'acp --help') printf 'Usage: agy acp [flags]\\n\\nStart the Agent Client Protocol (ACP) stdio server\\n'; exit 0;;\n  acp) read line; " +
+                               "echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.3.0\"}}}'; sleep 30;;\nesac\nexit 9\n")
+    val old = check("126", "case \"$*\" in\n  --version) echo 1.2.6; exit 0;;\n  *--help*) echo 'Usage of agy:' >&2; echo '  agent  List available agents' >&2; exit 2;;\nesac\nexit 9\n")
+    "$withAcp $old"
+  }
+
+  /**
+   * `p15 agents` (section 6, board `Agents`): Settings › Agents drawn once every agent was asked (each is asked by
+   * its `--help` and, when that names its ACP words, the handshake's `initialize`; no prompt), to
+   * `p15-agents-settings.png`; the agent section of a new thread's picker drawn to `p15-agents-picker.png`. The line
+   * says each row's words, controls and switch, the picker's agents and More agents…, and the cannot-resume notice.
+   */
+  private suspend fun p15Agents(project: Project): String {
+    val states = j3.settings.AgentStatesService.getInstance().states
+    val dialog = withContext(Dispatchers.EDT) { j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.AGENTS).also { it.window.pack() } }
+    fun asking() = states.checks.value.values.any { it is j3.settings.AgentCheck.Checking || it is j3.settings.AgentCheck.Fetching }
+    suspend fun drawn(component: javax.swing.JComponent, name: String): String = withContext(Dispatchers.EDT) {
+      com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
+      val image = BufferedImage(component.width.coerceAtLeast(1), component.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+      val graphics = image.createGraphics()
+      component.paint(graphics)
+      graphics.dispose()
+      withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile()) }
+      "$name=${image.width}x${image.height}"
+    }
+    val settings = try {
+      delay(1500)
+      var waited = 0
+      while (asking() && waited < 40_000) { delay(500); waited += 500 }
+      // A Compose page measures itself when it is first drawn: the first drawing is for that, the picture is the second.
+      drawn(dialog.rootPane, "p15-agents-settings.png")
+      delay(700)
+      drawn(dialog.rootPane, "p15-agents-settings.png") + " waited=${waited}ms"
+    }
+    finally {
+      withContext(Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    }
+    val checks = states.checks.value
+    val clis = states.clis.value
+    val hidden = j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet()
+    val rows = j3.agents.AGENT_CATALOG.map { entry ->
+      val row = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(entry.id)?.name ?: entry.name, checks[entry.id], clis[entry.id], hidden)
+      "${row.id}='${row.words}' ${row.tone} ${row.actions.map { it.label }} switch=${row.switch?.let { "${it.on}/${it.enabled}" } ?: "none"}"
+    }
+    // The picker of a new thread, as it opens: its agent section drawn on its own.
+    val all = AgentDefinitions.all().map { it.id to it.name }
+    val chat = j3.ui.chat.loadingChatState("Claude Code", AgentDefinitions.claude.modes).copy(
+      loading = false,
+      newThread = j3.ui.chat.NewThreadChoices(emptyList(), null, canWorktree = false, worktree = false, baseBranches = emptyList(), baseBranch = null, agents = all, agentId = "claude", locked = false),
+    )
+    val window = withContext(Dispatchers.EDT) {
+      javax.swing.JWindow().also { holder ->
+        holder.contentPane.add(j3.ui.j3ComposePanel { j3.ui.chat.PickerSections(chat, checks, {}, {}, {}, {}, hidden = hidden, seenAs = "p15-agents") })
+        holder.setSize(320, 260)
+        holder.addNotify()
+      }
+    }
+    val picker = try {
+      delay(1000)
+      drawn(window.rootPane, "p15-agents-picker.png")
+      delay(500)
+      drawn(window.rootPane, "p15-agents-picker.png")
+    }
+    finally {
+      withContext(Dispatchers.EDT) { window.dispose() }
+    }
+    val said = j3.ui.chat.PickerSeen.at.remove("p15-agents")?.agents
+    return "$settings $picker rows=$rows picker=$said notice='${j3.agents.restartNotice("opencode", "OpenCode")}'"
   }
 
   /**

@@ -77,3 +77,9 @@ fun sendFindingsLabel(title: String): String = "Send findings to \"${title(title
 
 /** What stands in the place of that action when the reviewed thread is gone. */
 fun goneNotice(title: String): String = "\"${title(title)}\" is no longer there."
+
+/**
+ * Whether an agent in [state] may review: it answered as an agent does (a program whose help names no ACP mode,
+ * or one that did not answer, never does) and is not known to be signed out.
+ */
+fun readyToReview(state: j3.agents.AgentState?): Boolean = state != null && state.found && !j3.agents.handshakeFailed(state) && state.signedIn != false

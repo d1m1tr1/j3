@@ -76,4 +76,16 @@ class ReviewRunTest {
     reviewButton(Int.MIN_VALUE, "x".repeat(1_000_000), "\u0000".repeat(1_000_000), " ".repeat(1_000_000), false)
     assertTrue((System.nanoTime() - began) / 1_000_000 < 2_000)
   }
+
+  @Test
+  fun `P15C - an agent reviews only when it answered as an agent and is not signed out`() {
+    assertTrue(readyToReview(j3.agents.AgentState(true, null, true, "")))
+    assertTrue(readyToReview(j3.agents.AgentState(true, null, null, "sign-in not checked")))
+    assertFalse(readyToReview(j3.agents.AgentState(true, null, false, "")))
+    assertFalse(readyToReview(j3.agents.AgentState(false, null, null, "not found")))
+    assertFalse(readyToReview(null))
+    // A program whose help names no ACP mode, or one that did not answer: never started for a review.
+    assertFalse(readyToReview(j3.agents.AgentState(true, null, null, j3.agents.NO_ACP_MODE)))
+    assertFalse(readyToReview(j3.agents.AgentState(true, null, null, "did not answer in time")))
+  }
 }

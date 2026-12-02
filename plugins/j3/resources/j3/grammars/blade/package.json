@@ -1,0 +1,30 @@
+{
+  "name": "j3-blade",
+  "displayName": "Laravel Blade",
+  "version": "2.0.4",
+  "license": "MIT",
+  "repository": "https://github.com/amirmarmul/laravel-blade-vscode",
+  "j3": {
+    "commit": "9e0682ca3add5917f72e9b0cf387a3f32447cc16",
+    "upstreamName": "laravel-blade-vscode",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "blade",
+        "extensions": [
+          ".blade.php"
+        ],
+        "configuration": "./src/languages/blade.configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "blade",
+        "scopeName": "text.html.php.blade",
+        "path": "./src/syntaxes/blade.tmLanguage.json"
+      }
+    ]
+  }
+}

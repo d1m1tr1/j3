@@ -147,6 +147,9 @@ internal fun isKnownMode(id: String): Boolean = id in KNOWN_MODES
  * The id of a mode, for a log line: as it is when j3 knows it. Any other id is the agent's own word, and a word
  * that looks like an id can be a key.
  */
+/** What a thread says of an agent that ended while it was greeted, before it answered. */
+const val AGENT_ENDED_AT_START: String = "The agent ended before it answered. Check that it starts in a terminal, then send the message again."
+
 internal fun modeForLog(id: String?): String = when (id) {
   null -> "none"
   in KNOWN_MODES -> id
@@ -359,7 +362,14 @@ class AcpAgentConnection(
     val client = Client(protocol)
     protocol.start()
     // Without this the agents do not ask: Claude switches its question tool off, Codex answers itself with nothing.
-    val agent = client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()))))
+    val agent = try {
+      client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()))))
+    }
+    catch (e: CancellationException) {
+      // A protocol that closes under the greeting ends it with a cancellation: the agent ended. Only the caller's own cancellation is one.
+      currentCoroutineContext().ensureActive()
+      throw java.io.IOException(AGENT_ENDED_AT_START)
+    }
     implementation = agent.implementation?.let { it.name to it.version }
     canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
     val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
@@ -503,7 +513,8 @@ class AcpAgentConnection(
       throw e
     }
     catch (e: Throwable) {
-      send(AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
+      // The agent asks for a sign-in: the thread offers one. The agent's own words are not shown for it.
+      send(if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
     }
     finally {
       turn = null

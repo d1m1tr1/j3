@@ -104,7 +104,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
     is AgentEvent.QuestionWithdrawn -> null
     is AgentEvent.ModeChanged -> null
     is AgentEvent.Notice -> notice(event.text, isError = false)
-    is AgentEvent.Failed -> notice(event.message, isError = true)
+    is AgentEvent.Failed -> notice(event.message, isError = true).let { if (event.signIn) it.copy(signIn = true) else it }
     is AgentEvent.TurnEnded -> null
     is AgentEvent.Usage -> null
     is AgentEvent.CommandsAvailable -> null

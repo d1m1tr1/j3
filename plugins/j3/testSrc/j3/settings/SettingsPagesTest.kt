@@ -81,11 +81,12 @@ class SettingsPagesTest {
   }
 
   @Test
-  fun `another agent takes no model or effort along, and a mode it does not have gives Supervised`() {
+  fun `another agent takes no model or effort along, and the mode stays as chosen`() {
     val defaults = NewThreadDefaults("claude", "opus", "high", PermissionMode.FULL_ACCESS, true)
     assertEquals(defaults, withAgent(defaults, "claude", listOf(PermissionMode.SUPERVISED)))
     assertEquals(
-      NewThreadDefaults("codex", null, null, PermissionMode.SUPERVISED, true), withAgent(defaults, "codex", listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO)),
+      // Codex (P15D): the choice stays; a new thread resolves a mode the agent lacks when it is made.
+      NewThreadDefaults("codex", null, null, PermissionMode.FULL_ACCESS, true), withAgent(defaults, "codex", listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO)),
     )
     assertEquals(NewThreadDefaults(null, null, null, PermissionMode.FULL_ACCESS, true), withAgent(defaults, null, null))
     assertEquals(listOf(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS), modeChoices(listOf(PermissionMode.SUPERVISED), PermissionMode.FULL_ACCESS).map { it.value })
@@ -97,12 +98,18 @@ class SettingsPagesTest {
   fun `Plan is never a permission of a new thread, it is where the thread starts`() {
     assertFalse(PermissionMode.PLAN in modeChoices(null, PermissionMode.PLAN).map { it.value })
     assertFalse(PermissionMode.PLAN in modeChoices(PermissionMode.entries, PermissionMode.SUPERVISED).map { it.value })
-    assertEquals(listOf(false, true), START_CHOICES.map { it.value })
-    assertEquals(listOf("Normal mode", "Plan mode"), START_CHOICES.map { it.label })
-    // Plan is offered with no agent chosen, or one that has a plan mode.
-    assertEquals(listOf(false, true), startChoices(null).map { it.value })
-    assertEquals(listOf(false, true), startChoices(listOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)).map { it.value })
-    assertEquals(listOf(false), startChoices(listOf(PermissionMode.SUPERVISED)).map { it.value })
+    // The board `DefaultMode` (section 2): a switch "Start in Plan" with its line under it, not a list.
+    assertEquals("Start in Plan", START_IN_PLAN_SETTING)
+    assertEquals("Only for an agent that has Plan; the mode above follows the plan.", START_IN_PLAN_NOTE)
+    // The switch can be turned with no agent chosen, or one that has a plan mode.
+    assertTrue(startInPlanOffered(null))
+    assertTrue(startInPlanOffered(listOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)))
+    assertFalse(startInPlanOffered(listOf(PermissionMode.SUPERVISED)))
+    // Codex on ca92015a4c: a stored "on" for an agent without Plan is shown as it acts, off.
+    assertFalse(startInPlanShown(true, listOf(PermissionMode.SUPERVISED)))
+    assertTrue(startInPlanShown(true, listOf(PermissionMode.PLAN)))
+    assertTrue(startInPlanShown(true, null))
+    assertFalse(startInPlanShown(false, null))
   }
 
   @Test
@@ -234,6 +241,14 @@ class SettingsPagesTest {
     val held = listOf(CustomAgent("custom:b", "B", listOf("b", "acp")))
     assertEquals(listOf(AgentShown("claude", "Claude Code"), AgentShown("replay", "Replay"), AgentShown("custom:b", "B", listOf("b", "acp"))), agentsShown(all, held))
     assertEquals(all.take(2), agentsShown(all, emptyList()))
+  }
+
+  @Test
+  fun `P15D - an agent of the user whose command is a catalogue agent's is listed once, as that agent`() {
+    val all = listOf(AgentShown("claude", "Claude Code"), AgentShown("opencode", "OpenCode"))
+    val held = listOf(CustomAgent("custom:oc", "My OpenCode", listOf("opencode", "acp")), CustomAgent("custom:b", "B", listOf("b")))
+    assertEquals(listOf(AgentShown("claude", "Claude Code"), AgentShown("opencode", "OpenCode"), AgentShown("custom:b", "B", listOf("b"))), agentsShown(all, held))
+    assertEquals(listOf("claude", "codex", "opencode", "gemini", "cursor", "copilot", "grok", "antigravity", "custom:b"), pageRows(agentsShown(all, held), j3.agents.AGENT_CATALOG) { it.id })
   }
 
   @Test
@@ -424,6 +439,28 @@ class SettingsPagesTest {
   }
 
   private fun agent(id: String) = AgentDefinition(id, id) { error("not started") }
+
+  @Test
+  fun `P15C - a picker asks only the agents never asked - one probe per agent for many threads`() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val asked = AtomicInteger()
+      val a = agent("a")
+      val b = agent("b")
+      val states = AgentStates(scope, { asked.incrementAndGet(); AgentState(true, null, true, "") }, { listOf(a, b) })
+      states.refresh(only = "a")
+      withTimeout(10_000) { states.checks.first { it["a"] is AgentCheck.Known } }
+      // Twenty pickers open: only b, never asked, is asked, and once.
+      repeat(20) { states.refresh(unasked = true) }
+      withTimeout(10_000) { states.checks.first { it["b"] is AgentCheck.Known } }
+      repeat(20) { states.refresh(unasked = true) }
+      kotlinx.coroutines.delay(300)
+      assertEquals(2, asked.get())
+    }
+    finally {
+      scope.cancel()
+    }
+  }
 
   @Test
   fun `an agent is asked once at a time - checking, then what was found`() = runBlocking {

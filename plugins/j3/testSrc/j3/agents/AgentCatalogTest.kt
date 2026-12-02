@@ -92,6 +92,17 @@ class AgentCatalogTest {
   }
 
   @Test
+  fun `P15D Codex - a failed check of the help is said as one, with Try again`() {
+    val agy = AGENT_CATALOG.first { it.id == "antigravity" }
+    val state = catalogState(agy, "/x/agy", AgentState(true, "1.2.6", null, HELP_CHECK_FAILED))
+    assertEquals(AgentRowState.HelpCheckFailed("1.2.6"), state)
+    assertEquals("Installed 1.2.6 · the check of its help failed", rowWords(state, "Antigravity"))
+    assertEquals(RowTone.BAD, rowTone(state))
+    assertEquals(listOf(RowControl.RETRY), rowControls(state, canSignIn = true))
+    assertFalse("adds it" in rowWords(state, "Antigravity"))
+  }
+
+  @Test
   fun rowWords() {
     assertEquals("Ready · 2.1.4 · signed in", rowWords(AgentRowState.Ready("2.1.4")))
     assertEquals("Ready · signed in", rowWords(AgentRowState.Ready(null)))
@@ -101,8 +112,8 @@ class AgentCatalogTest {
     assertEquals("Did not answer as an agent does", rowWords(AgentRowState.Failed("did not answer as an agent does")))
     assertEquals("Did not answer as an agent does", rowWords(AgentRowState.Failed("error: token=abc123 for someone@example.com")), "the row never shows what a program said")
     assertEquals("Not supported yet: has no ACP mode · checked 2026-12-01", rowWords(AgentRowState.NotSupported("2026-12-01")))
-    assertEquals("Found · 1.2.0 · sign-in not checked", rowWords(AgentRowState.Found("1.2.0")))
-    assertEquals("Found · sign-in not checked", rowWords(AgentRowState.Found(null)))
+    assertEquals("Ready · 1.2.0 · sign-in not checked", rowWords(AgentRowState.Found("1.2.0")), "the Update board writes a found agent Ready")
+    assertEquals("Ready · sign-in not checked", rowWords(AgentRowState.Found(null)))
     assertEquals("Ready · signed in", rowWords(AgentRowState.Ready("token=abc\nsigned in as someone")), "only a version is shown as one")
     assertEquals("Too old, needs 0.4", rowWords(AgentRowState.TooOld("a b", "0.4")))
   }
@@ -167,12 +178,75 @@ class AgentCatalogTest {
   }
 
   @Test
+  fun `P15C - after a restart, a catalogue agent's thread says it cannot resume, any other the sentence it had`() {
+    assertEquals("OpenCode cannot resume a session; the next message starts a fresh one.", restartNotice("opencode", "OpenCode"))
+    assertEquals(RESTARTED_NOTICE, restartNotice("claude", "Claude Code"))
+    assertEquals(RESTARTED_NOTICE, restartNotice("custom:mine", "Mine"))
+    assertEquals("The agent was restarted and does not remember the earlier messages in this thread.", RESTARTED_NOTICE)
+  }
+
+  @Test
   fun catalogDefinition() {
     val made = catalogDefinition(opencode) { mapOf("PATH" to "/nowhere") }
     assertNotNull(made)
     assertEquals(Triple("opencode", "OpenCode", true), Triple(made!!.id, made.name, made.learnsModes))
-    assertEquals(listOf("opencode", "acp"), made.custom?.command)
+    // An agent of j3's, not of the user's: no Remove button, and its modes come from its session.
+    assertNull(made.custom)
+    val way = made.probe as ProbeWay.Handshake
+    assertNotNull(way.offers, "its --help is read before any handshake")
+    assertEquals("OpenCode was not found on your PATH.", way.missing)
     assertNull(catalogDefinition(cursor) { emptyMap() }, "no command, no agent")
+    assertNull(catalogDefinition(entry("grok")) { emptyMap() }, "Grok Build is not supported")
     assertNull(catalogDefinition(entry("claude")) { emptyMap() }, "a built-in agent is j3's own definition")
+  }
+
+  @Test
+  fun `P15C - an agent is asked for its handshake only when its --help names every word of its ACP command`() {
+    // agy 1.2.6 lists its subcommands, and acp is not among them: `agy acp` could be taken as a prompt.
+    val agy126 = "Usage of agy:\n  --print   Run a single prompt\nAvailable subcommands:\n  agent   List available agents\n  models  List available models\n"
+    assertFalse(offersAcp(listOf("agy", "acp"), agy126))
+    assertTrue(offersAcp(listOf("agy", "acp"), agy126 + "  agy acp   Run as an ACP agent\n"))
+    // What `agy acp --help` prints: 1.5.22 names its ACP server; 1.2.6 prints its generic usage.
+    assertTrue(offersAcp(listOf("agy", "acp"), "Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n"))
+    assertFalse(offersAcp(listOf("agy", "acp"), "Usage of agy:\n  --add-dir   Add a directory to the workspace (repeatable) (default [])\n  --print   Run a single prompt non-interactively and print the response\nAvailable subcommands:\n  agent   List available agents\n  update  Update CLI\n"))
+    val gemini = "      --acp                       Starts the agent in ACP mode  [boolean]\n"
+    assertTrue(offersAcp(listOf("gemini", "--acp"), gemini))
+    // A longer flag, or the word in capitals, is not the word.
+    assertFalse(offersAcp(listOf("gemini", "--acp"), "      --experimental-acp   Starts the agent in ACP mode\n"))
+    assertFalse(offersAcp(listOf("opencode", "acp"), "Runs ACP servers"))
+    // Every word is needed.
+    assertFalse(offersAcp(listOf("copilot", "--acp", "--stdio"), "  --acp  Start as an ACP server\n"))
+    assertTrue(offersAcp(listOf("copilot", "--acp", "--stdio"), "  --acp  Start as an ACP server\n  --stdio  Over stdio\n"))
+    assertTrue(offersAcp(listOf("opencode", "acp"), "Commands:\n  opencode acp   start ACP (Agent Client Protocol) server\n"))
+    // A help that rejects the words names them too, but not as the command's own.
+    assertFalse(offersAcp(listOf("agy", "acp"), "Unknown command: acp\nUsage of agy:\n"))
+    assertFalse(offersAcp(listOf("agy", "acp"), "acp is not supported"))
+    assertFalse(offersAcp(listOf("gemini", "--acp"), "Unknown arguments: --acp\n  --help  Show help\n"))
+    assertTrue(offersAcp(listOf("gemini", "--acp"), "  -a, --acp   Starts the agent in ACP mode\n"))
+    assertTrue(offersAcp(listOf("/opt/bin/agy", "acp"), "Usage: agy acp [flags]\n"))
+    // A command of flags alone is asked with the program's own help; one with a word, with the word's.
+    assertEquals(listOf("gemini", "--help"), helpArgv(listOf("gemini", "--acp")))
+    assertEquals(listOf("copilot", "--help"), helpArgv(listOf("copilot", "--acp", "--stdio")))
+    assertEquals(listOf("/x/agy", "acp", "--help"), helpArgv(listOf("/x/agy", "acp")))
+    // No help: not asked.
+    assertFalse(offersAcp(listOf("agy", "acp"), null))
+    assertFalse(offersAcp(listOf("agy"), "agy"))
+  }
+
+  @Test
+  fun `P15C - the program of a catalogue agent is the first word of its command, and asked for its version`() {
+    assertEquals(listOf("opencode", "gemini", "copilot", "agy", null, null), listOf("opencode", "gemini", "copilot", "antigravity", "cursor", "grok").map { j3.settings.cliName(it) })
+  }
+
+  @Test
+  fun `P15C - a program whose help names no ACP mode is a row that is not supported yet`() {
+    val agy = entry("antigravity")
+    // The vendor's page names `agy acp`: the installed version lacks it, and an update adds it.
+    assertEquals(AgentRowState.NoAcpMode("1.2.6"), catalogState(agy, "/x/agy", AgentState(true, "1.2.6", null, NO_ACP_MODE)))
+    assertEquals("Installed 1.2.6 has no ACP mode · an update of Antigravity adds it", rowWords(AgentRowState.NoAcpMode("1.2.6"), "Antigravity"))
+    assertEquals("Installed version has no ACP mode · an update of Antigravity adds it", rowWords(AgentRowState.NoAcpMode(null), "Antigravity"))
+    assertEquals(RowTone.ATTENTION, rowTone(AgentRowState.NoAcpMode("1.2.6")))
+    assertEquals(listOf(RowControl.UPDATE), rowControls(AgentRowState.NoAcpMode("1.2.6"), canSignIn = true))
+    assertTrue(handshakeFailed(AgentState(true, null, null, NO_ACP_MODE)), "no Use on the welcome page, no Ready")
   }
 }

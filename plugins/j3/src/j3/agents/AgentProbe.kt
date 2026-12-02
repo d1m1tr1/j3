@@ -42,7 +42,7 @@ private const val DID_NOT_ANSWER = "did not answer in time"
 private const val STOPPED_ANSWERING = "stopped answering"
 private const val EXITED_BEFORE = "exited before it answered"
 private const val ANSWERED_ERROR = "answered with an error"
-private val HANDSHAKE_FAILURES = setOf(DID_NOT_ANSWER, STOPPED_ANSWERING, "did not answer as an agent does")
+private val HANDSHAKE_FAILURES = setOf(DID_NOT_ANSWER, STOPPED_ANSWERING, "did not answer as an agent does", NO_ACP_MODE, HELP_CHECK_FAILED)
 
 const val FETCH_LIMIT_MS: Long = 300_000
 
@@ -62,6 +62,12 @@ sealed interface ProbeWay {
     val fetching: (env: Map<String, String>) -> String? = { null }, val fetchLimitMs: Long = FETCH_LIMIT_MS,
     /** Whether the agent counts as found when [command] gives nothing: its own program is there, and j3 fetches its adapter later. */
     val foundWithout: (env: Map<String, String>) -> Boolean = { false },
+    /**
+     * Whether the program of [command] offers the agent protocol, asked before the handshake; null: not asked. When
+     * it says no, the check is [NO_ACP_MODE]; when it gives null, its help did not answer and the check is
+     * [HELP_CHECK_FAILED]. Either way the program is not started with the command.
+     */
+    val offers: (suspend (env: Map<String, String>, command: List<String>) -> Boolean?)? = null,
   ) : ProbeWay
 
   /**
@@ -100,7 +106,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * The vendor's program of the built-in agent [agentId] ([j3.settings.cliName]; null for any other agent): the
    * program the user [located], else the first of that name on the `PATH` of [env]. A program that is there and
    * can be started is run with `--version` in an empty folder for [limitMs] at most, and of the first 4 KiB it
-   * prints only a version-shaped word is kept ([j3.settings.versionIn]). It is sent nothing and opens no session.
+   * prints only a version-shaped word is kept ([j3.settings.versionIn]). A program that printed one is then run with
+   * `--help` the same way, and only whether that lists an update command is kept ([offersUpdate]). It is sent nothing and opens no session.
    */
   suspend fun cli(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = 5_000): j3.settings.CliInfo? = withContext(Dispatchers.IO) {
     val name = j3.settings.cliName(agentId) ?: return@withContext null
@@ -109,7 +116,11 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     if (j3.settings.programProblem(path) != null) return@withContext j3.settings.CliInfo(path, null, located != null)
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      j3.settings.CliInfo(path, versionOf(path, env, folder, limitMs), located != null)
+      val version = printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }
+      // Asked only of a program that answered with its version. A help that failed or did not come in time lists
+      // nothing: no button, never a guessed command.
+      val updates = version != null && offersUpdate(printed(listOf(path, "--help"), env, folder, limitMs, HELP_READ, withErrors = true))
+      j3.settings.CliInfo(path, version, located != null, updates)
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -117,10 +128,28 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     }
   }
 
-  /** What `<program> --version` prints that is a version; null for none, for a program that did not start, and for one that did not answer in [limitMs]. */
-  private fun versionOf(program: String, env: Map<String, String>, folder: Path, limitMs: Long): String? {
-    val (launch, grouped) = j3.git.inOwnGroup(listOf(program, "--version"))
-    val builder = ProcessBuilder(launch).directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+  /**
+   * What [helpArgv] of [command] prints (`agy acp --help`, `gemini --help`), its errors with it (a usage often goes there), as [cli] runs `--version`: in an
+   * empty folder, sent nothing, for [limitMs] at most, the first 64 KiB. Only [offersAcp] reads it; nothing of it is
+   * kept or logged. Null for a program that did not start or did not answer in time.
+   */
+  suspend fun helpOf(command: List<String>, env: Map<String, String>, limitMs: Long = 5_000): String? = withContext(Dispatchers.IO) {
+    if (command.isEmpty() || j3.settings.programProblem(command.first()) != null) return@withContext null
+    val folder = Files.createTempDirectory("j3-probe")
+    try {
+      printed(helpArgv(command), env, folder, limitMs, HELP_READ, withErrors = true)
+    }
+    finally {
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      try { folder.deleteRecursively() } catch (_: Exception) {}
+    }
+  }
+
+  /** What [argv] prints, the first [read] bytes in whole words; null for a program that did not start and for one that did not answer in [limitMs]. */
+  private fun printed(argv: List<String>, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean): String? {
+    val (launch, grouped) = j3.git.inOwnGroup(argv)
+    val builder = ProcessBuilder(launch).directory(folder.toFile())
+    if (withErrors) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
     builder.environment().putAll(env)
     val process = try {
       builder.start()
@@ -145,17 +174,19 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       catch (_: InterruptedException) {
       }
     }
-    val read = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val output = java.util.concurrent.atomic.AtomicReference<String?>(null)
     val reader = thread(isDaemon = true, name = "j3-probe-version") {
       try {
-        // The first 4 KiB and one byte more, which says whether the output went on: nothing of it is kept but a version.
-        read.set(j3.settings.wholeWords(process.inputStream.readNBytes(CLI_OUTPUT_READ + 1), CLI_OUTPUT_READ))
+        // The first bytes and one byte more, which says whether the output went on.
+        output.set(j3.settings.wholeWords(process.inputStream.readNBytes(read + 1), read))
       }
       catch (_: IOException) {
       }
     }
+    var inTime = false
     try {
       reader.join(limitMs)
+      inTime = !reader.isAlive
     }
     catch (_: InterruptedException) {
       Thread.currentThread().interrupt()
@@ -169,7 +200,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       // What the program left in its group when it ended by itself: only what was seen while it ran, or began with it.
       family.killGroup()
     }
-    return read.get()?.let { j3.settings.versionIn(it) }
+    // What a program printed after its time was up, as it was stopped, is no answer.
+    return if (inTime) output.get() else null
   }
 
   private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null, onNote: (String) -> Unit = {}): AgentState = withContext(Dispatchers.IO) {
@@ -189,6 +221,10 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       return@withContext AgentState(false, null, null, e.message ?: way.missing)
     }.getOrNull()
     if (command.isNullOrEmpty()) return@withContext AgentState(way.foundWithout(env), null, null, way.missing)
+    val offered = if (way.offers == null) true else try { way.offers.invoke(env, command) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+    // A help that did not answer says nothing of an ACP mode: the check failed, and no update is said to add one.
+    if (offered == null) return@withContext AgentState(true, null, null, HELP_CHECK_FAILED)
+    if (!offered) return@withContext AgentState(true, null, null, NO_ACP_MODE)
     val folder = Files.createTempDirectory("j3-probe")
     try {
       ask(command, env, folder, until)
@@ -354,6 +390,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   private companion object {
     /** How much of what a program prints for `--version` is read. */
     const val CLI_OUTPUT_READ = 4_096
+
+    /** How much of what a program prints for `--help` is read. */
+    const val HELP_READ = 65_536
 
     /** How often what the program started is looked for and stopped before the program itself is. */
     const val STOP_ROUNDS = 3

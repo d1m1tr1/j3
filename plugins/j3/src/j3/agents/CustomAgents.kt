@@ -256,11 +256,17 @@ private fun programOf(command: List<String>, env: Map<String, String>): String {
  * environment [env]: the one of the user's login shell. It has j3's Supervised mode alone until a session of it
  * reports its modes.
  */
-fun customDefinition(agent: CustomAgent, env: () -> Map<String, String> = { agentEnv() }, startLimitMs: Long = CUSTOM_START_MS): AgentDefinition {
-  fun command(env: Map<String, String>): List<String> {
+fun customDefinition(
+  agent: CustomAgent, env: () -> Map<String, String> = { agentEnv() }, startLimitMs: Long = CUSTOM_START_MS,
+  /** Asked with the command found and its environment before the program is started: why it must not be, or null. */
+  refuse: (suspend (command: List<String>, env: Map<String, String>) -> String?)? = null,
+): AgentDefinition {
+  suspend fun command(env: Map<String, String>): List<String> {
     try {
       customAgentProblem(agent.name, agent.command)?.let { throw IllegalStateException(it) }
-      return listOf(programOf(agent.command, env)) + agent.command.drop(1)
+      val found = listOf(programOf(agent.command, env)) + agent.command.drop(1)
+      refuse?.invoke(found, env)?.let { throw IllegalStateException(it) }
+      return found
     }
     catch (e: IllegalStateException) {
       throw IllegalStateException("Could not start ${agent.name}: ${e.message}")
@@ -303,8 +309,34 @@ internal fun mergedAgents(builtIn: List<AgentDefinition>, custom: List<CustomAge
     if (own.isBlank() || entry.name.isBlank() || entry.command.isEmpty()) continue
     val agent = entry.copy(id = CUSTOM + own, name = entry.name.trim())
     if (!taken.add(agent.id)) continue
+    // A catalogue agent's own command: that agent, listed once ([mergedAliases]).
+    if (mergedWith(agent)?.id?.let { same -> builtIn.any { it.id == same } } == true) continue
     merged += before.firstOrNull { it.custom == agent } ?: customDefinition(agent, env)
   }
   return merged
 }
 
+
+/**
+ * The agents of [custom] whose command is that of a catalogue agent among [builtIn] ([asBuiltIn]): by the id each is
+ * set up with (`custom:` before its own id), the catalogue agent's id. Such an agent is that agent: it is not set
+ * up twice, and a thread made with it goes on with the catalogue's.
+ */
+internal fun mergedAliases(builtIn: List<AgentDefinition>, custom: List<CustomAgent>): Map<String, String> {
+  val ids = builtIn.map { it.id }.toSet()
+  val out = LinkedHashMap<String, String>()
+  for (entry in custom) {
+    val own = entry.id.trim().removePrefix(CUSTOM)
+    if (own.isBlank() || entry.name.isBlank() || entry.command.isEmpty()) continue
+    val same = mergedWith(entry)?.id?.takeIf { it in ids } ?: continue
+    out.putIfAbsent(CUSTOM + own, same)
+  }
+  return out
+}
+
+/**
+ * The catalogue agent that the user's [agent] is, so that it is listed and run once ([asBuiltIn]): only for a command
+ * that names its program as the catalogue does, by its name alone. A program the user gave by its path is the user's
+ * own choice of program and stays an agent of its own.
+ */
+fun mergedWith(agent: CustomAgent): AgentCatalogEntry? = if ('/' in agent.command.firstOrNull().orEmpty()) null else asBuiltIn(agent, AGENT_CATALOG)

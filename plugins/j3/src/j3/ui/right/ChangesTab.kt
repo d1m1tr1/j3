@@ -284,6 +284,9 @@ internal class ChangesTab(
   /** Told when [reviewShown] changed; set by the window. */
   var onReview: () -> Unit = {}
 
+  /** For the dev commands: what the header's count of files draws; set by the window. */
+  var countSaid: () -> String = { "none" }
+
   /** For the dev commands: where Review is drawn and presses it there when it can be pressed; set by the window. */
   var pressReviewInHeader: () -> String = { "none" }
 
@@ -324,7 +327,12 @@ internal class ChangesTab(
   }
 
   /** How wide Review is drawn in the header, at the scale the window has; 0 while it is not drawn. */
-  fun reviewWidth(): Int = reviewShown?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it.words) + JBUI.scale(2 * 10 + 2 + 8) } ?: 0
+  fun reviewWidth(): Int = (reviewShown?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it.words) + JBUI.scale(2 * 10 + 2 + 8) } ?: 0) +
+                           headerCountWidth(headerFilesText?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it) }, JBUI.scale(HEADER_COUNT_GAP))
+
+  /** The count of files the header says beside Review ([headerFiles]); null while nothing is read. */
+  var headerFilesText: String? = null
+    private set
 
   /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
   private val viewedBar = ViewedBar()
@@ -350,9 +358,7 @@ internal class ChangesTab(
     horizontalAlignment = javax.swing.SwingConstants.CENTER
     preferredSize = java.awt.Dimension(JBUI.scale(18), JBUI.scale(18))
     cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
-    addMouseListener(object : java.awt.event.MouseAdapter() {
-      override fun mouseClicked(e: java.awt.event.MouseEvent) = showAllChanges()
-    })
+    addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> showAllChanges() })
   }
   /** The chip of the filter, as the board `DocumentCard` draws it in the header: the words, and a cross that shows all changes again. */
   private val filterRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
@@ -399,6 +405,68 @@ internal class ChangesTab(
   var grouped: Boolean = changesGrouped()
     private set
   private val listScroll = JBScrollPane(list).apply { border = JBUI.Borders.empty() }
+  /** Before the first read of the scope ends, and a read that failed (board `FilesStates`, section 3). */
+  private val reading = ReadingView(10) { actions.refresh() }
+
+  /** The thread and scope whose first read is awaited, and since when: the reading state shows once it ran [READING_SHOWN_AFTER_MS]. */
+  private var readingOf: Pair<String, ChangeScope>? = null
+  private var readingSince = 0L
+  private val readingTimer = javax.swing.Timer(READING_SHOWN_AFTER_MS.toInt()) { showReadState(lastBusy) }.apply { isRepeats = false }
+
+  /** Whether the header turns its mark: a refresh after the first read, which keeps the rows. */
+  var headerTurning: Boolean = false
+    private set
+
+  /** What the list shows now, for a dev run. */
+  fun readSaid(): String = if (reading.isShowing) reading.said else "list"
+
+  /**
+   * Before the first read of the scope ends: the turning mark, its words and the row shapes, and Review off. A read
+   * that failed: its reason in amber with Try again. A later refresh keeps the rows, and the header turns its mark.
+   */
+  private fun showReadState(busy: Boolean) {
+    val now = thread
+    val listed = state
+    if (now == null || listed == null) {
+      readingOf = null
+      setTurning(false)
+      return
+    }
+    // A place of several repositories lists each as it is read; a later refresh turns the header's mark.
+    now.repoChanges?.let { several ->
+      readingOf = null
+      setTurning(headerTurns(several.any { it.changes != null }, busy))
+      return
+    }
+    val changes = when (listed.scope) {
+      ChangeScope.SINCE_START -> now.sinceStart
+      ChangeScope.THIS_TURN -> now.thisTurn
+      ChangeScope.UNCOMMITTED -> now.uncommitted
+      ChangeScope.BRANCH -> now.branchScope
+    }
+    val key = now.threadId to listed.scope
+    if (readingOf != key) {
+      readingOf = key
+      readingSince = System.currentTimeMillis()
+    }
+    val ended = changes != null
+    val words = if (listed.scope == ChangeScope.SINCE_START) Reading.SINCE_START else Reading.CHANGES
+    // Rows or not, the list says the rest itself: only reading and a failure are this state's.
+    val shown = listShown(ended, System.currentTimeMillis() - readingSince, 1, changes?.problem, words, now.project)
+    if (shown == ListShown.Waiting && !readingTimer.isRunning) readingTimer.restart()
+    setTurning(headerTurns(ended, busy))
+    if (shown is ListShown.Reading || shown is ListShown.Failed) {
+      reading.show(shown)
+      cards.show(center, READING)
+    }
+  }
+
+  private fun setTurning(turning: Boolean) {
+    if (turning == headerTurning) return
+    headerTurning = turning
+    onReview()
+  }
+
   private val cards = CardLayout()
   private val center = JPanel(cards)
   private val message = plainText().apply { border = JBUI.Borders.empty(14); foreground = UIUtil.getContextHelpForeground() }
@@ -600,6 +668,7 @@ internal class ChangesTab(
     }
     center.add(message, MESSAGE)
     center.add(listScroll, LIST)
+    center.add(reading, READING)
     // As board 1 draws the bottom of Changes: a line above, 10 by 12 px around, 8 px between the parts.
     val bottom = JPanel(VerticalLayout(JBUI.scale(8))).apply {
       border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(10, 12))
@@ -623,13 +692,13 @@ internal class ChangesTab(
     }, BorderLayout.SOUTH)
 
     // A click on a file opens its diff, and a click on a group opens or closes the group. The arrow keys only pick a row.
-    list.addMouseListener(object : java.awt.event.MouseAdapter() {
-      override fun mouseClicked(e: java.awt.event.MouseEvent) {
-        if (e.button != java.awt.event.MouseEvent.BUTTON1) return
-        val at = list.locationToIndex(e.point).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(e.point) == true } ?: return
-        activate(rows.getElementAt(at))
-      }
-    })
+    // On the release, along the whole row: a click that moved a pixel still acts, on the row it began on.
+    val rowClick = j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point ->
+      list.locationToIndex(point).takeIf { it >= 0 && list.getCellBounds(it, it)?.let { cell -> point.y >= cell.y && point.y < cell.y + cell.height } == true }?.let { rows.getElementAt(it) }
+    }) { row, _ -> activate(row) }
+    list.addMouseListener(rowClick)
+    list.addMouseMotionListener(rowClick)
+    com.intellij.ui.hover.ListHoverListener.DEFAULT.addTo(list)
     // Enter does what a click does. A group also opens and closes with the arrows and with Space, as a folder of a tree does.
     fun onKey(key: Int, act: (ChangeRow) -> Unit) = list.registerKeyboardAction(
       { list.selectedValue?.let(act) }, javax.swing.KeyStroke.getKeyStroke(key, 0), javax.swing.JComponent.WHEN_FOCUSED,
@@ -718,6 +787,22 @@ internal class ChangesTab(
 
   /** The id of the thread the tab is about; null while it shows its empty state. For the dev commands. */
   fun shownThreadId(): String? = thread?.threadId
+
+  /**
+   * For a dev run: the pointer moved over the row of [path], near the right end of the row, as the window gets it: the
+   * move goes through the event queue, where the platform's hover service sees it. Says the row it was sent to.
+   */
+  internal fun hoverForDev(path: String): String {
+    val index = rows.items.indexOfFirst { it is ChangeRow.File && it.change.path == path }.takeIf { it >= 0 } ?: return "no row"
+    // In sight first: the hover service does not know what the scroll pane hides.
+    list.ensureIndexIsVisible(index)
+    val cell = list.getCellBounds(index, index) ?: return "no bounds"
+    j3.ui.postPointerMoveForDev(list, cell.x + cell.width - JBUI.scale(8), cell.y + cell.height / 2)
+    return "row=$index width=${cell.width} of ${list.width}"
+  }
+
+  /** For a dev run: the row the list has as hovered. */
+  internal fun hoveredForDev(): Int = com.intellij.ui.hover.ListHoverListener.getHoveredIndex(list)
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
@@ -893,15 +978,22 @@ internal class ChangesTab(
   private fun showSummary(summary: ChangesSummary?, busy: Boolean) {
     counts.clear()
     val dim = SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)
-    if (summary != null) {
-      counts.append(summary.files, dim)
-      summary.added?.let { counts.append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
-      summary.removed?.let { counts.append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
+    // The count of files is the header's, beside Review (board `ReviewButton`); the line keeps the lines and the rest.
+    var first = true
+    fun put(text: String, style: SimpleTextAttributes) {
+      counts.append(if (first) text else "  $text", style)
+      first = false
     }
-    if (busy) counts.append(if (summary == null) "refreshing…" else "  refreshing…", dim)
+    summary?.added?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
+    summary?.removed?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
     branchCount.text = summary?.branch.orEmpty()
-    summaryText = listOfNotNull(summary?.files, summary?.added, summary?.removed, if (busy) "refreshing…" else null, summary?.branch).joinToString(" ")
-    summaryLine.isVisible = summary != null || busy
+    summaryText = listOfNotNull(summary?.files, summary?.added, summary?.removed, summary?.branch).joinToString(" ")
+    summaryLine.isVisible = belowHeader(summary, busy).isNotEmpty()
+    val files = headerFiles(summary)
+    if (files != headerFilesText) {
+      headerFilesText = files
+      onReview()
+    }
   }
 
   fun pickScope(scope: ChangeScope) {
@@ -932,6 +1024,7 @@ internal class ChangesTab(
 
   private fun render(thread: ThreadPanelState?, busy: Boolean) {
     renderAll(thread, busy)
+    showReadState(busy)
     // Said after everything else of the window: the files the sheet takes are those the list shows now.
     try {
       renderRest(thread)
@@ -1006,10 +1099,11 @@ internal class ChangesTab(
     }
     // A file of another repository of the place is chosen: it is no file of the thread's own list, and the list does not say so.
     val elsewhere = j3.ui.diff.diffSource(choice.selected, now.folder, scope, null, now.others) != null
-    val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase).let { if (elsewhere) it.copy(selected = choice.selected) else it }
+    val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase, now.project).let { if (elsewhere) it.copy(selected = choice.selected) else it }
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
-    showReview(now.threadId, scope, now.branchBase, if (changes?.problem == null) state.files.size else 0)
+    // Review stays off until the read ends.
+    showReview(now.threadId, scope, now.branchBase, if (changes != null && changes.problem == null) state.files.size else 0)
     // A path that another repository lists too is shown once, under that repository.
     val unfiltered = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
     val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn.paths)
@@ -1024,7 +1118,8 @@ internal class ChangesTab(
       val all = filteredTotal(unfiltered.size, changes.notListed, changes.unnamed, j3.changes.repoFileCount(now.others))
       showSummary(filteredSummary(ownFiles + beside, all, counted), busy)
     }
-    val said = if (turn != null && ownFiles.isEmpty() && besideOfTurn.isEmpty() && !state.problem) filterEmpty(turn) else state.note
+    val anyChange = unfiltered.isNotEmpty() || now.others.any { !it.changes?.files.isNullOrEmpty() }
+    val said = if (state.problem) state.note else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), anyChange, state.note)
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
@@ -1088,14 +1183,16 @@ internal class ChangesTab(
     val files = several.flatMap { it.changes?.files.orEmpty() }
     val read = several.all { it.changes != null || it.notRead }
     val count = j3.changes.repoFileCount(several)
-    val state = ChangesTabState(ChangeScope.UNCOMMITTED, files, "", choice.selected, if (read && count == 0) "Nothing is uncommitted." else choice.notice)
+    val state = ChangesTabState(ChangeScope.UNCOMMITTED, files, "", choice.selected, if (read && count == 0) emptyChangesWords(ChangeScope.UNCOMMITTED, now.project, null) else choice.notice)
     this.state = state
     val whole = several.all { it.changes?.let { changes -> j3.changes.lineTotals(changes) != null } ?: !it.notRead } && files.isNotEmpty()
-    showSummary(ChangesSummary(if (count == 1) "1 file" else "$count files", if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null, null), busy || !read)
+    // Read, and read well: a read that failed carries a problem and counts no file.
+    val anyRead = several.any { repo -> repo.changes.let { it != null && it.problem == null } }
+    showSummary(severalSummary(anyRead, count, if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null), busy || !read)
     // With the filter on: the documents of the turn alone, in whichever repository they are.
     val listed = filter?.let { filterRepoChanges(several, now.folder, it.paths) } ?: several
-    if (filter != null) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole), busy || !read)
-    val said = filter?.takeIf { listed.isEmpty() }?.let { filterEmpty(it) } ?: state.note
+    if (filter != null && anyRead) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole), busy || !read)
+    val said = filteredNote(filter, listed.isEmpty(), files.isNotEmpty(), state.note)
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = UIUtil.getContextHelpForeground()
@@ -1160,6 +1257,7 @@ internal class ChangesTab(
   private companion object {
     const val MESSAGE = "message"
     const val LIST = "list"
+    const val READING = "reading"
     const val ROW_MENU = "j3.Changes.RowMenu"
   }
 }

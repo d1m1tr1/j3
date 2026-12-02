@@ -1,0 +1,214 @@
+name: Release
+# Builds j3 for macOS (Apple Silicon), Linux (x64) and Windows (x64) and puts the images on a draft release.
+# It runs only for a pushed version tag (v1.2.3) or when started by hand, because one build takes hours.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        description: 'version, for example 0.1.0'
+        required: true
+
+permissions: {}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Version from the tag or the input
+        id: version
+        env:
+          input: ${{ inputs.version }}
+          ref: ${{ github.ref_name }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then version="$input"; else version="${ref#v}"; fi
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then echo "not a version: $version"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The platform's build makes every system's image on Linux, inside the repository's Docker image.
+  distributions:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build number
+        id: build
+        # The platform wants its own build number (build.txt), not the release's version.
+        # language=bash
+        run: echo "number=$(cat build.txt)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/build_ide
+        with:
+          product: intellij_idea
+          version: ${{ steps.build.outputs.number }}
+      - uses: ./.github/actions/upload_ide
+        with:
+          name: j3.tar.gz
+          artifacts_dir: out/idea-ce/artifacts
+      - uses: ./.github/actions/upload_ide
+        with:
+          name: j3.exe
+          artifacts_dir: out/idea-ce/artifacts
+      - uses: ./.github/actions/upload_ide
+        with:
+          name: j3.win.zip
+          artifacts_dir: out/idea-ce/artifacts
+      - uses: ./.github/actions/upload_ide
+        with:
+          name: j3-aarch64.sit
+          artifacts_dir: out/idea-ce/artifacts
+      - name: Upload the .dmg build scripts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: dmg-build-scripts
+          if-no-files-found: 'error'
+          retention-days: 1
+          path: out/idea-ce/artifacts/macos-dmg-build/
+
+  # A .dmg can only be made on macOS.
+  dmg:
+    needs: distributions
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: dmg-build-scripts
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: j3-aarch64.sit
+      # Signing runs only when all five secrets are set; without them the .dmg stays unsigned, as before.
+      - name: Are the signing secrets set?
+        id: signing
+        env:
+          p12: ${{ secrets.MACOS_CERT_P12 }}
+          p12_password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          apple_id: ${{ secrets.APPLE_ID }}
+          team_id: ${{ secrets.APPLE_TEAM_ID }}
+          notary_password: ${{ secrets.NOTARY_PASSWORD }}
+        # language=bash
+        run: |
+          if [ -n "$p12" ] && [ -n "$p12_password" ] && [ -n "$apple_id" ] && [ -n "$team_id" ] && [ -n "$notary_password" ]; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "on=false" >> "$GITHUB_OUTPUT"; echo "Signing secrets are not all set: the .dmg stays unsigned."
+          fi
+      - name: Load the signing certificate into a temporary keychain
+        if: steps.signing.outputs.on == 'true'
+        id: keychain
+        env:
+          p12: ${{ secrets.MACOS_CERT_P12 }}
+          p12_password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          team_id: ${{ secrets.APPLE_TEAM_ID }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/j3-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$p12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$p12_password" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | grep "Developer ID Application" | grep "($team_id)" | head -1 | awk '{print $2}')"
+          test -n "$identity"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+      - name: Sign j3.app
+        if: steps.signing.outputs.on == 'true'
+        env:
+          identity: ${{ steps.keychain.outputs.identity }}
+          keychain: ${{ steps.keychain.outputs.keychain }}
+        # language=bash
+        run: /bin/bash .github/macos/sign-app.sh j3-aarch64.sit "$identity" "$keychain"
+      - name: Build j3-aarch64.dmg
+        shell: bash
+        # language=bash
+        run: /bin/bash ./build.sh
+      - name: Sign, notarize and staple j3-aarch64.dmg
+        if: steps.signing.outputs.on == 'true'
+        env:
+          identity: ${{ steps.keychain.outputs.identity }}
+          keychain: ${{ steps.keychain.outputs.keychain }}
+          apple_id: ${{ secrets.APPLE_ID }}
+          team_id: ${{ secrets.APPLE_TEAM_ID }}
+          notary_password: ${{ secrets.NOTARY_PASSWORD }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          codesign --force --timestamp --keychain "$keychain" --sign "$identity" j3-aarch64.dmg
+          if ! xcrun notarytool submit j3-aarch64.dmg --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password" --wait --timeout 2h --output-format json > notary.json; then
+            cat notary.json || true
+          fi
+          id="$(python3 -c 'import json; print(json.load(open("notary.json")).get("id",""))')"
+          status="$(python3 -c 'import json; print(json.load(open("notary.json")).get("status",""))')"
+          echo "notarization $id: $status"
+          if [ "$status" != "Accepted" ]; then
+            [ -n "$id" ] && xcrun notarytool log "$id" --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password" || true
+            exit 1
+          fi
+          xcrun stapler staple j3-aarch64.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=2 j3-aarch64.dmg
+      - name: Remove the temporary keychain
+        if: always() && steps.keychain.outputs.keychain != ''
+        env:
+          keychain: ${{ steps.keychain.outputs.keychain }}
+        # language=bash
+        run: security delete-keychain "$keychain" || true
+      - uses: ./.github/actions/upload_ide
+        with:
+          name: j3-aarch64.dmg
+          artifacts_dir: .
+
+  release:
+    needs: [version, distributions, dmg]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: images
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          version: ${{ needs.version.outputs.version }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          cd images
+          files=(j3-aarch64.dmg j3.tar.gz j3.exe j3.win.zip)
+          for f in "${files[@]}"; do test -f "$f"; test -f "$f.sha256"; done
+          tag="v$version"
+          # The release must point at the commit these images were built from.
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$tag" >/dev/null 2>&1; then
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then echo "$tag points at $tagged, but the images were built from $GITHUB_SHA"; exit 1; fi
+          fi
+          assets=()
+          for f in "${files[@]}"; do
+            assets+=("$f" "$f.sha256")
+            if [ -f "$f.spdx.json" ]; then assets+=("$f.spdx.json"); fi
+          done
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "j3 $version" \
+            --notes "Unsigned images. macOS: Apple Silicon. Linux and Windows: x64, not yet tried on those systems." \
+            "${assets[@]}"

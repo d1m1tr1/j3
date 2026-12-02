@@ -1,0 +1,32 @@
+{
+  "name": "j3-erb",
+  "displayName": "Ruby LSP",
+  "version": "0.10.8",
+  "license": "MIT",
+  "repository": "https://github.com/Shopify/ruby-lsp",
+  "j3": {
+    "commit": "6badded2b0869eea7e42dcf7d0e528d7cba45f94",
+    "upstreamName": "ruby-lsp",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3. Also: .html.erb added to the ERB language."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "erb",
+        "extensions": [
+          ".erb",
+          ".html.erb",
+          ".rhtml"
+        ],
+        "configuration": "./languages/erb.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "erb",
+        "scopeName": "text.html.erb",
+        "path": "./grammars/erb.cson.json"
+      }
+    ]
+  }
+}

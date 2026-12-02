@@ -1062,6 +1062,13 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
 
   override fun update(e: AnActionEvent) {
     val editor = e.getData(CommonDataKeys.EDITOR)
+    // The pages of a PDF: the selected passage goes as a quoted block, headed by the file and the page.
+    if (editor == null) e.getData(PDF_PASSAGE)?.let { passage ->
+      e.presentation.isVisible = true
+      e.presentation.isEnabled = pdfQuote(e, passage) != null
+      e.presentation.description = "Quote the selected passage in the next message of this file's thread"
+      return
+    }
     e.presentation.isVisible = e.project?.let { J3Workspace.isWorkspace(it) } == true && editor != null
     // A file that is known to be elsewhere, through a link, is not pinned. The disk is asked when the key is pressed, whatever is known.
     val found = found(e)
@@ -1071,9 +1078,33 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
 
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project ?: return
-    val editor = e.getData(CommonDataKeys.EDITOR) ?: return
+    val editor = e.getData(CommonDataKeys.EDITOR)
+    if (editor == null) {
+      e.getData(PDF_PASSAGE)?.let { passage -> pdfQuote(e, passage)?.let { quotePassage(project, it) } }
+      return
+    }
     val found = found(e) ?: return
     pinChecked(project, editor, found, PIN_CHECKS)
+  }
+
+  /** The block of the [passage] of the PDF of the tab, for the box of the file's thread; null for a file of no thread. */
+  private fun pdfQuote(e: AnActionEvent, passage: PdfPassage): j3.sessions.ThreadQuote? {
+    if (e.project?.let { J3Workspace.isWorkspace(it) } != true) return null
+    val file = j3.ui.files.tabFile(e) ?: return null
+    val owner = ownerNow(file)
+    // A thread that is settled, or gone, takes nothing: its box sends nothing.
+    val thread = owner?.threadId?.let { ThreadSessions.getInstance().store.get(it) }
+    return pdfPassageQuote(java.util.UUID.randomUUID().toString(), owner, file.name, passage, settled = thread == null || thread.state == j3.threads.ThreadState.SETTLED)
+  }
+
+  /** Puts [quote] into the box of its thread and brings that thread's conversation to the front. Nothing is sent. */
+  private fun quotePassage(project: Project, quote: j3.sessions.ThreadQuote) {
+    if (!j3.sessions.ThreadQuotes.shared.add(quote.fromThread, quote)) {
+      com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(j3.ui.chat.QUOTE_NOT_TAKEN).showInFocusCenter()
+      return
+    }
+    lastPdfQuote = quote
+    project.service<j3.ui.ThreadsController>().actions.open(quote.fromThread)
   }
 
   /**
@@ -1107,3 +1138,6 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
     }
   }
 }
+
+/** The last passage of a PDF that was quoted into a box; for the dev command. */
+@Volatile internal var lastPdfQuote: j3.sessions.ThreadQuote? = null

@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonElement
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -80,6 +81,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * It is a real protocol agent running inside the app: its messages are encoded, sent over an in-memory pipe and
  * decoded by the same [AcpAgentConnection] that talks to real agents.
  */
+/** A shape an agent can have, which Replay then plays: what such an agent does not offer, or how it fails. */
+enum class ReplayShape { NO_MODES, NO_MODELS, NO_USAGE, NO_RESUME, UNKNOWN_OPTION_KIND, EXIT_DURING_INITIALIZE, AUTH_REQUIRED, AUTH_REQUIRED_AT_START }
+
 object ReplayAgent {
   /** Sessions this agent still "remembers": session id to the number of prompts it has seen. Lives as long as the app. */
   internal val remembered = ConcurrentHashMap<String, AtomicInteger>()
@@ -109,16 +113,30 @@ object ReplayAgent {
   internal val modeProbes = ConcurrentHashMap<String, ModeProbe>()
 
   private const val STEERING = "_session/steering"
+
+  /** The option Replay adds for [ReplayShape.UNKNOWN_OPTION_KIND], as the library writes it before its kind is changed. */
+  private val LATER_ON_WIRE = Regex("\"optionId\"\\s*:\\s*\"later\"\\s*,\\s*\"name\"\\s*:\\s*\"Ask me later\"\\s*,\\s*\"kind\"\\s*:\\s*\"reject_once\"")
   const val FAST = "replay-fast"
   const val SLOW = "replay-slow"
 
   /** [modelsAsConfigOption] makes the agent offer its models the way Claude's adapter does, as a config option. */
-  fun connect(scope: CoroutineScope, modelsAsConfigOption: Boolean = false): AgentConnection = AcpAgentConnection(scope) { connectionScope ->
+  fun connect(scope: CoroutineScope, modelsAsConfigOption: Boolean = false, shape: ReplayShape? = null): AgentConnection = AcpAgentConnection(scope) { connectionScope ->
     val clientToAgent = Channel<String>(Channel.UNLIMITED)
     val agentToClient = Channel<String>(Channel.UNLIMITED)
-    val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), agentToClient::send, "j3-replay-agent")
+    if (shape == ReplayShape.EXIT_DURING_INITIALIZE) {
+      // As a program that ends once it was greeted: it reads the greeting, answers nothing, and its output ends.
+      connectionScope.launch(Dispatchers.IO) {
+        clientToAgent.receive()
+        agentToClient.close()
+      }
+      return@AcpAgentConnection StdioTransport(connectionScope, Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-replay-client")
+    }
+    // An option of a kind the protocol does not name: it travels as the agent wrote it.
+    val toClient: suspend (String) -> Unit = if (shape != ReplayShape.UNKNOWN_OPTION_KIND) agentToClient::send
+                                             else { line -> agentToClient.send(line.replace(LATER_ON_WIRE, "\"optionId\":\"later\",\"name\":\"Ask me later\",\"kind\":\"ask_later\"")) }
+    val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), toClient, "j3-replay-agent")
     val agentProtocol = Protocol(connectionScope, agentTransport)
-    val support = ReplaySupport(modelsAsConfigOption)
+    val support = ReplaySupport(modelsAsConfigOption, shape)
     Agent(agentProtocol, support)
     // Steering is an extension of the protocol, as in the real adapters: a request the library has no method for.
     agentProtocol.setRequestHandlerRaw(AcpMethod.AcpRequestResponseMethod(STEERING, PromptRequest.serializer(), PromptResponse.serializer())) { request ->
@@ -128,33 +146,36 @@ object ReplayAgent {
       buildJsonObject { put("outcome", if (session != null && session.steer(text)) "injected" else "promptRequired") }
     }
     agentProtocol.start()
-    StdioTransport(connectionScope, Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-replay-client")
+    // Read as a real agent's lines are ([j3.agents.acp.normaliseIncoming]).
+    StdioTransport(connectionScope, Dispatchers.IO, agentToClient.receiveAsFlow().map { j3.agents.acp.normaliseIncoming(it) }, clientToAgent::send, "j3-replay-client")
   }
 }
 
-private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSupport {
+private class ReplaySupport(private val modelsAsConfigOption: Boolean, private val shape: ReplayShape? = null) : AgentSupport {
   /** The sessions of this connection, by id, for requests that name one. */
   val sessions = ConcurrentHashMap<String, ReplaySession>()
 
   @OptIn(UnstableApi::class)
   override suspend fun initialize(clientInfo: ClientInfo): AgentInfo =
     // Announced the way the real adapters announce it.
-    AgentInfo(_meta = buildJsonObject { putJsonObject("steering") { put("supported", true) } }, capabilities = AgentCapabilities(promptCapabilities = PromptCapabilities(image = true, embeddedContext = true), sessionCapabilities = SessionCapabilities(resume = SessionResumeCapabilities())))
+    AgentInfo(_meta = buildJsonObject { putJsonObject("steering") { put("supported", true) } }, capabilities = AgentCapabilities(promptCapabilities = PromptCapabilities(image = true, embeddedContext = true),
+                                                                                                                                        sessionCapabilities = if (shape == ReplayShape.NO_RESUME) SessionCapabilities() else SessionCapabilities(resume = SessionResumeCapabilities())))
 
   override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession {
+    if (shape == ReplayShape.AUTH_REQUIRED_AT_START) throw com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required")
     val id = "replay-" + UUID.randomUUID()
     ReplayAgent.remembered[id] = AtomicInteger()
-    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd).also { sessions[id] = it }
+    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd, shape).also { sessions[id] = it }
   }
 
   @UnstableApi
   override suspend fun resumeSession(sessionId: SessionId, sessionParameters: SessionCreationParameters): AgentSession {
     check(ReplayAgent.remembered.containsKey(sessionId.value)) { "Session ${sessionId.value} is not known." }
-    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd).also { sessions[sessionId.value] = it }
+    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd, shape).also { sessions[sessionId.value] = it }
   }
 }
 
-private class ReplaySession(override val sessionId: SessionId, private val modelsAsConfigOption: Boolean, private val cwd: String) : AgentSession {
+private class ReplaySession(override val sessionId: SessionId, private val modelsAsConfigOption: Boolean, private val cwd: String, private val shape: ReplayShape? = null) : AgentSession {
   /** Scenarios name files relative to the project; agents must send absolute paths, so they are placed under the session's folder. */
   private fun absolute(path: String) = if (path.startsWith("/")) path else cwd.trimEnd('/') + "/" + path
 
@@ -188,7 +209,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   private var effort = "low"
 
   /** Like Claude's adapter, Replay starts in a mode where it would decide for itself, and offers one that asks. */
-  override val availableModes: List<SessionMode> = listOf(
+  override val availableModes: List<SessionMode> = if (shape == ReplayShape.NO_MODES) emptyList() else listOf(
     SessionMode(SessionModeId("auto"), "Auto"), SessionMode(SessionModeId("ask"), "Ask"),
     SessionMode(SessionModeId("edits"), "Accept edits"), SessionMode(SessionModeId("plan"), "Plan"),
   )
@@ -208,7 +229,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
 
   private val modelInfos = listOf(ModelInfo(ModelId(ReplayAgent.FAST), "Replay Fast"), ModelInfo(ModelId(ReplayAgent.SLOW), "Replay Slow"))
 
-  override val availableModels: List<ModelInfo> = if (modelsAsConfigOption) emptyList() else modelInfos
+  override val availableModels: List<ModelInfo> = if (modelsAsConfigOption || shape == ReplayShape.NO_MODELS) emptyList() else modelInfos
 
   override val defaultModel: ModelId = ModelId(ReplayAgent.FAST)
 
@@ -218,7 +239,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   }
 
   override val configOptions: List<SessionConfigOption>
-    get() = if (!modelsAsConfigOption) emptyList() else listOf(
+    get() = if (!modelsAsConfigOption || shape == ReplayShape.NO_MODELS) emptyList() else listOf(
       SessionConfigOption.Select(
         id = SessionConfigId("model"),
         name = "Model",
@@ -264,6 +285,8 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   }
 
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
+    // As Antigravity answers a message before its user signed in.
+    if (shape == ReplayShape.AUTH_REQUIRED) throw com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required")
     cancelled = false
     val heard = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
     // A conversation handed over by j3 comes before the message itself: the message is what picks the scenario.
@@ -315,7 +338,8 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       // Reports usage the way a real agent does: as an update beside the answer, with the limit in Claude's form.
       val limit = kotlinx.serialization.json.Json.parseToJsonElement(
         """{"_claude/rateLimit":{"status":"allowed","rateLimitType":"five_hour","resetsAt":1800007800,"utilization":0.42}}""")
-      emit(Event.SessionUpdateEvent(SessionUpdate.UsageUpdate(24_300, 200_000, com.agentclientprotocol.model.Cost(0.42, "USD"), limit)))
+      // An agent that reports no usage answers in words alone.
+      if (shape != ReplayShape.NO_USAGE) emit(Event.SessionUpdateEvent(SessionUpdate.UsageUpdate(24_300, 200_000, com.agentclientprotocol.model.Cost(0.42, "USD"), limit)))
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("**5-hour limit** — 42%"))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
@@ -377,7 +401,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
               PermissionOption(PermissionOptionId("always"), "Always allow", PermissionOptionKind.ALLOW_ALWAYS),
               PermissionOption(PermissionOptionId("allow"), "Allow", PermissionOptionKind.ALLOW_ONCE),
               PermissionOption(PermissionOptionId("reject"), "Reject", PermissionOptionKind.REJECT_ONCE),
-            ),
+            ) + if (shape != ReplayShape.UNKNOWN_OPTION_KIND) emptyList() else listOf(PermissionOption(PermissionOptionId("later"), "Ask me later", PermissionOptionKind.REJECT_ONCE)),
             )
           }
           finally {

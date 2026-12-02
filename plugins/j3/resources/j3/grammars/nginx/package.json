@@ -1,0 +1,36 @@
+{
+  "name": "j3-nginx",
+  "displayName": "nginx",
+  "version": "1.0.0",
+  "license": "MIT",
+  "repository": "https://github.com/SublimeText/nginx",
+  "j3": {
+    "commit": "f7a08a8c40caae3e423805dfe7b644d06c9ceff4",
+    "upstreamName": "nginx",
+    "note": "A package for Sublime Text, not an extension: only its grammar is taken, and this file is j3's. syntaxes/nginx.tmLanguage.json is Syntaxes/nginx.tmLanguage written as JSON. The grammar's own list of files (any .conf) is not taken: a file is nginx's by its name only. Lineage, as the upstream histories say: its first version (Brandon Wamboldt, 2014) grew from kvs/ST2Nginx (2011), which says it is based on johnmuhl/nginx-tmbundle; neither has a licence file, and the latter is gone."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "nginx",
+        "aliases": [
+          "Nginx"
+        ],
+        "filenames": [
+          "nginx.conf"
+        ],
+        "extensions": [
+          ".nginx",
+          ".ngx"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nginx",
+        "scopeName": "source.nginx",
+        "path": "./syntaxes/nginx.tmLanguage.json"
+      }
+    ]
+  }
+}

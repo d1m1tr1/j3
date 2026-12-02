@@ -74,4 +74,12 @@ class DiffColoursTest {
     assertEquals(null, oneRevision(listOf(null)))
     assertEquals(null, oneRevision(emptyList()))
   }
+
+  @Test
+  fun `a stand-in file is kept only when it already has the name the side is coloured by`() {
+    assertEquals(true, keepsStandIn("Main.kt", "Main.kt"))
+    // A grammar is found by the name: a stand-in named Dockerfile.dev, given the type of a Dockerfile, would stay plain.
+    assertEquals(false, keepsStandIn("Dockerfile.dev", "Dockerfile"))
+    assertEquals(false, keepsStandIn("deploy", "a.sh"))
+  }
 }

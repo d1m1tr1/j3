@@ -59,6 +59,21 @@ fun branchSummary(files: Int, ahead: Int?): String = filesText(files) + (ahead?.
  */
 data class ChangesSummary(val files: String, val added: String?, val removed: String?, val branch: String?)
 
+/** What the header says of the files, beside Review (board `ReviewButton`): `18 files`; null while nothing is read. */
+fun headerFiles(summary: ChangesSummary?): String? = summary?.files
+
+/**
+ * The words of the line under the header, the count of files aside ([headerFiles]): the lines added and removed,
+ * the branch's count. A refresh that runs is the header's turning mark ([headerTurns]), no word here.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun belowHeader(summary: ChangesSummary?, busy: Boolean): List<String> =
+  listOfNotNull(summary?.added, summary?.removed, summary?.branch)
+
+/** The summary of a place of several repositories: none while no repository of it was read ([anyRead]), so the header says no count. */
+fun severalSummary(anyRead: Boolean, count: Int, added: String?, removed: String?): ChangesSummary? =
+  if (!anyRead) null else ChangesSummary(filesText(count), added, removed, null)
+
 private fun filesText(count: Int): String = if (count == 1) "1 file" else "$count files"
 
 /** Every changed file of [changes], listed or not. */
@@ -128,9 +143,9 @@ fun scopeMenu(state: ChangesTabState, turn: TurnSnapshot): ScopeMenu = ScopeMenu
 /**
  * The tab's state for [changes] read in [scope]; null [changes] are not read yet. A [selected] file that is not
  * among the changes gives way to the first file, and the note says so. [notice] comes first in the note. [base] is
- * the branch that the branch scope compares with.
+ * the branch that the branch scope compares with; [project] is named when the list is empty ([emptyChangesWords]).
  */
-fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: String?, notice: String? = null, base: String? = null): ChangesTabState {
+fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: String?, notice: String? = null, base: String? = null, project: String = ""): ChangesTabState {
   if (changes == null) return ChangesTabState(scope, emptyList(), "", null, notice, base = base)
   if (changes.problem != null) return ChangesTabState(scope, emptyList(), "", null, listOfNotNull(notice, changes.problem).joinToString(" "), problem = true, base = base)
   val files = changes.files
@@ -138,18 +153,30 @@ fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: Strin
   val notes = listOfNotNull(
     notice,
     selected?.takeIf { it != shown }?.let { "$it is not among the changes." },
-    if (files.isEmpty() && changes.unnamed == 0) when (scope) {
-      ChangeScope.UNCOMMITTED -> "Nothing is uncommitted."
-      ChangeScope.THIS_TURN -> "Nothing changed in this turn."
-      ChangeScope.SINCE_START -> "No changes yet."
-      ChangeScope.BRANCH -> "Nothing differs from ${base ?: "the base branch"}."
-    } else null,
+    if (files.isEmpty() && changes.unnamed == 0) emptyChangesWords(scope, project, base) else null,
     changes.notListed.takeIf { it > 0 }?.let { "Only the first ${files.size} files are listed: $it more are not shown." },
     changes.unnamed.takeIf { it > 0 }?.let { if (it == 1) "1 file with a name j3 cannot show is left out." else "$it files with names j3 cannot show are left out." },
   )
   // The totals of a list that was cut off, or that leaves files out, are not the totals of the changes.
   val totals = if (files.isEmpty() || changes.notListed > 0 || changes.unnamed > 0) "" else "+${changes.added} −${changes.removed}"
   return ChangesTabState(scope, files, totals, shown, notes.joinToString(" ").ifEmpty { null }, base = base)
+}
+
+/**
+ * What an empty list of changes says, in the words of Files › Changed (board `FilesStates`, section 4): `No changes
+ * in j3.` The whole work of the thread, Since start, is the board's sentence itself; a narrower scope is named in it,
+ * since the project may well have changes outside it: `No uncommitted changes in j3.`, `No changes in j3 in this
+ * turn.`, `No changes in j3 against main.`
+ */
+fun emptyChangesWords(scope: ChangeScope, project: String, base: String?): String {
+  val name = j3.git.lineOf(project.take(400), 80).trim()
+  val inProject = if (name.isEmpty()) "" else " in $name"
+  return when (scope) {
+    ChangeScope.SINCE_START -> "No changes$inProject."
+    ChangeScope.UNCOMMITTED -> "No uncommitted changes$inProject."
+    ChangeScope.THIS_TURN -> "No changes$inProject in this turn."
+    ChangeScope.BRANCH -> "No changes$inProject against " + (base?.let { j3.git.lineOf(it.take(400), 80).trim() }?.ifEmpty { null } ?: "the base branch") + "."
+  }
 }
 
 /** The text of the button that comments on lines [startLine] to [endLine], counted from 1. */
@@ -327,3 +354,10 @@ fun filterFor(filter: TurnFilter?, threadId: String?): TurnFilter? = filter?.tak
 fun filterEmpty(filter: TurnFilter): String =
   if (filter.paths.size == 1) "The document of turn ${filter.turn} is not among these changes."
   else "None of the ${filter.paths.size} documents of turn ${filter.turn} is among these changes."
+
+/**
+ * The line above the list with the [filter] on: the filter's words when it leaves out every change ([listedEmpty]
+ * while there is [anyChange]); else the [note], so that an empty read says the empty words of its scope.
+ */
+fun filteredNote(filter: TurnFilter?, listedEmpty: Boolean, anyChange: Boolean, note: String?): String? =
+  if (filter != null && listedEmpty && anyChange) filterEmpty(filter) else note

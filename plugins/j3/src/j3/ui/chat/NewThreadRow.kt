@@ -142,7 +142,10 @@ fun newThreadDefaults(
   val same = project != null && project == lastProject && last?.wantsWorktree == true
   val worktree = project != null && (wanted.worktree ?: same)
   val modes = modesOf(agent)
-  val mode = wanted.permissionMode.takeIf { it in modes } ?: PermissionMode.SUPERVISED
+  // An agent without an Auto of its own starts in Auto-accept edits; any other mode it lacks gives Supervised.
+  val mode = wanted.permissionMode.takeIf { it in modes }
+             ?: PermissionMode.AUTO_ACCEPT_EDITS.takeIf { wanted.permissionMode == PermissionMode.AUTO && it in modes }
+             ?: PermissionMode.SUPERVISED
   // Start in Plan mode only with an agent that has it; the chosen mode is the one it goes on with after the plan.
   val plan = wanted.startInPlan && PermissionMode.PLAN in modes
   return NewThreadStart(

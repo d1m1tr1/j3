@@ -1,0 +1,33 @@
+{
+  "name": "j3-scala",
+  "displayName": "Scala Syntax (official)",
+  "version": "0.5.10",
+  "license": "MIT",
+  "repository": "https://github.com/scala/vscode-scala-syntax",
+  "j3": {
+    "commit": "6dbe37fdda3610967e28717b31697e9699865641",
+    "upstreamName": "scala",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "scala",
+        "extensions": [
+          ".scala",
+          ".sc",
+          ".sbt",
+          ".mill"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "scala",
+        "scopeName": "source.scala",
+        "path": "./syntaxes/Scala.tmLanguage.json"
+      }
+    ]
+  }
+}

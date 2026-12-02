@@ -106,7 +106,7 @@ internal suspend fun p13Pictures(project: com.intellij.openapi.project.Project, 
 }
 
 /** [component] drawn at [width] × [height]; one that is in no window is laid out at that size first. On the UI thread. */
-private fun drawnAt(component: javax.swing.JComponent, width: Int, height: Int): java.awt.image.BufferedImage {
+internal fun drawnAt(component: javax.swing.JComponent, width: Int, height: Int): java.awt.image.BufferedImage {
   if (component.parent == null) {
     component.setSize(width, height)
     com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
@@ -266,7 +266,7 @@ internal suspend fun p13PdfTab(project: com.intellij.openapi.project.Project, pi
  * A PDF of [pages] letter pages, each with a heading and a few lines in Helvetica, written byte by byte: no library
  * is touched to make it.
  */
-private fun plainPdf(pages: Int, title: String): ByteArray {
+internal fun plainPdf(pages: Int, title: String): ByteArray {
   val out = java.io.ByteArrayOutputStream()
   val offsets = ArrayList<Int>()
   fun write(text: String) = out.write(text.toByteArray(Charsets.ISO_8859_1))

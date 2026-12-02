@@ -356,7 +356,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     if (threadAgent == j3.agents.AgentDefinitions.replay.id) return listOf(threadAgent)
     val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
     return j3.agents.AgentDefinitions.all().map { it.id }.filter { id ->
-      id != j3.agents.AgentDefinitions.replay.id && (checks[id] as? j3.settings.AgentCheck.Known)?.state?.let { it.found && it.signedIn != false } == true
+      id != j3.agents.AgentDefinitions.replay.id && j3.review.readyToReview((checks[id] as? j3.settings.AgentCheck.Known)?.state)
     }
   }
 
@@ -971,6 +971,14 @@ internal class ThreadPanelController(private val project: Project, private val s
       val snapshots = j3.checkpoints.Checkpoints(thread.id, java.nio.file.Path.of(thread.workDir))
       val sides = compared?.paths?.sorted()?.take(MAX_COMPARED)?.map { path -> path to comparedSides(snapshots.text(compared.from, path), snapshots.text(compared.now, path)) }
       val left = (compared?.paths?.size ?: 0) - MAX_COMPARED
+      // Each side coloured by a file of the name its language is told by, as a side of the Changes tab is; its type
+      // told here, off the UI thread, since telling one may wait for the grammars to be read.
+      val standIns = sides.orEmpty().associate { (path, texts) ->
+        path to texts?.let { (before, now) ->
+          j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(before.ifEmpty { now }))) to
+            j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(now.ifEmpty { before })))
+        }
+      }
       refresh()
       withContext(Dispatchers.EDT) {
         when {
@@ -978,12 +986,13 @@ internal class ThreadPanelController(private val project: Project, private val s
           sides.isNullOrEmpty() -> com.intellij.openapi.ui.Messages.showInfoMessage(project, "The folder is as it was at “$title”.", "Compare with Now")
           else -> {
             val contents = com.intellij.diff.DiffContentFactory.getInstance()
-            val types = com.intellij.openapi.fileTypes.FileTypeManager.getInstance()
             val more = if (left > 0) listOf(com.intellij.diff.requests.MessageDiffRequest("$left more files differ and are not shown here.")) else emptyList()
             val requests = more + sides.map { (path, texts) ->
-              val type = types.getFileTypeByFileName(path.substringAfterLast('/'))
               if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large or a link on one side, so it is not shown as text.")
-              else com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, type), contents.create(project, texts.second, type), title, "Now")
+              else {
+                val (beforeFile, nowFile) = standIns.getValue(path)!!
+                com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, beforeFile), contents.create(project, texts.second, nowFile), title, "Now")
+              }
             }
             com.intellij.diff.DiffManager.getInstance().showDiff(project, com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)
           }
@@ -1088,8 +1097,13 @@ internal class ThreadPanelController(private val project: Project, private val s
       val branchBase = if (!wanted.branchBase || several) null else runCatching { branchBaseOf(reader, thread) }.getOrNull()
       // The lists of one tree are not read for a folder of several repositories: each repository is listed by itself.
       val sinceStart = !several && wanted.sinceStart && j3.ui.windows.readsSinceStart(scope, shown, branchBase)
-      val changes = if (!sinceStart || (thread.baseCommit == null && thread.sessionId == null)) null else runCatching { ownList(reader.read(thread.workDir, thread.baseCommit, junk)) }.getOrNull()
-      val uncommitted = if (!wanted.uncommitted || several) null else runCatching { ownList(reader.readUncommitted(thread.workDir, junk)) }.getOrNull()
+      // A thread with no starting point has nothing since it: read, and empty. A read that threw says so: neither is left "being read".
+      val changes = when {
+        !sinceStart -> null
+        thread.baseCommit == null && thread.sessionId == null -> j3.changes.ThreadChanges(emptyList(), null)
+        else -> runCatching { ownList(reader.read(thread.workDir, thread.baseCommit, junk)) }.getOrElse { j3.changes.ThreadChanges(emptyList(), CHANGES_NOT_READ) }
+      }
+      val uncommitted = if (!wanted.uncommitted || several) null else runCatching { ownList(reader.readUncommitted(thread.workDir, junk)) }.getOrElse { j3.changes.ThreadChanges(emptyList(), CHANGES_NOT_READ) }
       // From the snapshot the transcript names at this moment.
       val turn = (turnSnapshotOf(thread.id) as? j3.changes.TurnSnapshot.Taken)?.takeIf { wanted.thisTurn && !several }
       // The folder as the thread names it now: a first turn can have given the thread its worktree since it was read above.
@@ -1177,3 +1191,6 @@ internal suspend fun <A, S> publishLatest(asked: kotlinx.coroutines.flow.Flow<A>
     }
   }
 }
+
+/** What a list of changes says when reading it failed in a way git's own words do not tell. */
+internal const val CHANGES_NOT_READ: String = "Changes could not be read."

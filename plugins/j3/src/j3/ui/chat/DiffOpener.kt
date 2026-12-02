@@ -5,7 +5,6 @@ import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import j3.agents.FileDiff
@@ -30,15 +29,26 @@ fun openChange(project: Project, threadId: String, change: FileChange) {
 }
 
 private fun openEdit(project: Project, diff: FileDiff, threadId: String?) {
-  ApplicationManager.getApplication().invokeLater {
-    if (project.isDisposed) return@invokeLater
+  // Each side coloured by a file of the name its language is told by, as a side of the Changes tab is: a type told
+  // from the name alone is none for a language coloured by a grammar, and none for a script told by its shebang.
+  // The types are told here, off the UI thread: telling one may wait for the grammars to be read.
+  ApplicationManager.getApplication().executeOnPooledThread {
+    val before = diff.before.orEmpty()
+    val beforeFile = j3.ui.diff.typedStandIn(colourName(diff.path, firstLineOf(before.ifEmpty { diff.after })))
+    val afterFile = j3.ui.diff.typedStandIn(colourName(diff.path, firstLineOf(diff.after.ifEmpty { before })))
+    ApplicationManager.getApplication().invokeLater { showEdit(project, diff, threadId, beforeFile, afterFile) }
+  }
+}
+
+private fun showEdit(project: Project, diff: FileDiff, threadId: String?, beforeFile: com.intellij.openapi.vfs.VirtualFile, afterFile: com.intellij.openapi.vfs.VirtualFile) {
+  run {
+    if (project.isDisposed) return
     val name = diff.path.substringAfterLast('/')
-    val type = FileTypeManager.getInstance().getFileTypeByFileName(name)
     val contents = DiffContentFactory.getInstance()
     val request = SimpleDiffRequest(
       name,
-      contents.create(diff.before ?: "", type).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
-      contents.create(diff.after, type).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
+      contents.create(project, diff.before ?: "", beforeFile).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
+      contents.create(project, diff.after, afterFile).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
       if (diff.before == null) "New file" else "Before",
       "After",
     )

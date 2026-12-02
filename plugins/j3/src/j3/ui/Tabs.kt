@@ -4,7 +4,14 @@ package j3.ui
  * One word of a row of tabs: its [label], the [count] that stands dim beside it (null for none), whether it can be
  * picked ([enabled]), and what it says under the pointer ([tip]).
  */
-data class TabWord(val label: String, val count: Int? = null, val enabled: Boolean = true, val tip: String? = null)
+data class TabWord(
+  val label: String, val count: Int? = null, val enabled: Boolean = true, val tip: String? = null,
+  /** The count as words, in place of [count]: «…» while it is read. Null: [count] is said. */
+  val countText: String? = null,
+) {
+  /** What stands dim beside the word: [countText], else [count]; null for nothing. */
+  fun countShown(): String? = countText ?: count?.toString()
+}
 
 /**
  * The measures of a row of tabs, in px at 100 %, as the board `Filters` draws its option A: plain words [gap]
@@ -67,7 +74,7 @@ fun tabMove(current: Int, enabled: List<Boolean>, key: TabKey): Int {
 }
 
 /** What a tab is called for whoever does not see it: its word, and its count after a comma. */
-fun tabName(word: TabWord): String = word.label + (word.count?.let { ", $it" } ?: "")
+fun tabName(word: TabWord): String = word.label + (word.countShown()?.let { ", $it" } ?: "")
 
 /** The tab under the point [x] of a row whose words are [widths] wide and [gap] apart; null between two words and outside the row. */
 fun tabAt(x: Int, widths: List<Int>, gap: Int): Int? {
@@ -81,3 +88,11 @@ fun tabAt(x: Int, widths: List<Int>, gap: Int): Int? {
 
 /** How wide a row of tabs is whose words are [widths] wide and [gap] apart. */
 fun tabsWidth(widths: List<Int>, gap: Int): Int = widths.sum() + gap * (widths.size - 1).coerceAtLeast(0)
+
+/** The ring round the picked tab of a row the keyboard reached (board `FilesStates`, section 1): [width] px, [offset] px away from the word, corners of [corner]. */
+data class TabRing(val width: Int, val offset: Int, val corner: Int)
+
+val TAB_RING = TabRing(width = 1, offset = 3, corner = 3)
+
+/** Whether the ring is drawn: the row has the keyboard ([focused]), and not because a press of the mouse gave it ([byPointer]). */
+fun tabRing(focused: Boolean, byPointer: Boolean): Boolean = focused && !byPointer

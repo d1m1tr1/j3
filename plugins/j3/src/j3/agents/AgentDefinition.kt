@@ -39,10 +39,10 @@ class AgentDefinition(
   /**
    * The permission modes a thread with this agent can use, in the order of the menu. "Auto" needs an automatic review
    * of the agent's own, and "Plan" a planning mode of the agent's own. For an agent with [learnsModes] this is what a
-   * new thread can be given ahead of a session: Supervised alone.
+   * new thread can be given ahead of a session: the modes j3 applies by its own answers ([J3_ANSWERED_MODES]).
    */
   val modes: List<PermissionMode>
-    get() = if (learnsModes) listOf(PermissionMode.SUPERVISED)
+    get() = if (learnsModes) J3_ANSWERED_MODES
             else PermissionMode.entries.filter { (it != PermissionMode.AUTO && it != PermissionMode.PLAN) || it in modeIds }
 }
 
@@ -247,24 +247,13 @@ object AgentDefinitions {
   }
 
   /**
-   * Antigravity, by its catalogue entry ([AGENT_CATALOG]: `agy acp`, sign-in `agy acp --login`). It is checked by a
-   * handshake as Codex is, and started as an agent the user added is: its modes come from its session.
+   * The agents of the catalogue that have a command ([AGENT_CATALOG]: OpenCode, Gemini CLI, GitHub Copilot CLI,
+   * Antigravity), in its order: each checked by a handshake once its `--help` names its ACP words, and started as an
+   * agent the user added is ([catalogDefinition]).
    */
-  val antigravity: AgentDefinition = run {
-    val entry = AGENT_CATALOG.first { it.id == "antigravity" }
-    val command = entry.commands.first()
-    val started = customDefinition(j3.settings.CustomAgent(entry.id, entry.name, command), { envFor(entry.id) })
-    AgentDefinition(
-      entry.id, entry.name, learnsModes = true,
-      probe = ProbeWay.Handshake(
-        { probeEnvFor(entry.id) }, "${entry.name} was not found on your PATH.",
-        { env -> resolveCommand(command.first(), env["PATH"])?.let { listOf(it) + command.drop(1) } },
-      ),
-      connect = started.connect,
-    )
-  }
+  private val catalogued: List<AgentDefinition> = AGENT_CATALOG.mapNotNull { entry -> catalogDefinition(entry, { probeEnvFor(entry.id) }) { envFor(entry.id) } }
 
-  private val builtIn = listOf(claude, codex, antigravity, replay)
+  private val builtIn = listOf(claude, codex) + catalogued + replay
 
   @Volatile
   private var merged: List<AgentDefinition> = builtIn
@@ -277,6 +266,7 @@ object AgentDefinitions {
   /** Takes the agents the user added, as the settings hold them now. Nothing is started. */
   @Synchronized
   fun useCustom(agents: List<j3.settings.CustomAgent>) {
+    aliases = mergedAliases(builtIn, agents)
     val now = mergedAgents(builtIn, agents, merged) { agentEnv() }
     if (now.size == merged.size && now.indices.all { now[it] === merged[it] }) return
     merged = now
@@ -286,8 +276,19 @@ object AgentDefinitions {
   /** The built-in agents and then the ones the user added. */
   fun all(): List<AgentDefinition> = merged
 
-  fun byId(id: String): AgentDefinition? = all().firstOrNull { it.id == id }
+  /** The agents of the user that are a catalogue agent ([mergedAliases]): their id, and that agent's. */
+  @Volatile
+  private var aliases: Map<String, String> = emptyMap()
+
+  /** The agent [id]; for an agent of the user that is a catalogue agent, that agent. */
+  fun byId(id: String): AgentDefinition? = all().firstOrNull { it.id == id } ?: aliases[id]?.let { same -> all().firstOrNull { it.id == same } }
 
   /** The agent [id], or what stands in for an agent j3 does not know: it answers nothing and says so. Never another agent. */
   fun orMissing(id: String): AgentDefinition = byId(id) ?: missingAgent(id) { byId(id) }
 }
+
+/**
+ * The modes j3 applies to any agent by answering its permission requests itself: they need no mode of the agent's
+ * own (board `DefaultMode`). Auto and Plan do: the agent reviews its own actions, or plans.
+ */
+val J3_ANSWERED_MODES: List<PermissionMode> = listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.FULL_ACCESS)

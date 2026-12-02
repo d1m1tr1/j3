@@ -128,8 +128,10 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       // The sign-in of each agent as j3 last found it out, asked again when the picker opens: a handshake, no prompt.
       agents = AgentPickerActions(
         checks = j3.settings.AgentStatesService.getInstance().states.checks,
-        refresh = { j3.settings.AgentStatesService.getInstance().states.refresh() },
+        // Only the agents never asked: many threads, one probe per agent.
+        refresh = { j3.settings.AgentStatesService.getInstance().states.refresh(unasked = true) },
         setUp = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
+        hidden = { j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet() },
       ),
       showSelection = { j3.ui.files.showSelection(project, model.threadId) },
       sendTo = { text, itemKey, ask -> showSendPopup(project, model, text, itemKey, ask) },
@@ -511,7 +513,8 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Question -> QuestionView(item, model)
     // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
-    is TranscriptItem.Notice -> if (item.opens != null) RuleNotice(item.text)
+    is TranscriptItem.Notice -> if (item.signIn) SignInNotice(item.text, model)
+                                else if (item.opens != null) RuleNotice(item.text)
                                 else if (item.link != null) LinkLine(item.text, item.link)
                                 else if (item.isError) Text(item.text, color = colors.text.error)
                                 // A line that has more to say says it under the pointer: the names of the files it counts.
@@ -615,6 +618,27 @@ val LocalOpenRules = androidx.compose.runtime.staticCompositionLocalOf<(() -> Un
  * A request refused by the project's rule, as the board `Rules` draws it: a line of 3 in red at the left, on the
  * panel's ground, the words with the rule as code, and `Open j3.json` at the right.
  */
+/**
+ * The agent asked for a sign-in: the line in the colour of an error, as a rule's, and `Sign in in a terminal`
+ * where the agent has a sign-in j3 can open. j3 never sees what is typed there.
+ */
+@Composable
+private fun SignInNotice(text: String, model: ChatViewModel) {
+  val shape = RoundedCornerShape(4.dp)
+  Row(
+    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.width(3.dp).fillMaxHeight().background(JewelTheme.globalColors.text.error))
+    Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(text, color = JewelTheme.globalColors.text.error, modifier = Modifier.weight(1f))
+      if (model.canSignIn()) DisableSelection {
+        Text(j3.settings.SIGN_IN_BUTTON, color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { model.signIn() })
+      }
+    }
+  }
+}
+
 @Composable
 private fun RuleNotice(text: String) {
   val open = LocalOpenRules.current

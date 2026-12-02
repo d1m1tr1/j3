@@ -906,7 +906,7 @@ class ThreadSession(
       val handoffDue = store.get(threadId)?.handoffDue == true
       val handsOver = handoffDue && !text.trimStart().startsWith("/")
       if (!hadConnection && !first && !resumed && !handoffDue) {
-        store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
+        store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
       }
       // What the agent is sent. The message is kept and shown as the user wrote it.
       // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.
@@ -2088,7 +2088,8 @@ class ThreadSession(
     // Ahead of a session only a mode is taken back.
     if (agent.learnsModes) {
       val reported = _reportedModes.value
-      if (if (reported == null) mode != PermissionMode.SUPERVISED else mode !in reported.ids) return@withLock null
+      val answered = mode in j3.agents.J3_ANSWERED_MODES && answersHold(reported)
+      if (!answered && (reported == null || mode !in reported.ids)) return@withLock null
     }
     modeRevision++
     store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
@@ -2121,7 +2122,11 @@ class ThreadSession(
       // The mode is read under its lock and the agent is called outside it: an agent that takes its time over the
       // switch, or waits for an answer first, must not keep the mode from being written.
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
-      val agentMode = modeIdsNow()[mode] ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
+      // j3's own answers apply a mode the agent has no word for: the agent is put in its asking mode, and j3 answers.
+      val asking = modeIdsNow()[PermissionMode.SUPERVISED].takeIf { agent.learnsModes && mode in j3.agents.J3_ANSWERED_MODES }
+      // For Auto-accept edits its asking mode first: its own mode of that name lets edits through unasked, also outside
+      // the thread's folder, which j3's answers refuse. Full access lets everything through either way.
+      val agentMode = (if (mode == PermissionMode.AUTO_ACCEPT_EDITS) asking else null) ?: modeIdsNow()[mode] ?: asking ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
         // This agent has no mode of its own for it: there is nothing to tell, and nothing it could refuse.
         modeTold = ModeTold(mode, taken = true, revision = revision)
         true
@@ -2222,12 +2227,11 @@ class ThreadSession(
    */
   private suspend fun withoutAMatchingMode(mode: PermissionMode, revision: Long, atStart: Boolean): Boolean? {
     val reported = _reportedModes.value
-    if (mode == PermissionMode.SUPERVISED) {
-      // Said once for a session, and only by an agent that has modes: one without any is shown as such in the menu.
+    if (mode in j3.agents.J3_ANSWERED_MODES && (mode == PermissionMode.SUPERVISED || answersHold(reported))) {
+      // j3's own answers apply the mode. Said once for a session, and only by an agent that has modes.
+      val does = if (mode == PermissionMode.SUPERVISED) "j3 asks you about each request the agent sends." else "j3 answers each request the agent sends as ${mode.label} does."
       if (atStart && reported?.current != null) store.append(threadId, TranscriptItem.Notice(
-        "mode-${System.nanoTime()}",
-        "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} j3 asks you about each request the agent sends.",
-        isError = false,
+        "mode-${System.nanoTime()}", "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} $does", isError = false,
       ))
       return true
     }
@@ -2802,6 +2806,8 @@ class ThreadSession(
     // An agent stays in the folder it was started in. When the thread works in another folder by now, for one
     // because a clean-up took its worktree, that agent is let go: it must not work in a folder that can go away.
     if (connection != null && connectionFolder != thread.workDir) dropConnection()
+    // An update of the agent's CLI runs, or ended since this agent started: the next turn starts the new program.
+    if (connection != null && (j3.agents.AGENT_UPDATES.running(agent.id) || connectionGeneration != j3.agents.AGENT_UPDATES.generation(agent.id))) dropConnection()
     connection?.let { return it }
     // The folder is noted before the agent is started in it, and until the session names it or the agent that did
     // not start is noted as ending: a clean-up never finds the folder without an agent in between.
@@ -2849,6 +2855,25 @@ class ThreadSession(
 
   /** Starts an agent for [thread] in its folder. On failure writes an error notice and returns null. */
   private suspend fun start(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
+    // An update of the agent's own CLI runs in a terminal: the agent starts once it has ended, with the new version.
+    // Stop and a close end the wait; no update begins while this start runs.
+    val closesAtWait = closes.get()
+    val admitted = j3.agents.AGENT_UPDATES.admit(agent.id, waits = { store.append(threadId, reducer.notice(j3.agents.updatingNotice(agent.name), isError = false)) },
+                                                 stop = { stopRequested || closes.get() != closesAtWait })
+    if (!admitted) return if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
+    try {
+      return startAdmitted(thread, reducer)
+    }
+    finally {
+      j3.agents.AGENT_UPDATES.done(agent.id)
+    }
+  }
+
+  /** The update generation of the agent the connection was started with: one made before an update runs the old program. */
+  @Volatile private var connectionGeneration = 0
+
+  private suspend fun startAdmitted(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
+    connectionGeneration = j3.agents.AGENT_UPDATES.generation(agent.id)
     val fresh = try {
       agent.connect(scope)
     }
@@ -2926,7 +2951,8 @@ class ThreadSession(
     catch (e: Throwable) {
       ending.note(thread.workDir, fresh.ended)
       fresh.close()
-      reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
+      val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: "The agent could not be started.")
+      reducer.apply(failed)?.let { store.append(threadId, it) }
       return null
     }
   }

@@ -1,0 +1,29 @@
+{
+  "name": "j3-proto",
+  "displayName": "vscode-proto3",
+  "version": "0.5.7",
+  "license": "MIT",
+  "repository": "https://github.com/zxh0/vscode-proto3",
+  "j3": {
+    "commit": "5563d58bc5935213a41ab168f321cf9d99c34fcb",
+    "upstreamName": "vscode-proto3",
+    "note": "Only the grammars and languages of this file are taken; the rest of the extension is not part of j3."
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "proto3",
+        "extensions": [
+          ".proto"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "proto3",
+        "scopeName": "source.proto",
+        "path": "./syntaxes/proto3.tmLanguage.json"
+      }
+    ]
+  }
+}

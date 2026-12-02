@@ -323,9 +323,7 @@ private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = 
   font = JBUI.Fonts.smallFont()
   toolTipText = tip
   cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-  addMouseListener(object : MouseAdapter() {
-    override fun mouseClicked(e: MouseEvent) = onPress()
-  })
+  addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> onPress() })
 }
 
 /**
@@ -418,6 +416,8 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
     val mouse = object : MouseAdapter() {
       override fun mousePressed(e: MouseEvent) {
         requestFocusInWindow()
+        // The menu of the pages keeps the selection: it acts on it.
+        if (e.isPopupTrigger || !javax.swing.SwingUtilities.isLeftMouseButton(e)) return
         val page = pageAt(e.y) ?: return
         dragFrom = page to pointOn(page, e.x, e.y)
         selection = null
@@ -426,6 +426,7 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
       }
 
       override fun mouseDragged(e: MouseEvent) {
+        if (!javax.swing.SwingUtilities.isLeftMouseButton(e)) return
         val (page, from) = dragFrom ?: return
         val text = texts[page] ?: return
         selection = text.range(from, pointOn(page, e.x, e.y))?.let { page to it }
@@ -434,6 +435,13 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
     }
     addMouseListener(mouse)
     addMouseMotionListener(mouse)
+    // The menu of a read-only text tab, for the passage: Copy, and Add Selection to Message.
+    addMouseListener(object : com.intellij.ui.PopupHandler() {
+      override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
+        val group = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(PDF_POPUP_GROUP) as? com.intellij.openapi.actionSystem.ActionGroup ?: return
+        com.intellij.openapi.actionSystem.ActionManager.getInstance().createActionPopupMenu("J3PdfPages", group).component.show(comp, x, y)
+      }
+    })
     isFocusable = true
   }
 
@@ -622,6 +630,19 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
     return text.text.substring(range.first, range.last + 1)
   }
 
+  /** The selected passage with its page; null when nothing is selected. */
+  fun selectedPassage(): PdfPassage? = selection?.first?.let { page -> selectedText().takeIf { it.isNotEmpty() }?.let { PdfPassage(page, it) } }
+
+  /** For a dev run: selects the letters [letters] of [page], as a drag over them does, once the page's text is read. */
+  internal fun selectForDev(page: Int, letters: IntRange, then: () -> Unit) {
+    text(page) { read ->
+      val last = read.text.length - 1
+      if (last >= 0) selection = page to (letters.first.coerceIn(0, last)..letters.last.coerceIn(0, last))
+      repaint()
+      then()
+    }
+  }
+
   /** Scrolls so that [page] stands at the top; with [letters], so that they are in sight. */
   fun show(page: Int, letters: IntRange? = null) {
     val box = pageBox(page)
@@ -633,6 +654,7 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
   }
 
   override fun uiDataSnapshot(sink: DataSink) {
+    selectedPassage()?.let { sink[PDF_PASSAGE] = it }
     sink[PlatformDataKeys.COPY_PROVIDER] = object : com.intellij.ide.CopyProvider {
       override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
       override fun isCopyEnabled(dataContext: com.intellij.openapi.actionSystem.DataContext) = selectedText().isNotEmpty()
@@ -668,11 +690,7 @@ internal class PdfThumbnails(private val reader: PdfReader, private val sizes: L
 
   init {
     isOpaque = false
-    addMouseListener(object : MouseAdapter() {
-      override fun mouseClicked(e: MouseEvent) {
-        (0 until shown).firstOrNull { box(it).apply { grow(JBUI.scale(GAP), JBUI.scale(GAP) / 2) }.contains(e.point) }?.let(onPick)
-      }
-    })
+    addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point -> (0 until shown).firstOrNull { box(it).apply { grow(JBUI.scale(GAP), JBUI.scale(GAP) / 2) }.contains(point) } }) { page, _ -> onPick(page) })
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
   }
 

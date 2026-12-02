@@ -1,20 +1,27 @@
-name: New issue
-description: A generic issue
+name: Issue
+description: A problem in j3, or an idea for it
 body:
   - type: markdown
     attributes:
-      # this notice is needed because rebased seems to be quite popular in china and i dont speak chinese
       value: |
         > [!IMPORTANT]
-        > I only speak English so please use English when opening issues on this project. If you aren't fluent in English, please use a translation tool if possible.
-        
-        > [!NOTE]
-        > I would prefer to make minimal changes to the platform to reduce the risk of unintended bugs or other complications when merging upstream, so if your bug or feature request affects the upstream IntelliJ platform, please find or open an issue on [YouTrack](https://youtrack.jetbrains.com).
-        > 
-        > You're free to open an upstream issue here if you believe it deserves extra attention, but please include a link to the YouTrack issue.
+        > A security problem goes to the **Security** tab (Report a vulnerability), not here.
+        >
+        > Never paste an API key, a token, a password or an account name. Remove them from logs before you attach them.
   - type: textarea
+    validations:
+      required: true
+    attributes:
+      label: What happened, or what you would like
+      description: For a problem, say what you did, what you expected, and what j3 did instead.
+  - type: input
     validations:
       required: false
     attributes:
-      label: Description
-      description: A description of the issue
+      label: j3 version or commit
+  - type: input
+    validations:
+      required: false
+    attributes:
+      label: Agent and its version
+      description: For example Claude Code 2.1.334, Codex 0.48, Antigravity 1.5.22.

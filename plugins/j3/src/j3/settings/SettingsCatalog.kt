@@ -45,9 +45,9 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
     } ?: AS_LAST_THREAD
   },
   SettingEntry(SettingsPage.AGENTS, "agents.effort", "Effort") { it.defaults.effortId ?: AGENTS_OWN },
-  SettingEntry(SettingsPage.AGENTS, "agents.mode", "Permissions", words = j3.permissions.PermissionMode.entries.filter { it != j3.permissions.PermissionMode.PLAN }.map { it.label }) { it.defaults.permissionMode.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.mode", DEFAULT_MODE_SETTING, words = DEFAULT_MODE_TABS.map { it.label }) { migrated(it.defaults).permissionMode.label },
   SettingEntry(SettingsPage.AGENTS, "agents.worktree", WORKS_IN, words = WORKTREE_CHOICES.map { it.label }) { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
-  SettingEntry(SettingsPage.AGENTS, "agents.start", "Start in", words = START_CHOICES.map { it.label }) { values -> START_CHOICES.first { it.value == values.defaults.startInPlan }.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.start", START_IN_PLAN_SETTING) { box(it.defaults.startInPlan) },
   SettingEntry(SettingsPage.AGENTS, "agents.limit", LIMIT_SETTING, words = OnLimit.entries.map { it.label }) { it.onLimit.label },
   SettingEntry(SettingsPage.AGENTS, "agents.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.folder", "Worktree folder") { worktreesRoot(it.worktrees.root).toString() },

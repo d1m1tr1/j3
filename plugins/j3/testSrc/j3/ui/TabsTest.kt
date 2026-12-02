@@ -1,6 +1,7 @@
 package j3.ui
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -104,5 +105,13 @@ class TabsTest {
     assertEquals(Control.SELECT, choiceControl(count = 5, grows = false, fits = true))
     assertEquals(Control.SELECT, choiceControl(count = 2, grows = true, fits = true))
     assertEquals(Control.SELECT, choiceControl(count = 3, grows = false, fits = false))
+  }
+
+  @Test
+  fun `P15D - the ring is drawn only for a row the keyboard reached, 1 px and 3 px away from the word`() {
+    assertTrue(tabRing(focused = true, byPointer = false))
+    assertFalse(tabRing(focused = true, byPointer = true), "after a click: no box")
+    assertFalse(tabRing(focused = false, byPointer = false))
+    assertEquals(TabRing(width = 1, offset = 3, corner = 3), TAB_RING)
   }
 }

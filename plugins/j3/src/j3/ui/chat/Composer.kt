@@ -981,6 +981,8 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: 
             Column(Modifier.weight(1f)) {
               Text(entry.label, color = if (mode == null) colors.text.info else colors.text.normal)
               if (mode != null) Text(mode.warning ?: mode.description, color = if (mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
+              // A mode the agent has not said it has: greyed, with the reason.
+              entry.note?.let { Text(it, color = colors.text.info, fontSize = 12.sp) }
             }
             if (on) j3.ui.Tick(colors.text.normal)
           }

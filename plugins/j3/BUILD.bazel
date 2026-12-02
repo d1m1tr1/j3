@@ -102,6 +102,7 @@ jvm_library(
         "//platform/core-nio-fs",
         "//libraries/jsvg",
         "//libraries/commons/logging",
+        "//plugins/textmate",
         "@lib//:j3-pdfbox",
     ],
 )
@@ -164,6 +165,7 @@ jvm_library(
         "//platform/core-nio-fs:core-nio-fs_test_lib",
         "//libraries/jsvg:jsvg_test_lib",
         "//libraries/commons/logging:logging_test_lib",
+        "//plugins/textmate:textmate_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3` end
@@ -174,6 +176,7 @@ exports_files(
         "intellij.j3.iml",
         "resources/META-INF/plugin.xml",
         "resources/colorSchemes/j3IslandsDark.xml",
+        "resources/colorSchemes/j3Light.xml",
     ],
     visibility = ["//visibility:public"],
 )
@@ -234,6 +237,8 @@ jvm_library(
         "//platform/jewel/foundation:foundation_test_lib",
         "//platform/core-nio-fs",
         "//platform/core-nio-fs:core-nio-fs_test_lib",
+        "//plugins/textmate/core",
+        "//plugins/textmate/core:core_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end

@@ -78,7 +78,8 @@ sealed interface AgentEvent {
   /** The commands the agent offers from now on, replacing any list sent before. Not part of the transcript. */
   data class CommandsAvailable(val commands: List<AgentCommand>) : AgentEvent
   data class TurnEnded(val reason: String) : AgentEvent
-  data class Failed(val message: String) : AgentEvent
+  /** The turn failed with [message]; [signIn]: the agent asked for a sign-in, and the line offers one. */
+  data class Failed(val message: String, val signIn: Boolean = false) : AgentEvent
 }
 
 @Serializable
@@ -297,3 +298,20 @@ interface AgentConnection {
   suspend fun cancel()
   fun close()
 }
+
+/** What a thread says when its agent answered "Authentication required" (`-32000`): it offers the sign-in in a terminal. */
+const val SIGN_IN_NEEDED: String = "The agent asks you to sign in first. Sign in, then send the message again."
+
+/** Whether [e], or what caused it, is the agent's "Authentication required" (`-32000`). The words are not read: they are the agent's own. */
+fun needsSignIn(e: Throwable): Boolean {
+  var at: Throwable? = e
+  var depth = 0
+  while (at != null && depth++ < 16) {
+    if (at is com.agentclientprotocol.protocol.JsonRpcException && at.code == AUTH_REQUIRED_CODE) return true
+    at = at.cause
+  }
+  return false
+}
+
+/** The protocol's code for "Authentication required". */
+const val AUTH_REQUIRED_CODE: Int = -32000

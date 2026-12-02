@@ -82,7 +82,8 @@ class AgentProbeTest {
     val pids = dir.resolve("pids")
     val wrapper = program(dir.resolve("bin"), "claude", "#!/bin/sh\nsleep 60 >/dev/null 2>&1 &\necho $! >> '$pids'\nsleep 0.4\necho 2.0.0\n")
     assertEquals(j3.settings.CliInfo(wrapper.toString(), "2.0.0", located = true), cli("claude", mapOf("PATH" to "/usr/bin:/bin"), wrapper.toString()))
-    assertEquals(1, pids(pids))
+    // Started twice, for its version and for its help: each time what it started is stopped.
+    assertEquals(2, pids(pids))
     assertEquals(emptyList<Long>(), alive(pids))
   }
 
@@ -108,6 +109,73 @@ class AgentProbeTest {
     assertEquals(2, pids(pids))
     assertTrue((System.nanoTime() - began) / 1_000_000 < 15_000)
     assertEquals(emptyList<Long>(), alive(pids))
+  }
+
+  @Test
+  fun `P15C - a catalogue agent whose help names no ACP mode is never started with its ACP words`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val started = dir.resolve("started")
+    // As agy 1.2.6: the usage goes to stderr, and any other start is noted.
+    program(bin, "agy", "#!/bin/sh\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then echo 'Usage of agy:' >&2; echo 'Available subcommands:' >&2; echo '  agent  List agents' >&2; exit 2; fi; done\necho \"$@\" >> '$started'\n")
+    val entry = AGENT_CATALOG.first { it.id == "antigravity" }
+    val definition = catalogDefinition(entry) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    assertEquals(AgentState(true, null, null, NO_ACP_MODE), probe(definition))
+    assertFalse(Files.exists(started), "agy acp was never started")
+  }
+
+  @Test
+  fun `P15D Codex - a help that does not answer in time says the check failed, never that an update adds ACP`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val started = dir.resolve("started")
+    program(bin, "agy", "#!/bin/sh\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then exec sleep 30; fi; done\necho \"$@\" >> '$started'\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    assertEquals(AgentState(true, null, null, HELP_CHECK_FAILED), probe(definition))
+    assertFalse(Files.exists(started), "agy acp was never started")
+    val failure = runBlocking {
+      withTimeout(30_000) {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        try { runCatching { definition.connect(scope).start(dir, null) {} }.exceptionOrNull() } finally { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+      }
+    }
+    assertEquals("Antigravity did not answer when asked for its help. Try again.", failure?.message?.substringAfter(": "))
+  }
+
+  @Test
+  fun `P15C Codex - a thread never starts a catalogue agent with its ACP words when its help does not name them`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val started = dir.resolve("started")
+    program(bin, "agy", "#!/bin/sh\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then echo 'Usage of agy:' >&2; echo 'Available subcommands:' >&2; echo '  agent  List agents' >&2; exit 2; fi; done\necho \"$@\" >> '$started'\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    val failure = runBlocking {
+      withTimeout(30_000) {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        try { runCatching { definition.connect(scope).start(dir, null) {} }.exceptionOrNull() } finally { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+      }
+    }
+    assertEquals("Antigravity has no ACP mode in this version. Update it, then try again.", failure?.message?.substringAfter(": "))
+    assertFalse(Files.exists(started), "agy acp was never started")
+  }
+
+  @Test
+  fun `P15C - Antigravity as its page describes it - agy acp --help names the server, and agy acp answers initialize, with no other flag`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val seen = dir.resolve("seen")
+    program(bin, "agy", "#!/bin/sh\necho \"$@\" >> '$seen'\n" +
+                        "if [ \"$1 $2\" = \"acp --help\" ]; then printf 'Usage: agy acp [flags]\\n\\nStart the Agent Client Protocol (ACP) stdio server\\n'; exit 0; fi\n" +
+                        "[ \"$*\" = acp ] || exit 9\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.3.0\"}}}'\nsleep 30\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    assertEquals(AgentState(true, "1.3.0", null, SIGN_IN_NOT_CHECKED), probe(definition))
+    // Asked for its help, then started as `agy acp` alone: no key, no skipping of permissions, no other flag.
+    assertEquals(listOf("acp --help", "acp"), Files.readAllLines(seen))
+  }
+
+  @Test
+  fun `P15C - a catalogue agent whose help names its ACP words gets the handshake`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    program(bin, "opencode", "#!/bin/sh\nif [ \"$1 $2\" = \"acp --help\" ]; then echo 'Usage: opencode acp   start ACP server'; exit 0; fi\n" +
+                             "[ \"$1\" = acp ] || exit 9\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"version\":\"1.4.0\"}}}'\nsleep 30\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "opencode" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    assertEquals(AgentState(true, "1.4.0", null, SIGN_IN_NOT_CHECKED), probe(definition))
   }
 
   @Test

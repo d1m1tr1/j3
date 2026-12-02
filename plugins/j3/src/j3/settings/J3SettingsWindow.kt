@@ -18,6 +18,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import j3.J3Paths
+import j3.permissions.label
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
 import j3.workspace.J3Workspace
@@ -128,7 +129,7 @@ private fun settingCell(label: String, control: JComponent): JComponent = javax.
 
 /**
  * "Defaults for a new thread", the lower part of the section Agents ([J3AgentsSection]) as the board `Settings`
- * draws it: a grid of two columns, `Agent and model` | `Effort`, `Permissions` | `Works in`, `Start in`; then "When a
+ * draws it: Mode and the switch "Start in Plan" (board `DefaultMode`), a grid of `Agent and model` | `Effort`, `Works in`; then "When a
  * limit is reached" with its two choices. Under them the composer's own setting, which the board does not draw and
  * which stays reachable here.
  */
@@ -138,9 +139,11 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
 ) {
   private val agentModel = j3.ui.J3ComboBox<Choice<Pair<String?, String?>>>()
   private val effort = j3.ui.J3ComboBox<Choice<String?>>()
-  private val mode = j3.ui.J3ComboBox<Choice<j3.permissions.PermissionMode>>()
+  /** Mode as underlined tabs (board `DefaultMode`): Supervised | Auto-accept edits | Auto | Full access. */
+  private val mode = j3.ui.J3Tabs { index -> if (!showing) DEFAULT_MODE_TABS.getOrNull(index)?.let { picked -> change { it.copy(permissionMode = picked, permissionModeChosen = true) } } }
   private val worktree = j3.ui.J3ComboBox<Choice<Boolean?>>()
-  private val start = j3.ui.J3ComboBox<Choice<Boolean>>()
+  /** "Start in Plan" as the board's switch, with its line under the label (board `DefaultMode`, section 2). */
+  private val start = j3.ui.J3Switch(START_IN_PLAN_SETTING) { on -> if (!showing) change { it.copy(startInPlan = on) } }
 
   /** "Selection in a file goes with the next message": a setting of its own beside the defaults of a new thread. */
   private val selection = com.intellij.ui.components.JBCheckBox(SELECTION_SETTING)
@@ -183,14 +186,30 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
       isOpaque = false
       add(settingCell(AGENT_AND_MODEL, agentModel))
       add(settingCell("Effort", effort))
-      add(settingCell("Permissions", mode))
       add(settingCell(WORKS_IN, worktree))
-      add(settingCell("Start in", start))
-      add(javax.swing.JPanel().apply { isOpaque = false })
+    }
+    // The board's row: the label and its line under it at the left, the switch at the right.
+    val startRow = javax.swing.JPanel(java.awt.BorderLayout(com.intellij.util.ui.JBUI.scale(10), 0)).apply {
+      isOpaque = false
+      add(javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(0)).apply {
+        isOpaque = false
+        add(com.intellij.ui.components.JBLabel(START_IN_PLAN_SETTING).apply { labelFor = start })
+        add(com.intellij.ui.components.JBLabel(START_IN_PLAN_NOTE).apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+      }, java.awt.BorderLayout.CENTER)
+      add(javax.swing.JPanel(java.awt.GridBagLayout()).apply { isOpaque = false; add(start) }, java.awt.BorderLayout.EAST)
+    }
+    // Mode over the whole width: its four tabs, and the line under them.
+    val modeRow = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(com.intellij.util.ui.JBUI.scale(4))).apply {
+      isOpaque = false
+      add(com.intellij.ui.components.JBLabel(DEFAULT_MODE_SETTING))
+      add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(mode) })
+      add(com.intellij.ui.components.JBLabel(DEFAULT_MODE_NOTE).apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
     }
     return javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(gap)).apply {
       isOpaque = false
-      add(settingsHead("Defaults for a new thread"))
+      add(settingsHead(NEW_THREADS_HEAD))
+      add(modeRow)
+      add(startRow)
       add(grid)
       // The board's 18 between two blocks: 10 of the layout and 8 more above the head.
       add(settingsHead(LIMIT_SETTING).apply {
@@ -216,9 +235,7 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
       }
     }
     effort.addActionListener { if (!showing) change { it.copy(effortId = effort.chosen()) } }
-    mode.addActionListener { if (!showing) change { it.copy(permissionMode = mode.chosen()) } }
     worktree.addActionListener { if (!showing) change { it.copy(worktree = worktree.chosen()) } }
-    start.addActionListener { if (!showing) change { it.copy(startInPlan = start.chosen()) } }
     selection.addActionListener { if (!showing) selectionModel.edited = selection.isSelected }
     for ((choice, button) in limitButtons) button.addActionListener { if (!showing && button.isSelected) limitModel.edited = choice }
     // What each agent listed last, for the names of the models: a small file, read once off the UI thread.
@@ -251,9 +268,11 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     val pair = defaults.agentId to defaults.modelId.takeIf { defaults.agentId != null }
     agentModel.offer(agentModelChoices(AgentDefinitions.all().map { it.id to it.name }, threads, pair) { agent, model -> names[agent]?.get(model) }, pair)
     effort.offer(usedChoices(threads, defaults.agentId, defaults.effortId) { it.effortId }, defaults.effortId)
-    mode.offer(modeChoices(modesOf(defaults.agentId), defaults.permissionMode), defaults.permissionMode)
+    // A mode never chosen is shown as it acts: Auto.
+    mode.show(DEFAULT_MODE_TABS.map { j3.ui.TabWord(it.label) }, DEFAULT_MODE_TABS.indexOf(migrated(defaults).permissionMode))
     worktree.offer(WORKTREE_CHOICES, defaults.worktree)
-    start.offer(startChoices(modesOf(defaults.agentId)), defaults.startInPlan)
+    start.on = startInPlanShown(defaults.startInPlan, modesOf(defaults.agentId))
+    start.isEnabled = startInPlanOffered(modesOf(defaults.agentId))
     effort.isEnabled = defaults.agentId != null
   }
 }

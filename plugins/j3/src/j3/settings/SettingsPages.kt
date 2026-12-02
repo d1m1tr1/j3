@@ -84,23 +84,32 @@ fun usedChoices(threads: List<J3Thread>, agentId: String?, chosen: String?, used
 
 /**
  * The permissions on offer for a new thread: those of the chosen agent, and every one while no agent is chosen.
- * [chosen] stays in the list. Plan is never one of them: it is where a thread starts ([START_CHOICES]).
+ * [chosen] stays in the list. Plan is never one of them: it is where a thread starts ([START_IN_PLAN_SETTING]).
  */
 fun modeChoices(agentModes: List<PermissionMode>?, chosen: PermissionMode): List<Choice<PermissionMode>> {
   val modes = agentModes ?: PermissionMode.entries
   return PermissionMode.entries.filter { it != PermissionMode.PLAN && (it in modes || it == chosen) }.map { Choice(it, it.label) }
 }
 
-/** Where a new thread starts: in its permissions, or in Plan mode. */
-val START_CHOICES: List<Choice<Boolean>> = listOf(Choice(false, "Normal mode"), Choice(true, "Plan mode"))
+/** The switch of Settings › Agents › New threads (board `DefaultMode`, section 2): a new thread starts in Plan mode. */
+const val START_IN_PLAN_SETTING: String = "Start in Plan"
 
-/** [START_CHOICES] for an agent with the [modes] (null for no agent chosen): Plan only when the agent has a plan mode, or none is chosen. */
-fun startChoices(modes: List<PermissionMode>?): List<Choice<Boolean>> =
-  if (modes == null || PermissionMode.PLAN in modes) START_CHOICES else START_CHOICES.filter { !it.value }
+/** The line under [START_IN_PLAN_SETTING]. */
+const val START_IN_PLAN_NOTE: String = "Only for an agent that has Plan; the mode above follows the plan."
+
+/** Whether [START_IN_PLAN_SETTING] can be turned for an agent with the [modes] (null for no agent chosen): when it has a plan mode, or none is chosen. */
+fun startInPlanOffered(modes: List<PermissionMode>?): Boolean = modes == null || PermissionMode.PLAN in modes
+
+/** What the switch shows: [stored], unless the agent with the [modes] has no Plan, where a new thread does not start in it. */
+fun startInPlanShown(stored: Boolean, modes: List<PermissionMode>?): Boolean = stored && startInPlanOffered(modes)
 
 /** [defaults] as an older j3 stored them: a default mode Plan is the mode Supervised and a start in Plan mode. */
-fun migrated(defaults: NewThreadDefaults): NewThreadDefaults =
-  if (defaults.permissionMode == PermissionMode.PLAN) defaults.copy(permissionMode = PermissionMode.SUPERVISED, startInPlan = true) else defaults
+fun migrated(defaults: NewThreadDefaults): NewThreadDefaults = when {
+  defaults.permissionMode == PermissionMode.PLAN -> defaults.copy(permissionMode = PermissionMode.SUPERVISED, startInPlan = true)
+  // Supervised was the default before Auto, and every file kept it: one the user never chose is the default now.
+  defaults.permissionMode == PermissionMode.SUPERVISED && !defaults.permissionModeChosen -> defaults.copy(permissionMode = PermissionMode.AUTO)
+  else -> defaults
+}
 
 /**
  * The agent and model a new thread starts with, as one list: no choice first; then per agent the agent with its
@@ -138,7 +147,8 @@ val WORKTREE_CHOICES: List<Choice<Boolean?>> = listOf(
  */
 fun withAgent(defaults: NewThreadDefaults, agentId: String?, modes: List<PermissionMode>?): NewThreadDefaults {
   if (agentId == defaults.agentId) return defaults
-  val mode = defaults.permissionMode.takeIf { modes == null || it in modes } ?: PermissionMode.SUPERVISED
+  // The mode stays as the user chose it: a new thread of an agent without it starts as [j3.ui.chat.newThreadDefaults] says.
+  val mode = defaults.permissionMode
   // An agent without a plan mode cannot start in one.
   val plan = defaults.startInPlan && (modes == null || PermissionMode.PLAN in modes)
   return defaults.copy(agentId = agentId, modelId = null, effortId = null, permissionMode = mode, startInPlan = plan)
@@ -243,9 +253,14 @@ fun signInFacts(facts: AgentRowFacts, agentId: String, state: AgentState, after:
   return facts.copy(line = line, buttons = listOfNotNull(offer) + facts.buttons)
 }
 
-/** The agents the page lists: the built-in ones of [all] in their order, then the user's as the page holds them ([held]), not as they are set up. */
+/**
+ * The agents the page lists: the built-in ones of [all] in their order, then the user's as the page holds them
+ * ([held]), not as they are set up. One whose command is a catalogue agent's ([j3.agents.asBuiltIn]) is listed
+ * once, as that agent: the catalogue's row stands for it.
+ */
 fun agentsShown(all: List<AgentShown>, held: List<CustomAgent>): List<AgentShown> =
-  all.filter { it.command == null } + shownCustom(held).map { (id, entry) -> AgentShown(id, entry.name.trim(), entry.command) }
+  all.filter { it.command == null } + shownCustom(held).filter { (_, entry) -> j3.agents.mergedWith(entry) == null }
+    .map { (id, entry) -> AgentShown(id, entry.name.trim(), entry.command) }
 
 /**
  * The entries of [held] that are agents, each under the id it is set up with ([j3.agents.mergedAgents]): `custom:`
@@ -393,3 +408,11 @@ fun sectionsFor(query: String, entries: List<SettingEntry>): List<SettingsPage> 
 /** The words of the setting that lets a selection in a file go with the next message by itself. */
 const val SELECTION_SETTING = "Selection in a file goes with the next message"
 
+
+/** The modes a new thread can start in, as the tabs of Settings › Agents › New threads (board `DefaultMode`). */
+val DEFAULT_MODE_TABS: List<PermissionMode> = listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+
+const val DEFAULT_MODE_NOTE: String = "Where the agent has no Auto of its own, a new thread starts in Auto-accept edits."
+
+const val NEW_THREADS_HEAD: String = "New threads"
+const val DEFAULT_MODE_SETTING: String = "Mode"
