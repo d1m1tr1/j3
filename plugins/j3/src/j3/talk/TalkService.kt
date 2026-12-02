@@ -65,12 +65,12 @@ const val DENIED: String = "Not sent: the user said no."
 /** The reply to a call that came over a socket of the thread's that was opened anew since. */
 const val TOOLS_CLOSED: String = "This thread's tools are closed."
 
-/** The value of the secret's variable, however a program wrote it out. */
-private val SECRET_SAID = Regex("(${TALK_SECRET_ENV})\\s*[=:]\\s*\\S+")
+/** The value of the secret's variable, however a program wrote it out: `NAME=v`, `NAME: v`, JSON `"NAME":"v"`, and the protocol's `"name":"NAME","value":"v"`. */
+private val SECRET_SAID = Regex("(${TALK_SECRET_ENV}\"?\\s*[=:,]\\s*(?:\"value\"\\s*:\\s*)?\"?)[^\\s\",}]+")
 
 /** [text] with each of [secrets] (16 characters or more) and any value of [TALK_SECRET_ENV] written as `[secret]`: for anything shown or logged of a start. */
 fun withoutSecrets(text: String, secrets: Collection<String>): String {
-  var shown = SECRET_SAID.replace(text) { "${it.groupValues[1]}=[secret]" }
+  var shown = SECRET_SAID.replace(text) { "${it.groupValues[1]}[secret]" }
   for (secret in secrets) if (secret.length >= 16) shown = shown.replace(secret, "[secret]")
   return shown
 }
@@ -179,34 +179,47 @@ class TalkService(
    * the socket anew with a fresh secret; the release closes the socket only while it is still this lease's.
    */
   private inner class Lease(private val threadId: String) {
-    @Volatile private var generation = -1L
-    @Volatile private var secret: String? = null
+    // Both guarded by [leases]: an opening and a release are one step each, in the order they come.
+    private var generation = -1L
+    private var released = false
 
-    fun open(): j3.agents.AgentTools? = try {
-      // A secret of this session's own: the bridge proves the thread with it, and it goes when the session ends.
-      val fresh = newSecret()
-      // Calls over the socket that is replaced deliver nothing from this moment on, before it is closed.
-      synchronized(lock) { current[threadId] = -1L }
-      val opened = server.openGeneration(threadId, fresh)
-      synchronized(lock) { current[threadId] = opened }
-      generation = opened
-      secret = fresh
-      j3.agents.AgentTools(bridgeCommand(home, threadId), mapOf(TALK_SECRET_ENV to fresh), renew = ::open, release = ::release, secrets = { listOfNotNull(secret) })
-    }
-    catch (e: Exception) {
-      synchronized(lock) { if (current[threadId] == -1L) current.remove(threadId) }
-      // The reason is j3's own (a path too long, a run folder that is wrong); nothing of a thread is in it.
-      LOG.warn("j3 talk: no tools for a session: ${e.javaClass.simpleName}")
-      null
+    /** Every secret this lease gave out: a start that failed may name any of them, and none is ever shown. */
+    private val given = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    fun open(): j3.agents.AgentTools? = synchronized(leases) {
+      if (released) return@synchronized null
+      try {
+        // A secret of this session's own: the bridge proves the thread with it, and it goes when the session ends.
+        val fresh = newSecret()
+        given += fresh
+        // Calls over the socket that is replaced deliver nothing from this moment on, before it is closed.
+        synchronized(lock) { current[threadId] = -1L }
+        val opened = server.openGeneration(threadId, fresh)
+        synchronized(lock) { current[threadId] = opened }
+        generation = opened
+        j3.agents.AgentTools(bridgeCommand(home, threadId), mapOf(TALK_SECRET_ENV to fresh), renew = ::open, release = ::release, secrets = { given.toList() })
+      }
+      catch (e: Exception) {
+        synchronized(lock) { if (current[threadId] == -1L) current.remove(threadId) }
+        // The reason is j3's own (a path too long, a run folder that is wrong); nothing of a thread is in it.
+        LOG.warn("j3 talk: no tools for a session: ${e.javaClass.simpleName}")
+        null
+      }
     }
 
-    fun release() {
+    fun release(): Unit = synchronized(leases) {
+      released = true
       val was = generation
       synchronized(lock) { if (current[threadId] == was) current.remove(threadId) }
       server.close(threadId, was)
-      secret = null
     }
   }
+
+  /**
+   * Openings and releases of the threads' sockets, one at a time: a generation is published in the order it was
+   * made, and a release never misses a renewal. Never taken under [lock].
+   */
+  private val leases = Any()
 
   override fun stopped(threadId: String) {
     val withdrawn = synchronized(lock) {
@@ -279,7 +292,11 @@ class TalkService(
       }
     }
     if (waits == null) {
-      synchronized(lock) { hops.remove(hop) }
+      synchronized(lock) {
+        hops.remove(hop)
+        // Not taken: its place in the sender's turn is given back.
+        turnCounts[from.id]?.let { (start, count) -> if (count > 0) turnCounts[from.id] = start to count - 1 }
+      }
       if (closed) return TOOLS_CLOSED
       return notDelivered(to.title).also { notice(from.id, it) }
     }

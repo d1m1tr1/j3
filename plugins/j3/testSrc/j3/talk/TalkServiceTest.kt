@@ -77,10 +77,44 @@ class TalkServiceTest {
   }
 
   @Test
+  fun `released tools open no socket again, and every secret they had stays known for redaction`() = run { store, talk, _, _, _ ->
+    val thread = store.create("/p", "replay", null, "A")
+    val tools = talk.toolsFor(thread)!!
+    val first = tools.env[TALK_SECRET_ENV]!!
+    val renewed = tools.renew!!.invoke()!!
+    tools.release()
+    assertEquals(null, talk.generationOf(thread.id))
+    assertEquals(null, tools.renew!!.invoke(), "a released lease opens nothing")
+    assertEquals(null, talk.generationOf(thread.id))
+    assertTrue(first in renewed.secrets() && renewed.env[TALK_SECRET_ENV]!! in renewed.secrets())
+  }
+
+  @Test
+  fun `a message that was not taken gives its place in the turn back`() = withHome(home.toString()) {
+    val store = ThreadStore()
+    var takes = false
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> if (takes) false else null }, levels = { Level.ALLOWED })
+    try {
+      val a = talk.facts(store.create("/p", "replay", null, "A").id)!!
+      val b = talk.facts(store.create("/p", "replay", null, "B").id)!!
+      store.update(a.id) { it.copy(turnStartedAt = 1L) }
+      repeat(3) { assertEquals(notDelivered("B"), talk.send(a, b, "x")) }
+      takes = true
+      assertEquals(delivered("B"), talk.send(a, b, "taken"))
+    }
+    finally {
+      talk.close()
+    }
+  }
+
+  @Test
   fun `a session's secret and the variable that holds it are never shown`() {
     val secret = "ab12".repeat(16)
     assertEquals("start failed: env [secret] and J3_TALK_SECRET=[secret] x", withoutSecrets("start failed: env $secret and J3_TALK_SECRET=zz9 x", listOf(secret)))
     assertEquals("plain", withoutSecrets("plain", listOf(secret)))
+    // As programs write an environment out: JSON of a map, and the protocol's list of names and values.
+    assertEquals("{\"J3_TALK_SECRET\":\"[secret]\"}", withoutSecrets("{\"J3_TALK_SECRET\":\"zz9\"}", emptyList()))
+    assertEquals("{\"name\":\"J3_TALK_SECRET\",\"value\":\"[secret]\"}", withoutSecrets("{\"name\":\"J3_TALK_SECRET\",\"value\":\"zz9\"}", emptyList()))
   }
 
   @Test

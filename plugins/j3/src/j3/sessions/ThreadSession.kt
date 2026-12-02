@@ -2934,8 +2934,8 @@ class ThreadSession(
     var tools: j3.agents.AgentTools? = null
     try {
       // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
-      tools = withContext(Dispatchers.IO) { talk.toolsFor(thread) }
-      talkTools = tools
+      // Kept the moment the socket is open: a cancellation that ends this wait still finds them, and closes them.
+      withContext(Dispatchers.IO) { talk.toolsFor(thread).also { tools = it; talkTools = it } }
       val said: (String) -> Unit = { status -> store.append(threadId, reducer.notice(status, isError = false)) }
       // Without tools, the start as it always was: a connection that wraps another may know only that one.
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
