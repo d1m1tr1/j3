@@ -195,6 +195,9 @@ class AgentCatalogTest {
     val agy126 = "Usage of agy:\n  --print   Run a single prompt\nAvailable subcommands:\n  agent   List available agents\n  models  List available models\n"
     assertFalse(offersAcp(listOf("agy", "acp"), agy126))
     assertTrue(offersAcp(listOf("agy", "acp"), agy126 + "  acp     Run as an ACP agent\n"))
+    // What `agy acp --help` prints: 1.5.22 names its ACP server; 1.2.6 prints its generic usage.
+    assertTrue(offersAcp(listOf("agy", "acp"), "Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n"))
+    assertFalse(offersAcp(listOf("agy", "acp"), "Usage of agy:\n  --add-dir   Add a directory to the workspace (repeatable) (default [])\n  --print   Run a single prompt non-interactively and print the response\nAvailable subcommands:\n  agent   List available agents\n  update  Update CLI\n"))
     val gemini = "      --acp                       Starts the agent in ACP mode  [boolean]\n"
     assertTrue(offersAcp(listOf("gemini", "--acp"), gemini))
     // A longer flag, or the word in capitals, is not the word.
@@ -217,7 +220,12 @@ class AgentCatalogTest {
   @Test
   fun `P15C - a program whose help names no ACP mode is a row that is not supported yet`() {
     val agy = entry("antigravity")
-    assertEquals(AgentRowState.NotSupported("2026-12-01"), catalogState(agy, "/x/agy", AgentState(true, null, null, NO_ACP_MODE)))
+    // The vendor's page names `agy acp`: the installed version lacks it, and an update adds it.
+    assertEquals(AgentRowState.NoAcpMode("1.2.6"), catalogState(agy, "/x/agy", AgentState(true, "1.2.6", null, NO_ACP_MODE)))
+    assertEquals("Installed 1.2.6 has no ACP mode · an update of Antigravity adds it", rowWords(AgentRowState.NoAcpMode("1.2.6"), "Antigravity"))
+    assertEquals("Installed version has no ACP mode · an update of Antigravity adds it", rowWords(AgentRowState.NoAcpMode(null), "Antigravity"))
+    assertEquals(RowTone.ATTENTION, rowTone(AgentRowState.NoAcpMode("1.2.6")))
+    assertEquals(listOf(RowControl.UPDATE), rowControls(AgentRowState.NoAcpMode("1.2.6"), canSignIn = true))
     assertTrue(handshakeFailed(AgentState(true, null, null, NO_ACP_MODE)), "no Use on the welcome page, no Ready")
   }
 }

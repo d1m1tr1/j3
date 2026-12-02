@@ -7049,6 +7049,7 @@ internal class DevCommands : ProjectActivity {
         "review" -> p15Review(project)
         "agents" -> p15Agents(project)
         "changes-header" -> p15ChangesHeader(project)
+        "agy-fake" -> p15AgyFake()
         else -> "no such command"
       }
     }
@@ -7091,6 +7092,40 @@ internal class DevCommands : ProjectActivity {
     }
     frame(project, "p15-changes-header", quiet = true)
     return line
+  }
+
+  /**
+   * `p15 agy-fake` (section 6, Antigravity): a fake `agy` in the dev home that speaks as the vendor's page describes
+   * (`agy acp --help` names the ACP server; `agy acp` answers `initialize` as "Antigravity ACP Server"), and a fake
+   * of the installed 1.2.6 (its help is the generic usage). Each is checked as Settings checks Antigravity, with its
+   * folder first on PATH. The line says each row and every argv the fakes were started with. No real `agy` runs.
+   */
+  private suspend fun p15AgyFake(): String = withContext(Dispatchers.IO) {
+    val entry = j3.agents.AGENT_CATALOG.first { it.id == "antigravity" }
+    suspend fun check(name: String, script: String): String {
+      val bin = Files.createDirectories(J3Paths.home().resolve("p15-fake-$name"))
+      val seen = bin.resolve("seen.txt")
+      Files.deleteIfExists(seen)
+      val agy = bin.resolve("agy")
+      Files.writeString(agy, "#!/bin/sh\necho \"$@\" >> '$seen'\n$script")
+      agy.toFile().setExecutable(true)
+      try {
+        val env = mapOf("PATH" to "$bin:/usr/bin:/bin", "HOME" to J3Paths.home().toString())
+        val definition = j3.agents.catalogDefinition(entry) { env }!!
+        val state = j3.agents.AgentProbe().probe(definition)
+        val cli = j3.agents.AgentProbe().cli(entry.id, env, null)
+        val row = j3.settings.catalogPageRow(entry, entry.name, j3.settings.AgentCheck.Known(state), cli, emptySet())
+        val argv = if (Files.exists(seen)) Files.readAllLines(seen) else emptyList()
+        return "$name[row='${row.words}' ${row.actions.map { it.label }} switch=${row.switch?.let { "${it.on}/${it.enabled}" }} started=$argv]"
+      }
+      finally {
+        bin.toFile().deleteRecursively()
+      }
+    }
+    val withAcp = check("acp", "case \"$*\" in\n  --version) echo 1.3.0; exit 0;;\n  'acp --help') printf 'Usage: agy acp [flags]\\n\\nStart the Agent Client Protocol (ACP) stdio server\\n'; exit 0;;\n  acp) read line; " +
+                               "echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.3.0\"}}}'; sleep 30;;\nesac\nexit 9\n")
+    val old = check("126", "case \"$*\" in\n  --version) echo 1.2.6; exit 0;;\n  *--help*) echo 'Usage of agy:' >&2; echo '  agent  List available agents' >&2; exit 2;;\nesac\nexit 9\n")
+    "$withAcp $old"
   }
 
   /**

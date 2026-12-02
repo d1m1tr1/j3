@@ -190,8 +190,9 @@ class AgentFactsTest {
     assertEquals("Not supported yet: has no ACP mode · checked 2026-12-01", grok.words)
     assertEquals(emptyList<RowAction>() to null, grok.actions to grok.switch)
     val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null, j3.agents.NO_ACP_MODE), CliInfo("/x/agy", "1.2.6", false), emptySet())
-    assertEquals("Not supported yet: has no ACP mode · checked 2026-12-01", agy.words)
-    assertNull(agy.switch)
+    assertEquals("Installed 1.2.6 has no ACP mode · an update of Antigravity adds it", agy.words)
+    assertEquals(listOf(RowAction(AgentButton.UPDATE, "How to update", true)), agy.actions)
+    assertEquals(PickerSwitch(on = false, enabled = false), agy.switch)
     // While it is asked: Checking…, dim, nothing to press.
     val asking = catalogPageRow(entry("codex"), "Codex", AgentCheck.Checking, null, emptySet())
     assertEquals(Triple(AGENT_CHECKING, j3.agents.RowTone.DIM, emptyList<RowAction>()), Triple(asking.words, asking.tone, asking.actions))

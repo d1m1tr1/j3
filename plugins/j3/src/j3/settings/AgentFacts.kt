@@ -233,7 +233,7 @@ fun catalogPageRow(entry: j3.agents.AgentCatalogEntry, name: String, check: Agen
     return AgentsPageRow(entry.id, name, mark, words, j3.agents.RowTone.DIM, emptyList(), PickerSwitch(entry.id !in hidden, true).takeIf { canSwitch })
   }
   val stillNot = after == SignedIn.NO && state == j3.agents.AgentRowState.NeedsSignIn
-  val words = j3.agents.rowWords(state) + if (stillNot) " · still not signed in" else ""
+  val words = j3.agents.rowWords(state, name) + if (stillNot) " · still not signed in" else ""
   val actions = j3.agents.rowControls(state, canSignIn = signInArgv(entry.id, null) != null).map { RowAction(buttonOf(it), it.label, it.link) }
   val switchable = runs(state) || state == j3.agents.AgentRowState.NeedsSignIn
   val switch = if (!canSwitch || state is j3.agents.AgentRowState.NotSupported) null else PickerSwitch(switchable && entry.id !in hidden, switchable)

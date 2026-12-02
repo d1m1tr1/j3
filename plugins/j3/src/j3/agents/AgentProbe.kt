@@ -114,7 +114,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     if (j3.settings.programProblem(path) != null) return@withContext j3.settings.CliInfo(path, null, located != null)
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      j3.settings.CliInfo(path, printed(path, "--version", env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }, located != null)
+      j3.settings.CliInfo(path, printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }, located != null)
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -123,15 +123,15 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   }
 
   /**
-   * What `<program> --help` prints, its errors with it (a usage often goes there), as [cli] runs `--version`: in an
+   * What [command] followed by `--help` prints (`agy acp --help`), its errors with it (a usage often goes there), as [cli] runs `--version`: in an
    * empty folder, sent nothing, for [limitMs] at most, the first 64 KiB. Only [offersAcp] reads it; nothing of it is
    * kept or logged. Null for a program that did not start or did not answer in time.
    */
-  suspend fun helpOf(program: String, env: Map<String, String>, limitMs: Long = 5_000): String? = withContext(Dispatchers.IO) {
-    if (j3.settings.programProblem(program) != null) return@withContext null
+  suspend fun helpOf(command: List<String>, env: Map<String, String>, limitMs: Long = 5_000): String? = withContext(Dispatchers.IO) {
+    if (command.isEmpty() || j3.settings.programProblem(command.first()) != null) return@withContext null
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      printed(program, "--help", env, folder, limitMs, HELP_READ, withErrors = true)
+      printed(command + "--help", env, folder, limitMs, HELP_READ, withErrors = true)
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -139,9 +139,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     }
   }
 
-  /** What `<program> <word>` prints, the first [read] bytes in whole words; null for a program that did not start and for one that did not answer in [limitMs]. */
-  private fun printed(program: String, word: String, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean): String? {
-    val (launch, grouped) = j3.git.inOwnGroup(listOf(program, word))
+  /** What [argv] prints, the first [read] bytes in whole words; null for a program that did not start and for one that did not answer in [limitMs]. */
+  private fun printed(argv: List<String>, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean): String? {
+    val (launch, grouped) = j3.git.inOwnGroup(argv)
     val builder = ProcessBuilder(launch).directory(folder.toFile())
     if (withErrors) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
     builder.environment().putAll(env)

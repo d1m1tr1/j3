@@ -98,6 +98,9 @@ sealed interface AgentRowState {
   /** The program is there and did not answer as an agent does. [reason] is for a log's reader; the row does not show it. */
   data class Failed(val reason: String) : AgentRowState
 
+  /** The program is there and its help names no ACP mode, which the vendor's page names: an update adds it. [version] is the installed one, when it printed one. */
+  data class NoAcpMode(val version: String?) : AgentRowState
+
   /** No command is confirmed for the agent; [checkedOn] is the day the vendor's pages were read. */
   data class NotSupported(val checkedOn: String) : AgentRowState
 }
@@ -115,7 +118,7 @@ fun catalogState(entry: AgentCatalogEntry, path: String?, probe: AgentState?): A
   if (path == null) return AgentRowState.NotInstalled
   if (probe == null) return AgentRowState.Found(null)
   // The program is there, and its help names no ACP mode: it was never started as an agent.
-  if (probe.found && probe.detail == NO_ACP_MODE) return AgentRowState.NotSupported(entry.checkedOn)
+  if (probe.found && probe.detail == NO_ACP_MODE) return AgentRowState.NoAcpMode(version(probe.version))
   if (!probe.found) return AgentRowState.Failed(probe.detail)
   val version = version(probe.version)
   val min = entry.minVersion
@@ -170,13 +173,14 @@ private const val NOT_AN_AGENT = "Did not answer as an agent does"
  * checked 2026-12-01`. A program that failed gets that one sentence whatever it said; a version is shown only
  * when it is a version.
  */
-fun rowWords(state: AgentRowState): String = when (state) {
+fun rowWords(state: AgentRowState, name: String = "the agent"): String = when (state) {
   is AgentRowState.Ready -> listOfNotNull("Ready", version(state.version), SIGNED_IN).joinToString(" · ")
   is AgentRowState.Found -> listOfNotNull("Found", version(state.version), SIGN_IN_UNCHECKED).joinToString(" · ")
   AgentRowState.NeedsSignIn -> "Needs sign-in"
   is AgentRowState.TooOld -> "Too old" + (version(state.version)?.let { ": $it" } ?: "") + (version(state.min)?.let { ", needs $it" } ?: "")
   AgentRowState.NotInstalled -> "Not found on PATH"
   is AgentRowState.Failed -> NOT_AN_AGENT
+  is AgentRowState.NoAcpMode -> "Installed " + (version(state.version) ?: "version") + " has no ACP mode · an update of " + lineOf(name.take(400), 60) + " adds it"
   is AgentRowState.NotSupported -> "Not supported yet: has no ACP mode · checked " + lineOf(state.checkedOn.take(40), 10)
 }
 
@@ -185,7 +189,7 @@ enum class RowTone { GOOD, ATTENTION, DIM, BAD }
 
 fun rowTone(state: AgentRowState): RowTone = when (state) {
   is AgentRowState.Ready, is AgentRowState.Found -> RowTone.GOOD
-  AgentRowState.NeedsSignIn, is AgentRowState.TooOld -> RowTone.ATTENTION
+  AgentRowState.NeedsSignIn, is AgentRowState.TooOld, is AgentRowState.NoAcpMode -> RowTone.ATTENTION
   AgentRowState.NotInstalled, is AgentRowState.NotSupported -> RowTone.DIM
   is AgentRowState.Failed -> RowTone.BAD
 }
@@ -200,7 +204,7 @@ enum class RowControl(val label: String, val link: Boolean) {
 fun rowControls(state: AgentRowState, canSignIn: Boolean): List<RowControl> = when (state) {
   is AgentRowState.Ready, is AgentRowState.Found -> listOf(RowControl.CONFIGURE)
   AgentRowState.NeedsSignIn -> if (canSignIn) listOf(RowControl.SIGN_IN) else emptyList()
-  is AgentRowState.TooOld -> listOf(RowControl.UPDATE)
+  is AgentRowState.TooOld, is AgentRowState.NoAcpMode -> listOf(RowControl.UPDATE)
   AgentRowState.NotInstalled -> listOf(RowControl.LOCATE, RowControl.INSTALL)
   is AgentRowState.Failed -> listOf(RowControl.RETRY)
   is AgentRowState.NotSupported -> emptyList()
@@ -253,7 +257,7 @@ const val NO_ACP_MODE: String = "has no ACP mode"
 private const val HELP_SEPARATORS = " \t\r\n,;|[]()<>=\"'`"
 
 /**
- * Whether [help], what `<program> --help` printed, names every word of [command] after the program, each as a word
+ * Whether [help], what `<command> --help` printed (`agy acp --help`, as the vendor's page checks it), names every word of [command] after the program, each as a word
  * of its own: `acp` among the subcommands, `--acp` among the flags. Case counts: `ACP` in a sentence is not the
  * word. False for no help and for a command of one word. A program whose help does not name them is never started
  * with them: an older one can take an unknown word for a prompt.
@@ -284,14 +288,14 @@ fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (() -> Map<String, Str
   if (entry.builtIn || command.isNullOrEmpty()) return null
   // A thread starts it only when its help names its ACP words, as a check does: never with words it could take for a prompt.
   val started = customDefinition(CustomAgent(entry.id, entry.name, command), env, refuse = { argv, found ->
-    if (offersAcp(command, AgentProbe().helpOf(argv.first(), found))) null else "${entry.name} has no ACP mode in this version. Update it, then try again."
+    if (offersAcp(command, AgentProbe().helpOf(argv, found))) null else "${entry.name} has no ACP mode in this version. Update it, then try again."
   })
   return AgentDefinition(
     entry.id, entry.name, learnsModes = true,
     probe = ProbeWay.Handshake(
       probeEnv ?: env, "${entry.name} was not found on your PATH.",
       { found -> resolveCommand(command.first(), found["PATH"])?.let { listOf(it) + command.drop(1) } },
-      offers = { found, argv -> offersAcp(command, AgentProbe().helpOf(argv.first(), found)) },
+      offers = { found, argv -> offersAcp(command, AgentProbe().helpOf(argv, found)) },
     ),
     connect = started.connect,
   )
