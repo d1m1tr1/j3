@@ -217,6 +217,18 @@ class PaletteSearchTest {
     PaletteSources(threads, { _, limit, only -> hits.filter { it.threadId in only }.distinctBy { it.threadId }.take(limit) }, commands)
 
   @Test
+  fun `an archived thread's title, messages and link give no row`() {
+    val archived = thread("gone", "Paste: first attempt", updatedAt = now, state = ThreadState.SETTLED).copy(archivedAt = now - 1)
+    val kept = thread("kept", "Paste images", updatedAt = now - 1, state = ThreadState.SETTLED)
+    val hits = listOf(PaletteItem.MessageItem("gone", "t1-u", "…paste…", "Paste: first attempt"), PaletteItem.MessageItem("kept", "t1-u", "…paste…", "Paste images"))
+    val found = searchPalette(PaletteAsk("paste"), PaletteWhere(null, null, null), sources(listOf(archived, kept), hits), now)
+    assertEquals(listOf("kept"), found.threads.map { (it as? PaletteItem.ThreadItem)?.threadId ?: (it as PaletteItem.MessageItem).threadId }.distinct())
+    assertEquals(emptyList<PaletteItem>(), searchPalette(PaletteAsk("j3://thread/gone"), PaletteWhere(null, null, null), sources(listOf(archived, kept), hits), now).threads)
+    // With nothing typed, the threads updated last: not the archived one.
+    assertEquals(listOf("kept"), searchPalette(PaletteAsk(""), PaletteWhere(null, null, null), sources(listOf(archived, kept)), now).threads.map { (it as PaletteItem.ThreadItem).threadId })
+  }
+
+  @Test
   fun `with a thread in front only its project's threads are found until the box is ticked, and with none in front every thread`() {
     val threads = listOf(
       thread("mine", "Fix paste into composer", updatedAt = now - 3 * 60_000), thread("near", "Paste images", updatedAt = now - 2 * 86_400_000),

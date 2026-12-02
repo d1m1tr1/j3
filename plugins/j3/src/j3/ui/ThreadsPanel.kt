@@ -5,6 +5,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -80,6 +81,14 @@ class ThreadsPanelActions(
   /** Cancel on a running clone, Dismiss on a failed one. */
   val cancelClone: () -> Unit = {},
   val startWithoutProject: () -> Unit = {},
+  /** The link under Settled: the archived list, in place of the thread list. */
+  val openArchived: () -> Unit = {},
+  /** `All projects` (true) or `This project` (false) of the archived list. */
+  val archivedScope: (all: Boolean) -> Unit = {},
+  /** Back from the archived list to the thread list. */
+  val closeArchived: () -> Unit = {},
+  /** `Restore` of a row of the archived list: the thread is back in the list, as Settled. */
+  val restore: (threadId: String) -> Unit = {},
 )
 
 /** A small upper-case label over a group of rows or a section, with something short at its right. */
@@ -97,6 +106,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   clone: j3.projects.CloneNotice? = null,
   /** The thread whose row the list opens its section for and scrolls to; null for none. */
   locate: LocateRequest? = null,
+  /** The archived list, shown in place of the thread list while it is open; null for the thread list. */
+  archived: ArchivedList? = null,
 ) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   val dim = JewelTheme.globalColors.text.info
@@ -138,54 +149,61 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     }
   }
   Column(Modifier.fillMaxSize()) {
-    FilterField(query, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
-    if (state.groups.isEmpty() && state.filtered) {
-      // The filter by label or unread leaves nothing: said, and the filter's button is where it is taken off.
-      Text("No thread passes the filter.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
-    }
-    else if (state.groups.isEmpty()) {
-      // Nothing to list: the two ways to begin, in the middle of the panel.
-      // Everything is inside the width there is, with a margin at the sides: the window can be narrow.
-      Column(
-        // In a window too low for the page, the page scrolls: the buttons are reached.
-        Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = START_PADDING),
-        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
-      ) {
-        StartText("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        StartText("A thread works in a project folder, or in a folder of its own.", color = dim, fontSize = 12.sp)
-        StartButtons("Add project", actions.addProject, actions.startWithoutProject)
+    if (archived != null) ArchivedPanel(archived, actions, Modifier.weight(1f))
+    else {
+      FilterField(query, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
+      if (state.groups.isEmpty() && state.filtered) {
+        // The filter by label or unread leaves nothing: said, and the filter's button is where it is taken off.
+        Text("No thread passes the filter.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
       }
-    }
-    else if (shown.groups.isEmpty()) {
-      Text("No thread matches.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
-    }
-    if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), state = list, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-      for ((at, group) in shown.groups.withIndex()) {
-        // While searching, everything found is shown: a match hidden in a closed group would look like no match.
-        val isCollapsed = isCollapsed(group.id, query.text.toString(), collapsed)
-        // The drafts have no head: they are above the sections.
-        if (group.headed) item(key = "group:${group.id}") {
-          SectionHead(group, first = at == 0, closed = isCollapsed) { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id }
+      else if (state.groups.isEmpty()) {
+        // Nothing to list: the two ways to begin, in the middle of the panel.
+        // Everything is inside the width there is, with a margin at the sides: the window can be narrow.
+        Column(
+          // In a window too low for the page, the page scrolls: the buttons are reached.
+          Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = START_PADDING),
+          verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          StartText("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+          StartText("A thread works in a project folder, or in a folder of its own.", color = dim, fontSize = 12.sp)
+          StartButtons("Add project", actions.addProject, actions.startWithoutProject)
+          // Everything is archived: the archived threads are still in reach.
+          state.archivedLink?.let { ArchivedLink(it, actions.openArchived) }
         }
-        if (!isCollapsed) {
-          items(group.rows, key = { "${group.id}:${it.threadId}" }) { row ->
-            ThreadRowView(row, actions, closed = row.threadId in closedThreads) {
-              closedThreads = if (row.threadId in closedThreads) closedThreads - row.threadId else closedThreads + row.threadId
+      }
+      else if (shown.groups.isEmpty()) {
+        Text("No thread matches.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
+      }
+      if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), state = list, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        for ((at, group) in shown.groups.withIndex()) {
+          // While searching, everything found is shown: a match hidden in a closed group would look like no match.
+          val isCollapsed = isCollapsed(group.id, query.text.toString(), collapsed)
+          // The drafts have no head: they are above the sections.
+          if (group.headed) item(key = "group:${group.id}") {
+            SectionHead(group, first = at == 0, closed = isCollapsed) { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id }
+          }
+          if (!isCollapsed) {
+            items(group.rows, key = { "${group.id}:${it.threadId}" }) { row ->
+              ThreadRowView(row, actions, closed = row.threadId in closedThreads) {
+                closedThreads = if (row.threadId in closedThreads) closedThreads - row.threadId else closedThreads + row.threadId
+              }
             }
           }
         }
+        // Under Settled, after every section: the archived threads, by their count. Not while searching: they are not searched.
+        if (typed.isBlank()) state.archivedLink?.let { link -> item(key = "archived-link") { ArchivedLink(link, actions.openArchived) } }
       }
-    }
-    if (clone != null) {
-      Row(
-        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          clone.text, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-          color = if (clone.problem != null) statusColor(ThreadStatus.FAILED) else JewelTheme.globalColors.text.normal,
-        )
-        Text(clone.button, color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.cancelClone() })
+      if (clone != null) {
+        Row(
+          Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            clone.text, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            color = if (clone.problem != null) statusColor(ThreadStatus.FAILED) else JewelTheme.globalColors.text.normal,
+          )
+          Text(clone.button, color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.cancelClone() })
+        }
       }
     }
     if (bar != null) {
@@ -491,4 +509,86 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.worktreeGlyph(ink: 
   drawLine(ink, Offset(w * 6f / 24f, w * 7f / 24f), Offset(w * 6f / 24f, w * 17f / 24f), strokeWidth = stroke.width)
   val path = Path().apply { moveTo(w * 18f / 24f, w * 9f / 24f); cubicTo(w * 18f / 24f, w * 14f / 24f, w * 12f / 24f, w * 13f / 24f, w * 6f / 24f, w * 17f / 24f) }
   drawPath(path, ink, style = stroke)
+}
+
+/** The link under Settled to the archived list (board `Archive`, 1): `Archived · 14`. */
+@Composable
+private fun ArchivedLink(text: String, open: () -> Unit) {
+  Text(
+    text, color = shadeColor(J3Palette.blue), fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1,
+    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).semantics { role = Role.Button }.clickable(onClick = open),
+  )
+}
+
+/** The second line of the buttons of the archived list and of its segments. */
+private val ARCHIVE_EDGE = Shade(0xB4B8C4, 0x4E5157)
+
+/**
+ * The archived list (board `Archive`, 2 and 3), in place of the thread list: back, its title, `All projects` /
+ * `This project`, and a row for each archived thread with `Restore` and `Delete…`; or the words of an empty list.
+ */
+@Composable
+private fun ArchivedPanel(list: ArchivedList, actions: ThreadsPanelActions, modifier: Modifier = Modifier) {
+  val dim = JewelTheme.globalColors.text.info
+  Column(modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        "‹", color = dim, fontSize = 16.sp, lineHeight = TITLE_LINE,
+        modifier = Modifier.semantics { contentDescription = "Back to threads"; role = Role.Button }.clickable { actions.closeArchived() }.padding(horizontal = 4.dp),
+      )
+      Text(list.title, fontSize = TITLE, lineHeight = TITLE_LINE, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      if (list.scopes) Segments(listOf("All projects", "This project"), if (list.all) 0 else 1) { actions.archivedScope(it == 0) }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(themeColor(ThemeKeys.LINE, J3Palette.line)))
+    if (list.rows.isEmpty()) Text(list.empty.orEmpty(), color = dim, fontSize = TITLE, modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp))
+    else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+      items(list.rows, key = { it.id }) { row -> ArchivedRowView(row, actions) }
+    }
+  }
+}
+
+@Composable
+private fun ArchivedRowView(row: j3.threads.ArchivedRow, actions: ThreadsPanelActions) {
+  Column(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text(row.title, fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${row.project} · archived ${row.ago}", color = JewelTheme.globalColors.text.info, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+      EdgeButton("Restore") { actions.restore(row.id) }
+      EdgeButton("Delete…") { actions.delete(row.id) }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.hover)))
+  }
+}
+
+/** A small button with a thin edge, as the boards draw `Restore` and `Delete…`. */
+@Composable
+private fun EdgeButton(text: String, onClick: () -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val shape = RoundedCornerShape(6.dp)
+  Text(
+    text, fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1,
+    modifier = Modifier.background(if (hovered) shadeColor(J3Palette.hover) else Color.Transparent, shape).border(1.dp, shadeColor(ARCHIVE_EDGE), shape)
+      .hoverable(source).semantics { role = Role.Button }.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 2.dp),
+  )
+}
+
+/** Choices side by side in one edge, the one that is on filled: `All projects` / `This project`. */
+@Composable
+private fun Segments(choices: List<String>, on: Int, pick: (Int) -> Unit) {
+  val shape = RoundedCornerShape(6.dp)
+  val edge = shadeColor(ARCHIVE_EDGE)
+  Row(Modifier.border(1.dp, edge, shape).clip(shape), verticalAlignment = Alignment.CenterVertically) {
+    for ((at, choice) in choices.withIndex()) {
+      if (at > 0) Box(Modifier.size(width = 1.dp, height = TITLE_LINE.value.dp + 4.dp).background(edge))
+      Text(
+        choice, fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1,
+        modifier = Modifier.background(if (at == on) shadeColor(J3Palette.selection) else Color.Transparent)
+          .semantics { role = Role.RadioButton; stateDescription = if (at == on) "selected" else "not selected" }
+          .clickable { if (at != on) pick(at) }.padding(horizontal = 10.dp, vertical = 2.dp),
+      )
+    }
+  }
 }

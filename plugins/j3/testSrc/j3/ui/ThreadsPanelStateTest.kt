@@ -78,6 +78,66 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `an archived thread is in no section, and the link under Settled counts what is archived`() {
+    val archived = thread("Z", "/x/alpha", ThreadState.SETTLED).copy(archivedAt = 5)
+    val state = threadsPanelState(listOf(thread("D", "/x/beta", ThreadState.SETTLED), archived), now, archived = 14)
+    assertEquals(listOf(listOf("D")), state.groups.map { group -> group.rows.map { it.threadId } })
+    assertEquals("Archived · 14", state.archivedLink)
+    assertEquals(null, threadsPanelState(listOf(thread("D", "/x/beta", ThreadState.SETTLED)), now).archivedLink)
+    // Only archived threads: no section, and the link still leads to them.
+    val only = threadsPanelState(listOf(archived), now, archived = 1)
+    assertEquals(emptyList<ThreadGroup>(), only.groups)
+    assertEquals("Archived · 1", only.archivedLink)
+    // Searching the list finds no archived thread.
+    assertEquals(emptyList<ThreadGroup>(), only.search("Title Z").groups)
+  }
+
+  @Test
+  fun `how long ago a thread was archived, in the board's words`() {
+    val day = 86_400_000L
+    val utc = java.time.ZoneOffset.UTC
+    assertEquals("today", archivedAgo(now - 1_000, now, utc))
+    assertEquals("today", archivedAgo(now - day + 1, now, utc))
+    assertEquals("1d ago", archivedAgo(now - day, now, utc))
+    assertEquals("3d ago", archivedAgo(now - 3 * day, now, utc))
+    assertEquals("13d ago", archivedAgo(now - 13 * day, now, utc))
+    assertEquals("2w ago", archivedAgo(now - 14 * day, now, utc))
+    assertEquals("8w ago", archivedAgo(now - 59 * day, now, utc))
+    // Two months and more: the day, as the palette says it.
+    assertEquals(j3.palette.ago(now - 60 * day, now, utc), archivedAgo(now - 60 * day, now, utc))
+    // A clock that went back: today.
+    assertEquals("today", archivedAgo(now + 5_000, now, utc))
+  }
+
+  @Test
+  fun `the archived list - newest first, this project or all, its title and its empty words`() {
+    fun archived(id: String, project: String, at: Long) = thread(id, project, ThreadState.SETTLED).copy(archivedAt = at)
+    val threads = listOf(archived("a", "/x/alpha", now - 1_000), archived("b", "/x/beta/", now - 3_000), archived("c", "/x/alpha/", now - 2_000), thread("d", "/x/alpha", ThreadState.SETTLED))
+    val all = archivedList(threads, thisProject = "/x/alpha", all = true, now = now)
+    assertEquals(listOf("a", "c", "b"), all.rows.map { it.id })
+    assertEquals("Archived · 3", all.title)
+    assertEquals(listOf("alpha", "alpha", "beta"), all.rows.map { it.project })
+    assertEquals(listOf("today", "today", "today"), all.rows.map { it.ago })
+    assertTrue(all.scopes)
+    assertEquals(null, all.empty)
+    val mine = archivedList(threads, thisProject = "/x/alpha", all = false, now = now)
+    assertEquals(listOf("a", "c"), mine.rows.map { it.id })
+    assertEquals("Archived · 2", mine.title)
+    // No project in front: all of them, and no choice to make.
+    val none = archivedList(threads, thisProject = null, all = false, now = now)
+    assertEquals(3, none.rows.size)
+    assertEquals(false, none.scopes)
+    val empty = archivedList(listOf(thread("d", "/x/alpha", ThreadState.SETTLED)), thisProject = "/x/alpha", all = true, now = now)
+    assertEquals("Archived", empty.title)
+    assertEquals("Nothing is archived.", empty.empty)
+    assertEquals(false, empty.scopes)
+    val otherOnly = archivedList(listOf(archived("b", "/x/beta", now)), thisProject = "/x/alpha", all = false, now = now)
+    assertEquals("Archived", otherOnly.title)
+    assertEquals("Nothing of this project is archived.", otherOnly.empty)
+    assertTrue(otherOnly.scopes)
+  }
+
+  @Test
   fun `a thread that waits for an approval and one that waits for a question need the user, and are not also working`() {
     val threads = listOf(
       thread("A", "/x/alpha", ThreadState.WAITING).copy(turnStartedAt = now - 13 * 60_000),

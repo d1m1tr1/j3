@@ -330,6 +330,8 @@ data class ThreadsPanelState(
   val doing: Map<String, String> = emptyMap(),
   /** The filter by label or by unread is on: a list without rows says so, and is not the page of a j3 without threads. */
   val filtered: Boolean = false,
+  /** The link under Settled to the archived list: `Archived · 14`; null with nothing archived. */
+  val archivedLink: String? = null,
 ) {
   /**
    * The rows whose title or project contains [query], whatever the case; groups left without rows are dropped.
@@ -690,13 +692,17 @@ fun needsUser(thread: J3Thread, status: ThreadStatus): Boolean =
  * the done threads are under their project's folder name, threads without a project last.
  */
 fun threadsPanelState(
-  threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null,
+  given: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null,
   waiting: Map<String, Waiting> = emptyMap(), byProject: Boolean = false,
   /** Why the clean-up keeps the worktree of a settled thread, by the id of the thread. */
   kept: Map<String, String> = emptyMap(),
   /** What each thread that works or waits does at this moment: see [threadNow]. */
   doing: Map<String, ThreadNow> = emptyMap(),
+  /** How many threads are archived where the list looks: the link under Settled says it ([j3.threads.archivedLink]). */
+  archived: Int = 0,
 ): ThreadsPanelState {
+  // An archived thread is in no section: the sections are built from the rest.
+  val threads = j3.threads.listed(given) { it.archivedAt }
   // Asked once per thread and not once per use: the answer comes from the file system.
   val scratchIds = threads.filter { Scratch.isScratch(it.projectPath) }.map { it.id }.toSet()
   fun project(thread: J3Thread) =
@@ -792,7 +798,55 @@ fun threadsPanelState(
     needing.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
   ).joinToString(" · ")
   val said = doing.mapNotNull { (id, now) -> waitingLine(now, nowMs, short = true)?.text?.let { id to it } }.toMap()
-  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size, said)
+  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size, said, archivedLink = j3.threads.archivedLink(archived))
+}
+
+/**
+ * The archived list, opened by the link under Settled in place of the thread list: its [title] (`Archived · 3`,
+ * `Archived` with no row), its [rows], newest archived first, whether it offers `All projects` / `This project`
+ * ([scopes]: only with a project in front and something archived), and the words of a list without rows ([empty]).
+ */
+data class ArchivedList(val title: String, val rows: List<j3.threads.ArchivedRow>, val scopes: Boolean, val all: Boolean, val empty: String?)
+
+/**
+ * How long ago a thread archived at [thenMs] was archived, at [nowMs], as the board says it: `today` within a day
+ * (and for a clock that went back), `3d ago` within two weeks, `2w ago` within two months, then the day (`12 Oct`).
+ */
+fun archivedAgo(thenMs: Long, nowMs: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+  val days = (nowMs - thenMs).coerceAtLeast(0) / 86_400_000L
+  return when {
+    days < 1 -> "today"
+    days < 14 -> "${days}d ago"
+    days < 60 -> "${days / 7}w ago"
+    else -> j3.palette.ago(thenMs, nowMs, zone)
+  }
+}
+
+/** What a list of archived threads of only this project says when that project has none. */
+const val ARCHIVED_NONE_HERE = "Nothing of this project is archived."
+
+/**
+ * The archived list of [threads]: those of [thisProject] (a project's path, or [SCRATCH_PROJECT]), or of every
+ * project with [all] or with no project in front. Asks the file system about the threads' folders.
+ */
+fun archivedList(threads: List<J3Thread>, thisProject: String?, all: Boolean, now: Long): ArchivedList {
+  val facts = threads.filter { it.archivedAt != null }.map { j3.threads.ArchiveFacts(it.id, it.title, projectKey(it), it.archivedAt) }
+  val scratch = facts.filter { it.projectPath == SCRATCH_PROJECT }.mapTo(HashSet()) { it.id }
+  val wide = all || thisProject == null
+  val rows = j3.threads.archivedRows(facts, if (wide) null else thisProject!!.trimEnd('/').ifEmpty { "/" }, now, { then, at -> archivedAgo(then, at) })
+    // The folder of a thread with no project names nothing the user knows.
+    .map { row -> if (row.id in scratch) row.copy(project = NO_PROJECT) else row }
+  return ArchivedList(
+    title = if (rows.isEmpty()) "Archived" else "Archived · ${rows.size}",
+    rows = rows,
+    scopes = thisProject != null && facts.isNotEmpty(),
+    all = wide,
+    empty = when {
+      facts.isEmpty() -> j3.threads.ARCHIVED_EMPTY
+      rows.isEmpty() -> ARCHIVED_NONE_HERE
+      else -> null
+    },
+  )
 }
 
 /**

@@ -99,7 +99,8 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       val typeQuery by controller.typeQuery.collectAsState()
       val clone by controller.clone.collectAsState()
       val locate by controller.locate.collectAsState()
-      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate)
+      val archived by controller.archived.collectAsState()
+      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived)
     }
   }
 }
@@ -321,14 +322,70 @@ internal class ThreadsController(private val project: Project, private val scope
     if (sessions.store.get(threadId)?.state == ThreadState.IDLE) settle(threadId, true)
   }
 
+  /** The archived list is open in place of the thread list: true with `All projects`, false with `This project`; null while it is closed. Declared before `_state`: reading the list uses it. */
+  private val archivedView = MutableStateFlow<Boolean?>(null)
+  private val _archived = MutableStateFlow<ArchivedList?>(null)
+
+  /** The archived list while it is open; null while the thread list is shown. */
+  val archived: StateFlow<ArchivedList?> = _archived
+
+  /** The project the archived list's `This project` is: the one picked in the switcher, else the one of the thread in front. */
+  private fun archivedHere(threads: List<J3Thread>, selected: String?): String? =
+    projectFilter.value ?: threads.firstOrNull { it.id == selected }?.let { if (Scratch.isScratch(it.projectPath)) SCRATCH_PROJECT else it.projectPath }
+
+  /** Opens the archived list ([all]: of every project), or goes back to the thread list (null). Reading it asks the file system. */
+  fun showArchived(all: Boolean?) {
+    archivedView.value = all
+    if (all == null) _archived.value = null
+    scope.launch(Dispatchers.IO) { refresh() }
+  }
+
+  /**
+   * Archives the settled thread [threadId], decided on the thread as it is at the write: its tab, its diffs and its
+   * terminals close; no folder, worktree or branch is touched, and nothing of it is deleted. A thread that works
+   * again since the click stays, and the list's bar says why.
+   */
+  fun archive(threadId: String) {
+    scope.launch(settling) {
+      val asked = sessions.store.get(threadId) ?: return@launch
+      val done = j3.threads.archiveInStore(sessions.store, threadId, archive = true, now = System.currentTimeMillis())
+      if (done == null) {
+        // Gone meanwhile: nothing to say. Archived already: nothing to say either.
+        val now = sessions.store.get(threadId) ?: return@launch
+        if (now.archivedAt == null) bars.say(SettleBar(threadId, j3.threads.notArchivedNotice(asked.title), canUndo = false))
+        return@launch
+      }
+      // The bar of its settling offers nothing now: Undo would bring back a thread that is not in the list.
+      bars.takeAway(threadId)
+      withContext(Dispatchers.EDT) {
+        // Only while it is still archived: a link or a message may have brought it back meanwhile.
+        if (sessions.store.get(threadId)?.archivedAt == null) return@withContext
+        project.service<ThreadFiles>().close(threadId)
+        project.service<j3.ui.diff.DiffTabs>().close(threadId)
+        project.service<j3.ui.panel.ThreadTerminals>().closeThread(threadId)
+      }
+    }
+  }
+
+  /** Brings the archived thread [threadId] back to the list, as Settled. */
+  fun restore(threadId: String) {
+    scope.launch(settling) { j3.threads.archiveInStore(sessions.store, threadId, archive = false, now = System.currentTimeMillis()) }
+  }
+
   private fun read(): ThreadsPanelState {
     // A thread that is being deleted is gone for the user, although its session is still being closed.
-    val all = threads().filter { !sessions.isDeleting(it.id) }
+    val everyone = threads().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
-    _front.value = frontThread(all.firstOrNull { it.id == selected })
+    _front.value = frontThread(everyone.firstOrNull { it.id == selected })
+    // The archived list, when it is open: in place of the thread list, of this project or of all of them.
+    archivedView.value?.let { all -> _archived.value = archivedList(everyone, archivedHere(everyone, selected), all, System.currentTimeMillis()) }
+    // An archived thread is in no section and counts for nothing of the list: it is only in the link under Settled.
+    val archivedCount = j3.threads.archivedCount(inProject(everyone, projectFilter.value)) { it.archivedAt }
+    val all = j3.threads.listed(everyone) { it.archivedAt }
     val marked = marks.value
     val shown = threadsPanelState(
       filterThreads(all, projectFilter.value, marked.labels, marked.unreadOnly, selected), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value, doing = doingNow(all),
+      archived = archivedCount,
     ).copy(filtered = marked.narrows)
     if (projectFilter.value == null && !marked.narrows) return shown
     // What needs the user is about every thread, whichever project is being looked at.
@@ -697,6 +754,7 @@ internal class ThreadsController(private val project: Project, private val scope
         RowAct.COPY_LINK, RowAct.COPY_FOLDER, RowAct.COPY_BRANCH, RowAct.COPY_SESSION -> copyValue(thread, act)?.let { j3.ui.chat.copyToClipboard(it) }
         RowAct.SETTLE -> settle(threadId, true)
         RowAct.REOPEN -> settle(threadId, false)
+        RowAct.ARCHIVE -> archive(threadId)
         RowAct.NEW_ON_BRANCH -> newFrom(threadId, continues = false)
         RowAct.CONTINUE -> newFrom(threadId, continues = true)
         RowAct.DELETE -> delete(threadId)
@@ -827,6 +885,11 @@ internal class ThreadsController(private val project: Project, private val scope
     delete = ::delete,
     menu = ::showRowMenu,
     undoSettle = { id -> settle(id, false) },
+    // The list opens on what the link counted: the project picked in the switcher, or every project.
+    openArchived = { showArchived(projectFilter.value == null) },
+    archivedScope = { all -> showArchived(all) },
+    closeArchived = { showArchived(null) },
+    restore = ::restore,
     shown = { ids -> shown.value = ids },
     search = ::searchMessages,
     located = { done -> locate.update { afterLocated(it, done) } },

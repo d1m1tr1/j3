@@ -164,6 +164,18 @@ class PaletteModelTest {
   private fun said(text: String) = listOf<TranscriptItem>(TranscriptItem.UserMessage("t1-u", text))
 
   @Test
+  fun `an archived thread's messages are not in the index, and leave it when it is archived`() {
+    val index = MessageIndex()
+    var threads = listOf(thread("B", 2), thread("A", 1).copy(state = ThreadState.SETTLED, archivedAt = 5))
+    val feeder = MessageIndexFeeder(index, { threads }, { id -> threads.firstOrNull { it.id == id } }, { id -> said("needle $id") })
+    feeder.build()
+    assertEquals(listOf("B"), index.search("needle").map { it.threadId })
+    threads = listOf(thread("B", 2).copy(state = ThreadState.SETTLED, archivedAt = 6), thread("A", 1).copy(state = ThreadState.SETTLED))
+    feeder.changed(listOf("A", "B"))
+    assertEquals(listOf("A"), index.search("needle").map { it.threadId })
+  }
+
+  @Test
   fun `a thread whose transcript cannot be read does not stop the others from being indexed`() {
     val index = MessageIndex()
     val threads = listOf(thread("C", 3), thread("B", 2), thread("A", 1))

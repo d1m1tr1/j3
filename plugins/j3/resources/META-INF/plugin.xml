@@ -214,6 +214,7 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control shift S"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift S" replace-all="true"/>
     </action>
+    <action id="j3.ArchiveThread" class="j3.ui.ArchiveThreadAction" text="Archive Thread" description="Move the settled thread in front out of the list; nothing of it is deleted"/>
     <action id="j3.PinThread" class="j3.ui.PinThreadAction" text="Pin or Unpin Thread" description="Keep the thread in front at the top of the list, or stop keeping it there">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift P"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift P" replace-all="true"/>

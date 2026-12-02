@@ -267,13 +267,15 @@ fun cannotOpen(path: String): String = "$path cannot be opened: it is gone, or i
 fun searchPalette(ask: PaletteAsk, where: PaletteWhere, from: PaletteSources, nowMs: Long = System.currentTimeMillis(), project: (J3Thread) -> String = ::projectName): PaletteResults {
   val sections = searches(ask.scope)
   val limit = limitFor(ask.scope)
+  // An archived thread is found by nothing: not its title, its messages, or its link.
+  val threadsFound = j3.threads.listed(from.threads) { it.archivedAt }
   // A thread link names one thread: that thread is the answer, of whatever project, and the link is never searched as words.
   j3.ui.threadOfLink(ask.query)?.let { id ->
-    val named = if (PaletteSection.THREADS !in sections) emptyList() else searchThreads(from.threads.filter { it.id == id }, "", 1, nowMs, project)
+    val named = if (PaletteSection.THREADS !in sections) emptyList() else searchThreads(threadsFound.filter { it.id == id }, "", 1, nowMs, project)
     return PaletteResults(threads = named)
   }
   val threads = if (PaletteSection.THREADS !in sections) emptyList() else {
-    val searched = from.threads.filter { inProject(it, where, ask.allProjects) }
+    val searched = threadsFound.filter { inProject(it, where, ask.allProjects) }
     val titles = searchThreads(searched, ask.query, limit, nowMs, project)
     val byId = searched.associateBy { it.id }
     // One row for a thread, the newest message of it; of the threads that are searched, and of no other.

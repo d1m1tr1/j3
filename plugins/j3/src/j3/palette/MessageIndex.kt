@@ -168,6 +168,11 @@ class MessageIndexFeeder(
   }
 
   private fun put(thread: j3.threads.J3Thread) {
+    // An archived thread's messages are found by no search: they leave the index, and come back with a restore.
+    if (thread.archivedAt != null) {
+      index.remove(thread.id)
+      return
+    }
     try {
       index.put(thread.id, thread.title, transcript(thread.id), thread.updatedAt)
     }

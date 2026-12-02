@@ -29,11 +29,22 @@ class RowMenuTest {
     assertEquals("Mark Read", rowMenu(thread(), unread = true, scratch = false)[2].text)
     assertEquals("Unpin", rowMenu(thread(pinned = true), unread = false, scratch = false)[1].text)
     val settled = rowMenu(thread(ThreadState.SETTLED), unread = false, scratch = false)
-    assertEquals(listOf("| Reopen"), texts(settled).filter { "Reopen" in it || "Settle" in it })
+    assertEquals(listOf("Reopen"), texts(settled).filter { "Reopen" in it || "Settle" in it })
     val working = rowMenu(thread(ThreadState.WORKING), unread = false, scratch = false)
     assertEquals(emptyList<String>(), texts(working).filter { "Reopen" in it || "Settle" in it })
     // The line above the group of the thread's own steps stands above its first entry, whichever that is.
     assertEquals("| New Thread on This Branch", texts(working)[5])
+  }
+
+  @Test
+  fun `a settled thread's menu gains Archive, first of its own steps, and no other thread's does`() {
+    val settled = rowMenu(thread(ThreadState.SETTLED), unread = false, scratch = false)
+    assertEquals(listOf("Rename…", "Pin", "Mark Unread", "Colour label ›", "Copy ›", "| Archive", "Reopen", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(settled))
+    assertEquals(RowAct.ARCHIVE, settled[5].act)
+    for (state in listOf(ThreadState.IDLE, ThreadState.WORKING, ThreadState.WAITING)) assertEquals(false, rowMenu(thread(state), unread = false, scratch = false).any { it.act == RowAct.ARCHIVE }, "$state")
+    // An archived thread is archived already.
+    assertEquals(false, rowMenu(thread(ThreadState.SETTLED).copy(archivedAt = 5), unread = false, scratch = false).any { it.act == RowAct.ARCHIVE })
+    assertEquals("archive", menuIcon("Archive"))
   }
 
   @Test
