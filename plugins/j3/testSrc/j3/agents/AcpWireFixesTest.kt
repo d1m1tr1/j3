@@ -32,4 +32,15 @@ class AcpWireFixesTest {
     val line = "agentCapabilities {not json"
     assertSame(line, normaliseIncoming(line))
   }
+
+  @Test
+  fun `P15D - a permission option of a kind the protocol does not name is kept as a rejecting choice, its id and label as they are`() {
+    val line = """{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"later","name":"Ask me later","kind":"ask_later"}]}}"""
+    assertEquals(
+      """{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"later","name":"Ask me later","kind":"reject_once"}]}}""",
+      normaliseIncoming(line),
+    )
+    val known = """{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"options":[{"optionId":"a","name":"A","kind":"reject_always"}]}}"""
+    assertSame(known, normaliseIncoming(known))
+  }
 }
