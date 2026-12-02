@@ -254,6 +254,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev statusbar: ${j3.ui.J3StatusWidgetFactory.describe(project)} widgets=$on")
           }
           "files" -> files(project)
+          "hover" -> hover(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
           "details" -> details(project)
@@ -2278,6 +2279,46 @@ internal class DevCommands : ProjectActivity {
       withContext(Dispatchers.IO) { temp.toFile().deleteRecursively() }
       LOG.info("j3 dev clone-clean: temp removed=${!Files.exists(temp)} j3-projects exists=${Files.exists(j3.projects.cloneRoot())}")
     }
+  }
+
+  /**
+   * The row under the pointer in Files and in Changes, lit along its whole width (P15E.3): a thread on the dev
+   * repository with a changed README and a new note, the pointer moved through the event queue near the right edge of its row in
+   * each window, and a picture of each. The line says the row the move was sent to and the row each list has as hovered.
+   */
+  private suspend fun hover(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    withContext(Dispatchers.IO) {
+      Files.writeString(java.nio.file.Path.of(repository, "README.md"), "j3 dev repository\nchanged by the hover command\n")
+      Files.writeString(java.nio.file.Path.of(repository, "hover-note.txt"), "a second change, so that a row stands unselected\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    delay(3000)
+    val files = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
+    }
+    val filesSent = withContext(Dispatchers.EDT) { files?.hoverForDev("README.md") }
+    delay(800)
+    val filesHovered = withContext(Dispatchers.EDT) { files?.hoveredForDev() }
+    frame(project, "files-hover", quiet = true)
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    delay(3000)
+    val changes = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+    }
+    // A row that is not the selected one: a selected row shows its selection, not the hover.
+    val changesSent = withContext(Dispatchers.EDT) { changes?.hoverForDev("hover-note.txt") }
+    delay(800)
+    val changesHovered = withContext(Dispatchers.EDT) { changes?.hoveredForDev() }
+    frame(project, "changes-hover", quiet = true)
+    LOG.info("j3 dev hover: files=[$filesSent hovered=$filesHovered] changes=[$changesSent hovered=$changesHovered] pictures=dev-frame-files-hover.png dev-frame-changes-hover.png")
   }
 
   /**

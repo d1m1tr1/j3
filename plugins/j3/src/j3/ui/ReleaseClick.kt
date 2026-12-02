@@ -45,3 +45,13 @@ class ReleaseClick<T : Any>(private val slop: Int, private val at: (Point) -> T?
  * [handle] px just left of its label ([labelLeft]), which opens or closes the folder itself.
  */
 fun rowTakesClick(folder: Boolean, x: Int, labelLeft: Int, handle: Int = 0): Boolean = !folder || x >= labelLeft || x < labelLeft - handle
+
+/**
+ * For a dev run: a move of the pointer to [x], [y] of [component], posted to the event queue as the window would
+ * post it, so that what follows the queue (the platform's hover service) sees it. A move sent to the component
+ * itself reaches only its own listeners.
+ */
+internal fun postPointerMoveForDev(component: java.awt.Component, x: Int, y: Int) {
+  val move = java.awt.event.MouseEvent(component, java.awt.event.MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, x, y, 0, false, java.awt.event.MouseEvent.NOBUTTON)
+  java.awt.Toolkit.getDefaultToolkit().systemEventQueue.postEvent(move)
+}

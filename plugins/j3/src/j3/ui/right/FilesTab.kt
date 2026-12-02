@@ -778,8 +778,8 @@ internal class FilesTab(
 
   /** Opens the folders on the way to the selected file and selects it, when the tree has it and does not show it selected yet. */
   /**
-   * For a dev run: a press 80 px right of the label of [path]'s row and a release 2 px from it, as a trackpad gives,
-   * then the pointer left over that row. Says the press point and whether the row is lit.
+   * For a dev run: a press 80 px right of the label of [path]'s row and a release 2 px from it, as a trackpad gives.
+   * Says the press point. Whether a row is lit is [hoverForDev]'s.
    */
   internal fun clickRightOfLabelForDev(path: String): String {
     val row = (0 until tree.rowCount).firstOrNull { ((tree.getPathForRow(it)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry)?.node?.path == path } ?: return "no row"
@@ -790,9 +790,24 @@ internal class FilesTab(
     send(MouseEvent.MOUSE_PRESSED, 0, MouseEvent.BUTTON1_DOWN_MASK)
     send(MouseEvent.MOUSE_DRAGGED, 1, MouseEvent.BUTTON1_DOWN_MASK)
     send(MouseEvent.MOUSE_RELEASED, 2, 0)
-    tree.dispatchEvent(MouseEvent(tree, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, x + 2, y, 0, false, MouseEvent.NOBUTTON))
-    return "row=$row labelEnd=${bounds.x + bounds.width} pressedAt=$x hovered=${com.intellij.ui.hover.TreeHoverListener.getHoveredRow(tree) == row}"
+    return "row=$row labelEnd=${bounds.x + bounds.width} pressedAt=$x"
   }
+
+  /**
+   * For a dev run: the pointer moved over the row of [path], near the right edge of the tree, as the window gets it.
+   * A move sent to the tree itself is never seen by the platform's hover service, which follows the event queue;
+   * this one goes through the queue. Says the row it was sent to.
+   */
+  internal fun hoverForDev(path: String): String {
+    val row = (0 until tree.rowCount).firstOrNull { ((tree.getPathForRow(it)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry)?.node?.path == path } ?: return "no row"
+    val bounds = tree.getRowBounds(row) ?: return "no bounds"
+    val x = tree.visibleRect.let { it.x + it.width } - JBUI.scale(8)
+    j3.ui.postPointerMoveForDev(tree, x, bounds.y + bounds.height / 2)
+    return "row=$row labelEnd=${bounds.x + bounds.width} at=$x of ${tree.width}"
+  }
+
+  /** For a dev run: the row the tree has as hovered. */
+  internal fun hoveredForDev(): Int = com.intellij.ui.hover.TreeHoverListener.getHoveredRow(tree)
 
   /**
    * The row of the file tree under [point], along the whole row's width, as its folder's key and its path (null for

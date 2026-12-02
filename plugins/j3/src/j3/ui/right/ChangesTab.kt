@@ -724,6 +724,20 @@ internal class ChangesTab(
   /** The id of the thread the tab is about; null while it shows its empty state. For the dev commands. */
   fun shownThreadId(): String? = thread?.threadId
 
+  /**
+   * For a dev run: the pointer moved over the row of [path], near the right end of the row, as the window gets it: the
+   * move goes through the event queue, where the platform's hover service sees it. Says the row it was sent to.
+   */
+  internal fun hoverForDev(path: String): String {
+    val index = rows.items.indexOfFirst { it is ChangeRow.File && it.change.path == path }.takeIf { it >= 0 } ?: return "no row"
+    val cell = list.getCellBounds(index, index) ?: return "no bounds"
+    j3.ui.postPointerMoveForDev(list, cell.x + cell.width - JBUI.scale(8), cell.y + cell.height / 2)
+    return "row=$index width=${cell.width} of ${list.width}"
+  }
+
+  /** For a dev run: the row the list has as hovered. */
+  internal fun hoveredForDev(): Int = com.intellij.ui.hover.ListHoverListener.getHoveredIndex(list)
+
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
     "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
