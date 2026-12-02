@@ -231,7 +231,7 @@ fun catalogRowState(entry: j3.agents.AgentCatalogEntry, check: AgentCheck?, cli:
   val program = cli?.path?.takeIf { !(cli.located && programProblem(it) != null) }
   val path = program ?: if (state.found) "" else null
   // A program that is there and did not answer the handshake as an agent does has failed; one without an ACP mode is not supported.
-  val failed = j3.agents.handshakeFailed(state) && state.detail != j3.agents.NO_ACP_MODE
+  val failed = j3.agents.handshakeFailed(state) && state.detail != j3.agents.NO_ACP_MODE && state.detail != j3.agents.HELP_CHECK_FAILED
   return j3.agents.catalogState(entry, path, state.copy(found = state.found && !failed, version = cli?.version ?: state.version))
 }
 

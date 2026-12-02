@@ -1077,29 +1077,31 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** Renders the j3 window (only that window) to `~/.j3/dev-frame.png` and logs the state of the Threads tool window. */
-  private suspend fun frame(project: Project, name: String = "", quiet: Boolean = false) = withContext(Dispatchers.EDT) {
+  private suspend fun frame(project: Project, name: String = "", quiet: Boolean = false, logs: Boolean = true) = withContext(Dispatchers.EDT) {
     val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Threads")
     val component = toolWindow?.component
     // A command that draws the window on its way says one line of its own, at its end: the lines here are then not lines of a dev command.
+    // With [logs] false it logs nothing at all: the command's own line names the picture.
+    fun note(text: String) { if (logs) LOG.info(text) }
     val said = if (quiet) "j3 frame (quiet)" else "j3 dev frame"
-    LOG.info("$said: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
+    note("$said: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
              "anchor=${toolWindow?.anchor} type=${toolWindow?.type} size=${component?.width}x${component?.height} showing=${component?.isShowing} " +
              "openProjects=${ProjectManager.getInstance().openProjects.map { it.basePath }}")
     // A window of j3 that is open over the main window, such as the settings, is what is drawn: it is what is in front.
     val over = java.awt.Window.getWindows().lastOrNull { it.isShowing && it !== WindowManager.getInstance().getFrame(project) && (it is java.awt.Dialog || it is java.awt.Frame) && it.width > 200 }
     val frame = over ?: WindowManager.getInstance().getFrame(project)
     if (frame == null) {
-      LOG.info("$said: no frame")
+      note("$said: no frame")
       return@withContext
     }
-    if (over != null) LOG.info("$said: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
+    if (over != null) note("$said: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
     val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
     frame.paint(graphics)
     graphics.dispose()
     val file = J3Paths.home().resolve(if (name.isEmpty()) "dev-frame.png" else "dev-frame-$name.png")
     ImageIO.write(image, "png", file.toFile())
-    LOG.info("$said: wrote $file ${frame.width}x${frame.height}")
+    note("$said: wrote $file ${frame.width}x${frame.height}")
   }
 
   /** Plays a turn with two permission requests on a full-access Replay thread: both must be answered without anyone clicking. */
@@ -7091,7 +7093,7 @@ internal class DevCommands : ProjectActivity {
       "window=$window control=${changes.scopeControl()} boardTabs=$tabs countAndReview=$right needs=$needs fits=${window >= needs} " +
       "count='${changes.countSaid()}' scopes=${changes.scopeSaid()} header=[${changes.describeHeader()}]"
     }
-    frame(project, "p15-changes-header", quiet = true)
+    frame(project, "p15-changes-header", quiet = true, logs = false)
     return line
   }
 
@@ -7104,13 +7106,15 @@ internal class DevCommands : ProjectActivity {
   private suspend fun p15AgyFake(): String = withContext(Dispatchers.IO) {
     val entry = j3.agents.AGENT_CATALOG.first { it.id == "antigravity" }
     suspend fun check(name: String, script: String): String {
-      val bin = Files.createDirectories(J3Paths.home().resolve("p15-fake-$name"))
-      val seen = bin.resolve("seen.txt")
-      Files.deleteIfExists(seen)
-      val agy = bin.resolve("agy")
-      Files.writeString(agy, "#!/bin/sh\necho \"$@\" >> '$seen'\n$script")
-      agy.toFile().setExecutable(true)
+      val bin = J3Paths.home().resolve("p15-fake-$name")
+      // Made inside the try: a folder half made is removed too.
       try {
+        Files.createDirectories(bin)
+        val seen = bin.resolve("seen.txt")
+        Files.deleteIfExists(seen)
+        val agy = bin.resolve("agy")
+        Files.writeString(agy, "#!/bin/sh\necho \"$@\" >> '$seen'\n$script")
+        agy.toFile().setExecutable(true)
         val env = mapOf("PATH" to "$bin:/usr/bin:/bin", "HOME" to J3Paths.home().toString())
         val definition = j3.agents.catalogDefinition(entry) { env }!!
         val state = j3.agents.AgentProbe().probe(definition)

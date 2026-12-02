@@ -101,6 +101,9 @@ sealed interface AgentRowState {
   /** The program is there and its help names no ACP mode, which the vendor's page names: an update adds it. [version] is the installed one, when it printed one. */
   data class NoAcpMode(val version: String?) : AgentRowState
 
+  /** The program is there and its `--help` did not answer, or not in time: whether it has an ACP mode is not known. [version] is the installed one, when it printed one. */
+  data class HelpCheckFailed(val version: String?) : AgentRowState
+
   /** No command is confirmed for the agent; [checkedOn] is the day the vendor's pages were read. */
   data class NotSupported(val checkedOn: String) : AgentRowState
 }
@@ -119,6 +122,8 @@ fun catalogState(entry: AgentCatalogEntry, path: String?, probe: AgentState?): A
   if (probe == null) return AgentRowState.Found(null)
   // The program is there, and its help names no ACP mode: it was never started as an agent.
   if (probe.found && probe.detail == NO_ACP_MODE) return AgentRowState.NoAcpMode(version(probe.version))
+  // Its help did not answer: whether it has an ACP mode is not known, and the row says the check failed.
+  if (probe.found && probe.detail == HELP_CHECK_FAILED) return AgentRowState.HelpCheckFailed(version(probe.version))
   if (!probe.found) return AgentRowState.Failed(probe.detail)
   val version = version(probe.version)
   val min = entry.minVersion
@@ -183,6 +188,7 @@ fun rowWords(state: AgentRowState, name: String = "the agent"): String = when (s
   is AgentRowState.Failed -> NOT_AN_AGENT
   is AgentRowState.NoAcpMode -> "Installed " + (version(state.version) ?: "version") + " has no ACP mode · an update of " + lineOf(name.take(400), 60) + " adds it"
   is AgentRowState.NotSupported -> "Not supported yet: has no ACP mode · checked " + lineOf(state.checkedOn.take(40), 10)
+  is AgentRowState.HelpCheckFailed -> "Installed " + (version(state.version) ?: "version") + " · the check of its help failed"
 }
 
 /** The colour of a row's words: green, amber, dim or red. */
@@ -192,7 +198,7 @@ fun rowTone(state: AgentRowState): RowTone = when (state) {
   is AgentRowState.Ready, is AgentRowState.Found -> RowTone.GOOD
   AgentRowState.NeedsSignIn, is AgentRowState.TooOld, is AgentRowState.NoAcpMode -> RowTone.ATTENTION
   AgentRowState.NotInstalled, is AgentRowState.NotSupported -> RowTone.DIM
-  is AgentRowState.Failed -> RowTone.BAD
+  is AgentRowState.Failed, is AgentRowState.HelpCheckFailed -> RowTone.BAD
 }
 
 /** What a row offers; a [link] is drawn as a link (it opens the vendor's page), the others as buttons. */
@@ -207,7 +213,7 @@ fun rowControls(state: AgentRowState, canSignIn: Boolean): List<RowControl> = wh
   AgentRowState.NeedsSignIn -> if (canSignIn) listOf(RowControl.SIGN_IN) else emptyList()
   is AgentRowState.TooOld, is AgentRowState.NoAcpMode -> listOf(RowControl.UPDATE)
   AgentRowState.NotInstalled -> listOf(RowControl.LOCATE, RowControl.INSTALL)
-  is AgentRowState.Failed -> listOf(RowControl.RETRY)
+  is AgentRowState.Failed, is AgentRowState.HelpCheckFailed -> listOf(RowControl.RETRY)
   is AgentRowState.NotSupported -> emptyList()
 }
 
@@ -251,6 +257,9 @@ fun moreAgentsHint(states: Map<String, AgentRowState>): String? = when (val coun
 
 /** The notice in a thread of an agent that cannot take a session up again, after a restart. */
 fun cannotResumeNotice(agent: String): String = lineOf(agent.take(400), 100) + " cannot resume a session; the next message starts a fresh one."
+
+/** What a check says of a program that is there and whose `--help` did not answer, or not in time. */
+const val HELP_CHECK_FAILED: String = "its help did not answer"
 
 /** What a check says of a program that is there and whose `--help` names no ACP mode ([offersAcp]). */
 const val NO_ACP_MODE: String = "has no ACP mode"
@@ -305,14 +314,19 @@ fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (() -> Map<String, Str
   if (entry.builtIn || command.isNullOrEmpty()) return null
   // A thread starts it only when its help names its ACP words, as a check does: never with words it could take for a prompt.
   val started = customDefinition(CustomAgent(entry.id, entry.name, command), env, refuse = { argv, found ->
-    if (offersAcp(command, AgentProbe().helpOf(argv, found))) null else "${entry.name} has no ACP mode in this version. Update it, then try again."
+    val help = AgentProbe().helpOf(argv, found)
+    when {
+      help == null -> "${entry.name} did not answer when asked for its help. Try again."
+      offersAcp(command, help) -> null
+      else -> "${entry.name} has no ACP mode in this version. Update it, then try again."
+    }
   })
   return AgentDefinition(
     entry.id, entry.name, learnsModes = true,
     probe = ProbeWay.Handshake(
       probeEnv ?: env, "${entry.name} was not found on your PATH.",
       { found -> resolveCommand(command.first(), found["PATH"])?.let { listOf(it) + command.drop(1) } },
-      offers = { found, argv -> offersAcp(command, AgentProbe().helpOf(argv, found)) },
+      offers = { found, argv -> AgentProbe().helpOf(argv, found)?.let { offersAcp(command, it) } },
     ),
     connect = started.connect,
   )

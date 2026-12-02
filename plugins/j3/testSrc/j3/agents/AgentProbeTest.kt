@@ -124,6 +124,23 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `P15D Codex - a help that does not answer in time says the check failed, never that an update adds ACP`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val started = dir.resolve("started")
+    program(bin, "agy", "#!/bin/sh\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then exec sleep 30; fi; done\necho \"$@\" >> '$started'\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    assertEquals(AgentState(true, null, null, HELP_CHECK_FAILED), probe(definition))
+    assertFalse(Files.exists(started), "agy acp was never started")
+    val failure = runBlocking {
+      withTimeout(30_000) {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        try { runCatching { definition.connect(scope).start(dir, null) {} }.exceptionOrNull() } finally { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+      }
+    }
+    assertEquals("Antigravity did not answer when asked for its help. Try again.", failure?.message?.substringAfter(": "))
+  }
+
+  @Test
   fun `P15C Codex - a thread never starts a catalogue agent with its ACP words when its help does not name them`(@TempDir dir: Path) {
     val bin = dir.resolve("bin")
     val started = dir.resolve("started")

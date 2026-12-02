@@ -92,6 +92,17 @@ class AgentCatalogTest {
   }
 
   @Test
+  fun `P15D Codex - a failed check of the help is said as one, with Try again`() {
+    val agy = AGENT_CATALOG.first { it.id == "antigravity" }
+    val state = catalogState(agy, "/x/agy", AgentState(true, "1.2.6", null, HELP_CHECK_FAILED))
+    assertEquals(AgentRowState.HelpCheckFailed("1.2.6"), state)
+    assertEquals("Installed 1.2.6 · the check of its help failed", rowWords(state, "Antigravity"))
+    assertEquals(RowTone.BAD, rowTone(state))
+    assertEquals(listOf(RowControl.RETRY), rowControls(state, canSignIn = true))
+    assertFalse("adds it" in rowWords(state, "Antigravity"))
+  }
+
+  @Test
   fun rowWords() {
     assertEquals("Ready · 2.1.4 · signed in", rowWords(AgentRowState.Ready("2.1.4")))
     assertEquals("Ready · signed in", rowWords(AgentRowState.Ready(null)))

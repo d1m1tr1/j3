@@ -42,7 +42,7 @@ private const val DID_NOT_ANSWER = "did not answer in time"
 private const val STOPPED_ANSWERING = "stopped answering"
 private const val EXITED_BEFORE = "exited before it answered"
 private const val ANSWERED_ERROR = "answered with an error"
-private val HANDSHAKE_FAILURES = setOf(DID_NOT_ANSWER, STOPPED_ANSWERING, "did not answer as an agent does", NO_ACP_MODE)
+private val HANDSHAKE_FAILURES = setOf(DID_NOT_ANSWER, STOPPED_ANSWERING, "did not answer as an agent does", NO_ACP_MODE, HELP_CHECK_FAILED)
 
 const val FETCH_LIMIT_MS: Long = 300_000
 
@@ -64,9 +64,10 @@ sealed interface ProbeWay {
     val foundWithout: (env: Map<String, String>) -> Boolean = { false },
     /**
      * Whether the program of [command] offers the agent protocol, asked before the handshake; null: not asked. When
-     * it says no, the check is [NO_ACP_MODE] and the program is not started with the command.
+     * it says no, the check is [NO_ACP_MODE]; when it gives null, its help did not answer and the check is
+     * [HELP_CHECK_FAILED]. Either way the program is not started with the command.
      */
-    val offers: (suspend (env: Map<String, String>, command: List<String>) -> Boolean)? = null,
+    val offers: (suspend (env: Map<String, String>, command: List<String>) -> Boolean?)? = null,
   ) : ProbeWay
 
   /**
@@ -182,8 +183,10 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       catch (_: IOException) {
       }
     }
+    var inTime = false
     try {
       reader.join(limitMs)
+      inTime = !reader.isAlive
     }
     catch (_: InterruptedException) {
       Thread.currentThread().interrupt()
@@ -197,7 +200,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       // What the program left in its group when it ended by itself: only what was seen while it ran, or began with it.
       family.killGroup()
     }
-    return output.get()
+    // What a program printed after its time was up, as it was stopped, is no answer.
+    return if (inTime) output.get() else null
   }
 
   private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null, onNote: (String) -> Unit = {}): AgentState = withContext(Dispatchers.IO) {
@@ -217,7 +221,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       return@withContext AgentState(false, null, null, e.message ?: way.missing)
     }.getOrNull()
     if (command.isNullOrEmpty()) return@withContext AgentState(way.foundWithout(env), null, null, way.missing)
-    val offered = try { way.offers?.invoke(env, command) ?: true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+    val offered = if (way.offers == null) true else try { way.offers.invoke(env, command) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+    // A help that did not answer says nothing of an ACP mode: the check failed, and no update is said to add one.
+    if (offered == null) return@withContext AgentState(true, null, null, HELP_CHECK_FAILED)
     if (!offered) return@withContext AgentState(true, null, null, NO_ACP_MODE)
     val folder = Files.createTempDirectory("j3-probe")
     try {
