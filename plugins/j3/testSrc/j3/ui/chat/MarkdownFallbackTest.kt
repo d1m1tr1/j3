@@ -38,4 +38,25 @@ class MarkdownFallbackTest {
       readMarkdown("x", log = { error("not to be logged") }) { throw kotlinx.coroutines.CancellationException() }
     }
   }
+
+  @Test
+  fun `Codex - text that reads but nests deeper than the renderer may go is unreadable too, and ordinary nesting is read`() {
+    val logged = ArrayList<String>()
+    assertEquals(listOf(MarkdownPart.Unreadable("TooDeep")), readMarkdown("> ".repeat(MARKDOWN_DEPTH_MAX + 5) + "x", chatMarkdownProcessor(), log = { logged += it }))
+    assertTrue(readMarkdown("> > - a\n>   - b", chatMarkdownProcessor(), log = { logged += it }).single() is MarkdownPart.Blocks)
+  }
+
+  @Test
+  fun `Codex - an error of the machine itself is not hidden, but a stack too small is the fallback`() {
+    org.junit.jupiter.api.assertThrows<OutOfMemoryError> { readMarkdown("x", log = {}) { throw OutOfMemoryError() } }
+    assertEquals(listOf(MarkdownPart.Unreadable("StackOverflowError")), readMarkdown("x", log = {}) { throw StackOverflowError() })
+  }
+
+  @Test
+  fun `Codex - each kind of failure is logged once in a run, however many texts fail`() {
+    val written = ArrayList<String>()
+    val once = LoggedOnce { written += it }
+    once.log("StackOverflowError"); once.log("StackOverflowError"); once.log("IllegalStateException")
+    assertEquals(listOf("StackOverflowError", "IllegalStateException"), written)
+  }
 }

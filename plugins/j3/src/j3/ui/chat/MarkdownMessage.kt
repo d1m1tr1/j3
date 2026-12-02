@@ -223,7 +223,8 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
         })
         is MarkdownPart.Code -> CodeBlock(part)
         is MarkdownPart.Unreadable -> {
-          Text(text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp)
+          // The text as it was written, before anything was read in it.
+          Text(markdown, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp)
           Text(UNREADABLE_MARKDOWN, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
         }
       }
