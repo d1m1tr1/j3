@@ -1,0 +1,131 @@
+package j3.ui.chat
+
+import org.jetbrains.jewel.markdown.InlineMarkdown
+import org.jetbrains.jewel.markdown.MarkdownBlock
+import org.jetbrains.jewel.markdown.WithInlineMarkdown
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** M.5: HTML inside Markdown, as GitHub renders it, within GitHub's list of tags and attributes. */
+class MarkdownHtmlTest {
+  private val processor = chatMarkdownProcessor()
+  private fun blocks(text: String): List<MarkdownBlock> = parseMessage(text, processor).flatMap { if (it is MarkdownPart.Blocks) it.blocks else emptyList() }
+  private fun all(nodes: Iterable<InlineMarkdown>): List<InlineMarkdown> = nodes.flatMap { listOf(it) + if (it is WithInlineMarkdown) all(it.inlineContent) else emptyList() }
+  private fun words(nodes: Iterable<InlineMarkdown>): String = all(nodes).joinToString("") {
+    when (it) {
+      is InlineMarkdown.Text -> it.content
+      is InlineMarkdown.Code -> it.content
+      InlineMarkdown.HardLineBreak -> "\n"
+      InlineMarkdown.SoftLineBreak -> " "
+      else -> ""
+    }
+  }
+
+  /** Every word the blocks show, depth first: what a reader sees as text. */
+  private fun shown(blocks: List<MarkdownBlock>): String = blocks.joinToString("\n") { block ->
+    when (block) {
+      is MarkdownBlock.Paragraph -> words(block.inlineContent)
+      is MarkdownBlock.Heading -> words(block.inlineContent)
+      is AlignedBlock -> shown(block.children)
+      is MarkdownBlock.BlockQuote -> shown(block.children)
+      is MarkdownBlock.ListBlock -> block.children.joinToString("\n") { shown(it.children) }
+      is MarkdownBlock.CodeBlock -> block.content
+      is PictureBlock -> "[picture ${block.address}]"
+      else -> block.toString()
+    }
+  }
+
+  private fun paragraph(block: MarkdownBlock) = block as MarkdownBlock.Paragraph
+
+  @Test
+  fun `the README of j3's platform opens with the centred logo, title and line, and no tag as text`() {
+    val text = javaClass.getResource("/j3/markdown/platform-readme-head.md")!!.readText()
+    val top = blocks(text)
+    val head = top.first() as AlignedBlock
+    assertEquals(HtmlAlign.CENTER, head.align)
+    assertEquals(PictureBlock("./community-resources/resources/j3.svg", "", width = 100, height = 100), head.children[0])
+    val title = head.children[1] as MarkdownBlock.Heading
+    assertEquals(1, title.level)
+    assertEquals("j3", words(title.inlineContent))
+    assertEquals("A desktop app for working with coding agents.", words(paragraph(head.children[2]).inlineContent))
+    assertEquals(3, head.children.size)
+    assertTrue(words(paragraph(top[1]).inlineContent).startsWith("j3 runs coding agents"))
+    assertTrue('<' !in shown(top), shown(top))
+  }
+
+  @Test
+  fun `bold, italics, code and links written as tags are what they say, and entities are read`() {
+    val nodes = paragraph(blocks("<b>b</b> <strong>s</strong> <i>i</i> <em>e</em> <code>x &amp;&lt;y</code> <a href=\"https://example.com/a\">link</a>").single()).inlineContent
+    val flat = all(nodes)
+    assertEquals(listOf("b", "s"), flat.filterIsInstance<InlineMarkdown.StrongEmphasis>().map { words(it.inlineContent) })
+    assertEquals(listOf("i", "e"), flat.filterIsInstance<InlineMarkdown.Emphasis>().map { words(it.inlineContent) })
+    assertEquals(listOf("x &<y"), flat.filterIsInstance<InlineMarkdown.Code>().map { it.content })
+    assertEquals(listOf("https://example.com/a"), flat.filterIsInstance<InlineMarkdown.Link>().map { it.destination })
+    assertEquals("© 2026 & a b © © —", words(paragraph((blocks("<p>&copy; 2026 &amp; a&nbsp;b &#169; &#xA9; &mdash;</p>").single() as MarkdownBlock.Paragraph)).inlineContent))
+    // A link that goes nowhere j3 follows is its words.
+    assertTrue(all(paragraph(blocks("<a href=\"javascript:alert(1)\">x</a>").single()).inlineContent).none { it is InlineMarkdown.Link })
+  }
+
+  @Test
+  fun `paragraphs, headings, rules, lists, quotes, code and tables written as tags are those blocks`() {
+    val right = blocks("<p align=\"right\">words</p>").single() as AlignedBlock
+    assertEquals(HtmlAlign.RIGHT, right.align)
+    assertEquals("words", words(paragraph(right.children.single()).inlineContent))
+    assertEquals(2, (blocks("<h2>Title</h2>").single() as MarkdownBlock.Heading).level)
+    assertTrue(blocks("<hr>").single() is MarkdownBlock.ThematicBreak)
+    val list = blocks("<ul>\n<li>a</li>\n<li><b>b</b></li>\n</ul>").single() as MarkdownBlock.ListBlock.UnorderedList
+    assertEquals(listOf("a", "b"), list.children.map { shown(it.children) })
+    assertTrue(blocks("<ol><li>one</li></ol>").single() is MarkdownBlock.ListBlock.OrderedList)
+    assertEquals("quoted", shown((blocks("<blockquote>quoted</blockquote>").single() as MarkdownBlock.BlockQuote).children))
+    // A `<pre>` at the top is a code block j3 draws itself, with its Copy, as a fenced one is.
+    assertEquals(listOf(MarkdownPart.Code("", "a < b\n  c")), parseMessage("<pre><code>a &lt; b\n  c</code></pre>", processor))
+    val table = blocks("<table><tr><th>Case</th><th align=\"right\">Result</th></tr><tr><td>Old</td><td>404</td></tr></table>").single()
+    val rows = (table as HtmlTableBlock).rows
+    assertEquals(listOf(listOf("Case", "Result"), listOf("Old", "404")), rows.map { row -> row.map { words(it.content) } })
+    assertEquals(listOf(true, true), rows[0].map { it.header })
+    assertEquals(listOf(null, HtmlAlign.RIGHT), rows[0].map { it.align })
+    // Rows of fewer cells are made as wide as the widest.
+    val ragged = blocks("<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>").single() as HtmlTableBlock
+    assertEquals(listOf(2, 2), ragged.rows.map { it.size })
+  }
+
+  @Test
+  fun `a picture element shows the source of the theme, and an img keeps its size and nothing else`() {
+    val picture = blocks("<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\">\n<img src=\"light.png\" alt=\"Logo\">\n</picture>").single()
+    assertEquals(PictureBlock("light.png", "Logo", dark = "dark.png"), picture)
+    assertEquals(PictureBlock("a.png", "A", width = 40), blocks("<img src=\"a.png\" alt=\"A\" width=\"40\" onerror=\"x()\" style=\"y\" class=\"z\">").single())
+  }
+
+  @Test
+  fun `scripts, styles, frames, forms and every other tag are shown as their text, and no other attribute is kept`() {
+    val shownText = shown(blocks("<div><script>alert(1)</script><iframe src=\"x\"></iframe><style>p{}</style><form><input></form><object></object><embed></div>"))
+    for (tag in listOf("<script>", "<iframe src=\"x\">", "<style>", "<form>", "<input>", "<object>", "<embed>")) assertTrue(tag in shownText, "$tag in $shownText")
+    val aligned = blocks("<p onclick=\"x()\" style=\"color:red\" class=\"c\" align=\"center\">w</p>").single() as AlignedBlock
+    assertEquals(HtmlAlign.CENTER, aligned.align)
+    assertEquals("w", shown(aligned.children))
+    // An align that GitHub does not know is no align.
+    assertTrue(blocks("<p align=\"justify\">w</p>").single() is MarkdownBlock.Paragraph)
+  }
+
+  @Test
+  fun `Markdown inside an HTML block is read when a blank line parts it from the tags, as CommonMark says`() {
+    val inside = blocks("<div align=\"center\">\n\n**bold** words\n\n- an item\n\n</div>\n\nAfter.")
+    val aligned = inside.first() as AlignedBlock
+    assertTrue(all(paragraph(aligned.children[0]).inlineContent).any { it is InlineMarkdown.StrongEmphasis }, "${aligned.children}")
+    assertTrue(aligned.children[1] is MarkdownBlock.ListBlock)
+    assertEquals("After.", words(paragraph(inside[1]).inlineContent))
+    // With no blank line it is HTML's text, stars and all.
+    assertEquals("**bold**", shown(listOf(blocks("<div>\n**bold**\n</div>").single())))
+  }
+
+  @Test
+  fun `hostile nesting of block tags is read in time and stops at the deepest nesting`() {
+    val text = "<div>".repeat(20_000) + "x" + "</div>".repeat(20_000)
+    val read = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofMillis(3_000), org.junit.jupiter.api.function.ThrowingSupplier { blocks(text) })
+    var depth = 0
+    var block: MarkdownBlock? = read.firstOrNull()
+    while (block is AlignedBlock) { depth++; block = block.children.firstOrNull() }
+    assertTrue(depth <= HTML_DEPTH_MAX, "$depth")
+  }
+}

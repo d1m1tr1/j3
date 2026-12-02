@@ -379,6 +379,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev find: opened")
           }
           "markdown-cut" -> say(project, "markdown-cut")
+          "m5-html" -> LOG.info("j3 dev m5-html: " + m5Html(project))
           "m6-copy" -> {
             // The Replay stand-in's Markdown message: its code blocks' Copy at rest, under the pointer, copied and with the keyboard.
             say(project, "markdown")
@@ -1157,6 +1158,41 @@ internal class DevCommands : ProjectActivity {
     openDiff(project, edit)
     delay(1500)
     LOG.info("j3 dev diff: opened ${edit.path}")
+  }
+
+  /**
+   * `m5-html` (M.5): the head of j3's own README, then the other kept tags, in a Markdown file of the dev repository,
+   * its tab in front and drawn to `dev-tab-m5-html.png`. The logo is a copy of the checkout's, put where the README
+   * says. The line says the blocks the page is read into.
+   */
+  private suspend fun m5Html(project: Project): String {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository"
+    val head = "<div align=\"center\">\n  <img src=\"./community-resources/resources/j3.svg\" width=\"100\" height=\"100\" />\n  <h1>j3</h1>\n  <p>A desktop app for working with coding agents.</p>\n</div>\n\n" +
+      "j3 runs coding agents such as Claude Code, Codex and Antigravity in threads, side by side.\n\n"
+    val rest = "<p align=\"right\">On the right, with <b>bold</b>, <i>italics</i>, <code>code &amp; more</code>, <kbd>⌘</kbd><kbd>K</kbd> and <a href=\"https://example.invalid\">a link</a>.</p>\n\n" +
+      "<table>\n<tr><th>Case</th><th align=\"right\">Result</th></tr>\n<tr><td>Link younger than 7 days</td><td align=\"right\">opens the draft</td></tr>\n<tr><td>Older</td><td align=\"right\">404</td></tr>\n</table>\n\n" +
+      "<ul><li>An item</li><li>Another, &copy; 2026 &mdash; done</li></ul>\n\n" +
+      "<div align=\"center\">\n\n**Markdown** inside a div, parted by blank lines.\n\n</div>\n\n" +
+      "<p>A script stays text: <script>alert(1)</script></p>\n\n<hr>\n\n<pre>plain\n  pre &lt;kept&gt;</pre>\n"
+    val text = head + rest
+    withContext(Dispatchers.IO) {
+      val logo = java.nio.file.Path.of(repository, "community-resources", "resources", "j3.svg")
+      Files.createDirectories(logo.parent)
+      val checkout = generateSequence(java.nio.file.Path.of(System.getProperty("user.dir"))) { it.parent }
+        .map { it.resolve("community-resources/resources/j3.svg") }.firstOrNull { Files.isRegularFile(it) }
+      if (checkout != null) Files.copy(checkout, logo, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      Files.writeString(java.nio.file.Path.of(repository, "m5-readme.md"), text)
+    }
+    withContext(Dispatchers.EDT) { j3.ui.right.openInEditor(project, repository, "m5-readme.md") }
+    delay(2500)
+    withContext(Dispatchers.EDT) {
+      (FileEditorManager.getInstance(project).selectedEditor as? com.intellij.openapi.fileEditor.TextEditorWithPreview)?.setLayout(com.intellij.openapi.fileEditor.TextEditorWithPreview.Layout.SHOW_PREVIEW)
+    }
+    delay(2000)
+    frameTab(project, "m5-html", say = false)
+    val blocks = withContext(Dispatchers.Default) { j3.ui.chat.parseMessage(text, j3.ui.chat.chatMarkdownProcessor()).flatMap { (it as? j3.ui.chat.MarkdownPart.Blocks)?.blocks ?: listOf(it) } }
+    return "wrote dev-tab-m5-html.png blocks=${blocks.map { it::class.simpleName }} logo=${Files.isRegularFile(java.nio.file.Path.of(repository, "community-resources/resources/j3.svg"))}"
   }
 
   /** A small repository for trying worktrees out, at `~/.j3/dev-repo`. Made once. */
