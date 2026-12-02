@@ -231,5 +231,8 @@ class CssRulesTest {
     assertEquals(moved.decls.filter { it.name == "${d}pad" }[0], relocate(target, moved, was)?.decl)
     val second = j3.code.Target("/p", "x.scss", was.decls.filter { it.name == "${d}pad" }[1])
     assertEquals(moved.decls.filter { it.name == "${d}pad" }[1], relocate(second, moved, was)?.decl)
+    // A target already found again in the text now, with the index's symbols still those of before: it stays itself.
+    val now = j3.code.Target("/p", "x.scss", moved.decls.filter { it.name == "${d}pad" }[1])
+    assertEquals(now.decl, relocate(now, moved, was)?.decl)
   }
 }

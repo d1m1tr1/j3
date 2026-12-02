@@ -282,13 +282,18 @@ fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Targ
     .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) && (!byLabels || it.labels == was.labels) }
     .filter { was.scope == null || it.head == was.head }
   // A stylesheet's block or a component's `<style>` holds its names, not a function: its head and labels tell it.
-  // Of a stylesheet's names alike in several blocks, the one of the same rank, while their number is unchanged; else none can be told.
-  if (was.scope != null && old != null && byLabels) {
-    val alike = { symbols: FileSymbols -> symbols.decls.filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && it.scope != null && it.labels == was.labels && it.head == was.head } }
-    val before = alike(old)
-    val rank = before.indexOfFirst { it.start == was.start }
-    if (rank < 0 || before.size != found.size) return null
-    return Target(target.root, target.relative, found.sortedBy { it.start }[rank])
+  if (was.scope != null && byLabels) {
+    // Of a stylesheet's names alike in several blocks (one name, labels and line), none can be told once their number changed.
+    val before = old?.decls?.filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && it.scope != null && it.labels == was.labels && it.head == was.head }?.sortedBy { it.start }
+    if (before != null && before.size != found.size) return null
+    // Found already in this text (the target was read again from it): itself.
+    found.firstOrNull { it.start == was.start && it.line == was.line }?.let { return Target(target.root, target.relative, it) }
+    // Else the one of the same rank in the text.
+    if (before != null) {
+      val rank = before.indexOfFirst { it.start == was.start }
+      if (rank < 0) return null
+      return Target(target.root, target.relative, found.sortedBy { it.start }[rank])
+    }
   }
   if (was.scope != null && old != null && !byLabels) {
     val home = enclosing(old, was)

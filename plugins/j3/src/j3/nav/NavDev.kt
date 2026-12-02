@@ -170,7 +170,7 @@ private suspend fun weigh(nav: CodeNav, rows: List<j3.code.Click>, texts: Map<St
       // A click on a declaration itself follows nothing in the app (the table's own resolve gives the declaration back).
       answer == null && want is j3.code.E && want.root == null && want.file == click.file -> "itself".takeIf {
         val offset = j3.code.offsetOf(text, click.at, click.on)
-        j3.code.parserFor(click.file)?.parse(text, click.file)?.let { j3.code.declAt(it, offset) }?.head?.startsWith(want.head) == true
+        j3.code.parserFor(click.file)?.parse(text, click.file)?.let { j3.code.declAt(it, offset) }?.let { it.head.startsWith(want.head) && (want.line == null || want.line == it.line) } == true
       }
       else -> null
     }
