@@ -258,7 +258,10 @@ private class FootnoteNode(val label: String) : CustomBlock() {
 private class FootnotesNode : CustomBlock()
 
 /** A `<details>`, with what it folds as its children. */
-private class DetailsNode(var summary: String, val open: Boolean) : CustomBlock()
+private class DetailsNode(var summary: String, val open: Boolean) : CustomBlock() {
+  /** Whether a `<summary>` named it: a second one is text of its body. */
+  var named = false
+}
 
 /** A `<div>`, or a paragraph or heading set to a side, with what it holds as its children. */
 private class AlignNode(val align: HtmlAlign?) : CustomBlock()
@@ -324,6 +327,8 @@ private fun children(node: Node): List<Node> = generateSequence(node.firstChild)
 private fun gfmPostProcess(document: Node) {
   htmlBlocks(document)
   inlineHtml(document)
+  // Once over the whole text, after every tag is read: each node is visited once.
+  codes(document)
   footnotes(document)
   emoji(document)
   links(document)
@@ -550,7 +555,6 @@ private fun inlineHtml(parent: Node) {
       else -> here.appendChild(Text(literal))
     }
   }
-  codes(parent)
 }
 
 /** The node a kept pair of tags makes: a span, bold, italics, a link, or code ([CodeHolder], made code by [codes]). */
@@ -689,10 +693,13 @@ private class HtmlTree {
     }
     // A summary parted by blank lines: what stands between is its words.
     summary?.let { words ->
+      // One space before the block; its words as they read, already read once: `&` kept as it is when read again.
+      words.append(' ')
       fun gather(from: Node) {
         for (inside in children(from)) when (inside) {
-          is Text -> words.append(' ').append(inside.literal)
-          is Code -> words.append(' ').append(inside.literal)
+          is Text -> words.append(inside.literal.replace("&", "&amp;"))
+          is Code -> words.append(inside.literal.replace("&", "&amp;"))
+          is org.commonmark.node.SoftLineBreak, is HardLineBreak -> words.append(' ')
           else -> gather(inside)
         }
       }
@@ -885,7 +892,13 @@ private class HtmlTree {
       "picture" -> push(PictureHolder())
       "details" -> push(DetailsNode("Details", "open" in tag.attributes))
       // A summary names the details it opens; one anywhere else is nothing.
-      "summary" -> (stack.lastOrNull()?.node as? DetailsNode)?.let { summary = StringBuilder(); summaryOf = it }
+      "summary" -> (stack.lastOrNull()?.node as? DetailsNode)?.let { details ->
+        if (!details.named) {
+          details.named = true
+          summary = StringBuilder()
+          summaryOf = details
+        }
+      }
       // A source outside a picture is nothing.
       "source" -> {}
     }

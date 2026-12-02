@@ -226,4 +226,21 @@ class MarkdownHtmlTest {
     assertEquals("A B", apart.summary)
     assertTrue(apart.children.isEmpty(), "${apart.children}")
   }
+
+  @Test
+  fun `follow-up Codex r2 - pictures nested deep around inline HTML are read in time`() {
+    // Deeper than this the platform's own parser runs out of stack in its autolink step, HTML or not: a limit of its own.
+    val n = 3_000
+    val text = "![<br>".repeat(n) + "x" + "](u)".repeat(n)
+    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofMillis(2_000), org.junit.jupiter.api.function.ThrowingSupplier { blocks(text) })
+  }
+
+  @Test
+  fun `follow-up Codex r2 - a summary's words parted by blank lines join as written, and the first summary names its details`() {
+    assertEquals("A internal", (blocks("<details><summary>A\n\ninter**nal**\n\n</summary></details>").single() as DetailsBlock).summary)
+    assertEquals("A &lt;", (blocks("<details><summary>A\n\n&amp;lt;\n\n</summary></details>").single() as DetailsBlock).summary)
+    val two = blocks("<details><summary>First</summary><summary>Second</summary>Body</details>").single() as DetailsBlock
+    assertEquals("First", two.summary)
+    assertEquals("SecondBody", shown(two.children).replace(" ", ""))
+  }
 }
