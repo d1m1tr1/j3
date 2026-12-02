@@ -310,7 +310,7 @@ internal fun mergedAgents(builtIn: List<AgentDefinition>, custom: List<CustomAge
     val agent = entry.copy(id = CUSTOM + own, name = entry.name.trim())
     if (!taken.add(agent.id)) continue
     // A catalogue agent's own command: that agent, listed once ([mergedAliases]).
-    if (asBuiltIn(agent, AGENT_CATALOG)?.id?.let { same -> builtIn.any { it.id == same } } == true) continue
+    if (mergedWith(agent)?.id?.let { same -> builtIn.any { it.id == same } } == true) continue
     merged += before.firstOrNull { it.custom == agent } ?: customDefinition(agent, env)
   }
   return merged
@@ -328,8 +328,15 @@ internal fun mergedAliases(builtIn: List<AgentDefinition>, custom: List<CustomAg
   for (entry in custom) {
     val own = entry.id.trim().removePrefix(CUSTOM)
     if (own.isBlank() || entry.name.isBlank() || entry.command.isEmpty()) continue
-    val same = asBuiltIn(entry, AGENT_CATALOG)?.id?.takeIf { it in ids } ?: continue
+    val same = mergedWith(entry)?.id?.takeIf { it in ids } ?: continue
     out.putIfAbsent(CUSTOM + own, same)
   }
   return out
 }
+
+/**
+ * The catalogue agent that the user's [agent] is, so that it is listed and run once ([asBuiltIn]): only for a command
+ * that names its program as the catalogue does, by its name alone. A program the user gave by its path is the user's
+ * own choice of program and stays an agent of its own.
+ */
+fun mergedWith(agent: CustomAgent): AgentCatalogEntry? = if ('/' in agent.command.firstOrNull().orEmpty()) null else asBuiltIn(agent, AGENT_CATALOG)

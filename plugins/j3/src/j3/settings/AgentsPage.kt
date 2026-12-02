@@ -394,7 +394,7 @@ internal class J3AgentsConfigurable(
         // The program the row found and named in the button's tip: the one that updates itself.
         val cli = states.clis.value[row.id]?.takeIf { it.updates } ?: return
         val program = cli.path ?: return
-        AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version, workingThreads(row.id))
+        AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version) { workingThreads(row.id) }
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
       AgentButton.RETRY -> states.refresh(row.id, anew = true)
@@ -542,7 +542,8 @@ internal class J3AgentsConfigurable(
 /** By agent id, how many of its threads are working: in a turn, or waiting on the user in one. */
 internal fun workingByAgent(): Map<String, Int> =
   j3.sessions.ThreadSessions.getInstance().store.list().filter { it.state == j3.threads.ThreadState.WORKING || it.state == j3.threads.ThreadState.WAITING }
-    .groupingBy { it.agentId }.eachCount()
+    // A thread of an agent the user added that is a catalogue agent counts as that agent's: it runs its program.
+    .groupingBy { j3.agents.AgentDefinitions.byId(it.agentId)?.id ?: it.agentId }.eachCount()
 
 /** For dev runs: the height the agents of the page last said they need, and the panel they are drawn in. */
 internal object AgentsPageSeen {

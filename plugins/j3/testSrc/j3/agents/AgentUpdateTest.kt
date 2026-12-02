@@ -107,6 +107,29 @@ class AgentUpdateTest {
   }
 
   @Test
+  fun `Codex - an update and a thread's start never run together, and stop ends the wait`() = agentTest { _ ->
+    val gate = AgentUpdateGate()
+    // A thread is starting the agent: no update begins.
+    assertTrue(gate.admit("claude", waits = {}))
+    assertFalse(gate.tryBegin("claude") { 0 })
+    gate.done("claude")
+    // Threads are working: none begins either; else it does, once.
+    assertFalse(gate.tryBegin("claude") { 2 })
+    assertTrue(gate.tryBegin("claude") { 0 })
+    assertFalse(gate.tryBegin("claude") { 0 })
+    // A start meanwhile waits; stopped, it gives up.
+    var stop = false
+    val waiting = async { gate.admit("claude", waits = {}, stop = { stop }) }
+    delay(300)
+    assertFalse(waiting.isCompleted)
+    stop = true
+    assertFalse(waiting.await())
+    assertEquals(0, gate.generation("claude"))
+    gate.end("claude")
+    assertEquals(1, gate.generation("claude"), "a connection made before this runs the old program")
+  }
+
+  @Test
   fun `the version a fake CLI reports changes with its own update, and help lists it`(@TempDir dir: Path) = agentTest { _ ->
     val fake = fakeCli(dir, "agy", before = "1.5.22", after = "1.5.23", exit = 0)
     val probe = AgentProbe()

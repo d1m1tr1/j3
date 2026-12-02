@@ -35,4 +35,30 @@ class ThreadSessionUpdateWaitTest {
       }
     }
   }
+
+  @Test
+  fun `Codex - an idle thread whose agent updates starts the new program on its next turn, and Stop ends the wait`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      session.send("count")
+      AGENT_UPDATES.begin(AgentDefinitions.replay.id)
+      try {
+        val turn = async { session.send("count") }
+        delay(800)
+        assertFalse(turn.isCompleted, "the live connection is not used while the update runs")
+        assertEquals(listOf("Updating Replay…"), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }.filter { it.startsWith("Updating") })
+        session.stop()
+        turn.await()
+        assertEquals("Stopped.", store.transcript(id).filterIsInstance<TranscriptItem.Notice>().last().text)
+      }
+      finally {
+        AGENT_UPDATES.end(AgentDefinitions.replay.id)
+      }
+      // After the update the next turn starts the agent anew: Replay is asked to take its session up again.
+      session.send("count")
+      assertEquals("2", store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().last().text)
+    }
+  }
 }

@@ -249,7 +249,7 @@ fun signInFacts(facts: AgentRowFacts, agentId: String, state: AgentState, after:
  * once, as that agent: the catalogue's row stands for it.
  */
 fun agentsShown(all: List<AgentShown>, held: List<CustomAgent>): List<AgentShown> =
-  all.filter { it.command == null } + shownCustom(held).filter { (_, entry) -> j3.agents.asBuiltIn(entry, j3.agents.AGENT_CATALOG) == null }
+  all.filter { it.command == null } + shownCustom(held).filter { (_, entry) -> j3.agents.mergedWith(entry) == null }
     .map { (id, entry) -> AgentShown(id, entry.name.trim(), entry.command) }
 
 /**

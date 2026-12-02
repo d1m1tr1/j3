@@ -2802,6 +2802,8 @@ class ThreadSession(
     // An agent stays in the folder it was started in. When the thread works in another folder by now, for one
     // because a clean-up took its worktree, that agent is let go: it must not work in a folder that can go away.
     if (connection != null && connectionFolder != thread.workDir) dropConnection()
+    // An update of the agent's CLI runs, or ended since this agent started: the next turn starts the new program.
+    if (connection != null && (j3.agents.AGENT_UPDATES.running(agent.id) || connectionGeneration != j3.agents.AGENT_UPDATES.generation(agent.id))) dropConnection()
     connection?.let { return it }
     // The folder is noted before the agent is started in it, and until the session names it or the agent that did
     // not start is noted as ending: a clean-up never finds the folder without an agent in between.
@@ -2850,7 +2852,24 @@ class ThreadSession(
   /** Starts an agent for [thread] in its folder. On failure writes an error notice and returns null. */
   private suspend fun start(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
     // An update of the agent's own CLI runs in a terminal: the agent starts once it has ended, with the new version.
-    j3.agents.AGENT_UPDATES.awaitEnd(agent.id) { store.append(threadId, reducer.notice(j3.agents.updatingNotice(agent.name), isError = false)) }
+    // Stop and a close end the wait; no update begins while this start runs.
+    val closesAtWait = closes.get()
+    val admitted = j3.agents.AGENT_UPDATES.admit(agent.id, waits = { store.append(threadId, reducer.notice(j3.agents.updatingNotice(agent.name), isError = false)) },
+                                                 stop = { stopRequested || closes.get() != closesAtWait })
+    if (!admitted) return if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
+    try {
+      return startAdmitted(thread, reducer)
+    }
+    finally {
+      j3.agents.AGENT_UPDATES.done(agent.id)
+    }
+  }
+
+  /** The update generation of the agent the connection was started with: one made before an update runs the old program. */
+  @Volatile private var connectionGeneration = 0
+
+  private suspend fun startAdmitted(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
+    connectionGeneration = j3.agents.AGENT_UPDATES.generation(agent.id)
     val fresh = try {
       agent.connect(scope)
     }

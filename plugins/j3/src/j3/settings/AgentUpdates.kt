@@ -29,6 +29,9 @@ import javax.swing.JPanel
 
 private val LOG = com.intellij.openapi.diagnostic.logger<AgentUpdatesService>()
 
+/** How long a terminal's program may take to start before its update counts as ended. */
+private const val NO_CONNECTOR_MS = 15_000L
+
 /** What the window of an update says under its terminal while the command runs. */
 const val UPDATE_STRIP: String = "This is the agent's own update command. j3 types nothing after it and passes no flag, no key and no account: if it asks something, answer it here."
 
@@ -55,15 +58,15 @@ class AgentUpdatesService : Disposable {
    * Starts the update of [agentId], whose CLI is [program] (as the row found it), at version [before]. Nothing
    * starts while its update runs, or while [working] threads of it are working. On the UI thread.
    */
-  internal fun start(project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?, working: Int) {
-    if (working > 0 || AGENT_UPDATES.running(agentId)) return
+  internal fun start(project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?, working: () -> Int) {
     val start = signInStart(j3.agents.updateArgv(program), AgentDefinitions.envFor(agentId), System.getProperty("user.home")) ?: return
+    // Under the lock a thread's start is let through with: never while a thread of the agent works or starts it.
+    if (!AGENT_UPDATES.tryBegin(agentId, working)) return
     runs.remove(agentId)?.let { Disposer.dispose(it) }
     quietTerminalStarts()
     val terminal = UpdateTerminal(project, agentName, start)
     Disposer.register(this, terminal)
     runs[agentId] = terminal
-    AGENT_UPDATES.begin(agentId)
     _updates.update { it + (agentId to UpdateRun.Running(terminalShown = true)) }
     terminal.ended = { exit ->
       ApplicationManager.getApplication().invokeLater({
@@ -144,6 +147,10 @@ internal class UpdateTerminal(private val project: Project?, private val agentNa
     val runner = LocalTerminalDirectRunner.createTerminalRunner(project ?: ProjectManager.getInstance().defaultProject)
     val made = runner.startShellTerminalWidget(this, shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env) }, true)
     widget = made
+    // A program that could not be started gives no connector, and says so only in the terminal: the end is said all the same.
+    com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
+      if (!done && made.ttyConnector == null) finish(null)
+    }, NO_CONNECTOR_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
     made.ttyConnectorAccessor.executeWithTtyConnector { connector ->
       val process = ShellTerminalWidget.getProcessTtyConnector(connector)?.process
       if (process == null) finish(null)
@@ -152,6 +159,7 @@ internal class UpdateTerminal(private val project: Project?, private val agentNa
     made
   }
 
+  @Synchronized
   private fun finish(code: Int?) {
     if (done) return
     exit = code

@@ -239,6 +239,10 @@ class AgentFactsTest {
     val failed = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), CliInfo("/x/claude", "2.1.334", false, updates = true), emptySet(), update = UpdateRun.Ended("2.1.334", 1))
     assertEquals("The update did not finish (exit 1) · see the terminal" to j3.agents.RowTone.BAD, failed.words to failed.tone)
     assertEquals(listOf(update, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true)), failed.actions)
+    // A failed update whose program is gone after it still says so, with its terminal (Codex).
+    val gone = catalogPageRow(entry("claude"), "Claude Code", known(false, null, null, "x"), CliInfo(null, null, false), emptySet(), update = UpdateRun.Ended("2.1.334", 1))
+    assertEquals("The update did not finish (exit 1) · see the terminal", gone.words)
+    assertTrue(gone.actions.any { it.button == AgentButton.OPEN_TERMINAL })
     // Asked again: Checking… until the check answers.
     assertEquals(AGENT_CHECKING, catalogPageRow(entry("claude"), "Claude Code", AgentCheck.Checking, null, emptySet(), update = UpdateRun.Ended("2.1.334", 0)).words)
   }

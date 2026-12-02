@@ -111,7 +111,7 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
     val program = cli.path ?: return "$id: no program"
     // Never a real CLI: only the fakes of this command are updated.
     if (!Path.of(program).startsWith(dir) || !cli.updates) return "$id: not a fake, nothing was pressed ($program)"
-    withContext(Dispatchers.EDT) { updates.start(project, null, id, name, program, cli.version, j3.settings.workingByAgent()[id] ?: 0) }
+    withContext(Dispatchers.EDT) { updates.start(project, null, id, name, program, cli.version) { j3.settings.workingByAgent()[id] ?: 0 } }
     return "pressed"
   }
   suspend fun ended(id: String): Boolean = withTimeoutOrNull(30_000) { while (updates.updates.value[id] !is j3.settings.UpdateRun.Ended) delay(200); true } ?: false

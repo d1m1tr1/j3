@@ -263,7 +263,8 @@ fun catalogPageRow(
   }
   val program = cli?.path?.takeIf { cli.updates && hasProgram(state) }
   val stillNot = after == SignedIn.NO && state == j3.agents.AgentRowState.NeedsSignIn
-  val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && hasProgram(state) }
+  // A failed update is said also when the check finds no program after it: the terminal says why.
+  val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && (hasProgram(state) || it.exit != 0) }
   val failed = ended != null && ended.exit != 0
   val endWords = ended?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name).substringBefore(" · ")) }
   val words = when {

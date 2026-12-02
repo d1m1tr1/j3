@@ -300,11 +300,14 @@ class ChatViewModel(
    * comes here. While the command runs a second press does nothing. What the command prints is never logged.
    */
   /** Whether the thread's agent has a sign-in j3 can open in a terminal ([j3.settings.SignInTerminal]). */
-  fun canSignIn(): Boolean = store.get(threadId)?.agentId?.let { j3.settings.SignInTerminal.offered(it) } == true
+  fun canSignIn(): Boolean = signInAgent()?.let { j3.settings.SignInTerminal.offered(it) } == true
+
+  /** The agent of the thread as it runs: an agent the user added that is a catalogue agent is that agent. */
+  private fun signInAgent(): String? = store.get(threadId)?.agentId?.let { j3.agents.AgentDefinitions.byId(it)?.id ?: it }
 
   /** Opens the agent's own sign-in in a terminal, as Settings › Agents does. j3 reads nothing from it. On the UI thread. */
   fun signIn() {
-    val agentId = store.get(threadId)?.agentId ?: return
+    val agentId = signInAgent() ?: return
     if (j3.settings.SignInTerminal.offered(agentId)) j3.settings.SignInTerminal.open(null, null, agentId, agentName)
   }
 

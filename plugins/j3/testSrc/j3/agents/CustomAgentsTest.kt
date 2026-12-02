@@ -108,12 +108,15 @@ class CustomAgentsTest {
       CustomAgent("custom:more", "OpenCode with a flag", listOf("opencode", "acp", "--port", "1")),
     )
     val all = mergedAgents(builtIn + opencode, custom, emptyList()) { emptyMap() }
-    assertEquals(listOf("claude", "codex", "replay", "opencode", "custom:more"), all.map { it.id })
+    // A program given by its path is the user's own choice: that agent stays its own (Codex).
+    assertEquals(listOf("claude", "codex", "replay", "opencode", "custom:oc", "custom:more"), all.map { it.id })
+    val bare = listOf(CustomAgent("custom:oc", "My OpenCode", listOf("opencode", "acp")))
+    assertEquals(listOf("claude", "codex", "replay", "opencode"), mergedAgents(builtIn + opencode, bare, emptyList()) { emptyMap() }.map { it.id })
     // A thread made with the user's agent goes on with the catalogue's.
-    assertEquals(mapOf("custom:oc" to "opencode"), mergedAliases(builtIn + opencode, custom))
+    assertEquals(mapOf("custom:oc" to "opencode"), mergedAliases(builtIn + opencode, bare))
     // Without the catalogue agent among them, the user's agent stays an agent of its own.
     assertEquals(listOf("claude", "codex", "replay", "custom:oc", "custom:more"), mergedAgents(builtIn, custom, emptyList()) { emptyMap() }.map { it.id })
-    assertEquals(emptyMap<String, String>(), mergedAliases(builtIn, custom))
+    assertEquals(emptyMap<String, String>(), mergedAliases(builtIn, bare))
   }
 
   @Test
