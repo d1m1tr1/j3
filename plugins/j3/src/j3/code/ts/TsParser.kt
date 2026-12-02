@@ -1408,7 +1408,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
         }
         val value = t[i + 2]
         if (role != null && value.end - value.start >= 2) {
-          markupWords(text, value.start + 1, value.end - 1, role, out)
+          markupWords(text, value.start + 1, value.end - 1, role, out, templates = false)
           markup = true
         }
       }

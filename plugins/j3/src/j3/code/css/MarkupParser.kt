@@ -23,10 +23,18 @@ object MarkupParser : LanguageParser {
 private const val NAME_MAX = 200
 
 /** The words of [value] that are names of a stylesheet, starting at [from] in the text, as uses of [role]. */
-internal fun markupWords(text: String, from: Int, to: Int, role: SymbolKind, out: MutableList<Use>) {
+internal fun markupWords(text: String, from: Int, to: Int, role: SymbolKind, out: MutableList<Use>, templates: Boolean = true) {
   var k = from
   var braces = 0
   while (k < to) {
+    if (!templates) {
+      // JSX: a string's braces are letters, and a word that holds one is no class.
+      while (k < to && text[k].isWhitespace()) k++
+      val start = k
+      while (k < to && !text[k].isWhitespace()) k++
+      word(text, start, k, role, out)
+      continue
+    }
     // What a template writes in braces (`{ active }`, `{{ x }}`) is code whose value is not known: no word of it is a class.
     if (text[k] == '{') {
       braces++
@@ -44,10 +52,16 @@ internal fun markupWords(text: String, from: Int, to: Int, role: SymbolKind, out
     }
     val start = k
     while (k < to && !text[k].isWhitespace() && text[k] != '{' && text[k] != '}') k++
-    if (k > start && k - start <= NAME_MAX && (text[start].isLetter() || text[start] == '_' || text[start] == '-' || text[start].code >= 0x80) &&
-        (start until k).all { cssNamePart(text[it]) }) {
-      out += Use(text.substring(start, k), start, null, false, role, CSS_MARKUP)
-    }
+    // A word against a brace is a part of a class that code completes (`card{suffix}`): not known.
+    val touches = (start > from && text[start - 1] == '}') || (k < to && (text[k] == '{' || text[k] == '}'))
+    if (!touches) word(text, start, k, role, out)
+  }
+}
+
+private fun word(text: String, start: Int, k: Int, role: SymbolKind, out: MutableList<Use>) {
+  if (k > start && k - start <= NAME_MAX && (text[start].isLetter() || text[start] == '_' || text[start] == '-' || text[start].code >= 0x80) &&
+      (start until k).all { cssNamePart(text[it]) }) {
+    out += Use(text.substring(start, k), start, null, false, role, CSS_MARKUP)
   }
 }
 

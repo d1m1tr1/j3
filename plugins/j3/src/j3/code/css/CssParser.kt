@@ -512,7 +512,7 @@ private class CssFile(private val text: String, fileName: String) {
       out.append(name(k, end))
       k = end
       var j = k
-      while (j < to && (text[j] == ' ' || text[j] == '\t')) j++
+      while (j < to && text[j].isWhitespace()) j++
       if (j < to && nameStart(j, to) && j > k) k = j else break
     }
     return out.toString() to k
@@ -631,12 +631,21 @@ private class CssFile(private val text: String, fileName: String) {
           val next = skipSpace(end)
           val named = name(k, end)
           // A function (`cubic-bezier(…)`) names nothing of the stylesheet.
+          // A function (`steps(2, jump-start)`) names nothing of the stylesheet, its arguments neither.
           if (next < to && text[next] == '(') {
-            k = end
+            var depthHere = 0
+            var j = next
+            while (j < to) {
+              if (text[j] == '(') depthHere++ else if (text[j] == ')' && --depthHere == 0) break
+              j++
+            }
+            k = minOf(to, j + 1)
             continue
           }
           if (animation) {
-            if (named.lowercase() !in ANIMATION_KEYWORDS) use(named, k, SymbolKind.FUNCTION)
+            // The shorthand's other parts are read first; `animation-name` names a keyframes whatever its word.
+            val keywords = if (property == "animation") ANIMATION_KEYWORDS else NAME_KEYWORDS
+            if (named.lowercase() !in keywords) use(named, k, SymbolKind.FUNCTION)
             k = end
             continue
           }
@@ -653,6 +662,9 @@ private class CssFile(private val text: String, fileName: String) {
 }
 
 private val WHITE = Regex("\\s+")
+
+/** What `animation-name` takes that is no name. */
+private val NAME_KEYWORDS = setOf("none", "initial", "inherit", "unset", "revert")
 
 /** A selector that is one class and nothing else: `.name` or `&suffix`. */
 private val WHOLE_CLASS = Regex("""(?:\.|&)[\p{L}\p{N}_\-\\]+""")

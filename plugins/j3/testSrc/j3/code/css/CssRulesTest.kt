@@ -79,4 +79,21 @@ class CssRulesTest {
     val files = mapOf("main.scss" to "@use \"./theme\";\n", "theme.scss" to "\$a: 1;\n", "_theme.scss" to "\$b: 2;\n")
     assertTrue(click(files, "main.scss", "\"./theme\"", "./theme") !is Resolution.Exact)
   }
+
+  @Test
+  fun `the second round - a word against a brace, a family over lines, a path with its extension, a function's arguments`() {
+    val files = mapOf(
+      "a.css" to ".card {}\n.active {}\n@font-face { font-family: Open; }\n.x { font-family: Open\nSans; }\n@keyframes jump-start {}\n@keyframes linear {}\n" +
+        ".y { animation: 1s steps(2, jump-start); }\n.z { animation-name: linear; }\n",
+      "a.svelte" to "<div class=\"card{suffix}\"></div>\n",
+      "a.tsx" to "export const A = () => <div className=\"{ active }\" />\n",
+      "main.scss" to "@use \"./theme.scss\";\n", "theme.scss" to "\$a: 1;\n", "_theme.scss" to "\$b: 2;\n",
+    )
+    assertEquals(Resolution.Nothing, click(files, "a.svelte", "card{", "card"), "a class with a suffix written by code")
+    assertEquals(Resolution.Nothing, click(files, "a.css", "Open\nSans", "Open"), "one family over two lines")
+    assertTrue(click(files, "main.scss", "\"./theme.scss\"", "./theme.scss") !is Resolution.Exact, "a path written with its extension, beside its partial")
+    assertEquals(Resolution.Nothing, click(files, "a.css", "2, jump-start", "jump-start"), "a function's argument")
+    assertTrue(click(files, "a.css", "animation-name: linear", "linear") is Resolution.Exact, "animation-name names a keyframes, whatever its word")
+    assertTrue(click(files, "a.tsx", "{ active }", "active") is Resolution.Exact, "braces in a JSX string are letters")
+  }
 }

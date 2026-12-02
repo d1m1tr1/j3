@@ -63,7 +63,7 @@ object CssRules : CrossFile {
     return Resolution.Candidates(name, own + nearestFirst(from, rest, home), distinct.size)
   }
 
-  private const val FILE_FORMS = 6
+  private const val FILE_FORMS = 7
 
   private fun relative(spec: String): Boolean = spec.startsWith("./") || spec.startsWith("../")
 
@@ -74,8 +74,9 @@ object CssRules : CrossFile {
     val dir = path.substringBeforeLast('/', "")
     val base = path.substringAfterLast('/')
     val under = if (dir.isEmpty()) "" else "$dir/"
+    // With its extension written (`theme.scss`) the partial is `_theme.scss`; without, either extension is tried.
     return listOf(
-      path, "$path.scss", "$path.css", "$path.less", "${under}_$base.scss", "${under}_$base.css",
+      path, "$path.scss", "$path.css", "$path.less", "${under}_$base.scss", "${under}_$base.css", "${under}_$base",
       "$path/_index.scss", "$path/index.scss", "$path/index.css", "$path/index.less",
     )
   }
@@ -99,10 +100,13 @@ object CssRules : CrossFile {
       var above = folder
       while (true) {
         val modules = if (above.isEmpty()) "node_modules" else "$above/node_modules"
-        for (path in candidates(modules, name)) {
-          if (langOf(path) == Lang.CSS && path.substringAfterLast('/') in view.list(path.substringBeforeLast('/', "")) && view.vendored(path) != null) {
-            return Resolution.Exact(fileTarget(view, path))
+        val all = candidates(modules, name)
+        for (rank in listOf(all.take(FILE_FORMS), all.drop(FILE_FORMS))) {
+          val found = rank.filter { path ->
+            langOf(path) == Lang.CSS && path.substringAfterLast('/') in view.list(path.substringBeforeLast('/', "")) && view.vendored(path) != null
           }
+          if (found.size == 1) return Resolution.Exact(fileTarget(view, found[0]))
+          if (found.size > 1) return Resolution.Candidates(name, found.map { fileTarget(view, it) }, found.size)
         }
         if (above.isEmpty()) break
         above = above.substringBeforeLast('/', "")
