@@ -2880,7 +2880,7 @@ class ThreadSession(
     }
     if (running.get()) setState(ThreadState.WORKING)
     if (choice == "run") {
-      setupApprovals.approve(repository, commands)
+      setupApprovals.approve(repository, commands)?.let { store.append(threadId, reducer.notice(it, isError = true)) }
       return true
     }
     if (!stopRequested) store.append(threadId, reducer.notice("Setup scripts were skipped.", isError = false))

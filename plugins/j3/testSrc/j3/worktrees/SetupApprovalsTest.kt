@@ -52,4 +52,28 @@ class SetupApprovalsTest {
     assertEquals(j3.actions.SetupRead(listOf("make deps")), j3.actions.setupOf(fine))
     assertEquals(j3.actions.SetupRead(), j3.actions.setupOf(j3.actions.ProjectActions(emptyList(), null)))
   }
+
+  @Test
+  fun `two approvals at once are both kept`() {
+    val file = file()
+    val one = SetupApprovals(file)
+    val other = SetupApprovals(file)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+    try {
+      repeat(50) { round ->
+        Files.deleteIfExists(file)
+        val gate = java.util.concurrent.CyclicBarrier(2)
+        val reasons = listOf(one to "first $round", other to "second $round").map { (approvals, command) ->
+          pool.submit<String?> { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); approvals.approve("/repo", listOf(command)) }
+        }.map { it.get(20, java.util.concurrent.TimeUnit.SECONDS) }
+        assertEquals(listOf<String?>(null, null), reasons, "round $round")
+        val reloaded = SetupApprovals(file)
+        assertTrue(reloaded.isApproved("/repo", listOf("first $round")), "round $round: first")
+        assertTrue(reloaded.isApproved("/repo", listOf("second $round")), "round $round: second")
+      }
+    }
+    finally {
+      pool.shutdownNow()
+    }
+  }
 }

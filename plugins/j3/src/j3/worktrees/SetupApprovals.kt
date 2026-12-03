@@ -1,5 +1,6 @@
 package j3.worktrees
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import j3.J3Paths
 import j3.projects.J3Projects
 import kotlinx.serialization.builtins.ListSerializer
@@ -23,20 +24,47 @@ import kotlin.io.path.readText
 class SetupApprovals(private val file: Path = J3Paths.home().resolve("approved-setup.json")) {
   private val serializer = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
 
-  @Synchronized
   fun isApproved(repository: String, commands: List<String>): Boolean =
-    remembered(commands) && fingerprint(commands) in read()[J3Projects.normalise(repository)].orEmpty()
+    remembered(commands) && synchronized(lock()) { fingerprint(commands) in read()[J3Projects.normalise(repository)].orEmpty() }
 
-  @Synchronized
-  fun approve(repository: String, commands: List<String>) {
-    if (!remembered(commands)) return
+  /**
+   * Remembers a yes to [commands] for [repository]. Returns null when it is kept, and otherwise the reason why it is
+   * not: the commands are then asked about again. Every instance on one file shares one lock.
+   */
+  fun approve(repository: String, commands: List<String>): String? {
+    if (!remembered(commands)) return null
     val key = J3Projects.normalise(repository)
-    val all = read().toMutableMap()
-    all[key] = (all[key].orEmpty() + fingerprint(commands)).distinct()
-    Files.createDirectories(file.parent)
-    val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
-    Files.writeString(temp, Json.encodeToString(serializer, all))
-    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    return try {
+      synchronized(lock()) {
+        val all = read().toMutableMap()
+        all[key] = (all[key].orEmpty() + fingerprint(commands)).distinct()
+        val temp = Files.createTempFile(file.parent, file.fileName.toString() + ".", ".tmp")
+        try {
+          Files.writeString(temp, Json.encodeToString(serializer, all))
+          Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        }
+        finally {
+          Files.deleteIfExists(temp)
+        }
+      }
+      null
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      "The approval could not be saved (${e.message ?: e.javaClass.simpleName}), so these setup scripts are asked about again next time."
+    }
+  }
+
+  /** The lock of the file as it really is: two paths to one file share it, in every instance of this process. */
+  private fun lock(): Any {
+    val real = try {
+      Files.createDirectories(file.parent)
+      file.parent.toRealPath().resolve(file.fileName)
+    }
+    catch (_: java.io.IOException) {
+      file.toAbsolutePath().normalize()
+    }
+    return LOCKS.computeIfAbsent(real) { Any() }
   }
 
   private fun read(): Map<String, List<String>> {
@@ -58,4 +86,8 @@ class SetupApprovals(private val file: Path = J3Paths.home().resolve("approved-s
 
   private fun fingerprint(commands: List<String>): String =
     MessageDigest.getInstance("SHA-256").digest(commands.joinToString("\u0000").toByteArray()).joinToString("") { "%02x".format(it) }
+
+  private companion object {
+    val LOCKS = java.util.concurrent.ConcurrentHashMap<Path, Any>()
+  }
 }

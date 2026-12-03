@@ -390,6 +390,23 @@ class ThreadSessionWorktreeTest {
   }
 
   @Test
+  fun `a yes that could not be kept is said in the thread and the setup scripts still run`() = withTempHome { home ->
+    agentTest { background ->
+      // A folder in the place of the approvals file: the file cannot be written.
+      Files.createDirectories(home.toRealPath().resolve("approved-setup.json"))
+      val f = fixture(background, home, wantsWorktree = true, setup = listOf("touch setup-ran"))
+      val turn = launch { f.session.send("pwd") }
+      val ask = f.awaitOpenPermission()
+      f.session.answer(ask.key, ask.choices.first { it.allows }.id)
+      turn.join()
+      assertTrue(Path.of(f.thread().worktreePath!!, "setup-ran").exists())
+      val notice = f.notices().single { "could not be saved" in it.text }
+      assertTrue(notice.isError)
+      assertTrue(notice.text.endsWith("asked about again next time."), notice.text)
+    }
+  }
+
+  @Test
   fun `approved setup scripts are not asked about again until they change`() = withTempHome { home ->
     agentTest { background ->
       val real = home.toRealPath()
