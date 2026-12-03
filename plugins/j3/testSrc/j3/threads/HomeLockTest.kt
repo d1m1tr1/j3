@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -50,7 +51,7 @@ class HomeLockTest {
 
   @Test
   fun `a lock held by another process refuses this one`(@TempDir home: Path) {
-    val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+    val javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString()
     val source = home.resolveSibling("Hold${System.nanoTime()}.java")
     Files.writeString(source, """
       import java.nio.channels.FileChannel;
@@ -65,14 +66,23 @@ class HomeLockTest {
         }
       }
     """.trimIndent())
-    val child = ProcessBuilder(java, source.toString(), home.toString()).redirectErrorStream(true).start()
+    val child = ProcessBuilder(javaBin, source.toString(), home.toString()).redirectErrorStream(true).start()
     try {
-      assertEquals("held", child.inputStream.bufferedReader().readLine())
+      // Reading blocks, so it runs on a thread that the wait below bounds.
+      val first = java.util.concurrent.CompletableFuture.supplyAsync { child.inputStream.bufferedReader().readLine() }
+      val line = try {
+        first.get(30, java.util.concurrent.TimeUnit.SECONDS)
+      }
+      catch (e: java.util.concurrent.TimeoutException) {
+        child.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+        fail<String>("the child did not report readiness in 30 s; output: " + child.inputStream.bufferedReader().readText())
+      }
+      assertEquals("held", line)
       assertNull(HomeLock.take(home), "the child process holds the home")
     }
     finally {
-      child.outputStream.close()
-      child.waitFor()
+      child.destroyForcibly()
+      child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
       Files.deleteIfExists(source)
     }
     HomeLock.take(home)!!.close()

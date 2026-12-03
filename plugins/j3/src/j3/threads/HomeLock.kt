@@ -91,15 +91,19 @@ class HomeOwner(private val home: () -> Path, private val onRefused: (Path) -> U
 }
 
 /**
- * The home of this app, owned for the whole process: the lock is never released by j3, the system frees it when the
- * process ends. When another j3 holds the home, a dialog says so and the app quits.
+ * The home of this app, owned for the whole process: the lock is the process's for its whole life, never released by
+ * j3, and the system frees it when the process ends. When another j3 holds the home, a dialog says so and the app
+ * quits without saving.
  */
 object HomeGuard {
   private val owner = HomeOwner(j3.J3Paths::home) { home ->
-    val app = com.intellij.openapi.application.ApplicationManager.getApplication()
+    val app = com.intellij.openapi.application.ex.ApplicationManagerEx.getApplicationEx()
+    // The dialog is modal on the UI thread, so the user reads it before the quit. The frame exists by then.
     app.invokeLater({
       com.intellij.openapi.ui.Messages.showErrorDialog(homeInUseMessage(home), "j3")
-      app.exit(true, true, false)
+      // No save: this process owns nothing in the home. FORCE_EXIT and EXIT_CONFIRMED skip the questions; SAVE is left out.
+      app.setSaveAllowed(false)
+      app.exit(com.intellij.openapi.application.ex.ApplicationEx.FORCE_EXIT or com.intellij.openapi.application.ex.ApplicationEx.EXIT_CONFIRMED, 0)
     }, com.intellij.openapi.application.ModalityState.any())
   }
 
