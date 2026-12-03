@@ -26,8 +26,8 @@ class GhProcessTest {
     return bin
   }
 
-  private fun runner(bin: Path, seconds: Long = 30, createSeconds: Long = 60) =
-    GhRunner({ mapOf("PATH" to "$bin:/usr/bin:/bin") }, GhLimits(seconds = seconds, createSeconds = createSeconds), log = { logs += it })
+  private fun runner(bin: Path, seconds: Long = 30, createSeconds: Long = 60, diffBytes: Int = GhLimits().diffBytes) =
+    GhRunner({ mapOf("PATH" to "$bin:/usr/bin:/bin") }, GhLimits(seconds = seconds, createSeconds = createSeconds, diffBytes = diffBytes), log = { logs += it })
 
   private val pulls = """[{"number":7,"title":"fix: x","state":"OPEN","isDraft":false,"headRefName":"j3/x","baseRefName":"main","url":"https://github.com/o/n/pull/7","updatedAt":"2026-12-01T10:00:00Z"}]"""
 
@@ -93,9 +93,29 @@ class GhProcessTest {
   }
 
   @Test
-  fun `a gh that prints too much is stopped and says so without its output`(@TempDir root: Path) {
-    val bin = standIn(root, "/usr/bin/yes MARKER")
+  fun `a diff longer than the limit is cut and gh is stopped`(@TempDir root: Path) {
+    val bin = standIn(root, "echo $$ > '$root/pid'; exec /usr/bin/yes 'diff --git a/x b/x'")
     val result = runner(bin).diff(root.toString(), "o/n", 3)
+    val done = result as GhResult.Done
+    assertTrue(done.cut, "$result")
+    assertEquals(512 shl 10, done.output.length)
+    assertTrue(done.output.startsWith("diff --git a/x b/x\n"))
+    val pid = Files.readString(root.resolve("pid")).trim().toLong()
+    assertFalse(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "the stand-in still runs")
+  }
+
+  @Test
+  fun `a diff is cut after a whole character`(@TempDir root: Path) {
+    val bin = standIn(root, "printf '\\342\\202\\254\\342\\202\\254\\342\\202\\254\\342\\202\\254'")
+    val done = runner(bin, diffBytes = 10).diff(root.toString(), "o/n", 3) as GhResult.Done
+    assertEquals(GhResult.Done("\u20ac\u20ac\u20ac", cut = true), done)
+    assertEquals(GhResult.Done("\u20ac\u20ac\u20ac\u20ac"), runner(bin, diffBytes = 12).diff(root.toString(), "o/n", 3))
+  }
+
+  @Test
+  fun `another command that prints too much is still refused without its output`(@TempDir root: Path) {
+    val bin = standIn(root, "/usr/bin/yes MARKER")
+    val result = runner(bin).list(root.toString(), "o/n", mine = false)
     assertTrue(result is GhResult.Problem, "$result")
     assertFalse("MARKER" in result.toString())
   }

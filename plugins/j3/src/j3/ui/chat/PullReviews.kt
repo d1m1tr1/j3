@@ -53,13 +53,13 @@ internal class PullReviews(private val project: Project, private val scope: Coro
       val view = pulls.gh.view(folder, slug, number)
       if (view is GhResult.Problem) return@launch say(j3.pulls.ghSentence(view.problem))
       val (pull, body) = j3.pulls.parsePullView((view as GhResult.Done).output, slug, number) ?: return@launch say(j3.pulls.GH_UNREAD)
-      val diff = when (val read = pulls.gh.diff(folder, slug, number)) {
-        is GhResult.Done -> read.output
+      val (diff, diffCut) = when (val read = pulls.gh.diff(folder, slug, number)) {
+        is GhResult.Done -> read.output to read.cut
         is GhResult.Problem -> return@launch say(j3.pulls.ghSentence(read.problem))
       }
       val reviewer = project.service<j3.ui.panel.ThreadPanelController>().reviewerFor(form.agentId) ?: return@launch
       val made = makePullReview(store, folder, reviewer, pull, slug)
-      send(made, j3.pulls.pullReviewPrompt(pull, body, diff, folderAtHead = false))
+      send(made, j3.pulls.pullReviewPrompt(pull, body, diff, folderAtHead = false, diffCut = diffCut))
       withContext(Dispatchers.EDT) { if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(made) }
     }
   }

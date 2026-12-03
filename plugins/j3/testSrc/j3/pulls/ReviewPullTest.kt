@@ -53,4 +53,21 @@ class ReviewPullTest {
     assertEquals("The repository of origin is another one since the list was read. Open Pull requests again.", pullReviewRefusal(cardSlug = slug, nowSlug = null))
     assertEquals(45, reviewPullCard(rows, "Codex")?.second)
   }
+
+  @Test
+  fun `a diff that gh printed more of is marked, with the files that were read and the cut line`() {
+    val pull = Pull(45, "Fix paste", PullState.OPEN, false, "j3/paste-fix", "main", "https://github.com/$slug/pull/45", null)
+    fun file(name: String, lines: Int) = "diff --git a/$name b/$name\n" + "+x\n".repeat(lines)
+    val diff = file("a.kt", 4_000) + file("b.kt", 4_000) + file("c.kt", 4_000) + file("d.kt", 10)
+    val prompt = pullReviewPrompt(pull, "", diff, folderAtHead = false, diffCut = true)
+    assertTrue("> diff --git a/a.kt b/a.kt" in prompt.lines())
+    val lines = prompt.lines()
+    assertTrue("> [cut: 2 more files]" in lines, prompt.takeLast(200))
+    assertEquals("> $DIFF_LONGER", lines[lines.size - 2])
+    assertTrue(prompt.length <= 60_000)
+    // A short diff that was cut by the byte limit says so too, and one that was not says nothing.
+    val short = pullReviewPrompt(pull, "", file("a.kt", 2), folderAtHead = false, diffCut = true)
+    assertTrue("> $DIFF_LONGER" in short.lines())
+    assertTrue(DIFF_LONGER !in pullReviewPrompt(pull, "", file("a.kt", 2), folderAtHead = false))
+  }
 }

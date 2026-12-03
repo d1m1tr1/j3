@@ -10,6 +10,8 @@ internal class GitRun(
   val ok: Boolean, val stdout: ByteArray, val errors: String,
   /** The exit code of the command; null when it did not end by itself, or its output or its errors were not read to their end. */
   val exit: Int? = null,
+  /** Whether the output was cut at its limit, which [runProcess] was asked to do with `cutAtLimit`: [stdout] then is its start. */
+  val cut: Boolean = false,
 ) {
   val output: String get() = stdout.decodeToString().trim()
 
@@ -558,6 +560,8 @@ internal fun runProcess(
   gentleStopMs: Long = 0,
   /** Told each piece of what the command writes to its error stream as it comes, on the thread that reads it. */
   onErrors: ((ByteArray, Int) -> Unit)? = null,
+  /** An output over [maxOutputBytes] is cut there, at the end of a whole character, and the command is stopped: the run is [GitRun.cut], not failed. */
+  cutAtLimit: Boolean = false,
 ): GitRun {
   run {
     val limited = alone && ALONE_HERE
@@ -614,6 +618,7 @@ internal fun runProcess(
           if (read < 0) break
           if (kept.size() + read > maxOutputBytes) {
             overflow.set(true)
+            if (cutAtLimit) kept.write(chunk, 0, utf8Prefix(chunk, minOf(read, maxOutputBytes - kept.size())))
             for (handle in family.members()) handle.destroyForcibly()
             break
           }
@@ -671,6 +676,7 @@ internal fun runProcess(
     reader.join(readerWaitMs)
     if (overflow.get()) {
       killAndWait(family)
+      if (cutAtLimit) return GitRun(false, kept.toByteArray(), "", null, cut = true)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
     }
     // The command is over and the end of its output did not come: something it started holds the output open. What
@@ -691,6 +697,23 @@ internal fun runProcess(
     if ((grouped || limited) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
     return GitRun(process.exitValue() == 0, stdout, errors, if (unheard) null else process.exitValue())
   }
+}
+
+/** How many of the first [length] bytes of [bytes] end at the end of a whole UTF-8 character: a started character at the end is left out. */
+private fun utf8Prefix(bytes: ByteArray, length: Int): Int {
+  var start = length
+  // The lead byte of the last character: at most three bytes back.
+  while (start > 0 && length - start < 4 && (bytes[start - 1].toInt() and 0xC0) == 0x80) start--
+  if (start == 0) return length
+  val lead = bytes[start - 1].toInt() and 0xff
+  val size = when {
+    lead < 0x80 -> 1
+    lead >= 0xF0 -> 4
+    lead >= 0xE0 -> 3
+    lead >= 0xC0 -> 2
+    else -> 1
+  }
+  return if (length - (start - 1) < size) start - 1 else length
 }
 
 private const val MAX_ERROR_BYTES = 64 * 1024

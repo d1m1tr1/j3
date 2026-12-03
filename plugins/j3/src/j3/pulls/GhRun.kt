@@ -19,12 +19,13 @@ import java.util.concurrent.ExecutionException
  * Nothing here runs on the UI thread: every call waits for `gh`.
  */
 
-/** How long `gh` may take, and how much it may print: 30 s and 1 MiB; a creation 60 s; a diff 512 KiB. */
+/** How long `gh` may take, and how much it may print: 30 s and 1 MiB; a creation 60 s; a diff 512 KiB, of which the start is kept. */
 data class GhLimits(val seconds: Long = 30, val createSeconds: Long = 60, val outputBytes: Int = 1 shl 20, val diffBytes: Int = 512 shl 10)
 
 /** What came of one run of `gh`: what it printed on its standard output, or why there is nothing. */
 sealed interface GhResult {
-  data class Done(val output: String) : GhResult
+  /** [cut]: [output] is the start of a longer output, which `gh` was stopped for. */
+  data class Done(val output: String, val cut: Boolean = false) : GhResult
 
   data class Problem(val problem: GhProblem) : GhResult
 }
@@ -68,7 +69,7 @@ class GhRunner(
 
   fun view(dir: String, slug: String, number: Int): GhResult = run(dir, viewArgs(slug, number))
 
-  fun diff(dir: String, slug: String, number: Int): GhResult = run(dir, diffArgs(slug, number), maxBytes = limits.diffBytes)
+  fun diff(dir: String, slug: String, number: Int): GhResult = run(dir, diffArgs(slug, number), maxBytes = limits.diffBytes, cutAtLimit = true)
 
   /**
    * Creates the pull request of [head] into [base] in [slug]; [body] goes on standard input. While a creation for
@@ -120,18 +121,19 @@ class GhRunner(
   }
 
   /** Runs [args] (an argv of `Gh.kt`, starting with `gh`) in [dir]. Waits for `gh`: not for the UI thread. */
-  internal fun run(dir: String, args: List<String>, seconds: Long = limits.seconds, maxBytes: Int = limits.outputBytes, stdin: String? = null): GhResult {
+  internal fun run(dir: String, args: List<String>, seconds: Long = limits.seconds, maxBytes: Int = limits.outputBytes, stdin: String? = null, cutAtLimit: Boolean = false): GhResult {
     require(args.firstOrNull() == "gh") { "not a gh command" }
     val what = args.drop(1).take(2).joinToString(" ")
     val env = loginEnv()
     val gh = resolveCommand("gh", env["PATH"]) ?: return failed(what, GhProblem.NotInstalled)
     val command = listOf(gh) + args.drop(1)
     val ran = try {
-      runProcess(dir, command, seconds, env + ghEnvironment(), maxBytes, stdin = stdin?.toByteArray(Charsets.UTF_8))
+      runProcess(dir, command, seconds, env + ghEnvironment(), maxBytes, stdin = stdin?.toByteArray(Charsets.UTF_8), cutAtLimit = cutAtLimit)
     }
     catch (_: GitUnavailable) {
       return failed(what, GhProblem.NotInstalled)
     }
+    if (ran.cut) return GhResult.Done(ran.stdout.decodeToString(), cut = true)
     if (ran.exit == 0) return GhResult.Done(ran.stdout.decodeToString())
     // The runner's own words when it stopped gh: nothing of gh's in them, but they are matched, never shown.
     val head = command.take(2).joinToString(" ")
