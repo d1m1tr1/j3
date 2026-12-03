@@ -263,4 +263,24 @@ class PermissionPolicyTest {
     java.nio.file.Files.delete(home.resolve("notes.md"))
     assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
   }
+
+  @Test
+  fun `an edit inside the git folder is asked in auto accept edits`() {
+    for (path in listOf("/repo/.git/hooks/pre-commit", "/repo/.git/config", "/repo/sub/.git/config", "/repo/.GIT/config", "/repo/.Git", "/repo/.git")) {
+      assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(path), "/repo"), path)
+    }
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/a.kt", "/repo/.git/config"), "/repo"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/.gitignore"), "/repo"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/src/a.kt"), "/repo"))
+  }
+
+  @Test
+  fun `a link that leads into the git folder is asked, and so is a note file inside it`(@org.junit.jupiter.api.io.TempDir tmp: java.nio.file.Path) {
+    val repo = tmp.toRealPath().resolve("repo")
+    java.nio.file.Files.createDirectories(repo.resolve(".git/hooks"))
+    java.nio.file.Files.createSymbolicLink(repo.resolve("hooks"), repo.resolve(".git/hooks"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/hooks/pre-commit"), repo.toString()))
+    val notes = "$repo/.git/notes.md"
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo.toString(), listOf(notes)))
+  }
 }

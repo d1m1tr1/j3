@@ -55,8 +55,28 @@ fun decide(
     PermissionMode.AUTO -> PermissionDecision.Ask
     PermissionMode.FULL_ACCESS -> approve
     PermissionMode.AUTO_ACCEPT_EDITS ->
-      if (request.toolKind in EDIT_KINDS && request.paths.isNotEmpty() && request.paths.all { isInside(it, projectPath) || isOneOf(it, alsoFiles) }) approve
+      if (request.toolKind in EDIT_KINDS && request.paths.isNotEmpty() && request.paths.all { !inGitFolder(it) && (isInside(it, projectPath) || isOneOf(it, alsoFiles)) }) approve
       else PermissionDecision.Ask
+  }
+}
+
+/**
+ * True when any segment of [path] is `.git`, whatever its case, as the path is written and once links are followed.
+ * A worktree has a `.git` file in place of the folder, and that file counts too. Git runs the hooks and the config
+ * of a `.git` folder at the next commit, so an edit there is code that runs without the user. A path that cannot be
+ * parsed or resolved counts as one.
+ */
+private fun inGitFolder(path: String): Boolean {
+  try {
+    val written = Path.of(path)
+    if (written.any { it.toString().equals(".git", ignoreCase = true) }) return true
+    return real(written.normalize()).any { it.toString().equals(".git", ignoreCase = true) }
+  }
+  catch (_: InvalidPathException) {
+    return true
+  }
+  catch (_: IOException) {
+    return true
   }
 }
 
