@@ -238,6 +238,23 @@ class ToolServerTest {
   }
 
   @Test
+  fun `close while a client leaves does not throw`() {
+    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(60)) {
+      repeat(200) {
+        val path = server.open("a", SECRET)
+        val client = Client(path)
+        client.ask(PING)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val leaving = Thread { go.await(); client.close() }
+        leaving.start()
+        go.countDown()
+        server.close("a")
+        leaving.join()
+      }
+    }
+  }
+
+  @Test
   fun `the run folder is the user's alone, also when it was there before, and a socket per thread`() {
     Files.createDirectories(runFolder(home))
     Files.setPosixFilePermissions(runFolder(home), PosixFilePermissions.fromString("rwxr-xr-x"))

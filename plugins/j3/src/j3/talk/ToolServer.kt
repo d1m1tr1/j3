@@ -411,7 +411,7 @@ class ToolServer(
     synchronized(opened) { opened.closed = true }
     runCatching { opened.server.close() }
     // A call that waits in the host (an approval asked of the user) is stopped: nothing is delivered after the close.
-    for ((client, serving) in opened.clients.entries.toList()) {
+    for ((client, serving) in ArrayList(opened.clients.entries)) {
       serving.interrupt()
       runCatching { client.close() }
     }
