@@ -402,8 +402,8 @@ internal fun showGit(
    */
   folder: String = dir,
   /**
-   * The turn that the command is a part of ([gitTurn]). The command uses the settings that the turn listed when it
-   * runs in the folder of the open turn, with no [extraEnvironment]. Otherwise it lists the settings itself.
+   * The turn that the command is a part of ([gitTurn]). The command uses the settings that the turn listed when
+   * [GitTurn.covers] says so. Otherwise it lists the settings itself.
    */
   turn: GitTurn? = null,
 ): GitRun = oneGitAtATime(dir) {
@@ -419,9 +419,12 @@ internal fun showGit(
 /**
  * One short read of [folder] with git, made by [gitTurn]. The turn holds the turn of the folder ([oneGitAtATime])
  * for its whole length, so no other git command of j3 runs in the folder while it is open. The turn lists the
- * filters once ([showSettings]), and asks once whether [folder] is the top of a checkout. Nothing of a turn is
- * kept after it: the next turn lists the filters again. Another program can write a filter into the settings while
- * the turn is open. That filter is not switched off, as for one command, and the limit of [startsNothing] keeps it from starting.
+ * filters at most once ([showSettings]), and asks once whether [folder] is the top of a checkout. Nothing of a turn is
+ * kept after it: the next turn lists the filters again, and an answer asked of a turn that is over is an error.
+ *
+ * The turn holds off only the git commands of j3. Another program can write a filter into the settings while the
+ * turn is open, and the filters of the turn do not name it. So the commands of a turn use its filters only where
+ * a command can start no process ([startsNothing]). Elsewhere each command lists the filters itself.
  */
 internal class GitTurn(val folder: String) {
   /** True while [gitTurn] runs the work of this turn. */
@@ -433,12 +436,20 @@ internal class GitTurn(val folder: String) {
   private var asked = false
   private var top: String? = null
 
-  /** Whether a [showGit] command in [dir] can use the settings of this turn. */
-  internal fun covers(dir: String, folder: String, extraEnvironment: Map<String, String>): Boolean =
-    open && dir == this.folder && folder == this.folder && extraEnvironment.isEmpty()
+  /**
+   * Whether a [showGit] command in [dir] can use the settings of this turn: the turn is open, the command runs in
+   * [folder] with no settings of its own, and it can start no process ([contained]).
+   */
+  internal fun covers(dir: String, folder: String, extraEnvironment: Map<String, String>, contained: Boolean = startsNothing()): Boolean =
+    open && contained && dir == this.folder && folder == this.folder && extraEnvironment.isEmpty()
 
   /** The settings of [showSettings] for [folder], listed at the first command of the turn. A listing that failed is tried again. */
-  internal fun settings(): Map<String, String>? = listed ?: showSettings(folder, emptyMap()).also { listed = it }
+  internal fun settings(): Map<String, String>? {
+    checkOpen()
+    return listed ?: showSettings(folder, emptyMap()).also { listed = it }
+  }
+
+  private fun checkOpen() = check(open) { "git turn used after it ended" }
 
   /**
    * The top folder of the checkout around [folder], as git says it. Null when git does not say. Asked once in the
@@ -446,6 +457,7 @@ internal class GitTurn(val folder: String) {
    */
   val topLevel: String?
     get() {
+      checkOpen()
       if (!asked) {
         top = showGit(folder, "rev-parse", "--show-toplevel", turn = this).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
         asked = true
@@ -458,7 +470,10 @@ internal class GitTurn(val folder: String) {
    * answer for the repository around it. False also when there is no git.
    */
   val isRepository: Boolean
-    get() = repository ?: isTop().also { repository = it }
+    get() {
+      checkOpen()
+      return repository ?: isTop().also { repository = it }
+    }
 
   private var repository: Boolean? = null
 
@@ -477,7 +492,8 @@ internal class GitTurn(val folder: String) {
 
 /**
  * Runs [work] in one [GitTurn] of [folder]. No other git command of j3 runs in [folder] until [work] ends. Give the
- * turn to each [showGit] of [work] in [folder]: the filters are then listed once for all of them.
+ * turn to each [showGit] of [work] in [folder]: the filters are then listed once for all of them, where
+ * [GitTurn.covers] allows it.
  */
 internal fun <T> gitTurn(folder: String, work: (GitTurn) -> T): T = oneGitAtATime(folder) {
   val turn = GitTurn(folder)

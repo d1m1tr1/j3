@@ -605,6 +605,7 @@ class GitCliTest {
 
   @Test
   fun `a turn lists the filters once for its commands in its folder, and a command outside it lists them itself`() = j3.withTempHome { home ->
+    org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing(), "this system cannot keep a command from starting a process")
     val repo = j3.worktrees.gitRepo(home.toRealPath().resolve("repo")).toString()
     val other = j3.worktrees.gitRepo(home.toRealPath().resolve("other")).toString()
     val listed = java.util.Collections.synchronizedList(ArrayList<String>())
@@ -631,6 +632,34 @@ class GitCliTest {
     }
     finally {
       listingFilters = null
+    }
+  }
+
+  @Test
+  fun `a command whose filters could start a program lists the filters itself, also in a turn`() = j3.withTempHome { home ->
+    val repo = j3.worktrees.gitRepo(home.toRealPath().resolve("repo")).toString()
+    gitTurn(repo) { turn ->
+      assertTrue(turn.covers(repo, repo, emptyMap(), contained = true))
+      // Without the limit a filter written since the listing could start: each command lists the filters again.
+      assertFalse(turn.covers(repo, repo, emptyMap(), contained = false))
+    }
+  }
+
+  @Test
+  fun `a turn that is over answers nothing, whether it was asked before or not`() = j3.withTempHome { home ->
+    val repo = j3.worktrees.gitRepo(home.toRealPath().resolve("repo")).toString()
+    val asked = gitTurn(repo) { turn ->
+      assertTrue(turn.isRepository)
+      assertEquals(repo, turn.topLevel)
+      assertTrue(turn.settings() != null)
+      turn
+    }
+    val unasked = gitTurn(repo) { turn -> turn }
+    for (turn in listOf(asked, unasked)) {
+      for (answer in listOf<() -> Any?>({ turn.isRepository }, { turn.topLevel }, { turn.settings() })) {
+        val thrown = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) { answer() }
+        assertEquals("git turn used after it ended", thrown.message)
+      }
     }
   }
 }
