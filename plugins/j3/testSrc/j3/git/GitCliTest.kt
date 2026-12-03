@@ -226,6 +226,26 @@ class GitCliTest {
   }
 
   @Test
+  fun `a command that outlives its time leaves no reader thread`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val marker = "j3-d9-${System.nanoTime()}"
+    // The child leads a session of its own and holds the output and the errors: its parent ends at once, so nothing stops it with the command.
+    val script = "(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' $marker &); echo started; sleep 30"
+    try {
+      val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", script), timeoutSeconds = 1, firstLookMs = 60_000)
+      assertFalse(run.ok)
+      assertTrue(run.errors.contains("did not finish"), run.errors)
+      val until = System.currentTimeMillis() + 3_000
+      fun readers() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name in setOf("j3-git-errors", "j3-git-output") }
+      while (readers().isNotEmpty() && System.currentTimeMillis() < until) Thread.sleep(50)
+      assertEquals(emptyList<String>(), readers().map { it.name })
+    }
+    finally {
+      ProcessHandle.allProcesses().filter { handle -> handle.info().arguments().map { marker in it }.orElse(false) }.forEach { it.destroyForcibly() }
+    }
+  }
+
+  @Test
   fun `a listing of the processes that hangs does not hold up the stopping of a command`() {
     val dir = Files.createTempDirectory("j3-git")
     val process = ProcessBuilder("/bin/sh", "-c", "exec sleep 30").directory(dir.toFile()).start()

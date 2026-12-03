@@ -666,22 +666,30 @@ internal fun runProcess(
       }
       killAndWait(family)
     }
+    /** Closes both streams of the command, so that a reader that something else holds open ends and does not stay as a thread. */
+    fun closePipes() {
+      try { process.inputStream.close() } catch (_: IOException) {}
+      try { process.errorStream.close() } catch (_: IOException) {}
+    }
     val finished = try {
       waitAndLook()
     }
     catch (e: InterruptedException) {
       // Whoever asked was told to stop: the command is not left running behind them.
       stop()
+      closePipes()
       throw e
     }
     if (!finished) {
       stop()
       reader.join(2_000)
+      closePipes()
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
     }
     reader.join(readerWaitMs)
     if (overflow.get()) {
       killAndWait(family)
+      closePipes()
       if (cutAtLimit) return GitRun(false, kept.toByteArray().let { it.copyOf(utf8Prefix(it, it.size)) }, "", null, cut = true)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
     }
@@ -691,14 +699,14 @@ internal fun runProcess(
     // cannot be told from a process of another program, and is left alone.
     if (reader.isAlive) {
       killAndWait(family)
-      try { process.inputStream.close() } catch (_: IOException) {}
-      try { process.errorStream.close() } catch (_: IOException) {}
+      closePipes()
       return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end. $LEFT_BEHIND")
     }
     val stdout = kept.toByteArray()
     errorReader.join(readerWaitMs)
     // Something that the command started holds its errors open: they are not known, and neither is how it ended.
     val unheard = errorReader.isAlive
+    if (unheard) closePipes()
     val errors = if (unheard) "" else keptErrors.toString(Charsets.UTF_8).trim()
     if ((grouped || limited) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
     return GitRun(process.exitValue() == 0, stdout, errors, if (unheard) null else process.exitValue())
