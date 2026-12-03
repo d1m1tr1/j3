@@ -157,12 +157,12 @@ class ThreadSessionRulesTest {
   fun `j3's allow rule approves in Supervised, and Plan still asks`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, PermissionMode.SUPERVISED, """{"never": ["git stash*"]}""")
-      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "gradlew test*"))
+      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "./gradlew test*"))
       val turn = launch { f.session.send("rules") }
       val push = f.awaitOpen("git push origin j3/paste-fix")
       val test = f.permissions().first { it.command == "./gradlew test --tests ComposerPasteTest" }
       assertEquals("allow", test.chosenId)
-      assertEquals(RuleMark(RuleKind.ALLOW, "gradlew test*", 0), test.rule)
+      assertEquals(RuleMark(RuleKind.ALLOW, "./gradlew test*", 0), test.rule)
       f.session.answer(push.key, "reject", push.revision)
       turn.join()
 
@@ -246,7 +246,7 @@ class ThreadSessionRulesTest {
   fun `a command that changes under its waiting request is no longer covered by the allow rule`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, PermissionMode.PLAN, "{}")
-      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "gradlew test*"))
+      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "./gradlew test*"))
       val turn = launch { f.session.send("rules-change") }
       val asked = awaitAny(f)
       // The agent changes the command; then the user leaves Plan.
@@ -265,7 +265,7 @@ class ThreadSessionRulesTest {
   fun `a command announced with one command and changed to another under its request is asked`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, PermissionMode.PLAN, "{}")
-      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "gradlew test*"))
+      assertNull(AllowRulesStore(allowRulesFile()).add(f.project.toString(), "./gradlew test*"))
       val turn = launch { f.session.send("rules-change-announced") }
       val asked = awaitAny(f)
       withTimeout(5_000) { while (f.permissions().single().revision == asked.revision) delay(20) }

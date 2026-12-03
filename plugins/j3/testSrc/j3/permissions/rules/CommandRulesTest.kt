@@ -129,7 +129,7 @@ class CommandRulesTest {
     val rules = ProjectRules(listOf("git stash*"), listOf("git push*"), null)
     assertEquals(RuleVerdict.Never("git stash*"), ruleVerdict("execute", "git stash", rules, listOf("git stash*")))
     assertEquals(RuleVerdict.Ask("git push*"), ruleVerdict("execute", "cd x && git push", rules, emptyList()))
-    assertEquals(RuleVerdict.Allow("gradlew test*"), ruleVerdict("execute", "./gradlew test", rules, listOf("gradlew test*")))
+    assertEquals(RuleVerdict.Allow("./gradlew test*"), ruleVerdict("execute", "./gradlew test", rules, listOf("./gradlew test*")))
     assertEquals(RuleVerdict.Never("git stash*"), ruleVerdict("execute", "./gradlew test && git stash", rules, listOf("gradlew test*")))
     assertEquals(RuleVerdict.None, ruleVerdict("edit", "git stash", rules, emptyList()))
     assertEquals(RuleVerdict.None, ruleVerdict("execute", "ls", rules, emptyList()))
@@ -226,8 +226,8 @@ class CommandRulesTest {
 
   @Test
   fun `an allow rule covers a plain single command only`() {
-    val allow = listOf("gradlew test*", "ls*", "git status*")
-    assertEquals(RuleVerdict.Allow("gradlew test*"), verdict("./gradlew test --tests X", allow = allow))
+    val allow = listOf("gradlew test*", "./gradlew test*", "ls*", "git status*")
+    assertEquals(RuleVerdict.Allow("./gradlew test*"), verdict("./gradlew test --tests X", allow = allow))
     assertEquals(RuleVerdict.Allow("gradlew test*"), verdict("gradlew  test", allow = allow))
     assertEquals(RuleVerdict.Allow("ls*"), verdict("ls -la", allow = allow))
     assertEquals(RuleVerdict.Allow("ls*"), verdict("ls", allow = allow))
@@ -247,12 +247,12 @@ class CommandRulesTest {
 
   @Test
   fun `always rule`() {
-    assertEquals(AlwaysRule("gradlew test*", "gradlew test"), alwaysRule("./gradlew test --tests ComposerPasteTest"))
+    assertEquals(AlwaysRule("./gradlew test*", "./gradlew test"), alwaysRule("./gradlew test --tests ComposerPasteTest"))
     assertEquals(AlwaysRule("ls*", "ls"), alwaysRule("ls -la"))
     assertEquals(AlwaysRule("ls*", "ls"), alwaysRule("ls"))
     assertEquals(AlwaysRule("git status*", "git status"), alwaysRule("git   status --short"))
     assertEquals(AlwaysRule("npm run*", "npm run"), alwaysRule("npm run build"))
-    assertEquals(AlwaysRule("make*", "make"), alwaysRule("make -j8 all"))
+    assertEquals(AlwaysRule("cargo build*", "cargo build"), alwaysRule("cargo build --release"))
     assertEquals(AlwaysRule("cat*", "cat"), alwaysRule("cat src/a.kt"), "a path is no second word")
     assertEquals(AlwaysRule("go test*", "go test"), alwaysRule("go test ./..."))
     for (none in listOf(

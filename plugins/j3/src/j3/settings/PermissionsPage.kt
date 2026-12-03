@@ -29,14 +29,15 @@ import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.project.Project
 import j3.permissions.rules.AllowRead
 import j3.permissions.rules.ProjectRules
+import j3.permissions.rules.noAllowRulePattern
 import j3.ui.J3Palette
 import j3.ui.shadeColor
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.jetbrains.jewel.ui.component.Text
 import javax.swing.JComponent
 
-/** One rule as the page lists it: the words in front of the pattern (null for an allow rule), the pattern, and how often it spoke. */
-data class RuleRow(val words: String?, val pattern: String, val count: String)
+/** One rule as the page lists it: the words in front of the pattern (null for an allow rule), the pattern, how often it spoke, and a [note] when j3 no longer honours it. */
+data class RuleRow(val words: String?, val pattern: String, val count: String, val note: String? = null)
 
 /** What the page shows of one project: its rules from `j3.json`, j3's allow rules for it, and what is wrong with either file. */
 data class PermissionsShown(
@@ -47,6 +48,7 @@ data class PermissionsShown(
 
 const val NO_PROJECT_RULES = "This project's j3.json has no never or ask rules."
 const val NO_ALLOW_RULES = "No command runs without asking. A command's card offers to keep a rule for it."
+const val NO_RULE_KEPT = "j3 no longer keeps a rule for this program."
 const val PROJECT_RULES_HEAD = "THIS PROJECT'S RULES · FROM j3.json, READ-ONLY HERE"
 const val ALLOW_RULES_HEAD = "ALLOWED WITHOUT ASKING · KEPT BY j3 ON THIS MAC, NEVER IN THE REPOSITORY"
 
@@ -64,7 +66,7 @@ internal fun timesWord(verb: String, n: Int): String = when (n) {
 fun permissionsShown(rules: ProjectRules, allow: AllowRead, counts: Map<String, Int>): PermissionsShown = PermissionsShown(
   projectRules = rules.never.map { RuleRow("Never run", it, timesWord("refused", counts[it] ?: 0)) } +
                  rules.ask.map { RuleRow("Always asked", it, timesWord("asked", counts[it] ?: 0)) },
-  allowed = allow.patterns.map { RuleRow(null, it, timesWord("used", counts[it] ?: 0)) },
+  allowed = allow.patterns.map { RuleRow(null, it, timesWord("used", counts[it] ?: 0), NO_RULE_KEPT.takeIf { _ -> noAllowRulePattern(it) }) },
   problems = listOfNotNull(rules.problem, allow.problem),
   projectEmpty = NO_PROJECT_RULES, allowEmpty = NO_ALLOW_RULES,
 )
@@ -98,6 +100,7 @@ private fun RuleRowView(row: RuleRow, remove: (() -> Unit)?) {
           CodeChip(row.pattern)
         }
         Text(row.count, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
+        row.note?.let { Text(it, color = shadeColor(J3Palette.warnMark), fontSize = 12.sp) }
       }
       if (remove != null) PageButton("Remove", press = remove)
     }

@@ -377,11 +377,11 @@ class ApprovalCardTest {
   @Test
   fun `a command j3 offers a rule for has the button that keeps it, after the one-time allow`() {
     val card = approvalCard(command("./gradlew test --tests ComposerPasteTest"), tool("execute", "./gradlew test --tests ComposerPasteTest"), PermissionMode.SUPERVISED)
-    assertEquals(j3.permissions.rules.AlwaysRule("gradlew test*", "gradlew test"), card.always)
+    assertEquals(j3.permissions.rules.AlwaysRule("./gradlew test*", "./gradlew test"), card.always)
     assertEquals(listOf("allow", ALWAYS_RULE_BUTTON, "reject"), card.buttons.map { it.id })
     val button = card.buttons[1]
-    assertEquals("Always for gradlew test", button.label)
-    assertEquals("Approve, and stop asking for gradlew test in this project", button.tip)
+    assertEquals("Always for ./gradlew test", button.label)
+    assertEquals("Approve, and stop asking for ./gradlew test in this project", button.tip)
     assertEquals(null, card.ruleNote)
   }
 

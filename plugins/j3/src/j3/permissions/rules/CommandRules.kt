@@ -183,7 +183,7 @@ private const val WORK_MAX = 40_000_000L
 internal val SHELLS: Set<String> = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "ash")
 
 /** Programs that run a text they are given as one word: the word is read as a command line. */
-private val RUNS_TEXT = SHELLS + setOf("eval", "alias", "env", "su", "sudo", "doas", "ssh", "watch", "xargs", "script", "nix-shell", "nix", "docker", "podman", "kubectl", "tmux", "screen", "trap",
+internal val RUNS_TEXT = SHELLS + setOf("eval", "alias", "env", "su", "sudo", "doas", "ssh", "watch", "xargs", "script", "nix-shell", "nix", "docker", "podman", "kubectl", "tmux", "screen", "trap",
                                        "timeout", "nohup", "exec", "command", "time", "flock", "osascript", "launchctl", "at", "parallel", "find", "make", "npx", "busybox", "chroot", "arch")
 
 /** Programs that run text j3 does not read (another language's, or what comes on their input). */

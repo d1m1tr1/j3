@@ -20,6 +20,13 @@ class PermissionsPageTest {
   }
 
   @Test
+  fun `an allow rule for a program that runs another is shown with a note, the others without`() {
+    val shown = permissionsShown(ProjectRules(emptyList(), emptyList(), null), AllowRead(listOf("docker exec*", "ls*", "uv run*"), null), emptyMap())
+    assertEquals(listOf(NO_RULE_KEPT, null, NO_RULE_KEPT), shown.allowed.map { it.note })
+    assertEquals("j3 no longer keeps a rule for this program.", NO_RULE_KEPT)
+  }
+
+  @Test
   fun `a rule that has not spoken since j3 started, a project with none, and a file with a problem`() {
     val none = permissionsShown(ProjectRules(emptyList(), emptyList(), null), AllowRead(emptyList(), null), emptyMap())
     assertEquals(emptyList<RuleRow>(), none.projectRules)

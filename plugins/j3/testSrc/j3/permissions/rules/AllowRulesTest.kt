@@ -14,6 +14,32 @@ import java.nio.file.attribute.PosixFilePermissions
 
 class AllowRulesTest {
   @Test
+  fun `no rule is offered for a program that runs another`() {
+    for (command in listOf(
+      "docker exec web ls", "kubectl exec p -- ls", "npx cowsay", "make test", "uv run pytest", "poetry run x", "bundle exec rake", "npm exec x", "pnpm exec x", "yarn exec x",
+    )) assertNull(alwaysRule(command), command)
+    assertNotNull(alwaysRule("uv pip list"))
+    assertNotNull(alwaysRule("npm run build"))
+  }
+
+  @Test
+  fun `a rule kept for a program that runs another is no longer honoured`() {
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "docker exec web ls", ProjectRules(emptyList(), emptyList(), null), listOf("docker exec*")))
+    assertTrue(noAllowRulePattern("docker exec*"))
+    assertTrue(noAllowRulePattern("uv run*"))
+    assertFalse(noAllowRulePattern("ls*"))
+    assertFalse(noAllowRulePattern("uv pip*"))
+  }
+
+  @Test
+  fun `a rule kept for a program does not cover a file of that name`() {
+    assertFalse(allowCovers("ls*", "./ls -la"))
+    assertTrue(allowCovers("ls*", "ls -la"))
+    assertTrue(allowCovers("./gradlew*", "./gradlew build"))
+    assertFalse(allowCovers("./gradlew*", "gradlew build"))
+  }
+
+  @Test
   fun `allow file - add twice is one entry, another project's entry is untouched`() {
     val one = withAllow(null, "/p/app", "gradlew test*")
     assertEquals("{\n  \"version\": 1,\n  \"projects\": {\n    \"/p/app\": [\"gradlew test*\"]\n  }\n}\n", one)
@@ -36,7 +62,7 @@ class AllowRulesTest {
 
   @Test
   fun `allow file - only rules of the shape j3 writes are kept or given`() {
-    for (bad in listOf("", "*", "ls", "l*s*", "rm -rf /*", "a b c*", "ls;rm*", "ls\n*", "\$x*", "./x*", "/bin/ls*", "x".repeat(200) + "*")) {
+    for (bad in listOf("", "*", "ls", "l*s*", "rm -rf /*", "a b c*", "ls;rm*", "ls\n*", "\$x*", "././x*", "/bin/ls*", "x".repeat(200) + "*")) {
       assertEquals("", withAllow(null, "/p", bad).let { if (allowOf(it, "/p").isEmpty()) "" else it }, bad.take(20))
       assertFalse(isAllowPattern(bad), bad.take(20))
     }
