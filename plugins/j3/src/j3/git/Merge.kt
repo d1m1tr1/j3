@@ -4,6 +4,7 @@ import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 
 /**
@@ -92,6 +93,17 @@ internal fun foldersOfBranch(listing: String, branch: String): List<String> {
   return folders
 }
 
+/** The folders that `git worktree list --porcelain` marks `prunable`: git itself says their checkout is gone. */
+internal fun prunableFolders(listing: String): Set<String> {
+  val folders = HashSet<String>()
+  var folder: String? = null
+  for (line in listing.lines()) {
+    if (line.startsWith("worktree ")) folder = line.removePrefix("worktree ")
+    else if (line == "prunable" || line.startsWith("prunable ")) folder?.let { folders += it }
+  }
+  return folders
+}
+
 /** The first folder where [branch] is checked out; null when it is checked out nowhere. */
 internal fun folderOfBranch(listing: String, branch: String): String? = foldersOfBranch(listing, branch).firstOrNull()
 
@@ -117,8 +129,8 @@ internal fun readMergeFacts(
     val here = showGit(workDir, "status", "--porcelain", extraEnvironment = environment).takeIf { it.ok }?.output?.lines()?.count { it.isNotBlank() } ?: return null
     var dirty = false
     var busy = false
-    // The folder is gone but git lists it: git status there would fail, and the refusal says why.
-    val gone = folder != null && Files.notExists(Path.of(folder))
+    // The folder is gone, or is no checkout any more, but git lists it: git status there would fail, and the refusal says why.
+    val gone = folder != null && (folder in prunableFolders(listing) || Files.notExists(Path.of(folder)) || Files.notExists(Path.of(folder, ".git"), LinkOption.NOFOLLOW_LINKS))
     if (folder != null && !gone) {
       // Tracked files only: a file git does not know is not in the way of a merge, and git itself refuses one that is.
       dirty = (showGit(folder, "status", "--porcelain", "--untracked-files=no", extraEnvironment = environment).takeIf { it.ok } ?: return null).output.isNotBlank()
