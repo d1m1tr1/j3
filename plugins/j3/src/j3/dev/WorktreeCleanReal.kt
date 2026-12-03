@@ -98,6 +98,12 @@ internal fun leftoverDevThreads(threads: List<j3.threads.J3Thread>, removed: Set
 internal fun folderInUse(folder: String, threads: List<j3.threads.J3Thread>, kept: List<Pair<String, String>>, inside: (String, String) -> Boolean): Boolean =
   threads.any { inside(it.projectPath, folder) || inside(it.workDir, folder) } || kept.any { (repository, path) -> inside(repository, folder) || inside(path, folder) }
 
+/**
+ * Whether the note of a dev worktree may go after [remove] ran: not when it answers false. Git then still lists the
+ * worktree, and the note and the folders it belongs to stay. A failure of [remove] lets the note go, as before.
+ */
+internal fun noteMayGo(remove: () -> Boolean): Boolean = runCatching(remove).getOrDefault(true)
+
 /** The threads among [threads] that a dev command [recorded]: removed in the dev home only ([inDevHome]). */
 internal fun recordedDevThreads(threads: List<j3.threads.J3Thread>, recorded: Set<String>, inDevHome: Boolean): List<j3.threads.J3Thread> =
   if (!inDevHome) emptyList() else threads.filter { it.id in recorded }

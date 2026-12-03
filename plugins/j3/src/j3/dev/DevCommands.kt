@@ -2797,9 +2797,12 @@ internal class DevCommands : ProjectActivity {
         kept += note.repository to note.path
         continue
       }
-      withContext(Dispatchers.IO) {
-        runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
-        notes.remove(note.path)
+      val mayGo = withContext(Dispatchers.IO) {
+        noteMayGo { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }.also { if (it) notes.remove(note.path) }
+      }
+      if (!mayGo) {
+        kept += note.repository to note.path
+        LOG.info("j3 dev dev-clean: git still lists the worktree ${note.path} and its folder is missing: its note and its repository stay")
       }
     }
     /** Whether [folder] stays: a thread that is left, or a worktree that was kept, is in it ([folderInUse]). */

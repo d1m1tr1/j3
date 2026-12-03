@@ -130,6 +130,13 @@ class WorktreeCleanRealTest {
   }
 
   @Test
+  fun `the note of a dev worktree that git still lists stays`() {
+    assertEquals(false, noteMayGo { false })
+    assertEquals(true, noteMayGo { true })
+    assertEquals(true, noteMayGo { throw IllegalStateException("git refused") })
+  }
+
+  @Test
   fun `a dev folder stays while a thread that is left works in it, or a worktree of it was kept`() {
     val inside: (String, String) -> Boolean = { path, folder -> path == folder || path.startsWith("$folder/") }
     val left = listOf(thread("t", "/dev/dev-repo"))
