@@ -410,6 +410,21 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `a turn whose events end with no end is failed`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowStart(endsTurns = false)
+      connection.letGo.complete(Unit)
+      val f = fixture(background, AgentDefinition("fake", "Fake") { connection })
+      withTimeout(10_000) { f.session.send("go") }
+      val thread = f.store.get(f.id)!!
+      assertEquals(
+        listOf<Any?>(j3.threads.TurnOutcome.FAILED, "The agent stopped without an answer.", 1, false),
+        listOf(thread.outcome, thread.problem, connection.closes.get(), f.session.connected),
+      )
+    }
+  }
+
+  @Test
   fun `a cancellation while the agent starts closes it once and lets it go`() = withTempHome {
     agentTest { background ->
       val connection = SlowStart(endsOnClose = false)
@@ -1203,9 +1218,9 @@ class ThreadSessionTest {
  * An agent whose start waits until [letGo] is completed. When [endsOnClose], a close completes it, and the start then
  * fails as a closed agent's does. [started] completes when the start begins. [closes] counts the calls of [close],
  * and [closed] completes at the first. The start offers [models]. A model pick waits until [picked] is completed,
- * and [picking] completes when it begins.
+ * and [picking] completes when it begins. With [endsTurns] false a turn's events end with no end.
  */
-internal class SlowStart(private val endsOnClose: Boolean = true, private val models: List<ModelChoice> = emptyList()) : AgentConnection {
+internal class SlowStart(private val endsOnClose: Boolean = true, private val models: List<ModelChoice> = emptyList(), private val endsTurns: Boolean = true) : AgentConnection {
   val started = CompletableDeferred<Unit>()
   val letGo = CompletableDeferred<Unit>()
   val closes = AtomicInteger()
@@ -1223,7 +1238,7 @@ internal class SlowStart(private val endsOnClose: Boolean = true, private val mo
 
   override fun prompt(text: String): Flow<AgentEvent> = flow {
     prompts += text
-    emit(AgentEvent.TurnEnded("end_turn"))
+    if (endsTurns) emit(AgentEvent.TurnEnded("end_turn"))
   }
   override suspend fun answerPermission(requestId: String, choiceId: String?) {}
   override suspend fun selectModel(modelId: String) {

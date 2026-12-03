@@ -397,13 +397,21 @@ class ProcessAgentConnection(
       send(AgentEvent.Failed("The agent is not connected."))
       return@channelFlow
     }
-    val turn = launch { connection.prompt(message).collect { send(it) } }
+    var ended = false
+    val turn = launch {
+      connection.prompt(message).collect {
+        if (it is AgentEvent.TurnEnded || it is AgentEvent.Failed) ended = true
+        send(it)
+      }
+    }
     val died = launch {
       val code = exit.await()
       turn.cancelAndJoin()
       send(AgentEvent.Failed(exitMessage(code)))
     }
     turn.join()
+    // A turn without an end: the conversation closed, and the exit of the process may be a moment behind it.
+    if (!ended) withTimeoutOrNull(EXIT_NOTICED_MS) { died.join() }
     if (!exit.isCompleted) died.cancel()
   }
 

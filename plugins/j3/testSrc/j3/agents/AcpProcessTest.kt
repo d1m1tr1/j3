@@ -647,6 +647,35 @@ sleep 60
   }
 
   @Test
+  fun `a process that ends in a turn ends the turn with a failure`() = agentTest { background ->
+    val folder = java.nio.file.Files.createTempDirectory("j3-exit-prompt")
+    val program = folder.resolve("exit-prompt.sh")
+    val id = """id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')"""
+    java.nio.file.Files.writeString(program, """#!/bin/sh
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"sessionId":"s1"}}'
+read line
+# The conversation closes first, and the exit follows a moment later.
+exec 1>&-
+sleep 0.3
+exit 3
+""")
+    program.toFile().setExecutable(true)
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program.toString()) }
+    try {
+      connection.start(folder)
+      val events = withTimeout(15_000) { connection.prompt("hi").toList() }
+      assertEquals(AgentEvent.Failed("Agent process exited (code 3)"), events.last())
+    }
+    finally {
+      connection.close()
+      folder.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `a line of the agent longer than the limit during a prompt ends the turn with a failure and the process`() = agentTest { background ->
     val folder = java.nio.file.Files.createTempDirectory("j3-long-line")
     val program = folder.resolve("long-prompt.sh")

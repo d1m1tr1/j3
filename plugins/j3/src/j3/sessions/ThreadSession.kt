@@ -837,6 +837,8 @@ class ThreadSession(
     // pressed in the moment between picking the turn and starting it.
     running.set(true)
     var endedNormally = false
+    // Whether the agent's events had an end: a turn end or a failure.
+    var sawEnd = false
     var broken: String? = null
     // What the agent said about the account's limits during this turn, by window; the last word on each counts.
     val turnLimits = HashMap<String?, j3.usage.UsageLimit>()
@@ -1106,8 +1108,12 @@ class ThreadSession(
             if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
           }
           is AgentEvent.CommandsAvailable -> _commands.value = event.commands
-          is AgentEvent.Failed -> dropConnection()
+          is AgentEvent.Failed -> {
+            sawEnd = true
+            dropConnection()
+          }
           is AgentEvent.TurnEnded -> {
+            sawEnd = true
             if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
             else if (event.reason == "end_turn") endedNormally = true
             // Ended for a reason of the agent's own in a turn in which it reported a limit as reached: said in words.
@@ -1115,6 +1121,11 @@ class ThreadSession(
           }
           else -> {}
         }
+      }
+      // The events stopped with no end: the agent is gone, and an answer will not come. A Stop explains it as well.
+      if (!sawEnd && !stopRequested) {
+        broken = "The agent stopped without an answer."
+        dropConnection()
       }
     }
     catch (e: Throwable) {
