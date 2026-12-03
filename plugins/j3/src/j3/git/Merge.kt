@@ -3,6 +3,7 @@ package j3.git
 import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -20,6 +21,8 @@ data class MergeFacts(
   val behind: Int = 0, val turnRunsHere: Boolean = false, val workDir: String = "",
   /** [base] is checked out in more than one folder, which git allows only when it is forced. */
   val baseTwice: Boolean = false,
+  /** [baseFolder] is no longer there, and git still lists it. [repository] is the folder of the repository, for the words that tell how to prune. */
+  val baseGone: Boolean = false, val repository: String? = null,
 )
 
 /** A merge that can run, or why none can. */
@@ -52,6 +55,8 @@ fun mergePlan(facts: MergeFacts): MergePlan {
   return when {
     facts.turnRunsHere -> MergePlan.Refused("A turn is running in this thread. Merge when it ends.")
     facts.ahead == 0 -> MergePlan.Refused("$base already has every commit of $branch.")
+    // Nothing is merged into a folder that is gone, and j3 does not prune it: the user is told how.
+    facts.baseGone -> MergePlan.Refused("$base is checked out in $folder, which is gone. Run git worktree prune in ${facts.repository}.")
     // A merge in one of the folders would move the branch under the other.
     facts.baseTwice -> MergePlan.Refused("$base is checked out in more than one folder, so j3 does not merge into it.")
     folder == null && facts.behind > 0 ->
@@ -112,7 +117,9 @@ internal fun readMergeFacts(
     val here = showGit(workDir, "status", "--porcelain", extraEnvironment = environment).takeIf { it.ok }?.output?.lines()?.count { it.isNotBlank() } ?: return null
     var dirty = false
     var busy = false
-    if (folder != null) {
+    // The folder is gone but git lists it: git status there would fail, and the refusal says why.
+    val gone = folder != null && Files.notExists(Path.of(folder))
+    if (folder != null && !gone) {
       // Tracked files only: a file git does not know is not in the way of a merge, and git itself refuses one that is.
       dirty = (showGit(folder, "status", "--porcelain", "--untracked-files=no", extraEnvironment = environment).takeIf { it.ok } ?: return null).output.isNotBlank()
       busy = operationInProgress(folder, environment) ?: return null
@@ -122,7 +129,7 @@ internal fun readMergeFacts(
     return MergeFacts(
       branch, branchId, base, baseId, folder, ahead, dirty, busy, threadWorksThere = folder != null && real(folder) in busyFolders.map { real(it) },
       conflicts = conflicts, uncommittedHere = here, behind = behind, turnRunsHere = turnRunsHere, workDir = workDir,
-      baseTwice = folders.size > 1,
+      baseTwice = folders.size > 1, baseGone = gone, repository = listing.lineSequence().firstOrNull { it.startsWith("worktree ") }?.removePrefix("worktree "),
     )
   }
   catch (_: GitUnavailable) {

@@ -464,6 +464,22 @@ class MergeTest {
   }
 
   @Test
+  fun `a base branch whose worktree is gone is named in the refusal`() = withTempHome { home ->
+    val t = two(home)
+    val release = home.toRealPath().resolve("release-tree")
+    git(t.main, "worktree", "add", "-q", "-b", "release", release.toString())
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    release.toFile().deleteRecursively()
+    val facts = readMergeFacts(t.tree.toString(), branch, "release", emptySet(), false, settings(home))
+    assertEquals(
+      "release is checked out in $release, which is gone. Run git worktree prune in ${t.main}.",
+      (mergePlan(facts!!) as MergePlan.Refused).reason,
+    )
+    // j3 changes nothing in git: the registration stays.
+    assertTrue(git(t.main, "worktree", "list", "--porcelain").contains("worktree $release"))
+  }
+
+  @Test
   fun `a second question does not replace the one that is shown`() {
     var asked = 0
     val merges = Merges({ _, _, _ -> asked++; MergePlan.Ready(ready.copy(ahead = asked), "Merge $asked?") }, { plan -> MergeResult.Done(branch, "main", "a".repeat(40), "${plan.facts.ahead}".repeat(40)) })
