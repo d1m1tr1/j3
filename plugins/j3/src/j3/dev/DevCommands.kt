@@ -2798,11 +2798,13 @@ internal class DevCommands : ProjectActivity {
         continue
       }
       val mayGo = withContext(Dispatchers.IO) {
-        noteMayGo { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }.also { if (it) notes.remove(note.path) }
+        noteMayGo({ LOG.info("j3 dev dev-clean: the worktree ${note.path} was not removed: ${it.message}") }) {
+          WorktreeManager().remove(note.repository, note.path, evenWithWork = true)
+        }.also { if (it) notes.remove(note.path) }
       }
       if (!mayGo) {
         kept += note.repository to note.path
-        LOG.info("j3 dev dev-clean: git still lists the worktree ${note.path} and its folder is missing: its note and its repository stay")
+        LOG.info("j3 dev dev-clean: git may still list the worktree ${note.path}: its note and its repository stay")
       }
     }
     /** Whether [folder] stays: a thread that is left, or a worktree that was kept, is in it ([folderInUse]). */

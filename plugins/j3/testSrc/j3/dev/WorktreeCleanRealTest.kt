@@ -130,10 +130,12 @@ class WorktreeCleanRealTest {
   }
 
   @Test
-  fun `the note of a dev worktree that git still lists stays`() {
+  fun `the note of a dev worktree stays unless it was removed`() {
     assertEquals(false, noteMayGo { false })
     assertEquals(true, noteMayGo { true })
-    assertEquals(true, noteMayGo { throw IllegalStateException("git refused") })
+    val errors = ArrayList<String?>()
+    assertEquals(false, noteMayGo({ errors += it.message }) { throw IllegalStateException("git refused") })
+    assertEquals(listOf<String?>("git refused"), errors)
   }
 
   @Test

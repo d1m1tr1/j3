@@ -99,10 +99,18 @@ internal fun folderInUse(folder: String, threads: List<j3.threads.J3Thread>, kep
   threads.any { inside(it.projectPath, folder) || inside(it.workDir, folder) } || kept.any { (repository, path) -> inside(repository, folder) || inside(path, folder) }
 
 /**
- * Whether the note of a dev worktree may go after [remove] ran: not when it answers false. Git then still lists the
- * worktree, and the note and the folders it belongs to stay. A failure of [remove] lets the note go, as before.
+ * Whether the note of a dev worktree may go after [remove] ran: only when it removed the worktree. When it answers
+ * false, git still lists the worktree. When it throws, [failed] gets the error and the worktree is not removed either.
  */
-internal fun noteMayGo(remove: () -> Boolean): Boolean = runCatching(remove).getOrDefault(true)
+internal fun noteMayGo(failed: (Exception) -> Unit = {}, remove: () -> Boolean): Boolean =
+  try {
+    remove()
+  }
+  catch (e: Exception) {
+    com.intellij.diagnostic.rethrowControlFlowException(e)
+    failed(e)
+    false
+  }
 
 /** The threads among [threads] that a dev command [recorded]: removed in the dev home only ([inDevHome]). */
 internal fun recordedDevThreads(threads: List<j3.threads.J3Thread>, recorded: Set<String>, inDevHome: Boolean): List<j3.threads.J3Thread> =
