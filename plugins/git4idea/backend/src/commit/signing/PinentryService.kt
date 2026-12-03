@@ -104,7 +104,9 @@ internal class PinentryService(private val cs: CoroutineScope) {
       return null
     }
     val host = NetUtils.getLocalHostString()
-    serverSocket = ServerSocket(port)
+    // j3: on this machine only, at the address its own caller is given. Without an address the listener was on every
+    // interface, and whoever reached it could have the app show a prompt for the passphrase of the user's signing key.
+    serverSocket = ServerSocket(port, 50, java.net.InetAddress.getByName(host))
     cs.launch(Dispatchers.IO.limitedParallelism(1)) {
 
       serverSocket.use { serverSocket ->

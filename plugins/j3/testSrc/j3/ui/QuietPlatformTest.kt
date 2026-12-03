@@ -36,6 +36,8 @@ class QuietPlatformTest {
     assertFalse(staysRegistered("com.intellij.backgroundPostStartupActivity", "com.jetbrains.python.packaging.management.PythonPackagesUpdater"))
     assertFalse(staysRegistered("com.intellij.backgroundPostStartupActivity", "com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkUpdaterStartup"))
     assertFalse(staysRegistered("com.intellij.postStartupActivity", "com.intellij.jarRepository.RepositoryLibrarySynchronizer"))
+    // The Kotlin plugin's download of a compiler for a project whose libraries name the bundled one.
+    assertFalse(staysRegistered("com.intellij.postStartupActivity", "org.jetbrains.kotlin.idea.macros.KotlinBundledUsageDetector\$MyStartupActivity"))
     // The GitHub plugin's question to the server of each saved Enterprise account, as a project opens.
     assertFalse(staysRegistered("com.intellij.backgroundPostStartupActivity", "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer"))
     // The built-in server answers git's own helpers and nothing else: every other answer is taken out, whoever adds it.
@@ -69,6 +71,7 @@ class QuietPlatformTest {
       "com.jetbrains.python.packaging.management.PythonPackagesUpdater" to "intellij.python.community.impl.xml",
       "com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkUpdaterStartup" to "intellij.platform.lang.impl.backend.xml",
       "com.intellij.jarRepository.RepositoryLibrarySynchronizer" to "META-INF/JavaPlugin.xml",
+      "org.jetbrains.kotlin.idea.macros.KotlinBundledUsageDetector\$MyStartupActivity" to "intellij.kotlin.base.projectStructure.xml",
       "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer" to "intellij.vcs.github.xml",
     )
     assertEquals(QUIET_EXTENSIONS.values.flatten().toSet(), where.keys)

@@ -44,7 +44,11 @@ val QUIET_EXTENSIONS: Map<String, Set<String>> = mapOf(
     // Asks the server of each GitHub Enterprise account the platform has saved what version it is, as a project opens.
     "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer",
   ),
-  "com.intellij.postStartupActivity" to setOf("com.intellij.jarRepository.RepositoryLibrarySynchronizer"),
+  "com.intellij.postStartupActivity" to setOf(
+    "com.intellij.jarRepository.RepositoryLibrarySynchronizer",
+    // Downloads a Kotlin compiler as a project opens whose libraries name the bundled one.
+    "org.jetbrains.kotlin.idea.macros.KotlinBundledUsageDetector\$MyStartupActivity",
+  ),
 )
 
 /**
