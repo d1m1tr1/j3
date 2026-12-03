@@ -7,6 +7,7 @@ import j3.actions.ProjectActions
 import j3.agents.AgentDefinitions
 import j3.review.ReviewComments
 import j3.worktrees.SetupRunner
+import j3.threads.HomeGuard
 import j3.threads.ThreadStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,11 +17,10 @@ import kotlinx.coroutines.launch
 /** The app's one [ThreadStore] and the live session of each thread that has been used since the app started. */
 @Service(Service.Level.APP)
 class ThreadSessions(private val scope: CoroutineScope) : Disposable {
-  /**
-   * The right to use the home folder, kept until the app ends. It is taken before the store is made: without it,
-   * another j3 on this home would find these threads running and mark them failed.
-   */
-  private val homeLock: j3.threads.HomeLock = HomeGuard.take(j3.J3Paths.home())
+  init {
+    // Before the store is made: without the home, another j3 on it would find these threads running and mark them failed.
+    HomeGuard.ensureOwned()
+  }
 
   /** There must be exactly one store per app: a second one would treat running threads as interrupted. */
   val store: ThreadStore = ThreadStore()
@@ -107,31 +107,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     closeAll()
     talk.close()
     store.flushAll()
-    homeLock.close()
   }
 
   companion object {
     fun getInstance(): ThreadSessions = service()
-  }
-}
-
-/** Takes the lock on the home, or shows that another j3 holds it and ends the app. */
-private object HomeGuard {
-  private val refused = java.util.concurrent.atomic.AtomicBoolean(false)
-
-  /**
-   * The lock on [home]. When another j3 holds it, a dialog is shown, the app quits, and [j3.threads.HomeInUseException]
-   * is thrown so that no store is made. Every later caller gets the exception too, and the dialog is shown once.
-   */
-  fun take(home: java.nio.file.Path): j3.threads.HomeLock {
-    j3.threads.HomeLock.take(home)?.let { return it }
-    if (refused.compareAndSet(false, true)) {
-      val app = com.intellij.openapi.application.ApplicationManager.getApplication()
-      app.invokeLater({
-        com.intellij.openapi.ui.Messages.showErrorDialog(j3.threads.homeInUseMessage(home), "j3")
-        app.exit(true, true, false)
-      }, com.intellij.openapi.application.ModalityState.any())
-    }
-    throw j3.threads.HomeInUseException(home)
   }
 }

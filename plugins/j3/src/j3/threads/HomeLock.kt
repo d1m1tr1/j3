@@ -28,21 +28,28 @@ class HomeLock private constructor(private val channel: FileChannel, private val
     fun take(home: Path): HomeLock? {
       val file = Files.createDirectories(home.resolve("run")).resolve("home.lock")
       val channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-      val lock = try {
-        channel.tryLock()
+      var lock: FileLock? = null
+      try {
+        lock = try {
+          channel.tryLock()
+        }
+        catch (_: OverlappingFileLockException) {
+          null
+        }
+        return lock?.let { HomeLock(channel, it) }
       }
-      catch (_: OverlappingFileLockException) {
-        null
+      finally {
+        if (lock == null) closeQuietly(channel)
       }
-      catch (e: Throwable) {
+    }
+
+    private fun closeQuietly(channel: FileChannel) {
+      try {
         channel.close()
-        throw e
       }
-      if (lock == null) {
-        channel.close()
-        return null
+      catch (_: IOException) {
+        // Nothing more can be done for a channel that does not close.
       }
-      return HomeLock(channel, lock)
     }
   }
 }
@@ -52,3 +59,50 @@ fun homeInUseMessage(home: Path): String = "Another j3 is open on $home. Close i
 
 /** Thrown when the home is in use by another j3: the app is on its way out, and no store is made. */
 class HomeInUseException(home: Path) : IllegalStateException(homeInUseMessage(home))
+
+/**
+ * The ownership of one home by this process. [ensureOwned] takes the lock the first time and keeps it until [close], or
+ * until the process ends: the system frees the lock then, also after a crash. [onRefused] runs once, when the lock is
+ * refused, and every call after that throws [HomeInUseException].
+ */
+class HomeOwner(private val home: () -> Path, private val onRefused: (Path) -> Unit) : AutoCloseable {
+  private var lock: HomeLock? = null
+  private var refused = false
+
+  /** Takes the lock when this owner has none yet. Throws [HomeInUseException] when another j3 holds the home. */
+  @Synchronized
+  fun ensureOwned() {
+    if (lock != null) return
+    val path = home()
+    lock = HomeLock.take(path)
+    if (lock != null) return
+    if (!refused) {
+      refused = true
+      onRefused(path)
+    }
+    throw HomeInUseException(path)
+  }
+
+  @Synchronized
+  override fun close() {
+    lock?.close()
+    lock = null
+  }
+}
+
+/**
+ * The home of this app, owned for the whole process: the lock is never released by j3, the system frees it when the
+ * process ends. When another j3 holds the home, a dialog says so and the app quits.
+ */
+object HomeGuard {
+  private val owner = HomeOwner(j3.J3Paths::home) { home ->
+    val app = com.intellij.openapi.application.ApplicationManager.getApplication()
+    app.invokeLater({
+      com.intellij.openapi.ui.Messages.showErrorDialog(homeInUseMessage(home), "j3")
+      app.exit(true, true, false)
+    }, com.intellij.openapi.application.ModalityState.any())
+  }
+
+  /** Throws [HomeInUseException] unless this process owns the home. Call it before anything writes to the home. */
+  fun ensureOwned() = owner.ensureOwned()
+}

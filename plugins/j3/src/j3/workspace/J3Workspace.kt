@@ -71,6 +71,13 @@ object J3Workspace {
 /** Opens the workspace when the app starts with nothing else to open. */
 internal class J3WorkspaceStarter : AppLifecycleListener {
   override fun appFrameCreated(commandLineArgs: List<String>) {
+    // Before anything j3 writes to its home: a home that another j3 holds shows a dialog, and the app quits.
+    try {
+      j3.threads.HomeGuard.ensureOwned()
+    }
+    catch (_: j3.threads.HomeInUseException) {
+      return
+    }
     // A folder on the command line means "open that instead", which dev runs rely on.
     if (commandLineArgs.any { !it.startsWith("-") }) return
     // j3 has one window on its own workspace. Without this the platform also brings back whatever folders were open
@@ -123,6 +130,13 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
    */
   fun open(id: String? = null, replacing: Project? = null) {
     scope.launch {
+      // No window opens, and no workspace becomes current, over a home that another j3 holds.
+      try {
+        j3.threads.HomeGuard.ensureOwned()
+      }
+      catch (_: j3.threads.HomeInUseException) {
+        return@launch
+      }
       // Threads are watched from before the window opens: nothing that happens is lost to a late start. Off the UI
       // thread: the threads are read from the disk.
       // The window opens whether or not that worked.

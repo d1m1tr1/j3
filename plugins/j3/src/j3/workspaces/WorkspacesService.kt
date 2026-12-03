@@ -16,8 +16,9 @@ import java.nio.file.Files
 @Service(Service.Level.APP)
 class WorkspacesService {
   val store: WorkspaceStore by lazy {
+    j3.threads.HomeGuard.ensureOwned()
     Files.createDirectories(J3Paths.home())
-    WorkspaceStore(J3Paths.home())
+    WorkspaceStore(J3Paths.home(), owned = j3.threads.HomeGuard::ensureOwned)
   }
 
   private val _all = MutableStateFlow<List<Workspace>?>(null)

@@ -53,6 +53,8 @@ class WorkspaceStore(
   private val clock: () -> Long = System::currentTimeMillis,
   /** Runs after a delete has checked the folder and before it removes anything: for a test to swap a folder in between. */
   private val beforeRemoval: () -> Unit = {},
+  /** Runs before every write and delete: throws when this process does not own the home. */
+  private val owned: () -> Unit = {},
 ) {
   private val lock = LOCK
   private val workspaces: Path = home.resolve("workspaces")
@@ -125,6 +127,7 @@ class WorkspaceStore(
   fun create(name: String): Workspace = synchronized(lock) {
     nameProblem(name, list().map { it.name })?.let { throw IllegalArgumentException(it) }
     check(!Files.isSymbolicLink(workspaces)) { "the workspaces folder is a link" }
+    owned()
     Files.createDirectories(workspaces)
     // Every name in the folder is taken, broken records too: their folders are not reused.
     val taken = HashSet(names()).apply { add(DEFAULT_ID) }
@@ -189,6 +192,7 @@ class WorkspaceStore(
     if (id == DEFAULT_ID) return false
     val folder = folderOf(home, id) ?: return false
     if (!ownFolder(folder) || read(folder.resolve(RECORD), id) !is Read.Ok) return false
+    owned()
     beforeRemoval()
     removeTree(id)
   }
@@ -295,6 +299,7 @@ class WorkspaceStore(
    * write there anyway.
    */
   private fun writeText(file: Path, text: String): Boolean {
+    owned()
     if (text.toByteArray(Charsets.UTF_8).size > RECORD_MAX) return false
     if (Files.isSymbolicLink(workspaces)) return false
     realHome()
