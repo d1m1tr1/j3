@@ -294,6 +294,7 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
   val scan = scanShell(command, home)
   if (!scan.followed) into.followed = false
   if (lowerAscii(command).contains(RULES_FILE)) into.namesRules = true
+  for (target in scan.targets) if (lowerAscii(target.text).contains(RULES_FILE) || (target.wild && mayNameRulesFile(target.text))) into.namesRules = true
   // A shell that takes no comments would run what stands after the mark: it is tried too, though whether it can be followed does not count.
   // A comment in a comment in a comment is not read: what it would run is not followed.
   if (depth >= NESTED_MAX && scan.comments.isNotEmpty()) into.followed = false

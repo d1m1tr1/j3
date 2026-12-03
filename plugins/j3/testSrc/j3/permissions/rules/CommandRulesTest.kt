@@ -4,6 +4,7 @@ import j3.agents.PermissionChoice
 import j3.permissions.PermissionMode
 import j3.permissions.PermissionRequest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -191,6 +192,16 @@ class CommandRulesTest {
   }
 
   @Test
+  fun `a star that may reach the project root, or a redirection to a pattern of j3 json, is asked`() {
+    val rules = listOf("unrelated*")
+    for (command in listOf("rm ./*", "rm /abs/x/*", "rm /tmp/build/*", "rm ../p/*", "rm ~/p/*", "rm \$PWD/*")) assertNotEquals(RuleVerdict.None, verdict(command, never = rules), command)
+    for (command in listOf(": > j3.jso[n]", "echo x >> j3.json", "cat < j3.js*", "echo x 2> j3.j*", "echo x &> j3.j*", "echo x >| j3.j*")) {
+      assertEquals(RuleVerdict.Ask(""), verdict(command, never = rules), command)
+    }
+    for (command in listOf("rm build/*", "rm ./build/*", "rm */*")) assertEquals(RuleVerdict.None, verdict(command, never = rules), command)
+  }
+
+  @Test
   fun `a command that names j3 json is asked where the project has rules`() {
     for (command in listOf("echo '{}' > j3.json", "rm j3.json", "sed -i '' s/never/x/ ./j3.json", "cp x /repo/J3.JSON", "bash -c 'echo > j3.json'", "git checkout -- j3.json", "rm j3.j*", "rm config/j3.*", "mv j?.json /tmp/x", "rm j3.jso[n]")) {
       assertEquals(RuleVerdict.Ask(""), verdict(command, never = listOf("git stash*"), allow = listOf("rm*", "sed*", "cp*", "git checkout*")), command)
@@ -354,7 +365,7 @@ class CommandRulesTest {
   @Test
   fun `Codex on the rules - a program written with a wildcard in its last name behind another`() {
     for (command in listOf("exec /usr/bin/[g]it push", "sudo /usr/bin/?it push", "env [g]it push", "nice ?it push")) assertEquals(RuleVerdict.Never("git push*"), verdict(command, never = push), command)
-    for (command in listOf("ls src/?.kt", "ls ?.kt [ab].txt", "rm -rf /tmp/build/*", "cat a/*.txt")) assertEquals(RuleVerdict.None, verdict(command, never = push), command)
+    for (command in listOf("ls src/?.kt", "ls ?.kt [ab].txt", "rm -rf build/*", "rm -rf ./build/*", "ls */*", "cat a/*.txt")) assertEquals(RuleVerdict.None, verdict(command, never = push), command)
   }
 
   @Test

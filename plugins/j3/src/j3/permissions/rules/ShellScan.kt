@@ -24,7 +24,7 @@ internal class ShellSegment(val words: List<ShellWord>)
  * [comments] are the texts after a `#` that starts a word, each to the end of its line: no part of the command to most
  * shells, and read apart, so that a quote in one opens nothing.
  */
-internal class ShellScan(val segments: List<ShellSegment>, val followed: Boolean, val comments: List<String> = emptyList())
+internal class ShellScan(val segments: List<ShellSegment>, val followed: Boolean, val comments: List<String> = emptyList(), val targets: List<ShellWord> = emptyList())
 
 private class Level(val close: Char, val substitution: Boolean) {
   val words = ArrayList<ShellWord>()
@@ -103,6 +103,7 @@ internal fun scanShell(command: String, home: String? = null): ShellScan {
   var homeLeft = COMMAND_MAX
   val segments = ArrayList<ShellSegment>()
   val comments = ArrayList<String>()
+  val targets = ArrayList<ShellWord>()
   var followed = true
   val levels = ArrayList<Level>()
   var level = Level(0.toChar(), false)
@@ -111,7 +112,10 @@ internal fun scanShell(command: String, home: String? = null): ShellScan {
   fun endWord() {
     if (!level.started) return
     val text = level.word.toString()
-    if (level.skipNext) level.skipNext = false
+    if (level.skipNext) {
+      level.skipNext = false
+      targets += ShellWord(text, level.spaced, level.wild)
+    }
     else level.words += ShellWord(text, level.spaced, level.wild)
     level.word.setLength(0)
     level.started = false
@@ -403,7 +407,7 @@ internal fun scanShell(command: String, home: String? = null): ShellScan {
     levels.removeAt(levels.size - 1)
     level = levels[levels.size - 1]
   }
-  return ShellScan(segments, followed, comments)
+  return ShellScan(segments, followed, comments, targets)
 }
 
 /** [pattern] with `*` for any run of characters, everything else literal, against all of [text]: in time in proportion to the two, for the patterns people write. */
@@ -479,9 +483,18 @@ internal fun mayMatch(pattern: String, text: String): Boolean {
 
 /**
  * Whether a word with wildcards ([ANY_RUN] and [ANY_ONE] stand for them) may name the rules file: its last path segment
- * is tried, in lower case. A segment of only a star behind a folder names the files of another folder: it does not count.
+ * is tried, in lower case. A last segment of only stars is skipped when the folder before it cannot be the project's
+ * own: after leading `./` parts it is a relative path that starts with a plain name or a pattern.
  */
 internal fun mayNameRulesFile(word: String): Boolean {
-  val last = word.lowercase(java.util.Locale.ROOT).substringAfterLast('/')
-  return (last.length < word.length && last.all { it == ANY_RUN }).not() && mayMatch("j3.json", last)
+  val lower = word.lowercase(java.util.Locale.ROOT)
+  val last = lower.substringAfterLast('/')
+  if (last.isNotEmpty() && last.all { it == ANY_RUN } && last.length < lower.length) {
+    var folder = lower.substring(0, lower.length - last.length)
+    while (folder.startsWith("./")) folder = folder.removePrefix("./").trimStart('/')
+    val first = folder.substringBefore('/')
+    val elsewhere = folder.isNotEmpty() && !folder.startsWith("/") && first != "." && first != ".." && !first.startsWith("~") && !first.startsWith("$") && !first.startsWith(SUBSTITUTED)
+    if (elsewhere) return false
+  }
+  return mayMatch("j3.json", last)
 }

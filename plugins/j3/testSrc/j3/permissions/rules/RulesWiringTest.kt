@@ -85,7 +85,7 @@ class RulesWiringTest {
 
   @Test
   fun `a pattern of the shell that can match j3 json names the rules file`() {
-    for (command in listOf("rm j3.j*", "rm j3.*", "mv j?.json /tmp/x", ": > j3.jso[n]", "rm *.json", "rm j3*", "rm config/j3.*", "rm src/*.json")) assertTrue(namesRulesFile(command), command)
-    for (command in listOf("rm j4.*", "ls src/*.kt", "cat notes.json", "echo [j3x")) assertFalse(namesRulesFile(command), command)
+    for (command in listOf("rm j3.j*", "rm j3.*", "mv j?.json /tmp/x", ": > j3.jso[n]", "rm *.json", "rm j3*", "rm config/j3.*", "rm src/*.json", "rm ./*", "rm /abs/x/*", "rm ../p/*", "rm ~/p/*", "rm \$PWD/*", "rm *")) assertTrue(namesRulesFile(command), command)
+    for (command in listOf("rm j4.*", "ls src/*.kt", "cat notes.json", "echo [j3x", "rm build/*", "rm ./build/*", "rm */*")) assertFalse(namesRulesFile(command), command)
   }
 }
