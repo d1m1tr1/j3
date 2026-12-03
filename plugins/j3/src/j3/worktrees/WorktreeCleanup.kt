@@ -407,7 +407,10 @@ class WorktreeCleaner(
       if (stopped.isDone) throw java.util.concurrent.CancellationException("The clean-up was stopped.")
       when {
         item.gone -> {
-          if (item.worktree.cause != CleanupCause.SETTLED) records.remove(item.worktree.path)
+          // A folder out of reach, as on a volume that is not mounted, is not a folder that is gone: git still lists it and its parent is missing too.
+          val parentThere = Path.of(item.worktree.path).let { it.parent != null && Files.isDirectory(it.parent) }
+          val dropped = parentThere || !manager.lists(item.worktree.repository, item.worktree.path)
+          if (item.worktree.cause != CleanupCause.SETTLED && dropped) records.remove(item.worktree.path)
           CleanupResult(item, false)
         }
         item.keep != null || (only != null && item.worktree.path !in only.map { recorded(it, ::realFolder) }) -> CleanupResult(item, false)

@@ -313,6 +313,21 @@ class WorktreeCleanupTest {
   }
 
   @Test
+  fun `a note whose folder is out of reach and still listed by git is kept`() = withFixture {
+    val reach = home.resolve("volume/x")
+    git(repo, "worktree", "add", "-q", "-b", "j3/volume", reach.toString())
+    records.add(LeftWorktree("v", "Volume", repo.toString(), reach.toString(), "j3/volume"))
+    Files.move(reach, home.resolve("moved"))
+    Files.delete(home.resolve("volume"))
+    cleaner.clean(both)
+    assertEquals(listOf(reach.toString()), records.list().map { it.path })
+    // The parent is there and the folder is not: the folder is gone.
+    Files.createDirectories(home.resolve("volume"))
+    cleaner.clean(both)
+    assertEquals(emptyList<LeftWorktree>(), records.list())
+  }
+
+  @Test
   fun `another worktree that was made where a deleted thread's worktree lay is not removed`() = withFixture {
     val thread = settledThread("Old one")
     store.update(thread.id) { it.copy(state = ThreadState.IDLE) }

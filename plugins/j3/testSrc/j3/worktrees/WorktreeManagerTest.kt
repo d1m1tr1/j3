@@ -392,6 +392,36 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `remove of a worktree whose folder is gone does not prune the others`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val first = manager.create(repo.toString(), "first")
+    val second = manager.create(repo.toString(), "second")
+    val away = Files.createDirectories(home.resolve("away"))
+    Files.move(Path.of(first.path), away.resolve("first"))
+    Files.move(Path.of(second.path), away.resolve("second"))
+    manager.remove(repo.toString(), first.path)
+    val listed = git(repo, "worktree", "list", "--porcelain")
+    assertFalse(listed.contains(first.path), listed)
+    assertTrue(listed.contains(second.path), listed)
+    assertTrue(git(repo, "branch", "--list", first.branch).contains(first.branch))
+  }
+
+  @Test
+  fun `when git refuses to remove a missing worktree only its own admin folder is deleted`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val first = manager.create(repo.toString(), "first")
+    val second = manager.create(repo.toString(), "second")
+    Files.move(Path.of(first.path), home.resolve("first-away"))
+    Files.move(Path.of(second.path), home.resolve("second-away"))
+    manager.beforeGit = { _, args -> if ("remove" in args) j3.git.GitRun(false, ByteArray(0), "fatal: refused") else null }
+    manager.remove(repo.toString(), first.path)
+    manager.beforeGit = null
+    val listed = git(repo, "worktree", "list", "--porcelain")
+    assertFalse(listed.contains(first.path), listed)
+    assertTrue(listed.contains(second.path), listed)
+  }
+
+  @Test
   fun `status of a folder that is gone`() = withRepo { home, repo ->
     val status = WorktreeManager(home.resolve("worktrees")).status(home.resolve("worktrees/postplan/nope").toString())
     assertEquals(WorktreeStatus(false, 0, 0), status)

@@ -438,7 +438,7 @@ class WorktreeManager(
   fun remove(repository: String, worktree: String, evenWithWork: Boolean = false) {
     val status = status(worktree)
     if (!status.exists) {
-      git(repository, "worktree", "prune")
+      forgetMissing(repository, worktree)
       return
     }
     if (!status.safeToRemove && !evenWithWork) {
@@ -450,6 +450,50 @@ class WorktreeManager(
     }
     val args = if (evenWithWork) arrayOf("worktree", "remove", "--force", worktree) else arrayOf("worktree", "remove", worktree)
     git(repository, *args).orThrow()
+  }
+
+  /** The folder at [worktree] as git may write it: as given, and with its parent as it really is. */
+  private fun namesOf(worktree: String): Set<String> {
+    val folder = Path.of(worktree).toAbsolutePath().normalize()
+    return setOfNotNull(folder.toString(), runCatching { folder.parent?.toRealPath()?.resolve(folder.fileName)?.toString() }.getOrNull())
+  }
+
+  /** Whether git lists a worktree at [worktree] in [repository]. True when git gives no answer: a look that failed never says gone. */
+  fun lists(repository: String, worktree: String): Boolean {
+    val listed = try { read(repository, "worktree", "list", "--porcelain", "-z") } catch (_: WorktreeException) { return true }
+    if (!listed.ok) return true
+    val mine = namesOf(worktree)
+    return worktreeEntries(listed.raw).any { it.path == null || it.path in mine }
+  }
+
+  /**
+   * Makes git forget the one worktree at [worktree], whose folder is missing. `git worktree remove --force` is tried
+   * first. When git refuses, only that worktree's own folder under `worktrees` in the common git folder is deleted,
+   * and only when its `gitdir` file names the missing path. `git worktree prune` is never run: it would also drop a
+   * worktree whose folder is only out of reach.
+   */
+  private fun forgetMissing(repository: String, worktree: String) {
+    if (git(repository, "worktree", "remove", "--force", worktree).ok) return
+    val listed = read(repository, "worktree", "list", "--porcelain", "-z")
+    if (!listed.ok) throw WorktreeException("git could not list the worktrees of $repository, so $worktree was not forgotten.")
+    val mine = namesOf(worktree)
+    if (worktreeEntries(listed.raw).none { it.path in mine }) return
+    val common = read(repository, "rev-parse", "--git-common-dir").takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
+                 ?: throw WorktreeException("git could not say where the worktrees of $repository are kept.")
+    val admin = Path.of(repository).resolve(common).resolve("worktrees")
+    val own = try {
+      Files.newDirectoryStream(admin).use { folders ->
+        folders.firstOrNull { entry ->
+          val named = try { Files.readString(entry.resolve("gitdir")).trim() } catch (_: IOException) { return@firstOrNull false }
+          named in mine.map { "$it/.git" }
+        }
+      }
+    }
+    catch (_: IOException) {
+      null
+    }
+    if (own == null || own.parent != admin) throw WorktreeException("git would not forget $worktree, and its own folder was not found.")
+    own.toFile().deleteRecursively()
   }
 
   /** [output] is what git printed as its answer, and [raw] the bytes of it, for a NUL-separated answer; warnings and errors are kept apart in [errors] so they are never parsed as data. */
