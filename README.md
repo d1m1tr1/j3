@@ -92,6 +92,7 @@ j3 talks to agents through the [Agent Client Protocol](https://agentclientprotoc
   - The welcome page, Settings › Agents and the agent picker look for the agents on your disk, and ask each CLI for its `--version` and `--help` only.
   - j3 starts an agent's program to check its sign-in only when you press Try again or Check Again for it, and after you sign in or update it. It downloads nothing and sends no prompt.
   - j3 asks your own `codex` for your limits when you open the usage popup, and every five minutes while a Codex thread is working.
+- **Your shell profile runs once at start.** j3 starts your own login shell one time to read your `PATH`, so that it finds your tools. What your profile does then is yours.
 - **Your data stays on your machine, in `~/.j3`:** threads, settings, workspaces and worktrees. Worktrees go to another folder if you set one in Settings › Worktrees.
 
 ## Build

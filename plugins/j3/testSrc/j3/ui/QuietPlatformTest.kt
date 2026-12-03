@@ -38,13 +38,22 @@ class QuietPlatformTest {
     assertFalse(staysRegistered("com.intellij.postStartupActivity", "com.intellij.jarRepository.RepositoryLibrarySynchronizer"))
     // The GitHub plugin's question to the server of each saved Enterprise account, as a project opens.
     assertFalse(staysRegistered("com.intellij.backgroundPostStartupActivity", "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer"))
-    // The built-in server's upload of the logs, and its install of a plugin from a web page.
-    assertFalse(staysRegistered("com.intellij.httpRequestHandler", "org.jetbrains.ide.UploadLogsService"))
-    assertFalse(staysRegistered("com.intellij.httpRequestHandler", "org.jetbrains.ide.InstallPluginService"))
-    // Git's own helpers answer on the same server: they stay.
-    assertTrue(staysRegistered("com.intellij.httpRequestHandler", "git4idea.commands.GitAskPassExternalProcessRest"))
-    assertTrue(staysRegistered("com.intellij.httpRequestHandler", "git4idea.rebase.GitRebaseEditorExternalProcessRest"))
-    assertTrue(staysRegistered("com.intellij.httpRequestHandler", "com.intellij.externalProcessAuthHelper.NativeSshExternalProcessRest"))
+    // The built-in server answers git's own helpers and nothing else: every other answer is taken out, whoever adds it.
+    val server = "com.intellij.httpRequestHandler"
+    assertEquals(
+      setOf("git4idea.commands.GitAskPassExternalProcessRest", "git4idea.rebase.GitRebaseEditorExternalProcessRest", "com.intellij.externalProcessAuthHelper.NativeSshExternalProcessRest"),
+      KEPT_ENDPOINTS,
+    )
+    for (kept in KEPT_ENDPOINTS) assertTrue(staysRegistered(server, kept), kept)
+    for (gone in listOf(
+      "org.jetbrains.ide.UploadLogsService", "org.jetbrains.ide.InstallPluginService", "org.jetbrains.ide.AboutHttpService", "org.jetbrains.ide.StartUpMeasurementService",
+      "org.jetbrains.ide.ToolboxRestService", "org.jetbrains.builtInWebServer.liveReload.WebServerPageConnectionService\$WebServerPageRequestHandler",
+      "org.jetbrains.plugins.gitlab.authentication.GitLabOAuthService\$GitLabOAuthCallbackHandler", "org.jetbrains.plugins.github.authentication.GHOAuthCallbackHandler",
+      "org.jetbrains.builtInWebServer.BuiltInWebServer", "any.plugin.NewEndpoint",
+    )) assertFalse(staysRegistered(server, gone), gone)
+    // The helpers are still declared under those names where this test runs with their descriptors.
+    descriptor("intellij.platform.externalProcessAuthHelper.xml")?.let { assertTrue("com.intellij.externalProcessAuthHelper.NativeSshExternalProcessRest" in it) }
+    descriptor("intellij.vcs.git.backend.xml")?.let { git -> for (kept in KEPT_ENDPOINTS.filter { it.startsWith("git4idea.") }) assertTrue(kept in git, kept) }
     assertTrue(staysRegistered("com.intellij.postStartupActivity", "j3.J3Startup"))
     // Every survey and every recorder of statistics, whoever brings it.
     assertFalse(staysRegistered("com.intellij.feedback.idleFeedbackSurvey", "com.intellij.platform.feedback.csat.CsatFeedbackSurvey"))
@@ -61,8 +70,6 @@ class QuietPlatformTest {
       "com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkUpdaterStartup" to "intellij.platform.lang.impl.backend.xml",
       "com.intellij.jarRepository.RepositoryLibrarySynchronizer" to "META-INF/JavaPlugin.xml",
       "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer" to "intellij.vcs.github.xml",
-      "org.jetbrains.ide.UploadLogsService" to "intellij.platform.builtInServer.impl.xml",
-      "org.jetbrains.ide.InstallPluginService" to "intellij.platform.builtInServer.impl.xml",
     )
     assertEquals(QUIET_EXTENSIONS.values.flatten().toSet(), where.keys)
     var asked = 0
@@ -71,7 +78,7 @@ class QuietPlatformTest {
       asked++
       assertTrue(name in text, "$name is not in $file any more: what j3 takes out has another name now")
     }
-    assertTrue(asked >= 2, "the built-in server's descriptor is on this test's path")
+    assertTrue(asked >= 1, "the platform's own descriptor is on this test's path")
   }
 
   @Test

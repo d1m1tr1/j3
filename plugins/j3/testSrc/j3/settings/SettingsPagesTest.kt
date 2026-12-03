@@ -208,6 +208,22 @@ class SettingsPagesTest {
   }
 
   @Test
+  fun `part 20 - a row of an agent that was only looked at says so in plain words, and the ways to check and to sign in are there`() {
+    val looked = AgentCheck.Known(AgentState(true, null, null, "sign-in not checked"))
+    val codex = j3.agents.AGENT_CATALOG.first { it.id == "codex" }
+    val row = catalogPageRow(codex, "Codex", looked, CliInfo("/opt/bin/codex", "2.1.4", located = false), emptySet())
+    assertEquals("Ready · 2.1.4 · sign-in not checked", row.words)
+    assertEquals(j3.agents.RowTone.GOOD, row.tone)
+    // Configure has Check Again, which asks the program itself, and the sign-in in a terminal.
+    assertEquals(listOf(AgentButton.CONFIGURE), row.actions.map { it.button })
+    // The welcome page offers the sign-in for an agent that did not say it is signed in, and its use.
+    assertEquals(listOf(j3.welcome.WelcomeAction.SIGN_IN, j3.welcome.WelcomeAction.USE), j3.welcome.welcomeActions("codex", looked))
+    assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.READY, "Found · sign-in not checked"), welcomeAgentRow("codex", "Codex", looked))
+    // A picker claims nothing of a sign-in that was not checked.
+    assertNull(j3.ui.chat.signInText(looked))
+  }
+
+  @Test
   fun `part 20 - a check fetches nothing - an agent is being checked or is known, and a found agent whose adapter comes later says so`() {
     val later = AgentCheck.Known(AgentState(true, null, null, j3.agents.CODEX_ADAPTER_LATER))
     assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.READY, "Found · its adapter is fetched when the first thread starts"), welcomeAgentRow("codex", "Codex", later))

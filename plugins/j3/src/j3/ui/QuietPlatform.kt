@@ -33,10 +33,9 @@ val QUIET_REGISTRY: Map<String, String> = linkedMapOf(
 
 /**
  * What j3 takes out of the platform by name, per extension point: the two activities behind the keys above, should
- * a key be set back; the download of a project's Maven libraries as it opens, which j3 never builds with; and two
- * answers of the built-in server, which a page of JetBrains in the user's browser could ask for: the upload of the
- * app's logs, and the install of a plugin. The server itself stays: git's helpers for a password and for a rebase
- * answer on it.
+ * a key be set back; the GitHub plugin's question to the servers of saved accounts; and the download of a project's
+ * Maven libraries as it opens, which j3 never builds with. The built-in server has a list of what stays instead
+ * ([KEPT_ENDPOINTS]).
  */
 val QUIET_EXTENSIONS: Map<String, Set<String>> = mapOf(
   "com.intellij.backgroundPostStartupActivity" to setOf(
@@ -46,7 +45,6 @@ val QUIET_EXTENSIONS: Map<String, Set<String>> = mapOf(
     "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer",
   ),
   "com.intellij.postStartupActivity" to setOf("com.intellij.jarRepository.RepositoryLibrarySynchronizer"),
-  "com.intellij.httpRequestHandler" to setOf("org.jetbrains.ide.UploadLogsService", "org.jetbrains.ide.InstallPluginService"),
 )
 
 /**
@@ -57,7 +55,23 @@ val QUIET_EXTENSIONS: Map<String, Set<String>> = mapOf(
 val QUIET_POINTS: Set<String> = setOf("com.intellij.feedback.idleFeedbackSurvey", "com.intellij.statistic.eventLog.eventLoggerProvider")
 
 /** Whether the extension [implementation] of [point] stays in j3 ([QUIET_EXTENSIONS], [QUIET_POINTS]). */
-fun staysRegistered(point: String, implementation: String): Boolean = point !in QUIET_POINTS && implementation !in QUIET_EXTENSIONS[point].orEmpty()
+private const val SERVER_POINT = "com.intellij.httpRequestHandler"
+
+/**
+ * What still answers on the platform's built-in server (127.0.0.1 only): git's own helpers, which a git that j3 or
+ * the user started calls back for a password, for the text of a rebase and for an SSH question. Each call names a
+ * handler by a random id made for that one git command, and is refused without it. Every other answer is taken
+ * out, whoever adds it: the page of the app's name and build, the start-up measurements, Toolbox, live reload, the
+ * serving of a project's files, the sign-in callbacks of the GitHub and GitLab plugins (j3 signs in through `gh`),
+ * the upload of the logs and the install of a plugin.
+ */
+val KEPT_ENDPOINTS: Set<String> = setOf(
+  "git4idea.commands.GitAskPassExternalProcessRest", "git4idea.rebase.GitRebaseEditorExternalProcessRest",
+  "com.intellij.externalProcessAuthHelper.NativeSshExternalProcessRest",
+)
+
+fun staysRegistered(point: String, implementation: String): Boolean =
+  if (point == SERVER_POINT) implementation in KEPT_ENDPOINTS else point !in QUIET_POINTS && implementation !in QUIET_EXTENSIONS[point].orEmpty()
 
 /** What [NoNetworkAtStart] took out in this run, by name. For a dev command. */
 @Volatile internal var quietTaken: Set<String> = emptySet()
@@ -70,7 +84,7 @@ internal class NoNetworkAtStart : com.intellij.ide.ApplicationInitializedListene
   override suspend fun execute() {
     val area = ApplicationManager.getApplication().extensionArea
     val taken = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    for (point in QUIET_EXTENSIONS.keys + QUIET_POINTS) {
+    for (point in QUIET_EXTENSIONS.keys + QUIET_POINTS + SERVER_POINT) {
       try {
         if (!area.hasExtensionPoint(point)) continue
         area.getExtensionPoint<Any>(point).unregisterExtensions({ name, _ -> staysRegistered(point, name).also { stays -> if (!stays) taken += name } }, false)
@@ -234,15 +248,15 @@ internal class BackgroundFetchFollow(scope: CoroutineScope) {
 internal fun quietNotes(project: Project): List<String> {
   val wrong = QUIET_REGISTRY.filter { (key, value) -> runCatching { com.intellij.openapi.util.registry.Registry.stringValue(key) }.getOrNull() != value }.keys
   val area = ApplicationManager.getApplication().extensionArea
-  val left = (QUIET_EXTENSIONS.keys + QUIET_POINTS).filter { area.hasExtensionPoint(it) }.flatMap { point ->
+  val left = (QUIET_EXTENSIONS.keys + QUIET_POINTS + SERVER_POINT).filter { area.hasExtensionPoint(it) }.flatMap { point ->
     val names = ArrayList<String>()
     // Asked without making an extension: the names only.
     (area.getExtensionPoint<Any>(point) as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>).sortedAdapters.forEach { names += it.assignableToClassName }
     names.filter { !staysRegistered(point, it) }
   }
   val missing = QUIET_EXTENSIONS.values.flatten().filter { it !in quietTaken }.map { it.substringAfterLast('.') }
-  val server = if (!area.hasExtensionPoint("com.intellij.httpRequestHandler")) emptyList()
-  else (area.getExtensionPoint<Any>("com.intellij.httpRequestHandler") as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>).sortedAdapters.map { it.assignableToClassName.substringAfterLast('.') }
+  val server = if (!area.hasExtensionPoint(SERVER_POINT)) emptyList()
+  else (area.getExtensionPoint<Any>(SERVER_POINT) as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>).sortedAdapters.map { it.assignableToClassName.substringAfterLast('.') }
   val python = com.intellij.openapi.application.PathManager.getSystemDir().resolve("python_packages").resolve("packages_v3.txt")
   val started = ApplicationManager.getApplication().startTime
   val pythonWritten = runCatching { java.nio.file.Files.getLastModifiedTime(python).toMillis() >= started }.getOrDefault(false)
