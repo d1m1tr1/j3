@@ -396,6 +396,23 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a pull state this version does not know hides neither the thread nor its file`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000004"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    val record = """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2,"branch":"b","pullAsked":true,"pull":{"number":4,"state":"DRAFTED","draft":false,"url":"u","readAt":1}}"""
+    Files.writeString(dir.resolve("thread.json"), record)
+    val store = ThreadStore()
+    val loaded = store.get(id)!!
+    assertEquals(id, store.list().single().id)
+    assertEquals(emptyList<String>(), store.notLoaded)
+    assertNull(loaded.pull)
+    assertFalse(loaded.pullAsked)
+    assertNull(j3.pulls.pullChip(loaded.pull, loaded.pullAsked, loaded.branch))
+    assertEquals(record, Files.readString(dir.resolve("thread.json")))
+  }
+
+  @Test
   fun `a thread file that is empty is named among the not loaded`() = withTempHome { home ->
     val id = "00000000-0000-4000-8000-000000000003"
     val dir = home.resolve("threads").resolve(id)
@@ -1022,8 +1039,8 @@ class ThreadStoreTest {
   @Test
   fun `the notice about threads that were not loaded counts them, and there is none without any`() {
     assertNull(notLoadedNotice(0, java.nio.file.Path.of("/h/threads")))
-    assertEquals("1 thread was not loaded: its record does not match its folder. It is kept in /h/threads.", notLoadedNotice(1, java.nio.file.Path.of("/h/threads")))
-    assertEquals("3 threads were not loaded: their records do not match their folders. They are kept in /h/threads.", notLoadedNotice(3, java.nio.file.Path.of("/h/threads")))
+    assertEquals("1 thread was not loaded: its record cannot be used. It is kept in /h/threads.", notLoadedNotice(1, java.nio.file.Path.of("/h/threads")))
+    assertEquals("3 threads were not loaded: their records cannot be used. They are kept in /h/threads.", notLoadedNotice(3, java.nio.file.Path.of("/h/threads")))
   }
 
   @Test

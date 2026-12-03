@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -910,6 +911,21 @@ open class ThreadStore(
   }
 
   /**
+   * The thread of [text]. A pull request whose state this version does not know is taken as not read: its cached
+   * data is dropped in memory, and [J3Thread.pullAsked] with it, so that no "no PR" shows. The file is not changed.
+   */
+  private fun decode(text: String): J3Thread {
+    try {
+      return json.decodeFromString(J3Thread.serializer(), text)
+    }
+    catch (e: kotlinx.serialization.SerializationException) {
+      val record = json.parseToJsonElement(text) as? JsonObject ?: throw e
+      if ("pull" !in record) throw e
+      return json.decodeFromJsonElement(J3Thread.serializer(), JsonObject(record - "pull" - "pullAsked"))
+    }
+  }
+
+  /**
    * The thread whose folder is named [name]. A thread's id is the name of its folder, and both are an id that
    * [create] makes. A record that says otherwise is not that thread: its id would lead every later write and the
    * deletion to another place.
@@ -918,7 +934,7 @@ open class ThreadStore(
     val file = root.resolve(name).resolve(THREAD)
     if (!file.exists()) return null
     val thread = try {
-      json.decodeFromString(J3Thread.serializer(), file.readText())
+      decode(file.readText())
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)
@@ -984,8 +1000,8 @@ open class ThreadStore(
 /** What the user is told about [count] threads in [folder] that were not loaded; null when there is none. */
 internal fun notLoadedNotice(count: Int, folder: Path): String? = when (count) {
   0 -> null
-  1 -> "1 thread was not loaded: its record does not match its folder. It is kept in $folder."
-  else -> "$count threads were not loaded: their records do not match their folders. They are kept in $folder."
+  1 -> "1 thread was not loaded: its record cannot be used. It is kept in $folder."
+  else -> "$count threads were not loaded: their records cannot be used. They are kept in $folder."
 }
 
 @OptIn(ExperimentalPathApi::class)
