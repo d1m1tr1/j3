@@ -52,4 +52,39 @@ class ThreadSessionPickTest {
       assertEquals(listOf("model m2", "effort high", "prompt"), told.toList())
     }
   }
+
+  private fun refusing(told: MutableList<String>) = AgentDefinition("fake", "Fake") {
+    object : AgentConnection {
+      override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+        SessionInfo("s", listOf(ModelChoice("m1", "One"), ModelChoice("m2", "Two")), "m1", listOf(ModelChoice("low", "Low"), ModelChoice("high", "High")), "low")
+      override fun prompt(text: String) = flow { told += "prompt"; emit(AgentEvent.TurnEnded("end_turn")) }
+      override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+      override suspend fun selectModel(modelId: String) = throw IllegalStateException("no model")
+      override suspend fun selectEffort(effortId: String) = throw IllegalStateException("no effort")
+      override suspend fun selectMode(modeId: String) = true
+      override suspend fun cancel() {}
+      override fun close() {}
+    }
+  }
+
+  @Test
+  fun `a model the agent refuses does not fail the start`() = withTempHome {
+    agentTest { background ->
+      val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val store = ThreadStore()
+      val id = store.create("/tmp", "fake", null, "New thread").id
+      store.update(id) { it.copy(modelId = "m2", effortId = "high") }
+      val session = ThreadSession(id, store, refusing(told), background)
+      session.send("hello")
+      assertEquals(listOf("prompt"), told.toList())
+      assertEquals("m1" to "low", store.get(id)!!.let { it.modelId to it.effortId })
+      assertEquals(
+        listOf("Fake did not take the model Two. It runs One.", "Fake did not take the effort High. It runs Low."),
+        store.transcript(id).filterIsInstance<j3.threads.TranscriptItem.Notice>().map { it.text },
+      )
+      // A pick made later is kept only when the agent takes it.
+      session.selectModel("m2")
+      assertEquals("m1", store.get(id)!!.modelId)
+    }
+  }
 }

@@ -2470,9 +2470,29 @@ class ThreadSession(
     // A pick made for the agent the thread had before ([forAgent]) is not the pick of the agent it has now.
     // One at a time with the start of the agent, which tells it what was picked before: the last pick is the last told.
     pickOrder.withLock {
-      var taken = false
-      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId).also { taken = true } }
-      if (taken) connection?.selectModel(modelId)
+      if (forAgent != null && store.get(threadId)?.agentId != forAgent) return
+      // Stored only after the agent took it: the thread shows the model that runs.
+      val live = connection
+      if (live != null && !takes("model", modelId, _models.value, store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
+      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId) }
+    }
+  }
+
+  /**
+   * Runs [tell], which gives the agent a model or an effort ([what]), and says whether the agent took it. A refusal
+   * is a notice, not a failure: it names the choice and what the agent runs instead, [runs] by id.
+   */
+  private suspend fun takes(what: String, wanted: String, choices: List<ModelChoice>, runs: String?, tell: suspend () -> Unit): Boolean {
+    try {
+      tell()
+      return true
+    }
+    catch (e: Throwable) {
+      rethrowControlFlowException(e)
+      fun named(id: String) = choices.firstOrNull { it.id == id }?.label ?: id
+      val text = "${agent.name} did not take the $what ${named(wanted)}." + (runs?.let { " It runs ${named(it)}." } ?: "")
+      store.append(threadId, TranscriptItem.Notice("$what-refused-${System.nanoTime()}", text, isError = false))
+      return false
     }
   }
 
@@ -2482,9 +2502,10 @@ class ThreadSession(
   /** Remembers the reasoning effort on the thread and, if the agent is already running, switches it now. */
   suspend fun selectEffort(effortId: String, forAgent: String? = null) {
     pickOrder.withLock {
-      var taken = false
-      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId).also { taken = true } }
-      if (taken) connection?.selectEffort(effortId)
+      if (forAgent != null && store.get(threadId)?.agentId != forAgent) return
+      val live = connection
+      if (live != null && !takes("effort", effortId, _efforts.value, store.get(threadId)?.effortId) { live.selectEffort(effortId) }) return
+      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId) }
     }
   }
 
@@ -3009,12 +3030,17 @@ class ThreadSession(
         j3.agents.customModeIds(info.modeIds), info.modeNames, info.currentModeId?.takeIf { info.modeIds.isNotEmpty() },
       )
       val wanted = thread.modelId
-      if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
-      val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId
+      // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
+      val model =
+        if (wanted == null || info.models.none { it.id == wanted }) info.currentModelId
+        else if (wanted == info.currentModelId || takes("model", wanted, info.models, info.currentModelId) { fresh.selectModel(wanted) }) wanted
+        else info.currentModelId
       _efforts.value = info.efforts
       val wantedEffort = thread.effortId?.takeIf { id -> info.efforts.any { it.id == id } }
-      if (wantedEffort != null && wantedEffort != info.currentEffortId) fresh.selectEffort(wantedEffort)
-      val effort = wantedEffort ?: info.currentEffortId
+      val effort =
+        if (wantedEffort == null) info.currentEffortId
+        else if (wantedEffort == info.currentEffortId || takes("effort", wantedEffort, info.efforts, info.currentEffortId) { fresh.selectEffort(wantedEffort) }) wantedEffort
+        else info.currentEffortId
       // A model or an effort picked while the agent started is kept: it is newer than what the start read.
       store.update(threadId) {
         it.copy(sessionId = info.sessionId, modelId = if (it.modelId == thread.modelId) model else it.modelId, effortId = if (it.effortId == thread.effortId) effort else it.effortId)
@@ -3038,13 +3064,15 @@ class ThreadSession(
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId
         if (pickedModel != model) {
-          if (pickedModel != null && info.models.any { it.id == pickedModel }) fresh.selectModel(pickedModel)
-          else store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model) else it }
+          if (pickedModel == null || info.models.none { it.id == pickedModel } || !takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
+            store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model) else it }
+          }
         }
         val pickedEffort = now.effortId
         if (pickedEffort != effort) {
-          if (pickedEffort != null && info.efforts.any { it.id == pickedEffort }) fresh.selectEffort(pickedEffort)
-          else store.update(threadId) { if (it.effortId == pickedEffort) it.copy(effortId = effort) else it }
+          if (pickedEffort == null || info.efforts.none { it.id == pickedEffort } || !takes("effort", pickedEffort, info.efforts, effort) { fresh.selectEffort(pickedEffort) }) {
+            store.update(threadId) { if (it.effortId == pickedEffort) it.copy(effortId = effort) else it }
+          }
         }
       }
       }
