@@ -123,6 +123,8 @@ open class ThreadStore(
           state = ThreadState.IDLE, turnStartedAt = null, question = false, waitingOn = null,
           // Not "done": whatever the agent was doing was cut off.
           outcome = TurnOutcome.FAILED, problem = "j3 was closed while this turn was running.",
+          // The turn ended at the last moment the thread was touched: the failure needs the user, who has not read it.
+          finishedAt = maxOf(thread.finishedAt ?: 0, thread.updatedAt),
         ) else thread
         // Marked unread while it was in front, and the app closed before its tab was left: no thread is in front
         // when a store starts, so it is unread now.
@@ -211,9 +213,25 @@ open class ThreadStore(
 
   /**
    * Items in the order they first appeared, each in its latest version. Lines that cannot be read are skipped.
-   * Takes the lock and reads the file only for a transcript that is not in memory yet.
+   * Reads the file, without the lock, only for a transcript that is not in memory yet.
    */
-  open fun transcript(id: String): List<TranscriptItem> = shown[id] ?: synchronized(lock) { loaded(id).values.toList() }
+  open fun transcript(id: String): List<TranscriptItem> {
+    shown[id]?.let { return it }
+    // Read outside the lock: the first read of a long transcript must not hold up every other thread of the store.
+    beforeFirstRead(id)
+    val read = readTranscript(id)
+    return synchronized(lock) {
+      // Loaded or changed in the meantime: what the store holds is newer than the file that was read.
+      transcripts[id]?.let { return@synchronized it.values.toList() }
+      if (id !in threads) return@synchronized emptyList()
+      if (read.undecoded.isNotEmpty()) undecoded[id] = read.undecoded
+      transcripts[id] = read.items
+      read.items.values.toList().also { shown[id] = it }
+    }
+  }
+
+  /** Called by [transcript] before it reads a file that is not in memory, outside the lock. A place for a test to hold a read. */
+  protected open fun beforeFirstRead(id: String) {}
 
   /** The transcript of [id] as it is in memory, the very list; null for one that is only on the disk. Another list means it changed. */
   fun transcriptInMemory(id: String): List<TranscriptItem>? = shown[id]

@@ -31,6 +31,14 @@ internal class J3Startup : ProjectActivity {
         com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("j3.threads")
           .createNotification(it, com.intellij.notification.NotificationType.WARNING).notify(project)
       }
+      // A settings file that was set aside or blocked: the user is told once.
+      j3.settings.J3SettingsService.getInstance().let { service ->
+        service.loadedValues()
+        service.notice?.let {
+          com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("j3.threads")
+            .createNotification(it, com.intellij.notification.NotificationType.WARNING).notify(project)
+        }
+      }
       // What a snapshot that was cut off by the last end of the app left behind. Off the UI thread: it reads a folder.
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         try { j3.checkpoints.Checkpoints.sweepLeftovers() } catch (e: Exception) { LOG.warn("j3: leftovers of snapshots were not removed", e) }

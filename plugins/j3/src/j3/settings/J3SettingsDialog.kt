@@ -100,7 +100,11 @@ internal class J3SettingsDialog(private val project: Project?, private val first
   private val query = mutableStateOf("")
   private val dirty = mutableStateOf(false)
   private val problem = mutableStateOf<String?>(null)
-  private val watch = javax.swing.Timer(300) { dirty.value = modified() }
+  private val notSaved = mutableStateOf<String?>(null)
+  private val watch = javax.swing.Timer(300) {
+    dirty.value = modified()
+    notSaved.value = J3SettingsService.getInstance().takeIf { it.lastSaveFailed }?.let { "Not saved: ${it.lastSaveReason}" }
+  }
 
   init {
     title = "Settings"
@@ -225,7 +229,7 @@ internal class J3SettingsDialog(private val project: Project?, private val first
       add(JPanel(BorderLayout()).apply { isOpaque = false; border = JBUI.Borders.emptyLeft(-10); add(head, BorderLayout.CENTER) }, BorderLayout.NORTH)
       add(cards, BorderLayout.CENTER)
     }
-    val foot = j3.ui.j3ComposePanel { SettingsFoot(dirty, problem, cancel = { doCancelAction() }, apply = { applyAll() }, ok = { doOKAction() }) }
+    val foot = j3.ui.j3ComposePanel { SettingsFoot(dirty, problem, notSaved, cancel = { doCancelAction() }, apply = { applyAll() }, ok = { doOKAction() }) }
     foot.preferredSize = Dimension(0, JBUI.scale(47))
     return JPanel(BorderLayout()).apply {
       border = com.intellij.ui.RoundedLineBorder(j3.ui.J3Colors.strongLine, JBUI.scale(12), 1)
@@ -334,12 +338,12 @@ private fun FootButton(words: String, accent: Boolean = false, enabled: Boolean 
 
 /** The footer: whose settings these are, then Cancel, Apply and OK. Apply is off while nothing is changed. */
 @Composable
-private fun SettingsFoot(dirty: MutableState<Boolean>, problem: MutableState<String?>, cancel: () -> Unit, apply: () -> Unit, ok: () -> Unit) {
+private fun SettingsFoot(dirty: MutableState<Boolean>, problem: MutableState<String?>, notSaved: MutableState<String?>, cancel: () -> Unit, apply: () -> Unit, ok: () -> Unit) {
   val dim = shadeColor(J3Palette.dim)
   Column(Modifier.fillMaxSize().background(shadeColor(J3Palette.panel))) {
     Box(Modifier.fillMaxWidth().size(10_000.dp, 1.dp).background(shadeColor(SOFT_LINE)))
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      val said = problem.value
+      val said = problem.value ?: notSaved.value
       if (said != null) Text(said, color = shadeColor(J3Palette.red), fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f))
       else Row(Modifier.weight(1f)) {
         Text(SETTINGS_FOOT[0], color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)

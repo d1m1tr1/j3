@@ -34,6 +34,15 @@ class J3SettingsService(private val scope: CoroutineScope) {
 
   val values: StateFlow<SettingsValues> get() = settings.values
 
+  /** What the user is told once at start about a settings file that was set aside or blocked; null when the file was fine. See [BackgroundSettings.notice]. */
+  val notice: String? get() = settings.notice
+
+  /** True from a failed write of the settings file until a write succeeds. */
+  val lastSaveFailed: Boolean get() = settings.lastSaveFailed
+
+  /** Why the last write failed, while [lastSaveFailed] is true. */
+  val lastSaveReason: String? get() = settings.lastSaveReason
+
   suspend fun loaded(): NotifySettings = settings.loaded()
 
   /** The settings once the file was read. */
@@ -76,9 +85,29 @@ class BackgroundSettings(
   /** One telling at a time, so the last one told is the newest. */
   private val telling = Any()
 
+  /** What the user is told once at start about a settings file that could not be read; null when it was read. Set when the file was read. */
+  @Volatile
+  var notice: String? = null
+    private set
+
+  /** True from a write of the settings file that failed until a write that succeeds. */
+  @Volatile
+  var lastSaveFailed = false
+    private set
+
+  /** Why the last write failed, while [lastSaveFailed] is true. */
+  @Volatile
+  var lastSaveReason: String? = null
+    private set
+
   private val loading = onDisk("read") {
     beforeLoad()
     settings.load()
+    notice = when {
+      settings.keptAside -> "Your settings could not be read. j3 kept them as settings.json.bad and started with the defaults."
+      settings.isBlocked -> "Your settings could not be read, and j3 could not move them aside. It uses the defaults and writes no settings in this run."
+      else -> null
+    }
     tell()
   }
 
@@ -112,11 +141,27 @@ class BackgroundSettings(
       val before = settings.values.value
       try {
         settings.save()
+        if (settings.isBlocked) failedToSave("the settings file could not be read and was not moved aside") else savedWell()
+      }
+      catch (e: Exception) {
+        com.intellij.diagnostic.rethrowControlFlowException(e)
+        failedToSave(e.localizedMessage ?: e.javaClass.simpleName)
+        throw e
       }
       finally {
         if (settings.values.value != before) tell()
       }
     }
+  }
+
+  private fun failedToSave(reason: String) {
+    lastSaveReason = reason
+    lastSaveFailed = true
+  }
+
+  private fun savedWell() {
+    lastSaveFailed = false
+    lastSaveReason = null
   }
 
   @Volatile

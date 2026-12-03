@@ -151,6 +151,14 @@ class J3Settings(
   @Volatile
   private var blocked = false
 
+  /** The file could not be read and was moved aside: the defaults are in use. */
+  @Volatile
+  var keptAside = false
+    private set
+
+  /** The file could not be read and could not be moved aside: nothing is written in this run. */
+  val isBlocked: Boolean get() = blocked
+
   /** The file as it was last read or written here, with the fields this version does not know. Used under [DISK]. */
   private var read: JsonObject? = null
 
@@ -255,6 +263,7 @@ class J3Settings(
     if (loaded != null) return loaded
     try {
       keepAside(file)
+      keptAside = true
       notice("${file.fileName} $why. The defaults are used, and the file is kept beside it as ${file.fileName}.bad.")
     }
     catch (_: Exception) {

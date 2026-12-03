@@ -1261,4 +1261,61 @@ class ThreadStoreTest {
     assertEquals(null, ThreadStore().get(id)!!.label)
     store.setLabel("gone", "Red")
   }
+
+  @Test
+  fun `a turn cut off by a crash needs the user`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000021"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"WORKING","sessionId":null,"createdAt":1,"updatedAt":2}""")
+    val thread = ThreadStore().get(id)!!
+    assertEquals(2L, thread.finishedAt)
+    assertEquals(listOf(id), j3.attention.needsYou(listOf(thread), null as String?).map { it.id })
+  }
+
+  @Test
+  fun `a thread that was not cut off keeps its end`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000022"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2,"finishedAt":1}""")
+    assertEquals(1L, ThreadStore().get(id)!!.finishedAt)
+  }
+
+  @Test
+  fun `a transcript read for the first time does not hold the store's lock`() = withTempHome {
+    val first = ThreadStore()
+    val reading = first.create("/repo", "replay", null, "Reading").id
+    val other = first.create("/repo", "replay", null, "Other").id
+    first.append(reading, TranscriptItem.UserMessage("u1", "hello"))
+    first.flush(reading)
+    val inRead = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val store = object : ThreadStore() {
+      override fun beforeFirstRead(id: String) {
+        if (id != reading) return
+        inRead.countDown()
+        release.await()
+      }
+    }
+    val result = java.util.concurrent.CompletableFuture<List<String>>()
+    val reader = Thread { result.complete(store.transcript(reading).map { it.key }) }
+    reader.start()
+    try {
+      assertTrue(inRead.await(10, java.util.concurrent.TimeUnit.SECONDS))
+      val appended = java.util.concurrent.CompletableFuture<Unit>()
+      Thread { store.append(other, TranscriptItem.UserMessage("o1", "meanwhile")); appended.complete(Unit) }.start()
+      appended.get(10, java.util.concurrent.TimeUnit.SECONDS)
+      // An append to the thread that is being read wins over the file that was read before it.
+      store.append(reading, TranscriptItem.UserMessage("u2", "later"))
+    }
+    finally {
+      release.countDown()
+    }
+    assertEquals(listOf("u1", "u2"), result.get(10, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals(listOf("u1", "u2"), store.transcript(reading).map { it.key })
+    assertEquals(listOf("o1"), store.transcript(other).map { it.key })
+  }
 }

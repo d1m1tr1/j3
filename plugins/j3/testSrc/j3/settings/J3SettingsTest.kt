@@ -793,4 +793,59 @@ class J3SettingsTest {
     J3Settings().also { it.load() }.updateAll { it.copy(worktrees = it.worktrees.copy(branchPrefix = "team/")) }
     assertEquals("team/", J3Settings().also { it.load() }.values.value.worktrees.branchPrefix)
   }
+
+  @Test
+  fun `a settings file that was set aside is said once`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), "{ this is not json")
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val service = BackgroundSettings(scope, J3Settings())
+      kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.loadedValues() } }
+      assertEquals("Your settings could not be read. j3 kept them as settings.json.bad and started with the defaults.", service.notice)
+      assertFalse(service.lastSaveFailed)
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `a settings file that was read says nothing`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"notify":{"finished":false}}""")
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val service = BackgroundSettings(scope, J3Settings())
+      kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.loadedValues() } }
+      assertEquals(null, service.notice)
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `a failed save is remembered until a save works`() = withTempHome { home ->
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val service = BackgroundSettings(scope, J3Settings())
+      kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.loadedValues() } }
+      assertTrue(home.toFile().setWritable(false))
+      try {
+        service.change { it.copy(welcomed = true) }
+        kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.awaitWritten() } }
+        assertTrue(service.lastSaveFailed)
+        assertTrue(!service.lastSaveReason.isNullOrBlank())
+      }
+      finally {
+        home.toFile().setWritable(true)
+      }
+      service.change { it.copy(welcomed = false) }
+      kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.awaitWritten() } }
+      assertFalse(service.lastSaveFailed)
+      assertEquals(null, service.lastSaveReason)
+    }
+    finally {
+      scope.cancel()
+    }
+  }
 }
