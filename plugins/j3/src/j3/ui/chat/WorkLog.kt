@@ -212,6 +212,9 @@ data class WorkHead(
   val said: List<Pair<StepKind, Int>> = counts,
 )
 
+/** What the chat says in place of the texts of a diff that was too large to keep. */
+const val TOO_LARGE_TEXT = "This file is too large to show here."
+
 /**
  * A step opened in place. [moreLines] is how many lines of output are above the ones in [output]; -1 when there are
  * some and the output is too long for them to be counted.

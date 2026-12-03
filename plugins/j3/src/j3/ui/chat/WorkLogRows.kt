@@ -88,13 +88,13 @@ private fun path(rows: List<WorkRow>, itemKey: String): List<String>? {
 fun childrenShown(row: WorkRow.Agent, open: Boolean): List<WorkRow> = if (open) row.children else outsideFold(row.children)
 
 /** A step opened in place, and what its Copy links put on the clipboard: the whole text, not the piece that is drawn. */
-data class OpenedStep(val detail: StepDetail, val copyLabel: String, val command: String, val output: String?)
+data class OpenedStep(val detail: StepDetail, val copyLabel: String, val command: String, val output: String?, val note: String? = null)
 
 /** What the step [key] of [items] shows when opened; null when it is neither a tool call nor a thought. */
 fun openedStep(items: List<TranscriptItem>, key: String): OpenedStep? = when (val item = items.firstOrNull { it.key == key }) {
   is TranscriptItem.ToolCall -> {
     val permission = items.lastOrNull { it is TranscriptItem.Permission && it.resolved && it.toolCallKey == key } as? TranscriptItem.Permission
-    OpenedStep(stepDetail(item, permission), "Copy command", item.title, item.output?.takeIf { it.isNotEmpty() })
+    OpenedStep(stepDetail(item, permission), "Copy command", item.title, item.output?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT })
   }
   is TranscriptItem.Thought -> OpenedStep(StepDetail(plain(item.text, 8_000, oneLine = false), null, 0, ""), "Copy", item.text, null)
   else -> null
@@ -325,6 +325,7 @@ private fun StepView(line: StepLine, context: LogContext) {
   ) {
     // A thought is the agent's own text: drawn as markdown. A command is a command.
     if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else Text(opened.detail.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    opened.note?.let { Text(it, color = dim, fontSize = 12.sp) }
     opened.detail.output?.let { output ->
       // The lines shown are the last ones: what is left out is above them.
       if (opened.detail.moreLines > 0) Text("… ${opened.detail.moreLines} more lines", color = dim, fontSize = 12.sp)

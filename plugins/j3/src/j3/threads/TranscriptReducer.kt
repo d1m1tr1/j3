@@ -12,18 +12,34 @@ const val OUTPUT_MAX_CHARS = 200_000
 const val DIFF_SIDE_MAX_CHARS = 1_000_000
 
 /**
- * [text] cut to [OUTPUT_MAX_CHARS]: its start, a line that says how much was left out, and its end. The cut is made
- * from the whole text each time, so an output that grows keeps one mark.
+ * [text] cut to [OUTPUT_MAX_CHARS]: its start, a line that says how many characters were left out, and its end. The
+ * number is true: the mark takes room from the end, and the number counts that too. The cut is made from the whole
+ * text each time, so an output that grows keeps one mark.
  */
 fun capOutput(text: String): String {
   if (text.length <= OUTPUT_MAX_CHARS) return text
-  val mark = "\n[j3: ${"%,d".format(java.util.Locale.ROOT, text.length - OUTPUT_MAX_CHARS)} characters left out]\n"
   val head = OUTPUT_MAX_CHARS / 2
-  val tail = OUTPUT_MAX_CHARS - head - mark.length
-  // Never half of a surrogate pair at a cut.
+  var left = text.length - OUTPUT_MAX_CHARS
+  // The number is in the mark and the mark takes room from the end: the two settle after a few rounds.
+  repeat(4) {
+    val mark = markOf(left)
+    val (headEnd, tailStart) = cutAt(text, head, OUTPUT_MAX_CHARS - head - mark.length)
+    val now = tailStart - headEnd
+    if (now == left) return text.substring(0, headEnd) + mark + text.substring(tailStart)
+    left = now
+  }
+  val mark = markOf(left)
+  val (headEnd, tailStart) = cutAt(text, head, OUTPUT_MAX_CHARS - head - mark.length)
+  return text.substring(0, headEnd) + markOf(tailStart - headEnd) + text.substring(tailStart)
+}
+
+private fun markOf(left: Int) = "\n[j3: ${"%,d".format(java.util.Locale.ROOT, left)} characters left out]\n"
+
+/** Where to cut [text] to keep [head] characters at the start and [tail] at the end, never inside a surrogate pair. */
+private fun cutAt(text: String, head: Int, tail: Int): Pair<Int, Int> {
   val headEnd = if (text[head - 1].isHighSurrogate()) head - 1 else head
   val tailStart = (text.length - tail).let { if (text[it].isLowSurrogate()) it + 1 else it }
-  return text.substring(0, headEnd) + mark + text.substring(tailStart)
+  return headEnd to tailStart
 }
 
 /** [diff], or its path alone and marked [FileDiff.tooLarge] when a side is longer than [DIFF_SIDE_MAX_CHARS]. */

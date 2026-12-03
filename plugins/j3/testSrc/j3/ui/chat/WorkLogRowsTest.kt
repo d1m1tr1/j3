@@ -47,6 +47,13 @@ class WorkLogRowsTest {
   }
 
   @Test
+  fun `an opened edit whose diff was too large says so`() {
+    val edit = TranscriptItem.ToolCall("t1-tool-9", "Write big.kt", "edit", ToolStatus.DONE, diff = j3.agents.FileDiff("big.kt", null, null, tooLarge = true))
+    assertEquals("This file is too large to show here.", openedStep(listOf(edit), "t1-tool-9")!!.note)
+    assertNull(openedStep(listOf(run("1", "ls")), "t1-tool-1")!!.note)
+  }
+
+  @Test
   fun `an opened step has its detail and the whole text to copy`() {
     val long = "x".repeat(20_000)
     val asked = listOf(run("1", long, output = "out"), TranscriptItem.Permission("perm-1", "t1-tool-1", "Run?", allow, "allow", true))

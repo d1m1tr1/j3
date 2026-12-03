@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -609,7 +610,8 @@ sleep 60
   }
 
   @Test
-  fun `a line of the agent longer than the limit ends the connection with a failure`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+  fun `a line of the agent longer than the limit ends the connection with a failure`() = agentTest { background ->
+    val folder = java.nio.file.Files.createTempDirectory("j3-long-line")
     val program = folder.resolve("long-line.sh")
     java.nio.file.Files.writeString(program, "#!/bin/sh\nhead -c 5000 /dev/zero | tr '\\0' 'x'\necho\nsleep 60\n")
     program.toFile().setExecutable(true)
@@ -620,6 +622,39 @@ sleep 60
     }
     finally {
       connection.close()
+      folder.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `a line of the agent longer than the limit during a prompt ends the turn with a failure and the process`() = agentTest { background ->
+    val folder = java.nio.file.Files.createTempDirectory("j3-long-line")
+    val program = folder.resolve("long-prompt.sh")
+    val id = """id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')"""
+    java.nio.file.Files.writeString(program, """#!/bin/sh
+echo ${'$'}${'$'} > '${folder.resolve("pid")}'
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"sessionId":"s1"}}'
+read line
+head -c 5000 /dev/zero | tr '\0' 'x'
+echo
+sleep 60
+""")
+    program.toFile().setExecutable(true)
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin"), lineMaxBytes = 1_000) { _, _ -> listOf(program.toString()) }
+    try {
+      connection.start(folder)
+      val events = withTimeout(15_000) { connection.prompt("hi").toList() }
+      assertEquals(AgentEvent.Failed("The agent sent a line longer than 64 MB. j3 stopped the connection."), events.last())
+      val pid = java.nio.file.Files.readString(folder.resolve("pid")).trim().toLong()
+      withTimeout(8_000) { while (ProcessHandle.of(pid).map { it.isAlive }.orElse(false)) delay(50) }
+      assertEquals(false, ProcessHandle.of(pid).map { it.isAlive }.orElse(false))
+    }
+    finally {
+      connection.close()
+      folder.toFile().deleteRecursively()
     }
   }
 }

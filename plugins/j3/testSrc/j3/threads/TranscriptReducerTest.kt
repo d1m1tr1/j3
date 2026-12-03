@@ -276,26 +276,34 @@ class TranscriptReducerTest {
   }
 
   @Test
-  fun `an output longer than the limit keeps its start and its end`() {
+  fun `an output longer than the limit keeps its start and its end and counts what it left out`() {
     val r = TranscriptReducer(1)
     val text = "a".repeat(250_000) + "z".repeat(250_000)
     val output = (r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, text, null)) as TranscriptItem.ToolCall).output!!
-    val mark = "\n[j3: 300,000 characters left out]\n"
+    val mark = "\n[j3: 300,035 characters left out]\n"
     assertEquals(200_000, output.length)
     assertEquals("a".repeat(100_000) + mark + "z".repeat(100_000 - mark.length), output)
+    val kept = output.length - mark.length
+    assertEquals(text.length - kept, 300_035)
   }
 
   @Test
-  fun `an output that grows chunk by chunk keeps one mark and a bounded size`() {
+  fun `an output that grows chunk by chunk keeps one mark, its start, and its current end`() {
     val r = TranscriptReducer(1)
-    var text = ""
-    var output = ""
+    val sb = StringBuilder()
+    var n = 0
     repeat(10) {
-      text += "x".repeat(70_000)
-      output = (r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.RUNNING, null, text, null)) as TranscriptItem.ToolCall).output!!
+      repeat(7_000) { sb.append("line ${n++}\n") }
+      val output = (r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.RUNNING, null, sb.toString(), null)) as TranscriptItem.ToolCall).output!!
       assertEquals(true, output.length <= OUTPUT_MAX_CHARS)
+      assertEquals(true, output.startsWith("line 0\n"))
+      assertEquals(true, output.endsWith("line ${n - 1}\n"))
+      if (sb.length > OUTPUT_MAX_CHARS) {
+        val mark = Regex("""\[j3: ([\d,]+) characters left out]""").findAll(output).toList()
+        assertEquals(1, mark.size)
+        assertEquals(sb.length - (output.length - mark.single().value.length - 2), mark.single().groupValues[1].replace(",", "").toInt())
+      }
     }
-    assertEquals(1, Regex("""\[j3: [\d,]+ characters left out]""").findAll(output).count())
   }
 
   @Test
