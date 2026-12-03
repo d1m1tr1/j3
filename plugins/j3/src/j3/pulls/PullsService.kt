@@ -89,12 +89,8 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     scope.launch(Dispatchers.IO) {
       reading.withLock {
         val at = now()
-        // Left, hidden, or asked for the project less than a minute ago: gh is not asked.
-        if (!pullsStillWanted(ask, wanted, visible) || !pullsDue(asked[folder], at)) return@withLock
-        asked[folder] = at
-        val slug = slugOf(folder)
-        // Asked again after git: the window may have been hidden or left while git waited.
-        if (!pullsStillWanted(ask, wanted, visible)) return@withLock
+        val claim = pullsClaim(asked, folder, at, { pullsStillWanted(ask, wanted, visible) }) { slugOf(folder) } ?: return@withLock
+        val slug = claim.slug
         // Where each branch thread's pull request stands before gh is asked: one written since is newer than this list.
         val generations = if (ask.mine) emptyMap() else branchThreads().values.associateWith { j3.sessions.ThreadSessions.getInstance().store.pullGeneration(it) }
         val result = slug?.let { runner.list(folder, it, ask.mine) }
@@ -107,7 +103,7 @@ class PullsService(@Suppress("unused") private val project: Project, private val
           val branches = branchThreads()
           val stored = branches.values.associateWith { store.get(it)?.pull }
           // Each written only while no write came since gh was asked: one a run stored meanwhile is newer than this list and stays.
-          for ((id, ref) in threadPullsAfter(branches, stored, pulls, at)) {
+          for ((id, ref) in threadPullsAfter(branches, stored, pulls, at, whole = pulls.size < LIST_LIMIT)) {
             // A thread that was not on a branch when gh was asked has no noted place: left for the next refresh.
             val noted = generations[id] ?: continue
             try { store.setPullIf(id, noted, pull = ref) } catch (_: Exception) {}

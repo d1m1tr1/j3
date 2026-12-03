@@ -127,7 +127,7 @@ class PullsListTest {
       "t1" to PullRef(45, PullState.OPEN, true, "u45", 1), "t2" to PullRef(41, PullState.MERGED, false, "u41", 1), "t3" to null, "t4" to PullRef(44, PullState.OPEN, false, "u44", 1),
     )
     val pulls = listOf(pull(44, "b", "j3/routes"))
-    val after = threadPullsAfter(mapOf("j3/paste-fix" to "t1", "j3/stop" to "t2", "j3/new" to "t3", "j3/routes" to "t4"), stored, pulls, now)
+    val after = threadPullsAfter(mapOf("j3/paste-fix" to "t1", "j3/stop" to "t2", "j3/new" to "t3", "j3/routes" to "t4"), stored, pulls, now, whole = true)
     // t1 was open and is in the list no more: merged or closed, not known which; t2 keeps what was read of it; t4 is read anew.
     assertEquals(mapOf("t1" to null, "t4" to PullRef(44, PullState.OPEN, false, "https://github.com/$slug/pull/44", now)), after)
   }
@@ -136,7 +136,36 @@ class PullsListTest {
   fun `follow-up 1 - a pull request stored after the list was asked is newer than the list, and the refresh leaves it`() {
     // t1's was stored by a run after the list was asked (read at `now`): not in the list yet, and not to be cleared.
     val stored = mapOf("t1" to PullRef(46, PullState.OPEN, false, "u46", now + 5), "t2" to PullRef(45, PullState.OPEN, false, "u45", now - 60_000))
-    val after = threadPullsAfter(mapOf("j3/new" to "t1", "j3/old" to "t2"), stored, emptyList(), now)
+    val after = threadPullsAfter(mapOf("j3/new" to "t1", "j3/old" to "t2"), stored, emptyList(), now, whole = true)
     assertEquals(mapOf("t2" to null), after)
+  }
+
+  @Test
+  fun `a list that is full clears no thread's pull request`() {
+    val stored = mapOf("t1" to PullRef(45, PullState.OPEN, false, "u45", 1))
+    val full = (1..LIST_LIMIT).map { pull(100 + it, "p$it", "other/$it") }
+    assertEquals(emptyMap<String, PullRef?>(), threadPullsAfter(mapOf("j3/old" to "t1"), stored, full, now, whole = full.size < LIST_LIMIT))
+  }
+
+  @Test
+  fun `a list that is not full clears a pull request that is gone`() {
+    val stored = mapOf("t1" to PullRef(45, PullState.OPEN, false, "u45", 1))
+    val part = (1 until LIST_LIMIT).map { pull(100 + it, "p$it", "other/$it") }
+    assertEquals(mapOf("t1" to null), threadPullsAfter(mapOf("j3/old" to "t1"), stored, part, now, whole = part.size < LIST_LIMIT))
+  }
+
+  @Test
+  fun `a read that was dropped does not count as asked`() {
+    val asked = HashMap<String, Long>()
+    var wanted = true
+    // The window leaves the project while git waits: the second "still wanted" check fails.
+    assertNull(pullsClaim(asked, "/p", now, { wanted }) { wanted = false; slug })
+    assertTrue(asked.isEmpty())
+    // The next ask within a minute runs gh.
+    wanted = true
+    assertEquals(slug, pullsClaim(asked, "/p", now + 1_000, { wanted }) { slug }?.slug)
+    assertEquals(now + 1_000, asked["/p"])
+    // And now it was asked: a third ask within a minute does not.
+    assertNull(pullsClaim(asked, "/p", now + 2_000, { wanted }) { slug })
   }
 }

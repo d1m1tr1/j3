@@ -154,6 +154,8 @@ fun ghSentence(problem: GhProblem): String = when (problem) {
 /** What j3 sets for `gh`, and nothing else: no prompt, no notice of a new version, no colour, no pager. `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are neither set nor read. */
 fun ghEnvironment(): Map<String, String> = mapOf("GH_PROMPT_DISABLED" to "1", "GH_NO_UPDATE_NOTIFIER" to "1", "NO_COLOR" to "1", "CLICOLOR" to "0", "GH_PAGER" to "cat")
 
+/** How many open pull requests `gh pr list` is asked for: a list of this size may be cut short. */
+internal const val LIST_LIMIT = 50
 private const val LIST_FIELDS = "number,title,state,isDraft,headRefName,baseRefName,url,updatedAt"
 private const val VIEW_FIELDS = "number,title,body,state,isDraft,headRefName,headRefOid,baseRefName,url"
 
@@ -175,7 +177,7 @@ private fun number(number: Int): String {
 
 /** Every call is an argv list for `runProcess`, never a shell string, and names its repository with `--repo`. */
 fun listArgs(slug: String, mine: Boolean): List<String> =
-  listOf("gh", "pr", "list", "--repo", repo(slug), "--state", "open", "--limit", "50", "--json", LIST_FIELDS) + if (mine) listOf("--author", "@me") else emptyList()
+  listOf("gh", "pr", "list", "--repo", repo(slug), "--state", "open", "--limit", LIST_LIMIT.toString(), "--json", LIST_FIELDS) + if (mine) listOf("--author", "@me") else emptyList()
 
 fun branchArgs(slug: String, branch: String): List<String> = listOf("gh", "pr", "list", "--repo", repo(slug), "--head", branch(branch), "--state", "all", "--limit", "5", "--json", LIST_FIELDS)
 

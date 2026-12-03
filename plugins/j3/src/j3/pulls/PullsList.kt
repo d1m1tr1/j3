@@ -118,6 +118,23 @@ fun pullsStillWanted(asked: PullsAsk, now: PullsAsk?, visible: Boolean): Boolean
 
 const val PULLS_TOO_SOON: String = "gh was asked less than a minute ago. Refresh in a moment."
 
+/** The repository ([slug], null when there is none) of a project whose `gh` list is to be read now. */
+class PullsClaim(val slug: String?)
+
+/**
+ * Decides whether `gh` is asked for the project [folder] at [at]. Not when the window left it or hid ([stillWanted],
+ * checked before and after [slugOf], which runs git) or when it was asked less than a minute ago in [asked]. The ask is
+ * noted in [asked] only when the read goes on: a read that was dropped does not block `gh` for a minute.
+ */
+fun pullsClaim(asked: MutableMap<String, Long>, folder: String, at: Long, stillWanted: () -> Boolean, slugOf: () -> String?): PullsClaim? {
+  if (!stillWanted() || !pullsDue(asked[folder], at)) return null
+  val slug = slugOf()
+  // Asked again after git: the window may have been hidden or left while git waited.
+  if (!stillWanted()) return null
+  asked[folder] = at
+  return PullsClaim(slug)
+}
+
 /**
  * What the window shows until its read ends: what was read for this very project and choice ([read]); else nothing
  * of another's. When `gh` was asked for the project less than a minute ago ([askedLately]) and nothing was read for
@@ -144,15 +161,23 @@ fun pullsGhPath(devHome: Boolean, devGh: java.nio.file.Path?): String? = when {
  * The pull requests of threads after a read of the open list: [threadPulls] for those in it; a thread whose stored
  * pull request ([stored]) was open and is in the list no more is null (merged or closed, not known which: no chip
  * says what was not read). A chip of a merged or closed one stays as it was read. Only the threads whose chip changes.
+ * A list that is not [whole] (`gh` returned as many entries as it was asked for) may lack open pull requests: then
+ * none is cleared.
  */
-fun threadPullsAfter(branchThreads: Map<String, String>, stored: Map<String, PullRef?>, pulls: List<Pull>, now: Long): Map<String, PullRef?> {
+fun threadPullsAfter(
+  branchThreads: Map<String, String>,
+  stored: Map<String, PullRef?>,
+  pulls: List<Pull>,
+  now: Long,
+  whole: Boolean,
+): Map<String, PullRef?> {
   val found = threadPulls(branchThreads, pulls, now)
   val out = HashMap<String, PullRef?>()
   for (id in branchThreads.values) {
     val was = stored[id]
     // Stored after the list was asked (by a run that made it): newer than what the list says, and left as it is.
     if (was != null && was.readAt > now) continue
-    val now0 = found[id] ?: if (was?.state == PullState.OPEN) null else was
+    val now0 = found[id] ?: if (whole && was?.state == PullState.OPEN) null else was
     if (now0 != was) out[id] = now0
   }
   return out
