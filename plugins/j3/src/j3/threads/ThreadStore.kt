@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -108,7 +109,15 @@ open class ThreadStore(
         // Marked unread while it was in front, and the app closed before its tab was left: no thread is in front
         // when a store starts, so it is unread now.
         val loaded = if (settled.unreadWhenLeft) settled.copy(readAt = 0, unreadWhenLeft = false) else settled
-        if (loaded !== thread) write(loaded)
+        if (loaded !== thread) {
+          // The thread is shown as settled whatever the disk does: one folder that cannot be written must not stop the store.
+          try {
+            write(loaded)
+          }
+          catch (e: IOException) {
+            LOG.warn("j3: the thread ${loaded.id} was not written when the store started", e)
+          }
+        }
         threads[loaded.id] = loaded
       }
       seen.putAll(threads)
@@ -321,8 +330,23 @@ open class ThreadStore(
   /** [flush] for every thread; for when the app is closing. */
   fun flushAll() {
     synchronized(lock) {
-      for (id in stale.toList()) rewrite(id)
-      for ((id, item) in unwritten) writeLine(id, item)
+      // One thread that cannot be written must not keep the others from reaching the disk.
+      for (id in stale.toList()) {
+        try {
+          rewrite(id)
+        }
+        catch (e: IOException) {
+          LOG.warn("j3: the transcript of the thread $id was not written", e)
+        }
+      }
+      for ((id, item) in unwritten) {
+        try {
+          writeLine(id, item)
+        }
+        catch (e: IOException) {
+          LOG.warn("j3: the last item of the thread $id was not written", e)
+        }
+      }
       unwritten.clear()
     }
   }
@@ -867,7 +891,15 @@ open class ThreadStore(
   private fun readAll(refused: MutableList<String>): List<J3Thread> {
     if (!root.isDirectory()) return emptyList()
     // A link is not a thread's folder: it leads to another place, and a write to the thread would go there.
-    return root.listDirectoryEntries().filter { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.mapNotNull { read(it.fileName.toString(), refused) }
+    val entries = try {
+      root.listDirectoryEntries()
+    }
+    catch (e: IOException) {
+      LOG.warn("j3: the folder of the threads cannot be listed", e)
+      refused += root.fileName.toString()
+      return emptyList()
+    }
+    return entries.filter { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.mapNotNull { read(it.fileName.toString(), refused) }
   }
 
   /**

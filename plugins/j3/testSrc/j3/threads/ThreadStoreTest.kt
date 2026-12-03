@@ -201,6 +201,72 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a thread that cannot be written at start is still loaded`() = withTempHome { home ->
+    val store = ThreadStore()
+    val first = store.create("/repo", "replay", null, "A").id
+    val second = store.create("/repo", "replay", null, "B").id
+    store.update(first) { it.copy(state = ThreadState.WORKING) }
+    store.update(second) { it.copy(state = ThreadState.WORKING) }
+    val firstRecord = home.resolve("threads").resolve(first).resolve("thread.json")
+    withReadOnlyFolder(home.resolve("threads").resolve(first)) {
+      val started = ThreadStore()
+      assertTrue(Files.readString(firstRecord).contains("\"WORKING\""))
+      assertTrue(Files.readString(home.resolve("threads").resolve(second).resolve("thread.json")).contains("\"IDLE\""))
+      for (id in listOf(first, second)) {
+        assertEquals(ThreadState.IDLE, started.get(id)?.state)
+        assertEquals(TurnOutcome.FAILED, started.get(id)?.outcome)
+      }
+    }
+  }
+
+  @Test
+  fun `flush all goes on after a thread that cannot be written`() = withTempHome { home ->
+    val store = ThreadStore()
+    val ids = listOf("A", "B", "C").map { store.create("/repo", "replay", null, it).id }
+    for (id in ids) store.append(id, TranscriptItem.UserMessage("u-$id", "hello"))
+    withReadOnlyFolder(home.resolve("threads").resolve(ids[1])) {
+      store.flushAll()
+    }
+    assertEquals(listOf("u-${ids[0]}"), ThreadStore().transcript(ids[0]).map { it.key })
+    assertEquals(listOf("u-${ids[2]}"), ThreadStore().transcript(ids[2]).map { it.key })
+  }
+
+  @Test
+  fun `a folder of threads that cannot be listed gives an empty store and one entry in not loaded`() = withTempHome { home ->
+    ThreadStore().create("/repo", "replay", null, "A")
+    val threads = home.resolve("threads")
+    Files.setPosixFilePermissions(threads, java.nio.file.attribute.PosixFilePermissions.fromString("---------"))
+    try {
+      check(runCatching { Files.newDirectoryStream(threads).close() }.isFailure) { "This user can list a closed folder: the test would prove nothing." }
+      val store = ThreadStore()
+      assertEquals(emptyList<J3Thread>(), store.list())
+      assertEquals(listOf("threads"), store.notLoaded)
+    }
+    finally {
+      Files.setPosixFilePermissions(threads, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"))
+    }
+  }
+
+  /** Runs [block] with [folder] not writable, and writable again after it. Fails when this user can write there anyway. */
+  private fun withReadOnlyFolder(folder: java.nio.file.Path, block: () -> Unit) {
+    val writable = java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x")
+    Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"))
+    try {
+      val probe = try {
+        Files.createFile(folder.resolve("probe"))
+      }
+      catch (_: java.io.IOException) {
+        null
+      }
+      check(probe == null) { "This user can write into a read-only folder: the test would prove nothing." }
+      block()
+    }
+    finally {
+      Files.setPosixFilePermissions(folder, writable)
+    }
+  }
+
+  @Test
   fun `a running thread is not reset by the store that is running it`() = withTempHome {
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "W").id
