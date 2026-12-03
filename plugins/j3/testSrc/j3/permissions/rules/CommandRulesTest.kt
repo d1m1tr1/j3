@@ -613,9 +613,11 @@ class CommandRulesTest {
 
   @Test
   fun `a command git is given to run is read as a command`() {
-    for (command in listOf("git rebase --exec 'git push origin main' HEAD~1", "git rebase -x 'git push' HEAD~1", "git submodule foreach 'git push'", "git bisect run git push")) {
+    for (command in listOf("git rebase --exec 'git push origin main' HEAD~1", "git rebase -x 'git push' HEAD~1", "git rebase -ix 'git push' HEAD~1", "git rebase -kix 'git push' HEAD~1", "git submodule foreach 'git push'", "git bisect run git push")) {
       assertEquals(RuleVerdict.Never("git push*"), verdict(command, never = push), command)
     }
+    val hidden = verdict("git submodule foreach 'git\${IFS}push'", never = push)
+    assertTrue(hidden == RuleVerdict.Ask("") || hidden is RuleVerdict.Never, "$hidden")
     assertEquals(RuleVerdict.Ask(""), verdict("git -c alias.x='!git push' x", never = push))
   }
 

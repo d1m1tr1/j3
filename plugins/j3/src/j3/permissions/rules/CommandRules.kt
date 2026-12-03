@@ -220,6 +220,9 @@ internal fun gitCommandAt(words: List<String>, at: Int): Pair<Int, Boolean> {
   return k to configured
 }
 
+/** Short options of `git rebase` that take a value: the rest of their cluster is that value. */
+private const val REBASE_TAKES_VALUE = "sXSCx"
+
 /**
  * The texts git runs as a command line for the subcommand at [sub] of [words]: the value of `rebase --exec` and `-x`
  * (also written `--exec=…` and `-x…`), and the words with white space after `submodule foreach` and `bisect run`.
@@ -236,8 +239,13 @@ private fun gitRunsText(words: List<ShellWord>, sub: Int): List<String> {
         if (option.length >= 4 && "--exec".startsWith(option)) {
           if (arg.length > option.length) out += arg.substring(option.length + 1) else if (m + 1 < words.size) out += words[++m].text
         }
-        else if (arg.startsWith("-x") && !arg.startsWith("--")) {
-          if (arg.length > 2) out += arg.substring(2) else if (m + 1 < words.size) out += words[++m].text
+        else if (arg.length > 1 && arg[0] == '-' && arg[1] != '-') {
+          // A cluster of short options (`-ix`, `-kix`): `x` takes the rest of the cluster, or the next word. An option that takes a value of its own ends the cluster.
+          val cluster = arg.substring(1)
+          val value = cluster.indexOfFirst { it == 'x' || it in REBASE_TAKES_VALUE }
+          if (value >= 0 && cluster[value] == 'x') {
+            if (value + 1 < cluster.length) out += cluster.substring(value + 1) else if (m + 1 < words.size) out += words[++m].text
+          }
         }
         m++
       }
@@ -245,7 +253,7 @@ private fun gitRunsText(words: List<ShellWord>, sub: Int): List<String> {
     "submodule", "bisect" -> {
       val last = if (words[sub].text == "submodule") "foreach" else "run"
       val at = (sub + 1 until words.size).firstOrNull { words[it].text == last }
-      if (at != null) for (m in at + 1 until words.size) if (words[m].spaced) out += words[m].text
+      if (at != null) for (m in at + 1 until words.size) out += words[m].text
     }
   }
   return out
