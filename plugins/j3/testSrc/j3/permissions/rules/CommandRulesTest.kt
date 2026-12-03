@@ -610,4 +610,18 @@ class CommandRulesTest {
     assertEquals(RuleVerdict.Ask(""), verdict("X=1 *python -c 'x'", never = exact))
     assertEquals(RuleVerdict.None, verdict("X=1 ls *sh", never = exact))
   }
+
+  @Test
+  fun `a command git is given to run is read as a command`() {
+    for (command in listOf("git rebase --exec 'git push origin main' HEAD~1", "git rebase -x 'git push' HEAD~1", "git submodule foreach 'git push'", "git bisect run git push")) {
+      assertEquals(RuleVerdict.Never("git push*"), verdict(command, never = push), command)
+    }
+    assertEquals(RuleVerdict.Ask(""), verdict("git -c alias.x='!git push' x", never = push))
+  }
+
+  @Test
+  fun `a message git is given is no command`() {
+    val result = verdict("git commit -m 'git push later'", never = push)
+    assertTrue(result == RuleVerdict.None || result is RuleVerdict.Ask, "$result")
+  }
 }

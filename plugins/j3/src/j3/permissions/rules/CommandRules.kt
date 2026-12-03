@@ -220,6 +220,37 @@ internal fun gitCommandAt(words: List<String>, at: Int): Pair<Int, Boolean> {
   return k to configured
 }
 
+/**
+ * The texts git runs as a command line for the subcommand at [sub] of [words]: the value of `rebase --exec` and `-x`
+ * (also written `--exec=…` and `-x…`), and the words with white space after `submodule foreach` and `bisect run`.
+ * A message (`commit -m`) is no command and is not returned.
+ */
+private fun gitRunsText(words: List<ShellWord>, sub: Int): List<String> {
+  val out = ArrayList<String>()
+  when (words[sub].text) {
+    "rebase" -> {
+      var m = sub + 1
+      while (m < words.size) {
+        val arg = words[m].text
+        val option = arg.substringBefore('=')
+        if (option.length >= 4 && "--exec".startsWith(option)) {
+          if (arg.length > option.length) out += arg.substring(option.length + 1) else if (m + 1 < words.size) out += words[++m].text
+        }
+        else if (arg.startsWith("-x") && !arg.startsWith("--")) {
+          if (arg.length > 2) out += arg.substring(2) else if (m + 1 < words.size) out += words[++m].text
+        }
+        m++
+      }
+    }
+    "submodule", "bisect" -> {
+      val last = if (words[sub].text == "submodule") "foreach" else "run"
+      val at = (sub + 1 until words.size).firstOrNull { words[it].text == last }
+      if (at != null) for (m in at + 1 until words.size) if (words[m].spaced) out += words[m].text
+    }
+  }
+  return out
+}
+
 /** One text a pattern is tried against: [head], then [joined] from [from] on. Put together only when its start fits. */
 private class Tried(val head: String, val joined: String, val from: Int, val wild: Boolean) {
   val length: Int get() = head.length + joined.length - from
@@ -248,6 +279,8 @@ private class Reading {
 internal fun lowerAscii(text: String): String = text.lowercase(java.util.Locale.ROOT)
 
 private const val RULES_FILE = "j3.json"
+
+private fun asWritten(text: String): String = text.replace(ANY_RUN, '*').replace(ANY_ONE, '?').replace(SUBSTITUTED.toString(), "\$x").replace(CONTROL, '\u0000')
 
 private fun read(command: String, depth: Int, into: Reading, home: String?) {
   val scan = scanShell(command, home)
@@ -287,6 +320,7 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
     }
     offsets[count] = joined.length
     var runsText = false
+    val gitGiven = ArrayList<String>()
     for (k in 0 until count) if (lowerAscii(texts[k]).contains(RULES_FILE)) into.namesRules = true
     // Git reads what to run from its environment too (`GIT_CONFIG_KEY_0=alias.p`, `GIT_CONFIG_PARAMETERS='…'`).
     for (k in 0 until count) if (texts[k].startsWith("GIT_") && assignment(texts[k])) into.followed = false
@@ -325,6 +359,7 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
       if (lower == "git") {
         val (subcommand, configured) = gitCommandAt(texts, k)
         if (configured) into.followed = false
+        if (subcommand < count) gitGiven += gitRunsText(words, subcommand)
         if (subcommand > k + 1) {
           if (subcommand < count) into.tried += Tried("git ", joined, offsets[subcommand], wildFrom[subcommand]) else into.tried += Tried("git", joined, joined.length, false)
         }
@@ -354,11 +389,14 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
           into.followed = false
           continue
         }
-        val written = text.replace(ANY_RUN, '*').replace(ANY_ONE, '?').replace(SUBSTITUTED.toString(), "\$x").replace(CONTROL, '\u0000')
+        val written = asWritten(text)
         if (word.spaced) read(written, depth + 1, into, home)
         // `alias name='command'`, `VAR='command'`
         if (equals > 0) read(written.substring(written.indexOf('=') + 1), depth + 1, into, home)
       }
+    }
+    for (text in gitGiven) {
+      if (depth >= NESTED_MAX) into.followed = false else read(asWritten(text), depth + 1, into, home)
     }
   }
 }
