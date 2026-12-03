@@ -1,8 +1,9 @@
 package j3.changes
 
+import j3.git.GitTurn
 import j3.git.GitUnavailable
+import j3.git.gitTurn
 import j3.git.isBranchName
-import j3.git.oneGitAtATime
 import j3.git.showGit
 import j3.threads.TranscriptItem
 import j3.threads.visibleItems
@@ -134,18 +135,19 @@ class ChangesReader(
   /** A seam for tests: the time the system last noted a change of a file. */
   internal var changeTimeOf: (Path) -> FileTime? = { Files.getAttribute(it, "unix:ctime", LinkOption.NOFOLLOW_LINKS) as? FileTime }
 
-  fun read(workDir: String, baseCommit: String?, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) { readNow(workDir, baseCommit, showJunk = showJunk) }
+  fun read(workDir: String, baseCommit: String?, showJunk: Boolean = false): ThreadChanges =
+    gitTurn(workDir) { turn -> readNow(turn, baseCommit, showJunk = showJunk) }
 
   /**
    * What is not committed: the last commit to the working tree, with the files git does not track yet. The answer's
    * [ThreadChanges.base] is that commit.
    */
-  fun readUncommitted(workDir: String, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) {
+  fun readUncommitted(workDir: String, showJunk: Boolean = false): ThreadChanges = gitTurn(workDir) { turn ->
     try {
-      if (!worktrees.isRepository(workDir)) return@oneGitAtATime ThreadChanges(emptyList(), "$workDir is not a git repository.")
-      val head = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-      if (!head.ok) return@oneGitAtATime ThreadChanges(emptyList(), "This repository has no commit yet, so there is nothing to compare with.")
-      readNow(workDir, head.output, showJunk = showJunk)
+      if (!turn.isRepository) return@gitTurn ThreadChanges(emptyList(), "$workDir is not a git repository.")
+      val head = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", turn = turn)
+      if (!head.ok) return@gitTurn ThreadChanges(emptyList(), "This repository has no commit yet, so there is nothing to compare with.")
+      readNow(turn, head.output, showJunk = showJunk)
     }
     catch (_: GitUnavailable) {
       ThreadChanges(emptyList(), "git was not found, so changes cannot be listed.")
@@ -164,16 +166,17 @@ class ChangesReader(
    * The snapshot is only read: none is taken, no ref is written, and no object is written.
    * A snapshot that cannot be read gives [SNAPSHOT_GONE] and no files.
    */
-  fun readThisTurn(workDir: String, threadId: String, snapshot: Int, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) {
+  fun readThisTurn(workDir: String, threadId: String, snapshot: Int, showJunk: Boolean = false): ThreadChanges = gitTurn(workDir) { turn ->
     val gone = ThreadChanges(emptyList(), SNAPSHOT_GONE)
     try {
-      if (!worktrees.isRepository(workDir)) return@oneGitAtATime gone
+      if (!turn.isRepository) return@gitTurn gone
       // The ref is named as the snapshots name it and read as everything here is read: a commit that the
       // repository lacks is not fetched. In the folder's turn with the reading below: no snapshot is dropped between the two.
-      val ref = Checkpoints.refOf(threadId, snapshot) ?: return@oneGitAtATime gone
-      val commit = showGit(workDir, "rev-parse", "--verify", "--quiet", "$ref^{commit}").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) } ?: return@oneGitAtATime gone
-      if (!showGit(workDir, "cat-file", "-e", "$commit^{tree}").ok) return@oneGitAtATime gone
-      readNow(workDir, commit, snapshot = true, showJunk = showJunk)
+      val ref = Checkpoints.refOf(threadId, snapshot) ?: return@gitTurn gone
+      val commit = showGit(workDir, "rev-parse", "--verify", "--quiet", "$ref^{commit}", turn = turn)
+                     .takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) } ?: return@gitTurn gone
+      if (!showGit(workDir, "cat-file", "-e", "$commit^{tree}", turn = turn).ok) return@gitTurn gone
+      readNow(turn, commit, snapshot = true, showJunk = showJunk)
     }
     catch (_: GitUnavailable) {
       gone
@@ -188,38 +191,38 @@ class ChangesReader(
    * last commit that both have to the folder as it is now, uncommitted work included. The answer's
    * [ThreadChanges.base] is that commit, and [ThreadChanges.ahead] counts the commits since it.
    */
-  fun readBranch(workDir: String, baseBranch: String, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) {
+  fun readBranch(workDir: String, baseBranch: String, showJunk: Boolean = false): ThreadChanges = gitTurn(workDir) { turn ->
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
-      if (!worktrees.isRepository(workDir)) return@oneGitAtATime problem("$workDir is not a git repository.")
+      if (!turn.isRepository) return@gitTurn problem("$workDir is not a git repository.")
       // Said without the name: it is not a name to show either.
-      if (!isBranchName(baseBranch)) return@oneGitAtATime problem(BASE_NOT_NAMED)
-      val tip = branchTip(workDir, baseBranch) ?: return@oneGitAtATime problem("The branch $baseBranch is gone, so there is nothing to compare with.")
-      val head = headNow(workDir) ?: return@oneGitAtATime problem("This repository has no commit yet, so there is nothing to compare with.")
+      if (!isBranchName(baseBranch)) return@gitTurn problem(BASE_NOT_NAMED)
+      val tip = branchTip(turn, baseBranch) ?: return@gitTurn problem("The branch $baseBranch is gone, so there is nothing to compare with.")
+      val head = headNow(turn) ?: return@gitTurn problem("This repository has no commit yet, so there is nothing to compare with.")
       // What two commits have in common does not change: it is asked once for the two, and the folder is read each time.
       // Not in a clone without its whole history: more of the history can arrive, and the answer for the same two commits changes.
       val key = Triple(workDir, tip, head).takeIf { wholeHistory(Path.of(workDir)) }
       val known = key?.let { synchronized(LEFT_AT) { LEFT_AT[it] } }
       val left = known ?: run {
         // Two ids: git answers with the last commit that both have, and with nothing at all when they have none.
-        val merged = branchGit(workDir, "merge-base", tip, head)
+        val merged = branchGit(turn, "merge-base", tip, head)
         val start = merged.output.takeIf { merged.ok && OBJECT_ID.matches(it) }
         if (start == null) {
           val unrelated = !merged.ok && merged.stdout.isEmpty() && merged.errors.isBlank()
           // A clone without its whole history lacks the commit, which is not to say that there is none.
-          val shallow = unrelated && branchGit(workDir, "rev-parse", "--is-shallow-repository").let { it.ok && it.output == "true" }
-          return@oneGitAtATime problem(
+          val shallow = unrelated && branchGit(turn, "rev-parse", "--is-shallow-repository").let { it.ok && it.output == "true" }
+          return@gitTurn problem(
             // Said so that it is true also for two branches that have nothing in common anywhere.
             if (shallow) "The history of this repository is not all here (shallow clone), so j3 cannot tell where this branch left $baseBranch."
             else if (unrelated) "This branch and $baseBranch have no commit in common, so they cannot be compared."
             else "j3 could not find the commit where this branch left $baseBranch, so they cannot be compared."
           )
         }
-        val ahead = branchGit(workDir, "rev-list", "--count", "$start..$head", "--").takeIf { it.ok }?.output?.toIntOrNull()
+        val ahead = branchGit(turn, "rev-list", "--count", "$start..$head", "--").takeIf { it.ok }?.output?.toIntOrNull()
         // Kept only when both are known: a count that failed is asked for again.
         LeftAt(start, ahead).also { if (ahead != null && key != null) synchronized(LEFT_AT) { LEFT_AT[key] = it } }
       }
-      val changes = readNow(workDir, left.start, showJunk = showJunk)
+      val changes = readNow(turn, left.start, showJunk = showJunk)
       if (changes.problem == null) changes.copy(ahead = left.ahead) else changes
     }
     catch (_: GitUnavailable) {
@@ -231,9 +234,9 @@ class ChangesReader(
   private class LeftAt(val start: String, val ahead: Int?)
 
   /** The names among [names] that are local branches of the repository at [workDir]. None when that cannot be read. */
-  fun localBranches(workDir: String, names: Collection<String>): Set<String> = oneGitAtATime(workDir) {
+  fun localBranches(workDir: String, names: Collection<String>): Set<String> = gitTurn(workDir) { turn ->
     try {
-      if (names.isEmpty() || !worktrees.isRepository(workDir)) emptySet() else names.filterTo(LinkedHashSet()) { branchTip(workDir, it) != null }
+      if (names.isEmpty() || !turn.isRepository) emptySet() else names.filterTo(LinkedHashSet()) { branchTip(turn, it) != null }
     }
     catch (_: GitUnavailable) {
       emptySet()
@@ -241,9 +244,9 @@ class ChangesReader(
   }
 
   /** Runs a git command that looks a branch up or compares two commits. It only shows something ([showGit]). */
-  private fun branchGit(workDir: String, vararg args: String): j3.git.GitRun {
+  private fun branchGit(turn: GitTurn, vararg args: String): j3.git.GitRun {
     beforeBranchGit?.invoke(args.toList())
-    return showGit(workDir, *args)
+    return showGit(turn.folder, *args, turn = turn)
   }
 
   /**
@@ -251,40 +254,41 @@ class ChangesReader(
    * name goes to git ([isBranchName]), and only as the full name of its ref: git reads it neither as an option nor
    * as an expression. A tag, `HEAD` and `main~1` are no branch.
    */
-  private fun branchTip(workDir: String, name: String): String? {
+  private fun branchTip(turn: GitTurn, name: String): String? {
     if (!isBranchName(name)) return null
     val ref = "refs/heads/$name"
     // What show-ref --verify prints is "<commit> <ref>".
-    val shown = branchGit(workDir, "show-ref", "--verify", ref)
+    val shown = branchGit(turn, "show-ref", "--verify", ref)
     val (commit, named) = shown.takeIf { it.ok }?.output?.lines()?.singleOrNull()?.split(' ', limit = 2)?.takeIf { it.size == 2 } ?: return null
     return commit.takeIf { named == ref && OBJECT_ID.matches(it) }
   }
 
-  private fun headNow(workDir: String): String? =
-    branchGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) }
+  private fun headNow(turn: GitTurn): String? =
+    branchGit(turn, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) }
 
   /** The local branch that the checkout at [folder] is on. Null when it is on none, and when that cannot be read. */
   fun branchOf(folder: String): String? = try { worktrees.currentBranch(folder) } catch (_: Exception) { null }
 
   /** The commit that the folder [workDir] is at. Null when it has none, and when that cannot be read. */
-  fun head(workDir: String): String? = oneGitAtATime(workDir) {
+  fun head(workDir: String): String? = gitTurn(workDir) { turn ->
     try {
-      if (!worktrees.isRepository(workDir)) null else headNow(workDir)
+      if (!turn.isRepository) null else headNow(turn)
     }
     catch (_: GitUnavailable) {
       null
     }
   }
 
-  private fun readNow(workDir: String, baseCommit: String?, snapshot: Boolean = false, showJunk: Boolean = false): ThreadChanges {
+  private fun readNow(turn: GitTurn, baseCommit: String?, snapshot: Boolean = false, showJunk: Boolean = false): ThreadChanges {
+    val workDir = turn.folder
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
       // First, because it explains the other two: a folder that is not a repository has no starting commit either.
-      if (!worktrees.isRepository(workDir)) return problem("$workDir is not a git repository.")
+      if (!turn.isRepository) return problem("$workDir is not a git repository.")
       if (baseCommit == null) return problem("This thread has no starting point recorded, so its changes cannot be listed.")
       // A commit id and nothing else: this value goes onto git's command line.
       if (!COMMIT_ID.matches(baseCommit)) return problem("This thread's starting point is not a commit id, so its changes cannot be listed.")
-      if (!showGit(workDir, "cat-file", "-e", "$baseCommit^{commit}").ok) {
+      if (!showGit(workDir, "cat-file", "-e", "$baseCommit^{commit}", turn = turn).ok) {
         return problem(if (snapshot) SNAPSHOT_GONE else "The commit this thread started from (${baseCommit.take(8)}) is no longer in the repository.")
       }
       // A git command that fails must not look like "nothing changed".
@@ -292,7 +296,10 @@ class ChangesReader(
 
       // What is uncommitted, and which files git does not track yet. Renames are reported as a delete and an add
       // everywhere here, so every entry is exactly one path.
-      val status = showGit(workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", SUBMODULES, maxOutputBytes = maxOutputBytes)
+      val status = showGit(
+        workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", SUBMODULES,
+        maxOutputBytes = maxOutputBytes, turn = turn,
+      )
       if (!status.ok) return failed(status)
       val dirty = HashSet<String>()
       val untracked = ArrayList<String>()
@@ -318,39 +325,39 @@ class ChangesReader(
         if (untrackedEntry) untracked += path else inIndex += path
       }
 
-      // The trailing "--" tells git the id is a revision even if a file happens to have the same name.
-      // For a snapshot each entry also says what the snapshot has at the path: `:<mode> <mode> <id> <id> <status>`.
-      val names = showGit(
-        workDir, "diff", *QUIET_DIFF, *(if (snapshot) arrayOf("--raw", "--no-abbrev") else arrayOf("--name-status")), "-z", "--no-renames", baseCommit, "--",
-        maxOutputBytes = maxOutputBytes,
+      // The trailing "--" tells git the id is a revision even if a file happens to have the same name. One command
+      // gives two lists: first each entry as `:<mode> <mode> <id> <id> <status>` and its path, then the counts of each file.
+      val diff = showGit(
+        workDir, "diff", *QUIET_DIFF, "--raw", "--no-abbrev", "--numstat", "-z", "--no-renames", baseCommit, "--",
+        maxOutputBytes = maxOutputBytes, turn = turn,
       )
-      if (!names.ok) return failed(names)
+      if (!diff.ok) return failed(diff)
+      val fields = diff.rawFields()
       val kinds = HashMap<String, ChangeKind>()
       val inSnapshot = HashMap<String, SnapshotEntry>()
       val repositories = HashSet<String>()
-      for (rawPair in names.rawFields().chunked(2)) {
-        if (rawPair.size < 2) continue
-        val pair = listOf(rawPair[0].decodeToString(), name(rawPair[1], 0))
-        val facts = pair[0]!!.removePrefix(":").split(' ')
-        val status = if (snapshot) facts.getOrNull(4) else pair[0]
-        if (snapshot && facts.size < 5) return problem("git listed the changes in a form j3 does not know.")
-        val path = pair[1]
+      // An entry starts with `:`, and the next field is its path. A count starts with a digit or `-`.
+      var at = 0
+      while (at + 1 < fields.size && fields[at].firstOrNull() == ':'.code.toByte()) {
+        val facts = fields[at].decodeToString().removePrefix(":").split(' ')
+        if (facts.size < 5) return problem("git listed the changes in a form j3 does not know.")
+        val rawPath = fields[at + 1]
+        val path = name(rawPath, 0)
+        at += 2
         if (path == null) {
           // A repository inside the folder is not listed for a snapshot, whatever its name.
-          if (!(snapshot && (facts[0] == GITLINK || facts[1] == GITLINK))) unnamed += raw(rawPair[1], 0)
+          if (!(snapshot && (facts[0] == GITLINK || facts[1] == GITLINK))) unnamed += raw(rawPath, 0)
           continue
         }
-        kinds[path] = when (status?.firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
+        kinds[path] = when (facts[4].firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
         if (snapshot) {
           if (facts[0] == GITLINK || facts[1] == GITLINK) repositories += path
           inSnapshot[path] = SnapshotEntry(facts[0], facts[2])
         }
       }
-      val counts = showGit(workDir, "diff", *QUIET_DIFF, "--numstat", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
-      if (!counts.ok) return failed(counts)
 
       val byPath = HashMap<String, FileChange>()
-      for (record in counts.rawFields().mapNotNull { name(it, 0) }) {
+      for (record in fields.subList(at, fields.size).mapNotNull { name(it, 0) }) {
         val parts = record.split('\t', limit = 3)
         if (parts.size < 3) continue
         val (added, removed, path) = parts
@@ -363,7 +370,7 @@ class ChangesReader(
       if (snapshot) {
         byPath.keys.removeAll(repositories)
         val there = byPath.values.filter { it.kind != ChangeKind.ADDED }.mapNotNull { change -> inSnapshot[change.path]?.let { change.path to it } }
-        val same = sameAsSnapshot(workDir, there) ?: return problem("j3 could not list this thread's changes: it could not read a file to compare it with the snapshot.")
+        val same = sameAsSnapshot(turn, there) ?: return problem("j3 could not list this thread's changes: it could not read a file to compare it with the snapshot.")
         for ((path, _) in there) {
           when (same[path]) {
             true -> byPath.remove(path)
@@ -393,7 +400,8 @@ class ChangesReader(
       val indexed = HashSet<String>()
       if (rewrittenShown.isNotEmpty()) {
         val cached = showGit(
-          workDir, "--literal-pathspecs", "ls-files", "-z", "--cached", "--", *rewrittenShown.toTypedArray(), maxOutputBytes = maxOutputBytes,
+          workDir, "--literal-pathspecs", "ls-files", "-z", "--cached", "--", *rewrittenShown.toTypedArray(),
+          maxOutputBytes = maxOutputBytes, turn = turn,
         )
         if (!cached.ok) return failed(cached)
         indexed += cached.fields()
@@ -402,7 +410,7 @@ class ChangesReader(
         val tracked = byPath[path]
         if (path in rewritten) {
           // Only as many as are shown are read to count their lines.
-          val lines = changedLines(beforeNow(workDir, baseCommit, path, MAX_TEXT_BYTES), text(root, path))
+          val lines = changedLines(beforeNow(turn, baseCommit, path, MAX_TEXT_BYTES), text(root, path))
           if (lines == null && !knownBinary(root, path)) uncounted++
           files += FileChange(
             path, ChangeKind.MODIFIED, lines?.first ?: 0, lines?.second ?: 0, binary = lines == null, committed = false, untracked = path !in indexed,
@@ -431,18 +439,18 @@ class ChangesReader(
   }
 
   /** The file as it was at [baseCommit]. Null when it did not exist then, is binary, or is larger than [maxBytes]. */
-  fun before(workDir: String, baseCommit: String, path: String, maxBytes: Int = MAX_TEXT_BYTES): String? = oneGitAtATime(workDir) {
-    beforeNow(workDir, baseCommit, path, maxBytes)
+  fun before(workDir: String, baseCommit: String, path: String, maxBytes: Int = MAX_TEXT_BYTES): String? = gitTurn(workDir) { turn ->
+    beforeNow(turn, baseCommit, path, maxBytes)
   }
 
   /** The bytes of the file as it was at [baseCommit], whatever they are; null when it did not exist then or is larger than [maxBytes]. */
-  fun beforeBytes(workDir: String, baseCommit: String, path: String, maxBytes: Int): ByteArray? = oneGitAtATime(workDir) {
+  fun beforeBytes(workDir: String, baseCommit: String, path: String, maxBytes: Int): ByteArray? = gitTurn(workDir) { turn ->
     try {
-      if (!worktrees.isRepository(workDir)) return@oneGitAtATime null
+      if (!turn.isRepository) return@gitTurn null
       val spec = "$baseCommit:$path"
-      val size = showGit(workDir, "cat-file", "-s", spec).takeIf { it.ok }?.output?.toLongOrNull() ?: return@oneGitAtATime null
-      if (size > maxBytes) return@oneGitAtATime null
-      showGit(workDir, "show", "--no-ext-diff", "--no-textconv", spec).takeIf { it.ok }?.stdout
+      val size = showGit(workDir, "cat-file", "-s", spec, turn = turn).takeIf { it.ok }?.output?.toLongOrNull() ?: return@gitTurn null
+      if (size > maxBytes) return@gitTurn null
+      showGit(workDir, "show", "--no-ext-diff", "--no-textconv", spec, turn = turn).takeIf { it.ok }?.stdout
     }
     catch (_: GitUnavailable) {
       null
@@ -450,13 +458,14 @@ class ChangesReader(
   }
 
   /** With no [path], [baseCommit] is the id of the bytes themselves. */
-  private fun beforeNow(workDir: String, baseCommit: String, path: String?, maxBytes: Int): String? {
+  private fun beforeNow(turn: GitTurn, baseCommit: String, path: String?, maxBytes: Int): String? {
     try {
-      if (!worktrees.isRepository(workDir)) return null
+      if (!turn.isRepository) return null
       val spec = if (path == null) baseCommit else "$baseCommit:$path"
-      val size = showGit(workDir, "cat-file", "-s", spec).takeIf { it.ok }?.output?.toLongOrNull() ?: return null
+      val size = showGit(turn.folder, "cat-file", "-s", spec, turn = turn).takeIf { it.ok }?.output?.toLongOrNull() ?: return null
       if (size > maxBytes) return null
-      val content = showGit(workDir, "show", "--no-ext-diff", "--no-textconv", spec).takeIf { it.ok }?.stdout ?: return null
+      val content = showGit(turn.folder, "show", "--no-ext-diff", "--no-textconv", spec, turn = turn).takeIf { it.ok }?.stdout
+                    ?: return null
       if (looksBinary(content)) return null
       return content.decodeToString()
     }
@@ -484,7 +493,8 @@ class ChangesReader(
    * there by then. A link is compared by the place it names. A file that looks as it did when it was last compared
    * is not read again.
    */
-  private fun sameAsSnapshot(workDir: String, entries: List<Pair<String, SnapshotEntry>>): Map<String, Boolean>? {
+  private fun sameAsSnapshot(turn: GitTurn, entries: List<Pair<String, SnapshotEntry>>): Map<String, Boolean>? {
+    val workDir = turn.folder
     val answer = HashMap<String, Boolean>()
     val toHash = ArrayList<Triple<String, SnapshotEntry, BasicFileAttributes>>()
     val changes = HashMap<String, FileTime?>()
@@ -499,7 +509,7 @@ class ChangesReader(
       when {
         attributes.isDirectory -> {}
         attributes.isSymbolicLink ->
-          answer[path] = was.mode == LINK && try { Files.readSymbolicLink(file).toString() == beforeNow(workDir, was.id, null, MAX_LINK_BYTES) } catch (_: Exception) { false }
+          answer[path] = was.mode == LINK && try { Files.readSymbolicLink(file).toString() == beforeNow(turn, was.id, null, MAX_LINK_BYTES) } catch (_: Exception) { false }
         !attributes.isRegularFile || was.mode == LINK -> answer[path] = false
         // A program that became a plain file, or the other way round, is changed.
         (was.mode == PROGRAM) != Files.isExecutable(file) -> answer[path] = false

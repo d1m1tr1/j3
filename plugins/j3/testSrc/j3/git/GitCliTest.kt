@@ -602,4 +602,35 @@ class GitCliTest {
     assertEquals(null, run.exit)
     assertEquals(1, runProcess(dir.toString(), listOf("/bin/sh", "-c", "echo no >&2; exit 1"), timeoutSeconds = 30).exit)
   }
+
+  @Test
+  fun `a turn lists the filters once for its commands in its folder, and a command outside it lists them itself`() = j3.withTempHome { home ->
+    val repo = j3.worktrees.gitRepo(home.toRealPath().resolve("repo")).toString()
+    val other = j3.worktrees.gitRepo(home.toRealPath().resolve("other")).toString()
+    val listed = java.util.Collections.synchronizedList(ArrayList<String>())
+    listingFilters = { dir, list -> if (dir == repo || dir == other) listed += dir; list() }
+    try {
+      val kept = gitTurn(repo) { turn ->
+        assertTrue(turn.isRepository)
+        assertEquals(repo, turn.topLevel)
+        assertTrue(showGit(repo, "rev-parse", "HEAD", turn = turn).ok)
+        assertTrue(showGit(repo, "status", "--porcelain", turn = turn).ok)
+        assertEquals(listOf(repo), listed.toList())
+        // Another folder, or settings of the caller's own, are listed for that command.
+        assertTrue(showGit(other, "rev-parse", "HEAD", turn = turn).ok)
+        assertTrue(showGit(repo, "rev-parse", "HEAD", extraEnvironment = mapOf("GIT_CONFIG_GLOBAL" to "/dev/null"), turn = turn).ok)
+        assertEquals(listOf(repo, other, repo), listed.toList())
+        turn
+      }
+      // Nothing of a turn that is over is used: the next command lists the filters again.
+      assertTrue(showGit(repo, "rev-parse", "HEAD", turn = kept).ok)
+      assertEquals(listOf(repo, other, repo, repo), listed.toList())
+      // A folder inside a repository is not the top of a checkout.
+      val inside = Files.createDirectories(java.nio.file.Path.of(repo, "inside")).toString()
+      gitTurn(inside) { turn -> assertFalse(turn.isRepository) }
+    }
+    finally {
+      listingFilters = null
+    }
+  }
 }

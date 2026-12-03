@@ -391,6 +391,35 @@ class ChangesReaderTest {
   }
 
   @Test
+  fun `renames, binary files and odd paths give the same list since the start and in this turn`() = withRepo { repo, _ ->
+    val broken = "line\nbreak.txt"
+    val renamed = "renamed dir/new name é.md"
+    val spaced = "with space ü.txt"
+    Files.write(repo.resolve("image.bin"), byteArrayOf(1, 0, 2))
+    Files.writeString(repo.resolve(broken), "a\n")
+    commit(repo, "odd files")
+    val base = git(repo, "rev-parse", "HEAD")
+    val snapshot = snapshots(repo).snapshot("before")!!
+    Files.createDirectories(repo.resolve("renamed dir"))
+    git(repo, "mv", "README.md", renamed)
+    Files.writeString(repo.resolve(spaced), "x\ny\n")
+    commit(repo, "rename and add")
+    Files.write(repo.resolve("image.bin"), byteArrayOf(3, 0, 4, 5))
+    Files.writeString(repo.resolve(broken), "a\nb\n")
+    Files.delete(repo.resolve("other.txt"))
+    val expected = listOf(
+      FileChange("README.md", ChangeKind.DELETED, 0, 1, false, committed = true),
+      FileChange("image.bin", ChangeKind.MODIFIED, 0, 0, true, committed = false),
+      FileChange(broken, ChangeKind.MODIFIED, 1, 0, false, committed = false),
+      FileChange("other.txt", ChangeKind.DELETED, 0, 3, false, committed = false),
+      FileChange(renamed, ChangeKind.ADDED, 1, 0, false, committed = true),
+      FileChange(spaced, ChangeKind.ADDED, 2, 0, false, committed = true),
+    )
+    assertEquals(expected, reader.read(repo.toString(), base).files)
+    assertEquals(expected, thisTurn(repo, snapshot.index).files)
+  }
+
+  @Test
   fun `totals add up and uncommitted files are counted`() = withRepo { repo, base ->
     Files.writeString(repo.resolve("README.md"), "hello\nworld\n")
     commit(repo, "readme")
@@ -474,6 +503,29 @@ class ChangesReaderTest {
     val changes = reader.read(repo.toString(), base)
     assertEquals(200, changes.files.size)
     assertEquals(60, changes.notListed)
+  }
+
+  @Test
+  fun `one read of the changes starts at most six git commands`() = withRepo { repo, base ->
+    Files.writeString(repo.resolve("README.md"), "hello\nworld\n")
+    Files.writeString(repo.resolve("other.txt"), "one\n")
+    Files.writeString(repo.resolve("new.txt"), "n\n")
+    val started = java.util.concurrent.atomic.AtomicInteger()
+    val real = repo.toRealPath().toString()
+    val before = j3.git.processStarting
+    j3.git.processStarting = { dir, command, environment ->
+      before?.invoke(dir, command, environment)
+      if (command.firstOrNull() == "git" && Path.of(dir).toRealPath().toString() == real) started.incrementAndGet()
+    }
+    val changes = try {
+      reader.read(repo.toString(), base)
+    }
+    finally {
+      j3.git.processStarting = before
+    }
+    assertEquals(listOf("README.md", "new.txt", "other.txt"), changes.files.map { it.path })
+    // Before the read had one turn, it started 10 git commands: each command listed the filters first. Now it starts 5.
+    assertTrue(started.get() <= 6, "git commands started: ${started.get()}")
   }
 
   @Test
