@@ -12,7 +12,7 @@ class SetupRunnerTest {
   private val id = j3.ui.panel.folderIdentity(Path.of(dir))
   private val runDir = Files.createTempDirectory("j3-setup-run").toRealPath().resolve("run")
 
-  private fun runner(timeoutSeconds: Long = 600, environment: Map<String, String> = emptyMap()) = SetupRunner(runDir = { runDir }, timeoutSeconds = timeoutSeconds, environment = environment)
+  private fun runner(timeoutSeconds: Long = 600, environment: () -> Map<String, String> = { emptyMap() }) = SetupRunner(runDir = { runDir }, timeoutSeconds = timeoutSeconds, environment = environment)
 
   private fun runFiles(): List<String> = if (Files.isDirectory(runDir)) Files.list(runDir).use { all -> all.map { it.fileName.toString() }.toList() } else emptyList()
 
@@ -112,8 +112,18 @@ class SetupRunnerTest {
   }
 
   @Test
+  fun `the environment is asked when a script runs`() {
+    var asked = 0
+    val runner = runner(environment = { asked++; mapOf("J3_SETUP_TEST" to "run-$asked") })
+    assertEquals(0, asked)
+    assertEquals("run-1", runner.run("echo ${'$'}J3_SETUP_TEST", dir, id).tail)
+    assertEquals("run-2", runner.run("echo ${'$'}J3_SETUP_TEST", dir, id).tail)
+    assertEquals(2, asked)
+  }
+
+  @Test
   fun `the script gets the environment it is given`() {
-    val result = runner(environment = mapOf("J3_SETUP_TEST" to "from-j3")).run("echo ${'$'}J3_SETUP_TEST", dir, id)
+    val result = runner(environment = { mapOf("J3_SETUP_TEST" to "from-j3") }).run("echo ${'$'}J3_SETUP_TEST", dir, id)
     assertEquals("from-j3", result.tail)
   }
 
@@ -144,7 +154,7 @@ class SetupRunnerTest {
   fun `a trace and its prompt in the environment of a setup command run nothing and are not in what it said`() {
     val marker = Path.of(dir).resolveSibling("traced-" + Path.of(dir).fileName)
     val hostile = mapOf("SHELLOPTS" to "xtrace", "PS4" to "\$(/usr/bin/touch $marker)+ ")
-    val result = runner(environment = hostile).run("echo j3-said", dir, id)
+    val result = runner(environment = { hostile }).run("echo j3-said", dir, id)
     assertFalse(Files.exists(marker), "the prompt of the trace was run")
     assertEquals(Triple(true, "j3-said", true), Triple(result.ok, result.tail, result.ran))
   }

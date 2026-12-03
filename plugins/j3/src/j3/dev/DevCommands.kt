@@ -3301,7 +3301,7 @@ internal class DevCommands : ProjectActivity {
       val hostile = mapOf("SHELLOPTS" to "xtrace", "PS4" to "\$(/usr/bin/touch $marker)+ ")
       val runDir = J3Paths.home().resolve("dev-p8b-run")
       // As a setup command: j3's own runner, with the hostile environment as that of the login shell.
-      val setup = j3.worktrees.SetupRunner(runDir = { runDir }, environment = hostile).run("echo $word", folder.toString(), j3.ui.panel.folderIdentity(folder))
+      val setup = j3.worktrees.SetupRunner(runDir = { runDir }, environment = { hostile }).run("echo $word", folder.toString(), j3.ui.panel.folderIdentity(folder))
       val afterSetup = Files.exists(marker)
       // As a terminal starts it: the words of j3's guarded run, in a process that inherits the hostile environment.
       val file = j3.ui.panel.writeRunFile(runDir, "echo $word")

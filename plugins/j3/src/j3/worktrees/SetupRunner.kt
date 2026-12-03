@@ -34,7 +34,7 @@ fun setupNotRun(command: String, result: SetupResult): String =
  * Runs a project's setup script in a new worktree and waits for it, within a time limit: an agent should not start in
  * a checkout whose dependencies are half installed, and should not wait for ever on a script that hangs either.
  *
- * [environment] is added to the process's own. The app passes the login shell's environment, so a script finds the
+ * [environment] is added to the process's own, as it is when the script runs. The app passes the login shell's environment, so a script finds the
  * same `PATH` (Homebrew, version managers) as it would in a terminal.
  */
 class SetupRunner(
@@ -43,7 +43,9 @@ class SetupRunner(
    * makes the runner: a test that forgot it would write into the home of the user.
    */
   private val runDir: () -> Path,
-  private val timeoutSeconds: Long = 600, private val environment: Map<String, String> = emptyMap(),
+  private val timeoutSeconds: Long = 600,
+  /** Asked each time a script runs, so a script gets the environment of that moment. */
+  private val environment: () -> Map<String, String> = { emptyMap() },
   /** For how long the end of a process that was told to stop is waited for. */
   private val killWaitMs: Long = 10_000,
   /** Stops the process and everything it started. A seam for tests. */
@@ -84,7 +86,7 @@ class SetupRunner(
     // The process is not started in the folder by the platform: a folder that is gone is the guard's to find.
     val builder = ProcessBuilder(j3.ui.panel.guardedSetup(dir, identity, file.toString()).argv).redirectErrorStream(true)
     // The whole environment is the guard's to say: j3's own and the login shell's, without what a shell acts on before its first word.
-    val guard = j3.ui.panel.guardedSetup(dir, identity, file.toString(), HashMap(builder.environment()) + environment)
+    val guard = j3.ui.panel.guardedSetup(dir, identity, file.toString(), HashMap(builder.environment()) + environment())
     builder.environment().clear()
     builder.environment().putAll(guard.env)
     val process = try {
