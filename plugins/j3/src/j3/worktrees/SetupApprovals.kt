@@ -25,7 +25,7 @@ class SetupApprovals(private val file: Path = J3Paths.home().resolve("approved-s
   private val serializer = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
 
   fun isApproved(repository: String, commands: List<String>): Boolean =
-    remembered(commands) && synchronized(lock()) { fingerprint(commands) in read()[J3Projects.normalise(repository)].orEmpty() }
+    remembered(commands) && synchronized(lock()) { fingerprint(commands) in read(real())[J3Projects.normalise(repository)].orEmpty() }
 
   /**
    * Remembers a yes to [commands] for [repository]. Returns null when it is kept, and otherwise the reason why it is
@@ -36,12 +36,13 @@ class SetupApprovals(private val file: Path = J3Paths.home().resolve("approved-s
     val key = J3Projects.normalise(repository)
     return try {
       synchronized(lock()) {
-        val all = read().toMutableMap()
+        val target = real()
+        val all = read(target).toMutableMap()
         all[key] = (all[key].orEmpty() + fingerprint(commands)).distinct()
-        val temp = Files.createTempFile(file.parent, file.fileName.toString() + ".", ".tmp")
+        val temp = Files.createTempFile(target.parent, target.fileName.toString() + ".", ".tmp")
         try {
           Files.writeString(temp, Json.encodeToString(serializer, all))
-          Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+          Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         }
         finally {
           Files.deleteIfExists(temp)
@@ -55,19 +56,23 @@ class SetupApprovals(private val file: Path = J3Paths.home().resolve("approved-s
     }
   }
 
-  /** The lock of the file as it really is: two paths to one file share it, in every instance of this process. */
-  private fun lock(): Any {
-    val real = try {
-      Files.createDirectories(file.parent)
-      file.parent.toRealPath().resolve(file.fileName)
-    }
-    catch (_: java.io.IOException) {
-      file.toAbsolutePath().normalize()
-    }
-    return LOCKS.computeIfAbsent(real) { Any() }
+  /**
+   * The lock of the file as it really is: two paths to one file share it, in every instance of this process. The key
+   * is the real path of the file, which follows a link and the case of the name. A file that is not there has its
+   * real folder and its name.
+   */
+  private fun lock(): Any = LOCKS.computeIfAbsent(real()) { Any() }
+
+  /** The file as it really is, the one that is read and written. */
+  private fun real(): Path = try {
+    Files.createDirectories(file.parent)
+    if (Files.exists(file)) file.toRealPath() else file.parent.toRealPath().resolve(file.fileName)
+  }
+  catch (_: java.io.IOException) {
+    file.toAbsolutePath().normalize()
   }
 
-  private fun read(): Map<String, List<String>> {
+  private fun read(file: Path): Map<String, List<String>> {
     if (!file.exists()) return emptyMap()
     return try {
       Json.decodeFromString(serializer, file.readText())

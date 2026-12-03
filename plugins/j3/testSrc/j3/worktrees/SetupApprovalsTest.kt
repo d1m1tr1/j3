@@ -76,4 +76,47 @@ class SetupApprovalsTest {
       pool.shutdownNow()
     }
   }
+
+  /** Two instances, one on [one] and one on [other] that are the same file, approve at once 50 times. Both approvals of each round are kept. */
+  private fun bothKept(real: java.nio.file.Path, one: java.nio.file.Path, other: java.nio.file.Path) {
+    val first = SetupApprovals(one)
+    val second = SetupApprovals(other)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+    try {
+      repeat(50) { round ->
+        val gate = java.util.concurrent.CyclicBarrier(2)
+        val reasons = listOf(first to "first $round", second to "second $round").map { (approvals, command) ->
+          pool.submit<String?> { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); approvals.approve("/repo", listOf(command)) }
+        }.map { it.get(20, java.util.concurrent.TimeUnit.SECONDS) }
+        assertEquals(listOf<String?>(null, null), reasons, "round $round")
+      }
+      val reloaded = SetupApprovals(real)
+      for (round in 0 until 50) {
+        assertTrue(reloaded.isApproved("/repo", listOf("first $round")), "first $round")
+        assertTrue(reloaded.isApproved("/repo", listOf("second $round")), "second $round")
+      }
+    }
+    finally {
+      pool.shutdownNow()
+    }
+  }
+
+  @Test
+  fun `two approvals through a link and the file itself are both kept`() {
+    val file = file()
+    Files.writeString(file, "{}")
+    val link = file.resolveSibling("alias.json")
+    Files.createSymbolicLink(link, file)
+    bothKept(file, file, link)
+    assertTrue(Files.isSymbolicLink(link))
+  }
+
+  @Test
+  fun `two approvals through names that differ in case are both kept`() {
+    val file = file()
+    Files.writeString(file, "{}")
+    val upper = file.resolveSibling(file.fileName.toString().uppercase())
+    org.junit.jupiter.api.Assumptions.assumeTrue(Files.exists(upper), "the file system of the test tells names apart by case")
+    bothKept(file, file, upper)
+  }
 }
