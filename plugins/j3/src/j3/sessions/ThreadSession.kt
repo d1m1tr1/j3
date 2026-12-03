@@ -1346,7 +1346,8 @@ class ThreadSession(
         if (!workerActive || workerToken != token) false
         // What was sent meanwhile goes out now, as it would have without this. Not when messages waited before:
         // those are held until the user says so, and what arrived waits with them, where it is seen. Not after a Stop.
-        else if (retired || pending.isEmpty() || waited > 0 || stopRequested) {
+        // A "Send now" during this is not a Stop: it asked for the message to go out when this ends.
+        else if (retired || pending.isEmpty() || (!preempt && (waited > 0 || stopRequested))) {
           workerActive = false
           preempt = false
           false

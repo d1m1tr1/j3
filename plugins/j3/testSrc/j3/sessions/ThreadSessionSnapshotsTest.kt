@@ -4,6 +4,7 @@ import j3.agents.agentTest
 import j3.checkpoints.SnapshotText
 import j3.checkpoints.checkpointTest
 import j3.checkpoints.userView
+import j3.worktrees.gitRepo
 import j3.sessions.ThreadSessionCheckpointsTest.Companion.fixture
 import j3.threads.TranscriptItem
 import kotlinx.coroutines.delay
@@ -85,6 +86,44 @@ class ThreadSessionSnapshotsTest {
       assertNull(f.session.restoreSnapshot(safety.index))
       assertEquals("since the last turn\n", Files.readString(f.folder().resolve("c.txt")))
       assertEquals("second turn\n", Files.readString(f.folder().resolve("b.txt")))
+    }
+  }
+
+  @Test
+  fun `send now while a restore runs sends when the restore is done`() = checkpointTest { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = real.resolve("src").resolve("postplan")
+      gitRepo(project)
+      val store = j3.threads.ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread", true).id
+      val inRestore = java.util.concurrent.CountDownLatch(1)
+      val letGo = java.util.concurrent.CountDownLatch(1)
+      val holding = java.util.concurrent.atomic.AtomicBoolean(false)
+      val session = ThreadSession(
+        id, store, j3.agents.AgentDefinitions.replay, background, j3.worktrees.WorktreeManager(real.resolve("worktrees")),
+        checkpoints = { folder ->
+          if (holding.get()) {
+            inRestore.countDown()
+            letGo.await()
+          }
+          j3.checkpoints.Checkpoints(id, java.nio.file.Path.of(folder))
+        },
+      )
+      session.send("pwd")
+      session.awaitSnapshots()
+      holding.set(true)
+      val restore = launch(kotlinx.coroutines.Dispatchers.IO) { session.restoreSnapshot(99) }
+      kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) { inRestore.await() }
+      holding.set(false)
+      val queued = session.queue("count")
+      session.sendNow(queued.id).join()
+      letGo.countDown()
+      restore.join()
+      kotlinx.coroutines.withTimeout(10_000) {
+        while (session.queued.value.isNotEmpty() || store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().size < 2) delay(20)
+      }
+      assertEquals(listOf("pwd", "count"), store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
     }
   }
 
