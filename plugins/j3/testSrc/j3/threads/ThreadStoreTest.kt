@@ -1318,4 +1318,43 @@ class ThreadStoreTest {
     assertEquals(listOf("u1", "u2"), store.transcript(reading).map { it.key })
     assertEquals(listOf("o1"), store.transcript(other).map { it.key })
   }
+
+  @Test
+  fun `an item appended while a first read waits to be put in is not hidden by that read`() = withTempHome { home ->
+    val first = ThreadStore()
+    val id = first.create("/repo", "replay", null, "Reading").id
+    first.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    first.append(id, TranscriptItem.UserMessage("u2", "again"))
+    first.flush(id)
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    val read = java.util.concurrent.CountDownLatch(1)
+    val resume = java.util.concurrent.CountDownLatch(1)
+    val store = object : ThreadStore() {
+      override fun afterFirstRead(id: String) {
+        read.countDown()
+        resume.await()
+      }
+    }
+    val result = java.util.concurrent.CompletableFuture<List<String>>()
+    Thread { result.complete(store.transcript(id).map { it.key }) }.start()
+    try {
+      assertTrue(read.await(10, java.util.concurrent.TimeUnit.SECONDS))
+      // The file can be written but not read: the append cannot load the transcript, and writes its line to the disk.
+      assertTrue(file.toFile().setReadable(false))
+      try {
+        store.append(id, TranscriptItem.UserMessage("u3", "meanwhile"))
+      }
+      finally {
+        file.toFile().setReadable(true)
+      }
+    }
+    finally {
+      resume.countDown()
+    }
+    assertEquals(listOf("u1", "u2", "u3"), result.get(10, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals(listOf("u1", "u2", "u3"), store.transcript(id).map { it.key })
+    store.remove(id, "u1")
+    assertEquals(listOf("u2", "u3"), store.transcript(id).map { it.key })
+    assertEquals(listOf("u2", "u3"), ThreadStore().transcript(id).map { it.key })
+  }
 }

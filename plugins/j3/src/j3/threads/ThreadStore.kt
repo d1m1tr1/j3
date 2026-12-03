@@ -219,11 +219,15 @@ open class ThreadStore(
     shown[id]?.let { return it }
     // Read outside the lock: the first read of a long transcript must not hold up every other thread of the store.
     beforeFirstRead(id)
-    val read = readTranscript(id)
+    val noted = synchronized(lock) { touched[id] ?: 0 }
+    var read = readTranscript(id)
+    afterFirstRead(id)
     return synchronized(lock) {
       // Loaded or changed in the meantime: what the store holds is newer than the file that was read.
       transcripts[id]?.let { return@synchronized it.values.toList() }
       if (id !in threads) return@synchronized emptyList()
+      // Changed on the disk meanwhile, with nothing in memory to show it: the file is read again, now under the lock.
+      if ((touched[id] ?: 0) != noted) read = readTranscript(id)
       if (read.undecoded.isNotEmpty()) undecoded[id] = read.undecoded
       transcripts[id] = read.items
       read.items.values.toList().also { shown[id] = it }
@@ -232,6 +236,16 @@ open class ThreadStore(
 
   /** Called by [transcript] before it reads a file that is not in memory, outside the lock. A place for a test to hold a read. */
   protected open fun beforeFirstRead(id: String) {}
+
+  /** Called by [transcript] after it read a file outside the lock, before it puts the result in. A place for a test to hold the read. */
+  protected open fun afterFirstRead(id: String) {}
+
+  /** Per thread, how often its transcript was changed, in memory or on the disk. Under [lock]. [transcript] reads a file outside the lock and uses this to see that the read is old. */
+  private val touched = HashMap<String, Int>()
+
+  private fun bump(id: String) {
+    touched[id] = (touched[id] ?: 0) + 1
+  }
 
   /** The transcript of [id] as it is in memory, the very list; null for one that is only on the disk. Another list means it changed. */
   fun transcriptInMemory(id: String): List<TranscriptItem>? = shown[id]
@@ -265,6 +279,7 @@ open class ThreadStore(
   fun append(id: String, item: TranscriptItem) {
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
+      bump(id)
       if (!readable(id)) {
         // Its file cannot be read: the line goes onto its end as it is, and nothing is kept in memory that a later
         // rewrite could put in the place of what is on the disk. Readers see it with the rest once the file reads.
@@ -291,6 +306,7 @@ open class ThreadStore(
   fun appendFlushed(id: String, item: TranscriptItem): Boolean {
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
+      bump(id)
       // A thread whose folder is gone has nowhere to be written: nothing is said to be on the disk.
       if (!folder(id).isDirectory()) return false
       if (!readable(id)) {
@@ -353,6 +369,7 @@ open class ThreadStore(
    * each line that this version cannot decode, at its place among the items.
    */
   private fun rewrite(id: String) {
+    bump(id)
     val dir = folder(id)
     if (dir.isDirectory()) {
       val temp = dir.resolve("$TRANSCRIPT.tmp")
@@ -783,6 +800,7 @@ open class ThreadStore(
   }
 
   private fun writeLine(id: String, item: TranscriptItem) {
+    bump(id)
     val dir = folder(id)
     if (!dir.isDirectory()) return
     val file = dir.resolve(TRANSCRIPT)
@@ -891,6 +909,7 @@ open class ThreadStore(
       unwritten.remove(id)
       stale.remove(id)
       transcripts.remove(id)
+      touched.remove(id)
       undecoded.remove(id)
       shown.remove(id)
       threads.remove(id)
