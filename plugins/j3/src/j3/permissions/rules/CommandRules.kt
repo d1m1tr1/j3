@@ -204,8 +204,11 @@ private val UNFOLLOWED = setOf("xargs", "parallel", "function")
 /** Git's own options that take the next word as their value. */
 private val GIT_TAKES_VALUE = setOf("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix", "--attr-source")
 
-/** The last name of a program as it is written. */
-internal fun programName(word: String): String = word.substringAfterLast('/')
+/** The last name of a program as it is written. Zsh reads `=git` as the path of git, so one `=` before a letter is dropped. */
+internal fun programName(word: String): String {
+  val name = word.substringAfterLast('/')
+  return if (name.length > 1 && name[0] == '=' && name[1].isLetter()) name.substring(1) else name
+}
 
 /** The index of git's subcommand among [words] after `git` at [at], and whether an option before it makes git run something else (`-c alias.x=…`). */
 internal fun gitCommandAt(words: List<String>, at: Int): Pair<Int, Boolean> {

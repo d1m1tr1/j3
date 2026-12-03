@@ -163,6 +163,12 @@ class CommandRulesTest {
   }
 
   @Test
+  fun `a program named with the equals sign of zsh is that program`() {
+    for (command in listOf("=git push origin", "sudo =git push", "cd x && =git push", "env X=1 =git push")) assertEquals(RuleVerdict.Never("git push*"), verdict(command, never = push), "<$command>")
+    assertEquals(RuleVerdict.None, verdict("=1 git status", never = push), "a lone equals sign before a digit is no program")
+  }
+
+  @Test
   fun `what cannot be followed is asked where there are rules, and is no never by itself`() {
     val asked = listOf(
       "\$CMD push", "git \$SUB", "\"\$@\"", "g\$X push", "\${GIT} push", "echo 'never closed", "echo \"never closed", "echo \$(never closed", "echo `never closed", "cat <<EOF\nx\nEOF", "cat <<< x",
