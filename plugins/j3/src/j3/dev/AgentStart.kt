@@ -84,8 +84,10 @@ internal suspend fun agentStart(
     catch (e: Exception) {
       failure = e.message?.takeIf { message -> e is IllegalStateException && OWN_FAILURES.any { message.startsWith(it) } } ?: errorForLog(e)
     }
-    process = (connection as? ProcessAgentConnection)?.started
-    implementation = (connection as? ProcessAgentConnection)?.implementation
+    // A built-in agent has a limit on its start around its process.
+    val agentProcess = ((connection as? j3.agents.StartLimit)?.delegate ?: connection) as? ProcessAgentConnection
+    process = agentProcess?.started
+    implementation = agentProcess?.implementation
     if (failure == null) afterStart()
     // Looked at by a family of its own: the one that stops the agent sees what it would see in a thread.
     val family = process?.let { Family(it.process, it.grouped, it.began) }

@@ -10,12 +10,15 @@ import j3.agents.replay.ReplayAgent
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
+import j3.threads.TurnOutcome
 import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class ThreadSessionTest {
   private val CLOSED_IN_WAIT = "The folder was being cleaned up, so nothing was sent to the agent. Send the message again."
@@ -287,6 +291,42 @@ class ThreadSessionTest {
       turn.join()
       assertTrue(prompts.isEmpty())
       assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Notice("t1-n1", "Stopped.", false)), f.store.transcript(f.id).withoutTimes())
+      assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+    }
+  }
+
+  @Test
+  fun `stop while the agent starts ends the start`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowStart()
+      val f = fixture(background, AgentDefinition("fake", "Fake") { connection })
+      val turn = launch { f.session.send("go") }
+      withTimeout(10_000) { connection.started.await() }
+      f.session.stop()
+      withTimeout(2_000) { turn.join() }
+      assertEquals(1, connection.closes.get())
+      val thread = f.store.get(f.id)!!
+      assertEquals(listOf<Any?>(ThreadState.IDLE, TurnOutcome.STOPPED), listOf(thread.state, thread.outcome))
+      assertFalse(f.session.connected)
+      assertEquals(emptyList<String>(), connection.prompts.toList())
+      val stopped = listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Notice("t1-n1", "Stopped.", false))
+      assertEquals(stopped, f.store.transcript(f.id).withoutTimes())
+    }
+  }
+
+  @Test
+  fun `a start that returns after close does not publish the agent`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowStart(endsOnClose = false)
+      val f = fixture(background, AgentDefinition("fake", "Fake") { connection })
+      val turn = launch { f.session.send("go") }
+      withTimeout(10_000) { connection.started.await() }
+      f.session.close()
+      connection.letGo.complete(Unit)
+      withTimeout(10_000) { turn.join() }
+      assertFalse(f.session.connected)
+      assertEquals(1, connection.closes.get())
+      assertEquals(emptyList<String>(), connection.prompts.toList())
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
     }
   }
@@ -1011,6 +1051,38 @@ class ThreadSessionTest {
       assertEquals(2, tools.first { it.key == "t1-tool-a1-run" }.exitCode)
       assertTrue(tools.all { it.startedAt != null && it.endedAt != null && !it.interrupted }, tools.toString())
     }
+  }
+}
+
+/**
+ * An agent whose start waits until [letGo] is completed. When [endsOnClose], a close completes it, and the start then
+ * fails as a closed agent's does. [started] completes when the start begins. [closes] counts the calls of [close].
+ */
+internal class SlowStart(private val endsOnClose: Boolean = true) : AgentConnection {
+  val started = CompletableDeferred<Unit>()
+  val letGo = CompletableDeferred<Unit>()
+  val closes = AtomicInteger()
+  val prompts = CopyOnWriteArrayList<String>()
+
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+    started.complete(Unit)
+    letGo.await()
+    if (endsOnClose && closes.get() > 0) throw IllegalStateException("The agent was closed.")
+    return SessionInfo("slow", emptyList(), null)
+  }
+
+  override fun prompt(text: String): Flow<AgentEvent> = flow {
+    prompts += text
+    emit(AgentEvent.TurnEnded("end_turn"))
+  }
+  override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+  override suspend fun selectModel(modelId: String) {}
+  override suspend fun selectEffort(effortId: String) {}
+  override suspend fun selectMode(modeId: String) = true
+  override suspend fun cancel() {}
+  override fun close() {
+    closes.incrementAndGet()
+    if (endsOnClose) letGo.complete(Unit)
   }
 }
 

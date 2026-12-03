@@ -311,6 +311,9 @@ class ProcessAgentConnection(
   private fun exitMessage(code: Int) = if (lineTooLong) AGENT_LINE_TOO_LONG else "Agent process exited (code $code)"
   @Volatile private var delegate: AcpAgentConnection? = null
 
+  /** Set by [close]. A close while the command is resolved, as during a download, starts no process after it. */
+  @Volatile private var closed = false
+
   /** The agent's process, once it was started. */
   @Volatile
   internal var started: StartedAgent? = null
@@ -329,10 +332,16 @@ class ProcessAgentConnection(
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
     val resolved = command(cwd, onStatus)
+    if (closed) throw IllegalStateException(CLOSED_BEFORE_START)
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
     }
     delegate = connection
+    // A close that came before the delegate was set did not close it.
+    if (closed) {
+      connection.close()
+      throw IllegalStateException(CLOSED_BEFORE_START)
+    }
     return coroutineScope {
       // Caught where it happens: a failed start must not end this scope before the process's exit has been asked about.
       val started = async {
@@ -414,6 +423,10 @@ class ProcessAgentConnection(
   }
 
   override fun close() {
+    closed = true
     delegate?.close()
   }
 }
+
+/** What the start of a [ProcessAgentConnection] that was closed before its process started fails with. */
+internal const val CLOSED_BEFORE_START = "The agent was closed before it started."

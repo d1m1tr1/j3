@@ -4,6 +4,7 @@ import j3.agents.acp.startAgentProcess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
@@ -564,6 +566,24 @@ class ProcessAgentConnectionTest {
     val error = runCatching { connection.start(Path.of("/tmp")) }.exceptionOrNull()
     assertEquals("Agent process exited (code 7)", error?.message)
     connection.close()
+  }
+
+  @Test
+  fun `a close while the command is resolved, as during a download, ends the start and starts no process`() = agentTest { background ->
+    val resolving = CompletableDeferred<Unit>()
+    val resolved = CompletableDeferred<Unit>()
+    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, _ ->
+      resolving.complete(Unit)
+      resolved.await()
+      listOf("/bin/sh", "-c", "sleep 60")
+    }
+    val start = async { runCatching { connection.start(Path.of("/tmp")) } }
+    withTimeout(10_000) { resolving.await() }
+    connection.close()
+    resolved.complete(Unit)
+    val result = withTimeout(10_000) { start.await() }
+    assertEquals("The agent was closed before it started.", result.exceptionOrNull()?.message)
+    assertNull(connection.started)
   }
 
   @Test

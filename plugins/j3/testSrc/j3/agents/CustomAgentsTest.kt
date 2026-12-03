@@ -6,6 +6,8 @@ import j3.sessions.ThreadSession
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
 
 class CustomAgentsTest {
   @Test
@@ -243,6 +246,40 @@ class CustomAgentsTest {
     kotlinx.coroutines.delay(2_500)
     val id = Files.readString(pid).trim().toLong()
     assertFalse(ProcessHandle.of(id).map { it.isAlive }.orElse(false), "the program still runs")
+  }
+
+  /** An agent whose start takes [beforeMs] until [from] is completed, then [afterMs], or for ever when that is null. */
+  private class Timed(private val from: CompletableDeferred<Unit>, private val beforeMs: Long, private val afterMs: Long?) :
+    AgentConnection {
+    val closes = AtomicInteger()
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+      delay(beforeMs)
+      from.complete(Unit)
+      delay(afterMs ?: Long.MAX_VALUE)
+      return SessionInfo("timed", emptyList(), null)
+    }
+    override fun prompt(text: String): Flow<AgentEvent> = flow {}
+    override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String) = true
+    override suspend fun cancel() {}
+    override fun close() {
+      closes.incrementAndGet()
+    }
+  }
+
+  @Test
+  fun `a start limit counts from the end of the download`() = agentTest {
+    // A download that takes longer than the limit is not counted.
+    val downloaded = CompletableDeferred<Unit>()
+    assertEquals("timed", StartLimit(Timed(downloaded, 600, 50), 300, "too long", downloaded).start(Path.of("/tmp")).sessionId)
+    // A start that answers nothing after the download is given up on, and closed.
+    val fetched = CompletableDeferred<Unit>()
+    val silent = Timed(fetched, 0, null)
+    val error = runCatching { StartLimit(silent, 300, "too long", fetched).start(Path.of("/tmp")) }.exceptionOrNull()
+    assertEquals("too long", error?.message)
+    assertEquals(1, silent.closes.get())
   }
 
   @Test

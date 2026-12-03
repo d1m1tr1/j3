@@ -3,6 +3,10 @@ package j3.agents
 import j3.agents.acp.ProcessAgentConnection
 import j3.permissions.PermissionMode
 import j3.settings.CustomAgent
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Files
 import java.nio.file.Path
@@ -282,20 +286,40 @@ fun customDefinition(
   ) { scope ->
     // The program is looked for, and started, with whole folders only on its PATH: never from the thread's folder.
     val now = withWholePath(env())
-    StartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, startLimitMs, agent.name)
+    val tooLong = "${agent.name} did not answer as an agent does within ${startLimitMs / 1000} s. Check its command in Settings."
+    StartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, startLimitMs, tooLong)
   }
 }
 
-/** [delegate] with a limit on its start: a program that is no agent answers nothing, and the thread must not wait for it. */
-private class StartLimit(private val delegate: AgentConnection, private val limitMs: Long, private val name: String) : AgentConnection by delegate {
+/**
+ * [delegate] with a limit of [limitMs] on its start: a program that is no agent answers nothing, and the thread must
+ * not wait for it. A start over the limit fails with [tooLong]. With [from], the limit counts from its completion:
+ * what comes before it, as a first download, is not counted. A start in which [from] never completes has no limit.
+ */
+internal class StartLimit(
+  internal val delegate: AgentConnection, private val limitMs: Long, private val tooLong: String, private val from: Deferred<Unit>? = null,
+) : AgentConnection by delegate {
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
   // Both forms of the start are limited: a delegated one would wait for ever on a program that answers nothing.
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo =
-    withTimeoutOrNull(limitMs) { if (tools == null) delegate.start(cwd, resumeSessionId, onStatus) else delegate.start(cwd, resumeSessionId, onStatus, tools) } ?: run {
-      delegate.close()
-      throw IllegalStateException("$name did not answer as an agent does within ${limitMs / 1000} s. Check its command in Settings.")
+  override suspend fun start(
+    cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?,
+  ): SessionInfo = coroutineScope {
+    val started = async {
+      if (tools == null) delegate.start(cwd, resumeSessionId, onStatus) else delegate.start(cwd, resumeSessionId, onStatus, tools)
     }
+    if (from != null) {
+      select {
+        started.onJoin {}
+        from.onJoin {}
+      }
+    }
+    withTimeoutOrNull(limitMs) { started.await() } ?: run {
+      started.cancel()
+      delegate.close()
+      throw IllegalStateException(tooLong)
+    }
+  }
 }
 
 /**

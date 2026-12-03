@@ -132,6 +132,27 @@ class ThreadDeletionTest {
   }
 
   @Test
+  fun `stop twice and delete while the agent starts leave nothing running`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowStart()
+      val agent = AgentDefinition("slow", "Slow") { connection }
+      val store = ThreadStore()
+      val id = store.create("/repo", agent.id, null, "New thread").id
+      val session = ThreadSession(id, store, agent, background)
+      session.submit("go")
+      withTimeout(10_000) { connection.started.await() }
+      session.stop()
+      session.stop()
+      assertTrue(session.retire(2_000))
+      // The deletion closes the session after the retire: the agent is not closed a second time.
+      session.close()
+      assertEquals(1, connection.closes.get())
+      assertFalse(session.connected)
+      assertEquals(emptyList<String>(), connection.prompts.toList())
+    }
+  }
+
+  @Test
   fun `a deletion stops the running turn and waits for it before the thread is removed`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

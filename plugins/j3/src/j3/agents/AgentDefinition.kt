@@ -3,7 +3,9 @@ package j3.agents
 import j3.agents.acp.ProcessAgentConnection
 import j3.agents.replay.ReplayAgent
 import j3.permissions.PermissionMode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -174,6 +176,15 @@ fun codexProbeCommand(env: Map<String, String>): List<String>? {
   return null
 }
 
+/** How long a built-in agent may take to open its session, counted from the end of its adapter's download. */
+const val BUILT_IN_START_LIMIT_MS = 120_000L
+
+/** [connection] of the built-in agent [name] with the limit [BUILT_IN_START_LIMIT_MS] on its start, counted from [downloaded]. */
+private fun builtInStartLimit(connection: AgentConnection, name: String, downloaded: Deferred<Unit>): AgentConnection {
+  val tooLong = "$name did not start within ${BUILT_IN_START_LIMIT_MS / 1000} s. Send the message again."
+  return StartLimit(connection, BUILT_IN_START_LIMIT_MS, tooLong, downloaded)
+}
+
 object AgentDefinitions {
   /** Plays recorded turns. Costs nothing; used for trying the app out and for tests. */
   val replay = AgentDefinition(
@@ -250,15 +261,18 @@ object AgentDefinitions {
       foundWithout = { env -> resolveCommand("claude", env["PATH"]) != null },
     ),
   ) { scope ->
+    val downloaded = CompletableDeferred<Unit>()
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
-    ProcessAgentConnection(scope, envFor("claude")) { _, onStatus ->
+    val process = ProcessAgentConnection(scope, envFor("claude")) { _, onStatus ->
       val installer = AgentInstaller()
       val command = installer.installed(claudePackage) ?: run {
         onStatus("Downloading the ${claudePackage.name} (about 130 MB). This happens once.")
         withContext(Dispatchers.IO) { installer.install(claudePackage) }
       }
+      downloaded.complete(Unit)
       listOf(command.toString())
     }
+    builtInStartLimit(process, "Claude Code", downloaded)
   }
 
   /**
@@ -285,12 +299,16 @@ object AgentDefinitions {
     ),
   ) { scope ->
     val env = envFor("codex")
-    ProcessAgentConnection(scope, env) { _, onStatus ->
+    val fetched = CompletableDeferred<Unit>()
+    val process = ProcessAgentConnection(scope, env) { _, onStatus ->
       val fetching = codexFetchNote(env)
       val command = codexCommand(env)
       onStatus(fetching ?: "Starting Codex.")
+      // npx fetches a missing adapter inside the agent's own process: a start that fetches has no limit.
+      if (fetching == null) fetched.complete(Unit)
       command
     }
+    builtInStartLimit(process, "Codex", fetched)
   }
 
   /**
