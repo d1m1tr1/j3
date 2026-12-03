@@ -311,8 +311,9 @@ class ProcessAgentConnection(
   private fun exitMessage(code: Int) = if (lineTooLong) AGENT_LINE_TOO_LONG else "Agent process exited (code $code)"
   @Volatile private var delegate: AcpAgentConnection? = null
 
-  /** Set by [close]. A close while the command is resolved, as during a download, starts no process after it. */
-  @Volatile private var closed = false
+  /** Completed by [close]. A close while the command is resolved, as during a download, ends that wait, and no process starts. */
+  private val closing = CompletableDeferred<Unit>()
+  private val closed: Boolean get() = closing.isCompleted
 
   /** The agent's process, once it was started. */
   @Volatile
@@ -331,7 +332,17 @@ class ProcessAgentConnection(
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
-    val resolved = command(cwd, onStatus)
+    // The wait for the command ends with a close. What the command waits for, as a download, may go on.
+    val resolved = coroutineScope {
+      val resolving = async { command(cwd, onStatus) }
+      select {
+        resolving.onAwait { it }
+        closing.onJoin {
+          resolving.cancel()
+          throw IllegalStateException(CLOSED_BEFORE_START)
+        }
+      }
+    }
     if (closed) throw IllegalStateException(CLOSED_BEFORE_START)
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
@@ -423,7 +434,7 @@ class ProcessAgentConnection(
   }
 
   override fun close() {
-    closed = true
+    closing.complete(Unit)
     delegate?.close()
   }
 }

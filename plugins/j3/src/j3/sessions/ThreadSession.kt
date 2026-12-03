@@ -1,5 +1,6 @@
 package j3.sessions
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import j3.agents.AgentCommand
 import j3.checkpoints.Checkpoint
 import j3.checkpoints.Checkpoints
@@ -214,8 +215,9 @@ class ThreadSession(
   private class Starting(val connection: AgentConnection, val folder: String)
 
   /**
-   * The agent whose start runs; null when none runs. A Stop and a close end the start: they close the agent
-   * ([endStart]). Read and changed under [gate]. Whoever takes it out closes it, so it is closed once.
+   * The agent whose start runs; null when none runs. The session has its agent here until the start publishes it as
+   * [connection]. Both change only under [gate]. Whoever takes an agent out of them closes it ([takeOut]): it is
+   * closed once. A Stop and a close end a start this way.
    */
   private var starting: Starting? = null
   /** What the keys of the running turn's tool calls begin with; null when no turn runs. */
@@ -396,6 +398,9 @@ class ThreadSession(
 
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
+
+  /** A seam for tests: runs under [gate] when a started agent passed its checks and is about to be published. */
+  internal var publishing: (() -> Unit)? = null
 
   /**
    * Runs [block] if this session has not been used yet and is not about to be: nothing running, nothing waiting, no
@@ -2592,8 +2597,9 @@ class ThreadSession(
    * ends and starts no agent: the session is out of the registry by now, and its agent would be seen by no clean-up.
    */
   fun close() {
-    // Counted before the wait is ended: the turn that wakes up finds the number changed.
-    closes.incrementAndGet()
+    // Counted before the wait is ended: the turn that wakes up finds the number changed. Under the gate an agent is
+    // published under: a start sees the close, or its agent is published and taken below.
+    synchronized(gate) { closes.incrementAndGet() }
     folderWait?.complete(Unit)
     // Under the gate answers are given under: an answer is wholly before the close, and reaches the agent, or
     // after it, and is refused. Never recorded as given and then not delivered.
@@ -2878,13 +2884,13 @@ class ThreadSession(
         val stopped = CompletableDeferred<Unit>()
         folderWait = stopped
         if (stopRequested) return stoppedBeforeStart(reducer)
-        if (closes.get() != closesBefore) return closedBeforeStart(reducer)
+        if (closes.get() != closesBefore) return closedBeforeStart(reducer, waitedForFolder = true)
         // Null: the wait was ended, by a Stop, by a close, or by a Stop that was meant for an earlier turn. Asked again above.
         val noted = folders.starting(before.workDir, stopped) ?: continue
         try {
           // Stopped or closed while a clean-up had the folder: the agent is not started.
           if (stopRequested) return stoppedBeforeStart(reducer)
-          if (closes.get() != closesBefore) return closedBeforeStart(reducer)
+          if (closes.get() != closesBefore) return closedBeforeStart(reducer, waitedForFolder = true)
           // A clean-up that had the folder can have taken it from the thread: the thread is read again.
           val now = store.get(threadId) ?: return null
           if (now.workDir == before.workDir) return start(now, reducer)
@@ -2906,9 +2912,14 @@ class ThreadSession(
     return null
   }
 
-  /** The session was closed while the turn waited for its folder: says that nothing was sent, and gives no connection. */
-  private fun closedBeforeStart(reducer: TranscriptReducer): AgentConnection? {
-    if (store.get(threadId) != null) store.append(threadId, reducer.notice("The folder was being cleaned up, so nothing was sent to the agent. Send the message again.", isError = true))
+  /**
+   * The session was closed before its agent started: says that nothing was sent, and gives no connection. A turn that
+   * [waitedForFolder] waited for a folder that a clean-up had, and is told so.
+   */
+  private fun closedBeforeStart(reducer: TranscriptReducer, waitedForFolder: Boolean = false): AgentConnection? {
+    val text = if (waitedForFolder) "The folder was being cleaned up, so nothing was sent to the agent. Send the message again."
+    else "The session was closed before the agent started. Nothing was sent."
+    if (store.get(threadId) != null) store.append(threadId, reducer.notice(text, isError = true))
     return null
   }
 
@@ -2935,54 +2946,44 @@ class ThreadSession(
   @Volatile private var talkTools: j3.agents.AgentTools? = null
 
   /**
-   * Starts the agent of [thread]. [closesBefore] is the number of closes when the start was asked for. A Stop or a
-   * close during the start ends it: the agent is closed once, it is never published, and the thread says why.
+   * Starts the agent of [thread]. [closesBefore] is the number of closes when the start was asked for. The session has
+   * the agent in [starting] from the moment it is made, and in [connection] once it is published. A Stop or a close
+   * during the start ends it: the agent is closed once, it is never used, and the thread says why. Every other way
+   * out lets go of an agent that the caller does not get ([takeOut]).
    */
   private suspend fun startAdmitted(thread: j3.threads.J3Thread, reducer: TranscriptReducer, closesBefore: Int): AgentConnection? {
     connectionGeneration = j3.agents.AGENT_UPDATES.generation(agent.id)
     val fresh = try {
       agent.connect(scope)
     }
-    catch (e: CancellationException) {
-      throw e
-    }
     catch (e: Exception) {
+      rethrowControlFlowException(e)
       // An agent that cannot even be set up is reported like one that fails to start.
       reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
       return null
     }
+    // The session's before anything suspends: a Stop, a close and a cancellation find it from here on.
+    synchronized(gate) { starting = Starting(fresh, thread.workDir) }
     // The messaging tools, when the thread's project lets threads message each other: the socket opens first.
     var tools: j3.agents.AgentTools? = null
-    val mine = Starting(fresh, thread.workDir)
-    // Set when the agent is the session's connection: from then on a failure closes it here.
-    var published = false
+    // Set when the caller gets the agent: from then on it is the session's connection, and not let go here.
+    var handedOver = false
 
     fun ended() = stopRequested || closes.get() != closesBefore
 
-    /** Takes [mine] back from [starting]. False when a Stop or a close took it first, and closed the agent. */
-    fun takeBack(): Boolean = synchronized(gate) { (starting === mine).also { if (it) starting = null } }
-
-    /** The start was ended by a Stop or a close. */
-    fun endedStart(): AgentConnection? {
-      if (takeBack()) {
-        ending.note(thread.workDir, fresh.ended)
-        fresh.close()
-      }
-      releaseTools(tools)
-      return if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
-    }
+    /** The start was ended by a Stop or a close: the thread says which. */
+    fun endedNotice(): AgentConnection? = if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
 
     try {
       // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
       // Kept the moment the socket is open: a cancellation that ends this wait still finds them, and closes them.
       withContext(Dispatchers.IO) { talk.toolsFor(thread).also { tools = it; talkTools = it } }
       val said: (String) -> Unit = { status -> store.append(threadId, reducer.notice(status, isError = false)) }
-      synchronized(gate) { starting = mine }
-      // A Stop or a close that came before the agent was in [starting] did not find it.
-      if (ended()) return endedStart()
+      // A Stop or a close while the tools were made closed the agent already: it is not started.
+      if (ended()) return endedNotice()
       // Without tools, the start as it always was: a connection that wraps another may know only that one.
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
-      if (ended()) return endedStart()
+      if (ended()) return endedNotice()
       resumed = info.resumed
       // What a session cost and how full its context was belongs to that session. Account limits do not.
       if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
@@ -3011,16 +3012,17 @@ class ThreadSession(
       // made from here on waits, and is told after. A pick the agent does not list gives way to the agent's own.
       pickOrder.withLock {
       // In one step with a Stop and a close: they find the agent published, or they came first and it is not.
-      published = synchronized(gate) {
-        (starting === mine && !ended()).also {
+      val published = synchronized(gate) {
+        (starting?.connection === fresh && !ended()).also {
           if (it) {
+            publishing?.invoke()
             starting = null
             connectionFolder = thread.workDir
             connection = fresh
           }
         }
       }
-      if (!published) return endedStart()
+      if (!published) return endedNotice()
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId
         if (pickedModel != model) {
@@ -3040,32 +3042,34 @@ class ThreadSession(
         dropConnection()
         return null
       }
+      // A close since the publish took the agent and closed it: it is not used.
+      if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
+      handedOver = true
       return fresh
     }
-    catch (e: CancellationException) {
-      // Noted before the close: a close that throws leaves the agent noted. An agent that a Stop or a close took is closed already.
-      if (published || takeBack()) {
-        ending.note(thread.workDir, fresh.ended)
-        fresh.close()
-      }
-      releaseTools(tools)
-      throw e
-    }
     catch (e: Throwable) {
+      rethrowControlFlowException(e)
       // A start that a Stop or a close ended fails as a closed agent does: the thread says why it ended instead.
-      if (!published && ended()) return endedStart()
-      if (published || takeBack()) {
-        ending.note(thread.workDir, fresh.ended)
-        fresh.close()
-      }
+      if (ended()) return endedNotice()
       // What the agent said of its failed start is shown, never the secret of its tools, nor any value of the variable.
       val said = e.message?.let { j3.talk.withoutSecrets(it, tools?.secrets?.invoke().orEmpty()) }
-      releaseTools(tools)
       val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(said ?: "The agent could not be started.")
       reducer.apply(failed)?.let { store.append(threadId, it) }
       return null
+    }
+    finally {
+      if (!handedOver) {
+        // Only when the session still has it: an agent that a Stop or a close took is closed already.
+        val owned = takeOut(fresh)
+        try {
+          if (owned) fresh.close()
+        }
+        finally {
+          releaseTools(tools)
+        }
+      }
     }
   }
 
@@ -3080,23 +3084,36 @@ class ThreadSession(
     announcements?.cancel()
     announcements = null
     lastMismatch = null
-    // Noted before the folder is forgotten: the agent's processes run for a while after the close.
-    connection?.let { was -> connectionFolder?.let { ending.note(it, was.ended) } }
-    connection?.close()
-    connection = null
-    connectionFolder = null
-    // An agent that is still starting is let go too: its start ends, and it is never published.
-    endStart()
+    // The published agent, and one that is still starting: its start ends, and it is never published.
+    val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }
+    for (agent in taken) agent.close()
     _reportedModes.value = null
     // The agent's tools go with its session: a call still waiting in them delivers nothing.
     releaseTools(talkTools)
   }
 
-  /** Closes the agent whose start runs, when one does: its start ends. Noted before the close, as [dropConnection] notes. */
+  /** Closes the agent whose start runs, when one does: its start ends. */
   private fun endStart() {
-    val was = synchronized(gate) { starting.also { starting = null } } ?: return
-    ending.note(was.folder, was.connection.ended)
-    was.connection.close()
+    val agent = synchronized(gate) { starting?.connection?.takeIf { takeOut(it) } } ?: return
+    agent.close()
+  }
+
+  /**
+   * Takes [agent] out of the session when the session still has it, as the starting or the published agent. Notes it
+   * as ending, before the folder is forgotten: its processes run for a while after the close. True: the caller has
+   * it now, and closes it outside the gate. Under [gate], so only one caller ever gets it.
+   */
+  private fun takeOut(agent: AgentConnection): Boolean = synchronized(gate) {
+    val folder = when {
+      starting?.connection === agent -> starting?.folder.also { starting = null }
+      connection === agent -> connectionFolder.also {
+        connection = null
+        connectionFolder = null
+      }
+      else -> return false
+    }
+    folder?.let { ending.note(it, agent.ended) }
+    true
   }
 
   /** Requests still open when a turn ends can no longer be answered; show them as dismissed. */

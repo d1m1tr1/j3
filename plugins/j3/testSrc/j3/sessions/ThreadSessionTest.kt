@@ -4,6 +4,7 @@ import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
 import j3.agents.AgentEvent
+import j3.agents.ModelChoice
 import j3.agents.SessionInfo
 import j3.agents.agentTest
 import j3.agents.replay.ReplayAgent
@@ -14,6 +15,7 @@ import j3.threads.TurnOutcome
 import j3.withTempHome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -22,14 +24,17 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 class ThreadSessionTest {
   private val CLOSED_IN_WAIT = "The folder was being cleaned up, so nothing was sent to the agent. Send the message again."
+  private val CLOSED_AT_START = "The session was closed before the agent started. Nothing was sent."
 
   /** How long a turn took is not what these tests are about, and differs from run to run. */
   private fun List<TranscriptItem>.withoutTimes() = map { if (it is TranscriptItem.UserMessage) it.copy(seconds = null) else it }
@@ -328,6 +333,146 @@ class ThreadSessionTest {
       assertEquals(1, connection.closes.get())
       assertEquals(emptyList<String>(), connection.prompts.toList())
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+      assertEquals(listOf(CLOSED_AT_START), f.notices())
+    }
+  }
+
+  @Test
+  fun `a close that comes as the agent is published takes the agent`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowStart(endsOnClose = false).apply { letGo.complete(Unit) }
+      val f = fixture(background, AgentDefinition("fake", "Fake") { connection })
+      var closer: Thread? = null
+      // The close comes after the checks of the publish and before the agent is in place.
+      f.session.publishing = {
+        closer = thread { f.session.close() }
+        val until = System.nanoTime() + 5_000_000_000L
+        while (closer!!.isAlive && closer!!.state != Thread.State.BLOCKED && System.nanoTime() < until) Thread.sleep(1)
+      }
+      withTimeout(10_000) { f.session.send("go") }
+      closer!!.join(10_000)
+      assertFalse(closer!!.isAlive)
+      assertFalse(f.session.connected)
+      assertEquals(1, connection.closes.get())
+    }
+  }
+
+  @Test
+  fun `a close while the agent is told a model picked during its start closes it once and it is not used`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowStart(endsOnClose = false, models = listOf(ModelChoice("a", "A"), ModelChoice("b", "B")))
+      connection.picked = CompletableDeferred()
+      val f = fixture(background, AgentDefinition("fake", "Fake") { connection })
+      val turn = launch { f.session.send("go") }
+      withTimeout(10_000) { connection.started.await() }
+      // Picked while the agent starts: told to the agent once it is published.
+      f.session.selectModel("b")
+      connection.letGo.complete(Unit)
+      withTimeout(10_000) { connection.picking.await() }
+      f.session.close()
+      connection.picked.complete(Unit)
+      withTimeout(10_000) { turn.join() }
+      assertFalse(f.session.connected)
+      assertEquals(1, connection.closes.get())
+      assertEquals(emptyList<String>(), connection.prompts.toList())
+      assertEquals(listOf(CLOSED_AT_START), f.notices())
+    }
+  }
+
+  @Test
+  fun `a cancellation while the messaging tools are made closes the agent once`() = withTempHome {
+    agentTest { background ->
+      val asked = CompletableDeferred<Unit>()
+      val release = java.util.concurrent.CountDownLatch(1)
+      val talk = object : j3.talk.TalkLink {
+        override fun toolsFor(thread: j3.threads.J3Thread): j3.agents.AgentTools? {
+          asked.complete(Unit)
+          release.await()
+          return null
+        }
+      }
+      val connection = SlowStart()
+      val agent = AgentDefinition("fake", "Fake") { connection }
+      val store = ThreadStore()
+      val id = store.create("/tmp", agent.id, null, "New thread").id
+      val session = ThreadSession(id, store, agent, background, talk = talk)
+      // The turn runs in the coroutine that sends: cancelling it cancels the start.
+      val turn = launch { session.send("go") }
+      withTimeout(10_000) { asked.await() }
+      turn.cancel()
+      release.countDown()
+      withTimeout(10_000) { turn.join() }
+      withTimeout(10_000) { connection.closed.await() }
+      assertEquals(1, connection.closes.get())
+      assertFalse(connection.started.isCompleted)
+      assertFalse(session.connected)
+    }
+  }
+
+  @Test
+  fun `a cancellation while the agent starts closes it once and lets it go`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowStart(endsOnClose = false)
+      val f = fixture(background, AgentDefinition("fake", "Fake") { connection })
+      val turn = launch { f.session.send("go") }
+      withTimeout(10_000) { connection.started.await() }
+      withTimeout(10_000) { turn.cancelAndJoin() }
+      assertEquals(1, connection.closes.get())
+      // The session has let go of it: a close finds nothing to close.
+      f.session.close()
+      assertEquals(1, connection.closes.get())
+      assertFalse(f.session.connected)
+    }
+  }
+
+  @Test
+  fun `stop while the agent's adapter downloads ends the start at once, and no agent starts after the download`() = withTempHome { home ->
+    agentTest { background ->
+      val ran = home.resolve("ran")
+      val program = home.resolve("agent.sh")
+      java.nio.file.Files.writeString(program, "#!/bin/sh\ntouch '$ran'\nsleep 60\n")
+      program.toFile().setExecutable(true)
+      val downloading = CompletableDeferred<Unit>()
+      val release = java.util.concurrent.CountDownLatch(1)
+      // As the Claude adapter's download: a blocking install, shared by the app.
+      val install = j3.agents.SharedInstall({ null }, {
+        downloading.complete(Unit)
+        release.await()
+        program
+      })
+      var process: j3.agents.acp.ProcessAgentConnection? = null
+      val closes = AtomicInteger()
+      val agent = AgentDefinition("fake", "Fake") { scope ->
+        val inner = j3.agents.acp.ProcessAgentConnection(scope, mapOf("PATH" to "/usr/bin:/bin")) { _, onStatus ->
+          listOf(install.command { onStatus("Downloading.") }.toString())
+        }
+        process = inner
+        object : AgentConnection by inner {
+          override fun close() {
+            closes.incrementAndGet()
+            inner.close()
+          }
+        }
+      }
+      val f = fixture(background, agent)
+      val turn = launch { f.session.send("go") }
+      try {
+        withTimeout(10_000) { downloading.await() }
+        f.session.stop()
+        withTimeout(2_000) { turn.join() }
+        val thread = f.store.get(f.id)!!
+        assertEquals(listOf<Any?>(ThreadState.IDLE, TurnOutcome.STOPPED), listOf(thread.state, thread.outcome))
+        assertEquals(1, closes.get())
+        assertFalse(f.session.connected)
+      }
+      finally {
+        release.countDown()
+      }
+      // The download ends, and the start that was stopped starts nothing with it.
+      withTimeout(10_000) { install.command {} }
+      withTimeout(10_000) { turn.join() }
+      assertNull(process!!.started)
+      assertFalse(java.nio.file.Files.exists(ran))
     }
   }
 
@@ -1056,19 +1201,24 @@ class ThreadSessionTest {
 
 /**
  * An agent whose start waits until [letGo] is completed. When [endsOnClose], a close completes it, and the start then
- * fails as a closed agent's does. [started] completes when the start begins. [closes] counts the calls of [close].
+ * fails as a closed agent's does. [started] completes when the start begins. [closes] counts the calls of [close],
+ * and [closed] completes at the first. The start offers [models]. A model pick waits until [picked] is completed,
+ * and [picking] completes when it begins.
  */
-internal class SlowStart(private val endsOnClose: Boolean = true) : AgentConnection {
+internal class SlowStart(private val endsOnClose: Boolean = true, private val models: List<ModelChoice> = emptyList()) : AgentConnection {
   val started = CompletableDeferred<Unit>()
   val letGo = CompletableDeferred<Unit>()
   val closes = AtomicInteger()
+  val closed = CompletableDeferred<Unit>()
   val prompts = CopyOnWriteArrayList<String>()
+  val picking = CompletableDeferred<Unit>()
+  var picked: CompletableDeferred<Unit> = CompletableDeferred(Unit)
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
     started.complete(Unit)
     letGo.await()
     if (endsOnClose && closes.get() > 0) throw IllegalStateException("The agent was closed.")
-    return SessionInfo("slow", emptyList(), null)
+    return SessionInfo("slow", models, models.firstOrNull()?.id)
   }
 
   override fun prompt(text: String): Flow<AgentEvent> = flow {
@@ -1076,12 +1226,16 @@ internal class SlowStart(private val endsOnClose: Boolean = true) : AgentConnect
     emit(AgentEvent.TurnEnded("end_turn"))
   }
   override suspend fun answerPermission(requestId: String, choiceId: String?) {}
-  override suspend fun selectModel(modelId: String) {}
+  override suspend fun selectModel(modelId: String) {
+    picking.complete(Unit)
+    picked.await()
+  }
   override suspend fun selectEffort(effortId: String) {}
   override suspend fun selectMode(modeId: String) = true
   override suspend fun cancel() {}
   override fun close() {
     closes.incrementAndGet()
+    closed.complete(Unit)
     if (endsOnClose) letGo.complete(Unit)
   }
 }

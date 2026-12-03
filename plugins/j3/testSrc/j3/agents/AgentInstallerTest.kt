@@ -1,6 +1,8 @@
 package j3.agents
 
 import j3.withTempHome
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -121,5 +123,27 @@ class AgentInstallerTest {
     val error = assertThrows(AgentInstallException::class.java) { AgentInstaller(download = Downloads(archive)).install(pkg(archive)) }
     assertEquals("The Claude agent archive does not contain claude-agent-acp. Nothing was installed.", error.message)
     assertFalse(home.resolve("agents/claude-acp").exists())
+  }
+
+  @Test
+  fun `a wait for a shared install ends at once, the install goes on, and a failure says what failed`() = agentTest {
+    val release = java.util.concurrent.CountDownLatch(1)
+    val runs = java.util.concurrent.atomic.AtomicInteger()
+    val shared = SharedInstall({ null }, {
+      runs.incrementAndGet()
+      release.await()
+      Path.of("/x/agent")
+    })
+    val first = async { shared.command {} }
+    val second = async { shared.command {} }
+    kotlinx.coroutines.withTimeout(10_000) { while (runs.get() == 0) kotlinx.coroutines.delay(10) }
+    // Given up on while the install runs: the wait ends at once, the install does not.
+    kotlinx.coroutines.withTimeout(1_000) { first.cancelAndJoin() }
+    release.countDown()
+    assertEquals(Path.of("/x/agent"), kotlinx.coroutines.withTimeout(10_000) { second.await() })
+    assertEquals(1, runs.get())
+    val failing = SharedInstall({ null }, { throw AgentInstallException("Could not download the Claude agent: timeout") })
+    val failure = runCatching { kotlinx.coroutines.withTimeout(10_000) { failing.command {} } }.exceptionOrNull()
+    assertEquals("Could not download the Claude agent: timeout", failure?.message)
   }
 }

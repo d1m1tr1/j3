@@ -283,6 +283,13 @@ class CustomAgentsTest {
   }
 
   @Test
+  fun `a start of Codex in which npx fetches the adapter gets the time of a download too`() {
+    assertEquals(BUILT_IN_START_LIMIT_MS, codexStartLimitMs(fetching = false))
+    assertEquals(DOWNLOAD_LIMIT_MINUTES * 60_000 + BUILT_IN_START_LIMIT_MS, codexStartLimitMs(fetching = true))
+    assertEquals(17 * 60_000L, codexStartLimitMs(fetching = true))
+  }
+
+  @Test
   fun `an agent of the user is looked for and never started by a probe`(@TempDir folder: Path) = agentTest { background ->
     val ran = folder.resolve("ran")
     val program = script(folder, "touch '$ran'\n")

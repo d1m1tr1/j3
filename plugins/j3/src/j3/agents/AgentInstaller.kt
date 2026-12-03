@@ -1,6 +1,9 @@
 package j3.agents
 
 import j3.J3Paths
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.future.asDeferred
 import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
@@ -13,6 +16,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -24,6 +28,25 @@ import kotlin.io.path.inputStream
 
 /** An agent adapter that j3 downloads on first use. [command] is relative to the unpacked archive. */
 data class AgentPackage(val id: String, val name: String, val version: String, val archiveUrl: String, val sha256: String, val command: String)
+
+/**
+ * An adapter that j3 installs once for the whole app. The install runs on a thread of its own, one at a time. A start
+ * that waits for it can stop waiting at any moment: the install goes on, and the next start gets what it made.
+ */
+internal class SharedInstall(private val installed: () -> Path?, private val install: () -> Path) {
+  /** The install that runs or ran last. Guarded by this. */
+  private var running: CompletableFuture<Path>? = null
+
+  /** The program of the adapter: the one on the disk, or the one the install makes. [downloading] is called before the wait. */
+  suspend fun command(downloading: () -> Unit): Path {
+    installed()?.let { return it }
+    downloading()
+    val pending = synchronized(this) {
+      running?.takeIf { !it.isDone } ?: CompletableFuture.supplyAsync(install, Dispatchers.IO.asExecutor()).also { running = it }
+    }
+    return pending.asDeferred().await()
+  }
+}
 
 /** Something went wrong installing an agent. The message is written for the user and shown in the thread as it is. */
 class AgentInstallException(message: String) : Exception(message)
@@ -133,7 +156,8 @@ class AgentInstaller(
   }
 }
 
-private const val DOWNLOAD_LIMIT_MINUTES = 15L
+/** How long the download of an adapter may take. */
+internal const val DOWNLOAD_LIMIT_MINUTES = 15L
 
 private fun httpDownload(url: String, target: Path) {
   val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30)).build()

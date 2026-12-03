@@ -179,10 +179,19 @@ fun codexProbeCommand(env: Map<String, String>): List<String>? {
 /** How long a built-in agent may take to open its session, counted from the end of its adapter's download. */
 const val BUILT_IN_START_LIMIT_MS = 120_000L
 
-/** [connection] of the built-in agent [name] with the limit [BUILT_IN_START_LIMIT_MS] on its start, counted from [downloaded]. */
-private fun builtInStartLimit(connection: AgentConnection, name: String, downloaded: Deferred<Unit>): AgentConnection {
-  val tooLong = "$name did not start within ${BUILT_IN_START_LIMIT_MS / 1000} s. Send the message again."
-  return StartLimit(connection, BUILT_IN_START_LIMIT_MS, tooLong, downloaded)
+/**
+ * The limit on a start of Codex. npx fetches a missing adapter inside the agent's own process, so the fetch and the
+ * start cannot be told apart. A start that [fetching] gets the time of a download too.
+ */
+internal fun codexStartLimitMs(fetching: Boolean): Long =
+  if (fetching) DOWNLOAD_LIMIT_MINUTES * 60_000 + BUILT_IN_START_LIMIT_MS else BUILT_IN_START_LIMIT_MS
+
+/** [connection] of the built-in agent [name] with the limit [limitMs] on its start, counted from [downloaded]. */
+private fun builtInStartLimit(
+  connection: AgentConnection, name: String, downloaded: Deferred<Unit>, limitMs: Long = BUILT_IN_START_LIMIT_MS,
+): AgentConnection {
+  val within = if (limitMs >= 600_000 && limitMs % 60_000 == 0L) "${limitMs / 60_000} min" else "${limitMs / 1000} s"
+  return StartLimit(connection, limitMs, "$name did not start within $within. Send the message again.", downloaded)
 }
 
 object AgentDefinitions {
@@ -233,6 +242,9 @@ object AgentDefinitions {
     command = "./claude-agent-acp",
   )
 
+  /** The install of [claudePackage]: a start that stops waiting for it leaves it running for the next one. */
+  private val claudeInstall = SharedInstall({ AgentInstaller().installed(claudePackage) }, { AgentInstaller().install(claudePackage) })
+
   /** Claude Code, using the sign-in the user already has. The adapter is downloaded the first time it is needed. */
   val claude = AgentDefinition(
     "claude", "Claude Code",
@@ -264,11 +276,7 @@ object AgentDefinitions {
     val downloaded = CompletableDeferred<Unit>()
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
     val process = ProcessAgentConnection(scope, envFor("claude")) { _, onStatus ->
-      val installer = AgentInstaller()
-      val command = installer.installed(claudePackage) ?: run {
-        onStatus("Downloading the ${claudePackage.name} (about 130 MB). This happens once.")
-        withContext(Dispatchers.IO) { installer.install(claudePackage) }
-      }
+      val command = claudeInstall.command { onStatus("Downloading the ${claudePackage.name} (about 130 MB). This happens once.") }
       downloaded.complete(Unit)
       listOf(command.toString())
     }
@@ -299,16 +307,16 @@ object AgentDefinitions {
     ),
   ) { scope ->
     val env = envFor("codex")
-    val fetched = CompletableDeferred<Unit>()
+    val limitMs = codexStartLimitMs(fetching = codexFetchNote(env) != null)
+    val resolved = CompletableDeferred<Unit>()
     val process = ProcessAgentConnection(scope, env) { _, onStatus ->
       val fetching = codexFetchNote(env)
       val command = codexCommand(env)
       onStatus(fetching ?: "Starting Codex.")
-      // npx fetches a missing adapter inside the agent's own process: a start that fetches has no limit.
-      if (fetching == null) fetched.complete(Unit)
+      resolved.complete(Unit)
       command
     }
-    builtInStartLimit(process, "Codex", fetched)
+    builtInStartLimit(process, "Codex", resolved, limitMs)
   }
 
   /**
