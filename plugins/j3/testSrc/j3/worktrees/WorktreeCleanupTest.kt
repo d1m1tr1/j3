@@ -313,16 +313,17 @@ class WorktreeCleanupTest {
   }
 
   @Test
-  fun `a note whose folder is out of reach and still listed by git is kept`() = withFixture {
+  fun `a note whose folder is missing is kept while git lists the worktree, whatever its parent looks like`() = withFixture {
     val reach = home.resolve("volume/x")
     git(repo, "worktree", "add", "-q", "-b", "j3/volume", reach.toString())
     records.add(LeftWorktree("v", "Volume", repo.toString(), reach.toString(), "j3/volume"))
     Files.move(reach, home.resolve("moved"))
-    Files.delete(home.resolve("volume"))
+    // The parent is there, as a mount point is.
     cleaner.clean(both)
     assertEquals(listOf(reach.toString()), records.list().map { it.path })
-    // The parent is there and the folder is not: the folder is gone.
-    Files.createDirectories(home.resolve("volume"))
+    assertTrue(git(repo, "worktree", "list", "--porcelain").contains(reach.toString()))
+    // Git no longer lists it: the note goes.
+    git(repo, "worktree", "prune")
     cleaner.clean(both)
     assertEquals(emptyList<LeftWorktree>(), records.list())
   }

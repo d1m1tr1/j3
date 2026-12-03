@@ -251,7 +251,7 @@ class WorktreeManager(
   /**
    * Makes the worktree at [path] again, on its [branch], after its folder was deleted outside j3. Git still lists
    * the worktree that is gone, with the branch checked out in it: that one entry is overridden. No other entry is
-   * touched: `git worktree prune` is not run, because it would also drop a worktree whose folder is only out of
+   * touched: j3 never runs `git worktree prune`, `git worktree remove` or a deletion in the git folder for a missing folder, and `git worktree prune` is not run, because it would also drop a worktree whose folder is only out of
    * reach, as on a volume that is not mounted, with what was staged in it. Nothing is made where something is, and a
    * branch that another worktree has checked out is not checked out a second time. The branch is checked out as it
    * is; what was not committed in the folder that is gone went with it.
@@ -434,13 +434,15 @@ class WorktreeManager(
     }
   }
 
-  /** Removes the worktree's folder, leaving its branch. Refuses when work would be lost, unless [evenWithWork]. */
-  fun remove(repository: String, worktree: String, evenWithWork: Boolean = false) {
+  /**
+   * Removes the worktree's folder, leaving its branch. Refuses when work would be lost, unless [evenWithWork]. True
+   * when it was removed. When the folder is missing, nothing is changed in git and the answer is false: j3 cannot tell
+   * a folder that was deleted from a volume that is not mounted, and git keeps the index of a worktree it lists. The
+   * registration is left to the user, who can run `git worktree prune`.
+   */
+  fun remove(repository: String, worktree: String, evenWithWork: Boolean = false): Boolean {
     val status = status(worktree)
-    if (!status.exists) {
-      forgetMissing(repository, worktree)
-      return
-    }
+    if (!status.exists) return false
     if (!status.safeToRemove && !evenWithWork) {
       val parts = listOfNotNull(
         status.uncommittedFiles.takeIf { it > 0 }?.let { "$it uncommitted ${if (it == 1) "file" else "files"}" },
@@ -450,6 +452,7 @@ class WorktreeManager(
     }
     val args = if (evenWithWork) arrayOf("worktree", "remove", "--force", worktree) else arrayOf("worktree", "remove", worktree)
     git(repository, *args).orThrow()
+    return true
   }
 
   /** The folder at [worktree] as git may write it: as given, and with its parent as it really is. */
@@ -464,36 +467,6 @@ class WorktreeManager(
     if (!listed.ok) return true
     val mine = namesOf(worktree)
     return worktreeEntries(listed.raw).any { it.path == null || it.path in mine }
-  }
-
-  /**
-   * Makes git forget the one worktree at [worktree], whose folder is missing. `git worktree remove --force` is tried
-   * first. When git refuses, only that worktree's own folder under `worktrees` in the common git folder is deleted,
-   * and only when its `gitdir` file names the missing path. `git worktree prune` is never run: it would also drop a
-   * worktree whose folder is only out of reach.
-   */
-  private fun forgetMissing(repository: String, worktree: String) {
-    if (git(repository, "worktree", "remove", "--force", worktree).ok) return
-    val listed = read(repository, "worktree", "list", "--porcelain", "-z")
-    if (!listed.ok) throw WorktreeException("git could not list the worktrees of $repository, so $worktree was not forgotten.")
-    val mine = namesOf(worktree)
-    if (worktreeEntries(listed.raw).none { it.path in mine }) return
-    val common = read(repository, "rev-parse", "--git-common-dir").takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
-                 ?: throw WorktreeException("git could not say where the worktrees of $repository are kept.")
-    val admin = Path.of(repository).resolve(common).resolve("worktrees")
-    val own = try {
-      Files.newDirectoryStream(admin).use { folders ->
-        folders.firstOrNull { entry ->
-          val named = try { Files.readString(entry.resolve("gitdir")).trim() } catch (_: IOException) { return@firstOrNull false }
-          named in mine.map { "$it/.git" }
-        }
-      }
-    }
-    catch (_: IOException) {
-      null
-    }
-    if (own == null || own.parent != admin) throw WorktreeException("git would not forget $worktree, and its own folder was not found.")
-    own.toFile().deleteRecursively()
   }
 
   /** [output] is what git printed as its answer, and [raw] the bytes of it, for a NUL-separated answer; warnings and errors are kept apart in [errors] so they are never parsed as data. */

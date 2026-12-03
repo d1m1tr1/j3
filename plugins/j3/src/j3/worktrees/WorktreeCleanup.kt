@@ -407,9 +407,8 @@ class WorktreeCleaner(
       if (stopped.isDone) throw java.util.concurrent.CancellationException("The clean-up was stopped.")
       when {
         item.gone -> {
-          // A folder out of reach, as on a volume that is not mounted, is not a folder that is gone: git still lists it and its parent is missing too.
-          val parentThere = Path.of(item.worktree.path).let { it.parent != null && Files.isDirectory(it.parent) }
-          val dropped = parentThere || !manager.lists(item.worktree.repository, item.worktree.path)
+          // A note stays while git lists the worktree: a folder out of reach, as on a volume that is not mounted, is not a folder that is gone.
+          val dropped = !manager.lists(item.worktree.repository, item.worktree.path)
           if (item.worktree.cause != CleanupCause.SETTLED && dropped) records.remove(item.worktree.path)
           CleanupResult(item, false)
         }
@@ -545,7 +544,7 @@ class WorktreeCleaner(
       if (look.head != item.head) return@oneGitAtATime CHANGED
     }
     // Without force: the manager looks again, and git itself refuses a worktree with changes.
-    manager.remove(worktree.repository, worktree.path)
+    if (!manager.remove(worktree.repository, worktree.path)) return@oneGitAtATime MISSING
     null
   }
 
@@ -606,6 +605,7 @@ class WorktreeCleaner(
   internal companion object {
     const val IN_USE = "The thread is in use again."
     const val CHANGED = "It changed since j3 looked at it."
+    const val MISSING = "Its folder is missing. git still lists it, and j3 changes nothing in git: run `git worktree prune` when the folder is gone for good."
     const val AGENT_INSIDE = "An agent still runs in it."
     private const val END_MARGIN_MS = 2_000L
   }

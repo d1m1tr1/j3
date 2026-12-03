@@ -392,33 +392,21 @@ class WorktreeManagerTest {
   }
 
   @Test
-  fun `remove of a worktree whose folder is gone does not prune the others`() = withRepo { home, repo ->
+  fun `remove of a worktree whose folder is gone changes nothing in git`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     val first = manager.create(repo.toString(), "first")
     val second = manager.create(repo.toString(), "second")
     val away = Files.createDirectories(home.resolve("away"))
     Files.move(Path.of(first.path), away.resolve("first"))
     Files.move(Path.of(second.path), away.resolve("second"))
-    manager.remove(repo.toString(), first.path)
-    val listed = git(repo, "worktree", "list", "--porcelain")
-    assertFalse(listed.contains(first.path), listed)
-    assertTrue(listed.contains(second.path), listed)
-    assertTrue(git(repo, "branch", "--list", first.branch).contains(first.branch))
-  }
-
-  @Test
-  fun `when git refuses to remove a missing worktree only its own admin folder is deleted`() = withRepo { home, repo ->
-    val manager = WorktreeManager(home.resolve("worktrees"))
-    val first = manager.create(repo.toString(), "first")
-    val second = manager.create(repo.toString(), "second")
-    Files.move(Path.of(first.path), home.resolve("first-away"))
-    Files.move(Path.of(second.path), home.resolve("second-away"))
-    manager.beforeGit = { _, args -> if ("remove" in args) j3.git.GitRun(false, ByteArray(0), "fatal: refused") else null }
-    manager.remove(repo.toString(), first.path)
-    manager.beforeGit = null
-    val listed = git(repo, "worktree", "list", "--porcelain")
-    assertFalse(listed.contains(first.path), listed)
-    assertTrue(listed.contains(second.path), listed)
+    fun admin() = Files.list(repo.resolve(".git/worktrees")).use { files -> files.map { it.fileName.toString() }.sorted().toList() }
+    val before = admin()
+    val listedBefore = git(repo, "worktree", "list", "--porcelain")
+    assertFalse(manager.remove(repo.toString(), first.path))
+    assertEquals(listedBefore, git(repo, "worktree", "list", "--porcelain"))
+    assertTrue(listedBefore.contains(first.path) && listedBefore.contains(second.path), listedBefore)
+    assertEquals(before, admin())
+    assertEquals(2, before.size)
   }
 
   @Test
