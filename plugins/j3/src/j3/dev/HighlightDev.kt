@@ -76,7 +76,7 @@ private fun writePicture(folder: Path, name: String, image: BufferedImage) {
 }
 
 /** The id of the light theme j3 offers. */
-private const val LIGHT_THEME = "ExperimentalLight"
+private const val LIGHT_THEME = j3.ui.J3_LIGHT
 
 /** The colours other than [plain] that [highlighter] gives [text], as `0xRRGGBB`. */
 private fun coloursOf(highlighter: EditorHighlighter, text: String, plain: Int): Set<Int> {

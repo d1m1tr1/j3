@@ -44,11 +44,39 @@ internal fun applyJ3Theme() {
   // Decided once, whatever was decided: a user who goes back to the platform's theme later keeps it. A change that
   // the platform did not make is tried again at the next start: it reports a failed change and leaves the old theme on.
   if (themeDecided(wanted, manager.currentUIThemeLookAndFeel?.id)) properties.setValue(APPLIED_KEY, true)
-  Logger.getInstance("j3.ui.J3Theme").info("j3 theme: was=$current applied=${theme?.id} now=${manager.currentUIThemeLookAndFeel?.id}")
+  val moved = properties.getBoolean(LIGHT_HEADER_KEY)
+  // A theme that follows the system puts its light theme back on at the next change of the system: that one moves
+  // too, also while the system is dark.
+  val preferLighter = lightHeaderTheme(manager.preferredLightThemeId, moved)
+  preferLighter?.let { id -> manager.installedThemes.firstOrNull { it.id == id } }?.let { manager.setPreferredLightLaf(it) }
+  val lighter = lightHeaderTheme(manager.currentUIThemeLookAndFeel?.id, moved)
+  val light = lighter?.let { id -> manager.installedThemes.firstOrNull { it.id == id } }
+  if (light != null) {
+    manager.setCurrentLookAndFeel(light, false)
+    manager.updateUI()
+  }
+  if (themeDecided(lighter, manager.currentUIThemeLookAndFeel?.id) && themeDecided(preferLighter, manager.preferredLightThemeId)) {
+    properties.setValue(LIGHT_HEADER_KEY, true)
+  }
+  Logger.getInstance("j3.ui.J3Theme").info("j3 theme: was=$current applied=${(light ?: theme)?.id} now=${manager.currentUIThemeLookAndFeel?.id}")
 }
 
 /** The ids of the themes j3 offers, in the order of the list: j3 Dark, Light, Dark, High Contrast. */
-private val OFFERED_THEMES = listOf(J3_DARK, "ExperimentalLight", "ExperimentalDark", "JetBrainsHighContrastTheme")
+private val OFFERED_THEMES = listOf(J3_DARK, J3_LIGHT, "ExperimentalDark", "JetBrainsHighContrastTheme")
+
+/** The light theme j3 offered before: its header is dark, and the items of the header are drawn for a light one. */
+private const val LIGHT_DARK_HEADER = "ExperimentalLight"
+
+/** The platform's light theme with a light header: j3's Light. */
+const val J3_LIGHT = "ExperimentalLightWithLightHeader"
+
+private const val LIGHT_HEADER_KEY = "j3.theme.lightHeader"
+
+/**
+ * The theme a user on [LIGHT_DARK_HEADER] is moved to: the same theme with a light header, once ([moved] says it
+ * was decided before). A user who picks the dark header again afterwards keeps it.
+ */
+fun lightHeaderTheme(current: String?, moved: Boolean): String? = if (!moved && current == LIGHT_DARK_HEADER) J3_LIGHT else null
 
 /** What the list of themes shows: the themes j3 [offered], and the theme the user is on when it is none of those ([kept]). */
 data class ThemeOffer(val offered: List<String>, val kept: String?)
