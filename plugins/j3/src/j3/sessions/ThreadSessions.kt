@@ -76,6 +76,12 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     closeEvery(sessions)
   }
 
+  /**
+   * Waits until every agent that was closed has ended, with the group it leads, for at most [limitMs] in all. True when
+   * all ended in time. The ends are waited for together: the time does not grow with the number of agents.
+   */
+  fun awaitEnded(limitMs: Long): Boolean = awaitAllEnds(ending.endsIn { true }, limitMs)
+
   /** The folders in which agents run: those of the open sessions, and those that were let go and have not ended. */
   fun runningIn(): List<String> = sessions.all().mapNotNull { it.connectionFolder } + ending.folders()
 
@@ -105,6 +111,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The app is closing: stop every agent process and make sure nothing that was shown is missing from disk. */
   override fun dispose() {
     closeAll()
+    // The processes of the agents must not outlive the app. The wait is bounded by the time a stop takes at most.
+    awaitEnded(j3.agents.acp.STOP_LIMIT_MS)
     talk.close()
     store.flushAll()
   }

@@ -3273,6 +3273,23 @@ class EndingAgents {
     open().filter { same(it.folder) }.map { it.ended }
 }
 
+/** Waits until all of [ends] are complete, for at most [limitMs] in all. False on a timeout, an interrupt, or a failed end. */
+internal fun awaitAllEnds(ends: List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>>, limitMs: Long): Boolean =
+  try {
+    java.util.concurrent.CompletableFuture.allOf(*ends.toTypedArray()).get(limitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+    true
+  }
+  catch (e: InterruptedException) {
+    Thread.currentThread().interrupt()
+    false
+  }
+  catch (_: java.util.concurrent.TimeoutException) {
+    false
+  }
+  catch (_: java.util.concurrent.ExecutionException) {
+    false
+  }
+
 /** The end of an agent whose stop could not tell what is left of it. */
 private val UNSURE: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd> = java.util.concurrent.CompletableFuture.completedFuture(j3.agents.AgentEnd(unsure = true))
 
