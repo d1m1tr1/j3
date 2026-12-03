@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 
 /** One entry of a repository's `j3.json`: a command the user can run from the thread's tab. */
 data class ProjectScript(
@@ -169,6 +170,16 @@ data class ProjectActions(
       return write(repository, was, folder) { withCopyPaths(it, paths) }
     }
 
+    /** Gives [temporary] the permissions of [file], or `rw-r--r--` when there is no file. A file system without POSIX permissions is left as it is. */
+    private fun keepPermissions(file: Path, temporary: Path) {
+      try {
+        val permissions = if (Files.exists(file)) Files.getPosixFilePermissions(file) else PosixFilePermissions.fromString("rw-r--r--")
+        Files.setPosixFilePermissions(temporary, permissions)
+      }
+      catch (_: UnsupportedOperationException) {
+      }
+    }
+
     /**
      * Writes the `j3.json` of [repository] as [change] makes it from the file's text. Nothing is written when the
      * folder or the file is a link, when the folder is no longer [expectedFolder] (the folder it was when the
@@ -205,6 +216,7 @@ data class ProjectActions(
         return try {
           temporary = Files.createTempFile(folder, ".$FILE_NAME.", ".tmp")
           Files.writeString(temporary, text)
+          keepPermissions(file, temporary)
           // Once more, as late as can be: what was saved meanwhile is not written over.
           // One reading, which must have worked and must be the text that was read. And the folder is still that folder.
           val last = now()

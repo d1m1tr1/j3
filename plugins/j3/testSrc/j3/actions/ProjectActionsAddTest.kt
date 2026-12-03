@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 
 class ProjectActionsAddTest {
   private fun ok(result: AddScript): String = (result as? AddScript.Ok)?.text ?: error("refused: $result")
@@ -76,6 +77,26 @@ class ProjectActionsAddTest {
     assertEquals(listOf(ProjectScript("test", "make test"), ProjectScript("lint", "make lint")), ProjectActions.load(dir.toString()).scripts)
     // Nothing is left beside the file.
     assertEquals(listOf("j3.json"), Files.list(dir).use { files -> files.map { it.fileName.toString() }.toList() })
+  }
+
+  @Test
+  fun `a save keeps the file's permissions`() {
+    val dir = Files.createTempDirectory("j3-add")
+    val file = dir.resolve("j3.json")
+    val shared = PosixFilePermissions.fromString("rw-r--r--")
+    Files.writeString(file, """{"scripts":[]}""")
+    Files.setPosixFilePermissions(file, shared)
+    assertNull(ProjectActions.add(dir.toString(), "a", "b", readText = """{"scripts":[]}"""))
+    assertEquals(shared, Files.getPosixFilePermissions(file))
+    // A file that was owner-only stays owner-only.
+    val private = PosixFilePermissions.fromString("rw-------")
+    Files.setPosixFilePermissions(file, private)
+    assertNull(ProjectActions.add(dir.toString(), "c", "d", readText = Files.readString(file)))
+    assertEquals(private, Files.getPosixFilePermissions(file))
+    // A new file is readable by others, as an editor makes it.
+    val fresh = Files.createTempDirectory("j3-add")
+    assertNull(ProjectActions.add(fresh.toString(), "a", "b", readText = null))
+    assertEquals(shared, Files.getPosixFilePermissions(fresh.resolve("j3.json")))
   }
 
   @Test
