@@ -77,14 +77,21 @@ j3 talks to agents through the [Agent Client Protocol](https://agentclientprotoc
 ## Privacy
 
 - **j3 never handles, stores or logs** API keys, passwords, tokens, account names, or machine and installation ids.
-- **j3 sends nothing to its own servers.** It has none. Platform statistics are turned off, and the plugin marketplace is off.
-- **The network:** j3 itself goes online in a few places only:
+- **j3 sends nothing to its own servers.** It has none. Nothing goes to the makers of the platform either: usage statistics, surveys, error reports and the checks for updates are turned off. The plugin marketplace is off until you turn it on.
+- **The network:** nothing goes online by itself. j3 goes online in these places only, each after something you do:
   - It opens the links you click.
-  - It asks your own `gh` about pull requests.
+  - It asks your own `gh` about pull requests: while the Pull requests window is shown, and when you create or review one.
   - It shows web pictures in Markdown only from hosts you allow.
-  - For Claude Code and Codex, `npx` gets the ACP adapter package once, when the first thread starts.
-  
-  The agents talk to their own services, as they do in a terminal.
+  - At your first Claude Code thread, j3 itself downloads Claude's ACP adapter, once, from `github.com/agentclientprotocol`.
+  - At your first Codex thread, `npx` gets Codex's ACP adapter, once.
+  - Your own `git` goes online when you clone, fetch, pull or push. Git fetches in the background only if you turn that on in Settings › Git and pull requests.
+  - It asks the plugin marketplace only after you turn it on in Settings › Plugins.
+
+  The agents talk to their own services, as they do in a terminal:
+  - A thread runs its agent.
+  - The welcome page, Settings › Agents and the agent picker look for the agents on your disk, and ask each CLI for its `--version` and `--help` only.
+  - j3 starts an agent's program to check its sign-in only when you press Try again or Check Again for it, and after you sign in or update it. It downloads nothing and sends no prompt.
+  - j3 asks your own `codex` for your limits when you open the usage popup, and every five minutes while a Codex thread is working.
 - **Your data stays in `~/.j3`:** threads, settings, workspaces and worktrees.
 
 ## Build
