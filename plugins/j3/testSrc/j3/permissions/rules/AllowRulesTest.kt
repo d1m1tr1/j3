@@ -18,6 +18,7 @@ class AllowRulesTest {
     for (command in listOf(
       "docker exec web ls", "kubectl exec p -- ls", "npx cowsay", "make test", "uv run pytest", "poetry run x", "bundle exec rake", "npm exec x", "pnpm exec x", "yarn exec x",
     )) assertNull(alwaysRule(command), command)
+    for (command in listOf("uv --offline run pytest", "npm --prefix x exec y", "yarn --cwd a exec b", "poetry -q run x", "bundle --verbose exec rake")) assertNull(alwaysRule(command), command)
     assertNotNull(alwaysRule("uv pip list"))
     assertNotNull(alwaysRule("npm run build"))
   }
@@ -25,6 +26,11 @@ class AllowRulesTest {
   @Test
   fun `a rule kept for a program that runs another is no longer honoured`() {
     assertEquals(RuleVerdict.None, ruleVerdict("execute", "docker exec web ls", ProjectRules(emptyList(), emptyList(), null), listOf("docker exec*")))
+    val none = ProjectRules(emptyList(), emptyList(), null)
+    for ((rule, command) in listOf("uv*" to "uv --offline run pytest", "npm*" to "npm --prefix x exec y", "yarn*" to "yarn --cwd a exec b", "poetry*" to "poetry -q run x", "bundle*" to "bundle --verbose exec rake")) {
+      assertEquals(RuleVerdict.None, ruleVerdict("execute", command, none, listOf(rule)), command)
+    }
+    assertEquals(RuleVerdict.Allow("npm*"), ruleVerdict("execute", "npm test", none, listOf("npm*")))
     assertTrue(noAllowRulePattern("docker exec*"))
     assertTrue(noAllowRulePattern("uv run*"))
     assertFalse(noAllowRulePattern("ls*"))

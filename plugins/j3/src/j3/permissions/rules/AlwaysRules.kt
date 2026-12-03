@@ -12,7 +12,7 @@ private val NO_RULE_PROGRAMS = (RUNS_TEXT - "git") + setOf(
   "source", ".", "trap", "alias", "function", "script", "flock", "chroot", "arch", "busybox", "launchctl", "at",
 )
 
-/** Programs that run what they are given only with this subcommand: `uv run pytest` runs `pytest`, `uv pip list` does not. */
+/** Programs that run what they are given only with this subcommand: `uv run pytest` runs `pytest`, `uv pip list` does not. The subcommand may follow options. */
 private val NO_RULE_PAIRS = setOf("uv" to "run", "poetry" to "run", "bundle" to "exec", "npm" to "exec", "pnpm" to "exec", "yarn" to "exec")
 
 /** The subcommands of `gh pr` that post or change a pull request. */
@@ -41,7 +41,8 @@ fun noAllowRule(command: String): Boolean {
   val program = lowerAscii(programName(words[first]))
   if (program in NO_RULE_PROGRAMS) return true
   val args = words.subList(first + 1, words.size)
-  if (args.isNotEmpty() && (program to lowerAscii(args[0])) in NO_RULE_PAIRS) return true
+  // An option may come before the subcommand and may take a value (`npm --prefix x exec y`): any word that is the subcommand counts.
+  if (args.any { (program to lowerAscii(it)) in NO_RULE_PAIRS }) return true
   // Where the words after the program say what it does, one written with a wildcard may become any of them (`git pus?`).
   if ((program == "git" || program == "gh" || interpreter(program)) && scan.segments[0].words.any { it.wild }) return true
   if (program == "git") {
@@ -74,7 +75,10 @@ fun alwaysRule(command: String): AlwaysRule? {
   return AlwaysRule("$label*", label)
 }
 
-/** Whether [pattern] has the shape of a rule j3 writes: a program's name (with a `./` before it, or not), at most one bare word after it, and a `*` at its end. */
+/**
+ * Whether [pattern] has the shape of a rule j3 writes. It is a program's name, with a `./` before it or not.
+ * At most one bare word follows, and a `*` ends it.
+ */
 fun isAllowPattern(pattern: String): Boolean {
   if (pattern.length < 2 || pattern.length > RULE_CHARS_MAX || !pattern.endsWith("*")) return false
   val words = pattern.substring(0, pattern.length - 1).split(' ')
