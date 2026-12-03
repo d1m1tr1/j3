@@ -44,8 +44,12 @@ internal object UsagePopup {
   private val AMBER = J3Colors.amber
   private val RED = J3Colors.red
 
-  /** Opens the popup above [anchor] and returns its panel. Call on the UI thread. */
-  fun show(anchor: Component, scope: CoroutineScope, service: AccountUsageService = AccountUsageService.getInstance()): JPanel {
+  /**
+   * Opens the popup above [anchor] and returns its panel. Call on the UI thread. Codex is asked for its limits as the
+   * popup opens ([ask]; a dev run draws the popup without it), as `Refresh` asks: nothing asks it while the popup is shut
+   * and no thread of Codex works.
+   */
+  fun show(anchor: Component, scope: CoroutineScope, service: AccountUsageService = AccountUsageService.getInstance(), ask: Boolean = true): JPanel {
     val content = JPanel()
     content.layout = BoxLayout(content, BoxLayout.Y_AXIS)
     content.border = JBUI.Borders.empty(10, 12)
@@ -54,10 +58,12 @@ internal object UsagePopup {
     // Set when the popup has closed: from then on nothing of it is touched again.
     var closed = false
     var asking: DisposableHandle? = null
+    // Codex is being asked: its panel says so until the answer, or its absence, is on show.
+    var askingCodex = false
     fun fill() {
       if (closed) return
       content.removeAll()
-      for (panel in usagePanels(service.usage.value, AGENTS, System.currentTimeMillis() / 1000)) content.add(agentPanel(panel))
+      for (panel in usagePanels(service.usage.value, AGENTS, System.currentTimeMillis() / 1000, asking = if (askingCodex) setOf("Codex") else emptySet())) content.add(agentPanel(panel))
       val foot = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
       foot.add(refresh)
       content.add(foot)
@@ -66,13 +72,16 @@ internal object UsagePopup {
       popup?.takeIf { it.isVisible }?.pack(true, true)
     }
     fill()
-    refresh.addActionListener {
+    fun askNow() {
       refresh.isEnabled = false
       refresh.text = "Asking…"
+      askingCodex = true
+      fill()
       // Over when the answer, or its absence, is on show; also when asking failed. The asking itself is the
       // service's and goes on when the popup closes; only the popup's interest in it ends there.
       asking = service.refresh().invokeOnCompletion {
         SwingUtilities.invokeLater {
+          askingCodex = false
           if (closed) return@invokeLater
           refresh.isEnabled = true
           refresh.text = "Refresh"
@@ -80,6 +89,8 @@ internal object UsagePopup {
         }
       }
     }
+    refresh.addActionListener { askNow() }
+    if (ask) askNow()
     val made = JBPopupFactory.getInstance().createComponentPopupBuilder(content, refresh)
       .setTitle("Agent usage").setRequestFocus(true).setFocusable(true).setMovable(true).createPopup()
     popup = made

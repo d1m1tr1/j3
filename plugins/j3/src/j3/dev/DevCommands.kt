@@ -333,7 +333,8 @@ internal class DevCommands : ProjectActivity {
             // panel is drawn to a picture of its own, and what it shows is logged.
             val watching = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val panel = withContext(Dispatchers.EDT) {
-              WindowManager.getInstance().getStatusBar(project)?.component?.let { j3.ui.UsagePopup.show(it, watching) }
+              // Drawn without asking Codex: a dev run starts no program of the user's Codex.
+              WindowManager.getInstance().getStatusBar(project)?.component?.let { j3.ui.UsagePopup.show(it, watching, ask = false) }
             }
             delay(1500)
             val now = System.currentTimeMillis() / 1000

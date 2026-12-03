@@ -9,9 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
@@ -121,8 +121,10 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
 private const val QUESTION = 2
 
 /**
- * What j3 knows about each agent's account limits. Claude's come with its turns and are read from its threads;
- * Codex sends none, so it is asked now and then, whenever Codex is installed.
+ * What j3 knows about each agent's account limits. Claude's come with its turns and are read from its threads.
+ * Codex sends none, so it is asked: when the user opens the popup of the bottom bar or presses its `Refresh`, and
+ * every five minutes while a thread of Codex works ([askWhileWorking]). At no other time: an app that is only open
+ * starts no program of Codex. What was last learned stays on show, with its age in the tooltip and in the popup.
  */
 @OptIn(FlowPreview::class)
 @Service(Service.Level.APP)
@@ -139,16 +141,21 @@ class AccountUsageService(private val scope: CoroutineScope) {
       ThreadSessions.getInstance().store.revision.sample(5_000).onStart { emit(0L) }.collect { publish() }
     }
     scope.launch(Dispatchers.IO) {
-      while (true) {
-        refreshCodex()
-        delay(CODEX_EVERY_MS)
+      val store = ThreadSessions.getInstance().store
+      askWhileWorking(store.revision.sample(2_000).onStart { emit(0L) }.map { codexWorking(store.list()) }, CODEX_EVERY_MS, { askedAt }, System::currentTimeMillis) {
+        // An answer that is on its way when the thread ends is still taken.
+        withContext(kotlinx.coroutines.NonCancellable) { refreshCodex() }
       }
     }
   }
 
+  /** When Codex was last asked, by the user or for a working thread; null for never in this run. */
+  @Volatile private var askedAt: Long? = null
+
   /** Asks Codex again now. Codex not installed is a read that gave nothing: numbers read earlier are let go like after any failed read. */
   suspend fun refreshCodex() {
     reading.withLock {
+      askedAt = System.currentTimeMillis()
       val limits = withContext(Dispatchers.IO) { readCodexLimits(j3.agents.agentEnv()) }
       if (limits == null && codex != null) LOG.info("j3 usage: Codex gave no limits")
       codex = afterCodexRead(codex, limits, System.currentTimeMillis() / 1000)
@@ -166,7 +173,6 @@ class AccountUsageService(private val scope: CoroutineScope) {
   }
 
   companion object {
-    private const val CODEX_EVERY_MS = 5 * 60_000L
     fun getInstance(): AccountUsageService = service()
   }
 }

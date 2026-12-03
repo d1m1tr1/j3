@@ -1,6 +1,8 @@
 package j3.usage
 
 import j3.threads.J3Thread
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -78,12 +80,16 @@ data class UsagePanel(val agent: String, val asOf: String, val rows: List<UsageR
  * The detail popup: a panel for every agent in [agents], in that order, whether or not anything is known about it,
  * then any other agent that reported something. [now] is in seconds since 1970.
  */
-fun usagePanels(usage: List<AgentLimits>, agents: List<String>, now: Long, zone: ZoneId = ZoneId.systemDefault()): List<UsagePanel> {
+fun usagePanels(
+  usage: List<AgentLimits>, agents: List<String>, now: Long, zone: ZoneId = ZoneId.systemDefault(),
+  /** The agents that are being asked at this moment: one of them nothing is known about says so, not that it did not answer. */
+  asking: Set<String> = emptySet(),
+): List<UsagePanel> {
   val names = agents + usage.map { it.agent }.filter { it !in agents }.distinct()
   return names.map { name ->
     // An agent with no window at all is one nothing is known about: no rows, no age, and the reason in words.
     val known = usage.firstOrNull { it.agent == name }?.takeIf { it.limits.isNotEmpty() }
-      ?: return@map UsagePanel(name, "", emptyList(), nothingKnown(name))
+      ?: return@map UsagePanel(name, "", emptyList(), if (name in asking) "Asking $name…" else nothingKnown(name))
     val rows = live(known.limits, now).map { limit ->
       val percent = limit.usedPercent?.roundToInt()?.coerceIn(0, 100)
       val reached = limit.status == "rejected"
@@ -109,7 +115,7 @@ fun usagePanels(usage: List<AgentLimits>, agents: List<String>, now: Long, zone:
 }
 
 private fun nothingKnown(agent: String) = when (agent) {
-  // Claude tells its limits only with a turn; Codex is asked, so no numbers means no answer.
+  // Claude tells its limits only with a turn; Codex is asked as the popup opens, so no numbers after that means no answer.
   "Claude" -> "Reported with Claude's next turn"
   "Codex" -> "Codex did not answer. Is it signed in?"
   else -> "Nothing reported yet"
@@ -167,3 +173,31 @@ fun usageTooltip(usage: List<AgentLimits>, now: Long): String = usage.mapNotNull
   val age = now - agent.asOf
   (listOf("${agent.agent} · as of " + if (age < 60) "now" else "${duration(age)} ago") + lines).joinToString("\n")
 }.joinToString("\n\n")
+
+/** How long Codex is left alone after it was asked, while a thread of it works. */
+const val CODEX_EVERY_MS: Long = 5 * 60_000L
+
+/** Whether a thread of Codex works now: the only time Codex is asked for the account's limits without the user asking. */
+fun codexWorking(threads: List<J3Thread>): Boolean = threads.any { it.agentId == "codex" && it.state == j3.threads.ThreadState.WORKING }
+
+/**
+ * How long from [nowMs] until Codex may be asked by itself again: [everyMs] after it was last asked ([lastAskedMs];
+ * null for never, and then at once). Never longer than [everyMs], whatever the clock did.
+ */
+fun codexAskIn(lastAskedMs: Long?, nowMs: Long, everyMs: Long = CODEX_EVERY_MS): Long =
+  if (lastAskedMs == null) 0 else (lastAskedMs + everyMs - nowMs).coerceIn(0, everyMs)
+
+/**
+ * Calls [ask] while [working] says a thread of Codex works: first when [everyMs] have passed since Codex was last
+ * asked ([lastAsked], by whoever asked), then every [everyMs]. Nothing is asked while none works, however long.
+ * It never returns by itself.
+ */
+suspend fun askWhileWorking(working: kotlinx.coroutines.flow.Flow<Boolean>, everyMs: Long, lastAsked: () -> Long?, now: () -> Long, ask: suspend () -> Unit) {
+  working.distinctUntilChanged().collectLatest { works ->
+    if (!works) return@collectLatest
+    while (true) {
+      kotlinx.coroutines.delay(codexAskIn(lastAsked(), now(), everyMs))
+      ask()
+    }
+  }
+}
