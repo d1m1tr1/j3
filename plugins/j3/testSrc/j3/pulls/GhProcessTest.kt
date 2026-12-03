@@ -109,7 +109,26 @@ class GhProcessTest {
     val bin = standIn(root, "printf '\\342\\202\\254\\342\\202\\254\\342\\202\\254\\342\\202\\254'")
     val done = runner(bin, diffBytes = 10).diff(root.toString(), "o/n", 3) as GhResult.Done
     assertEquals(GhResult.Done("\u20ac\u20ac\u20ac", cut = true), done)
-    assertEquals(GhResult.Done("\u20ac\u20ac\u20ac\u20ac"), runner(bin, diffBytes = 12).diff(root.toString(), "o/n", 3))
+    assertEquals(GhResult.Done("\u20ac\u20ac\u20ac\u20ac"), runner(bin, diffBytes = 13).diff(root.toString(), "o/n", 3))
+  }
+
+  @Test
+  fun `a character that spans two reads at the limit is left out whole`(@TempDir root: Path) {
+    // The first write ends with the lead byte of a three-byte character; the second has the rest and more.
+    val bin = standIn(root, "printf 'ab\\342'; /bin/sleep 1; printf '\\202\\254cd'; /bin/sleep 30")
+    val done = runner(bin, diffBytes = 4).diff(root.toString(), "o/n", 3) as GhResult.Done
+    assertEquals(GhResult.Done("ab", cut = true), done)
+  }
+
+  @Test
+  fun `a gh that writes exactly the limit and waits is cut, and stopped`(@TempDir root: Path) {
+    val bin = standIn(root, "echo $$ > '$root/pid'; printf 'abcd'; exec /bin/sleep 30")
+    val started = System.nanoTime()
+    val done = runner(bin, seconds = 20, diffBytes = 4).diff(root.toString(), "o/n", 3)
+    assertEquals(GhResult.Done("abcd", cut = true), done)
+    assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10))
+    val pid = Files.readString(root.resolve("pid")).trim().toLong()
+    assertFalse(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "the stand-in still runs")
   }
 
   @Test

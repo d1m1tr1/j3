@@ -41,9 +41,10 @@ fun quoted(text: String, prefix: String = "> "): String {
  * line) while they fit, then `[cut: N more files]`. When not even the first file fits, its first lines and `[cut:
  * the rest of this file and N more files]`. Line ends are made `\n`, other control characters blanks, and the
  * bytes of a binary patch are left out. Empty for an empty diff or no room at all. One pass over at most what is
- * needed plus a count of the files that follow.
+ * needed plus a count of the files that follow. With [lastPartial] the diff is the start of a longer one: its last
+ * file may be incomplete, so that file is not shown unless it is the only one, and it counts as cut.
  */
-fun diffWithin(diff: String, maxChars: Int, prefix: String = ""): CutDiff {
+fun diffWithin(diff: String, maxChars: Int, prefix: String = "", lastPartial: Boolean = false): CutDiff {
   val n = diff.length
   // In long numbers: a limit near the smallest number there is must not come out as room.
   val room = maxChars.toLong() - NOTE_ROOM - prefix.length
@@ -84,7 +85,11 @@ fun diffWithin(diff: String, maxChars: Int, prefix: String = ""): CutDiff {
     }
     i = if (end < n && diff[end] == '\r' && end + 1 < n && diff[end + 1] == '\n') end + 2 else end + 1
   }
-  if (!full) return CutDiff(out.toString().trimEnd('\n'), 0, false)
+  if (!full && !(lastPartial && files > 0)) return CutDiff(out.toString().trimEnd('\n'), 0, false)
+  if (!full && kept == 0 && keptEnd == 0) {
+    out.append(prefix).append("[cut: the rest of this file]")
+    return CutDiff(out.toString(), 0, true)
+  }
   // Text before the first `diff --git` line stays when it fits.
   if (kept > 0 || keptEnd > 0) {
     out.setLength(keptEnd)

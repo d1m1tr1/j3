@@ -94,7 +94,7 @@ fun pullReviewPrompt(pull: Pull, body: String, diff: String, folderAtHead: Boole
   val last = pullReviewLast(number)
   val longer = "> $DIFF_LONGER"
   val room = max - head.length - last.length - 1 - if (diffCut) longer.length + 1 else 0
-  val cut = diffWithin(diff, room, "> ")
+  val cut = diffWithin(diff, room, "> ", lastPartial = diffCut)
   head.append(if (cut.text.isEmpty()) "> (no diff was read)" else cut.text).append('\n')
   if (diffCut) head.append(longer).append('\n')
   return head.append(last).toString()

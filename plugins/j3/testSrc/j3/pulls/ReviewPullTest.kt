@@ -70,4 +70,18 @@ class ReviewPullTest {
     assertTrue("> $DIFF_LONGER" in short.lines())
     assertTrue(DIFF_LONGER !in pullReviewPrompt(pull, "", file("a.kt", 2), folderAtHead = false))
   }
+
+  @Test
+  fun `the last file of a diff that was cut by the byte limit counts as cut, and so does a lone one`() {
+    val pull = Pull(45, "Fix paste", PullState.OPEN, false, "j3/paste-fix", "main", "https://github.com/$slug/pull/45", null)
+    val diff = "diff --git a/a.kt b/a.kt\n+whole\ndiff --git a/b.kt b/b.kt\n+half"
+    val lines = pullReviewPrompt(pull, "", diff, folderAtHead = false, diffCut = true).lines()
+    assertTrue("> +whole" in lines)
+    assertTrue("> +half" !in lines)
+    assertTrue("> [cut: 1 more files]" in lines)
+    assertEquals("> $DIFF_LONGER", lines[lines.size - 2])
+    val lone = pullReviewPrompt(pull, "", "diff --git a/a.kt b/a.kt\n+half", folderAtHead = false, diffCut = true).lines()
+    assertTrue("> +half" in lone)
+    assertTrue("> [cut: the rest of this file]" in lone)
+  }
 }

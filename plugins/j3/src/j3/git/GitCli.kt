@@ -614,11 +614,17 @@ internal fun runProcess(
       try {
         val chunk = ByteArray(64 * 1024)
         while (true) {
-          val read = process.inputStream.read(chunk)
+          // A cut is made at the cap itself: no read asks for more than the room left, and none waits at the cap.
+          val room = maxOutputBytes - kept.size()
+          if (cutAtLimit && room <= 0) {
+            overflow.set(true)
+            for (handle in family.members()) handle.destroyForcibly()
+            break
+          }
+          val read = process.inputStream.read(chunk, 0, if (cutAtLimit) minOf(chunk.size, room) else chunk.size)
           if (read < 0) break
           if (kept.size() + read > maxOutputBytes) {
             overflow.set(true)
-            if (cutAtLimit) kept.write(chunk, 0, utf8Prefix(chunk, minOf(read, maxOutputBytes - kept.size())))
             for (handle in family.members()) handle.destroyForcibly()
             break
           }
@@ -676,7 +682,7 @@ internal fun runProcess(
     reader.join(readerWaitMs)
     if (overflow.get()) {
       killAndWait(family)
-      if (cutAtLimit) return GitRun(false, kept.toByteArray(), "", null, cut = true)
+      if (cutAtLimit) return GitRun(false, kept.toByteArray().let { it.copyOf(utf8Prefix(it, it.size)) }, "", null, cut = true)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
     }
     // The command is over and the end of its output did not come: something it started holds the output open. What
