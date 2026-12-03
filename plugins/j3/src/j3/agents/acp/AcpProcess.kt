@@ -5,6 +5,7 @@ import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentConnection
 import j3.agents.AgentEnd
 import j3.agents.AgentEvent
+import j3.agents.BoundedLines
 import j3.agents.Message
 import j3.agents.SteerOutcome
 import j3.agents.SessionInfo
@@ -43,12 +44,20 @@ class StartedAgent(
   val ended: CompletableFuture<AgentEnd> = CompletableFuture(),
 )
 
+/** The longest line the agent may send. A longer one ends the connection. */
+const val AGENT_LINE_MAX_BYTES = 64 * 1024 * 1024
+
+/** What the user is told when the agent sends a line longer than [AGENT_LINE_MAX_BYTES]. */
+internal const val AGENT_LINE_TOO_LONG = "The agent sent a line longer than 64 MB. j3 stopped the connection."
+
 /**
  * Starts an agent as a child process and returns a transport over its standard input and output.
- * The process is killed when [scope] ends. [onExit] is called once with the exit code, however the process ends.
+ * The process is killed when [scope] ends. A line longer than [lineMaxBytes] stops it, after [onLineTooLong] was called.
+ * [onExit] is called once with the exit code, however the process ends.
  */
 fun startAgentProcess(
-  scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onStarted: (StartedAgent) -> Unit = {}, onExit: (Int) -> Unit,
+  scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onStarted: (StartedAgent) -> Unit = {},
+  lineMaxBytes: Int = AGENT_LINE_MAX_BYTES, onLineTooLong: () -> Unit = {}, onExit: (Int) -> Unit,
 ): Transport {
   if (!Files.isDirectory(cwd)) throw IllegalStateException("Could not start the agent: the folder $cwd does not exist.")
   // In a process group of its own: the group holds what the agent started, also a helper that is no longer its
@@ -68,14 +77,16 @@ fun startAgentProcess(
     throw IllegalStateException("Could not start the agent: ${e.message}")
   }
   val ended = CompletableFuture<AgentEnd>()
+  lateinit var family: j3.git.Family
+  lateinit var started: StartedAgent
   try {
     // The exit is reported through the process itself, not from a coroutine in [scope]: a coroutine blocked waiting for
     // the process would keep the scope from ever finishing, and the process would then never be told to stop.
     process.onExit().thenAccept { onExit(it.exitValue()) }
     // Asked now: a process that has ended does not say when it began.
     val began = process.info().startInstant().orElse(null)
-    val family = j3.git.Family(process, grouped, began)
-    val started = StartedAgent(process, grouped, began, ended)
+    family = j3.git.Family(process, grouped, began)
+    started = StartedAgent(process, grouped, began, ended)
     onStarted(started)
     // Undispatched: the clean-up is in place before this returns, also for a scope that ends before any coroutine of it runs.
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -94,12 +105,18 @@ fun startAgentProcess(
   }
 
   val lines: Flow<String> = callbackFlow {
-    val reader = process.inputStream.bufferedReader()
+    val reader = process.inputStream
     launch(Dispatchers.IO) {
       try {
+        val bounded = BoundedLines(reader, lineMaxBytes, Long.MAX_VALUE, Int.MAX_VALUE)
         while (true) {
-          val line = reader.readLine() ?: break
+          val line = bounded.next() ?: break
           send(normaliseIncoming(line))
+        }
+        if (bounded.gaveUp) {
+          // Told before the stop, so the exit that follows is reported as this and not as a crash.
+          onLineTooLong()
+          withContext(NonCancellable) { stop(family, started.ended) }
         }
       }
       catch (_: IOException) {
@@ -285,9 +302,13 @@ private const val EXIT_NOTICED_MS = 1_000L
 class ProcessAgentConnection(
   private val scope: CoroutineScope,
   private val env: Map<String, String>,
+  private val lineMaxBytes: Int = AGENT_LINE_MAX_BYTES,
   private val command: suspend (cwd: Path, onStatus: (String) -> Unit) -> List<String>,
 ) : AgentConnection {
   private val exit = CompletableDeferred<Int>()
+  @Volatile private var lineTooLong = false
+
+  private fun exitMessage(code: Int) = if (lineTooLong) AGENT_LINE_TOO_LONG else "Agent process exited (code $code)"
   @Volatile private var delegate: AcpAgentConnection? = null
 
   /** The agent's process, once it was started. */
@@ -309,7 +330,7 @@ class ProcessAgentConnection(
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
     val resolved = command(cwd, onStatus)
     val connection = AcpAgentConnection(scope) { connectionScope ->
-      startAgentProcess(connectionScope, resolved, cwd, env, { started = it }) { exit.complete(it) }
+      startAgentProcess(connectionScope, resolved, cwd, env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
     }
     delegate = connection
     return coroutineScope {
@@ -333,12 +354,12 @@ class ProcessAgentConnection(
             // A process that died closes the conversation too, and that can be noticed first. The exit code says
             // more than "closed", so it is waited for a moment before the failure is passed on as it is.
             val code = withTimeoutOrNull(EXIT_NOTICED_MS) { exit.await() }
-            throw if (code != null) IllegalStateException("Agent process exited (code $code)") else failure
+            throw if (code != null) IllegalStateException(exitMessage(code)) else failure
           }
         }
         exit.onAwait { code ->
           started.cancelAndJoin()
-          throw IllegalStateException("Agent process exited (code $code)")
+          throw IllegalStateException(exitMessage(code))
         }
       }
     }
@@ -360,7 +381,7 @@ class ProcessAgentConnection(
     val died = launch {
       val code = exit.await()
       turn.cancelAndJoin()
-      send(AgentEvent.Failed("Agent process exited (code $code)"))
+      send(AgentEvent.Failed(exitMessage(code)))
     }
     turn.join()
     if (!exit.isCompleted) died.cancel()

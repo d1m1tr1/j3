@@ -20,7 +20,8 @@ import j3.ui.panel.ThreadPanelController
  * found on the left, the text it left on the right, neither of them a file.
  */
 fun openDiff(project: Project, diff: FileDiff, threadId: String? = null) {
-  project.service<ThreadPanelController>().showChange(threadId, diff.path) { openEdit(project, diff, threadId) }
+  // A diff that was too large to keep has no texts of its own: only the Changes tab can show the file, from git.
+  project.service<ThreadPanelController>().showChange(threadId, diff.path) { if (!diff.tooLarge) openEdit(project, diff, threadId) }
 }
 
 /** Shows one of a thread's changes in the Changes tab of the right panel. [change] is one of that thread's own list. */
@@ -34,8 +35,9 @@ private fun openEdit(project: Project, diff: FileDiff, threadId: String?) {
   // The types are told here, off the UI thread: telling one may wait for the grammars to be read.
   ApplicationManager.getApplication().executeOnPooledThread {
     val before = diff.before.orEmpty()
-    val beforeFile = j3.ui.diff.typedStandIn(colourName(diff.path, firstLineOf(before.ifEmpty { diff.after })))
-    val afterFile = j3.ui.diff.typedStandIn(colourName(diff.path, firstLineOf(diff.after.ifEmpty { before })))
+    val after = diff.after.orEmpty()
+    val beforeFile = j3.ui.diff.typedStandIn(colourName(diff.path, firstLineOf(before.ifEmpty { after })))
+    val afterFile = j3.ui.diff.typedStandIn(colourName(diff.path, firstLineOf(after.ifEmpty { before })))
     ApplicationManager.getApplication().invokeLater { showEdit(project, diff, threadId, beforeFile, afterFile) }
   }
 }
@@ -48,7 +50,7 @@ private fun showEdit(project: Project, diff: FileDiff, threadId: String?, before
     val request = SimpleDiffRequest(
       name,
       contents.create(project, diff.before ?: "", beforeFile).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
-      contents.create(project, diff.after, afterFile).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
+      contents.create(project, diff.after.orEmpty(), afterFile).also { it.document.putUserData(J3_DIFF_PATH, diff.path); it.document.putUserData(J3_DIFF_THREAD, threadId) },
       if (diff.before == null) "New file" else "Before",
       "After",
     )

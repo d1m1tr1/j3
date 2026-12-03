@@ -342,7 +342,7 @@ fun workLog(
       kind == StepKind.EDIT -> when {
         tool.kind == "delete" -> if (doing) "Deleting" else "Deleted"
         tool.kind == "move" -> if (doing) "Moving" else "Moved"
-        tool.diff != null && tool.diff.before == null -> if (doing) "Writing" else "Wrote"
+        tool.diff != null && tool.diff.before == null && !tool.diff.tooLarge -> if (doing) "Writing" else "Wrote"
         else -> if (doing) "Editing" else "Edited"
       } to named
       kind == StepKind.SEARCH -> (if (doing) "Searching" else "Searched") to named
@@ -802,11 +802,12 @@ private const val COUNT_CELLS_LIMIT = 250_000L
  * compare at a small, fixed cost: then no number is shown.
  */
 fun lineCounts(diff: FileDiff): Pair<Int, Int>? {
-  if (diff.after.length.toLong() + (diff.before?.length ?: 0) > COUNT_TEXT_LIMIT) return null
-  val after = linesOf(diff.after)
+  val text = diff.after ?: return null
+  if (text.length.toLong() + (diff.before?.length ?: 0) > COUNT_TEXT_LIMIT) return null
+  val after = linesOf(text)
   val old = diff.before ?: return after.size to 0
   // Only one of the two ends with a line break: a line-by-line count would be one line off.
-  if (old.isNotEmpty() && diff.after.isNotEmpty() && old.endsWith('\n') != diff.after.endsWith('\n')) return null
+  if (old.isNotEmpty() && text.isNotEmpty() && old.endsWith('\n') != text.endsWith('\n')) return null
   val before = linesOf(old)
   var head = 0
   while (head < before.size && head < after.size && before[head] == after[head]) head++

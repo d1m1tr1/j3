@@ -375,37 +375,6 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     try { process.outputStream.close() } catch (_: IOException) {}
   }
 
-  /**
-   * The lines of [input], one at a time, without keeping more than one. After a line longer than [maxLine] bytes,
-   * [maxTotal] bytes in all, or [maxLines] lines, there are no more lines and [gaveUp] is true.
-   */
-  private class BoundedLines(input: java.io.InputStream, private val maxLine: Int, private val maxTotal: Long, private val maxLines: Int) {
-    private val input = input.buffered()
-    private var total = 0L
-    private var lines = 0
-    var gaveUp = false
-      private set
-
-    fun next(): String? {
-      if (gaveUp) return null
-      if (++lines > maxLines) {
-        gaveUp = true
-        return null
-      }
-      val line = java.io.ByteArrayOutputStream()
-      while (true) {
-        val byte = input.read()
-        if (byte < 0) return if (line.size() == 0) null else line.toString(Charsets.UTF_8)
-        if (byte == '\n'.code) return line.toString(Charsets.UTF_8)
-        if (line.size() >= maxLine || ++total > maxTotal) {
-          gaveUp = true
-          return null
-        }
-        line.write(byte)
-      }
-    }
-  }
-
   private companion object {
     /** How much of what a program prints for `--version` is read. */
     const val CLI_OUTPUT_READ = 4_096
@@ -430,6 +399,37 @@ class AgentProbe(private val limitMs: Long = 20_000) {
 
     /** The first message of the agent protocol. j3 announces nothing it can do: the answer is all that is wanted. */
     const val INITIALIZE = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}"""
+  }
+}
+
+/**
+ * The lines of [input], one at a time, without keeping more than one. After a line longer than [maxLine] bytes,
+ * [maxTotal] bytes in all, or [maxLines] lines, there are no more lines and [gaveUp] is true.
+ */
+internal class BoundedLines(input: java.io.InputStream, private val maxLine: Int, private val maxTotal: Long, private val maxLines: Int) {
+  private val input = input.buffered()
+  private var total = 0L
+  private var lines = 0
+  var gaveUp = false
+    private set
+
+  fun next(): String? {
+    if (gaveUp) return null
+    if (++lines > maxLines) {
+      gaveUp = true
+      return null
+    }
+    val line = java.io.ByteArrayOutputStream()
+    while (true) {
+      val byte = input.read()
+      if (byte < 0) return if (line.size() == 0) null else line.toString(Charsets.UTF_8)
+      if (byte == '\n'.code) return line.toString(Charsets.UTF_8)
+      if (line.size() >= maxLine || ++total > maxTotal) {
+        gaveUp = true
+        return null
+      }
+      line.write(byte)
+    }
   }
 }
 

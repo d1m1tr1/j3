@@ -844,7 +844,7 @@ private fun CopyLink(text: String) {
 private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -> Unit) {
   val colors = JewelTheme.globalColors
   var open by remember(item.key) { mutableStateOf(false) }
-  val detail = item.diff?.let { "${it.path}\n- ${it.before ?: ""}\n+ ${it.after}" } ?: item.output
+  val detail = item.diff?.let { if (it.tooLarge) "${it.path}\nThis file is too large to show here." else "${it.path}\n- ${it.before ?: ""}\n+ ${it.after ?: ""}" } ?: item.output
   Column {
     Row(Modifier.clickable(enabled = detail != null) { open = !open }, verticalAlignment = Alignment.CenterVertically) {
       val mark = when (item.status) {

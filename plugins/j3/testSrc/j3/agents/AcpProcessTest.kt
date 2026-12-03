@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
 
@@ -601,6 +602,21 @@ sleep 60
         AgentEvent.ModeChanged("full"),
         kotlinx.coroutines.withTimeoutOrNull(10_000) { connection.modeAnnouncements.first() },
       )
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun `a line of the agent longer than the limit ends the connection with a failure`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = folder.resolve("long-line.sh")
+    java.nio.file.Files.writeString(program, "#!/bin/sh\nhead -c 5000 /dev/zero | tr '\\0' 'x'\necho\nsleep 60\n")
+    program.toFile().setExecutable(true)
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin"), lineMaxBytes = 1_000) { _, _ -> listOf(program.toString()) }
+    try {
+      val failure = assertThrows(IllegalStateException::class.java) { kotlinx.coroutines.runBlocking { withTimeout(15_000) { connection.start(folder) } } }
+      assertEquals("The agent sent a line longer than 64 MB. j3 stopped the connection.", failure.message)
     }
     finally {
       connection.close()

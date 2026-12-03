@@ -87,8 +87,12 @@ data class PlanEntry(val text: String, val done: Boolean)
 
 enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
 
+/**
+ * One edit of a file. A side of [tooLarge] diff is not kept: [before] and [after] are null, and the Changes tab
+ * reads the file from git.
+ */
 @Serializable
-data class FileDiff(val path: String, val before: String?, val after: String)
+data class FileDiff(val path: String, val before: String?, val after: String?, val tooLarge: Boolean = false)
 
 /** [once] is false for an answer that also changes what the agent does from now on ("always allow"). */
 @Serializable

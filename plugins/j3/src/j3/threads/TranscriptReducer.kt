@@ -1,8 +1,35 @@
 package j3.threads
 
 import j3.agents.AgentEvent
+import j3.agents.FileDiff
 import j3.agents.ToolStatus
 import j3.permissions.isPlanReview
+
+/** The most characters of one tool output a transcript keeps. */
+const val OUTPUT_MAX_CHARS = 200_000
+
+/** The most characters of one side of a file diff a transcript keeps. A diff with a longer side keeps none. */
+const val DIFF_SIDE_MAX_CHARS = 1_000_000
+
+/**
+ * [text] cut to [OUTPUT_MAX_CHARS]: its start, a line that says how much was left out, and its end. The cut is made
+ * from the whole text each time, so an output that grows keeps one mark.
+ */
+fun capOutput(text: String): String {
+  if (text.length <= OUTPUT_MAX_CHARS) return text
+  val mark = "\n[j3: ${"%,d".format(java.util.Locale.ROOT, text.length - OUTPUT_MAX_CHARS)} characters left out]\n"
+  val head = OUTPUT_MAX_CHARS / 2
+  val tail = OUTPUT_MAX_CHARS - head - mark.length
+  // Never half of a surrogate pair at a cut.
+  val headEnd = if (text[head - 1].isHighSurrogate()) head - 1 else head
+  val tailStart = (text.length - tail).let { if (text[it].isLowSurrogate()) it + 1 else it }
+  return text.substring(0, headEnd) + mark + text.substring(tailStart)
+}
+
+/** [diff], or its path alone and marked [FileDiff.tooLarge] when a side is longer than [DIFF_SIDE_MAX_CHARS]. */
+fun capped(diff: FileDiff): FileDiff =
+  if ((diff.before?.length ?: 0) > DIFF_SIDE_MAX_CHARS || (diff.after?.length ?: 0) > DIFF_SIDE_MAX_CHARS) FileDiff(diff.path, null, null, tooLarge = true)
+  else diff
 
 /**
  * Folds one turn's agent events into transcript items. Streamed text arrives in many small chunks; each run of
@@ -65,6 +92,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
       run = Run.NONE
       val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING, startedAt = now(), answered = false)
       val status = event.status ?: before.status
+      val output = event.output?.let(::capOutput)
       // A plan review stays one: no later update may turn it into a tool call that a mode answers by itself.
       val kind = if (isPlanReview(before.kind)) before.kind else event.kind ?: before.kind
       before.copy(
@@ -73,10 +101,10 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         status = status,
         // Only the first end counts here too: a call that failed before the Stop stays failed.
         interrupted = !isPlanReview(kind) && (before.interrupted || (stopped && status == ToolStatus.FAILED && before.endedAt == null)),
-        output = event.output ?: before.output,
+        output = output ?: before.output,
         // When the call last said something new: a command that says nothing for long is marked so, and nothing else.
-        outputAt = if (event.output != null && event.output != before.output) now() else before.outputAt,
-        diff = event.diff ?: before.diff,
+        outputAt = if (output != null && output != before.output) now() else before.outputAt,
+        diff = event.diff?.let(::capped) ?: before.diff,
         paths = (before.paths + event.paths).distinct(),
         // The first end counts: agents repeat a final status with more output.
         endedAt = before.endedAt ?: if (status == ToolStatus.DONE || status == ToolStatus.FAILED) now() else null,
@@ -85,8 +113,8 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
         // Of a subagent's call only, whose text is first what it was asked: the text changed, or came with the end,
         // so it is what the call gave back.
-        answered = before.answered == true || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && event.output != null && (
-          if (before.output != null) event.output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
+        answered = before.answered == true || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && output != null && (
+          if (before.output != null) output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
         exitCode = event.exitCode ?: before.exitCode,
         // What was said first stays: a call does not become another command afterwards. One that names another is
         // no longer known: it is the empty command, which a project's rules ask about and no allow rule covers.

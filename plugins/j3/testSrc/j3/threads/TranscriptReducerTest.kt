@@ -1,6 +1,7 @@
 package j3.threads
 
 import j3.agents.AgentEvent
+import j3.agents.FileDiff
 import j3.agents.PermissionChoice
 import j3.agents.ToolStatus
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -272,5 +273,38 @@ class TranscriptReducerTest {
     update("4", null, "the prompt")
     update("4", null, "the answer")
     assertEquals(true, update("4", ToolStatus.DONE, null).answered)
+  }
+
+  @Test
+  fun `an output longer than the limit keeps its start and its end`() {
+    val r = TranscriptReducer(1)
+    val text = "a".repeat(250_000) + "z".repeat(250_000)
+    val output = (r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, text, null)) as TranscriptItem.ToolCall).output!!
+    val mark = "\n[j3: 300,000 characters left out]\n"
+    assertEquals(200_000, output.length)
+    assertEquals("a".repeat(100_000) + mark + "z".repeat(100_000 - mark.length), output)
+  }
+
+  @Test
+  fun `an output that grows chunk by chunk keeps one mark and a bounded size`() {
+    val r = TranscriptReducer(1)
+    var text = ""
+    var output = ""
+    repeat(10) {
+      text += "x".repeat(70_000)
+      output = (r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.RUNNING, null, text, null)) as TranscriptItem.ToolCall).output!!
+      assertEquals(true, output.length <= OUTPUT_MAX_CHARS)
+    }
+    assertEquals(1, Regex("""\[j3: [\d,]+ characters left out]""").findAll(output).count())
+  }
+
+  @Test
+  fun `a diff of a file larger than the limit keeps the path and says so`() {
+    val r = TranscriptReducer(1)
+    val big = "x".repeat(DIFF_SIDE_MAX_CHARS + 1)
+    val item = r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, null, FileDiff("a/B.kt", "old", big))) as TranscriptItem.ToolCall
+    assertEquals(FileDiff("a/B.kt", null, null, tooLarge = true), item.diff)
+    val small = r.apply(AgentEvent.ToolCallUpdated("8", ToolStatus.DONE, null, null, FileDiff("c.kt", "a", "b"))) as TranscriptItem.ToolCall
+    assertEquals(FileDiff("c.kt", "a", "b"), small.diff)
   }
 }
