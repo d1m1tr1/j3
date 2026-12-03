@@ -394,7 +394,9 @@ class ChangesReader(
           // Only as many as are shown are read to count their lines.
           val lines = changedLines(beforeNow(workDir, baseCommit, path, MAX_TEXT_BYTES), text(root, path))
           if (lines == null && !knownBinary(root, path)) uncounted++
-          files += FileChange(path, ChangeKind.MODIFIED, lines?.first ?: 0, lines?.second ?: 0, binary = lines == null, committed = false)
+          files += FileChange(
+            path, ChangeKind.MODIFIED, lines?.first ?: 0, lines?.second ?: 0, binary = lines == null, committed = false, untracked = path in untracked,
+          )
           continue
         }
         if (path !in untracked) {
@@ -405,7 +407,7 @@ class ChangesReader(
         if (lines == null && !knownBinary(root, path)) uncounted++
         files += if (tracked != null) {
           // Deleted in a commit and written again since: one changed file, not a deletion plus a new file.
-          FileChange(path, ChangeKind.MODIFIED, lines ?: 0, tracked.removed, binary = lines == null, committed = false)
+          FileChange(path, ChangeKind.MODIFIED, lines ?: 0, tracked.removed, binary = lines == null, committed = false, untracked = true)
         }
         else {
           FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false, untracked = path in alone)

@@ -434,7 +434,15 @@ class ChangesReaderTest {
     git(repo, "commit", "-q", "-m", "remove")
     Files.writeString(repo.resolve("other.txt"), "brand new\n")
     val file = reader.read(repo.toString(), base).files.single()
-    assertEquals(FileChange("other.txt", ChangeKind.MODIFIED, 1, 3, false, committed = false), file)
+    assertEquals(FileChange("other.txt", ChangeKind.MODIFIED, 1, 3, false, committed = false, untracked = true), file)
+  }
+
+  @Test
+  fun `a file deleted in a commit and written again is untracked`() = withRepo { repo, base ->
+    git(repo, "rm", "-q", "other.txt")
+    git(repo, "commit", "-q", "-m", "remove")
+    Files.writeString(repo.resolve("other.txt"), "brand new\n")
+    assertEquals(listOf(true), reader.read(repo.toString(), base).files.map { it.untracked })
   }
 
   @Test
@@ -756,6 +764,15 @@ class ChangesReaderTest {
     assertEquals(0, turn.uncounted)
     assertEquals(6 to 3, lineTotals(turn))
     assertEquals("a\nb\nc\n", reader.before(repo.toString(), turn.base!!, "loose-edit.txt"))
+  }
+
+  @Test
+  fun `a file made in one turn and edited in the next is still untracked`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve("new.txt"), "made in turn one\n")
+    val snapshot = snapshots(repo).snapshot("before turn 2")!!
+    Files.writeString(repo.resolve("new.txt"), "made in turn one\nedited in turn two\n")
+    val file = thisTurn(repo, snapshot.index).files.single()
+    assertEquals(FileChange("new.txt", ChangeKind.MODIFIED, 1, 0, false, committed = false, untracked = true), file)
   }
 
   @Test

@@ -165,6 +165,23 @@ class CommitTest {
   }
 
   @Test
+  fun `a file made in one turn and edited in the next is committed from the list`() = withTempHome { home ->
+    val repo = gitRepo(home.resolve("repo"))
+    write(repo, "a.txt", "one\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "first")
+    write(repo, "new.txt", "made in turn one\n")
+    val snapshot = j3.checkpoints.Checkpoints("t1", repo).snapshot("before turn 2")!!
+    write(repo, "new.txt", "made in turn one\nedited in turn two\n")
+    val changes = j3.changes.ChangesReader().readThisTurn(repo.toString(), "t1", snapshot.index)
+    val selection = commitSelection(changes)
+    assertEquals(CommitSelection(emptyList(), listOf("new.txt"), null), selection)
+    val result = commitFiles(repo.toString(), selection, "the new file", amend = false, environment = settings(home))
+    assertEquals(CommitResult.Done(head(repo).take(7), "main", 1), result)
+    assertEquals(listOf("new.txt"), committedPaths(repo))
+  }
+
+  @Test
   fun `what was staged by someone else stays staged and out of the commit`() = withTempHome { home ->
     val repo = threeDirty(home)
     git(repo, "add", "c.txt")
