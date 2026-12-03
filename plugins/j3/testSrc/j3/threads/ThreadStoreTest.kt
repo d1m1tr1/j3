@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -411,6 +412,100 @@ class ThreadStoreTest {
     assertNull(j3.pulls.pullChip(loaded.pull, loaded.pullAsked, loaded.branch))
     assertEquals(record, Files.readString(dir.resolve("thread.json")))
   }
+
+  @Test
+  fun `a field of a newer version outlives an update`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000005"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","later":{"x":1},"projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2}""")
+    val store = ThreadStore()
+    store.update(id) { it.copy(title = "t") }
+    val written = fileOf(dir)
+    assertEquals(parsed("""{"x":1}"""), written["later"])
+    assertEquals(listOf("id", "title", "later"), written.keys.take(3))
+    assertEquals("t", ThreadStore().get(id)!!.title)
+  }
+
+  @Test
+  fun `a field of a newer version outlives the write of a thread that was interrupted`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000006"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"WORKING","sessionId":null,"createdAt":1,"updatedAt":2,"later":[1,2]}""")
+    ThreadStore()
+    val written = fileOf(dir)
+    assertEquals(parsed("\"IDLE\""), written["state"])
+    assertEquals(parsed("[1,2]"), written["later"])
+  }
+
+  @Test
+  fun `a state this version does not know stays in the file until the state changes`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000007"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"PAUSED","sessionId":null,"createdAt":1,"updatedAt":2}""")
+    val store = ThreadStore()
+    store.markRead(id, at = 10L)
+    assertEquals(parsed("\"PAUSED\""), fileOf(dir)["state"])
+    assertEquals(parsed("10"), fileOf(dir)["readAt"])
+    store.update(id) { it.copy(state = ThreadState.SETTLED) }
+    assertEquals(parsed("\"SETTLED\""), fileOf(dir)["state"])
+  }
+
+  @Test
+  fun `a pull request this version cannot read stays in the file until the thread's own pull request changes`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000008"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    val pull = """{"number":4,"state":"DRAFTED","draft":false,"url":"u","readAt":1}"""
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2,"branch":"b","pullAsked":true,"pull":$pull}""")
+    val store = ThreadStore()
+    store.markRead(id, at = 10L)
+    store.setPinned(id, true)
+    assertEquals(parsed(pull), fileOf(dir)["pull"])
+    assertEquals(parsed("true"), fileOf(dir)["pullAsked"])
+    store.setPull(id, j3.pulls.PullRef(5, j3.pulls.PullState.OPEN, false, "v", 3), asked = true)
+    assertEquals(parsed("""{"number":5,"state":"OPEN","draft":false,"url":"v","readAt":3}"""), fileOf(dir)["pull"])
+    assertEquals(5, ThreadStore().get(id)!!.pull!!.number)
+  }
+
+  @Test
+  fun `an answer of no pull request takes the one this version cannot read out of the file`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000009"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2,"branch":"b","pullAsked":true,"pull":{"number":4,"state":"DRAFTED","draft":false,"url":"u","readAt":1}}""")
+    val store = ThreadStore()
+    store.setPull(id, null, asked = true)
+    assertNull(fileOf(dir)["pull"])
+    assertEquals(parsed("true"), fileOf(dir)["pullAsked"])
+  }
+
+  @Test
+  fun `a transcript line of a newer version outlives a rewrite`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    val later = """{"type":"later","key":"k"}"""
+    Files.writeString(file,
+      """{"type":"UserMessage","key":"u1","text":"a"}""" + "\n" + later + "\n" + """{"type":"AgentMessage","key":"a1","text":"b"}""" + "\n")
+    store.remove(id, "u1")
+    assertEquals(listOf(later, """{"type":"AgentMessage","key":"a1","text":"b"}"""), Files.readAllLines(file))
+    store.appendFlushed(id, TranscriptItem.AgentMessage("a2", "c"))
+    store.remove(id, "a1")
+    assertEquals(listOf(later, """{"type":"AgentMessage","key":"a2","text":"c"}"""), Files.readAllLines(file))
+    assertEquals(listOf("a2"), ThreadStore().transcript(id).map { it.key })
+  }
+
+  private fun fileOf(dir: java.nio.file.Path) = parsed(Files.readString(dir.resolve("thread.json"))).jsonObject
+
+  private fun parsed(text: String) = kotlinx.serialization.json.Json.parseToJsonElement(text)
 
   @Test
   fun `a thread file that is empty is named among the not loaded`() = withTempHome { home ->

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -51,6 +52,12 @@ open class ThreadStore(
   private val lock = Any()
   private val transcripts = HashMap<String, LinkedHashMap<String, TranscriptItem>>()
 
+  /**
+   * Per thread whose transcript is in [transcripts], the lines of its file that this version cannot decode. Only the
+   * threads that have such lines are in it. [rewrite] writes them back.
+   */
+  private val undecoded = HashMap<String, List<Undecoded>>()
+
   /** Per thread, the newest item that has not been written to disk yet. */
   private val unwritten = HashMap<String, TranscriptItem>()
 
@@ -74,6 +81,9 @@ open class ThreadStore(
 
   /** Every thread, by id. Read from disk once, when the store is created. Read and written under [lock] only. */
   private val threads = HashMap<String, J3Thread>()
+
+  /** Per thread, its file as this store last read or wrote it ([Record]). Read and written under [lock] only. */
+  private val records = HashMap<String, Record>()
 
   /**
    * Every thread as it stood when the last write of it was over, file and all ([settled]). [get] and [list] read
@@ -217,7 +227,7 @@ open class ThreadStore(
     synchronized(lock) { transcripts[id]?.let { return it.values.toList() } }
     // Read outside the lock: a reader that goes through every thread must not hold up the threads that work.
     val read = try {
-      readTranscript(id)
+      readTranscript(id).items
     }
     catch (_: java.io.IOException) {
       // Deleted at this moment, or not readable.
@@ -299,8 +309,13 @@ open class ThreadStore(
   /** Takes the item with [key] out of the transcript, on disk too. For a row that turned out not to have happened. */
   fun remove(id: String, key: String) {
     synchronized(lock) {
-      if (loaded(id).remove(key) == null) return
-      shown[id] = loaded(id).values.toList()
+      val items = loaded(id)
+      val at = items.keys.indexOf(key)
+      if (at < 0) return
+      items.remove(key)
+      // A line that cannot be decoded stays where it stood among the items that are left.
+      undecoded[id]?.let { lines -> undecoded[id] = lines.map { if (it.index > at) Undecoded(it.index - 1, it.text) else it } }
+      shown[id] = items.values.toList()
       if (unwritten[id]?.key == key) unwritten.remove(id)
       // In memory first, as for a thread's own fields: the running app shows what happened whatever the disk does.
       // The file is append-only and may hold the item already, so it is written again without it. If that fails
@@ -315,12 +330,23 @@ open class ThreadStore(
     changed(id)
   }
 
-  /** Writes the whole transcript as it is in memory, in one move. What was waiting to be written is in it. */
+  /**
+   * Writes the whole transcript as it is in memory, in one move. What was waiting to be written is in it, and so is
+   * each line that this version cannot decode, at its place among the items.
+   */
   private fun rewrite(id: String) {
     val dir = folder(id)
     if (dir.isDirectory()) {
       val temp = dir.resolve("$TRANSCRIPT.tmp")
-      Files.writeString(temp, loaded(id).values.joinToString("") { json.encodeToString(TranscriptItem.serializer(), it) + "\n" })
+      val text = StringBuilder()
+      val lines = undecoded[id].orEmpty()
+      var next = 0
+      for ((index, item) in loaded(id).values.withIndex()) {
+        while (next < lines.size && lines[next].index <= index) text.append(lines[next++].text).append('\n')
+        text.append(json.encodeToString(TranscriptItem.serializer(), item)).append('\n')
+      }
+      for (line in lines.drop(next)) text.append(line.text).append('\n')
+      Files.writeString(temp, text)
       Files.move(temp, dir.resolve(TRANSCRIPT), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
     stale -= id
@@ -703,12 +729,24 @@ open class ThreadStore(
     }
   }
 
-  private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) { readTranscript(id).also { shown[id] = it.values.toList() } }
+  private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) {
+    val read = readTranscript(id)
+    if (read.undecoded.isNotEmpty()) undecoded[id] = read.undecoded
+    shown[id] = read.items.values.toList()
+    read.items
+  }
 
-  private fun readTranscript(id: String): LinkedHashMap<String, TranscriptItem> {
+  /** A line of a transcript file that this version cannot decode: its [text], after the first [index] items of the file. */
+  private class Undecoded(val index: Int, val text: String)
+
+  /** A transcript file as it was read: its [items], and the lines among them that this version cannot decode. */
+  private class TranscriptFile(val items: LinkedHashMap<String, TranscriptItem>, val undecoded: List<Undecoded>)
+
+  private fun readTranscript(id: String): TranscriptFile {
     val file = folder(id).resolve(TRANSCRIPT)
     val items = LinkedHashMap<String, TranscriptItem>()
-    if (!file.exists()) return items
+    val undecoded = ArrayList<Undecoded>()
+    if (!file.exists()) return TranscriptFile(items, undecoded)
     // Decoded leniently: a crash can cut the file in the middle of a character, and that must not make it unreadable.
     val text = String(Files.readAllBytes(file), Charsets.UTF_8)
     for (line in text.lineSequence()) {
@@ -716,12 +754,14 @@ open class ThreadStore(
       val item = try {
         json.decodeFromString(TranscriptItem.serializer(), line)
       }
-      catch (_: Exception) {
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+        undecoded += Undecoded(items.size, line)
         continue
       }
       items[item.key] = item
     }
-    return items
+    return TranscriptFile(items, undecoded)
   }
 
   private fun writeLine(id: String, item: TranscriptItem) {
@@ -833,8 +873,10 @@ open class ThreadStore(
       unwritten.remove(id)
       stale.remove(id)
       transcripts.remove(id)
+      undecoded.remove(id)
       shown.remove(id)
       threads.remove(id)
+      records.remove(id)
       // Nothing about a continue outlives the thread.
       taken.remove(id)
       withdrawn.remove(id)
@@ -911,15 +953,15 @@ open class ThreadStore(
   }
 
   /**
-   * The thread of [text]. A pull request whose state this version does not know is taken as not read: its cached
-   * data is dropped in memory, and [J3Thread.pullAsked] with it, so that no "no PR" shows. The file is not changed.
+   * The thread of [record]. A pull request whose state this version does not know is taken as not read: its cached
+   * data is dropped in memory, and [J3Thread.pullAsked] with it, so that no "no PR" shows. The file keeps both until
+   * the thread's own pull request changes ([merged]).
    */
-  private fun decode(text: String): J3Thread {
+  private fun decode(record: JsonObject): J3Thread {
     try {
-      return json.decodeFromString(J3Thread.serializer(), text)
+      return json.decodeFromJsonElement(J3Thread.serializer(), record)
     }
     catch (e: kotlinx.serialization.SerializationException) {
-      val record = json.parseToJsonElement(text) as? JsonObject ?: throw e
       if ("pull" !in record) throw e
       return json.decodeFromJsonElement(J3Thread.serializer(), JsonObject(record - "pull" - "pullAsked"))
     }
@@ -933,8 +975,9 @@ open class ThreadStore(
   private fun read(name: String, refused: MutableList<String>): J3Thread? {
     val file = root.resolve(name).resolve(THREAD)
     if (!file.exists()) return null
-    val thread = try {
-      decode(file.readText())
+    val (thread, record) = try {
+      val record = json.parseToJsonElement(file.readText()).jsonObject
+      decode(record) to record
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)
@@ -942,7 +985,10 @@ open class ThreadStore(
       LOG.warn("j3: the thread in the folder '$name' was not loaded: its record cannot be read", e)
       return null
     }
-    if (thread.id == name && GENERATED_ID.matches(name)) return thread
+    if (thread.id == name && GENERATED_ID.matches(name)) {
+      records[name] = Record(thread, record.takeIf { it != encoded(thread) })
+      return thread
+    }
     refused += name
     LOG.warn("j3: the thread in the folder '$name' was not loaded: its record does not match its folder")
     return null
@@ -971,22 +1017,55 @@ open class ThreadStore(
     return folder
   }
 
-  /** Written to a temporary file, forced to the disk, and moved into place, so a crash never leaves half a thread file. */
+  /**
+   * A thread's file as this store last read or wrote it: the [thread] it held then, and the [file] itself when it
+   * holds more than this version writes for [thread]. Null when it holds nothing more.
+   */
+  private class Record(val thread: J3Thread, val file: JsonObject?)
+
+  private fun encoded(thread: J3Thread): JsonObject = json.encodeToJsonElement(J3Thread.serializer(), thread).jsonObject
+
+  /**
+   * The thread file as it is written: [file] with the fields of [now] that changed since [was], in their place. A
+   * field that did not change keeps the file's value: also one that this version read as another value or dropped.
+   * The fields this version does not know stay. [J3Thread.pull] and [J3Thread.pullAsked] change together.
+   */
+  private fun merged(file: JsonObject, was: JsonObject, now: JsonObject): JsonObject {
+    val whole = LinkedHashMap(file)
+    for (key in was.keys + now.keys + PULL_FIELDS) {
+      val changed = if (key in PULL_FIELDS) PULL_FIELDS.any { was[it] != now[it] } else was[key] != now[key]
+      if (!changed) continue
+      val value = now[key]
+      if (value == null) whole.remove(key) else whole[key] = value
+    }
+    return JsonObject(whole)
+  }
+
+  /**
+   * Written to a temporary file, forced to the disk, and moved into place, so a crash never leaves half a thread file.
+   * What the file holds that this version does not write stays in it ([merged]).
+   */
   private fun write(thread: J3Thread) {
     val dir = folder(thread.id)
     Files.createDirectories(dir)
+    val record = records[thread.id]
+    val now = encoded(thread)
+    val whole = record?.file?.let { merged(it, encoded(record.thread), now) } ?: now
     val temp = dir.resolve("$THREAD.tmp")
     FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE).use { channel ->
-      val bytes = ByteBuffer.wrap(json.encodeToString(J3Thread.serializer(), thread).toByteArray())
+      val bytes = ByteBuffer.wrap(json.encodeToString(JsonObject.serializer(), whole).toByteArray())
       while (bytes.hasRemaining()) channel.write(bytes)
       channel.force(true)
     }
     Files.move(temp, dir.resolve(THREAD), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    records[thread.id] = Record(thread, whole.takeIf { it != now })
   }
 
   private companion object {
     const val THREAD = "thread.json"
     const val TRANSCRIPT = "transcript.jsonl"
+    /** The fields of a thread's pull request. A field of these that changed writes all of them ([merged]). */
+    val PULL_FIELDS = setOf("pull", "pullAsked")
     const val TRASHED = "thread-"
     const val DELETED = ".j3-deleted"
     val TRASHED_NAME = Regex("thread-.+-[0-9a-f]{32}")
