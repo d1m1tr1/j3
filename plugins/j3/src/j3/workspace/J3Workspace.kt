@@ -76,9 +76,6 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
       j3.threads.HomeGuard.ensureOwned()
     }
     catch (_: j3.threads.HomeInUseException) {
-      // The platform must not bring back the projects of the last run. A folder on the command line is still opened by
-      // the platform: it cannot be stopped from here, and the guards in the services stop what that window would write.
-      GeneralSettings.getInstance().isReopenLastProject = false
       return
     }
     // A folder on the command line means "open that instead", which dev runs rely on.

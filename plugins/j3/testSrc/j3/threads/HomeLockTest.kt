@@ -68,17 +68,17 @@ class HomeLockTest {
     """.trimIndent())
     val child = ProcessBuilder(javaBin, source.toString(), home.toString()).redirectErrorStream(true).start()
     try {
-      // Reading blocks, so it runs on a thread that the wait below bounds.
-      val first = java.util.concurrent.CompletableFuture.supplyAsync { child.inputStream.bufferedReader().readLine() }
-      val line = try {
-        first.get(30, java.util.concurrent.TimeUnit.SECONDS)
-      }
-      catch (e: java.util.concurrent.TimeoutException) {
-        child.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
-        fail<String>("the child did not report readiness in 30 s; output: " + child.inputStream.bufferedReader().readText())
-      }
-      assertEquals("held", line)
-      assertNull(HomeLock.take(home), "the child process holds the home")
+      // The output is read from the start on its own thread into a buffer, so no wait depends on the child.
+      val output = StringBuffer()
+      val ready = java.util.concurrent.CountDownLatch(1)
+      Thread {
+        child.inputStream.bufferedReader().forEachLine {
+          output.append(it).append('\n')
+          if (it == "held") ready.countDown()
+        }
+      }.apply { isDaemon = true }.start()
+      if (!ready.await(30, java.util.concurrent.TimeUnit.SECONDS)) fail<Unit>("the child did not report readiness in 30 s; output: $output")
+            assertNull(HomeLock.take(home), "the child process holds the home")
     }
     finally {
       child.destroyForcibly()

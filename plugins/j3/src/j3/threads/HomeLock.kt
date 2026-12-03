@@ -96,17 +96,26 @@ class HomeOwner(private val home: () -> Path, private val onRefused: (Path) -> U
  * quits without saving.
  */
 object HomeGuard {
-  private val owner = HomeOwner(j3.J3Paths::home) { home ->
-    val app = com.intellij.openapi.application.ex.ApplicationManagerEx.getApplicationEx()
-    // The dialog is modal on the UI thread, so the user reads it before the quit. The frame exists by then.
-    app.invokeLater({
-      com.intellij.openapi.ui.Messages.showErrorDialog(homeInUseMessage(home), "j3")
-      // No save: this process owns nothing in the home. FORCE_EXIT and EXIT_CONFIRMED skip the questions; SAVE is left out.
-      app.setSaveAllowed(false)
-      app.exit(com.intellij.openapi.application.ex.ApplicationEx.FORCE_EXIT or com.intellij.openapi.application.ex.ApplicationEx.EXIT_CONFIRMED, 0)
-    }, com.intellij.openapi.application.ModalityState.any())
-  }
+  private val owner = HomeOwner(j3.J3Paths::home, ::refuse)
 
   /** Throws [HomeInUseException] unless this process owns the home. Call it before anything writes to the home. */
   fun ensureOwned() = owner.ensureOwned()
+
+  /**
+   * Turns saving off, tells the user that another j3 holds [home], and quits without saving. Saving goes off first and
+   * at once, so that no save can run later in this process. The dialog is shown here when this is the UI thread, so that
+   * the thread does no other start-up work while it is open; on another thread it is shown through `invokeLater`.
+   * Residual risk: the platform may still open a recent or command-line project in the background while the dialog is
+   * open. The writers of j3 refuse through [ensureOwned], and the platform cannot save because saving is off.
+   */
+  private fun refuse(home: Path) {
+    val app = com.intellij.openapi.application.ex.ApplicationManagerEx.getApplicationEx()
+    app.setSaveAllowed(false)
+    val quit = {
+      com.intellij.openapi.ui.Messages.showErrorDialog(homeInUseMessage(home), "j3")
+      // FORCE_EXIT and EXIT_CONFIRMED skip the questions. SAVE is left out: this process owns nothing in the home.
+      app.exit(com.intellij.openapi.application.ex.ApplicationEx.FORCE_EXIT or com.intellij.openapi.application.ex.ApplicationEx.EXIT_CONFIRMED, 0)
+    }
+    if (app.isDispatchThread) quit() else app.invokeLater(quit, com.intellij.openapi.application.ModalityState.any())
+  }
 }
