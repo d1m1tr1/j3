@@ -776,6 +776,16 @@ class ChangesReaderTest {
   }
 
   @Test
+  fun `a file of a snapshot that git ignores since is still untracked`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve("new.txt"), "made in turn one\n")
+    val snapshot = snapshots(repo).snapshot("before turn 2")!!
+    Files.writeString(repo.resolve(".git/info/exclude"), "new.txt\n")
+    Files.writeString(repo.resolve("new.txt"), "made in turn one\nedited in turn two\n")
+    val file = thisTurn(repo, snapshot.index).files.single()
+    assertEquals(FileChange("new.txt", ChangeKind.MODIFIED, 1, 0, false, committed = false, untracked = true), file)
+  }
+
+  @Test
   fun `a file that the turn changed and put back is not listed in this turn`() = withRepo { repo, _ ->
     Files.writeString(repo.resolve("loose.txt"), "as the turn found it\n")
     val snapshot = snapshots(repo).snapshot("before turn 1")!!

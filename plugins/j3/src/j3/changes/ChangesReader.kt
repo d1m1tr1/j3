@@ -388,6 +388,16 @@ class ChangesReader(
       val listed = paths.take(MAX_LISTED)
       val files = ArrayList<FileChange>()
       var uncounted = 0
+      // The status leaves out a file that git ignores. So the index itself says which rewritten files it tracks, in one call.
+      val rewrittenShown = listed.filter { it in rewritten }
+      val indexed = HashSet<String>()
+      if (rewrittenShown.isNotEmpty()) {
+        val cached = showGit(
+          workDir, "--literal-pathspecs", "ls-files", "-z", "--cached", "--", *rewrittenShown.toTypedArray(), maxOutputBytes = maxOutputBytes,
+        )
+        if (!cached.ok) return failed(cached)
+        indexed += cached.fields()
+      }
       for (path in listed) {
         val tracked = byPath[path]
         if (path in rewritten) {
@@ -395,7 +405,7 @@ class ChangesReader(
           val lines = changedLines(beforeNow(workDir, baseCommit, path, MAX_TEXT_BYTES), text(root, path))
           if (lines == null && !knownBinary(root, path)) uncounted++
           files += FileChange(
-            path, ChangeKind.MODIFIED, lines?.first ?: 0, lines?.second ?: 0, binary = lines == null, committed = false, untracked = path in untracked,
+            path, ChangeKind.MODIFIED, lines?.first ?: 0, lines?.second ?: 0, binary = lines == null, committed = false, untracked = path !in indexed,
           )
           continue
         }
