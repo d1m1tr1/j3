@@ -52,17 +52,27 @@ fun nameProblem(name: String, others: List<String>): String? {
 
 /**
  * What the window says when [action] (`rename`, `delete`) of the workspace [name] did not work, or null when it did.
- * [result] is what the store gave: a throw is the reason, and false means the store changed nothing.
+ * [result] is what the store gave: a throw is the reason. False from a rename means nothing changed, as the record is
+ * written whole or not at all. False from a delete can come after some files were removed, and the words say so.
  */
 fun workspaceActionProblem(result: Result<Boolean>, action: String, name: String): String? {
   val error = result.exceptionOrNull()
   val reason = when {
     error != null -> error.message?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: error.javaClass.simpleName
+    result.getOrNull() == false && action == "delete" ->
+      return "Could not delete \"$name\" completely: j3 could not remove all of it. Some of its files may be gone."
     result.getOrNull() == false -> "nothing was changed"
     else -> return null
   }
   return "Could not $action \"$name\": $reason."
 }
+
+/** What the window says when the workspaces cannot be read: [error] is the reason. */
+fun workspaceReadProblem(error: Throwable): String =
+  "Could not read the workspaces: ${error.message?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: error.javaClass.simpleName}."
+
+/** The status line: a failed action first, then a failed read, then the [note] of the version and the work. */
+fun workspaceStatus(actionProblem: String?, readProblem: String?, note: String): String = actionProblem ?: readProblem ?: note
 
 /** The workspaces of a j3 home of before workspaces: one, [DEFAULT_NAME], with every project. */
 fun migrated(projects: List<String>): List<Workspace> = listOf(Workspace(DEFAULT_ID, DEFAULT_NAME, projects.distinct(), null))

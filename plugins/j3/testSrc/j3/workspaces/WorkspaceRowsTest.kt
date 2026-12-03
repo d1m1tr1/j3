@@ -80,7 +80,22 @@ class WorkspaceRowsTest {
       "Could not delete \"Work\": /h/workspaces/work: Permission denied.",
       workspaceActionProblem(Result.failure(java.io.IOException("/h/workspaces/work: Permission denied")), "delete", "Work"),
     )
-    assertEquals("Could not delete \"Work\": nothing was changed.", workspaceActionProblem(Result.success(false), "delete", "Work"))
+    // A rename writes one file whole or none, so false means nothing changed. A delete can stop after it removed some files.
+    assertEquals("Could not rename \"Work\": nothing was changed.", workspaceActionProblem(Result.success(false), "rename", "Work"))
+    assertEquals(
+      "Could not delete \"Work\" completely: j3 could not remove all of it. Some of its files may be gone.",
+      workspaceActionProblem(Result.success(false), "delete", "Work"),
+    )
     assertNull(workspaceActionProblem(Result.success(true), "delete", "Work"))
+  }
+
+  @Test
+  fun `the status line shows the failed action even when the workspaces cannot be read`() {
+    val action = "Could not delete \"Work\": its window is open."
+    val read = workspaceReadProblem(java.nio.file.AccessDeniedException("/h/workspaces"))
+    assertEquals("Could not read the workspaces: /h/workspaces.", read)
+    assertEquals(action, workspaceStatus(action, read, "j3 1.0"))
+    assertEquals(read, workspaceStatus(null, read, "j3 1.0"))
+    assertEquals("j3 1.0", workspaceStatus(null, null, "j3 1.0"))
   }
 }

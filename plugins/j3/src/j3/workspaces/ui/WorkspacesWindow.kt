@@ -21,6 +21,8 @@ import j3.workspaces.WorkspaceRow
 import j3.workspaces.WorkspacesService
 import j3.workspaces.workingNote
 import j3.workspaces.workspaceActionProblem
+import j3.workspaces.workspaceReadProblem
+import j3.workspaces.workspaceStatus
 import j3.workspaces.workspaceRows
 import java.awt.BorderLayout
 import java.awt.Color
@@ -89,6 +91,12 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
 
   /** What the last rename or delete said when it did not work; shown in the status line until the next action. Read and set on the UI thread. */
   private var problem: String? = null
+
+  /** What the last read of the workspaces said when it failed; null after a read that worked. UI thread. */
+  private var readProblem: String? = null
+
+  /** The version and work note of the last read that worked. UI thread. */
+  private var note = ""
   private val timer = Timer(2_000) { reload() }
 
   /** The rows as drawn last; for a dev command. */
@@ -132,14 +140,25 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
   /** Reads the workspaces and the threads off the UI thread, and draws the rows. */
   fun reload() {
     ApplicationManager.getApplication().executeOnPooledThread {
-      val workspaces = WorkspacesService.getInstance().reload()
-      val threads = j3.sessions.ThreadSessions.getInstance().store.list()
-      val open = openIds()
-      val rows = workspaceRows(workspaces, threads, open, System.currentTimeMillis(), j3.threads.Scratch::isScratch, registered = j3.projects.J3Projects().list())
-      val version = com.intellij.openapi.application.ApplicationInfo.getInstance().fullVersion
-      val note = listOfNotNull("j3 $version", workingNote(threads)).joinToString(" · ")
-      ApplicationManager.getApplication().invokeLater({ show(rows, note) }, com.intellij.openapi.application.ModalityState.any())
+      try {
+        readAndShow()
+      }
+      catch (e: Exception) {
+        com.intellij.diagnostic.rethrowControlFlowException(e)
+        val said = workspaceReadProblem(e)
+        ApplicationManager.getApplication().invokeLater({ readProblem = said; foot.text = workspaceStatus(problem, readProblem, note) }, com.intellij.openapi.application.ModalityState.any())
+      }
     }
+  }
+
+  private fun readAndShow() {
+    val workspaces = WorkspacesService.getInstance().reload()
+    val threads = j3.sessions.ThreadSessions.getInstance().store.list()
+    val open = openIds()
+    val rows = workspaceRows(workspaces, threads, open, System.currentTimeMillis(), j3.threads.Scratch::isScratch, registered = j3.projects.J3Projects().list())
+    val version = com.intellij.openapi.application.ApplicationInfo.getInstance().fullVersion
+    val note = listOfNotNull("j3 $version", workingNote(threads)).joinToString(" · ")
+    ApplicationManager.getApplication().invokeLater({ show(rows, note) }, com.intellij.openapi.application.ModalityState.any())
   }
 
   /** The ids of the workspaces that have a window now. */
@@ -158,12 +177,15 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
   /** Puts the problem of [result], or nothing, in the status line, and draws the rows again. */
   private fun finish(result: Result<Boolean>, action: String, name: String) {
     val said = workspaceActionProblem(result, action, name)
-    ApplicationManager.getApplication().invokeLater({ problem = said }, com.intellij.openapi.application.ModalityState.any())
+    // At once, whether the rows can be read again or not.
+    ApplicationManager.getApplication().invokeLater({ problem = said; foot.text = workspaceStatus(problem, readProblem, note) }, com.intellij.openapi.application.ModalityState.any())
     reload()
   }
 
   private fun show(rows: List<WorkspaceRow>, note: String) {
-    foot.text = problem ?: note
+    this.note = note
+    readProblem = null
+    foot.text = workspaceStatus(problem, null, note)
     if (rows == shown) return
     shown = rows
     list.removeAll()
