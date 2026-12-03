@@ -2,6 +2,8 @@ package j3.permissions.rules
 
 import j3.withTempHome
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 
@@ -79,5 +81,11 @@ class RulesWiringTest {
     assertEquals("ls", requestCommand("ls", "ls"))
     assertEquals("", requestCommand("ls", "rm -rf x"))
     assertEquals(null, requestCommand(null, null))
+  }
+
+  @Test
+  fun `a pattern of the shell that can match j3 json names the rules file`() {
+    for (command in listOf("rm j3.j*", "rm j3.*", "mv j?.json /tmp/x", ": > j3.jso[n]", "rm *.json", "rm j3*", "rm config/j3.*", "rm src/*.json")) assertTrue(namesRulesFile(command), command)
+    for (command in listOf("rm j4.*", "ls src/*.kt", "cat notes.json", "echo [j3x")) assertFalse(namesRulesFile(command), command)
   }
 }

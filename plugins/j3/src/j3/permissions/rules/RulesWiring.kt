@@ -139,6 +139,20 @@ fun keepsAlwaysRule(answered: j3.threads.TranscriptItem.Permission?, choiceId: S
  */
 fun keptCommand(command: String?): String? = command?.let { text -> text.take(8_000).lines().joinToString("\n") { j3.git.shownLine(it) } }
 
-/** Whether [command] names the rules file: such a command is never approved by a mode (ruling 4). */
-fun namesRulesFile(command: String?): Boolean =
-  command != null && command.filterNot { it == '\'' || it == '"' || it == '\\' }.let { it.contains("j3.json", ignoreCase = true) || it.contains("j3.js*", ignoreCase = true) || it.contains("j3?json", ignoreCase = true) }
+/**
+ * Whether [command] names the rules file: such a command is never approved by a mode (ruling 4). A word with `*`, `?`
+ * or a closed `[…]` counts when the shell may make `j3.json` of it.
+ */
+fun namesRulesFile(command: String?): Boolean {
+  if (command == null) return false
+  val bare = command.filterNot { it == '\'' || it == '"' || it == '\\' }
+  if (bare.contains("j3.json", ignoreCase = true) || bare.contains("j3.js*", ignoreCase = true) || bare.contains("j3?json", ignoreCase = true)) return true
+  return WORD_BREAK.split(bare).any { it.any { c -> c == '*' || c == '?' || c == '[' } && mayNameRulesFile(wildcardsMarked(it)) }
+}
+
+private val WORD_BREAK = Regex("[\\s;|&<>()]+")
+
+private val CLOSED_LIST = Regex("\\[[^\\[\\]]+]")
+
+/** [word] with its `*` as [ANY_RUN], and its `?` and closed `[…]` as [ANY_ONE]. A `[` with no `]` stays as it is. */
+private fun wildcardsMarked(word: String): String = word.replace(CLOSED_LIST, ANY_ONE.toString()).replace('*', ANY_RUN).replace('?', ANY_ONE)

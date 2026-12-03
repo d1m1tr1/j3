@@ -476,3 +476,12 @@ internal fun mayMatch(pattern: String, text: String): Boolean {
   }
   return false
 }
+
+/**
+ * Whether a word with wildcards ([ANY_RUN] and [ANY_ONE] stand for them) may name the rules file: its last path segment
+ * is tried, in lower case. A segment of only a star behind a folder names the files of another folder: it does not count.
+ */
+internal fun mayNameRulesFile(word: String): Boolean {
+  val last = word.lowercase(java.util.Locale.ROOT).substringAfterLast('/')
+  return (last.length < word.length && last.all { it == ANY_RUN }).not() && mayMatch("j3.json", last)
+}

@@ -329,7 +329,7 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
     offsets[count] = joined.length
     var runsText = false
     val gitGiven = ArrayList<String>()
-    for (k in 0 until count) if (lowerAscii(texts[k]).contains(RULES_FILE)) into.namesRules = true
+    for (k in 0 until count) if (lowerAscii(texts[k]).contains(RULES_FILE) || (words[k].wild && mayNameRulesFile(texts[k]))) into.namesRules = true
     // Git reads what to run from its environment too (`GIT_CONFIG_KEY_0=alias.p`, `GIT_CONFIG_PARAMETERS='…'`).
     for (k in 0 until count) if (texts[k].startsWith("GIT_") && assignment(texts[k])) into.followed = false
     // The program is the first word that sets no variable.

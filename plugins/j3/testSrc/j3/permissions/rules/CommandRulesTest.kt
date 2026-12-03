@@ -192,7 +192,7 @@ class CommandRulesTest {
 
   @Test
   fun `a command that names j3 json is asked where the project has rules`() {
-    for (command in listOf("echo '{}' > j3.json", "rm j3.json", "sed -i '' s/never/x/ ./j3.json", "cp x /repo/J3.JSON", "bash -c 'echo > j3.json'", "git checkout -- j3.json")) {
+    for (command in listOf("echo '{}' > j3.json", "rm j3.json", "sed -i '' s/never/x/ ./j3.json", "cp x /repo/J3.JSON", "bash -c 'echo > j3.json'", "git checkout -- j3.json", "rm j3.j*", "rm config/j3.*", "mv j?.json /tmp/x", "rm j3.jso[n]")) {
       assertEquals(RuleVerdict.Ask(""), verdict(command, never = listOf("git stash*"), allow = listOf("rm*", "sed*", "cp*", "git checkout*")), command)
     }
     assertEquals(RuleVerdict.None, verdict("cat j3.json"), "with no rules there is nothing to loosen")
