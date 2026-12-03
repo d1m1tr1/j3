@@ -108,6 +108,8 @@ data class SettingsValues(
   val hiddenAgents: List<String> = emptyList(),
   /** Settings › Git and pull requests › Create pull requests as drafts: the sheet's Draft box starts ticked. */
   val pullDrafts: Boolean = true,
+  /** Settings › Git and pull requests › Fetch from remotes in the background. Off until the user turns it on: then nothing fetches by itself. */
+  val gitBackgroundFetch: Boolean = false,
   /** Settings › Artifacts › Pages from: the hosts whose `https://<host>/artifact/…` links are listed as pages. */
   val artifactHosts: List<String> = j3.artifacts.DEFAULT_PAGE_HOSTS,
   /** The rows pinned in the Artifacts window, by their ids, in the order they were pinned. */

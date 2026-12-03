@@ -89,7 +89,8 @@ class BrandingTest {
     text in setOf("JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
     // What the compiler writes for a piece of code handed on: its name and the kinds of what it takes.
     (text.none { it.isWhitespace() } && "Lcom/intellij/" in text) ||
-    Regex("(com\\.intellij|org\\.jetbrains)[.\\w$-]*|intellij\\.[.\\w$-]+").matches(text) ||
+    // The platform's packages, each written whole with its dots: the Python and JSON plugins are in `com.jetbrains`, Markdown and others in `org.intellij`.
+    Regex("(com\\.intellij|org\\.jetbrains|com\\.jetbrains|org\\.intellij)[.\\w$-]*|intellij\\.[.\\w$-]+").matches(text) ||
     text.startsWith("null cannot be cast to non-null type ")
 
   /** The texts among [texts] of the class at [classFile] that name another product to a person. */
@@ -106,6 +107,9 @@ class BrandingTest {
     assertEquals(names, namedByClass("other/j3/BrandingKt.class", names))
     assertEquals(names, namedByClass("j3/ui/j3/BrandingKt.class", names))
     assertEquals(listOf("JetBrains"), namedByClass("j3/ui/chat/ComposerKt.class", listOf("JetBrains", "com.intellij.openapi.Project", "JetBrainsHighContrastTheme")))
+    // A class of a bundled plugin, by its whole name, is a name of the platform's; the same words in a sentence are not.
+    assertEquals(emptyList<String>(), namedByClass("j3/ui/QuietPlatformKt.class", listOf("com.jetbrains.python.packaging.management.PythonPackagesUpdater", "com.jetbrains.", "org.intellij.")))
+    assertEquals(listOf("see com.jetbrains.python for more"), namedByClass("j3/ui/QuietPlatformKt.class", listOf("see com.jetbrains.python for more")))
     // The family of a font is a product's name like any other, in every class: no class asks the machine for one by that name.
     assertEquals(listOf("JetBrains Mono"), namedByClass("j3/code/ui/NavLookKt.class", listOf("JetBrains Mono")))
     assertEquals(listOf("JetBrains Mono"), namedByClass("j3/ui/chat/ComposerKt.class", listOf("JetBrains Mono")))

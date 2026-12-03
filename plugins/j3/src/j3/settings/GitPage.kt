@@ -23,6 +23,8 @@ import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.project.Project
 import j3.pulls.DRAFTS_NOTE
 import j3.pulls.DRAFTS_SETTING
+import j3.pulls.FETCH_NOTE
+import j3.pulls.FETCH_SETTING
 import j3.pulls.GH_SETTING
 import j3.pulls.GIT_PAGE_FOOTER
 import j3.ui.J3Palette
@@ -34,7 +36,9 @@ import javax.swing.JComponent
 /**
  * Settings › Git and pull requests (board `Ship`, 5): whether j3 finds `gh` (`gh --version`, asked when the page is
  * shown), `Sign in in terminal` (the user's own `gh auth login` in a terminal of its own, which j3 reads nothing of),
- * and `Create pull requests as drafts`, written at once. Nothing waits for Apply.
+ * `Create pull requests as drafts`, and `Fetch from remotes in the background` (part 20: off until the user turns it
+ * on, and put on every open window at once by [j3.ui.BackgroundFetchFollow]). Each is written at once. Nothing waits
+ * for Apply.
  */
 internal class J3GitConfigurable(private val project: Project?) : SearchableConfigurable {
   private val found = MutableStateFlow<String?>(null)
@@ -59,7 +63,11 @@ internal class J3GitConfigurable(private val project: Project?) : SearchableConf
       val line by found.collectAsState()
       val there by ghFound.collectAsState()
       val values by J3SettingsService.getInstance().values.collectAsState()
-      GitPageContent(line, there, values.pullDrafts, signIn = { signIn() }, setDrafts = { on -> J3SettingsService.getInstance().change { it.copy(pullDrafts = on) } })
+      GitPageContent(
+        line, there, values.pullDrafts, values.gitBackgroundFetch, signIn = { signIn() },
+        setDrafts = { on -> J3SettingsService.getInstance().change { it.copy(pullDrafts = on) } },
+        setFetch = { on -> J3SettingsService.getInstance().change { it.copy(gitBackgroundFetch = on) } },
+      )
     }
   }
 
@@ -81,9 +89,9 @@ internal class J3GitConfigurable(private val project: Project?) : SearchableConf
   override fun apply() {}
 }
 
-/** The page as the board draws it: one frame with its head, the two settings and the line at its foot. */
+/** The page as the board draws it: one frame with its head, the settings and the line at its foot. */
 @Composable
-internal fun GitPageContent(found: String?, ghThere: Boolean, drafts: Boolean, signIn: () -> Unit, setDrafts: (Boolean) -> Unit) {
+internal fun GitPageContent(found: String?, ghThere: Boolean, drafts: Boolean, fetch: Boolean, signIn: () -> Unit, setDrafts: (Boolean) -> Unit, setFetch: (Boolean) -> Unit) {
   val line = shadeColor(J3Palette.line)
   val dim = shadeColor(J3Palette.dim)
   val frame = RoundedCornerShape(8.dp)
@@ -92,6 +100,7 @@ internal fun GitPageContent(found: String?, ghThere: Boolean, drafts: Boolean, s
     Box(Modifier.fillMaxWidth().height(1.dp).background(line))
     Setting(GH_SETTING, found ?: "Looking for gh…") { if (ghThere) PageButton("Sign in in terminal", press = signIn) }
     Setting(DRAFTS_SETTING, DRAFTS_NOTE) { PageSwitch(drafts, DRAFTS_SETTING) { setDrafts(!drafts) } }
+    Setting(FETCH_SETTING, FETCH_NOTE) { PageSwitch(fetch, FETCH_SETTING) { setFetch(!fetch) } }
     Text(GIT_PAGE_FOOTER, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
   }
 }

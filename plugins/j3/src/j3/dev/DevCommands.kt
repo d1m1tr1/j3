@@ -88,7 +88,8 @@ internal class DevCommands : ProjectActivity {
       if (!file.exists()) continue
       val command = file.readText().trim()
       Files.delete(file)
-      watched(this, command, 60_000, { message, error -> LOG.warn(message, error) }) {
+      // `net-watch` sits before it answers: it has its seconds and a minute more.
+      watched(this, command, netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: 60_000, { message, error -> LOG.warn(message, error) }) {
         // What makes threads and pictures of its own runs in the dev home only: asked here, before anything of it runs.
         devOnlyProblem(command, System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
           LOG.info("j3 dev ${command.substringBefore(' ')}: not run: $it")
@@ -126,6 +127,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p15 ")) return@watched p15(project, command.removePrefix("p15 ").trim())
         // The dev commands of part 16, `p16 <name>`: each says one line, at its end.
         if (command.startsWith("p16 ")) return@watched LOG.info("j3 dev p16 " + p16(project, command.removePrefix("p16 ").trim()))
+        // `net-watch [seconds]`: what this process asked online since the app started, and the programs it started.
+        netWatchSeconds(command)?.let { seconds -> return@watched LOG.info("j3 dev net-watch: " + netWatch(project, seconds)) }
         if (command in j3.nav.NAV_DEV_COMMANDS) return@watched LOG.info("j3 dev $command: " + j3.nav.navDev(project, command, ::rememberDevThread))
         when (command) {
           "details-boards" -> detailsBoards(project)
@@ -2664,6 +2667,43 @@ internal class DevCommands : ProjectActivity {
   }
 
   private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
+  /**
+   * `net-watch [seconds]` (part 20, dev home only): files of JSON, YAML, Python, Kotlin and Java are written to the
+   * dev repository and opened, the repository gets a remote on a host that does not exist (`net-watch.j3.invalid`:
+   * whatever asks the hosts of the remotes by itself is seen asking it), and the app is left alone for [seconds].
+   * The line is [NetWatch.line]: it ends with `hosts=[…]`, every host this process was about to connect to since it
+   * started. Before it, what j3 turned off as this app has it now ([j3.ui.quietNotes]).
+   */
+  private suspend fun netWatch(project: Project, seconds: Int): String {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
+    if (!NetWatch.installed) return "the recorders are not in place, nothing was watched"
+    val repository = devRepository()
+    val opened = ArrayList<String>()
+    if (withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      J3Projects().add(repository)
+      val files = withContext(Dispatchers.IO) {
+        val folder = java.nio.file.Path.of(repository)
+        Files.createDirectories(folder.resolve(".github/workflows"))
+        Files.createDirectories(folder.resolve("src/watch"))
+        for ((name, text) in NET_WATCH_FILES) Files.writeString(folder.resolve(name), text)
+        if (!j3.git.runProcess(repository, listOf("git", "remote", "get-url", NET_WATCH_REMOTE), 30).ok) {
+          j3.git.runProcess(repository, listOf("git", "remote", "add", NET_WATCH_REMOTE, NET_WATCH_REMOTE_URL), 30)
+        }
+        NET_WATCH_FILES.keys.mapNotNull { name -> com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(folder.resolve(name)) }
+      }
+      for (file in files) {
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(file, true) }
+        opened += file.name
+        delay(1200)
+      }
+    }
+    delay(seconds * 1000L)
+    val notes = withContext(Dispatchers.IO) { j3.ui.quietNotes(project) } + listOf("opened=$opened")
+    // The flight recorder hands its events over about once a second.
+    delay(2500)
+    return NetWatch.line(notes)
+  }
+
   private fun devRepositoryMarker() = J3Paths.home().resolve("dev-repo.marker")
 
   /** Notes a thread as made by a dev command, so that cleaning up can tell it from the user's own. */

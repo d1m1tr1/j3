@@ -53,6 +53,21 @@
     <postStartupActivity implementation="j3.workspace.J3WorkspaceOpenedMarker"/>
     <postStartupActivity implementation="j3.dev.DevCommands"/>
     <applicationInitializedListener implementation="j3.dev.HostsAskedStarter"/>
+    <applicationInitializedListener implementation="j3.dev.NetWatchStarter"/>
+    <!--
+      Nothing leaves j3 without the user's action (j3.ui.QuietPlatform): what of the platform and of the bundled
+      plugins would go online by itself is taken out as the app starts, and each window is set before it is used.
+    -->
+    <applicationInitializedListener implementation="j3.ui.NoNetworkAtStart"/>
+    <postStartupActivity implementation="j3.ui.QuietProject"/>
+    <registryKey key="disable.python.cache.update" defaultValue="true" overrides="true"
+                 description="j3: the list of Python packages is not fetched from pypi.org and conda.anaconda.org as a project opens and every hour"/>
+    <registryKey key="csat.survey.enabled" defaultValue="false" overrides="true"
+                 description="j3: no survey about the product"/>
+    <registryKey key="upgrade.feedback.survey.enabled" defaultValue="false" overrides="true"
+                 description="j3: no survey after an update"/>
+    <registryKey key="jdk.updater" defaultValue="false" overrides="true"
+                 description="j3: no check for updates of a JDK"/>
     <applicationInitializedListener implementation="j3.settings.NoPluginServerAtStart"/>
     <applicationInitializedListener implementation="j3.ui.NoStatisticsAtStart"/>
     <applicationInitializedListener implementation="j3.ui.LeaveAppStarter"/>
@@ -333,6 +348,8 @@
 
   <applicationListeners>
     <listener class="j3.workspace.J3WorkspaceStarter" topic="com.intellij.ide.AppLifecycleListener"/>
+    <!-- A window that opens fetches no JSON schema, and no remote unless the user's setting says so: set before its startup activities. -->
+    <listener class="j3.ui.QuietProjectOpened" topic="com.intellij.openapi.project.ProjectManagerListener"/>
     <!-- Which file the text of each editor was loaded from: a selection gives its text only for that file. -->
     <listener class="j3.ui.files.LoadedFromListener" topic="com.intellij.openapi.fileEditor.FileDocumentManagerListener"/>
     <listener class="j3.ui.files.LoadedFromListener" topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>

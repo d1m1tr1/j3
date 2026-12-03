@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
@@ -152,12 +153,21 @@ fun <S : ServerPath, M : HostedGitRepositoryMapping> GitRemotesFlow.mapToServers
     }.toSet()
   }
 
+/**
+ * j3: a host is not asked whether it is a server of a hosting service only because a repository has a remote on it.
+ * The GitHub and GitLab plugins asked every such host over HTTPS and HTTP as soon as a window had the repository,
+ * with no action of the user. The servers that are known without asking stay: github.com, gitlab.com, and the
+ * servers of the accounts the user added.
+ */
+const val J3_DISCOVERS_HOSTING_SERVERS: Boolean = false
+
 fun <S : ServerPath> GitRemotesFlow.discoverServers(
   knownServersFlow: Flow<Set<S>>,
   parallelism: Int = 10,
   checkForDedicatedServer: suspend (GitRemoteUrlCoordinates) -> S?,
 ): Flow<S> {
   val remotesFlow = this
+  if (!J3_DISCOVERS_HOSTING_SERVERS) return emptyFlow()
   return channelFlow {
     remotesFlow.combine(knownServersFlow) { remotes, servers ->
       remotes.filter { remote -> servers.none { GitHostingUrlUtil.match(it.toURI(), remote.url) } }

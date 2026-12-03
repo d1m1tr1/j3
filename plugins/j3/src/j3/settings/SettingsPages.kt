@@ -375,7 +375,7 @@ enum class SettingsPage(val id: String, val title: String) {
 
   companion object {
     /** Names a section had, or is also called by: what General held is on Agents now. */
-    private val ALSO = mapOf("general" to AGENTS, "keys" to KEYS, "quick actions" to QUICK_ACTIONS, "actions" to QUICK_ACTIONS)
+    private val ALSO = mapOf("general" to AGENTS, "keys" to KEYS, "quick actions" to QUICK_ACTIONS, "actions" to QUICK_ACTIONS, "git" to GIT)
 
     /** The ids sections had before: a link or a palette row of an earlier run may carry one. */
     private val OLD_IDS = mapOf("j3.settings.agents" to AGENTS)

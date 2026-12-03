@@ -21,4 +21,28 @@ class GitPageTest {
     assertEquals("The sheet's Draft box starts ticked.", DRAFTS_NOTE)
     assertEquals(true, j3.settings.SettingsValues().pullDrafts)
   }
+
+  @Test
+  fun `part 20 - git fetches in the background only when the user turns it on, and the page says what that does`() {
+    assertEquals("Fetch from remotes in the background", FETCH_SETTING)
+    assertEquals("Every 20 minutes, with your own git sign-in. Off: counts update when you fetch, pull or push.", FETCH_NOTE)
+    assertEquals(false, j3.settings.SettingsValues().gitBackgroundFetch)
+    // Kept in the settings file, and found by the search of the settings under its own words.
+    val entry = j3.settings.SETTING_ENTRIES.single { it.id == "git.fetch" }
+    assertEquals(j3.settings.SettingsPage.GIT to FETCH_SETTING, entry.page to entry.label)
+    assertEquals(listOf("off", "on"), listOf(false, true).map { entry.value(j3.settings.SettingsValues(gitBackgroundFetch = it)) })
+    // A file of a j3 before this setting has it off.
+    val file = java.nio.file.Files.createTempFile("j3-settings", ".json")
+    try {
+      java.nio.file.Files.writeString(file, """{"version":1,"pullDrafts":false}""")
+      val settings = j3.settings.J3Settings(file).also { it.load() }
+      assertEquals(false, settings.values.value.gitBackgroundFetch)
+      settings.updateAll { it.copy(gitBackgroundFetch = true) }
+      assertEquals(true, j3.settings.J3Settings(file).also { it.load() }.values.value.gitBackgroundFetch)
+      assertTrue("\"gitBackgroundFetch\": true" in java.nio.file.Files.readString(file))
+    }
+    finally {
+      java.nio.file.Files.deleteIfExists(file)
+    }
+  }
 }

@@ -58,6 +58,7 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.PERMISSIONS, "permissions", null),
   SettingEntry(SettingsPage.GIT, "git", null, words = listOf("gh", "GitHub", "pull request")),
   SettingEntry(SettingsPage.GIT, "git.drafts", j3.pulls.DRAFTS_SETTING) { box(it.pullDrafts) },
+  SettingEntry(SettingsPage.GIT, "git.fetch", j3.pulls.FETCH_SETTING) { box(it.gitBackgroundFetch) },
   SettingEntry(SettingsPage.ARTIFACTS, "artifacts.hosts", PAGES_FROM, words = listOf("artifact", "page", "host", "claude.ai")),
 ) + NOTIFY_CHOICES.zip(listOf("approval", "finished", "failed", "limited", "sound", "active")).map { (choice, id) ->
   SettingEntry(SettingsPage.NOTIFICATIONS, "notifications.$id", choice.label) { box(choice.get(it.notify)) }

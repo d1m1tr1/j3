@@ -83,6 +83,11 @@ public final class StartupErrorReporter {
 
   private static boolean hasGraphics = !ApplicationManagerEx.isInIntegrationTest();
 
+  /// j3: the window of an error at the start has no `Report` and no link to a support page. `Report` sent the error
+  /// and the app's logs to JetBrains (ea-report.jetbrains.com, uploads.jetbrains.com), and the link opened a page of
+  /// theirs: j3 is not their product, and has no service of its own to send to.
+  static final boolean J3_REPORTS_TO_JETBRAINS = false;
+
   private static final StartupErrorHandler DEFAULT_HANDLER = (error, logs) -> {
     var comment = "Startup error";
     if (logs != null) {
@@ -193,17 +198,21 @@ public final class StartupErrorReporter {
         }
       });
       if (error != null) {
-        var options = new Object[]{close, message("bootstrap.error.option.reset"), message("bootstrap.error.option.report"), learnMore};
+        var options = J3_REPORTS_TO_JETBRAINS
+                      ? new Object[]{close, message("bootstrap.error.option.reset"), message("bootstrap.error.option.report"), learnMore}
+                      : new Object[]{close, message("bootstrap.error.option.reset")};
         var choice = JOptionPane.showOptionDialog(
           JOptionPane.getRootFrame(), messageObj, title, JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE, null, options, options[0]
         );
         switch (choice) {
           case 1 -> cleanStart();
-          case 2 -> reportProblem(error);
+          case 2 -> {
+            if (J3_REPORTS_TO_JETBRAINS) reportProblem(error);
+          }
         }
       }
       else {
-        var options = new Object[]{close, learnMore};
+        var options = J3_REPORTS_TO_JETBRAINS ? new Object[]{close, learnMore} : new Object[]{close};
         JOptionPane.showOptionDialog(
           JOptionPane.getRootFrame(), messageObj, title, JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE, null, options, options[0]
         );

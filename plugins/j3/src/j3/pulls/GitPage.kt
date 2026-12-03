@@ -7,6 +7,9 @@ package j3.pulls
 const val GH_SETTING: String = "Pull requests through gh"
 const val DRAFTS_SETTING: String = "Create pull requests as drafts"
 const val DRAFTS_NOTE: String = "The sheet's Draft box starts ticked."
+/** The switch of git's background fetch. Off until the user turns it on: then nothing fetches by itself ([j3.ui.fetchStrategy]). */
+const val FETCH_SETTING: String = "Fetch from remotes in the background"
+const val FETCH_NOTE: String = "Every 20 minutes, with your own git sign-in. Off: counts update when you fetch, pull or push."
 const val GIT_PAGE_FOOTER: String = "github.com only. Other hosts keep the compare page. j3 never merges or closes a pull request."
 
 private const val NEVER_READS = "j3 uses your own gh with whatever sign-in it has, and never reads it."
