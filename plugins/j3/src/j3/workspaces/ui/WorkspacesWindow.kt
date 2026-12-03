@@ -20,6 +20,7 @@ import j3.workspaces.DEFAULT_ID
 import j3.workspaces.WorkspaceRow
 import j3.workspaces.WorkspacesService
 import j3.workspaces.workingNote
+import j3.workspaces.workspaceActionProblem
 import j3.workspaces.workspaceRows
 import java.awt.BorderLayout
 import java.awt.Color
@@ -85,6 +86,9 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
     border = JBUI.Borders.empty(8)
   }
   private val foot = JLabel()
+
+  /** What the last rename or delete said when it did not work; shown in the status line until the next action. Read and set on the UI thread. */
+  private var problem: String? = null
   private val timer = Timer(2_000) { reload() }
 
   /** The rows as drawn last; for a dev command. */
@@ -130,7 +134,7 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
     ApplicationManager.getApplication().executeOnPooledThread {
       val workspaces = WorkspacesService.getInstance().reload()
       val threads = j3.sessions.ThreadSessions.getInstance().store.list()
-      val open = ProjectManager.getInstance().openProjects.mapNotNull { if (it.isDisposed) null else J3Workspace.workspaceIdOf(it) }.toSet()
+      val open = openIds()
       val rows = workspaceRows(workspaces, threads, open, System.currentTimeMillis(), j3.threads.Scratch::isScratch, registered = j3.projects.J3Projects().list())
       val version = com.intellij.openapi.application.ApplicationInfo.getInstance().fullVersion
       val note = listOfNotNull("j3 $version", workingNote(threads)).joinToString(" · ")
@@ -138,8 +142,28 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
     }
   }
 
+  /** The ids of the workspaces that have a window now. */
+  private fun openIds(): Set<String> =
+    ProjectManager.getInstance().openProjects.mapNotNull { if (it.isDisposed) null else J3Workspace.workspaceIdOf(it) }.toSet()
+
+  /** Runs [action] and gives its result: a throw is a result too, except a cancellation. */
+  private fun attempt(action: () -> Boolean): Result<Boolean> = try {
+    Result.success(action())
+  }
+  catch (e: Exception) {
+    com.intellij.diagnostic.rethrowControlFlowException(e)
+    Result.failure(e)
+  }
+
+  /** Puts the problem of [result], or nothing, in the status line, and draws the rows again. */
+  private fun finish(result: Result<Boolean>, action: String, name: String) {
+    val said = workspaceActionProblem(result, action, name)
+    ApplicationManager.getApplication().invokeLater({ problem = said }, com.intellij.openapi.application.ModalityState.any())
+    reload()
+  }
+
   private fun show(rows: List<WorkspaceRow>, note: String) {
-    foot.text = note
+    foot.text = problem ?: note
     if (rows == shown) return
     shown = rows
     list.removeAll()
@@ -238,9 +262,9 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
         override fun checkInput(inputString: String): Boolean = getErrorText(inputString) == null
         override fun canClose(inputString: String): Boolean = checkInput(inputString)
       }) ?: return
+      if (name.trim() == row.name) return
       ApplicationManager.getApplication().executeOnPooledThread {
-        runCatching { workspaces.store.rename(row.id, name) }
-        reload()
+        finish(attempt { workspaces.store.rename(row.id, name) }, "rename", row.name)
       }
     }
 
@@ -255,8 +279,12 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
       ) == Messages.OK
       if (!sure) return
       ApplicationManager.getApplication().executeOnPooledThread {
-        WorkspacesService.getInstance().let { it.store.delete(row.id); it.reload() }
-        reload()
+        // A window may have opened while the question was shown: ask again here, off the UI thread.
+        val result = if (row.id in openIds()) Result.failure(IllegalStateException("its window is open")) else attempt {
+          val service = WorkspacesService.getInstance()
+          service.store.delete(row.id).also { service.reload() }
+        }
+        finish(result, "delete", row.name)
       }
     }
   }

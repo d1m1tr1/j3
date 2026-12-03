@@ -50,6 +50,20 @@ fun nameProblem(name: String, others: List<String>): String? {
   return "There is already a workspace named ${same.trim()}."
 }
 
+/**
+ * What the window says when [action] (`rename`, `delete`) of the workspace [name] did not work, or null when it did.
+ * [result] is what the store gave: a throw is the reason, and false means the store changed nothing.
+ */
+fun workspaceActionProblem(result: Result<Boolean>, action: String, name: String): String? {
+  val error = result.exceptionOrNull()
+  val reason = when {
+    error != null -> error.message?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: error.javaClass.simpleName
+    result.getOrNull() == false -> "nothing was changed"
+    else -> return null
+  }
+  return "Could not $action \"$name\": $reason."
+}
+
 /** The workspaces of a j3 home of before workspaces: one, [DEFAULT_NAME], with every project. */
 fun migrated(projects: List<String>): List<Workspace> = listOf(Workspace(DEFAULT_ID, DEFAULT_NAME, projects.distinct(), null))
 

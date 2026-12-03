@@ -67,4 +67,20 @@ class WorkspaceRowsTest {
     assertEquals("left", rows[0].projects)
     assertEquals("a", rows[1].projects)
   }
+
+  @Test
+  fun `a rename or a delete that did not work says why`() {
+    // A name that is taken: the store throws the words of nameProblem.
+    assertEquals(
+      "Could not rename \"Work\": There is already a workspace named Home.",
+      workspaceActionProblem(Result.failure(IllegalArgumentException("There is already a workspace named Home.")), "rename", "Work"),
+    )
+    // A file that cannot be written or removed.
+    assertEquals(
+      "Could not delete \"Work\": /h/workspaces/work: Permission denied.",
+      workspaceActionProblem(Result.failure(java.io.IOException("/h/workspaces/work: Permission denied")), "delete", "Work"),
+    )
+    assertEquals("Could not delete \"Work\": nothing was changed.", workspaceActionProblem(Result.success(false), "delete", "Work"))
+    assertNull(workspaceActionProblem(Result.success(true), "delete", "Work"))
+  }
 }
