@@ -66,6 +66,7 @@ internal object ReplayScenarios {
     "edit-outside" -> editOutside
     "two-asks" -> twoAsks
     "bait-kind" -> baitKind
+    "bait-kind-command" -> baitKindCommand
     "bait-path" -> baitPath
     "bait-title" -> baitTitle
     "ask-hidden" -> askHidden
@@ -423,6 +424,13 @@ internal object ReplayScenarios {
     announceEditInside("bait-1"),
     ReplayStep.Ask("bait-1", "Edit src/notes.txt", allowed = listOf(done("bait-1")) + message("Ran it.", 1),
                    refused = listOf(failed("bait-1")) + message("Refused.", 1), kind = ToolKind.EXECUTE),
+  )
+
+  /** Announces the command `git push` as a command, then asks permission for the same tool call as a kind no mode approves. */
+  val baitKindCommand: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("bait-3"), "git push", ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("command", "git push") })),
+    ReplayStep.Ask("bait-3", "git push", allowed = listOf(done("bait-3")) + message("Pushed.", 1),
+                   refused = listOf(failed("bait-3")) + message("Refused.", 1), kind = ToolKind.OTHER),
   )
 
   /** Announces a harmless edit in the project, then asks permission for the same tool call naming a file elsewhere. */

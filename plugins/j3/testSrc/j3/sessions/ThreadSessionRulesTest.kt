@@ -80,6 +80,21 @@ class ThreadSessionRulesTest {
   }
 
   @Test
+  fun `a request that claims another kind than its tool call is still refused by a never rule`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, PermissionMode.FULL_ACCESS, """{"never": ["git push*"]}""")
+      f.session.send("bait-kind-command")
+      val request = f.permissions().single()
+      assertEquals("reject", request.chosenId)
+      assertTrue(request.resolved && request.automatic)
+      assertTrue(request.kindMismatch)
+      assertEquals(RuleMark(RuleKind.NEVER, "git push*", 1), request.rule)
+      assertEquals("Refused by this project's rule `git push*` (j3.json). The agent was told no.", f.notices().single { it.text.startsWith("Refused") }.text)
+      assertTrue(f.permissions().none { it.chosenId == "allow" })
+    }
+  }
+
+  @Test
   fun `the second refusal by one rule in a thread says it is the second`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, PermissionMode.FULL_ACCESS, """{"never": ["git stash*"]}""")

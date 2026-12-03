@@ -1608,6 +1608,8 @@ class ThreadSession(
     job.invokeOnCompletion { cause -> if (cause != null) synchronized(countState) { counting = false; countAgain = false } }
   }
 
+  private fun String?.isExecute() = this.equals("execute", ignoreCase = true)
+
   /** A request from the agent: answered at once if the thread's mode covers it, shown to the user otherwise. */
   private suspend fun asked(connection: AgentConnection, item: TranscriptItem.Permission, event: AgentEvent.PermissionAsked, turn: Long) {
     val thread = store.get(threadId) ?: return
@@ -1626,7 +1628,9 @@ class ThreadSession(
     // The command as the request names it, else as its tool call was announced. Matched against the rules of the
     // project's own j3.json, read now, and j3's allow rules for the project (ruling 4: never a worktree's copy).
     val command = j3.permissions.rules.requestCommand(event.command, tool?.command)
-    val verdict = rulesVerdict(thread, kind, command)
+    // A mismatch keeps its mode decision on "other", but a command still meets the project's rules as one.
+    val ruleKind = if (announced.isExecute() || claimed.isExecute() || command != null) "execute" else kind
+    val verdict = rulesVerdict(thread, ruleKind, command)
     @Suppress("NAME_SHADOWING") val item = item.copy(
       kind = request.toolKind, paths = request.paths, kindMismatch = announced != null && claimed != null && announced != claimed,
       command = j3.permissions.rules.keptCommand(command),
