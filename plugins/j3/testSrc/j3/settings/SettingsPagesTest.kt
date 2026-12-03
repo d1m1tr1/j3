@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -166,22 +167,52 @@ class SettingsPagesTest {
   }
 
   @Test
-  fun `AG3 - an agent whose adapter is being fetched says so while it is checked`() = runBlocking {
+  fun `part 20 - a page that opens looks at the agents, and only a press of the user's starts an agent's program for its handshake`() = runBlocking {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     try {
-      val answer = CompletableDeferred<AgentState>()
       val a = agent("a")
-      val states = AgentStates(scope, { answer.await() }, { listOf(a) }, note = { "Getting the Codex adapter…" })
+      val asks = AtomicInteger()
+      val looks = AtomicInteger()
+      val there = java.util.concurrent.atomic.AtomicBoolean(true)
+      val unchecked = AgentState(true, null, null, "sign-in not checked")
+      val signedIn = AgentState(true, "1.0", true, "")
+      val states = AgentStates(scope, { asks.incrementAndGet(); signedIn }, { listOf(a) }, look = { looks.incrementAndGet(); if (there.get()) unchecked else AgentState(false, null, null, "gone") })
+      suspend fun settled(count: Int) = withTimeout(10_000) { while (looks.get() + asks.get() < count || states.checks.value["a"] !is AgentCheck.Known) delay(10) }
+      // The welcome page, the Agents page, a picker: a look. Nothing is started.
       states.refresh()
-      withTimeout(10_000) { states.checks.first { it["a"] == AgentCheck.Fetching("Getting the Codex adapter…") } }
-      answer.complete(AgentState(true, null, null, ""))
-      withTimeout(10_000) { states.checks.first { it["a"] is AgentCheck.Known } }
+      settled(1)
+      assertEquals(AgentCheck.Known(unchecked), states.checks.value["a"])
+      states.refresh("a", anew = true)
+      settled(2)
+      assertEquals(0 to 2, asks.get() to looks.get())
+      // Try again, Check Again, a sign-in or an update that ended: the handshake.
+      states.refresh("a", anew = true, handshake = true)
+      settled(3)
+      assertEquals(AgentCheck.Known(signedIn), states.checks.value["a"])
+      assertEquals(1 to 2, asks.get() to looks.get())
+      // A page that opens again looks again, and what the handshake found out stays while the program is still there.
+      states.refresh()
+      settled(4)
+      assertEquals(AgentCheck.Known(signedIn), states.checks.value["a"])
+      assertEquals(1 to 3, asks.get() to looks.get())
+      // A program that has gone is said by the look.
+      there.set(false)
+      states.refresh()
+      settled(5)
+      assertEquals(AgentCheck.Known(AgentState(false, null, null, "gone")), states.checks.value["a"])
+      assertEquals(1, asks.get())
     }
     finally {
       scope.cancel()
     }
-    assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Getting the Codex adapter…"), welcomeAgentRow("a", "A", AgentCheck.Fetching("Getting the Codex adapter…")))
   }
+
+  @Test
+  fun `part 20 - a check fetches nothing - an agent is being checked or is known, and a found agent whose adapter comes later says so`() {
+    val later = AgentCheck.Known(AgentState(true, null, null, j3.agents.CODEX_ADAPTER_LATER))
+    assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.READY, "Found · its adapter is fetched when the first thread starts"), welcomeAgentRow("codex", "Codex", later))
+  }
+
 
   @Test
   fun `the welcome page's row of an agent says what is known - checking, ready, not signed in, not found with the reason`() {

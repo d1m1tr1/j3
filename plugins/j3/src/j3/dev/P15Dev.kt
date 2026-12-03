@@ -86,7 +86,7 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
   val sessions = j3.sessions.ThreadSessions.getInstance()
   val marked = ArrayList<String>()
   val dialog = withContext(Dispatchers.EDT) { j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.AGENTS).also { it.window.pack() } }
-  fun asking() = states.checks.value.values.any { it is AgentCheck.Checking || it is AgentCheck.Fetching }
+  fun asking() = states.checks.value.values.any { it is AgentCheck.Checking }
   suspend fun settle() {
     delay(800)
     withTimeoutOrNull(40_000) { while (asking()) delay(300) }

@@ -447,7 +447,8 @@ internal class J3AgentsConfigurable(
         AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version) { workingThreads(row.id) }
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
-      AgentButton.RETRY -> states.refresh(row.id, anew = true)
+      // A press for this agent: its program is started and asked who it is.
+      AgentButton.RETRY -> states.refresh(row.id, anew = true, handshake = true)
       AgentButton.LOCATE -> {
         val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor().withTitle("Locate ${row.name}")
         val file = com.intellij.openapi.fileChooser.FileChooser.chooseFile(descriptor, component, project, null) ?: return
@@ -466,7 +467,7 @@ internal class J3AgentsConfigurable(
           check = { typed ->
             // Checked with what the field holds now; held only when the dialog is accepted.
             statesService.held = withProgramOf(model.edited.programs, row.id, typed)
-            states.refresh(row.id, anew = true)
+            states.refresh(row.id, anew = true, handshake = true)
           },
           // With the program that is stored: the terminal is the user's own, and a held edit is not theirs yet.
           signIn = signIn?.let { id -> { SignInTerminal.open(project, component, id, row.name) } },
@@ -492,7 +493,7 @@ internal class J3AgentsConfigurable(
         if (open && model.follow()) edited.value = model.edited
         if (open) warnings.value = dropped()
       }
-      // Asked when the page opens, and when the user asks. Never on a timer.
+      // Looked at when the page opens: nothing of an agent is started in its agent mode. Never on a timer.
       states.refresh()
       AgentUpdatesService.getInstance().forgetEnded()
     }

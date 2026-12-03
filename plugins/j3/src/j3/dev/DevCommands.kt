@@ -2667,7 +2667,6 @@ internal class DevCommands : ProjectActivity {
     }
   }
 
-  private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
   /**
    * `net-watch [seconds]` (part 20, dev home only): files of JSON, YAML, Python, Kotlin and Java are written to the
    * dev repository and opened, the repository gets a remote on a host that does not exist (`net-watch.j3.invalid`:
@@ -2705,6 +2704,7 @@ internal class DevCommands : ProjectActivity {
     return NetWatch.line(notes)
   }
 
+  private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
   private fun devRepositoryMarker() = J3Paths.home().resolve("dev-repo.marker")
 
   /** Notes a thread as made by a dev command, so that cleaning up can tell it from the user's own. */
@@ -8052,7 +8052,7 @@ internal class DevCommands : ProjectActivity {
   private suspend fun p15Agents(project: Project): String {
     val states = j3.settings.AgentStatesService.getInstance().states
     val dialog = withContext(Dispatchers.EDT) { j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.AGENTS).also { it.window.pack() } }
-    fun asking() = states.checks.value.values.any { it is j3.settings.AgentCheck.Checking || it is j3.settings.AgentCheck.Fetching }
+    fun asking() = states.checks.value.values.any { it is j3.settings.AgentCheck.Checking }
     suspend fun drawn(component: javax.swing.JComponent, name: String): String = withContext(Dispatchers.EDT) {
       com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
       val image = BufferedImage(component.width.coerceAtLeast(1), component.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)

@@ -50,7 +50,7 @@ internal object SignInTerminal {
     // The terminal's program ends with the window, a moment later: the agent is asked once it has.
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
       awaitEnd({ window.widget?.ttyConnector?.isConnected == true }, END_WAIT_MS, 100)
-      states.states.refresh(agentId, anew = true)
+      states.states.refresh(agentId, anew = true, handshake = true)
     }
   }
 

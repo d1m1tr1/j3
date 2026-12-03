@@ -72,7 +72,7 @@ class AgentUpdatesService : Disposable {
       ApplicationManager.getApplication().invokeLater({
         if (runs[agentId] === terminal) {
           _updates.update { it + (agentId to UpdateRun.Ended(before, exit)) }
-          AgentStatesService.getInstance().states.refresh(agentId, anew = true)
+          AgentStatesService.getInstance().states.refresh(agentId, anew = true, handshake = true)
         }
         AGENT_UPDATES.end(agentId)
       }, com.intellij.openapi.application.ModalityState.any())

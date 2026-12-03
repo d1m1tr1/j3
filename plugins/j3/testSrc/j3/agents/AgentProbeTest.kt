@@ -425,18 +425,61 @@ class AgentProbeTest {
     assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
   }
   @Test
-  fun `AG3 - an agent whose adapter is first fetched gets the long limit, and the check says so while it waits`(@TempDir folder: Path) {
-    // Answers after 1.5 s: past the short limit, inside the long one.
-    val slow = script(folder, "sleep 1.5\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\nsleep 30\n")
-    val notes = java.util.concurrent.CopyOnWriteArrayList<String>()
-    fun fetching(note: String?) = AgentDefinition(
-      "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to "/usr/bin:/bin") }, "Fake is not on this machine.", { slow }, fetching = { note }, fetchLimitMs = 10_000),
+  fun `part 20 - a look starts no agent - the program is found on the disk, its help is asked, and the sign-in is not checked`(@TempDir folder: Path) {
+    val started = folder.resolve("started")
+    // A program that says it was started, then answers as an agent does.
+    val command = script(folder, "/usr/bin/touch '$started'\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\nsleep 30\n")
+    fun look(definition: AgentDefinition) = runBlocking { withTimeout(30_000) { AgentProbe().look(definition) } }
+    assertEquals(AgentState(true, null, null, "sign-in not checked"), look(agent { command }))
+    assertFalse(Files.exists(started))
+    // Not on this machine: as a handshake says it, with nothing started.
+    assertEquals(AgentState(false, null, null, "Fake is not on this machine."), look(agent { null }))
+    // Its help says it has no agent mode, or does not answer: said by the look too, and the program is not started in that mode.
+    fun offering(offers: Boolean?) = AgentDefinition(
+      "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to "/usr/bin:/bin") }, "Fake is not on this machine.", { command }, offers = { _, _ -> offers }),
     ) { error("a probe makes no connection") }
-    assertEquals(AgentState(true, null, null, "did not answer in time"), probe(fetching(null), limitMs = 500))
-    val state = runBlocking { withTimeout(30_000) { AgentProbe(500).probe(fetching("Getting the Codex adapter…"), onNote = { notes += it }) } }
-    assertEquals(AgentState(true, null, null, "sign-in not checked"), state)
-    assertEquals(listOf("Getting the Codex adapter…"), notes)
+    assertTrue(handshakeFailed(look(offering(false))))
+    assertTrue(handshakeFailed(look(offering(null))))
+    assertEquals(AgentState(true, null, null, "sign-in not checked"), look(offering(true)))
+    assertFalse(Files.exists(started))
+    // An agent that is part of j3, and one of the user's, are looked at as they are checked.
+    assertEquals(AgentState(true, null, null, "part of j3"), look(AgentDefinition("r", "R") { error("not started") }))
+    // The handshake is what starts it: after a press of the user's.
+    assertEquals(AgentState(true, null, null, "sign-in not checked"), probe(agent { command }))
+    assertTrue(Files.exists(started))
   }
+
+  @Test
+  fun `part 20 - a check of Codex runs no npx - without the adapter on the disk nothing is started, and the agent is found by its own program`(@TempDir folder: Path) {
+    val bin = Files.createDirectories(folder.resolve("bin"))
+    val ran = folder.resolve("npx-ran")
+    // An npx that says it ran: a check must never start it.
+    val npx = bin.resolve("npx")
+    Files.writeString(npx, "#!/bin/sh\n/usr/bin/touch '$ran'\nsleep 30\n")
+    npx.toFile().setExecutable(true)
+    for (name in listOf("node", "codex")) {
+      val program = bin.resolve(name)
+      Files.writeString(program, "#!/bin/sh\nexit 0\n")
+      program.toFile().setExecutable(true)
+    }
+    fun codexLike(path: String) = AgentDefinition(
+      "fake", "Fake",
+      probe = ProbeWay.Handshake({ mapOf("PATH" to path, "npm_config_cache" to folder.resolve("cache").toString()) }, CODEX_ADAPTER_LATER, { env -> codexProbeCommand(env) },
+                                 foundWithout = { env -> resolveCommand("codex", env["PATH"]) != null }),
+    ) { error("a probe makes no connection") }
+    assertEquals(AgentState(true, null, null, "its adapter is fetched when the first thread starts"), probe(codexLike(bin.toString())))
+    assertFalse(Files.exists(ran))
+    // Without Node.js the row says what to install, as before; still nothing is started.
+    assertEquals(AgentState(false, null, null, "Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again."), probe(codexLike(folder.resolve("none").toString())))
+    // The check of the real Codex is made the same way.
+    val way = AgentDefinitions.codex.probe as ProbeWay.Handshake
+    assertEquals(CODEX_ADAPTER_LATER, way.missing)
+    assertEquals(null, runBlocking { way.command(mapOf("PATH" to bin.toString(), "npm_config_cache" to folder.resolve("cache").toString())) })
+    assertTrue(way.foundWithout(mapOf("PATH" to bin.toString())))
+    assertFalse(way.foundWithout(mapOf("PATH" to folder.resolve("none").toString())))
+    assertFalse(Files.exists(ran))
+  }
+
 
   @Test
   fun `AG3 - an agent whose adapter is not downloaded yet is found when its own program is there`(@TempDir dir: Path) {

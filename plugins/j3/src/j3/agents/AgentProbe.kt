@@ -44,8 +44,6 @@ private const val EXITED_BEFORE = "exited before it answered"
 private const val ANSWERED_ERROR = "answered with an error"
 private val HANDSHAKE_FAILURES = setOf(DID_NOT_ANSWER, STOPPED_ANSWERING, "did not answer as an agent does", NO_ACP_MODE, HELP_CHECK_FAILED)
 
-const val FETCH_LIMIT_MS: Long = 300_000
-
 /** How the state of an agent is found out. */
 sealed interface ProbeWay {
   /** The agent is part of j3: there is nothing to look for. */
@@ -53,13 +51,12 @@ sealed interface ProbeWay {
 
   /**
    * The agent's program is started and asked who it is. [command] gives the program and its arguments in the
-   * environment [env], or null when the agent is not on this machine. It installs and downloads nothing.
-   * [missing] is what the user is told then.
+   * environment [env], or null when the agent is not on this machine. It installs and downloads nothing, and it
+   * names no program that fetches what it runs (`npx`, `uvx`): a check starts only what lies on the disk, and an
+   * adapter that is not there yet is fetched when a thread starts. [missing] is what the user is told then.
    */
   class Handshake(
     val env: () -> Map<String, String>, val missing: String, val command: suspend (env: Map<String, String>) -> List<String>?,
-    /** What the check says while the agent's adapter is fetched first: null when it is on the disk. The handshake then has [fetchLimitMs]. */
-    val fetching: (env: Map<String, String>) -> String? = { null }, val fetchLimitMs: Long = FETCH_LIMIT_MS,
     /** Whether the agent counts as found when [command] gives nothing: its own program is there, and j3 fetches its adapter later. */
     val foundWithout: (env: Map<String, String>) -> Boolean = { false },
     /**
@@ -78,9 +75,10 @@ sealed interface ProbeWay {
 }
 
 /**
- * Finds out the state of an agent. For an agent with a program: the program is started in an empty folder and sent
- * the `initialize` of the agent protocol and, when the agent says it answers that, `auth/status`. Nothing else is
- * sent: no session is opened and no prompt is sent.
+ * Finds out the state of an agent. A [look] starts nothing in its agent mode. A handshake ([probe]), which only a
+ * press of the user's asks for: the program is started in an empty folder and sent the `initialize` of the agent
+ * protocol and, when the agent says it answers that, `auth/status`. Nothing else is sent: no session is opened and
+ * no prompt is sent.
  *
  * Looking for the program and its answers have [limitMs] together. The program and what it started are then
  * stopped, which can take a few seconds more, before [probe] returns: also when the probe is cancelled.
@@ -93,13 +91,24 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * [located] is the program a page of the settings holds for the agent and has not stored yet: its folder is
    * first on the `PATH` of this handshake, as it will be for the agent once the page is applied.
    */
-  suspend fun probe(definition: AgentDefinition, located: String? = null, onNote: (String) -> Unit = {}): AgentState = when (val way = definition.probe) {
+  suspend fun probe(definition: AgentDefinition, located: String? = null): AgentState = when (val way = definition.probe) {
     ProbeWay.BuiltIn -> AgentState(true, null, null, "part of j3")
-    is ProbeWay.Handshake -> handshake(way, located, onNote)
+    is ProbeWay.Handshake -> handshake(way, located)
     is ProbeWay.Program -> withContext(Dispatchers.IO) {
       val problem = way.problem()
       if (problem == null) AgentState(true, null, null, "not started until a thread uses it") else AgentState(false, null, null, problem)
     }
+  }
+
+  /**
+   * What a page that opens finds out of an agent (part 20): whether its program, or its adapter, is on the disk,
+   * and whether its help names an agent mode. The program is not started in that mode: an agent's own program may
+   * go online as it starts, and nobody asked for that by opening a page. The sign-in is then not checked. The
+   * handshake is [probe]'s, after a press of the user's about that agent.
+   */
+  suspend fun look(definition: AgentDefinition, located: String? = null): AgentState = when (val way = definition.probe) {
+    ProbeWay.BuiltIn, is ProbeWay.Program -> probe(definition, located)
+    is ProbeWay.Handshake -> withContext(Dispatchers.IO) { looked(way, j3.settings.withProgram(way.env(), located)).said ?: AgentState(true, null, null, SIGN_IN_NOT_CHECKED) }
   }
 
   /**
@@ -204,27 +213,37 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     return if (inTime) output.get() else null
   }
 
-  private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null, onNote: (String) -> Unit = {}): AgentState = withContext(Dispatchers.IO) {
-    val env = j3.settings.withProgram(way.env(), located)
-    // An adapter that is fetched first gets the long limit: a fetch cut off by the short one is cut off again next time.
-    val fetching = try { way.fetching(env) } catch (_: Exception) { null }
-    fetching?.let(onNote)
-    val limitMs = if (fetching != null) maxOf(limitMs, way.fetchLimitMs) else limitMs
-    val until = System.nanoTime() + limitMs * 1_000_000
+  /** What is found of [way]'s program without starting it in its agent mode: what is wrong with it ([said]), or the [command] a handshake starts. */
+  private class Looked(val said: AgentState?, val command: List<String> = emptyList())
+
+  /**
+   * Looks for the program of [way] on the disk and asks its help whether it has an agent mode ([ProbeWay.Handshake.offers]):
+   * nothing is started in that mode, nothing is fetched and no session is opened.
+   */
+  private suspend fun looked(way: ProbeWay.Handshake, env: Map<String, String>): Looked {
     val command = try {
-      withTimeoutOrNull(limitMs) { Result.success(way.command(env)) } ?: return@withContext AgentState(false, null, null, "was not found in time")
+      withTimeoutOrNull(limitMs) { Result.success(way.command(env)) } ?: return Looked(AgentState(false, null, null, "was not found in time"))
     }
     catch (e: kotlinx.coroutines.CancellationException) {
       throw e
     }
     catch (e: Exception) {
-      return@withContext AgentState(false, null, null, e.message ?: way.missing)
+      return Looked(AgentState(false, null, null, e.message ?: way.missing))
     }.getOrNull()
-    if (command.isNullOrEmpty()) return@withContext AgentState(way.foundWithout(env), null, null, way.missing)
+    if (command.isNullOrEmpty()) return Looked(AgentState(way.foundWithout(env), null, null, way.missing))
     val offered = if (way.offers == null) true else try { way.offers.invoke(env, command) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
     // A help that did not answer says nothing of an ACP mode: the check failed, and no update is said to add one.
-    if (offered == null) return@withContext AgentState(true, null, null, HELP_CHECK_FAILED)
-    if (!offered) return@withContext AgentState(true, null, null, NO_ACP_MODE)
+    if (offered == null) return Looked(AgentState(true, null, null, HELP_CHECK_FAILED))
+    if (!offered) return Looked(AgentState(true, null, null, NO_ACP_MODE))
+    return Looked(null, command)
+  }
+
+  private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null): AgentState = withContext(Dispatchers.IO) {
+    val env = j3.settings.withProgram(way.env(), located)
+    val until = System.nanoTime() + limitMs * 1_000_000
+    val found = looked(way, env)
+    found.said?.let { return@withContext it }
+    val command = found.command
     val folder = Files.createTempDirectory("j3-probe")
     try {
       ask(command, env, folder, until)

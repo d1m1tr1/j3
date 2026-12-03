@@ -106,7 +106,7 @@ const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.12.1"
 private const val CODEX_ADAPTER_NAME = "@agentclientprotocol/codex-acp"
 private const val CODEX_ADAPTER_VERSION = "2.12.1"
 
-/** What the check and the thread say while npx fetches the Codex adapter the first time. */
+/** What a thread says while npx fetches the Codex adapter the first time. */
 const val CODEX_FETCHING = "Getting the Codex adapter…"
 
 /** npm's cache folder in [env]: `npm_config_cache` when it is set, else `~/.npm`; null with neither. */
@@ -140,7 +140,7 @@ catch (_: Exception) {
   null
 }
 
-/** [CODEX_FETCHING] when the Codex adapter is not fetched whole yet; null when it is. */
+/** [CODEX_FETCHING] when the Codex adapter is not fetched whole yet; null when it is. For a thread that starts: a check fetches nothing. */
 fun codexFetchNote(env: Map<String, String>): String? = if (cachedCodexAdapter(env) != null && resolveCommand("node", env["PATH"]) != null) null else CODEX_FETCHING
 
 /**
@@ -152,8 +152,26 @@ fun codexCommand(env: Map<String, String>): List<String> {
   val node = resolveCommand("node", env["PATH"])
   cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
   val npx = resolveCommand("npx", env["PATH"])
-            ?: throw IllegalStateException("Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again.")
+            ?: throw IllegalStateException(NODE_NEEDED)
   return listOf(npx, "--prefer-offline", "-y", CODEX_ADAPTER)
+}
+
+/** What a check says of a Codex that is there while its adapter is not on the disk yet: a check fetches nothing. */
+const val CODEX_ADAPTER_LATER: String = "its adapter is fetched when the first thread starts"
+
+private const val NODE_NEEDED = "Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again."
+
+/**
+ * How the Codex adapter is started for a check ([AgentProbe]): by node itself, and only once npx has fetched it
+ * whole. Null when it is not on the disk yet: a check never goes through npx, which may ask the registry and fetch
+ * the adapter. That is a thread's to do, when the user starts one ([codexCommand]). Fails with what to install when
+ * the adapter is not there and npx is not either.
+ */
+fun codexProbeCommand(env: Map<String, String>): List<String>? {
+  val node = resolveCommand("node", env["PATH"])
+  cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
+  if (resolveCommand("npx", env["PATH"]) == null) throw IllegalStateException(NODE_NEEDED)
+  return null
 }
 
 object AgentDefinitions {
@@ -245,7 +263,7 @@ object AgentDefinitions {
 
   /**
    * Codex, through its ACP adapter (registry entry `codex-acp`, read 2026-11-26), run with npx so nothing is installed
-   * by j3. It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26.
+   * by j3: npx fetches it when the first thread of Codex starts, and never before. It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26.
    */
   val codex = AgentDefinition(
     "codex", "Codex",
@@ -259,7 +277,12 @@ object AgentDefinitions {
     usageCommand = "/status",
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
-    probe = ProbeWay.Handshake({ probeEnvFor("codex") }, "Codex needs Node.js: npx was not found on your PATH.", { env -> codexCommand(env) }, fetching = ::codexFetchNote),
+    // The adapter as it lies on the disk, as Claude's: a check runs no npx and fetches nothing.
+    probe = ProbeWay.Handshake(
+      { probeEnvFor("codex") }, CODEX_ADAPTER_LATER, { env -> codexProbeCommand(env) },
+      // Codex itself is there: its adapter comes with the first thread, so the agent is not "not installed".
+      foundWithout = { env -> resolveCommand("codex", env["PATH"]) != null },
+    ),
   ) { scope ->
     val env = envFor("codex")
     ProcessAgentConnection(scope, env) { _, onStatus ->

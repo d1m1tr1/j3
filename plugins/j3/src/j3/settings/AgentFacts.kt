@@ -276,8 +276,7 @@ fun catalogPageRow(
   val canSwitch = j3.agents.hasSwitch(entry)
   val running = update as? UpdateRun.Running
   if (state == null && running == null) {
-    val words = (check as? AgentCheck.Fetching)?.note ?: AGENT_CHECKING
-    return AgentsPageRow(entry.id, name, mark, words, j3.agents.RowTone.DIM, emptyList(), PickerSwitch(entry.id !in hidden, true).takeIf { canSwitch })
+    return AgentsPageRow(entry.id, name, mark, AGENT_CHECKING, j3.agents.RowTone.DIM, emptyList(), PickerSwitch(entry.id !in hidden, true).takeIf { canSwitch })
   }
   val program = cli?.path?.takeIf { cli.updates && hasProgram(state) }
   val stillNot = after == SignedIn.NO && state == j3.agents.AgentRowState.NeedsSignIn

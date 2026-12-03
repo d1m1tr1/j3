@@ -15,16 +15,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * What j3 last found out about each agent. An agent is asked when a page that shows it opens and when the user
- * asks, never on a timer. One question per agent runs at a time: asking again while one runs starts no second one.
- * [probe] sends no prompt and runs off the UI thread.
+ * What j3 last found out about each agent. An agent is looked at when a page that shows it opens ([look]: its
+ * program on the disk, its `--version` and its `--help`; nothing is started in its agent mode), and asked by a
+ * handshake ([probe]) only when the user presses for that agent: Try again, Check Again, and after a sign-in or an
+ * update the user ran. Never on a timer. One question per agent runs at a time: asking again while one runs starts
+ * no second one. Neither sends a prompt or fetches anything, and both run off the UI thread.
  */
 class AgentStates(
   private val scope: CoroutineScope, private val probe: suspend (AgentDefinition) -> AgentState,
   private val agents: () -> List<AgentDefinition> = AgentDefinitions::all,
   /** Looks for the vendor's program of an agent; null for an agent that has none of its own. It sends nothing. */
   private val cli: suspend (AgentDefinition) -> CliInfo? = { null },
-  private val note: (AgentDefinition) -> String? = { null },
+  /** What a page that opens finds out: nothing of the agent is started in its agent mode. */
+  private val look: suspend (AgentDefinition) -> AgentState = probe,
 ) {
   private val _clis = MutableStateFlow<Map<String, CliInfo>>(emptyMap())
 
@@ -38,8 +41,11 @@ class AgentStates(
 
   private val lock = Any()
 
-  /** One question that runs: what it is about. Each question is another object, also for the same agent. */
-  private class Asking(val definition: AgentDefinition)
+  /** One question that runs: what it is about, and whether it is a handshake. Each question is another object, also for the same agent. */
+  private class Asking(val definition: AgentDefinition, val handshake: Boolean)
+
+  /** What a handshake found out of each agent in this run, with the agent as it was set up then: a later look keeps it while the program is there. */
+  private val shaken = HashMap<String, Pair<AgentDefinition, AgentState>>()
 
   /** The question that runs for each agent. */
   private val running = HashMap<String, Asking>()
@@ -48,30 +54,36 @@ class AgentStates(
    * Asks about the agent [only], or about every agent. An agent that is no longer set up leaves [checks]. Asked
    * [anew], an agent whose question runs is asked once more when that one ends: what it is asked with has changed.
    * Only the agents never asked about, with [unasked]: a picker that opens asks so, and many pickers ask each agent once.
+   * With [handshake] the agent's program is started and asked who it is: only for a press of the user's about that agent.
    */
-  fun refresh(only: String? = null, anew: Boolean = false, unasked: Boolean = false) {
+  fun refresh(only: String? = null, anew: Boolean = false, unasked: Boolean = false, handshake: Boolean = false) {
     val now = agents()
     val ids = now.map { it.id }.toSet()
     _checks.update { known -> known.filterKeys { it in ids } }
     _clis.update { known -> known.filterKeys { it in ids } }
     for (definition in now) {
-      if (only == null || definition.id == only) start(definition, anew, unasked)
+      if (only != null && definition.id != only) continue
+      // Asked anew without a handshake: what it is asked with has changed, and what a handshake said of the other program is not of this one.
+      if (anew && !handshake) synchronized(lock) { forget(definition.id) }
+      start(definition, anew, unasked, handshake)
     }
   }
 
-  /** The agents that were asked about anew while a question of theirs ran: each is asked once more when it ends. */
-  private val again = HashSet<String>()
+  /** The agents that were asked about anew while a question of theirs ran: each is asked once more when it ends, by a handshake when one of the asks was one. */
+  private val again = HashMap<String, Boolean>()
 
-  private fun start(definition: AgentDefinition, anew: Boolean = false, unasked: Boolean = false) {
+  private fun start(definition: AgentDefinition, anew: Boolean = false, unasked: Boolean = false, handshake: Boolean = false) {
     synchronized(lock) {
       // Asked under the lock: two pickers that open at once ask an agent once.
       if (unasked && definition.id in _checks.value) return
       // One question per agent at a time. One that runs for an agent as it was set up before is followed by a new one when it ends.
-      if (definition.id in running) {
-        if (anew) again += definition.id
+      val runs = running[definition.id]
+      if (runs != null) {
+        // A press for a handshake while a look runs is not lost: the agent is asked once more, by a handshake.
+        if (anew || (handshake && !runs.handshake)) again[definition.id] = handshake || again[definition.id] == true
         return
       }
-      val asking = Asking(definition)
+      val asking = Asking(definition, handshake)
       running[definition.id] = asking
       _checks.update { it + (definition.id to AgentCheck.Checking) }
       // The marker is taken back by the question it belongs to and by no other, also when the question never ran.
@@ -93,12 +105,8 @@ class AgentStates(
     }
     // Kept only for the agent as it is set up now: one that went, or was set up anew meanwhile, gets no entry from this look.
     if (found != null && agents().any { it === definition }) _clis.update { it + (definition.id to found) }
-    // An adapter that is fetched first: the row says so while the check waits for it.
-    try { note(definition) } catch (_: Exception) { null }?.let { said ->
-      synchronized(lock) { if (running[definition.id] === asking) _checks.update { it + (definition.id to AgentCheck.Fetching(said)) } }
-    }
     val state = try {
-      probe(definition)
+      if (asking.handshake) probe(definition) else look(definition)
     }
     catch (e: CancellationException) {
       throw e
@@ -107,27 +115,42 @@ class AgentStates(
       // Not the words of the failure: they are the program's own and could hold a key.
       AgentState(false, null, null, "could not be checked")
     }
+    var onceMore = false
     val next = synchronized(lock) {
       running.remove(definition.id, asking)
       val current = agents().firstOrNull { it.id == definition.id }
       val anew = again.remove(definition.id)
+      // Asked once more as it was last asked for; an agent set up anew under a handshake gets its handshake.
+      onceMore = anew ?: asking.handshake
       when {
         // Taken out meanwhile: it gets no entry back.
         current == null -> null
         // Asked anew meanwhile: this answer is of what was asked before, and the agent is asked once more.
-        anew -> current
+        anew != null -> current
         // The same agent as it was asked about.
         current === definition -> {
-          _checks.update { it + (definition.id to AgentCheck.Known(state)) }
+          if (asking.handshake) shaken[definition.id] = definition to state
+          // A look that finds the program as a handshake of this run left it says nothing newer of its sign-in: what the handshake found out stays.
+          val kept = shaken[definition.id]?.takeIf { (of, _) -> !asking.handshake && of === definition && state == LOOKED_FOUND }?.second
+          if (!asking.handshake && kept == null) shaken.remove(definition.id)
+          _checks.update { it + (definition.id to AgentCheck.Known(kept ?: state)) }
           null
         }
         // Set up anew meanwhile, with another command: the answer is about the old one. The new one is asked.
         else -> current
       }
     }
-    if (next != null) start(next)
+    if (next != null) start(next, handshake = onceMore)
+  }
+
+  /** Forgets what a handshake found out of the agent [id]: it is set up with another program now. Under [lock]. */
+  private fun forget(id: String) {
+    shaken.remove(id)
   }
 }
+
+/** What a look says of a program that is there and has an agent mode: its sign-in was not asked. */
+private val LOOKED_FOUND = AgentState(true, null, null, j3.agents.SIGN_IN_NOT_CHECKED)
 
 /** The app's one [AgentStates]. */
 @Service(Service.Level.APP)
@@ -157,7 +180,7 @@ class AgentStatesService(scope: CoroutineScope) {
 
   val states = AgentStates(
     scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, j3.agents.agentEnv(), located(it.id)) },
-    note = { definition -> (definition.probe as? j3.agents.ProbeWay.Handshake)?.let { way -> way.fetching(way.env()) } },
+    look = { AgentProbe().look(it) },
   )
 
   companion object {

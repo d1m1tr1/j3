@@ -155,7 +155,7 @@ private fun EmptyArea(project: Project) {
     welcome.loaded.value = true
   }
   val shown = welcomeShown(loaded, values.welcomed, threads, forced)
-  // Asked when the page shows. Never on a timer.
+  // Looked at when the page shows: nothing of an agent is started in its agent mode. Never on a timer.
   LaunchedEffect(shown) { if (shown) states.refresh() }
   // "Shown once": a j3 that has a thread has been used.
   LaunchedEffect(loaded, threads) { if (loaded && threads > 0 && !values.welcomed) settings.change { it.copy(welcomed = true) } }

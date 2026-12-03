@@ -129,6 +129,17 @@ class AgentCommandTest {
     Files.delete(cache.resolve("_npx/223c26cc8f48a740/concurrency.lock"))
     Files.delete(cache.resolve("_npx/223c26cc8f48a740/node_modules/.package-lock.json"))
     assertEquals(viaNpx, codexCommand(env))
+    // A check never takes that way ([codexProbeCommand]): it starts the adapter only as it lies whole on the disk.
+    assertNull(codexProbeCommand(env))
+    val whole = fetched(cache)
+    assertEquals(listOf(bin.resolve("node").toString(), whole.toString()), codexProbeCommand(env))
+    // Whole, and no node to start it with: a thread goes through npx, a check starts nothing.
+    Files.delete(bin.resolve("node"))
+    assertEquals(viaNpx, codexCommand(env))
+    assertNull(codexProbeCommand(env))
+    // Neither the adapter nor npx: what to install.
+    assertEquals("Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again.",
+                 assertThrows(IllegalStateException::class.java) { codexProbeCommand(mapOf("PATH" to "/nonexistent-j3")) }.message)
     // The cache of npm is the home's `.npm` when nothing else is said.
     assertEquals(Path.of("/Users/me/.npm"), npmCache(mapOf("HOME" to "/Users/me")))
     assertNull(npmCache(emptyMap()))

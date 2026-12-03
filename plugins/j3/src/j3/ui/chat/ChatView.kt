@@ -125,7 +125,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       retryClone = { folder -> project.service<j3.ui.ThreadsController>().retryClone(folder) },
       startAfterClone = { folder, on, id -> project.service<j3.ui.ThreadsController>().setStartAfterClone(folder, on, id) },
       addProject = { way -> project.service<j3.ui.ThreadsController>().addProjectBy(way) },
-      // The sign-in of each agent as j3 last found it out, asked again when the picker opens: a handshake, no prompt.
+      // Each agent as j3 last found it out, looked at when the picker opens: no handshake, no prompt.
       agents = AgentPickerActions(
         checks = j3.settings.AgentStatesService.getInstance().states.checks,
         // Only the agents never asked: many threads, one probe per agent.
