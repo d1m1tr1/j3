@@ -384,6 +384,31 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a state this version does not know reads as idle`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000002"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"PAUSED","outcome":"EXPLODED","sessionId":null,"createdAt":1,"updatedAt":2}""")
+    val loaded = ThreadStore().get(id)!!
+    assertEquals(ThreadState.IDLE, loaded.state)
+    assertNull(loaded.outcome)
+  }
+
+  @Test
+  fun `a thread file that is empty is named among the not loaded`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000003"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"), "")
+    Files.writeString(dir.resolve("transcript.jsonl"), "x")
+    val store = ThreadStore()
+    assertEquals(listOf(id), store.notLoaded)
+    assertTrue(dir.resolve("thread.json").exists())
+    assertTrue(dir.resolve("transcript.jsonl").exists())
+  }
+
+  @Test
   fun `a thread folder with an unreadable thread json is skipped by list`() = withTempHome { home ->
     ThreadStore().create("/repo", "replay", null, "Good")
     val bad = home.resolve("threads").resolve("bad")

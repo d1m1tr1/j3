@@ -7,6 +7,8 @@ import j3.agents.PlanEntry
 import j3.agents.QuestionField
 import j3.agents.ToolStatus
 import j3.permissions.PermissionMode
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -33,6 +35,7 @@ enum class TurnOutcome {
 }
 
 /** One conversation with one agent about one project folder. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class J3Thread(
   val id: String,
@@ -40,7 +43,8 @@ data class J3Thread(
   val projectPath: String,
   val agentId: String,
   val modelId: String?,
-  val state: ThreadState,
+  /** IDLE when the file says a state that this version does not know. It is always written, also when it is IDLE. */
+  @EncodeDefault val state: ThreadState = ThreadState.IDLE,
   /** The agent's own id for this conversation, once it has started. */
   val sessionId: String?,
   val createdAt: Long,

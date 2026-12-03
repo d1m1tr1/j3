@@ -1,5 +1,6 @@
 package j3.threads
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import j3.J3Paths
 import j3.usage.ContinueStep
 import j3.usage.continueStep
@@ -10,6 +11,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -39,7 +42,11 @@ open class ThreadStore(
   /** Moves a thread's folder to its place in [trash], in one step. */
   private val moveFolder: (Path, Path) -> Unit = { from, to -> Files.move(from, to, StandardCopyOption.ATOMIC_MOVE) },
 ) {
-  private val json = Json { ignoreUnknownKeys = true }
+  private val json = Json {
+    ignoreUnknownKeys = true
+    // A value of an enum that this version does not know reads as the default of its field.
+    coerceInputValues = true
+  }
   private val lock = Any()
   private val transcripts = HashMap<String, LinkedHashMap<String, TranscriptItem>>()
 
@@ -913,7 +920,10 @@ open class ThreadStore(
     val thread = try {
       json.decodeFromString(J3Thread.serializer(), file.readText())
     }
-    catch (_: Exception) {
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      refused += name
+      LOG.warn("j3: the thread in the folder '$name' was not loaded: its record cannot be read", e)
       return null
     }
     if (thread.id == name && GENERATED_ID.matches(name)) return thread
@@ -945,12 +955,16 @@ open class ThreadStore(
     return folder
   }
 
-  /** Written to a temporary file and moved into place, so a crash never leaves half a thread file. */
+  /** Written to a temporary file, forced to the disk, and moved into place, so a crash never leaves half a thread file. */
   private fun write(thread: J3Thread) {
     val dir = folder(thread.id)
     Files.createDirectories(dir)
     val temp = dir.resolve("$THREAD.tmp")
-    Files.writeString(temp, json.encodeToString(J3Thread.serializer(), thread))
+    FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE).use { channel ->
+      val bytes = ByteBuffer.wrap(json.encodeToString(J3Thread.serializer(), thread).toByteArray())
+      while (bytes.hasRemaining()) channel.write(bytes)
+      channel.force(true)
+    }
     Files.move(temp, dir.resolve(THREAD), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
   }
 
