@@ -125,6 +125,45 @@ internal fun removeLanguageStrips(project: com.intellij.openapi.project.Project)
   com.intellij.ui.EditorNotifications.getInstance(project).updateAllNotifications()
 }
 
+/** The actions of [HOSTING_PLUGINS] that [removeHostingEntries] took out, by id. For a dev command. */
+@Volatile internal var hostingActionsTaken: List<String> = emptyList()
+
+/** The actions of [HOSTING_PLUGINS] that are still theirs and are not of [KEPT_HOSTING_ACTIONS]. For a dev command. */
+internal fun hostingActionsLeft(): List<String> {
+  val actions = ActionManager.getInstance() as com.intellij.openapi.actionSystem.ex.ActionManagerEx
+  return HOSTING_PLUGINS.flatMap { plugin -> actions.getPluginActions(com.intellij.openapi.extensions.PluginId.getId(plugin)).toList() }
+    .filter { it !in KEPT_HOSTING_ACTIONS }.filter { id -> actions.getActionOrStub(id).let { it != null && it !is NoAction && it !is NoGroup } }.sorted()
+}
+
+/**
+ * Takes the actions of the GitHub and GitLab plugins out of the window, but the ones that open or copy a link
+ * ([KEPT_HOSTING_ACTIONS]): each of the others can ask for an account, and so open the plugins' own sign-in, which
+ * j3 does not have (it signs in through `gh`). As [removeLanguageEntries]: an action that is never shown and does
+ * nothing stands in its place. Their pages in Settings go too. Done at every start, before the window is built.
+ */
+internal fun removeHostingEntries() {
+  val actions = ActionManager.getInstance()
+  val done = ArrayList<String>()
+  for (plugin in HOSTING_PLUGINS) {
+    for (id in (actions as com.intellij.openapi.actionSystem.ex.ActionManagerEx).getPluginActions(com.intellij.openapi.extensions.PluginId.getId(plugin)).sorted()) {
+      if (id in KEPT_HOSTING_ACTIONS) continue
+      val action = actions.getActionOrStub(id) ?: continue
+      if (action is NoAction || action is NoGroup) continue
+      actions.replaceAction(id, if (action is com.intellij.openapi.actionSystem.ActionGroup) NoGroup() else NoAction())
+      done += id
+    }
+  }
+  hostingActionsTaken = done
+  com.intellij.openapi.options.Configurable.APPLICATION_CONFIGURABLE.point
+    .unregisterExtensions({ _, adapter -> adapter.pluginDescriptor.pluginId.idString !in HOSTING_PLUGINS }, false)
+}
+
+/** Their pages of a project's settings (accounts) go from the window [project] too. */
+internal fun removeHostingPages(project: com.intellij.openapi.project.Project) {
+  com.intellij.openapi.options.Configurable.PROJECT_CONFIGURABLE.getPoint(project)
+    .unregisterExtensions({ _, adapter -> adapter.pluginDescriptor.pluginId.idString !in HOSTING_PLUGINS }, false)
+}
+
 /** The names j3 gives to actions of the platform whose own name carries the name of another product. */
 val J3_ACTION_NAMES: Map<String, String> = mapOf(
   "CallSaul" to "Repair j3",
@@ -155,6 +194,7 @@ internal fun removeForeignEntries() {
   for ((id, name) in J3_ACTION_NAMES) actions.getAction(id)?.templatePresentation?.text = name
   for ((id, description) in J3_ACTION_DESCRIPTIONS) actions.getAction(id)?.templatePresentation?.description = description
   removeLanguageEntries()
+  removeHostingEntries()
   // Also the pages and promotions of the welcome window that the language plugins bring: their documentation and tours.
   WelcomeTabFactory.WELCOME_TAB_FACTORY_EP.point.unregisterExtensions({ name, adapter -> name !in FOREIGN_WELCOME_CLASSES && adapter.pluginDescriptor.pluginId.idString !in LANGUAGE_PLUGINS }, false)
   StartPagePromoter.START_PAGE_PROMOTER_EP.point.unregisterExtensions({ name, adapter -> name !in FOREIGN_WELCOME_CLASSES && adapter.pluginDescriptor.pluginId.idString !in LANGUAGE_PLUGINS }, false)

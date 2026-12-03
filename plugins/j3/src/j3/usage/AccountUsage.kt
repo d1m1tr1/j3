@@ -208,3 +208,10 @@ suspend fun askWhileWorking(working: kotlinx.coroutines.flow.Flow<Boolean>, ever
     }
   }
 }
+
+/**
+ * Whether an ask for a working thread is still to be made when its turn has come: a thread of Codex still works,
+ * and nobody asked meanwhile. The user's own asks are not held to this.
+ */
+fun codexAutoAskDue(working: Boolean, lastAskedMs: Long?, nowMs: Long, everyMs: Long = CODEX_EVERY_MS): Boolean =
+  working && codexAskIn(lastAskedMs, nowMs, everyMs) <= 0

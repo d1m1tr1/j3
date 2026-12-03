@@ -106,6 +106,16 @@ class CodexAskTest {
   }
 
   @Test
+  fun `Codex on 93f91b40f1 - an ask for a working thread that waited its turn is made only if the interval is still over`() {
+    val now = 10_000_000L
+    assertTrue(codexAutoAskDue(working = true, lastAskedMs = null, nowMs = now))
+    assertTrue(codexAutoAskDue(working = true, lastAskedMs = now - CODEX_EVERY_MS, nowMs = now))
+    // The user's Refresh ran while this ask waited: it is not made right after it.
+    assertFalse(codexAutoAskDue(working = true, lastAskedMs = now - 1_000, nowMs = now))
+    assertFalse(codexAutoAskDue(working = false, lastAskedMs = null, nowMs = now))
+  }
+
+  @Test
   fun `while Codex is asked its panel says so, and that it did not answer only once it was asked`() {
     val both = listOf("Claude", "Codex")
     assertEquals(listOf("Reported with Claude's next turn", "Asking Codex…"), usagePanels(emptyList(), both, 1_800_000_000, java.time.ZoneOffset.UTC, asking = setOf("Codex")).map { it.note })

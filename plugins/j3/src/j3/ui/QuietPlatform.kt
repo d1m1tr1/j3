@@ -70,8 +70,91 @@ val KEPT_ENDPOINTS: Set<String> = setOf(
   "com.intellij.externalProcessAuthHelper.NativeSshExternalProcessRest",
 )
 
-fun staysRegistered(point: String, implementation: String): Boolean =
-  if (point == SERVER_POINT) implementation in KEPT_ENDPOINTS else point !in QUIET_POINTS && implementation !in QUIET_EXTENSIONS[point].orEmpty()
+private const val BINARY_POINT = "org.jetbrains.binaryRequestHandler"
+
+/**
+ * What the built-in server still takes in its binary protocol: nothing. The platform's one handler there is a
+ * JSON-RPC door that any local program can open with an id that is the same in every installation; git's helpers
+ * speak HTTP ([KEPT_ENDPOINTS]).
+ */
+val KEPT_BINARY_ENDPOINTS: Set<String> = emptySet()
+
+/**
+ * The platform's saved setting "can accept external connections" of the built-in server, by its class and its
+ * field: put back to false as the app starts. j3 has no page for it, and with the platform's own switch
+ * (`J3_SERVER_LOOPBACK_ONLY`, PLATFORM_EDITS.md) it would open nothing if it were true.
+ */
+val SERVER_EXTERNAL_SETTING: Pair<String, String> = "org.jetbrains.builtInWebServer.BuiltInServerOptions" to "builtInServerAvailableExternally"
+
+/**
+ * The GitHub and GitLab plugins, which the platform bundles. j3 signs in through the user's own `gh` only, and the
+ * plugins' sign-in in a browser comes back to an answer of the built-in server that j3 took out ([KEPT_ENDPOINTS]):
+ * nothing of them that can open a sign-in stays in the window.
+ */
+val HOSTING_PLUGINS: List<String> = listOf("org.jetbrains.plugins.github", "org.jetbrains.plugins.gitlab")
+
+/**
+ * The extension points where [HOSTING_PLUGINS] put a way in: their tool windows, their tabs of the clone dialog,
+ * their share actions, their answer to git's question for a password (which offers a sign-in), their lists of a
+ * host's repositories, and what they add to a push notice and to the branch widget.
+ */
+val HOSTING_POINTS: Set<String> = setOf(
+  "com.intellij.toolWindow", "com.intellij.openapi.vcs.ui.cloneDialog.VcsCloneDialogExtension", "com.intellij.openapi.vcs.changes.ui.shareProjectAction",
+  "Git4Idea.GitHttpAuthDataProvider", "Git4Idea.gitRepositoryHostingService", "Git4Idea.gitPushNotificationCustomizer",
+  "Git4Idea.gitCurrentBranchPresenter", "Git4Idea.gitBranchReviewPresenter",
+)
+
+/** The actions of [HOSTING_PLUGINS] that stay: they open or copy the address of a file or a commit, and ask for no account. */
+val KEPT_HOSTING_ACTIONS: Set<String> = setOf("Github.Open.In.Browser", "GitHub.Copy.Link", "GitLab.Open.In.Browser", "GitLab.Copy.Link")
+
+/** Whether an extension of the plugin [pluginId] stays on [point] ([HOSTING_POINTS], [HOSTING_PLUGINS]). */
+fun hostingStays(point: String, pluginId: String): Boolean = point !in HOSTING_POINTS || pluginId !in HOSTING_PLUGINS
+
+/** The Kotlin plugin's extension point, of a project, that says which scripts are processed, and the interface of what is put there. */
+const val KOTLIN_SCRIPT_POINT: String = "org.jetbrains.kotlin.kotlinScriptFilter"
+const val KOTLIN_SCRIPT_FILTER: String = "org.jetbrains.kotlin.idea.core.script.configurations.KotlinScriptProcessingFilter"
+
+/**
+ * j3's answer to the Kotlin plugin for every script: not processed. Processing a `.kts` file that opens resolves the
+ * libraries the script names (`@file:DependsOn`), and fetches them from the repositories it names. j3 reads a script
+ * as text; it runs and builds none.
+ */
+internal object NoScripts : java.lang.reflect.InvocationHandler {
+  override fun invoke(proxy: Any, method: java.lang.reflect.Method, args: Array<out Any?>?): Any? = when (method.name) {
+    "shouldProcessScript" -> false
+    "equals" -> proxy === args?.firstOrNull()
+    "hashCode" -> System.identityHashCode(proxy)
+    "toString" -> "j3: no script is processed"
+    else -> null
+  }
+}
+
+/** Puts [NoScripts] on the Kotlin plugin's point of [project], once; nothing without the plugin. */
+internal fun noKotlinScripts(project: Project) {
+  if (project.isDisposed || project.isDefault) return
+  val area = project.extensionArea
+  if (!area.hasExtensionPoint(KOTLIN_SCRIPT_POINT)) return
+  val point = area.getExtensionPoint<Any>(KOTLIN_SCRIPT_POINT) as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>
+  if (point.extensionList.any { java.lang.reflect.Proxy.isProxyClass(it.javaClass) && java.lang.reflect.Proxy.getInvocationHandler(it) === NoScripts }) return
+  val type = Class.forName(KOTLIN_SCRIPT_FILTER, true, point.getPluginDescriptor().pluginClassLoader)
+  point.registerExtension(java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type), NoScripts), project)
+}
+
+/** Whether [project] has j3's answer on the Kotlin plugin's point; null without the plugin. */
+internal fun kotlinScriptsOff(project: Project): Boolean? {
+  val area = project.extensionArea
+  if (!area.hasExtensionPoint(KOTLIN_SCRIPT_POINT)) return null
+  return area.getExtensionPoint<Any>(KOTLIN_SCRIPT_POINT).extensionList.any { java.lang.reflect.Proxy.isProxyClass(it.javaClass) && java.lang.reflect.Proxy.getInvocationHandler(it) === NoScripts }
+}
+
+/** What [NoNetworkAtStart] took out of [HOSTING_POINTS] in this run: `point: class`. For a dev command. */
+@Volatile internal var hostingTaken: List<String> = emptyList()
+
+fun staysRegistered(point: String, implementation: String): Boolean = when (point) {
+  SERVER_POINT -> implementation in KEPT_ENDPOINTS
+  BINARY_POINT -> implementation in KEPT_BINARY_ENDPOINTS
+  else -> point !in QUIET_POINTS && implementation !in QUIET_EXTENSIONS[point].orEmpty()
+}
 
 /** What [NoNetworkAtStart] took out in this run, by name. For a dev command. */
 @Volatile internal var quietTaken: Set<String> = emptySet()
@@ -84,7 +167,7 @@ internal class NoNetworkAtStart : com.intellij.ide.ApplicationInitializedListene
   override suspend fun execute() {
     val area = ApplicationManager.getApplication().extensionArea
     val taken = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    for (point in QUIET_EXTENSIONS.keys + QUIET_POINTS + SERVER_POINT) {
+    for (point in QUIET_EXTENSIONS.keys + QUIET_POINTS + SERVER_POINT + BINARY_POINT) {
       try {
         if (!area.hasExtensionPoint(point)) continue
         area.getExtensionPoint<Any>(point).unregisterExtensions({ name, _ -> staysRegistered(point, name).also { stays -> if (!stays) taken += name } }, false)
@@ -94,6 +177,29 @@ internal class NoNetworkAtStart : com.intellij.ide.ApplicationInitializedListene
       }
     }
     quietTaken = taken
+    // The ways in of the GitHub and GitLab plugins, by the plugin that adds them.
+    val hosting = java.util.concurrent.CopyOnWriteArrayList<String>()
+    for (point in HOSTING_POINTS) {
+      try {
+        if (!area.hasExtensionPoint(point)) continue
+        area.getExtensionPoint<Any>(point).unregisterExtensions({ name, adapter ->
+          hostingStays(point, adapter.pluginDescriptor.pluginId.idString).also { stays -> if (!stays) hosting += point.substringAfterLast('.') + ": " + name.substringAfterLast('.') }
+        }, false)
+      }
+      catch (e: Exception) {
+        LOG.warn("j3: $point was not cleared", e)
+      }
+    }
+    hostingTaken = hosting.sorted()
+    // The built-in server is for this machine: a saved "can accept external connections" is put back.
+    try {
+      val options = (ApplicationManager.getApplication() as? ComponentManagerEx)?.getServiceByClassName<Any>(SERVER_EXTERNAL_SETTING.first)
+      val field = options?.javaClass?.getField(SERVER_EXTERNAL_SETTING.second)
+      if (field != null && field.getBoolean(options)) field.setBoolean(options, false)
+    }
+    catch (e: Exception) {
+      LOG.warn("j3: the built-in server's setting for other machines was not put back", e)
+    }
   }
 }
 
@@ -185,13 +291,19 @@ internal fun jsonRemoteOff(project: Project) {
   type.getMethod("setState", flag, flag, flag).invoke(settings, catalog, false, false)
 }
 
-/** Both for [project], each on its own: one that fails does not keep the other from being done. */
+/** All three for [project], each on its own: one that fails does not keep the other from being done. */
 internal fun quietProject(project: Project) {
   try {
     jsonRemoteOff(project)
   }
   catch (e: Exception) {
     LOG.warn("j3: the JSON plugin's fetching of schemas was not turned off", e)
+  }
+  try {
+    noKotlinScripts(project)
+  }
+  catch (e: Throwable) {
+    LOG.warn("j3: the Kotlin plugin's processing of scripts was not turned off", e)
   }
   try {
     applyBackgroundFetch(project, j3.settings.J3SettingsService.getInstance().values.value.gitBackgroundFetch)
@@ -248,13 +360,23 @@ internal class BackgroundFetchFollow(scope: CoroutineScope) {
 internal fun quietNotes(project: Project): List<String> {
   val wrong = QUIET_REGISTRY.filter { (key, value) -> runCatching { com.intellij.openapi.util.registry.Registry.stringValue(key) }.getOrNull() != value }.keys
   val area = ApplicationManager.getApplication().extensionArea
-  val left = (QUIET_EXTENSIONS.keys + QUIET_POINTS + SERVER_POINT).filter { area.hasExtensionPoint(it) }.flatMap { point ->
+  val left = (QUIET_EXTENSIONS.keys + QUIET_POINTS + SERVER_POINT + BINARY_POINT).filter { area.hasExtensionPoint(it) }.flatMap { point ->
     val names = ArrayList<String>()
     // Asked without making an extension: the names only.
     (area.getExtensionPoint<Any>(point) as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>).sortedAdapters.forEach { names += it.assignableToClassName }
     names.filter { !staysRegistered(point, it) }
   }
   val missing = QUIET_EXTENSIONS.values.flatten().filter { it !in quietTaken }.map { it.substringAfterLast('.') }
+  val binary = if (!area.hasExtensionPoint(BINARY_POINT)) emptyList()
+  else (area.getExtensionPoint<Any>(BINARY_POINT) as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>).sortedAdapters.map { it.assignableToClassName.substringAfterLast('.') }
+  val hostingLeft = HOSTING_POINTS.filter { area.hasExtensionPoint(it) }.flatMap { point ->
+    (area.getExtensionPoint<Any>(point) as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>).sortedAdapters
+      .filter { !hostingStays(point, it.pluginDescriptor.pluginId.idString) }.map { it.assignableToClassName.substringAfterLast('.') }
+  }
+  val external = runCatching {
+    val options = (ApplicationManager.getApplication() as? ComponentManagerEx)?.getServiceByClassName<Any>(SERVER_EXTERNAL_SETTING.first)
+    options?.javaClass?.getField(SERVER_EXTERNAL_SETTING.second)?.getBoolean(options)
+  }.getOrNull()
   val server = if (!area.hasExtensionPoint(SERVER_POINT)) emptyList()
   else (area.getExtensionPoint<Any>(SERVER_POINT) as com.intellij.openapi.extensions.impl.ExtensionPointImpl<Any>).sortedAdapters.map { it.assignableToClassName.substringAfterLast('.') }
   val python = com.intellij.openapi.application.PathManager.getSystemDir().resolve("python_packages").resolve("packages_v3.txt")
@@ -262,6 +384,7 @@ internal fun quietNotes(project: Project): List<String> {
   val pythonWritten = runCatching { java.nio.file.Files.getLastModifiedTime(python).toMillis() >= started }.getOrDefault(false)
   return listOf(
     "registryWrong=$wrong", "taken=${quietTaken.size}", "notFound=$missing", "left=$left", "recorderPoint=${area.hasExtensionPoint("com.intellij.statistic.eventLog.eventLoggerProvider")}",
-    "pythonListWritten=$pythonWritten", "jsonRemote=${jsonRemoteOf(project)}", "gitFetch=${fetchStrategyOf(project)}", "hostDiscovery=${hostDiscoveryOf()}", "server=$server",
+    "pythonListWritten=$pythonWritten", "jsonRemote=${jsonRemoteOf(project)}", "gitFetch=${fetchStrategyOf(project)}", "hostDiscovery=${hostDiscoveryOf()}", "kotlinScriptsOff=${kotlinScriptsOff(project)}", "serverExternal=$external",
+    "hosting=[taken=${hostingTaken.size} left=$hostingLeft actions=${hostingActionsTaken.size} actionsLeft=${hostingActionsLeft()}]", "server=$server", "binary=$binary",
   )
 }

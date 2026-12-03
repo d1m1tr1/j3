@@ -76,7 +76,8 @@ j3 talks to agents through the [Agent Client Protocol](https://agentclientprotoc
 
 ## Privacy
 
-- **j3 never handles, stores or logs** API keys, passwords, tokens, account names, or machine and installation ids.
+- **j3 never asks for your API keys, passwords or tokens, and never stores or sends them itself.** Agents sign in through their own CLIs.
+- **Agents run with your environment, as they do in a terminal.** Threads are stored on your disk as written: if you or an agent put a secret into a message, it is in that thread's file.
 - **j3 sends nothing to its own servers.** It has none. Nothing goes to the makers of the platform either: usage statistics, surveys, error reports and the checks for updates are turned off. The plugin marketplace is off until you turn it on.
 - **The network:** nothing goes online by itself. j3 goes online in these places only, each after something you do:
   - It opens the links you click.

@@ -144,7 +144,7 @@ class AccountUsageService(private val scope: CoroutineScope) {
       val store = ThreadSessions.getInstance().store
       askWhileWorking(store.revision.sample(2_000).onStart { emit(0L) }.map { codexWorking(store.list()) }, CODEX_EVERY_MS, { askedAt }, System::currentTimeMillis) {
         // Asked again once it is this ask's turn: a thread that ended while another ask ran starts no program.
-        refreshCodex { codexWorking(store.list()) }
+        refreshCodex { codexAutoAskDue(codexWorking(store.list()), askedAt, System.currentTimeMillis()) }
       }
     }
   }

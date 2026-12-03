@@ -295,5 +295,7 @@ internal val NET_WATCH_FILES: Map<String, String> = linkedMapOf(
   ".github/workflows/ci.yaml" to "name: ci\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
   "src/watch/watch.py" to "import json\n\n\ndef watch():\n    return json.dumps({})\n",
   "src/watch/Watch.kt" to "package watch\n\nclass Watch(val name: String)\n",
+  // A script that names a library in a repository on a host that does not exist: whatever resolves it is seen asking.
+  "src/watch/watch.main.kts" to "@file:Repository(\"https://kts-watch.j3.invalid/maven\")\n@file:DependsOn(\"invalid.j3:kts-watch:1.0\")\n\nprintln(\"watch\")\n",
   "src/watch/Watching.java" to "package watch;\n\npublic class Watching {\n  public String name() { return \"watch\"; }\n}\n",
 )

@@ -139,4 +139,61 @@ class QuietPlatformTest {
     field.isAccessible = true
     assertEquals(false, field.get(null))
   }
+
+  @Test
+  fun `the built-in server takes no binary call, and listens on this machine only whatever a saved setting says`() {
+    // No helper of git speaks the binary protocol: the list of what stays is empty.
+    assertEquals(emptySet<String>(), KEPT_BINARY_ENDPOINTS)
+    assertFalse(staysRegistered("org.jetbrains.binaryRequestHandler", "org.jetbrains.io.jsonRpc.socket.RpcBinaryRequestHandler"))
+    assertFalse(staysRegistered("org.jetbrains.binaryRequestHandler", "any.plugin.NewBinary"))
+    descriptor("intellij.platform.builtInServer.impl.xml")?.let { assertTrue("""qualifiedName="org.jetbrains.binaryRequestHandler"""" in it) }
+    // The platform's switch (PLATFORM_EDITS.md): a listener on a port of its own is on 127.0.0.1 too.
+    assertEquals(true, Class.forName("org.jetbrains.io.SubServerKt").getField("J3_SERVER_LOOPBACK_ONLY").get(null))
+    // And the saved setting itself is put back as the app starts.
+    assertEquals("org.jetbrains.builtInWebServer.BuiltInServerOptions" to "builtInServerAvailableExternally", SERVER_EXTERNAL_SETTING)
+    runCatching { Class.forName(SERVER_EXTERNAL_SETTING.first) }.getOrNull()?.let { assertEquals(Boolean::class.javaPrimitiveType, it.getField(SERVER_EXTERNAL_SETTING.second).type) }
+  }
+
+  @Test
+  fun `the GitHub and GitLab plugins have no way in - j3 signs in through gh only`() {
+    assertEquals(listOf("org.jetbrains.plugins.github", "org.jetbrains.plugins.gitlab"), HOSTING_PLUGINS)
+    // Their windows, their tabs of the clone dialog, their sign-in for git's password question, their share actions,
+    // what they add to a push notice and to the branch widget, and their lists of repositories: each can open a sign-in.
+    assertEquals(
+      setOf(
+        "com.intellij.toolWindow", "com.intellij.openapi.vcs.ui.cloneDialog.VcsCloneDialogExtension", "com.intellij.openapi.vcs.changes.ui.shareProjectAction",
+        "Git4Idea.GitHttpAuthDataProvider", "Git4Idea.gitRepositoryHostingService", "Git4Idea.gitPushNotificationCustomizer",
+        "Git4Idea.gitCurrentBranchPresenter", "Git4Idea.gitBranchReviewPresenter",
+      ),
+      HOSTING_POINTS,
+    )
+    for (point in HOSTING_POINTS) for (plugin in HOSTING_PLUGINS) assertFalse(hostingStays(point, plugin), "$point $plugin")
+    assertTrue(hostingStays("com.intellij.toolWindow", "j3"))
+    assertTrue(hostingStays("Git4Idea.GitHttpAuthDataProvider", "Git4Idea"))
+    assertTrue(hostingStays("com.intellij.fileIconProvider", "org.jetbrains.plugins.github"))
+    // Of their actions only the ones that open or copy a link stay: they ask for no account.
+    assertEquals(setOf("Github.Open.In.Browser", "GitHub.Copy.Link", "GitLab.Open.In.Browser", "GitLab.Copy.Link"), KEPT_HOSTING_ACTIONS)
+    for (file in listOf("intellij.vcs.github.xml", "intellij.vcs.gitlab.backend.xml")) descriptor(file)?.let { text ->
+      for (id in KEPT_HOSTING_ACTIONS.filter { it.startsWith(if ("github" in file) "Git" else "GitLab") && (("github" in file) != it.startsWith("GitLab")) }) assertTrue("id=\"$id\"" in text, id)
+    }
+  }
+
+  @Test
+  fun `a Kotlin script that opens is not processed - nothing looks for the libraries it names`() {
+    assertEquals("org.jetbrains.kotlin.kotlinScriptFilter", KOTLIN_SCRIPT_POINT)
+    assertEquals("org.jetbrains.kotlin.idea.core.script.configurations.KotlinScriptProcessingFilter", KOTLIN_SCRIPT_FILTER)
+    descriptor("intellij.kotlin.base.scripting.xml")?.let { assertTrue("""qualifiedName="$KOTLIN_SCRIPT_POINT"""" in it && KOTLIN_SCRIPT_FILTER in it) }
+    // The answer j3 gives for every file, as the plugin's own interface asks it.
+    val asked = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Asked::class.java), NoScripts) as Asked
+    assertEquals(false, asked.shouldProcessScript("build.gradle.kts"))
+    assertEquals(asked, asked)
+    assertTrue(asked.toString().isNotEmpty() && asked.hashCode() == asked.hashCode())
+    // The dev command opens such a script, with a library on a host that does not exist.
+    assertTrue(j3.dev.NET_WATCH_FILES.any { (name, text) -> name.endsWith(".main.kts") && "@file:DependsOn(" in text && "kts-watch.j3.invalid" in text })
+  }
+
+  /** Stands for the plugin's interface here: one question with one argument. */
+  interface Asked {
+    fun shouldProcessScript(file: String): Boolean
+  }
 }

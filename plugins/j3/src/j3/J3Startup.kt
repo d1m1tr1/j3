@@ -13,6 +13,8 @@ internal class J3Startup : ProjectActivity {
   override suspend fun execute(project: Project) {
     // The strips the language plugins put over an editor (no JDK, no interpreter) are not made in a j3 window.
     if (j3.workspace.J3Workspace.isWorkspace(project)) j3.ui.removeLanguageStrips(project)
+    // The account pages of the GitHub and GitLab plugins are in no window: j3 signs in through gh.
+    j3.ui.removeHostingPages(project)
     if (logged.compareAndSet(false, true)) {
       LOG.info("j3 plugin loaded")
       // The login shell's PATH, asked once: agents, sign-in terminals and project commands are looked for on it.

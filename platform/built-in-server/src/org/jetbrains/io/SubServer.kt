@@ -9,6 +9,12 @@ import com.intellij.util.net.loopbackSocketAddress
 import org.jetbrains.ide.CustomPortServerManager
 import java.net.InetSocketAddress
 
+/**
+ * j3: a listener on a port of its own listens on this machine only, whatever the saved setting "can accept external
+ * connections" says. j3 has no page for that setting and serves nothing to another machine.
+ */
+const val J3_SERVER_LOOPBACK_ONLY: Boolean = true
+
 internal class SubServer(private val user: CustomPortServerManager,
                          private val server: BuiltInServer) : CustomPortServerManager.CustomPortService, Disposable {
   private var channelRegistrar: ChannelRegistrar? = null
@@ -34,7 +40,7 @@ internal class SubServer(private val user: CustomPortServerManager,
     BuiltInServer.configureChildHandler(bootstrap, channelRegistrar!!, null)
 
     try {
-      bootstrap.localAddress(if (user.isAvailableExternally) InetSocketAddress(port) else loopbackSocketAddress(port))
+      bootstrap.localAddress(if (user.isAvailableExternally && !J3_SERVER_LOOPBACK_ONLY) InetSocketAddress(port) else loopbackSocketAddress(port))
       channelRegistrar!!.setServerChannel(bootstrap.bind().syncUninterruptibly().channel(), false)
       logger<SubServer>().info("Built-in sub-server '${user.javaClass.name.substringAfterLast('.')}' started on port $port")
       return true
