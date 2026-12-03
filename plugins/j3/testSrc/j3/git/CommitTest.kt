@@ -153,6 +153,24 @@ class CommitTest {
   }
 
   @Test
+  fun `a first commit with some files selected leaves a staged file out of it and in the list`() = withTempHome { home ->
+    val repo = home.resolve("fresh")
+    Files.createDirectories(repo)
+    git(repo, "init", "-q", "-b", "main")
+    write(repo, "in.txt", "in\n")
+    write(repo, "staged.txt", "staged\n")
+    write(repo, "loose.txt", "loose\n")
+    git(repo, "add", "staged.txt")
+    val result = commitFiles(repo.toString(), CommitSelection(emptyList(), listOf("in.txt"), null), "first", amend = false, environment = settings(home))
+    assertTrue(result is CommitResult.Done, result.toString())
+    assertEquals(listOf("in.txt"), committedPaths(repo))
+    assertEquals(listOf("staged.txt"), git(repo, "diff", "--cached", "--name-only").lines())
+    val left = j3.changes.ChangesReader().readUncommitted(repo.toString())
+    assertEquals(listOf("loose.txt", "staged.txt"), left.files.map { it.path })
+    assertEquals(listOf(true, false), left.files.map { it.untracked })
+  }
+
+  @Test
   fun `a new file and a deleted file are committed`() = withTempHome { home ->
     val repo = threeDirty(home)
     git(repo, "checkout", "-q", "--", "a.txt", "b.txt", "c.txt")
