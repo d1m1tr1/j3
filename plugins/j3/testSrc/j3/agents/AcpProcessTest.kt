@@ -158,16 +158,23 @@ class AcpProcessTest {
 
   @Test
   fun `close all returns after every agent's group has ended`() = agentTest { background ->
-    val marker = "j3-test-end-" + System.nanoTime()
+    // A sleep time that no other process has: the marker is an argument of the real sleep processes only.
+    val marker = "600.${System.nanoTime() % 1_000_000_000}"
     val ending = j3.sessions.EndingAgents()
     val scopes = (1..2).map { CoroutineScope(background.coroutineContext + SupervisorJob()) }
-    fun children() = ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(marker) }.toList()
+    fun sleeps() = ProcessHandle.allProcesses().filter {
+      val info = it.info()
+      info.command().orElse("").endsWith("/sleep") && info.arguments().orElse(emptyArray()).contains(marker)
+    }.toList()
+    var children: List<ProcessHandle> = emptyList()
     try {
-      // Each agent starts a child in its own group, the way the Claude adapter runs the claude program.
-      for ((i, scope) in scopes.withIndex()) {
-        startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sh -c 'exec -a $marker-$i sleep 600' & wait"), Path.of("/tmp"), emptyMap(), { ending.note("/tmp", it.ended) }) {}
+      // Each agent starts a sleep child in its own group, the way the Claude adapter runs the claude program.
+      for (scope in scopes) {
+        startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sleep $marker & wait"), Path.of("/tmp"), emptyMap(), { ending.note("/tmp", it.ended) }) {}
       }
-      withTimeout(5_000) { while (children().size < 2) delay(20) }
+      withTimeout(5_000) { while (sleeps().size < 2) delay(20) }
+      children = sleeps()
+      assertEquals(2, children.size, "one sleep child per agent")
       // What closing every session does: the scopes of the agents end, and the stops begin on threads of their own.
       scopes.forEach { it.cancel() }
       val limit = j3.agents.acp.STOP_LIMIT_MS
@@ -175,12 +182,14 @@ class AcpProcessTest {
       val all = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.sessions.awaitAllEnds(ending.endsIn { true }, limit) }
       val tookMs = (System.nanoTime() - began) / 1_000_000
       assertEquals(true, all, "every agent ended in time")
-      assertEquals(emptyList<Long>(), children().map { it.pid() }, "no child of an agent runs after the wait")
+      assertEquals(listOf(false, false), children.map { it.isAlive }, "no child of an agent runs after the wait")
       assertEquals(true, tookMs <= limit, "the wait stays within the limit: $tookMs ms")
     }
     finally {
       scopes.forEach { it.cancel() }
-      children().forEach { it.destroyForcibly() }
+      val left = (children + sleeps()).distinctBy { it.pid() }
+      left.forEach { it.destroyForcibly() }
+      for (child in left) try { child.onExit().get(5, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
     }
   }
 
