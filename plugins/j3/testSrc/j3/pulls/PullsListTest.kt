@@ -168,4 +168,15 @@ class PullsListTest {
     // And now it was asked: a third ask within a minute does not.
     assertNull(pullsClaim(asked, "/p", now + 2_000, { wanted }) { slug })
   }
+
+  @Test
+  fun `a project without a repository is not counted as asked`() {
+    val asked = HashMap<String, Long>()
+    // No slug: the service runs no gh, so nothing is noted.
+    assertNull(pullsClaim(asked, "/p", now, { true }) { null }?.slug)
+    assertTrue(asked.isEmpty())
+    // The repository is there within a minute: gh is asked.
+    assertEquals(slug, pullsClaim(asked, "/p", now + 1_000, { true }) { slug }?.slug)
+    assertEquals(now + 1_000, asked["/p"])
+  }
 }

@@ -124,14 +124,14 @@ class PullsClaim(val slug: String?)
 /**
  * Decides whether `gh` is asked for the project [folder] at [at]. Not when the window left it or hid ([stillWanted],
  * checked before and after [slugOf], which runs git) or when it was asked less than a minute ago in [asked]. The ask is
- * noted in [asked] only when the read goes on: a read that was dropped does not block `gh` for a minute.
+ * noted in [asked] only when `gh` is about to run: a read that was dropped, or a project without a repository, does not block `gh` for a minute.
  */
 fun pullsClaim(asked: MutableMap<String, Long>, folder: String, at: Long, stillWanted: () -> Boolean, slugOf: () -> String?): PullsClaim? {
   if (!stillWanted() || !pullsDue(asked[folder], at)) return null
   val slug = slugOf()
   // Asked again after git: the window may have been hidden or left while git waited.
   if (!stillWanted()) return null
-  asked[folder] = at
+  if (slug != null) asked[folder] = at
   return PullsClaim(slug)
 }
 
