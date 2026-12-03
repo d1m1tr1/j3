@@ -36,6 +36,8 @@ class QuietPlatformTest {
     assertFalse(staysRegistered("com.intellij.backgroundPostStartupActivity", "com.jetbrains.python.packaging.management.PythonPackagesUpdater"))
     assertFalse(staysRegistered("com.intellij.backgroundPostStartupActivity", "com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkUpdaterStartup"))
     assertFalse(staysRegistered("com.intellij.postStartupActivity", "com.intellij.jarRepository.RepositoryLibrarySynchronizer"))
+    // The GitHub plugin's question to the server of each saved Enterprise account, as a project opens.
+    assertFalse(staysRegistered("com.intellij.backgroundPostStartupActivity", "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer"))
     // The built-in server's upload of the logs, and its install of a plugin from a web page.
     assertFalse(staysRegistered("com.intellij.httpRequestHandler", "org.jetbrains.ide.UploadLogsService"))
     assertFalse(staysRegistered("com.intellij.httpRequestHandler", "org.jetbrains.ide.InstallPluginService"))
@@ -58,6 +60,7 @@ class QuietPlatformTest {
       "com.jetbrains.python.packaging.management.PythonPackagesUpdater" to "intellij.python.community.impl.xml",
       "com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkUpdaterStartup" to "intellij.platform.lang.impl.backend.xml",
       "com.intellij.jarRepository.RepositoryLibrarySynchronizer" to "META-INF/JavaPlugin.xml",
+      "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer" to "intellij.vcs.github.xml",
       "org.jetbrains.ide.UploadLogsService" to "intellij.platform.builtInServer.impl.xml",
       "org.jetbrains.ide.InstallPluginService" to "intellij.platform.builtInServer.impl.xml",
     )

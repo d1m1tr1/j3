@@ -42,7 +42,10 @@ class AgentStates(
   private val lock = Any()
 
   /** One question that runs: what it is about, and whether it is a handshake. Each question is another object, also for the same agent. */
-  private class Asking(val definition: AgentDefinition, val handshake: Boolean)
+  private class Asking(val definition: AgentDefinition, val handshake: Boolean, /** How often the agent had been set up with another program when this began ([times]). */ val time: Int)
+
+  /** By agent, how often it was asked anew with another program: a handshake that began before the last time says nothing of the program of now. */
+  private val times = HashMap<String, Int>()
 
   /** What a handshake found out of each agent in this run, with the agent as it was set up then: a later look keeps it while the program is there. */
   private val shaken = HashMap<String, Pair<AgentDefinition, AgentState>>()
@@ -63,8 +66,6 @@ class AgentStates(
     _clis.update { known -> known.filterKeys { it in ids } }
     for (definition in now) {
       if (only != null && definition.id != only) continue
-      // Asked anew without a handshake: what it is asked with has changed, and what a handshake said of the other program is not of this one.
-      if (anew && !handshake) synchronized(lock) { forget(definition.id) }
       start(definition, anew, unasked, handshake)
     }
   }
@@ -76,6 +77,9 @@ class AgentStates(
     synchronized(lock) {
       // Asked under the lock: two pickers that open at once ask an agent once.
       if (unasked && definition.id in _checks.value) return
+      // Asked anew without a handshake: what it is asked with has changed, and what a handshake said of the other
+      // program is not of this one. Under the same lock as the start: a handshake that ends now is of the time before.
+      if (anew && !handshake) forget(definition.id)
       // One question per agent at a time. One that runs for an agent as it was set up before is followed by a new one when it ends.
       val runs = running[definition.id]
       if (runs != null) {
@@ -83,7 +87,7 @@ class AgentStates(
         if (anew || (handshake && !runs.handshake)) again[definition.id] = handshake || again[definition.id] == true
         return
       }
-      val asking = Asking(definition, handshake)
+      val asking = Asking(definition, handshake, times[definition.id] ?: 0)
       running[definition.id] = asking
       _checks.update { it + (definition.id to AgentCheck.Checking) }
       // The marker is taken back by the question it belongs to and by no other, also when the question never ran.
@@ -129,7 +133,7 @@ class AgentStates(
         anew != null -> current
         // The same agent as it was asked about.
         current === definition -> {
-          if (asking.handshake) shaken[definition.id] = definition to state
+          if (asking.handshake && asking.time == (times[definition.id] ?: 0)) shaken[definition.id] = definition to state
           // A look that finds the program as a handshake of this run left it says nothing newer of its sign-in: what the handshake found out stays.
           val kept = shaken[definition.id]?.takeIf { (of, _) -> !asking.handshake && of === definition && state == LOOKED_FOUND }?.second
           if (!asking.handshake && kept == null) shaken.remove(definition.id)
@@ -146,6 +150,7 @@ class AgentStates(
   /** Forgets what a handshake found out of the agent [id]: it is set up with another program now. Under [lock]. */
   private fun forget(id: String) {
     shaken.remove(id)
+    times[id] = (times[id] ?: 0) + 1
   }
 }
 

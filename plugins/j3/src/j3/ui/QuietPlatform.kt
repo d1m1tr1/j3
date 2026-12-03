@@ -42,6 +42,8 @@ val QUIET_EXTENSIONS: Map<String, Set<String>> = mapOf(
   "com.intellij.backgroundPostStartupActivity" to setOf(
     "com.jetbrains.python.packaging.management.PythonPackagesUpdater",
     "com.intellij.openapi.projectRoots.impl.jdkDownloader.JdkUpdaterStartup",
+    // Asks the server of each GitHub Enterprise account the platform has saved what version it is, as a project opens.
+    "org.jetbrains.plugins.github.pullrequest.GHServerVersionsCollector\$Initializer",
   ),
   "com.intellij.postStartupActivity" to setOf("com.intellij.jarRepository.RepositoryLibrarySynchronizer"),
   "com.intellij.httpRequestHandler" to setOf("org.jetbrains.ide.UploadLogsService", "org.jetbrains.ide.InstallPluginService"),

@@ -77,6 +77,35 @@ class CodexAskTest {
     job.cancel()
   }
   @Test
+  fun `Codex on 2de392d0b3 - an ask of the user's moves the next ask of a working thread, and an ask that did nothing is not made again at once`() = runTest {
+    val working = MutableStateFlow(true)
+    var last: Long? = null
+    val asks = ArrayList<Long>()
+    val job = launch {
+      askWhileWorking(working, CODEX_EVERY_MS, { last }, { testScheduler.currentTime }) {
+        last = testScheduler.currentTime
+        asks += testScheduler.currentTime
+      }
+    }
+    runCurrent()
+    assertEquals(listOf(0L), asks)
+    // The popup asks at minute four: the thread's next ask is at minute nine, not at minute five.
+    advanceTimeBy(4 * 60_000L)
+    last = testScheduler.currentTime
+    advanceTimeBy(4 * 60_000L)
+    assertEquals(listOf(0L), asks)
+    advanceTimeBy(60_000L + 1)
+    assertEquals(listOf(0L, 540_000L), asks)
+    job.cancel()
+    // An ask that was passed over, and so noted no time, is tried again after the interval, not in a loop.
+    var tried = 0
+    val idle = launch { askWhileWorking(working, CODEX_EVERY_MS, { null }, { testScheduler.currentTime }) { tried++ } }
+    advanceTimeBy(2 * CODEX_EVERY_MS + 1)
+    assertEquals(3, tried)
+    idle.cancel()
+  }
+
+  @Test
   fun `while Codex is asked its panel says so, and that it did not answer only once it was asked`() {
     val both = listOf("Claude", "Codex")
     assertEquals(listOf("Reported with Claude's next turn", "Asking Codex…"), usagePanels(emptyList(), both, 1_800_000_000, java.time.ZoneOffset.UTC, asking = setOf("Codex")).map { it.note })

@@ -188,16 +188,23 @@ fun codexAskIn(lastAskedMs: Long?, nowMs: Long, everyMs: Long = CODEX_EVERY_MS):
   if (lastAskedMs == null) 0 else (lastAskedMs + everyMs - nowMs).coerceIn(0, everyMs)
 
 /**
- * Calls [ask] while [working] says a thread of Codex works: first when [everyMs] have passed since Codex was last
- * asked ([lastAsked], by whoever asked), then every [everyMs]. Nothing is asked while none works, however long.
+ * Calls [ask] while [working] says a thread of Codex works: each time [everyMs] have passed since Codex was last
+ * asked ([lastAsked], by whoever asked: an ask of the user's counts). Nothing is asked while none works, however long.
  * It never returns by itself.
  */
 suspend fun askWhileWorking(working: kotlinx.coroutines.flow.Flow<Boolean>, everyMs: Long, lastAsked: () -> Long?, now: () -> Long, ask: suspend () -> Unit) {
   working.distinctUntilChanged().collectLatest { works ->
     if (!works) return@collectLatest
     while (true) {
-      kotlinx.coroutines.delay(codexAskIn(lastAsked(), now(), everyMs))
+      // Asked of the clock again after each wait: an ask of the user's meanwhile moves this one.
+      val wait = codexAskIn(lastAsked(), now(), everyMs)
+      if (wait > 0) {
+        kotlinx.coroutines.delay(wait)
+        continue
+      }
       ask()
+      // An ask that was passed over noted no time: it is not made again at once.
+      if (codexAskIn(lastAsked(), now(), everyMs) <= 0) kotlinx.coroutines.delay(everyMs)
     }
   }
 }

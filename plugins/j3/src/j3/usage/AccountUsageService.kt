@@ -143,8 +143,8 @@ class AccountUsageService(private val scope: CoroutineScope) {
     scope.launch(Dispatchers.IO) {
       val store = ThreadSessions.getInstance().store
       askWhileWorking(store.revision.sample(2_000).onStart { emit(0L) }.map { codexWorking(store.list()) }, CODEX_EVERY_MS, { askedAt }, System::currentTimeMillis) {
-        // An answer that is on its way when the thread ends is still taken.
-        withContext(kotlinx.coroutines.NonCancellable) { refreshCodex() }
+        // Asked again once it is this ask's turn: a thread that ended while another ask ran starts no program.
+        refreshCodex { codexWorking(store.list()) }
       }
     }
   }
@@ -152,13 +152,20 @@ class AccountUsageService(private val scope: CoroutineScope) {
   /** When Codex was last asked, by the user or for a working thread; null for never in this run. */
   @Volatile private var askedAt: Long? = null
 
-  /** Asks Codex again now. Codex not installed is a read that gave nothing: numbers read earlier are let go like after any failed read. */
-  suspend fun refreshCodex() {
+  /**
+   * Asks Codex again now, when [wanted] still says so once it is this ask's turn. Codex not installed is a read that
+   * gave nothing: numbers read earlier are let go like after any failed read. Waiting for its turn can be cancelled;
+   * an ask that has started is finished and its answer taken, whoever stopped waiting for it.
+   */
+  suspend fun refreshCodex(wanted: () -> Boolean = { true }) {
     reading.withLock {
-      askedAt = System.currentTimeMillis()
-      val limits = withContext(Dispatchers.IO) { readCodexLimits(j3.agents.agentEnv()) }
-      if (limits == null && codex != null) LOG.info("j3 usage: Codex gave no limits")
-      codex = afterCodexRead(codex, limits, System.currentTimeMillis() / 1000)
+      if (!wanted()) return
+      withContext(kotlinx.coroutines.NonCancellable) {
+        askedAt = System.currentTimeMillis()
+        val limits = withContext(Dispatchers.IO) { readCodexLimits(j3.agents.agentEnv()) }
+        if (limits == null && codex != null) LOG.info("j3 usage: Codex gave no limits")
+        codex = afterCodexRead(codex, limits, System.currentTimeMillis() / 1000)
+      }
     }
     publish()
   }
