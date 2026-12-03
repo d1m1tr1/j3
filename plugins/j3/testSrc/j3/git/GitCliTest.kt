@@ -246,6 +246,47 @@ class GitCliTest {
   }
 
   @Test
+  fun `a caller interrupted at any wait for the readers leaves no reader thread`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val cases = listOf(
+      // The time limit: the wait for the output reader after the stop.
+      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started; sleep 30", 1L, 1_500L),
+      // The command ended: the wait for the output reader.
+      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started", 30L, 700L),
+      // The command ended and its output is read: the wait for the error reader.
+      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER >/dev/null &)", 30L, 700L),
+    )
+    for ((template, limit, interruptAfter) in cases) {
+      val marker = "j3-d9-${System.nanoTime()}"
+      var failure: Throwable? = null
+      val caller = Thread {
+        try {
+          runProcess(dir.toString(), listOf("/bin/sh", "-c", template.replace("MARKER", marker)), timeoutSeconds = limit, readerWaitMs = 20_000, firstLookMs = 60_000)
+        }
+        catch (e: Throwable) {
+          failure = e
+        }
+      }
+      try {
+        caller.start()
+        Thread.sleep(interruptAfter)
+        caller.interrupt()
+        caller.join(10_000)
+        assertFalse(caller.isAlive, template)
+        assertTrue(failure is InterruptedException, "$template: $failure")
+        val until = System.currentTimeMillis() + 3_000
+        fun readers() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name in setOf("j3-git-errors", "j3-git-output") }
+        while (readers().isNotEmpty() && System.currentTimeMillis() < until) Thread.sleep(50)
+        assertEquals(emptyList<String>(), readers().map { it.name }, template)
+      }
+      finally {
+        caller.interrupt()
+        ProcessHandle.allProcesses().filter { handle -> handle.info().arguments().map { marker in it }.orElse(false) }.forEach { it.destroyForcibly() }
+      }
+    }
+  }
+
+  @Test
   fun `a listing of the processes that hangs does not hold up the stopping of a command`() {
     val dir = Files.createTempDirectory("j3-git")
     val process = ProcessBuilder("/bin/sh", "-c", "exec sleep 30").directory(dir.toFile()).start()

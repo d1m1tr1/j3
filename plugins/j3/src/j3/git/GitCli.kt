@@ -680,36 +680,44 @@ internal fun runProcess(
       closePipes()
       throw e
     }
-    if (!finished) {
+    // Every wait below may be interrupted: the command is then stopped and the pipes are closed before the interruption goes on.
+    try {
+      if (!finished) {
+        stop()
+        reader.join(2_000)
+        closePipes()
+        return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
+      }
+      reader.join(readerWaitMs)
+      if (overflow.get()) {
+        killAndWait(family)
+        closePipes()
+        if (cutAtLimit) return GitRun(false, kept.toByteArray().let { it.copyOf(utf8Prefix(it, it.size)) }, "", null, cut = true)
+        return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
+      }
+      // The command is over and the end of its output did not come: something it started holds the output open. What
+      // was read may be a part of the answer, and a part is never given out as an answer. The command is its parent
+      // no more: only what the command was seen to start while it ran is stopped. A process that was not seen then
+      // cannot be told from a process of another program, and is left alone.
+      if (reader.isAlive) {
+        killAndWait(family)
+        closePipes()
+        return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end. $LEFT_BEHIND")
+      }
+      val stdout = kept.toByteArray()
+      errorReader.join(readerWaitMs)
+      // Something that the command started holds its errors open: they are not known, and neither is how it ended.
+      val unheard = errorReader.isAlive
+      if (unheard) closePipes()
+      val errors = if (unheard) "" else keptErrors.toString(Charsets.UTF_8).trim()
+      if ((grouped || limited) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
+      return GitRun(process.exitValue() == 0, stdout, errors, if (unheard) null else process.exitValue())
+    }
+    catch (e: InterruptedException) {
       stop()
-      reader.join(2_000)
       closePipes()
-      return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
+      throw e
     }
-    reader.join(readerWaitMs)
-    if (overflow.get()) {
-      killAndWait(family)
-      closePipes()
-      if (cutAtLimit) return GitRun(false, kept.toByteArray().let { it.copyOf(utf8Prefix(it, it.size)) }, "", null, cut = true)
-      return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
-    }
-    // The command is over and the end of its output did not come: something it started holds the output open. What
-    // was read may be a part of the answer, and a part is never given out as an answer. The command is its parent
-    // no more: only what the command was seen to start while it ran is stopped. A process that was not seen then
-    // cannot be told from a process of another program, and is left alone.
-    if (reader.isAlive) {
-      killAndWait(family)
-      closePipes()
-      return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end. $LEFT_BEHIND")
-    }
-    val stdout = kept.toByteArray()
-    errorReader.join(readerWaitMs)
-    // Something that the command started holds its errors open: they are not known, and neither is how it ended.
-    val unheard = errorReader.isAlive
-    if (unheard) closePipes()
-    val errors = if (unheard) "" else keptErrors.toString(Charsets.UTF_8).trim()
-    if ((grouped || limited) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
-    return GitRun(process.exitValue() == 0, stdout, errors, if (unheard) null else process.exitValue())
   }
 }
 
