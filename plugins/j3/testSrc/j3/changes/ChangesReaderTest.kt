@@ -590,11 +590,28 @@ class ChangesReaderTest {
   }
 
   @Test
-  fun `the uncommitted scope of a repository with no commit, or of a folder that is none, is a stated problem`() = withTempHome { home ->
+  fun `a repository with no commit lists its files as added`() = withTempHome { home ->
     val empty = Files.createDirectories(home.toRealPath().resolve("empty"))
     git(empty, "init", "-q", "-b", "main")
-    Files.writeString(empty.resolve("a.txt"), "a\n")
-    assertEquals("This repository has no commit yet, so there is nothing to compare with.", reader.readUncommitted(empty.toString()).problem)
+    Files.writeString(empty.resolve("staged.txt"), "a\nb\n")
+    git(empty, "add", "staged.txt")
+    Files.writeString(empty.resolve("loose.txt"), "c\n")
+    val changes = reader.readUncommitted(empty.toString())
+    assertNull(changes.problem)
+    assertEquals(listOf("loose.txt ADDED +1 -0", "staged.txt ADDED +2 -0"), counts(changes))
+    assertEquals(listOf(true, false), changes.files.map { it.untracked })
+    // The first commit is made through the commit of the panel.
+    val config = home.resolve("gitconfig")
+    Files.writeString(config, "[user]\n\tname = Test Person\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n")
+    val environment = mapOf("GIT_CONFIG_GLOBAL" to config.toString(), "GIT_CONFIG_NOSYSTEM" to "1")
+    val selection = j3.git.CommitSelection(listOf("staged.txt"), listOf("loose.txt"), null)
+    val made = j3.git.commitFiles(empty.toString(), selection, "first", amend = false, environment = environment)
+    assertTrue(made is j3.git.CommitResult.Done, made.toString())
+    assertEquals(ThreadChanges(emptyList(), null, base = git(empty, "rev-parse", "HEAD")), reader.readUncommitted(empty.toString()))
+  }
+
+  @Test
+  fun `the uncommitted scope of a folder that is no repository is a stated problem`() = withTempHome { home ->
     val plain = Files.createDirectories(home.toRealPath().resolve("plain"))
     assertEquals("$plain is not a git repository.", reader.readUncommitted(plain.toString()).problem)
   }

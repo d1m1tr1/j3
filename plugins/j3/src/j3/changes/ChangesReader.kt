@@ -140,13 +140,18 @@ class ChangesReader(
 
   /**
    * What is not committed: the last commit to the working tree, with the files git does not track yet. The answer's
-   * [ThreadChanges.base] is that commit.
+   * [ThreadChanges.base] is that commit. A repository with no commit has every file as added, and no base.
    */
   fun readUncommitted(workDir: String, showJunk: Boolean = false): ThreadChanges = gitTurn(workDir) { turn ->
     try {
       if (!turn.isRepository) return@gitTurn ThreadChanges(emptyList(), "$workDir is not a git repository.")
       val head = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", turn = turn)
-      if (!head.ok) return@gitTurn ThreadChanges(emptyList(), "This repository has no commit yet, so there is nothing to compare with.")
+      if (!head.ok) {
+        // No commit yet: every file is new, so the empty tree is what they are compared with.
+        val empty = showGit(workDir, "hash-object", "-t", "tree", "--stdin", stdin = ByteArray(0), turn = turn).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+                    ?: return@gitTurn ThreadChanges(emptyList(), "git could not tell the empty tree of this repository, so its files cannot be listed.")
+        return@gitTurn readNow(turn, empty, showJunk = showJunk, baseIsTree = true).copy(base = null)
+      }
       readNow(turn, head.output, showJunk = showJunk)
     }
     catch (_: GitUnavailable) {
@@ -279,7 +284,7 @@ class ChangesReader(
     }
   }
 
-  private fun readNow(turn: GitTurn, baseCommit: String?, snapshot: Boolean = false, showJunk: Boolean = false): ThreadChanges {
+  private fun readNow(turn: GitTurn, baseCommit: String?, snapshot: Boolean = false, showJunk: Boolean = false, baseIsTree: Boolean = false): ThreadChanges {
     val workDir = turn.folder
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
@@ -288,7 +293,7 @@ class ChangesReader(
       if (baseCommit == null) return problem("This thread has no starting point recorded, so its changes cannot be listed.")
       // A commit id and nothing else: this value goes onto git's command line.
       if (!COMMIT_ID.matches(baseCommit)) return problem("This thread's starting point is not a commit id, so its changes cannot be listed.")
-      if (!showGit(workDir, "cat-file", "-e", "$baseCommit^{commit}", turn = turn).ok) {
+      if (!showGit(workDir, "cat-file", "-e", "$baseCommit^{${if (baseIsTree) "tree" else "commit"}}", turn = turn).ok) {
         return problem(if (snapshot) SNAPSHOT_GONE else "The commit this thread started from (${baseCommit.take(8)}) is no longer in the repository.")
       }
       // A git command that fails must not look like "nothing changed".
