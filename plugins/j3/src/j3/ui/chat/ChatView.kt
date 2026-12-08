@@ -1,6 +1,17 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
@@ -103,6 +114,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       stopSubmodules = { j3.repos.RepoService.getInstance().inits.stop(threadId) },
       openDocument = { path, lookedIn, source, gone -> project.service<j3.ui.panel.ThreadPanelController>().openDocument(threadId, path, lookedIn, source, gone) },
       showChanges = { project.service<j3.ui.panel.ThreadPanelController>().showChangesWindow() },
+      showChangesScope = { scope -> project.service<j3.ui.panel.ThreadPanelController>().showChangesScope(threadId, scope) },
       showDocumentsInChanges = { turn, paths -> project.service<j3.ui.panel.ThreadPanelController>().showDocumentsInChanges(threadId, turn, paths) },
       // The first steps of a project just added: each fills the prompt or opens a window, none starts an agent.
       firstSteps = FirstStepsActions(
@@ -261,6 +273,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         is ChatBlock.Single -> block.item.key == itemKey
         is ChatBlock.Activity -> block.steps.any { it.key == itemKey }
         is ChatBlock.Documents -> false
+        is ChatBlock.Files -> false
         is ChatBlock.PlanSteps -> false
       }
     }
@@ -362,8 +375,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
               is ChatBlock.Single -> block.item.key == currentKey
               is ChatBlock.Activity -> block.steps.any { it.key == currentKey }
               is ChatBlock.Documents -> false
+              is ChatBlock.Files -> false
               is ChatBlock.PlanSteps -> false
-        is ChatBlock.PlanSteps -> false
             }
             val mark = if (found) Modifier.border(1.dp, JewelTheme.globalColors.outlines.focused, RoundedCornerShape(8.dp)).padding(6.dp) else Modifier
             Box(mark) {
@@ -378,6 +391,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                   }
                 }
                 is ChatBlock.Documents -> DocumentsCardView(block, state.workDir, tab)
+                is ChatBlock.Files -> FilesRow(block.turn) { tab.showChangesScope(turnFilesScope(block.last)) }
                 is ChatBlock.PlanSteps -> PlanShell(planChip(null), null) { MarkdownMessage(planStepsMarkdown(block.steps)) }
               }
             }
@@ -1092,3 +1106,60 @@ internal fun DocumentsCard(card: j3.threads.DocumentCard, turn: Int, workDir: St
 
 /** What the box of a tab is given where it is drawn: in the [form], or under the conversation. */
 private class BoxArgs(val state: ChatState, val form: Boolean, val approvalSeenSince: () -> Long? = { null }, val startAfterClone: (Boolean) -> Unit = {})
+
+/**
+ * The row at the end of a turn that edited files, as its board draws it: a line of 1 dp with corners of 10, 12 by 9
+ * around, 14 sp. It reads `[file] 3 files changed   +11 −2   Review`. The whole row is one button: the Tab key
+ * reaches it, Enter or Space presses it, and a screen reader says [turnFilesSpoken]. A press runs [onReview].
+ */
+@Composable
+internal fun FilesRow(turn: TurnFiles, onReview: () -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val focused by source.collectIsFocusedAsState()
+  val hovered by source.collectIsHoveredAsState()
+  val focus = remember { FocusRequester() }
+  val keys = remember { CopyKeys() }
+  val press by androidx.compose.runtime.rememberUpdatedState(onReview)
+  val shape = RoundedCornerShape(10.dp)
+  val ink = JewelTheme.globalColors.text.normal
+  val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
+  val ring = JewelTheme.globalColors.outlines.focused
+  DisableSelection {
+    Row(
+      Modifier.fillMaxWidth()
+        .then(if (hovered) Modifier.background(line.copy(alpha = 0.25f), shape) else Modifier)
+        .border(if (focused) 2.dp else 1.dp, if (focused) ring else line, shape)
+        .pointerHoverIcon(PointerIcon.Hand)
+        .hoverable(source)
+        .semantics(mergeDescendants = true) {
+          role = Role.Button
+          contentDescription = turnFilesSpoken(turn)
+          onClick { press(); true }
+        }
+        .onKeyEvent { event ->
+          val key = copyKeyName(event.key)
+          if (keys.key(event.type == KeyEventType.KeyDown, key)) press()
+          key != null
+        }
+        .focusRequester(focus)
+        .onFocusChanged { if (!it.isFocused) keys.letGo() }
+        .focusable(interactionSource = source)
+        .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); press() }) }
+        .padding(horizontal = 12.dp, vertical = 9.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+      androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
+        val u = size.width / 14f
+        val page = androidx.compose.ui.graphics.Path().apply {
+          moveTo(3f * u, 1.5f * u); lineTo(8.5f * u, 1.5f * u); lineTo(11.5f * u, 4.5f * u); lineTo(11.5f * u, 12.5f * u); lineTo(3f * u, 12.5f * u); close()
+        }
+        drawPath(page, ink, style = androidx.compose.ui.graphics.drawscope.Stroke(1.2f * u, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+      }
+      Text(turnFilesText(turn.files), color = ink, fontSize = 14.sp, maxLines = 1, softWrap = false)
+      Spacer(Modifier.weight(1f))
+      turn.added.takeIf { it > 0 }?.let { Text("+$it", color = j3.ui.shadeColor(j3.ui.J3Palette.green), fontSize = 14.sp, maxLines = 1, softWrap = false) }
+      turn.removed.takeIf { it > 0 }?.let { Text("−$it", color = j3.ui.shadeColor(j3.ui.J3Palette.red), fontSize = 14.sp, maxLines = 1, softWrap = false) }
+      Text("Review", color = j3.ui.shadeColor(j3.ui.J3Palette.link), fontSize = 14.sp, maxLines = 1, softWrap = false)
+    }
+  }
+}

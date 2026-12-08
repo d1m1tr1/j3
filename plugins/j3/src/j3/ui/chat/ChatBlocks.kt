@@ -30,11 +30,57 @@ sealed interface ChatBlock {
     val continued: Boolean = false,
   ) : ChatBlock
 
+  /**
+   * The row at the end of a finished turn that edited files: [turn] says how many, and [last] is whether it is the
+   * thread's last turn, which decides the scope of Changes that the row opens: see [turnFilesScope].
+   */
+  data class Files(override val key: String, val turn: TurnFiles, val last: Boolean) : ChatBlock
+
   /** The Markdown files the turn [turn] wrote, at the end of that turn: see [j3.threads.documentCard]. */
   data class Documents(val turn: Int, val card: j3.threads.DocumentCard) : ChatBlock {
     override val key: String get() = "documents:$turn"
   }
 }
+
+/** What a turn changed: the [files] it edited, and the lines it [added] and [removed] in them. */
+data class TurnFiles(val files: Int, val added: Int, val removed: Int)
+
+private val turnLineCounts = LineCounts()
+
+/** The files that the finished turn [activity] edited, counted once each, and the sum of the lines its edit steps say. Null while the turn runs, and when it edited nothing. */
+fun turnFiles(activity: ChatBlock.Activity): TurnFiles? = turnFiles(listOf(activity))
+
+/** As [turnFiles], for all the work of one turn: it can have more than one activity. */
+fun turnFiles(activities: List<ChatBlock.Activity>): TurnFiles? {
+  if (activities.isEmpty() || activities.any { it.running }) return null
+  val paths = HashSet<String>()
+  var added = 0
+  var removed = 0
+  for (activity in activities) {
+    val answered = activity.steps.filterIsInstance<TranscriptItem.Permission>().filter { it.resolved }.associateBy { it.toolCallKey }
+    for (tool in activity.steps.filterIsInstance<TranscriptItem.ToolCall>()) {
+      if (tool.kind != "edit" && tool.kind != "delete" && tool.kind != "move") continue
+      if (j3.threads.callEnd(tool, answered[tool.key]) != j3.threads.CallEnd.DONE) continue
+      val edited = tool.paths.ifEmpty { listOfNotNull(tool.diff?.path) }
+      if (edited.isEmpty()) continue
+      paths += edited
+      val lines = tool.diff?.let { diff -> synchronized(turnLineCounts) { turnLineCounts.of(diff) } }
+      added += lines?.first ?: 0
+      removed += lines?.second ?: 0
+    }
+  }
+  return if (paths.isEmpty()) null else TurnFiles(paths.size, added, removed)
+}
+
+/** `1 file changed`, `3 files changed`. */
+fun turnFilesText(files: Int): String = if (files == 1) "1 file changed" else "$files files changed"
+
+/** The scope of Changes that the row of a turn opens: `This turn` for the thread's [last] turn, else `Since start`. */
+fun turnFilesScope(last: Boolean): j3.ui.right.ChangeScope = if (last) j3.ui.right.ChangeScope.THIS_TURN else j3.ui.right.ChangeScope.SINCE_START
+
+/** What a screen reader says for the row: `3 files changed, 11 added, 2 removed, Review`. A count of no line is left out. */
+fun turnFilesSpoken(turn: TurnFiles): String =
+  listOfNotNull(turnFilesText(turn.files), "${turn.added} added".takeIf { turn.added > 0 }, "${turn.removed} removed".takeIf { turn.removed > 0 }, "Review").joinToString(", ")
 
 /** Time on a running clock: `0:24`, `12:05`, `1:02:03`. */
 fun clock(seconds: Long): String {
@@ -141,13 +187,20 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   var turnHasWork = false
   // The documents each turn wrote, by its number.
   val written = j3.threads.documentsOf(items).groupBy { it.turn }
+  val lastTurn = turnOf(items)
+  // The activities of the turn being read.
+  val turnWork = ArrayList<ChatBlock.Activity>()
   fun closeTurn() {
+    if (turn > 0) turnFiles(turnWork)?.let { blocks += ChatBlock.Files("files:$turn", it, last = turn == lastTurn) }
+    turnWork.clear()
     if (turn > 0) written[turn]?.let { j3.threads.documentCard(it) }?.let { blocks += ChatBlock.Documents(turn, it) }
   }
   fun closeRun() {
     if (run.isNotEmpty()) {
       // Work before the first message, as a transcript that was handed over can have it, has the number 0: it is no turn's.
-      blocks += ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn, continued = turnHasWork)
+      val activity = ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn, continued = turnHasWork)
+      blocks += activity
+      if (turn > 0) turnWork += activity
       turnHasWork = true
       turnSeconds = null
       run.clear()

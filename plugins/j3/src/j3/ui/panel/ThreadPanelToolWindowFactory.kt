@@ -620,6 +620,12 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** Brings the Changes window up. */
   fun showChangesWindow() = showToolWindow(J3Window.CHANGES.id)
 
+  /** Brings the Changes window up with [scope] picked for the thread [threadId], and no file or notice from before. */
+  fun showChangesScope(threadId: String, scope: j3.ui.right.ChangeScope) {
+    right.choose(threadId) { it.copy(scope = scope, selected = null, notice = null) }
+    showChangesWindow()
+  }
+
   /**
    * Brings the Changes window up with the documents that turn [turn] of the thread [threadId] wrote and nothing
    * else: [paths] from the top of the thread's folder. The filter is the window's own, until its cross is pressed.

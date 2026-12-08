@@ -141,6 +141,8 @@ class ThreadTabActions(
   val openDocument: (String, String?, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
   /** Brings the Changes window up: it lists what the thread in front changed. */
   val showChanges: () -> Unit = {},
+  /** Brings the Changes window up with this scope picked for the thread in front. */
+  val showChangesScope: (j3.ui.right.ChangeScope) -> Unit = {},
   /** Brings the Changes window up with the documents that this turn wrote and nothing else: their paths from the top of the thread's folder. */
   val showDocumentsInChanges: (turn: Int, paths: Set<String>) -> Unit = { _, _ -> },
   /** Opens the list of threads for a piece of this thread: the text, the key of the item it stands at, and whether an answer is asked for. Null where no list can open. */

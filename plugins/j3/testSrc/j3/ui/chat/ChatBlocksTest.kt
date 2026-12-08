@@ -293,11 +293,11 @@ class ChatBlocksTest {
       TranscriptItem.UserMessage("t2-u", "plan it"), wrote("t2-a", "/w/docs/plan.md", "Plan"), TranscriptItem.AgentMessage("t2-m", "Planned."),
     )
     val done = chatBlocks(items, turnRunning = false)
-    assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "documents:1", "t2-u", "activity:t2-a", "t2-m", "documents:2"), done.map { it.key })
-    val card = (done[3] as ChatBlock.Documents).card
+    assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "files:1", "documents:1", "t2-u", "activity:t2-a", "t2-m", "files:2", "documents:2"), done.map { it.key })
+    val card = (done[4] as ChatBlock.Documents).card
     assertEquals(listOf(j3.threads.TurnDocument("/w/docs/spec.md", "Spec", 1)), card.rows)
     // The turn that runs has no card yet: it may write more.
-    assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "documents:1", "t2-u", "activity:t2-a", "t2-m"), chatBlocks(items, turnRunning = true).map { it.key })
+    assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "files:1", "documents:1", "t2-u", "activity:t2-a", "t2-m"), chatBlocks(items, turnRunning = true).map { it.key })
   }
 
   @Test
@@ -322,5 +322,61 @@ class ChatBlocksTest {
     assertTrue((blocks[1] as ChatBlock.Activity).running)
     // They stand at the end of the turn they came in, before the next message.
     assertEquals(listOf("UserMessage", "Activity(1)", "AnswerOffer", "UserMessage", "Activity(1)"), kinds(chatBlocks(listOf(user(1), tool("a"), offer, user(2), tool("b")), turnRunning = false)))
+  }
+
+  private fun edit(key: String, path: String, before: String?, after: String?, kind: String = "edit") =
+    TranscriptItem.ToolCall(key, "Edit $path", kind, ToolStatus.DONE, diff = FileDiff(path, before, after), paths = listOf(path))
+
+  private fun finished(vararg steps: TranscriptItem) = ChatBlock.Activity("activity:x", steps.toList(), running = false)
+
+  @Test
+  fun `two edits of one path are one file with the lines summed`() {
+    val turn = turnFiles(finished(edit("a", "/w/A.kt", "1\n", "1\n2\n"), edit("b", "/w/A.kt", "1\n2\n", "1\n2\n3\n4\n"), edit("c", "/w/B.kt", "x\ny\n", "x\n")))
+    assertEquals(TurnFiles(2, 3, 1), turn)
+  }
+
+  @Test
+  fun `a turn with only reads or a turn that runs has no files`() {
+    val read = TranscriptItem.ToolCall("r", "Read", "read", ToolStatus.DONE, paths = listOf("/w/A.kt"))
+    assertEquals(null, turnFiles(finished(read)))
+    assertEquals(null, turnFiles(finished(edit("a", "/w/A.kt", "1\n", "2\n")).copy(running = true)))
+  }
+
+  @Test
+  fun `a delete with no lines counts the file and no line`() {
+    val delete = TranscriptItem.ToolCall("d", "Delete", "delete", ToolStatus.DONE, paths = listOf("/w/Old.kt"))
+    assertEquals(TurnFiles(1, 0, 0), turnFiles(finished(delete)))
+  }
+
+  @Test
+  fun `the words of the row`() {
+    assertEquals("1 file changed", turnFilesText(1))
+    assertEquals("3 files changed", turnFilesText(3))
+    assertEquals("3 files changed, 11 added, 2 removed, Review", turnFilesSpoken(TurnFiles(3, 11, 2)))
+    assertEquals("1 file changed, Review", turnFilesSpoken(TurnFiles(1, 0, 0)))
+    assertEquals(j3.ui.right.ChangeScope.THIS_TURN, turnFilesScope(true))
+    assertEquals(j3.ui.right.ChangeScope.SINCE_START, turnFilesScope(false))
+  }
+
+  @Test
+  fun `a finished turn ends with the row, and only the last turn says this turn`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "a"), edit("t1-a", "/w/A.kt", "1\n", "2\n"), TranscriptItem.AgentMessage("t1-m", "ok"),
+      TranscriptItem.UserMessage("t2-u", "b"), edit("t2-a", "/w/B.kt", null, "x\n"), TranscriptItem.AgentMessage("t2-m", "ok"),
+      TranscriptItem.UserMessage("t3-u", "c"), TranscriptItem.AgentMessage("t3-m", "no edit"),
+    )
+    val files = chatBlocks(items, turnRunning = false).filterIsInstance<ChatBlock.Files>()
+    assertEquals(listOf("files:1", "files:2"), files.map { it.key })
+    assertEquals(listOf(false, false), files.map { it.last })
+    val two = chatBlocks(items.take(6), turnRunning = false).filterIsInstance<ChatBlock.Files>()
+    assertEquals(listOf(false, true), two.map { it.last })
+    // The turn that runs has no row yet.
+    assertEquals(listOf("files:1"), chatBlocks(items.take(6), turnRunning = true).filterIsInstance<ChatBlock.Files>().map { it.key })
+  }
+
+  @Test
+  fun `the row stands before the documents card of its turn`() {
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "design"), wrote("t1-a", "/w/docs/spec.md", "Spec"), TranscriptItem.AgentMessage("t1-m", "Done."))
+    assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "files:1", "documents:1"), chatBlocks(items, turnRunning = false).map { it.key })
   }
 }
