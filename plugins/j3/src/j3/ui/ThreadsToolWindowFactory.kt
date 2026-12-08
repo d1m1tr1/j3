@@ -902,7 +902,11 @@ internal class ThreadsController(private val project: Project, private val scope
       while (true) {
         delay(1000)
         seconds++
-        if (_state.value.ticking || seconds % 30 == 0) refresh()
+        if (_state.value.ticking || seconds % 30 == 0) {
+          refresh()
+          // A limit that runs out changes the row with no change of the store: the tab's dot follows.
+          project.service<ThreadFiles>().refreshMarks()
+        }
       }
     }
     scope.launch(Dispatchers.IO) { sessions.store.revision.sample(1000).onStart { emit(0L) }.collect { _choices.value = readChoices() } }

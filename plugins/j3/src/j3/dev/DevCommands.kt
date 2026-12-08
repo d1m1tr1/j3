@@ -684,8 +684,9 @@ internal class DevCommands : ProjectActivity {
   }
 
   /**
-   * Opens four thread tabs for the picture of the tab icons: Claude's thread needs the user (amber dot), Codex's works
-   * (green), Antigravity's failed (red) and a second Claude thread is done (no dot). The line says the mark of each tab.
+   * Opens four thread tabs for the picture of the tab icons. Claude's thread needs the user: amber dot.
+   * Codex's works: green dot. Antigravity's failed: red dot. A second Claude thread is done: no dot.
+   * The line says the mark of each tab. It runs in the dev home only.
    */
   private suspend fun tabIcons(project: Project) {
     val store = ThreadSessions.getInstance().store

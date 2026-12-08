@@ -37,6 +37,30 @@ object J3Palette {
   /** The red of a state word on a row: same rule as [stateGreen]. */
   val stateRed = Shade(0xB02020, 0xF59A9A)
 
+  /** The ground of the mark of Claude on the tab of a thread. Its letter is [claudeMarkInk]. */
+  val claudeMarkGround = Shade(0xF6E3D2, 0x3A2A22)
+
+  /** The letter of the mark of Claude: 3 to 1 at least on [claudeMarkGround]. */
+  val claudeMarkInk = Shade(0x8A4A12, 0xE8A25C)
+
+  /** The ground of the mark of Codex. Its letter is [codexMarkInk]. */
+  val codexMarkGround = Shade(0xDCEBF6, 0x22303A)
+
+  /** The letter of the mark of Codex: same rule as [claudeMarkInk]. */
+  val codexMarkInk = Shade(0x1F5F8A, 0x8FC4E8)
+
+  /** The ground of the mark of Antigravity. Its letter is [antigravityMarkInk]. */
+  val antigravityMarkGround = Shade(0xF5DDEF, 0x3A2436)
+
+  /** The letter of the mark of Antigravity: same rule as [claudeMarkInk]. */
+  val antigravityMarkInk = Shade(0x8A2A6E, 0xD571B5)
+
+  /** The ground of the mark of any other agent that has no colour of its own. Its letter is [plainMarkInk]. */
+  val plainMarkGround = Shade(0xE6E7EA, 0x2B2D30)
+
+  /** The letter of the plain mark: same rule as [claudeMarkInk]. */
+  val plainMarkInk = Shade(0x4A4D54, 0xB4B8BF)
+
   /** A finished turn that was not looked at. */
   val blue = Shade(0x2F5BD3, 0xA8C4FF)
 

@@ -12,8 +12,6 @@ import java.awt.Color
 import java.awt.image.BufferedImage
 
 class ThreadTabIconTest {
-  private val ring = Color(0x123456)
-
   @Test
   fun `the dot of a tab says what the row of the thread says`() {
     val tones = ThreadStatus.entries.associateWith { threadTabMark("claude", "Claude Code", it)?.tone }
@@ -46,7 +44,7 @@ class ThreadTabIconTest {
 
   private fun picture(mark: TabMark, dark: Boolean, scale: Float = 1f): Pair<BufferedImage, ThreadTabIcon> {
     com.intellij.ui.scale.JBUIScale.setUserScaleFactorForTest(scale)
-    val icon = ThreadTabIcon(mark, { dark }, { ring })
+    val icon = ThreadTabIcon(mark, { dark })
     val image = BufferedImage(icon.iconWidth, icon.iconHeight, BufferedImage.TYPE_INT_ARGB)
     val g = image.createGraphics()
     icon.paintIcon(null, g, 0, 0)
@@ -72,7 +70,7 @@ class ThreadTabIconTest {
         val ground = if (dark) mark.ground.dark else mark.ground.light
         assertEquals(ground, rgb(image, 2, 10), "ground, dark=$dark")
         assertEquals(if (dark) shade.dark else shade.light, rgb(image, 13, 3), "dot $tone, dark=$dark")
-        assertNear(ring.rgb and 0xFFFFFF, rgb(image, 13, 6), "ring $tone, dark=$dark")
+        assertTrue(image.getRGB(9, 3) ushr 24 <= 40, "the gap round the dot is clear, $tone dark=$dark")
       }
     }
     finally {
@@ -86,9 +84,8 @@ class ThreadTabIconTest {
       val base = threadTabMark("claude", "Claude", ThreadStatus.IDLE)!!
       val (image) = picture(base, dark = true)
       assertEquals(base.ground.dark, rgb(image, 2, 8))
-      assertTrue(!near(ring.rgb and 0xFFFFFF, rgb(image, 13, 6)), "no ring is painted")
+      assertEquals(255, image.getRGB(9, 3) ushr 24, "no gap is cut")
       assertEquals(0, image.getRGB(15, 0) ushr 24, "the corner of the rounded square is clear")
-      for (x in 0 until 16) for (y in 0 until 16) if (image.getRGB(x, y) ushr 24 != 0) assertNotEquals(ring.rgb and 0xFFFFFF, rgb(image, x, y), "pixel $x,$y")
     }
     finally {
       com.intellij.ui.scale.JBUIScale.setUserScaleFactorForTest(1f)
@@ -103,7 +100,7 @@ class ThreadTabIconTest {
       assertEquals(32, icon.iconWidth)
       assertEquals(mark.ground.dark, rgb(image, 4, 20))
       assertEquals(J3Palette.stateGreen.dark, rgb(image, 26, 6))
-      assertNear(ring.rgb and 0xFFFFFF, rgb(image, 26, 12))
+      assertTrue(image.getRGB(18, 6) ushr 24 <= 40, "the gap is clear at twice the scale")
     }
     finally {
       com.intellij.ui.scale.JBUIScale.setUserScaleFactorForTest(1f)
@@ -129,12 +126,15 @@ class ThreadTabIconTest {
         val (without) = picture(mark.copy(letter = " "), dark, scale)
         val letter = box(withLetter) { x, y -> withLetter.getRGB(x, y) != without.getRGB(x, y) }
         assertTrue(letter != null, "$id has ink")
-        // The ring and the dot are what is on the picture of the blank mark that is neither the ground nor clear.
-        val ground = if (dark) mark.ground.dark else mark.ground.light
-        val dotAndRing = box(without) { x, y -> without.getRGB(x, y) ushr 24 != 0 && (x * 2 >= without.width && y * 2 < without.height) && rgb(without, x, y) != ground }
-        assertTrue(dotAndRing != null, "$id has a dot")
+        // The dot is the pixels of its colour. The gap round it is the width of the ring, cut out of the mark.
+        val shade = J3Palette.stateGreen
+        val tint = if (dark) shade.dark else shade.light
+        val dot = box(without) { x, y -> without.getRGB(x, y) ushr 24 == 255 && rgb(without, x, y) == tint }
+        assertTrue(dot != null, "$id has a dot")
+        val gap = Math.round(scale)
+        val dotAndRing = intArrayOf(dot!![0] - gap, dot[1] - gap, dot[2] + gap, dot[3] + gap)
         val l = letter!!
-        val d = dotAndRing!!
+        val d = dotAndRing
         val apart = l[2] <= d[0] || l[0] >= d[2] || l[3] <= d[1] || l[1] >= d[3]
         assertTrue(apart, "$id at ${scale}x dark=$dark: letter ${l.toList()} meets the dot and its ring ${d.toList()}")
       }
@@ -142,6 +142,15 @@ class ThreadTabIconTest {
     finally {
       com.intellij.ui.scale.JBUIScale.setUserScaleFactorForTest(1f)
     }
+  }
+
+  @Test
+  fun `the shades of the marks are in the palette, the same as the marks j3 draws in the dark theme`() {
+    assertEquals(0x3A2A22 to 0xE8A25C, J3Palette.claudeMarkGround.dark to J3Palette.claudeMarkInk.dark)
+    assertEquals(0xF6E3D2 to 0x8A4A12, J3Palette.claudeMarkGround.light to J3Palette.claudeMarkInk.light)
+    assertEquals(0xDCEBF6 to 0x1F5F8A, J3Palette.codexMarkGround.light to J3Palette.codexMarkInk.light)
+    assertEquals(0xF5DDEF to 0x8A2A6E, J3Palette.antigravityMarkGround.light to J3Palette.antigravityMarkInk.light)
+    assertEquals(0xE6E7EA to 0x4A4D54, J3Palette.plainMarkGround.light to J3Palette.plainMarkInk.light)
   }
 
   @Test

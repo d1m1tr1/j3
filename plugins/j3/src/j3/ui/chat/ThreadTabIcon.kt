@@ -25,20 +25,12 @@ import java.awt.RenderingHints
 import javax.swing.Icon
 
 /**
- * What the editor tab of a thread shows in place of the lines icon: the agent's [letter] on its [ground] in the [ink],
- * and a dot of the [tone] for a thread that works, needs the user, or failed. A null [tone] draws no dot.
+ * What the editor tab of a thread shows in place of the lines icon: the agent's [letter] on its [ground] in the [ink].
+ * A [tone] adds a dot for a thread that works, needs the user, or failed. A null [tone] draws no dot.
  */
 data class TabMark(val letter: String, val ground: Shade, val ink: Shade, val tone: StateTone?)
 
-/** The colours of the marks of the boards in the light theme, as (ground, letter), by the letter of the dark mark that j3 draws already. */
-private val LIGHT_MARKS = mapOf(
-  "C" to (0xF6E3D2 to 0x8A4A12),
-  "X" to (0xDCEBF6 to 0x1F5F8A),
-  "A" to (0xF5DDEF to 0x8A2A6E),
-)
-private val LIGHT_PLAIN = 0xE6E7EA to 0x4A4D54
-
-/** The dot of a tab for a thread in [status]. It is the tone of the state word of the thread's row, and null where the row has none. */
+/** The dot of a tab for a thread in [status]. It has the tone of the row's state word. It is null where the row has none. */
 fun tabDotTone(status: ThreadStatus): StateTone? = when (status) {
   ThreadStatus.WORKING -> StateTone.GREEN
   ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> StateTone.AMBER
@@ -47,32 +39,38 @@ fun tabDotTone(status: ThreadStatus): StateTone? = when (status) {
 }
 
 /**
- * The mark of the tab of a thread of the agent [agentId], named [agentName], in [state]. Null for a draft with no agent
- * picked yet: its tab keeps the lines icon. The letter and the dark colours are those of [agentMark]. A catalogue agent
- * keeps the colour of its mark in both themes.
+ * The mark of the tab of a thread of the agent [agentId], named [agentName], in [state].
+ * It is null for a draft with no agent picked yet: that tab keeps the lines icon.
+ * The letter is the one of [agentMark]. A catalogue agent keeps the colour of its mark in both themes.
  */
 fun threadTabMark(agentId: String, agentName: String, state: ThreadStatus): TabMark? {
   if (agentId.isBlank()) return null
-  val catalogued = if (agentId in setOf("claude", "codex", "antigravity")) null else AGENT_CATALOG.firstOrNull { it.id == agentId }?.let { j3.agents.catalogMark(it) }
+  val own = setOf("claude", "codex", "antigravity")
+  val catalogued = if (agentId in own) null else AGENT_CATALOG.firstOrNull { it.id == agentId }?.let { j3.agents.catalogMark(it) }
   val mark = catalogued ?: agentMark(agentId, agentName)
-  val ground = mark.back.toInt()
-  val ink = mark.fore.toInt()
-  val (lightGround, lightInk) = if (catalogued != null) ground to ink else LIGHT_MARKS[mark.letter].takeIf { agentId in setOf("claude", "codex", "antigravity") } ?: LIGHT_PLAIN
-  return TabMark(mark.letter, Shade(lightGround, ground), Shade(lightInk, ink), tabDotTone(state))
+  val (ground, ink) = when {
+    catalogued != null -> Shade(mark.back.toInt(), mark.back.toInt()) to Shade(mark.fore.toInt(), mark.fore.toInt())
+    agentId == "claude" -> J3Palette.claudeMarkGround to J3Palette.claudeMarkInk
+    agentId == "codex" -> J3Palette.codexMarkGround to J3Palette.codexMarkInk
+    agentId == "antigravity" -> J3Palette.antigravityMarkGround to J3Palette.antigravityMarkInk
+    else -> J3Palette.plainMarkGround to J3Palette.plainMarkInk
+  }
+  val letter = mark.letter
+  return TabMark(letter, ground, ink, tabDotTone(state))
 }
 
-/** The mark of the tab of [thread], from its agent and the state its row shows. */
-fun tabMarkOf(thread: J3Thread): TabMark? =
-  threadTabMark(thread.agentId, AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, threadStatus(thread))
+/** The mark of the tab of [thread], from its agent and the state its row shows at [nowMs]. */
+fun tabMarkOf(thread: J3Thread, nowMs: Long = System.currentTimeMillis()): TabMark? =
+  threadTabMark(thread.agentId, AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, threadStatus(thread, nowMs = nowMs))
 
 /**
- * The icon of [TabMark], 16 px: a rounded square with the letter. With a dot the square is 13 px at the bottom left, and
- * the 6 px state dot stands at the top right with a ring in the tab's ground.
+ * The icon of [TabMark], 16 px: a rounded square with the letter.
+ * With a dot the square is 13 px at the bottom left. The 6 px dot stands at the top right.
+ * A clear gap of 1 px round the dot is cut out of the square, so the ground of the tab shows through.
  */
 internal class ThreadTabIcon(
   private val mark: TabMark,
   private val dark: () -> Boolean = { !JBColor.isBright() },
-  private val ring: () -> Color = { JBUI.CurrentTheme.DefaultTabs.background() },
 ) : Icon {
   override fun getIconWidth(): Int = JBUI.scale(SIZE)
 
@@ -94,10 +92,15 @@ internal class ThreadTabIcon(
       val top = y + size - side
       val arc = JBUI.scale(if (tone == null) CORNER.toFloat() else SMALL_CORNER) * 2
       g2.color = colour(mark.ground)
-      g2.fill(java.awt.geom.RoundRectangle2D.Float(x.toFloat(), top, side, side, arc, arc))
+      val square = java.awt.geom.Area(java.awt.geom.RoundRectangle2D.Float(x.toFloat(), top, side, side, arc, arc))
+      val dot = JBUI.scale(DOT)
+      val edge = JBUI.scale(GAP)
+      val left = (x + size).toFloat() - dot
+      if (tone != null) square.subtract(java.awt.geom.Area(java.awt.geom.Ellipse2D.Float(left - edge, y - edge, dot + 2 * edge, dot + 2 * edge)))
+      g2.fill(square)
       g2.font = JBFont.label().deriveFont(Font.BOLD, JBUI.scale(if (tone == null) LETTER else SMALL_LETTER).toFloat())
       g2.color = colour(mark.ink)
-      // With a dot the letter sits a pixel low, so that it stays under the box of the dot's ring.
+      // With a dot the letter sits a pixel low, so that it stays under the box of the dot's gap.
       val drop = if (tone == null) 0f else JBUI.scale(1f)
       val glyphs = g2.font.createGlyphVector(g2.fontRenderContext, mark.letter).visualBounds
       g2.drawString(mark.letter, (x + (side - glyphs.width.toFloat()) / 2 - glyphs.x.toFloat()), top + (side - glyphs.height.toFloat()) / 2 - glyphs.y.toFloat() + drop)
@@ -107,11 +110,6 @@ internal class ThreadTabIcon(
         StateTone.RED -> J3Palette.stateRed
         StateTone.DIM, StateTone.LINES, null -> return
       }
-      val dot = JBUI.scale(DOT)
-      val edge = JBUI.scale(RING)
-      val left = (x + size).toFloat() - dot
-      g2.color = ring()
-      g2.fill(java.awt.geom.Ellipse2D.Float(left - edge, y - edge, dot + 2 * edge, dot + 2 * edge))
       g2.color = colour(shade)
       g2.fill(java.awt.geom.Ellipse2D.Float(left, y.toFloat(), dot, dot))
     }
@@ -132,11 +130,11 @@ internal class ThreadTabIcon(
     const val SMALL_CORNER = 3.5f
     const val SMALL_LETTER = 7
     const val DOT = 6f
-    const val RING = 1f
+    const val GAP = 1f
   }
 }
 
-/** Gives the tab of a thread, its entry in the tab list and in the recent files its agent's mark. A draft with no agent keeps the type's icon. */
+/** Gives the tab of a thread, its tab list entry and its recent files entry the mark of its agent. A draft with no agent keeps the type's icon. */
 internal class ThreadTabIconProvider : FileIconProvider {
   override fun getIcon(file: VirtualFile, flags: Int, project: Project?): Icon? {
     val thread = (file as? ThreadVirtualFile)?.let { ThreadSessions.getInstance().store.get(it.threadId) } ?: return null

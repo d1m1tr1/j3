@@ -49,10 +49,10 @@ internal class ThreadFiles(private val project: Project) {
   }
 
   /**
-   * Tab titles come from the thread's title, which changes after the first message. The mark of a tab follows the
-   * thread's agent and state. A tab is refreshed only when its title or its mark changed.
+   * Refreshes each open tab whose title or mark changed. The mark follows the thread's agent and state.
+   * A tab that did not change is not touched, so nothing repaints.
    */
-  fun refreshTitles() {
+  fun refreshMarks() {
     val manager = FileEditorManager.getInstance(project)
     val store = ThreadSessions.getInstance().store
     for (file in files.values) {
@@ -64,6 +64,11 @@ internal class ThreadFiles(private val project: Project) {
       val look = TabLook(thread?.title?.ifBlank { "Thread" }, thread?.let { tabMarkOf(it) })
       if (synchronized(shown) { shown.changed(file.threadId, look) }) manager.updateFilePresentation(file)
     }
+  }
+
+  /** Tab titles come from the thread's title, which changes after the first message. */
+  fun refreshTitles() {
+    refreshMarks()
     // The line of a thread's colour label under its tab follows the thread too.
     com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) project.getService(ThreadTabLines::class.java).show() }, com.intellij.openapi.application.ModalityState.any())
   }
