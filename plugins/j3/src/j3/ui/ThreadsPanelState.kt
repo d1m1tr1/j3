@@ -338,10 +338,13 @@ fun listMenu(grouped: Boolean): List<MenuEntry> = listOf(MenuEntry("Filter…"),
 fun groupAndSortName(filtering: Boolean): String = if (filtering) "Group and sort, filter on" else "Group and sort"
 
 /**
- * Whether the title row of the thread list is drawn. It is hidden while the window is docked or sliding. A floating window or a
- * window of its own ([ownWindow]) has no other handle to move it by, so the row is drawn there.
+ * Whether the title row of the thread list is drawn for a window of [type]. It is hidden while the window is docked
+ * or sliding. A floating window and a window of its own have no other handle to move them by, so the row is drawn there.
  */
-fun titleRowShown(ownWindow: Boolean): Boolean = ownWindow
+fun titleRowShown(type: com.intellij.openapi.wm.ToolWindowType): Boolean = when (type) {
+  com.intellij.openapi.wm.ToolWindowType.DOCKED, com.intellij.openapi.wm.ToolWindowType.SLIDING -> false
+  com.intellij.openapi.wm.ToolWindowType.FLOATING, com.intellij.openapi.wm.ToolWindowType.WINDOWED -> true
+}
 
 /** One press of Locate Open Thread. It names the thread whose row is asked for. [number] tells two presses for one thread apart. */
 data class LocateRequest(val threadId: String, val number: Long)
@@ -690,6 +693,48 @@ fun rowState(row: ThreadRow): RowState? {
 
 /** The words of the third line of [row]: what a thread that works runs or waits for, else the subtitle. */
 fun rowThirdLine(row: ThreadRow): String = row.waiting.ifEmpty { row.subtitle }
+
+/**
+ * The shade of the state word of a subagent in [status], or null for the dim text of the theme. The shades are the
+ * ones of the state words of a row, so they read at 4.5 to 1 on the plain, the hover and the selection ground.
+ */
+fun subagentWordShade(status: ThreadStatus): Shade? = when (status) {
+  ThreadStatus.WORKING -> J3Palette.stateGreen
+  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> J3Palette.stateAmber
+  ThreadStatus.FAILED, ThreadStatus.LIMITED -> J3Palette.stateRed
+  ThreadStatus.DONE_UNREAD -> J3Palette.blue
+  ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
+}
+
+private val PULL_MERGED = Shade(0x6B3FC0, 0xC7B0FA)
+private val PULL_MERGED_GROUND = Shade(0xEDE3FD, 0x352A4D)
+private val PULL_OPEN_GROUND = Shade(0xE3F2E5, 0x1F3326)
+
+/** How the chip of a pull request is drawn: the shade of its [ink], and the shade of its [ground], null for none. */
+data class PullChipLook(val ink: Shade, val ground: Shade?)
+
+/**
+ * The look of the chip of a pull request of [tone]: purple when merged, green when open, red when closed, and dim
+ * words with no ground for a draft. The words of the chip with no ground are on the row, so [selected] gives them the
+ * shade that reads on the selection ground.
+ */
+fun pullChipLook(tone: j3.pulls.PullTone?, selected: Boolean): PullChipLook = when (tone) {
+  j3.pulls.PullTone.MERGED -> PullChipLook(PULL_MERGED, PULL_MERGED_GROUND)
+  j3.pulls.PullTone.OPEN -> PullChipLook(J3Palette.stateGreen, PULL_OPEN_GROUND)
+  j3.pulls.PullTone.CLOSED -> PullChipLook(J3Palette.stateRed, J3Palette.redGround)
+  else -> PullChipLook(if (selected) J3Palette.onSelection else J3Palette.dim, null)
+}
+
+/** Whether the mark of a worktree stands at the start of the third line of [row]: it gives way to the words of a thread that waits. */
+fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isEmpty()
+
+/**
+ * Whether [row] draws a third line. It has one when it has something to put on it: words, the mark of a worktree,
+ * a state word, or a control of [controls]. Else the row is two lines high. A settled row is always one line.
+ */
+fun thirdLineShown(row: ThreadRow, controls: List<RowControl>): Boolean =
+  row.kind != RowKind.SETTLED &&
+    (rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row) || rowState(row) != null || RowControl.MENU in controls)
 
 /**
  * The words of the tooltip of [row] that its marks and its third line cannot show. These are four things. First, the

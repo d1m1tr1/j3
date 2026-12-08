@@ -1354,4 +1354,23 @@ class ThreadsPanelStateTest {
     assertEquals(listOf(RowControl.MENU), rowControls(RowKind.DONE, hovered = false, selected = false, focusWithin = true))
     assertEquals(emptyList<RowControl>(), rowControls(RowKind.DONE, hovered = false, selected = false))
   }
+
+  @Test
+  fun `a row draws its third line only when it has words, a worktree glyph, a state word or a menu to show on it`() {
+    fun row(kind: RowKind = RowKind.DONE, subtitle: String = "", waiting: String = "", worktree: Boolean = false, pull: String? = null, lines: Pair<Int, Int>? = null) =
+      ThreadRow("A", "t", subtitle, kind = kind, waiting = waiting, worktree = worktree, pull = pull, lines = lines)
+    val none = emptyList<RowControl>()
+    // No subtitle, no waiting text and no state word: no third line, as "Clone a project" and "Palette search" in the picture.
+    assertEquals(false, thirdLineShown(row(), none))
+    assertEquals(true, thirdLineShown(row(subtitle = "j3/fix"), none))
+    assertEquals(true, thirdLineShown(row(waiting = "Running tests"), none))
+    assertEquals(true, thirdLineShown(row(worktree = true), none))
+    assertEquals(true, thirdLineShown(row(pull = "#45 open"), none))
+    assertEquals(true, thirdLineShown(row(lines = 3 to 1), none))
+    assertEquals(true, thirdLineShown(row(RowKind.WORKING), none))
+    // The menu is drawn on the third line: a row that shows it has the line.
+    assertEquals(true, thirdLineShown(row(), listOf(RowControl.MENU)))
+    // A settled row is one line, whatever it holds.
+    assertEquals(false, thirdLineShown(row(RowKind.SETTLED, subtitle = "j3/fix"), listOf(RowControl.REOPEN, RowControl.MENU)))
+  }
 }

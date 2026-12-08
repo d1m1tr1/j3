@@ -205,7 +205,13 @@ class J3ActionsTest {
 
   @Test
   fun `the title row of the thread list is hidden while the window is docked or sliding, and shown while it has a window of its own`() {
-    assertFalse(titleRowShown(ownWindow = false))
-    assertTrue(titleRowShown(ownWindow = true))
+    val shown = com.intellij.openapi.wm.ToolWindowType.entries.associateWith { titleRowShown(it) }
+    assertEquals(
+      mapOf(
+        com.intellij.openapi.wm.ToolWindowType.DOCKED to false, com.intellij.openapi.wm.ToolWindowType.SLIDING to false,
+        com.intellij.openapi.wm.ToolWindowType.FLOATING to true, com.intellij.openapi.wm.ToolWindowType.WINDOWED to true,
+      ),
+      shown,
+    )
   }
 }

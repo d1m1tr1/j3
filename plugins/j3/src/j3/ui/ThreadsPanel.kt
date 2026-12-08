@@ -368,7 +368,7 @@ private fun SubagentRowView(threadId: String, child: SubagentRow, actions: Threa
     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     Text(child.task, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-    Text(child.word, color = statusColor(child.status), fontSize = 12.sp, maxLines = 1)
+    Text(child.word, color = subagentWordShade(child.status)?.let { shadeColor(it) } ?: dim, fontSize = 12.sp, maxLines = 1)
     if (child.time.isNotEmpty()) Text(child.time, color = dim, fontSize = 12.sp, maxLines = 1)
   }
 }
@@ -472,7 +472,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
       )
       if (oneLine) {
         // A settled row is one line, as on the board: its pull request's chip at the right of the title.
-        row.pull?.let { PullChip(it, row.pullTone) }
+        row.pull?.let { PullChip(it, row.pullTone, row.selected) }
         if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
         for (control in controls) when (control) {
           RowControl.REOPEN -> RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
@@ -480,10 +480,10 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         }
       }
     }
-    if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (thirdLineShown(row, controls)) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The words give way to what is at the right: they are cut, and the state word and the menu stay.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (row.worktree && row.waiting.isEmpty()) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
+        if (worktreeMarkShown(row)) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
         // What a thread that works runs or waits for takes the place of the subtitle, which the tooltip then says.
         rowThirdLine(row).takeIf { it.isNotEmpty() }?.let { Text(it, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
       }
@@ -633,20 +633,11 @@ private fun Segments(choices: List<String>, on: Int, pick: (Int) -> Unit) {
 
 /** The chip of a thread's pull request (board `Main`): purple when merged, green when open, red when closed, dim when a draft. */
 @Composable
-private fun PullChip(text: String, tone: j3.pulls.PullTone?) {
-  val (ink, ground) = when (tone) {
-    j3.pulls.PullTone.MERGED -> PULL_MERGED to PULL_MERGED_GROUND
-    j3.pulls.PullTone.OPEN -> J3Palette.green to PULL_OPEN_GROUND
-    j3.pulls.PullTone.CLOSED -> J3Palette.red to J3Palette.redGround
-    else -> J3Palette.dim to null
-  }
+private fun PullChip(text: String, tone: j3.pulls.PullTone?, selected: Boolean) {
+  val (ink, ground) = pullChipLook(tone, selected)
   Text(
     text, color = shadeColor(ink), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1,
     modifier = Modifier.semantics { contentDescription = "Pull request $text" }
       .then(if (ground != null) Modifier.background(shadeColor(ground), RoundedCornerShape(9.dp)) else Modifier).padding(horizontal = 7.dp),
   )
 }
-
-private val PULL_MERGED = Shade(0x6B3FC0, 0xC7B0FA)
-private val PULL_MERGED_GROUND = Shade(0xEDE3FD, 0x352A4D)
-private val PULL_OPEN_GROUND = Shade(0xE3F2E5, 0x1F3326)

@@ -94,8 +94,7 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 private fun hideTitleRow(project: Project, toolWindow: ToolWindow) {
   fun apply() {
     if (toolWindow.contentManagerIfCreated == null) return
-    val own = toolWindow.type == com.intellij.openapi.wm.ToolWindowType.FLOATING || toolWindow.type == com.intellij.openapi.wm.ToolWindowType.WINDOWED
-    (toolWindow as? com.intellij.openapi.wm.ex.ToolWindowEx)?.decorator?.setHeaderVisible(titleRowShown(own))
+    (toolWindow as? com.intellij.openapi.wm.ex.ToolWindowEx)?.decorator?.setHeaderVisible(titleRowShown(toolWindow.type))
   }
   apply()
   project.messageBus.connect(toolWindow.disposable).subscribe(com.intellij.openapi.wm.ex.ToolWindowManagerListener.TOPIC, object : com.intellij.openapi.wm.ex.ToolWindowManagerListener {

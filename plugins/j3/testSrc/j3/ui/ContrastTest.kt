@@ -45,4 +45,23 @@ class ContrastTest {
       assertTrue(contrast(ink.dark, shade.dark) >= TEXT_CONTRAST, "$word on $ground, dark")
     }
   }
+
+  @Test
+  fun `the state words of a subagent and the chip of a pull request read at 4 and a half to 1 on the grounds they stand on`() {
+    val grounds = mapOf("selection" to J3Palette.selection, "panel" to J3Palette.panel, "hover" to J3Palette.hover)
+    for (dark in listOf(false, true)) {
+      fun of(shade: Shade) = if (dark) shade.dark else shade.light
+      for (status in ThreadStatus.entries) {
+        val ink = subagentWordShade(status) ?: continue
+        for ((name, ground) in grounds) assertTrue(contrast(of(ink), of(ground)) >= TEXT_CONTRAST, "subagent $status on $name, dark=$dark: ${contrast(of(ink), of(ground))}")
+      }
+      for (tone in listOf(null) + j3.pulls.PullTone.entries) for (selected in listOf(false, true)) {
+        val look = pullChipLook(tone, selected)
+        // A chip with a ground of its own is read on it; one without stands on the row.
+        val ground = look.ground ?: if (selected) J3Palette.selection else J3Palette.panel
+        assertTrue(contrast(of(look.ink), of(ground)) >= TEXT_CONTRAST, "chip $tone selected=$selected, dark=$dark: ${contrast(of(look.ink), of(ground))}")
+        // The chip with a ground of its own on a selected row: the ground itself is what the words stand on.
+      }
+    }
+  }
 }
