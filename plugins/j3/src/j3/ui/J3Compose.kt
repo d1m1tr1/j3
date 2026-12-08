@@ -25,7 +25,7 @@ fun <C : JComponent> keepWheel(surface: C): C {
   return surface
 }
 
-/** The Swing panel that holds the Compose content around it, for a popup that must open under a part of the content; null before the panel exists. */
+/** The Swing panel that holds the Compose content around it. A popup that must open under a part of the content uses it. It is null before the panel exists. */
 val LocalHostPanel = androidx.compose.runtime.staticCompositionLocalOf<() -> JComponent?> { { null } }
 
 /** A Compose surface of j3 as a Swing component: Jewel's own panel, whose wheel turns stay in it ([keepWheel]). Every Compose surface of j3 is made here. */

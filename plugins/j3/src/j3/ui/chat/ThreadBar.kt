@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import j3.actions.ProjectActions
 import j3.actions.ProjectScript
-import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
 import j3.permissions.label
 import j3.threads.TranscriptItem
@@ -51,16 +50,8 @@ import org.jetbrains.jewel.ui.component.Tooltip
  */
 fun turnOf(items: List<TranscriptItem>): Int = items.count { (it is TranscriptItem.UserMessage && !it.steer) || it is TranscriptItem.FromThread }
 
-/** The chip at the right end of the info line while the thread is in plan mode. */
+/** The chip at the right end of the bar while the thread is in plan mode. */
 const val PLAN_PILL = "Plan mode · read-only"
-
-/**
- * The parts of the info line after the place: who answers ([pickerLabel]), what it may do, and the turn. In plan mode
- * ([plan]) the [permissions] are not said: the chip [PLAN_PILL] at the right end of the line says that the agent
- * only reads. `turn N` is left out before the first turn.
- */
-fun infoLine(agent: String, model: ModelChoice?, effort: ModelChoice?, permissions: String, plan: Boolean, turn: Int): List<String> =
-  listOfNotNull(pickerLabel(agent, model, effort), permissions.takeIf { !plan }, "turn $turn".takeIf { turn > 0 })
 
 /**
  * Where the thread works, for the start of the info line: `j3`, and for a thread in a worktree of its own
@@ -174,9 +165,9 @@ class ThreadTabActions(
 )
 
 /**
- * The line over a thread's conversation, across the tab: at the left where it works, who answers, what the agent may
- * do and the turn; at the right a button for each script of `j3.json` and `+`. Too narrow for both, the buttons go
- * to a line of their own.
+ * The line over a thread's conversation, across the tab: at the left where it works; at the right a button for each
+ * script of `j3.json` and `+`. The Details window says who answers, the mode and the turn. Too narrow for both, the
+ * buttons go to a line of their own.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -185,8 +176,6 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
   val soft = shadeColor(J3Palette.soft)
   val faint = shadeColor(J3Palette.faint)
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
-  val info = infoLine(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId), state.shownModes.entries.getOrNull(state.shownModes.selected)?.label ?: state.permissionMode.label,
-                      plan = state.permissionMode == PermissionMode.PLAN, turn = state.turn)
   FlowRow(
     Modifier.fillMaxWidth().drawBehind { drawLine(rule, Offset(0f, size.height - 0.5.dp.toPx()), Offset(size.width, size.height - 0.5.dp.toPx()), 1.dp.toPx()) }
       .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -194,15 +183,14 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
   ) {
     Row(Modifier.heightIn(min = 26.dp).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       if (state.place.isNotEmpty()) {
-        val place = state.place.joinToString(" · ")
         val click = actions.showPlace?.takeIf { state.placeHasBranch }
-        Text(place, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis,
-             modifier = Modifier.weight(1f, fill = false).then(if (click != null) Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = click) else Modifier))
-        Text("·", color = faint)
-      }
-      for ((index, part) in info.withIndex()) {
-        if (index > 0) Text("·", color = faint)
-        Text(part, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
+        Row(Modifier.weight(1f, fill = false).then(if (click != null) Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = click) else Modifier),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          for ((index, part) in state.place.withIndex()) {
+            if (index > 0) Text("·", color = faint, fontSize = 14.sp)
+            Text(part, color = soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
+          }
+        }
       }
       // The skills loaded in the turn, as small chips: three, then a number.
       if (state.skills.isNotEmpty()) {

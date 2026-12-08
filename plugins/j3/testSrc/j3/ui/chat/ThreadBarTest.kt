@@ -2,7 +2,6 @@ package j3.ui.chat
 
 import j3.actions.ProjectActions
 import j3.actions.ProjectScript
-import j3.agents.ModelChoice
 import j3.threads.TranscriptItem
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -19,19 +18,8 @@ class ThreadBarTest {
   }
 
   @Test
-  fun `the info line says who answers, what it may do and the turn`() {
-    val model = ModelChoice("fable", "Fable 5.2")
-    val effort = ModelChoice("xhigh", "Xhigh")
-    assertEquals(listOf("Claude Code · Fable 5.2 · Xhigh", "Auto", "turn 2"), infoLine("Claude Code", model, effort, "Auto", plan = false, turn = 2))
-    // No effort known: it is left out.
-    assertEquals(listOf("Claude Code · Fable 5.2", "Supervised", "turn 1"), infoLine("Claude Code", model, null, "Supervised", plan = false, turn = 1))
-    // In plan mode the permissions are not said: the plan pill is.
-    // In plan mode the permissions are not said: the chip at the right end of the line says `Plan mode · read-only`.
-    assertEquals(listOf("Claude Code · Fable 5.2 · Xhigh", "turn 3"), infoLine("Claude Code", model, effort, "Auto", plan = true, turn = 3))
+  fun `the plan pill names plan mode`() {
     assertEquals("Plan mode · read-only", PLAN_PILL)
-    assertEquals("Plan mode · read-only", PLAN_PILL)
-    // Before the first message there is no turn to name.
-    assertEquals(listOf("Replay", "Supervised"), infoLine("Replay", null, null, "Supervised", plan = false, turn = 0))
   }
 
   @Test

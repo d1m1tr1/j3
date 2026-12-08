@@ -428,10 +428,13 @@ class DetailsStateTest {
   @Test
   fun `the facts of the thread`() {
     val rows = threadRows(thread().copy(createdAt = 0), agentName = "Claude", turns = 3, nowMs = 3_600_000, zone = java.time.ZoneOffset.UTC, started = true)
-    assertEquals(listOf(FactRow("Agent", "Claude", "· Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 00:00", "· 3 turns"), FactRow("Label", "Default", style = FactStyle.DIM, action = "label")), rows)
+    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Model", "Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 00:00"), FactRow("Turns", "3"), FactRow("Label", "Default", style = FactStyle.DIM, action = "label")), rows)
+    // One turn, and a model with its effort.
+    val one = threadRows(thread().copy(createdAt = 0, effortId = "xhigh"), "Claude", 1, 3_600_000, java.time.ZoneOffset.UTC, started = true)
+    assertEquals(listOf(FactRow("Model", "Opus · xhigh"), FactRow("Turns", "1")), one.filter { it.name == "Model" || it.name == "Turns" })
     val planning = thread().copy(permissionMode = j3.permissions.PermissionMode.PLAN, modeBeforePlan = j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, modelId = null)
     val quiet = threadRows(planning, "Claude", 0, 0, java.time.ZoneOffset.UTC, started = false)
-    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Mode", "Auto-accept edits", "· Plan"), FactRow("Started", "not yet", style = FactStyle.DIM), FactRow("Label", "Default", style = FactStyle.DIM, action = "label")), quiet)
+    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Mode", "Plan", "· was Auto-accept edits"), FactRow("Started", "not yet", style = FactStyle.DIM), FactRow("Label", "Default", style = FactStyle.DIM, action = "label")), quiet)
   }
 
   @Test

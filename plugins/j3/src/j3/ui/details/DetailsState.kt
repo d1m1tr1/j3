@@ -604,19 +604,21 @@ fun snapshots(section: SnapshotsSection?, messages: Map<Int, String>, worktree: 
 }
 
 /**
- * The facts of [thread]: who answers, in which mode, since when. [agentName] is what j3 calls its agent, [turns]
+ * The facts of [thread]: who answers and with which model, in which mode, since when, and how many turns. [agentName] is what j3 calls its agent, [turns]
  * how many turns it has had, and [started] whether it has had a message.
  */
 fun threadRows(thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zone: java.time.ZoneId, started: Boolean): List<FactRow> {
   val model = listOfNotNull(thread.modelId, thread.effortId).joinToString(" · ")
   val planning = thread.permissionMode == PermissionMode.PLAN
-  val mode = if (planning) thread.modeBeforePlan?.label ?: PermissionMode.PLAN.label else thread.permissionMode.label
   val since = startedText(thread.createdAt, nowMs, 0, zone)
-  return listOf(
-    FactRow("Agent", agentName, if (model.isEmpty()) "" else "· $model"),
-    FactRow("Mode", mode, if (planning) "· Plan" else "· Normal"),
-    if (started) FactRow("Started", since, if (turns > 0) "· $turns ${if (turns == 1) "turn" else "turns"}" else "")
-    else FactRow("Started", "not yet", style = FactStyle.DIM),
+  return listOfNotNull(
+    FactRow("Agent", agentName),
+    model.takeIf { it.isNotEmpty() }?.let { FactRow("Model", it) },
+    // In plan mode the row says `Plan`, and after it the mode the thread comes back to.
+    if (planning) FactRow("Mode", PermissionMode.PLAN.label, thread.modeBeforePlan?.let { "· was ${it.label}" }.orEmpty())
+    else FactRow("Mode", thread.permissionMode.label, "· Normal"),
+    if (started) FactRow("Started", since) else FactRow("Started", "not yet", style = FactStyle.DIM),
+    turns.takeIf { started && it > 0 }?.let { FactRow("Turns", it.toString()) },
     // The colour label, with its swatch; a click opens the swatches.
     j3.ui.labelNamed(thread.label)?.let { FactRow("Label", it, label = it, action = "label") } ?: FactRow("Label", j3.ui.labelSaid(null), style = FactStyle.DIM, action = "label"),
   )

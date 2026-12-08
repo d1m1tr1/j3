@@ -50,7 +50,7 @@ internal fun detailsSamples(): List<DetailsSample> {
   )
   val setup = Setup("Claude", groups, setOf("superpowers:brainstorming", "superpowers:test-driven-development"), listOf(".claude/settings.local.json", "CLAUDE.local.md"),
                     j3.ui.details.setupSummary(groups), cli = "claude", folder = java.nio.file.Path.of("/dev/null"))
-  val thread = listOf(FactRow("Agent", "Claude", "· Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 18:02", "· 3 turns"), FactRow("Label", "none", style = FactStyle.DIM))
+  val thread = listOf(FactRow("Agent", "Claude"), FactRow("Model", "Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 18:02"), FactRow("Turns", "3"), FactRow("Label", "none", style = FactStyle.DIM))
   val main = DetailsFacts(
     title = "Fix paste into the composer", threadId = "sample",
     needsYou = NeedsYou("p", "Run", "./gradlew test", "in the worktree", "2m", "allow", "reject"),
@@ -77,7 +77,7 @@ internal fun detailsSamples(): List<DetailsSample> {
     workspace = Workspace(listOf(FactRow("Project", "j3", dot = 1), FactRow("Place", "This checkout", "· main"), FactRow("Folder", "~/XcodeProjects/j3", style = FactStyle.PATH)),
                           "/p", emptyList(), commandsNote = j3.ui.details.NO_COMMANDS, canSetUp = true, summary = "this checkout · main"),
     setup = setup.copy(missing = emptyList(), used = emptySet()),
-    thread = thread.take(2) + FactRow("Started", "not yet", style = FactStyle.DIM) + thread.last(), footer = j3.ui.details.QUIET_FOOTER,
+    thread = thread.take(3) + FactRow("Started", "not yet", style = FactStyle.DIM) + thread.last(), footer = j3.ui.details.QUIET_FOOTER,
   )
   val none = DetailsFacts(
     title = "j3 · 3 repositories", footer = j3.ui.details.NONE_FOOTER,
