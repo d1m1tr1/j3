@@ -82,4 +82,14 @@ class ChangeRowViewTest {
     assertEquals(-1, changeHoverIndex(list, Point(10, last.y + last.height + 40)))
     assertNotNull(last)
   }
+
+  @Test
+  fun `the hovered row follows the pointer when the list moves under it, and is none without a pointer`() {
+    val rows = listOf(0..9, 10..19)
+    val hit = { point: Point -> rows.indexOfFirst { point.y in it }}
+    assertEquals(1, changeHoverAfterMove(Point(5, 12), hit))
+    assertEquals(0, changeHoverAfterMove(Point(5, 2), hit))
+    assertEquals(-1, changeHoverAfterMove(null, hit))
+    assertEquals(-1, changeHoverAfterMove(Point(5, 99), hit))
+  }
 }

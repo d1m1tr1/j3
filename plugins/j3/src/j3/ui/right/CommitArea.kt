@@ -51,9 +51,9 @@ internal class CommitAreaActions(
 internal abstract class WindowKeyAction : DumbAwareAction()
 
 /**
- * The commit area at the bottom of Changes, as the board `Main` draws it: one rounded box with the message (the
- * placeholder `Commit message`, two to eight rows) and a row under it. In the row `Generate` stands at the left, and
- * `Commit` and `Commit and Push…` at the right. Amend is in the More menu: while it is on, `Commit` reads
+ * The commit area at the bottom of Changes, as the board `Main` draws it. It is one rounded box with the message
+ * (the placeholder `Commit message`, two to eight rows) and a row under it. In the row `Generate` stands at the left,
+ * and `Commit` and `Commit and Push…` at the right. Amend is in the More menu: while it is on, `Commit` reads
  * `Amend commit`. Under the box one line says where the commit is. The area only draws. What it shows comes from [show].
  * What the user does goes to [actions].
  * Made and used on the UI thread.

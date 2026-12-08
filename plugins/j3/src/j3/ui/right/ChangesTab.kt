@@ -130,8 +130,8 @@ internal fun plainText(): JBTextArea = JBTextArea().apply {
 private val HOVERED_ROW = com.intellij.openapi.util.Key.create<Int>("j3.changes.hoveredRow")
 
 /**
- * What the list of Changes needs so that its rows draw their own grounds: the background of the plain row, and no
- * hover ground of the platform. The row paints the only hover ground, so the contrast test checks what is painted.
+ * What the list of Changes needs so that its rows draw their own grounds. It sets the background of the plain row.
+ * It also turns off the hover ground of the platform. The row paints the only hover ground, so the contrast test checks what is painted.
  */
 internal fun styleChangeList(list: JList<*>) {
   list.background = JBColor(J3Palette.panel.light, J3Palette.panel.dark)
@@ -143,6 +143,9 @@ internal fun styleChangeList(list: JList<*>) {
 /** The row under [point], or -1 when the point is in the empty space under the last row. */
 internal fun changeHoverIndex(list: JList<*>, point: java.awt.Point): Int =
   list.locationToIndex(point).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(point) == true } ?: -1
+
+/** The row under the pointer after the list moved: [mouse] is the pointer in the list, null when it is outside; [hit] gives the row at a point, or -1. */
+internal fun changeHoverAfterMove(mouse: java.awt.Point?, hit: (java.awt.Point) -> Int): Int = mouse?.let(hit) ?: -1
 
 /** The row the pointer is on, or -1. */
 internal fun changeHovered(list: JList<*>): Int = (list as JComponent).getClientProperty(HOVERED_ROW) as? Int ?: -1
@@ -156,6 +159,10 @@ private fun installChangeHover(list: JList<*>) {
   }
   list.addMouseMotionListener(object : java.awt.event.MouseMotionAdapter() {
     override fun mouseMoved(e: java.awt.event.MouseEvent) = set(changeHoverIndex(list, e.point))
+  })
+  // A scroll moves the list under a pointer that stands still: the row under it is found again.
+  list.addComponentListener(object : java.awt.event.ComponentAdapter() {
+    override fun componentMoved(e: java.awt.event.ComponentEvent) = set(changeHoverAfterMove(list.mousePosition) { changeHoverIndex(list, it) })
   })
   list.addMouseListener(object : java.awt.event.MouseAdapter() {
     override fun mouseExited(e: java.awt.event.MouseEvent) = set(-1)
@@ -958,6 +965,12 @@ internal class ChangesTab(
       }
       override fun isSelected(e: com.intellij.openapi.actionSystem.AnActionEvent): Boolean = moreEntries().firstOrNull { it.key == key }?.checked == true
       override fun setSelected(e: com.intellij.openapi.actionSystem.AnActionEvent, state: Boolean) = handlers.run(key)
+
+      // The platform ticks the item after setSelected. A refused change leaves the draft as it was: the tick is read from it again.
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        handlers.run(key)
+        com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, isSelected(e))
+      }
     }
   }
 

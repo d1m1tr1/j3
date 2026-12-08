@@ -39,6 +39,18 @@ fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dar
   return ButtonLook(ground, of(j3.ui.J3Palette.strongLine), of(j3.ui.J3Palette.text))
 }
 
+/**
+ * The colour of the focus ring of a button, as `0xRRGGBB`, in the theme that is [dark] or light. The ring stands outside
+ * the button, next to the [ground] behind it. [fill] is the fill of the button, null for none. The ring is the focus
+ * colour, or the text colour when the focus colour has less than 3 to 1 on the ground or the fill.
+ */
+fun focusRing(fill: Int?, ground: Int, dark: Boolean): Int {
+  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+  fun least(ring: Int) = minOf(j3.ui.contrast(ring, ground), fill?.let { j3.ui.contrast(ring, it) } ?: Double.MAX_VALUE)
+  val choices = listOf(of(j3.ui.J3Palette.focus), of(j3.ui.J3Palette.text))
+  return choices.firstOrNull { least(it) >= 3.0 } ?: choices.maxByOrNull { least(it) }!!
+}
+
 /** Whether the outline of an [OutlineButton] is drawn: always, except for a [bare] button that has no focus. A bare button has a ring while it has the focus. */
 fun outlineDrawn(bare: Boolean, focused: Boolean): Boolean = !bare || focused
 
@@ -63,6 +75,7 @@ fun buttonInks(dark: Boolean): List<j3.ui.Ink> {
     look("main button that is off", main = true, enabled = false, limit = j3.ui.QUIET_CONTRAST),
     look("button that is off, in the box of a comment", enabled = false, ground = palette.commentGround, limit = j3.ui.QUIET_CONTRAST),
     j3.ui.Ink("button without an outline", of(palette.dim), of(palette.panel)),
+    j3.ui.Ink("Cancel in the box of a comment", of(palette.boxDim), of(palette.commentGround)),
     j3.ui.Ink("icon button", iconInk(true, dark), of(palette.panel), j3.ui.QUIET_CONTRAST), j3.ui.Ink("icon button under the pointer", iconInk(true, dark), of(palette.hover), j3.ui.QUIET_CONTRAST),
     j3.ui.Ink("icon button that is off", iconInk(false, dark), of(palette.panel), j3.ui.QUIET_CONTRAST),
   )
@@ -149,29 +162,41 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       val off = if (isEnabled) null else buttonLook(main, on, enabled = false, hover = false, dark = !com.intellij.ui.JBColor.isBright())
       val over = shown?.hovered ?: model.isRollover
       val focused = shown?.focused ?: isFocusOwner
+      val dark = !com.intellij.ui.JBColor.isBright()
       val ground = when {
         off != null -> null
-        main -> java.awt.Color(buttonLook(main = true, on = on, enabled = true, hover = over, dark = !com.intellij.ui.JBColor.isBright()).ground!!)
+        main -> java.awt.Color(buttonLook(main = true, on = on, enabled = true, hover = over, dark = dark).ground!!)
         inverse -> J3Colors.text
         on -> J3Colors.selection
         over && !bare -> J3Colors.hover
         else -> null
       }
+      if (focused && off == null) {
+        // The ring is the outermost line. One pixel of the ground behind stays between it and the button, which is drawn smaller.
+        val behind = generateSequence<java.awt.Component>(this) { it.parent }.firstOrNull { it !== this && it.isOpaque }?.background ?: J3Colors.panel
+        val fill = ground?.let { it.rgb and 0xFFFFFF }
+        g2.color = java.awt.Color(focusRing(fill, behind.rgb and 0xFFFFFF, dark))
+        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+        val gap = JBUI.scale(2)
+        g2.translate(gap, gap)
+      }
+      val w = if (focused && off == null) width - 2 * JBUI.scale(2) else width
+      val h = if (focused && off == null) height - 2 * JBUI.scale(2) else height
       if (ground != null) {
         g2.color = ground
-        g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
+        g2.fillRoundRect(0, 0, w - 1, h - 1, arc, arc)
       }
-      if (outlineDrawn(bare, focused)) {
+      if (outlineDrawn(bare, focused) && !(bare && focused)) {
         g2.color = when {
           off != null -> java.awt.Color(off.line)
-          focused -> J3Colors.focus
           main -> ground ?: J3Colors.accent
           inverse -> J3Colors.text
           small -> J3Colors.line
           else -> J3Colors.strongLine
         }
-        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+        g2.drawRoundRect(0, 0, w - 1, h - 1, arc, arc)
       }
+      if (focused && off == null) JBUI.scale(2).let { g2.translate(-it, -it) }
       // The words, once, in the middle of what the border leaves: where the platform's own painter put them, without
       // its second, shifted pass for a disabled button.
       g2.color = when {

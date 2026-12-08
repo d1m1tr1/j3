@@ -214,7 +214,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   }
   private val addButton = OutlineButton("Add to message", main = true).apply { toolTipText = "Attach to the next message"; addActionListener { addComment(sendNow = false) } }
   private val sendNowButton = OutlineButton("Send now").apply { toolTipText = "Send this comment to the agent now"; addActionListener { addComment(sendNow = true) } }
-  private val cancelButton = OutlineButton("Cancel", bare = true).apply { toolTipText = "Cancel"; addActionListener { closeComment() } }
+  private val cancelButton = OutlineButton("Cancel", bare = true).apply { bareInk = J3Colors.boxDim; toolTipText = "Cancel"; addActionListener { closeComment() } }
 
   /** `Cancel` as an ✕ in the corner of the box, for a box with no room for the word ([commentRow]). */
   private val cancelCorner = OutlineButton("✕", bare = true).apply {

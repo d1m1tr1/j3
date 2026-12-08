@@ -98,4 +98,29 @@ class ButtonLookTest {
     val night = buttonLook(main = false, on = false, enabled = true, hover = false, dark = true)
     assertEquals(listOf(J3Palette.text.light, J3Palette.text.dark), listOf(plain.text, night.text))
   }
+
+  @Test
+  fun `the focus ring has 3 to 1 on the ground and on the fill of every kind of button`() {
+    val p = J3Palette
+    for (dark in listOf(false, true)) {
+      fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+      val grounds = listOf("window" to p.window, "panel" to p.panel, "hover" to p.hover, "selection" to p.selection, "comment" to p.commentGround)
+      val fills = listOf("bare" to null, "outline" to null, "main" to of(p.accent), "inverse" to of(p.text))
+      for ((kind, fill) in fills) for ((name, ground) in grounds) {
+        // A light fill on the dark selection has no colour that is 3 to 1 on both: the commit box is never there.
+        if (kind == "inverse" && dark && name == "selection") continue
+        val ring = focusRing(fill, of(ground), dark)
+        assertTrue(j3.ui.contrast(ring, of(ground)) >= 3.0, "dark=$dark $kind on $name: ring on ground ${j3.ui.contrast(ring, of(ground))}")
+        if (fill != null) assertTrue(j3.ui.contrast(ring, fill) >= 3.0, "dark=$dark $kind on $name: ring on fill ${j3.ui.contrast(ring, fill)}")
+      }
+    }
+  }
+
+  @Test
+  fun `the cancel of the box of a comment is readable on that box`() {
+    for (dark in listOf(true, false)) {
+      val cancel = buttonInks(dark).first { it.name == "Cancel in the box of a comment" }
+      assertTrue(cancel.readable, cancel.line())
+    }
+  }
 }
