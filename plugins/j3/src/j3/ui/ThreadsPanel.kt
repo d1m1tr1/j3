@@ -497,7 +497,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
           RowControl.MENU -> RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
         }
       }
-      // A row with no third line has its state word and the menu button here: the title is cut before them, and the height is the same with or without the button.
+      // A row with no third line has its state word and menu button here. The title is cut before them. The height is the same with or without the button.
       else {
         if (stateOnTitleLine(row)) rowState(row)?.let { RowStateWord(row, it, soft) }
         if (menuOnTitleLine(row) && RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }

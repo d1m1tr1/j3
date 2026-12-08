@@ -90,14 +90,21 @@ fun pullsHeader(slug: String, readAt: Long, now: Long): String {
 /** The words of the choice beside the title: `Open` for all open pull requests, `Mine` for the user's own. */
 fun pullsChoiceLabel(mine: Boolean): String = if (mine) "Mine" else "Open"
 
-/** The heading and the sentence of a message that fills the window. [heading] is null for a failure, which keeps its sentence; [sentence] is null where there is none. */
+/** The heading and the sentence of a message that fills the window. [sentence] is null where there is none. */
 data class PullsMessage(val heading: String?, val sentence: String?)
+
+/** The heading of a failure: gh missing and gh signed out say so, any other failure says the list was not read. */
+fun pullsFailureHeading(problem: GhProblem): String = when (problem) {
+  GhProblem.NotInstalled -> "gh is not installed"
+  GhProblem.NotSignedIn -> "gh is not signed in"
+  else -> "Could not read the pull requests"
+}
 
 /** What fills the window for [view], or null when it shows rows. [hasProject] is false when no project is in front. */
 fun pullsMessage(view: PullsView, hasProject: Boolean): PullsMessage? = when {
   !hasProject -> PullsMessage("No project in front", PULLS_NO_PROJECT)
   view is PullsView.Waiting -> PullsMessage("Reading the pull requests\u2026", null)
-  view is PullsView.Failed -> PullsMessage(null, view.sentence)
+  view is PullsView.Failed -> PullsMessage(pullsFailureHeading(view.problem), view.sentence)
   view is PullsView.Shown && view.rows.isEmpty() -> PullsMessage("No pull requests", pullsEmpty(view.slug, view.mine))
   else -> null
 }
@@ -117,7 +124,7 @@ fun pullStateWord(tone: PullTone): String = when (tone) {
 fun pullStateShade(tone: PullTone): j3.ui.Shade = when (tone) {
   PullTone.OPEN -> j3.ui.J3Palette.stateGreen
   PullTone.DRAFT -> j3.ui.J3Palette.soft
-  PullTone.MERGED -> j3.ui.PULL_MERGED
+  PullTone.MERGED -> j3.ui.J3Palette.pullMerged
   PullTone.CLOSED -> j3.ui.J3Palette.stateRed
 }
 

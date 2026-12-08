@@ -75,4 +75,16 @@ class ContrastTest {
       }
     }
   }
+
+  @Test
+  fun `all the text of a pull request row reads at 4 and a half to 1 on the window ground and on the hover ground`() {
+    // The line under the title, the dot before the link, the link to the thread, and the state words: the title is the theme's own text.
+    val texts = mapOf("line" to J3Palette.soft, "thread link" to J3Palette.blue) + j3.pulls.PullTone.entries.associate { "state $it" to j3.pulls.pullStateShade(it) }
+    for (dark in listOf(false, true)) {
+      fun of(shade: Shade) = if (dark) shade.dark else shade.light
+      for ((word, ink) in texts) for ((name, ground) in mapOf("window" to J3Palette.panel, "hover" to J3Palette.hover)) {
+        assertTrue(contrast(of(ink), of(ground)) >= TEXT_CONTRAST, "$word on $name, dark=$dark: ${contrast(of(ink), of(ground))}")
+      }
+    }
+  }
 }

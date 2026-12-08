@@ -45,14 +45,15 @@ internal class CommitAreaActions(
 )
 
 /**
- * Whether the row of the commit box wraps: [generate] and [buttons] are their widths, [gap] the space between them,
- * and [room] the width of the row. It wraps when they do not fit side by side.
+ * Whether the row of the commit box wraps. [generate] and [buttons] are their widths. [gap] is the space between
+ * them. [room] is the width of the row. It wraps when they do not fit side by side.
  */
 fun commitRowWraps(generate: Int, buttons: Int, gap: Int, room: Int): Boolean = generate + gap + buttons > room
 
 /**
  * The layout of the row under the message of the commit box. Its children are Generate and then the commit buttons,
- * in that order, which is also the order of Tab. Side by side, Generate is at the left and the buttons at the right.
+ * in that order, which is also the order of Tab. A child that is not on show takes no room.
+ * Side by side, Generate is at the left and the buttons at the right.
  * When [commitRowWraps] says so, Generate has a row of its own. The buttons are under it, at the right, and each
  * goes on a row of its own when the two do not fit in one. The height is the height of these rows. The width of the
  * container decides, so a container with no width yet is one row.
@@ -61,23 +62,27 @@ internal class CommitRowLayout(private val gap: Int, private val rowGap: Int, pr
   override fun addLayoutComponent(name: String?, comp: java.awt.Component?) {}
   override fun removeLayoutComponent(comp: java.awt.Component?) {}
 
-  /** Where each child goes, as bounds in a container of [room] width with its top left at 0, and the size of all of them together. */
-  private fun place(children: List<java.awt.Component>, room: Int): Pair<List<java.awt.Rectangle>, java.awt.Dimension> {
+  /**
+   * Where each child on show goes, as bounds in a container of [room] width with its top left at 0. The size of all
+   * of them together comes with it. [children] are the children on show. The first is Generate when [hasGenerate] says so.
+   */
+  private fun place(children: List<java.awt.Component>, hasGenerate: Boolean, room: Int): Pair<List<java.awt.Rectangle>, java.awt.Dimension> {
     val sizes = children.map { it.preferredSize }
-    val generate = sizes[0]
-    val buttons = sizes.drop(1)
+    val generate = if (hasGenerate) sizes[0] else java.awt.Dimension()
+    val buttons = if (hasGenerate) sizes.drop(1) else sizes
     val buttonsWidth = buttons.sumOf { it.width } + buttonGap * (buttons.size - 1).coerceAtLeast(0)
     val buttonsHeight = buttons.maxOfOrNull { it.height } ?: 0
-    if (room <= 0 || !commitRowWraps(generate.width, buttonsWidth, gap, room)) {
+    val between = if (hasGenerate && buttons.isNotEmpty()) gap else 0
+    if (room <= 0 || !hasGenerate || buttons.isEmpty() || !commitRowWraps(generate.width, buttonsWidth, gap, room)) {
       val height = maxOf(generate.height, buttonsHeight)
       val bounds = ArrayList<java.awt.Rectangle>()
-      bounds += java.awt.Rectangle(0, (height - generate.height) / 2, generate.width, generate.height)
-      var x = (if (room > 0) room else generate.width + gap + buttonsWidth) - buttonsWidth
+      if (hasGenerate) bounds += java.awt.Rectangle(0, (height - generate.height) / 2, generate.width, generate.height)
+      var x = (if (room > 0) room else generate.width + between + buttonsWidth) - buttonsWidth
       for (size in buttons) {
         bounds += java.awt.Rectangle(x, (height - size.height) / 2, size.width, size.height)
         x += size.width + buttonGap
       }
-      return bounds to java.awt.Dimension(generate.width + gap + buttonsWidth, height)
+      return bounds to java.awt.Dimension(generate.width + between + buttonsWidth, height)
     }
     val bounds = ArrayList<java.awt.Rectangle>()
     bounds += java.awt.Rectangle(0, 0, minOf(generate.width, room), generate.height)
@@ -108,8 +113,9 @@ internal class CommitRowLayout(private val gap: Int, private val rowGap: Int, pr
   private fun roomOf(parent: java.awt.Container): Int = parent.width - parent.insets.left - parent.insets.right
 
   override fun preferredLayoutSize(parent: java.awt.Container): java.awt.Dimension {
-    if (parent.componentCount < 2) return java.awt.Dimension()
-    val size = place(parent.components.toList(), roomOf(parent)).second
+    val shown = parent.components.filter { it.isVisible }
+    if (shown.isEmpty()) return java.awt.Dimension()
+    val size = place(shown, parent.componentCount > 0 && parent.getComponent(0).isVisible, roomOf(parent)).second
     val inset = parent.insets
     return java.awt.Dimension(size.width + inset.left + inset.right, size.height + inset.top + inset.bottom)
   }
@@ -120,9 +126,10 @@ internal class CommitRowLayout(private val gap: Int, private val rowGap: Int, pr
   private var laidHeight = -1
 
   override fun layoutContainer(parent: java.awt.Container) {
-    if (parent.componentCount < 2) return
-    val children = parent.components.toList()
-    val (bounds, size) = place(children, roomOf(parent))
+    // A child that is not on show takes no room and no row: a hidden button leaves no gap.
+    val children = parent.components.filter { it.isVisible }
+    if (children.isEmpty()) return
+    val (bounds, size) = place(children, parent.getComponent(0).isVisible, roomOf(parent))
     val inset = parent.insets
     for ((child, at) in children.zip(bounds)) child.setBounds(inset.left + at.x, inset.top + at.y, at.width, at.height)
     if (size.height != laidHeight) {

@@ -523,7 +523,7 @@ fun rowStateSaid(label: String?, unread: Boolean): String? = when {
 
 /**
  * Whether a press on a row opens its menu. A secondary press does. On macOS a primary press with Control held
- * does too, as it does in the rest of the system: [secondary], [primary] and [control] describe the press.
+ * does too, as it does in the rest of the system. The press is described by [secondary], [primary] and [control].
  */
 fun opensRowMenu(secondary: Boolean, primary: Boolean, control: Boolean, mac: Boolean): Boolean = secondary || (mac && primary && control)
 
@@ -713,9 +713,6 @@ fun subagentWordShade(status: ThreadStatus): Shade? = when (status) {
   ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
 }
 
-internal val PULL_MERGED = Shade(0x6B3FC0, 0xC7B0FA)
-private val PULL_MERGED_GROUND = Shade(0xEDE3FD, 0x352A4D)
-private val PULL_OPEN_GROUND = Shade(0xE3F2E5, 0x1F3326)
 
 /** How the chip of a pull request is drawn: the shade of its [ink], and the shade of its [ground], null for none. */
 data class PullChipLook(val ink: Shade, val ground: Shade?)
@@ -726,8 +723,8 @@ data class PullChipLook(val ink: Shade, val ground: Shade?)
  * shade that reads on the selection ground.
  */
 fun pullChipLook(tone: j3.pulls.PullTone?, selected: Boolean): PullChipLook = when (tone) {
-  j3.pulls.PullTone.MERGED -> PullChipLook(PULL_MERGED, PULL_MERGED_GROUND)
-  j3.pulls.PullTone.OPEN -> PullChipLook(J3Palette.stateGreen, PULL_OPEN_GROUND)
+  j3.pulls.PullTone.MERGED -> PullChipLook(J3Palette.pullMerged, J3Palette.pullMergedGround)
+  j3.pulls.PullTone.OPEN -> PullChipLook(J3Palette.stateGreen, J3Palette.pullOpenGround)
   j3.pulls.PullTone.CLOSED -> PullChipLook(J3Palette.stateRed, J3Palette.redGround)
   else -> PullChipLook(if (selected) J3Palette.onSelection else J3Palette.dim, null)
 }
@@ -745,7 +742,7 @@ fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isE
  */
 fun thirdLineShown(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && (rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row))
 
-/** Whether the state word or the counts of [row] stand at the right end of its title line: the row has a state word and no third line. */
+/** Whether the state word of [row] stands at the right end of its title line. That is so when it has a state word and no third line. */
 fun stateOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row) && rowState(row) != null
 
 /**

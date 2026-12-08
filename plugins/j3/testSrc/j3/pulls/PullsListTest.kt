@@ -187,9 +187,12 @@ class PullsListTest {
     assertEquals(PullsMessage("Reading the pull requests\u2026", null), pullsMessage(PullsView.Waiting, hasProject = true))
     assertEquals(PullsMessage("No pull requests", "No open pull requests in $slug."), pullsMessage(rows, hasProject = true))
     assertEquals(PullsMessage("No pull requests", "None of the open pull requests are yours."), pullsMessage(rows.copy(mine = true), hasProject = true))
-    // A failure keeps its sentence and says no heading of its own.
+    // A failure has a heading above its sentence.
     val failed = PullsView.Failed("gh is not signed in.", GhProblem.NotSignedIn)
-    assertEquals(PullsMessage(null, "gh is not signed in."), pullsMessage(failed, hasProject = true))
+    assertEquals(PullsMessage("gh is not signed in", "gh is not signed in."), pullsMessage(failed, hasProject = true))
+    assertEquals(PullsMessage("gh is not installed", "gh is not installed."), pullsMessage(PullsView.Failed("gh is not installed.", GhProblem.NotInstalled), hasProject = true))
+    assertEquals(PullsMessage("Could not read the pull requests", "Timed out."), pullsMessage(PullsView.Failed("Timed out.", GhProblem.TimedOut), hasProject = true))
+    assertEquals("Could not read the pull requests", pullsMessage(PullsView.Failed("x", GhProblem.Other("x")), hasProject = true)?.heading)
     // Rows have no message.
     assertNull(pullsMessage(rows.copy(rows = listOf(PullRow(1, "open", PullTone.OPEN, "t", "a \u2192 b", "u", null))), hasProject = true))
   }

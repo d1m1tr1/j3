@@ -68,6 +68,13 @@ object J3Palette {
   /** The second line of the row that is picked. */
   val onSelection = Shade(0x4A4D5A, 0xC4C8D0)
 
+  /** The words of a merged pull request, and the ground of its chip. */
+  val pullMerged = Shade(0x6B3FC0, 0xC7B0FA)
+  val pullMergedGround = Shade(0xEDE3FD, 0x352A4D)
+
+  /** The ground of the chip of an open pull request. */
+  val pullOpenGround = Shade(0xE3F2E5, 0x1F3326)
+
   /** The ground of the mark of a thread that needs the user; its text is [amber]. */
   val amberGround = Shade(0xFBEFD0, 0x4A3D1C)
 

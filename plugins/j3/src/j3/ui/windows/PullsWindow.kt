@@ -81,7 +81,6 @@ import j3.ui.themeColor
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 
 /*
@@ -150,8 +149,8 @@ internal class PullsWindowFactory : ToolWindowFactory, DumbAware {
 }
 
 /**
- * The choice `Open` / `Mine` beside the title of the window: a quiet select of the header, with text and a chevron.
- * [mine] says the choice now and [pick] changes it.
+ * The choice `Open` / `Mine` beside the title of the window. It is a quiet select of the header, with text and a
+ * chevron. [mine] says the choice now and [pick] changes it.
  */
 internal class PullsChoiceAction(private val mine: () -> Boolean, private val pick: (Boolean) -> Unit) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
@@ -232,7 +231,7 @@ private val EDGE = Shade(0xB4B8C4, 0x4E5157)
 /** The window's content (board `Pulls`, 4): the line of the repository and the rows, or one message in the middle. The choice and Refresh are in the title row. */
 @Composable
 internal fun PullsPanel(view: PullsView, hasProject: Boolean, actions: PullsActions = PullsActions(), nowMs: () -> Long = System::currentTimeMillis) {
-  val dim = JewelTheme.globalColors.text.info
+  val dim = shadeColor(J3Palette.soft)
   // The age under the head moves with the clock.
   val now by produceState(nowMs()) { while (true) { delay(30_000); value = nowMs() } }
   val message = pullsMessage(view, hasProject)
@@ -252,7 +251,7 @@ internal fun PullsPanel(view: PullsView, hasProject: Boolean, actions: PullsActi
 /** A message in the middle of the window: a pull request glyph, a heading, the sentence, and what a failure offers. */
 @Composable
 private fun Message(message: PullsMessage, view: PullsView, actions: PullsActions) {
-  val dim = JewelTheme.globalColors.text.info
+  val dim = shadeColor(J3Palette.soft)
   Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
     Canvas(Modifier.size(28.dp)) { pullGlyph(dim) }
     message.heading?.let { Text(it, fontSize = TITLE, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center) }
@@ -280,10 +279,10 @@ private fun Link(text: String, onClick: () -> Unit) {
   Text(text, color = shadeColor(J3Palette.blue), fontSize = BODY, maxLines = 1, modifier = Modifier.semantics { role = Role.Button }.clickable(onClick = onClick))
 }
 
-/** One row, in the shape of a thread row: the title, then the line `#45 · j3/paste-fix → main · 2h · thread` and the state word at its right. */
+/** One row, in the shape of a thread row. The title is first. The line `#45 · j3/paste-fix → main · 2h · thread` follows, with the state word at its right. */
 @Composable
 private fun PullRowView(row: PullRow, actions: PullsActions) {
-  val dim = JewelTheme.globalColors.text.info
+  val dim = shadeColor(J3Palette.soft)
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   val shape = RoundedCornerShape(9.dp)

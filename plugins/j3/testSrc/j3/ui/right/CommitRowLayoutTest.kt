@@ -73,4 +73,26 @@ class CommitRowLayoutTest {
     row.assertWhole(widest)
     assertEquals(row.push.y + row.push.height, row.panel.preferredSize.height, "the height holds the last row")
   }
+
+  @Test
+  fun `a button that is not on show takes no room and leaves no row`() {
+    val probe = Row()
+    val commitOnly = probe.commit.preferredSize.width
+    // Push is hidden: Commit alone at the right, on the row of Generate, though the two would not fit with Push.
+    val wide = Row().apply { push.isVisible = false }.at(probe.generate.preferredSize.width + 8 + commitOnly)
+    assertEquals(wide.generate.y + wide.generate.height / 2, wide.commit.y + wide.commit.height / 2)
+    assertTrue(wide.generate.x + wide.generate.width + 8 <= wide.commit.x, "side by side")
+    assertEquals(wide.commit.x + wide.commit.width, wide.panel.width, "Commit is at the right edge")
+    assertEquals(wide.all.filter { it !== wide.push }.maxOf { it.preferredSize.height }, wide.panel.preferredSize.height, "no row for the hidden button")
+    // Generate hidden: the buttons alone, at the right.
+    val buttons = Row().apply { generate.isVisible = false }.at(400)
+    assertEquals(400, buttons.push.x + buttons.push.width)
+    assertEquals(0, buttons.panel.preferredSize.height - buttons.all.filter { it !== buttons.generate }.maxOf { it.preferredSize.height })
+    // Both buttons hidden: Generate is alone at the left, and a narrow row does not wrap.
+    val alone = Row().apply { commit.isVisible = false; push.isVisible = false }.at(alone().generate.preferredSize.width)
+    assertEquals(0, alone.generate.x)
+    assertEquals(alone.generate.preferredSize.height, alone.panel.preferredSize.height)
+  }
+
+  private fun alone() = Row()
 }
