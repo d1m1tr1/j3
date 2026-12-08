@@ -84,4 +84,18 @@ class ButtonLookTest {
       assertTrue(j3.ui.contrast(iconInk(enabled = true, dark = dark), panel) > j3.ui.contrast(iconInk(enabled = false, dark = dark), panel))
     }
   }
+
+  @Test
+  fun `a bare button has an outline only while it has the focus`() {
+    assertEquals(true, outlineDrawn(bare = true, focused = true))
+    assertEquals(false, outlineDrawn(bare = true, focused = false))
+    assertEquals(true, outlineDrawn(bare = false, focused = false))
+  }
+
+  @Test
+  fun `the words of an enabled outline button are the text shade of the palette`() {
+    val plain = buttonLook(main = false, on = false, enabled = true, hover = false, dark = false)
+    val night = buttonLook(main = false, on = false, enabled = true, hover = false, dark = true)
+    assertEquals(listOf(J3Palette.text.light, J3Palette.text.dark), listOf(plain.text, night.text))
+  }
 }

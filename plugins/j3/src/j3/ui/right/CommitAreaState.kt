@@ -44,6 +44,9 @@ fun messageRows(lines: Int): Int = lines.coerceIn(2, 8)
 /** What the `Commit` button says: `Amend commit` while Amend is on, so the user sees that the last commit changes. */
 fun commitLabel(amend: Boolean): String = if (amend) "Amend commit" else "Commit"
 
+/** The value of Amend after a wish to set it to [wanted]: it changes only where [allowed] says Amend can be ticked. */
+fun amendAfter(allowed: Boolean, now: Boolean, wanted: Boolean): Boolean = if (allowed) wanted else now
+
 /**
  * The words of the commit box on their ground in the theme that is [dark] or light: the placeholder, `Generate`, and
  * the label of the filled button, which is the window ground on the text colour. For the test of their contrast.
@@ -53,7 +56,8 @@ fun commitBoxInks(dark: Boolean): List<j3.ui.Ink> {
   return listOf(
     j3.ui.ink("Commit message placeholder", palette.boxDim, palette.window, dark),
     j3.ui.ink("Generate", palette.boxDim, palette.window, dark),
-    j3.ui.ink("Commit button", palette.text, palette.window, dark),
+    // The label of the outline button is the one the painter uses: the look says it.
+    j3.ui.Ink("Commit button", j3.ui.diff.buttonLook(main = false, on = false, enabled = true, hover = false, dark = dark).text, if (dark) palette.window.dark else palette.window.light),
     j3.ui.ink("Commit and Push… button", palette.window, palette.text, dark),
   )
 }
@@ -104,12 +108,12 @@ fun commitAreaState(
   return CommitAreaState(shown = true, commit = whyNot == null, pushShown = branch != null, amend = !running, note = note, problem = problem, running = running, whyNot = whyNot)
 }
 
-/** What the two commit buttons say under the pointer, with their keys. A button that cannot be pressed says why. */
-fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String): Pair<String, String> {
+/** What the two commit buttons say under the pointer, with their keys. A button that cannot be pressed says why. While [amend] is on, `Commit` says it amends the last commit. */
+fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String, amend: Boolean = false): Pair<String, String> {
   fun keyed(words: String, key: String) = if (key.isBlank()) words else "$words ($key)"
   val why = state.whyNot
   return if (why != null) why to why.replaceFirst("Commit:", "Commit and Push:")
-  else keyed("Commit the selected changes", commitKey) to keyed("Commit, then choose where to push", pushKey)
+  else keyed(if (amend) "Amend the last commit" else "Commit the selected changes", commitKey) to keyed("Commit, then choose where to push", pushKey)
 }
 
 

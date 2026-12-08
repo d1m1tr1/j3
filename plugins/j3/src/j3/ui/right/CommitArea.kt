@@ -54,7 +54,8 @@ internal abstract class WindowKeyAction : DumbAwareAction()
  * The commit area at the bottom of Changes, as the board `Main` draws it: one rounded box with the message (the
  * placeholder `Commit message`, two to eight rows) and a row under it. In the row `Generate` stands at the left, and
  * `Commit` and `Commit and Push…` at the right. Amend is in the More menu: while it is on, `Commit` reads
- * `Amend commit`. Under the box one line says where the commit is. The area only draws: what it shows comes from [show], and what the user does goes to [actions].
+ * `Amend commit`. Under the box one line says where the commit is. The area only draws. What it shows comes from [show].
+ * What the user does goes to [actions].
  * Made and used on the UI thread.
  */
 internal class CommitArea(private val actions: CommitAreaActions) : JPanel(VerticalLayout(JBUI.scale(8))) {
@@ -123,7 +124,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
   /** The height of one row of the message. */
   private fun rowHeight(): Int = message.getFontMetrics(message.font).height
 
-  /** Shows whole rows only: three, more with the text, eight at most ([messageRows]). A longer text scrolls. */
+  /** Shows whole rows only: two, more with the text, eight at most ([messageRows]). A longer text scrolls. */
   private val messageScroll = object : JBScrollPane(message) {
     init {
       border = JBUI.Borders.empty()
@@ -164,7 +165,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     add(object : JPanel(BorderLayout(0, JBUI.scale(8))) {
       init {
         isOpaque = false
-        // One pixel for the line, then 10 px above, 12 at the left, 10 at the right and 8 below, as the board has them.
+        // One pixel for the line. Then 10 px above, 12 at the left, 10 at the right and 8 below, as the board has them.
         border = JBUI.Borders.empty(11, 13, 9, 11)
         add(messageScroll, BorderLayout.CENTER)
         // `Generate` at the left, the two commit buttons at the right, 6 px apart.
@@ -190,7 +191,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
           val box = java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, arc, arc)
           g2.color = J3Colors.window
           g2.fill(box)
-          g2.color = if (message.isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.strongLine
+          g2.color = if (message.isFocusOwner) J3Colors.focus else J3Colors.strongLine
           g2.draw(box)
         }
         finally {
@@ -296,7 +297,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
       commitButton.isEnabled = state.commit
       pushButton.isEnabled = state.commit
       pushButton.isVisible = state.pushShown
-      val (commitTip, pushTip) = commitTooltips(state, KeymapUtil.getKeystrokeText(commitKey), KeymapUtil.getKeystrokeText(pushKey))
+      val (commitTip, pushTip) = commitTooltips(state, KeymapUtil.getKeystrokeText(commitKey), KeymapUtil.getKeystrokeText(pushKey), draft.amend)
       commitButton.toolTipText = commitTip
       pushButton.toolTipText = pushTip
       note.text = state.note.orEmpty()
@@ -330,9 +331,9 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
   /** Whether Amend can be ticked now: not while the area is hidden or a commit runs. */
   fun amendEnabled(): Boolean = amendAllowed
 
-  /** Turns Amend on or off, as the More menu and the dev commands do: the draft goes to the window, and `Commit` changes its words. */
+  /** Turns Amend on or off, as the More menu and the dev commands do, where Amend can be ticked. The draft goes to the window, and `Commit` changes its words. */
   fun tickAmend(on: Boolean) {
-    if (amendOn == on) return
+    if (amendAfter(amendAllowed, amendOn, on) == amendOn) return
     amendOn = on
     commitButton.text = commitLabel(on)
     actions.drafted(CommitDraft(message.text, on))

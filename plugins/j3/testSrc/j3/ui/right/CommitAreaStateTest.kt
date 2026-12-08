@@ -327,4 +327,29 @@ class CommitAreaStateTest {
     for (entry in changesMore("b", grouped = true, amend = false)) entry.key?.let { handlers.run(it) }
     assertEquals(listOf("group", "expand", "collapse", "amend", "push", "log", "window"), ran)
   }
+
+  @Test
+  fun `Amend changes only where it can be ticked`() {
+    assertEquals(true, amendAfter(allowed = true, now = false, wanted = true))
+    assertEquals(false, amendAfter(allowed = true, now = true, wanted = false))
+    // A commit runs, or the area is hidden or has no Amend in its scope: nothing changes.
+    assertEquals(false, amendAfter(allowed = false, now = false, wanted = true))
+    assertEquals(true, amendAfter(allowed = false, now = true, wanted = false))
+  }
+
+  @Test
+  fun `the commit tooltip says that the last commit is amended while Amend is on`() {
+    assertEquals("Amend the last commit (⌘K)", commitTooltips(area(amend = true), "⌘K", "⌥⌘K", amend = true).first)
+    assertEquals("Amend the last commit", commitTooltips(area(amend = true), "", "", amend = true).first)
+    // A reason it cannot be pressed still comes first.
+    assertEquals("Commit: write a commit message first", commitTooltips(area(message = "", amend = true), "⌘K", "⌥⌘K", amend = true).first)
+  }
+
+  @Test
+  fun `the focus colour is a shade of the palette and is seen on the box and the panel`() {
+    for (dark in listOf(false, true)) for (ground in listOf(j3.ui.J3Palette.window, j3.ui.J3Palette.panel)) {
+      val ink = j3.ui.ink("focus ring", j3.ui.J3Palette.focus, ground, dark, j3.ui.QUIET_CONTRAST)
+      assertTrue(ink.readable, ink.line())
+    }
+  }
 }

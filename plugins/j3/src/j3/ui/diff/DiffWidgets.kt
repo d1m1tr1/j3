@@ -36,8 +36,11 @@ fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dar
     hover -> of(j3.ui.J3Palette.hover)
     else -> null
   }
-  return ButtonLook(ground, of(j3.ui.J3Palette.strongLine), if (dark) 0xDFE1E5 else 0x000000)
+  return ButtonLook(ground, of(j3.ui.J3Palette.strongLine), of(j3.ui.J3Palette.text))
 }
+
+/** Whether the outline of an [OutlineButton] is drawn: always, except for a [bare] button that has no focus. A bare button has a ring while it has the focus. */
+fun outlineDrawn(bare: Boolean, focused: Boolean): Boolean = !bare || focused
 
 /** The colour of the picture of an icon button, as `0xRRGGBB`: one that is off has a colour of its own, which is still seen on the panel. */
 fun iconInk(enabled: Boolean, dark: Boolean): Int = (if (enabled) j3.ui.J3Palette.soft else j3.ui.J3Palette.disabledText).let { if (dark) it.dark else it.light }
@@ -158,10 +161,10 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
         g2.color = ground
         g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
       }
-      if (!bare) {
+      if (outlineDrawn(bare, focused)) {
         g2.color = when {
           off != null -> java.awt.Color(off.line)
-          focused -> JBUI.CurrentTheme.Focus.focusColor()
+          focused -> J3Colors.focus
           main -> ground ?: J3Colors.accent
           inverse -> J3Colors.text
           small -> J3Colors.line
@@ -176,7 +179,7 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
         main -> J3Colors.onAccent
         inverse -> J3Colors.window
         bare -> bareInk ?: J3Colors.dim
-        else -> UIUtil.getLabelForeground()
+        else -> J3Colors.text
       }
       g2.font = font
       // Measured as the button's size was, and drawn by the painter the platform's own buttons use, with their smoothing.

@@ -109,6 +109,9 @@ object J3Palette {
   /** The colour of the composer's soft shadow in the light theme, drawn at a low alpha. */
   val boxShadow = Shade(0x000000, 0x000000)
 
+  /** The ring of the control that has the keyboard focus, and the line of the commit box while its message has it. */
+  val focus = Shade(0x3574F0, 0x3574F0)
+
   /** The main button: its ground, and its text. */
   val accent = Shade(0x3574F0, 0x3574F0)
   val onAccent = Shade(0xFFFFFF, 0xFFFFFF)
@@ -207,6 +210,7 @@ object J3Colors {
   val tick: JBColor = of(J3Palette.tick)
   val soft: JBColor = of(J3Palette.soft)
   val text: JBColor = of(J3Palette.text)
+  val focus: JBColor = of(J3Palette.focus)
   val boxDim: JBColor = of(J3Palette.boxDim)
   val strongLine: JBColor = of(J3Palette.strongLine)
   val accent: JBColor = of(J3Palette.accent)
