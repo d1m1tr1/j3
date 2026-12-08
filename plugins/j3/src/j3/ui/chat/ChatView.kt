@@ -218,10 +218,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
   Column(
-    Modifier.widthIn(max = 820.dp).fillMaxSize().padding(start = 28.dp, end = 28.dp, top = 18.dp, bottom = 12.dp)
+    Modifier.widthIn(max = ChatLook.COLUMN.dp).fillMaxSize().padding(start = 28.dp, end = 28.dp, top = 18.dp, bottom = 12.dp)
       // Escape closes the find bar from anywhere in the chat, not only from its own box.
       .onPreviewKeyEvent { event -> if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { closeFind++; false } else false },
-    verticalArrangement = Arrangement.spacedBy(14.dp),
+    verticalArrangement = Arrangement.spacedBy(ChatLook.BLOCK_GAP.dp),
   ) {
     val list = rememberLazyListState()
     // For a dev run: where the list stands, by its thread.
@@ -355,7 +355,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
              color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
       }
       SelectionContainer {
-        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(ChatLook.BLOCK_GAP.dp)) {
           items(state.blocks, key = { it.key }) { block ->
             // The block holding the match in front is outlined; marking the words inside it is not done.
             val found = currentKey != null && when (block) {
@@ -743,7 +743,10 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
   val offer = userRowOffer(item, running, hovered, focused)
   val focus = userRowFocus(item)
   val ring = if (focused) colors.outlines.focused else androidx.compose.ui.graphics.Color.Transparent
-  val shape = RoundedCornerShape(10.dp)
+  val shape = RoundedCornerShape(ChatLook.BUBBLE_CORNER.dp)
+  // The bubble is at most 80 percent of the column: see [bubbleMaxWidth].
+  androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+  val bubbleMax = bubbleMaxWidth(maxWidth.value.toInt())
   Column(
     Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus },
     horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -751,8 +754,9 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
     if (item.text.isNotEmpty()) {
       Text(
         item.text,
-        modifier = Modifier.widthIn(max = 520.dp).border(1.dp, ring, shape).background(j3.ui.shadeColor(j3.ui.J3Palette.hover), shape)
-          .focusable().padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = Modifier.widthIn(max = bubbleMax.dp).border(1.dp, ring, shape).background(j3.ui.shadeColor(j3.ui.J3Palette.hover), shape)
+          .focusable().padding(horizontal = 15.dp, vertical = 9.dp),
+        fontSize = ChatLook.BODY_SP.sp,
       )
     }
     // The project's rules went to the agent in front of this message: one dim line, and the rules under `Show`.
@@ -803,6 +807,7 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
         }
       }
     }
+  }
   }
 }
 

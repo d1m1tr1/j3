@@ -14,9 +14,10 @@ class MarkdownHeadingsTest {
   }
 
   @Test
-  fun `a message of the agent's has the headings of board Markdown, 22 and 17 with no rule`() {
-    assertEquals(HeadingLook(22f, bold = true, rule = false, above = 0, below = 0), headingLook(1, inCard = false, body = 13f))
-    assertEquals(HeadingLook(17f, bold = true, rule = false, above = 4, below = 0), headingLook(2, inCard = false, body = 13f))
+  fun `a message of the agent's has the headings 20, 17 and 15, each with 10 above and no rule`() {
+    assertEquals(HeadingLook(20f, bold = true, rule = false, above = 10, below = 0), headingLook(1, inCard = false, body = 13f))
+    assertEquals(HeadingLook(17f, bold = true, rule = false, above = 10, below = 0), headingLook(2, inCard = false, body = 13f))
+    assertEquals(HeadingLook(15f, bold = true, rule = false, above = 10, below = 0), headingLook(3, inCard = false, body = 13f))
     for (level in 3..6) assertEquals(false, headingLook(level, inCard = false, body = 13f)!!.rule, "h$level")
     assertEquals(13f, headingLook(6, inCard = false, body = 13f)!!.size)
   }

@@ -115,26 +115,45 @@ private fun headings(base: androidx.compose.ui.text.TextStyle, look: (Int) -> He
 fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   val dark = JewelTheme.isDark
   val base = JewelTheme.defaultTextStyle
+  // The body of an agent message: the IDE's text style, scaled so the IDE zoom still applies.
+  val body = base.copy(fontSize = base.fontSize * (ChatLook.BODY_SP / 13f), lineHeight = base.fontSize * (ChatLook.BODY_SP / 13f) * ChatLook.BODY_LINE)
+  val ground = inlineCodeGround(dark)
   fun styling(inCard: Boolean): MarkdownStyling {
     val quote = quoteColors(dark)
     val bar = Color(0xFF000000L or quote.bar.toLong())
+    val text = if (inCard) base else body
+    // Inline code of a message: 13 sp, on the rounded ground that [J3BlockRenderer] draws.
+    val inlines = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(text).let { plain ->
+      if (inCard) plain else org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(text, inlineCode = plain.inlineCode.copy(fontSize = ChatLook.CODE_SP.sp, background = ground))
+    }
+    val gap = PLAN_ROW_GAP.dp
     // A quote and a rule in j3's own colours: the renderer's are those of a light page. The bar is 3 wide, the text
     // stands 10 from it, and nothing is drawn behind a quote. A quote in a quote has one more bar and the same text.
     return MarkdownStyling.create(
+      baseTextStyle = text,
+      inlinesStyling = inlines,
       // A message has the headings of board `Markdown`: see [headingLook].
-      heading = if (inCard) cardHeadings(base) else headings(base) { level -> headingLook(level, inCard = false, base.fontSize.value)!! },
+      heading = if (inCard) cardHeadings(base) else headings(base) { level -> headingLook(level, inCard = false, body.fontSize.value)!! },
       blockQuote = MarkdownStyling.BlockQuote(
         padding = androidx.compose.foundation.layout.PaddingValues(start = 13.dp), lineWidth = 3.dp,
         lineColor = bar, pathEffect = null,
         strokeCap = androidx.compose.ui.graphics.StrokeCap.Butt, textColor = Color(0xFF000000L or quote.text.toLong()),
       ),
       thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), 1.dp, bar),
+      // Rows of a list in a message stand 6 apart; a card keeps the platform's spacing.
+      list = if (inCard) MarkdownStyling.List.create(base) else MarkdownStyling.List(
+        MarkdownStyling.List.Ordered.create(numberStyle = body, itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
+        MarkdownStyling.List.Unordered.create(bulletStyle = body.copy(fontWeight = FontWeight.Black), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
+      ),
     )
   }
-  fun renderer(styling: MarkdownStyling): MarkdownBlockRenderer = J3BlockRenderer(styling, chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling)))
+  fun renderer(styling: MarkdownStyling, codeGround: Color? = null): MarkdownBlockRenderer {
+    val extensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))
+    return J3BlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), codeGround)
+  }
   val styling = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = false) }
   val processor = remember { chatMarkdownProcessor() }
-  val renderer = remember(styling) { renderer(styling) }
+  val renderer = remember(styling) { renderer(styling, ground) }
   // The same for a card, but for its headings: see [headingLook].
   val card = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = true).let { CardMarkdown(it, renderer(it)) } }
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card) {
@@ -224,7 +243,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
         is MarkdownPart.Code -> CodeBlock(part)
         is MarkdownPart.Unreadable -> {
           // The text as it was written, before anything was read in it.
-          Text(markdown, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp)
+          Text(markdown, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = ChatLook.CODE_SP.sp)
           Text(UNREADABLE_MARKDOWN, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
         }
       }
@@ -286,7 +305,7 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
       CopyButton({ block.code })
     }
     Text(
-      text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, softWrap = false,
+      text, fontFamily = FontFamily.Monospace, fontSize = ChatLook.CODE_SP.sp, softWrap = false,
       onTextLayout = { if (sides.isNotEmpty()) layout = it },
       modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
         .drawBehind {
