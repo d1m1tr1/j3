@@ -11,6 +11,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,14 +79,17 @@ internal fun SendButtons(text: String, itemKey: String?, size: androidx.compose.
   if (text.isBlank()) return
   DisableSelection {
     IconBox(SEND_TIP, onClick = { send(text, itemKey, false) }, size = size) { forwardGlyph(it) }
-    IconBox(MORE_TIP, onClick = { showMoreMenu { send(text, itemKey, true) } }, size = size) { moreGlyph(it) }
+    // Where the button is, in the window of the panel that has the keyboard: the menu opens under it, for a press with the keyboard too.
+    var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    IconBox(MORE_TIP, onClick = { showMoreMenu(bounds, density) { send(text, itemKey, true) } }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = size) { moreGlyph(it) }
   }
 }
 
-/** Opens the menu [moreEntries] where the pointer is; its entry runs [ask]. On the UI thread. */
-private fun showMoreMenu(ask: () -> Unit) {
+/** Opens the menu [moreEntries] under the button at [bounds] (in pixels of the panel that has the keyboard, at [density]); its entry runs [ask]. On the UI thread. */
+private fun showMoreMenu(bounds: androidx.compose.ui.geometry.Rect?, density: Float, ask: () -> Unit) {
   val frame = com.intellij.openapi.wm.WindowManager.getInstance().findVisibleFrame() ?: return
-  val pointer = java.awt.MouseInfo.getPointerInfo()?.location
+  val host = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().focusOwner?.takeIf { it.isShowing }
   val group = DefaultActionGroup()
   for (entry in moreEntries()) {
     group.add(object : DumbAwareAction(entry) {
@@ -89,7 +98,10 @@ private fun showMoreMenu(ask: () -> Unit) {
     })
   }
   val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane))
-  if (pointer != null) popup.showInScreenCoordinates(frame.rootPane, pointer) else popup.showInCenterOf(frame.rootPane)
+  if (host != null && bounds != null) {
+    popup.show(com.intellij.ui.awt.RelativePoint(host, java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt())))
+  }
+  else popup.showInCenterOf(frame.rootPane)
 }
 
 /** The two quiet links beside `Copy`: [SEND_TO_THREAD] and [ASK_ANOTHER_THREAD]. Drawn only where a list can open. Each opens a list; neither sends anything. */

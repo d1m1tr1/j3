@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -33,18 +34,21 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 
 /**
- * A button that is a picture: a square with no outline, lighter under the pointer. [tip] is its tooltip and what a
+ * A button that is a picture: a square with no outline, lighter under the pointer, with a ring while it has the keyboard. [tip] is its tooltip and what a
  * screen reader says. [glyph] draws the picture, 15 dp wide, in the colour it is given.
  */
 @Composable
 internal fun IconBox(tip: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 26.dp, enabled: Boolean = true, ink: Color = shadeColor(J3Palette.soft), glyph: DrawScope.(Color) -> Unit) {
   val source = remember { MutableInteractionSource() }
   val under by source.collectIsHoveredAsState()
+  val focused by source.collectIsFocusedAsState()
   val hovered = j3.ui.LocalShown.current?.hovered ?: under
+  val ring = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.outlines.focused
   Tooltip(tooltip = { Text(tip) }) {
     Box(
       modifier.size(size).clip(RoundedCornerShape(6.dp)).background(if (hovered && enabled) themeColor(ThemeKeys.HOVER, J3Palette.hover) else Color.Transparent)
-        .hoverable(source).clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
+        .then(if (focused) Modifier.border(1.dp, ring, RoundedCornerShape(6.dp)) else Modifier)
+        .hoverable(source).clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
       contentAlignment = Alignment.Center,
     ) {
       // A button that is off has a colour of its own: a faded one could not be seen on the panel.
