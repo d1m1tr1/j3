@@ -43,12 +43,20 @@ internal fun platformSpans(code: String, fileName: String): List<Span> {
   return withSpans(spans, declaredFunctions(code).map { Span(it.first, it.last + 1, color, bold = false, italic = false) })
 }
 
-/** The grounds of the added and the removed lines of a diff, as `0xAARRGGBB`; null where the scheme has none. */
-internal fun diffGrounds(): Pair<Int?, Int?> {
-  val scheme = EditorColorsManager.getInstance().globalScheme
+/**
+ * What a code block stands on, all as `0xAARRGGBB`: its [ground], the [text] with no token colour, and the grounds of
+ * the [added] and the [removed] lines of a diff, null where the scheme has none.
+ */
+internal data class CodeGrounds(val ground: Int, val text: Int, val added: Int?, val removed: Int?)
+
+/** The grounds of a code block under [scheme]. The UI theme plays no part: tokens and ground come from one scheme. */
+internal fun codeGrounds(scheme: EditorColorsScheme): CodeGrounds {
   fun ground(key: String) = scheme.getAttributes(TextAttributesKey.find(key))?.backgroundColor?.rgb
-  return ground(DIFF_ADDED_KEY) to ground(DIFF_REMOVED_KEY)
+  return CodeGrounds(scheme.defaultBackground.rgb, scheme.defaultForeground.rgb, ground(DIFF_ADDED_KEY), ground(DIFF_REMOVED_KEY))
 }
+
+/** The grounds of a code block under the editor's colour scheme as it is now. */
+internal fun codeGrounds(): CodeGrounds = codeGrounds(EditorColorsManager.getInstance().globalScheme)
 
 /**
  * What the code blocks of the chat share: the colours worked out so far, and [generation], which goes up each time

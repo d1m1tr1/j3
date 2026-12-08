@@ -307,9 +307,10 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
     }
   }
   val sides = remember(code, shown) { diffSidesFor(code, shown?.colors) }
-  val grounds = remember(generation, sides.isEmpty()) { if (sides.isEmpty()) null else diffGrounds() }
-  val added = grounds?.first?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.green).copy(alpha = 0.16f)
-  val removed = grounds?.second?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.red).copy(alpha = 0.16f)
+  // The ground and the plain text are the scheme's, as the token colours are: a dark theme may have a light scheme.
+  val grounds = remember(generation) { codeGrounds() }
+  val added = grounds.added?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.green).copy(alpha = 0.16f)
+  val removed = grounds.removed?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.red).copy(alpha = 0.16f)
   var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
   Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, colors.borders.normal, shape)) {
     Row(
@@ -320,9 +321,9 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
       CopyButton({ block.code })
     }
     Text(
-      text, fontFamily = FontFamily.Monospace, fontSize = codeSize.sp, softWrap = false,
+      text, color = Color(grounds.text), fontFamily = FontFamily.Monospace, fontSize = codeSize.sp, softWrap = false,
       onTextLayout = { if (sides.isNotEmpty()) layout = it },
-      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
+      modifier = Modifier.fillMaxWidth().background(Color(grounds.ground)).horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
         .drawBehind {
           // Each line of the code is one line of the layout: nothing wraps. The ground runs to the edge of the block.
           val lines = layout ?: return@drawBehind

@@ -239,6 +239,10 @@ jvm_library(
         "//platform/core-nio-fs:core-nio-fs_test_lib",
         "//plugins/textmate/core",
         "//plugins/textmate/core:core_test_lib",
+        "//platform/editor-ui-api:editor-ui",
+        "//platform/editor-ui-api:editor-ui_test_lib",
+        "//platform/core-api:core",
+        "//platform/core-api:core_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end
