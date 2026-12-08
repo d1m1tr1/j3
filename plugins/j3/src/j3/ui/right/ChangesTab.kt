@@ -1017,6 +1017,12 @@ internal class ChangesTab(
     return "row=$index width=${cell.width} of ${list.width}"
   }
 
+  /** For a dev run: switches Amend on or off in the commit area, as the More menu's entry does. */
+  internal fun amendForDev(on: Boolean) = commitArea.tickAmend(on)
+
+  /** For a dev run: the More menu of the commit area, open under the tab. */
+  internal fun moreForDev() = showMore(this)
+
   /** For a dev run: the row the list has as hovered. */
   internal fun hoveredForDev(): Int = changeHovered(list)
 

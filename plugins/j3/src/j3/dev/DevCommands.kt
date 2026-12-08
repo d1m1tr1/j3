@@ -268,6 +268,12 @@ internal class DevCommands : ProjectActivity {
           "files" -> files(project)
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)
+          "changes-more" -> changesPicture(project, "more") { it.moreForDev() }
+          "changes-grouped" -> changesPicture(project, "grouped") { it.performHeader(j3.ui.right.CHANGES_GROUP) }
+          "changes-amend" -> changesPicture(project, "amend") { it.amendForDev(true) }
+          "changes-long" -> changesPicture(project, "long", longNames = true) {}
+          "threads-filter-on" -> project.service<j3.ui.ThreadsController>().filterUnread(true).let { LOG.info("j3 dev threads-filter-on: Unread only is on") }
+          "markdown-lists" -> markdownLists(project)
           "pdf-quote" -> pdfQuote(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
@@ -2357,6 +2363,51 @@ internal class DevCommands : ProjectActivity {
    * Changes window shown in Since start and in Uncommitted. The line says the note of each; the window is drawn to
    * `dev-frame-changes-empty.png` in Since start.
    */
+  /**
+   * `changes-more`, `changes-grouped`, `changes-amend` and `changes-long`: a thread on the dev repository with changed
+   * files, the Changes window open, and [act] done on its tab. With [longNames] the files lie in deep folders and have
+   * long names. Amend stays on until `dev-clean`. Say nothing in a picture but what the window shows.
+   */
+  private suspend fun changesPicture(project: Project, name: String, longNames: Boolean = false, act: (j3.ui.right.ChangesTab) -> Unit) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val deep = java.nio.file.Path.of(repository, "src", "main", "kotlin", "com", "example", "application", "configuration", "persistence")
+    val files = if (longNames) listOf(
+      deep.resolve("InternationalisationConfigurationPropertiesLoader.kt"),
+      java.nio.file.Path.of(repository, "docs", "architecture", "decisions", "records", "0042-replace-the-message-broker-with-a-simpler-queue.md"),
+    ) else listOf(java.nio.file.Path.of(repository, "notes", "new file.txt"), java.nio.file.Path.of(repository, "src", "a.kt"), java.nio.file.Path.of(repository, "src", "b.kt"))
+    for (file in files) {
+      Files.createDirectories(file.parent)
+      Files.writeString(file, "one\ntwo\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    delay(3000)
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+    }
+    withContext(Dispatchers.EDT) { tab?.let(act) }
+    delay(1000)
+    LOG.info("j3 dev changes-$name: tab=${if (tab == null) "none" else withContext(Dispatchers.EDT) { tab.describeRows() }}")
+  }
+
+  /** `markdown-lists`: a thread of the Replay agent whose one message holds an ordered list, a task list and a nested list. */
+  private suspend fun markdownLists(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.store.append(thread.id, TranscriptItem.AgentMessage("t1-lists", "Three kinds of list:\n\n1. First step\n2. Second step\n3. Third step\n\n" +
+      "- [x] Done task\n- [ ] Open task\n- [ ] Another open task\n\n- Fruit\n  - Apple\n  - Pear\n    - Green\n- Vegetables\n  1. Carrot\n  2. Leek\n"))
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    LOG.info("j3 dev markdown-lists: items=${sessions.store.transcript(thread.id).size}")
+  }
+
   private suspend fun changesEmpty(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
