@@ -3217,7 +3217,7 @@ internal class DevCommands : ProjectActivity {
     val now = sessions.store.get(thread.id)
     val buttons = open?.let { j3.ui.chat.answerButtons(now?.permissionMode ?: PermissionMode.SUPERVISED, now?.modeBeforePlan, it.fields.singleOrNull(), it.fields.size) }
     val plan = j3.ui.chat.threadPlan(items)
-    val blocks = j3.ui.chat.chatBlocks(items, turnRunning = true, planMode = now?.permissionMode == PermissionMode.PLAN).map { it::class.simpleName }
+    val blocks = j3.ui.chat.chatBlocks(items, turnRunning = true, planMode = now?.permissionMode == PermissionMode.PLAN, workDir = now?.workDir).map { it::class.simpleName }
     val picture = if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null) p7lTab(project, "p8a-plan-question-tab") else null
     withContext(Dispatchers.IO) {
       val from = J3Paths.home().resolve("p7l-p8a-plan-question-tab.png")
@@ -4356,7 +4356,7 @@ internal class DevCommands : ProjectActivity {
         is j3.ui.chat.WorkRow.Plan -> "plan"
       }
     }
-    return j3.ui.chat.chatBlocks(items, running).filterIsInstance<j3.ui.chat.ChatBlock.Activity>().joinToString(" || ") { block ->
+    return j3.ui.chat.chatBlocks(items, running, workDir = thread?.workDir).filterIsInstance<j3.ui.chat.ChatBlock.Activity>().joinToString(" || ") { block ->
       val (head, rows) = j3.ui.chat.workLog(block.steps, thread?.workDir, System.getProperty("user.home"), System.currentTimeMillis(), block.running)
       "running=${block.running} counts=${head.counts} rows=${shape(rows)} folded=${shape(j3.ui.chat.outsideFold(rows))}"
     }
