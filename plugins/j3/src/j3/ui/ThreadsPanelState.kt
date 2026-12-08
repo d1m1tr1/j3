@@ -12,6 +12,8 @@ import j3.threads.TurnOutcome
 import j3.usage.duration
 import j3.usage.isLimited
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -1128,3 +1130,14 @@ fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boole
   }
   return thread.takeIf { it.state == (if (settle) ThreadState.SETTLED else ThreadState.IDLE) }
 }
+
+/** How often the thread list reads the transcripts of the threads that work, at most, while chunks stream in. */
+const val THREAD_LIST_LOOK_MS = 200L
+
+/**
+ * The revision of the store, as the thread list looks at it: once at the start, then at most every [THREAD_LIST_LOOK_MS].
+ * A change that comes last is not lost: it is delivered at the end of the period it came in.
+ */
+@OptIn(kotlinx.coroutines.FlowPreview::class)
+fun kotlinx.coroutines.flow.Flow<Long>.threadListLooks(): kotlinx.coroutines.flow.Flow<Long> =
+  this.sample(THREAD_LIST_LOOK_MS).onStart { emit(0L) }

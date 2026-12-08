@@ -887,7 +887,7 @@ internal class ThreadsController(private val project: Project, private val scope
     // A workspace changed, in this window or another: the list and the chooser's entries are read again.
     scope.launch(Dispatchers.IO) { workspaces.changes.collect { if (it != null) { refresh(); _choices.value = readChoices() } } }
     scope.launch {
-      sessions.store.revision.collect {
+      sessions.store.revision.threadListLooks().collect {
         // Before the list is read: a thread that began to wait is shown with what it waits for.
         waiting.value = readWaiting()
         doing.value = readDoing()
