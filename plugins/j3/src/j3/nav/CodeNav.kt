@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference
  * read on a bounded pool of their own, never on the thread that asks: a root is read for the first time when a tab
  * of a language j3 parses comes in front in it (and only while it is still the folder that was attached: what each
  * root was then is recorded at the sync that attached it, and another folder at its path is neither listed nor read), and again when a turn of a thread in it has ended, when the window
- * gets the focus, and at most every ten seconds while such a tab is in front. Indexes are kept in memory only.
+ * gets the focus, and at most every ten seconds while such a tab is in front and the application is active. Indexes are kept in memory only.
  * Counts are logged, never a name or a line of a file.
  */
 @Service(Service.Level.PROJECT)
@@ -81,11 +81,11 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
       override fun applicationActivated(ideFrame: IdeFrame) = readAgain { true }
     })
     // While a tab of a parsed language is in front its root is looked at again, not sooner than the index allows.
+    val poll = FrontTabPoll({ ApplicationManager.getApplication().isActive }, ::frontFile, engine::tabShown)
     scope.launch(Dispatchers.Default) {
       while (true) {
         delay(FRONT_TAB_MS)
-        val path = frontFile() ?: continue
-        engine.tabShown(path)
+        poll.look()
       }
     }
   }
