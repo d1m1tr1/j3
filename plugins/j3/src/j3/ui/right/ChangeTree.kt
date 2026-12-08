@@ -136,26 +136,26 @@ fun changeCounts(change: FileChange): Pair<String?, String?> = when {
 /** The dim word a row says in place of counts: a binary file has no lines to count. */
 fun changeWord(change: FileChange): String? = if (change.binary) "binary" else null
 
-/** The letter a row says for a status: `M`, `A`, `D` or `R`. An [untracked] file says `U`, as git has no record of it. */
-fun statusLetter(kind: ChangeKind, untracked: Boolean = false): String = when {
-  untracked -> "U"
-  else -> when (kind) {
-    ChangeKind.ADDED -> "A"
-    ChangeKind.MODIFIED -> "M"
-    ChangeKind.DELETED -> "D"
-    ChangeKind.RENAMED -> "R"
-  }
+/**
+ * The letter a row says for a status: `M`, `A`, `D` or `R`. The reader does not report renames yet, so `R` is not
+ * drawn now. A new file that git does not track is still an `A`.
+ */
+fun statusLetter(kind: ChangeKind): String = when (kind) {
+  ChangeKind.ADDED -> "A"
+  ChangeKind.MODIFIED -> "M"
+  ChangeKind.DELETED -> "D"
+  ChangeKind.RENAMED -> "R"
 }
 
-/** The word for [statusLetter]: the tooltip and the accessible text of the letter. */
-fun statusWord(kind: ChangeKind, untracked: Boolean = false): String = when {
-  untracked -> "Untracked"
-  else -> when (kind) {
+/** The word for [statusLetter]: the tooltip and the accessible text of the letter. An [untracked] file says so: `Added, untracked`. */
+fun statusWord(kind: ChangeKind, untracked: Boolean = false): String {
+  val word = when (kind) {
     ChangeKind.ADDED -> "Added"
     ChangeKind.MODIFIED -> "Modified"
     ChangeKind.DELETED -> "Deleted"
     ChangeKind.RENAMED -> "Renamed"
   }
+  return if (untracked) "$word, untracked" else word
 }
 
 /** Whether Changes lists files in groups at the start: only when the saved choice [saved] is `true`. No saved choice means a flat list. */
@@ -163,7 +163,8 @@ fun groupedAtStart(saved: String?): Boolean = saved == "true"
 
 /**
  * [folder] cut from its left side with a `…` until [fits] says yes, so the nearest folders stay: `…/ui/chat`. When
- * not even the last folder fits, the end of that folder is cut too.
+ * not even the last folder fits, the end of that folder is cut too. The text is empty when not even a `…` fits.
+ * Right-to-left layout is out of scope.
  */
 fun cutFolder(folder: String, fits: (String) -> Boolean): String {
   if (fits(folder)) return folder
@@ -177,7 +178,14 @@ fun cutFolder(folder: String, fits: (String) -> Boolean): String {
     val text = "…/" + last.take(length) + "…"
     if (fits(text)) return text
   }
-  return "…"
+  return if (fits("…")) "…" else ""
+}
+
+/** [text] cut at its end with a `…` until [fits] says yes. Empty when not even the `…` fits. Left-to-right text only. */
+fun cutEnd(text: String, fits: (String) -> Boolean): String {
+  if (fits(text)) return text
+  for (length in text.length - 1 downTo 0) if (fits(text.take(length) + "…")) return text.take(length) + "…"
+  return ""
 }
 
 /** The ground a row of Changes stands on. */

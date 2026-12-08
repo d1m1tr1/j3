@@ -19,7 +19,8 @@ import j3.workspace.J3Workspace
 import javax.swing.Icon
 import javax.swing.SwingUtilities
 
-/** Whether the files of Changes are listed in groups, one for each folder. Kept for the application; flat at first; a saved choice wins. */
+/** Whether the files of Changes are listed in groups, one for each folder. Kept for the application; flat at first; a saved choice wins.
+ * The old format kept no key for a grouped list, so "grouped" cannot be told from "never chose": there is no migration. */
 internal const val CHANGES_GROUPED_KEY = "j3.changes.grouped"
 
 internal fun changesGrouped(): Boolean = com.intellij.ide.util.PropertiesComponent.getInstance().getValue(CHANGES_GROUPED_KEY).let(::groupedAtStart)

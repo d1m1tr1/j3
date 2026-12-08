@@ -213,7 +213,12 @@ jvm_library(
         ["testResources/**/*"],
     ),
     visibility = ["//visibility:public"],
-    runtime_deps = [":j3-tests"],
+    runtime_deps = [
+        # do not sort,
+        ":j3-tests",
+        "//platform/ide-core:ide-core_test_lib",
+        "//platform/platform-impl:ide-impl_test_lib",
+    ],
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
@@ -245,6 +250,10 @@ jvm_library(
         "//platform/core-api:core_test_lib",
         "//platform/platform-resources:resources",
         "//platform/platform-resources:resources_test_lib",
+        "//platform/ide-core",
+        "//platform/platform-impl:ide-impl",
+        "//platform/util:util-ui",
+        "//platform/util:util-ui_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end

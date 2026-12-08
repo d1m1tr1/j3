@@ -40,6 +40,7 @@ import java.awt.Component
 import java.awt.FlowLayout
 import java.nio.file.Path
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.ListCellRenderer
@@ -126,11 +127,47 @@ internal fun plainText(): JBTextArea = JBTextArea().apply {
   isFocusable = false
 }
 
+private val HOVERED_ROW = com.intellij.openapi.util.Key.create<Int>("j3.changes.hoveredRow")
+
 /**
- * The words of a file row, drawn as one line: the name in the text colour, then the folder, dim and 12 sp, cut from
- * its left side with `…` to the room that is left ([cutFolder]). The name is cut at its end when it alone is too long.
+ * What the list of Changes needs so that its rows draw their own grounds: the background of the plain row, and no
+ * hover ground of the platform. The row paints the only hover ground, so the contrast test checks what is painted.
  */
-private class ChangeFileText : javax.swing.JComponent() {
+internal fun styleChangeList(list: JList<*>) {
+  list.background = JBColor(J3Palette.panel.light, J3Palette.panel.dark)
+  // The row draws its own selection ground, rounded: the platform paints the plain one.
+  list.selectionBackground = list.background
+  com.intellij.ui.render.RenderingUtil.setHoverPaintingDisabled(list, true)
+}
+
+/** The row under [point], or -1 when the point is in the empty space under the last row. */
+internal fun changeHoverIndex(list: JList<*>, point: java.awt.Point): Int =
+  list.locationToIndex(point).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(point) == true } ?: -1
+
+/** The row the pointer is on, or -1. */
+internal fun changeHovered(list: JList<*>): Int = (list as JComponent).getClientProperty(HOVERED_ROW) as? Int ?: -1
+
+private fun installChangeHover(list: JList<*>) {
+  fun set(index: Int) {
+    val old = changeHovered(list)
+    if (old == index) return
+    list.putClientProperty(HOVERED_ROW, index)
+    for (row in listOf(old, index)) list.getCellBounds(row, row)?.let { list.repaint(0, it.y, list.width, it.height) }
+  }
+  list.addMouseMotionListener(object : java.awt.event.MouseMotionAdapter() {
+    override fun mouseMoved(e: java.awt.event.MouseEvent) = set(changeHoverIndex(list, e.point))
+  })
+  list.addMouseListener(object : java.awt.event.MouseAdapter() {
+    override fun mouseExited(e: java.awt.event.MouseEvent) = set(-1)
+  })
+}
+
+/**
+ * The words of a file row, drawn as one line. First the name in the text colour. Then the folder, dim and 12 sp,
+ * cut from its left side with `…` to the room that is left ([cutFolder]). The name is cut at its end when it alone
+ * is too long. The preferred width is small, so the row takes the width of the list. Right-to-left layout is out of scope.
+ */
+internal class ChangeFileText : javax.swing.JComponent() {
   var fileName = ""
   var folder = ""
   var nameInk: java.awt.Color = UIUtil.getListForeground()
@@ -139,9 +176,7 @@ private class ChangeFileText : javax.swing.JComponent() {
   private val folderFont: java.awt.Font get() = UIUtil.getLabelFont().deriveFont(JBUI.scaleFontSize(12f).toFloat())
 
   override fun getPreferredSize(): java.awt.Dimension {
-    val nameWidth = getFontMetrics(UIUtil.getLabelFont()).stringWidth(fileName)
-    val folderWidth = if (folder.isEmpty()) 0 else GAP + getFontMetrics(folderFont).stringWidth(folder)
-    return java.awt.Dimension(nameWidth + folderWidth, getFontMetrics(UIUtil.getLabelFont()).height)
+    return java.awt.Dimension(JBUI.scale(MIN_WIDTH), getFontMetrics(UIUtil.getLabelFont()).height)
   }
 
   override fun getMinimumSize(): java.awt.Dimension = java.awt.Dimension(0, preferredSize.height)
@@ -169,14 +204,9 @@ private class ChangeFileText : javax.swing.JComponent() {
     }
   }
 
-  private fun cutEnd(text: String, fits: (String) -> Boolean): String {
-    if (fits(text)) return text
-    for (length in text.length - 1 downTo 0) if (fits(text.take(length) + "…")) return text.take(length) + "…"
-    return "…"
-  }
-
   private companion object {
     val GAP get() = JBUI.scale(8)
+    const val MIN_WIDTH = 60
   }
 }
 
@@ -185,7 +215,7 @@ private class ChangeFileText : javax.swing.JComponent() {
  * status letter, its name, its folder (dim) and its counts, with a tick when it is viewed. The row under the
  * pointer has a hover ground, and the row that is picked has a rounded ground. [grouped] says whether the list has groups.
  */
-private class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRenderer<ChangeRow> {
+internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRenderer<ChangeRow> {
   private val chevron = JBLabel()
   private val letter = JBLabel().apply {
     horizontalAlignment = javax.swing.SwingConstants.CENTER
@@ -198,7 +228,6 @@ private class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderL
   private var ground = RowGround.PLAIN
   private var spoken = ""
   private var letterTip: String? = null
-  private var letterRight = 0
 
   init {
     isOpaque = false
@@ -207,18 +236,18 @@ private class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderL
     add(tag, BorderLayout.EAST)
   }
 
-  /** The west and the centre of the row: a file has its letter and its words, the other rows a chevron and a name. */
+  /** The west and the centre of the row: a file has its letter and its words, the other rows a chevron and a name. Only these are children. */
   private fun showFile(file: Boolean) {
-    val west = if (file) letter else chevron
-    val center: Component = if (file) fileText else name
-    if ((getLayout() as BorderLayout).getLayoutComponent(BorderLayout.WEST) !== west) add(west, BorderLayout.WEST)
-    if ((getLayout() as BorderLayout).getLayoutComponent(BorderLayout.CENTER) !== center) add(center, BorderLayout.CENTER)
+    removeAll()
+    add(if (file) letter else chevron, BorderLayout.WEST)
+    add(if (file) fileText else name, BorderLayout.CENTER)
+    add(tag, BorderLayout.EAST)
   }
 
   override fun getListCellRendererComponent(list: JList<out ChangeRow>, value: ChangeRow, index: Int, selected: Boolean, focused: Boolean): Component {
     ground = when {
       selected -> RowGround.SELECTED
-      com.intellij.ui.hover.ListHoverListener.getHoveredIndex(list) == index -> RowGround.HOVER
+      changeHovered(list) == index -> RowGround.HOVER
       else -> RowGround.PLAIN
     }
     val small = SimpleTextAttributes.STYLE_SMALLER
@@ -266,17 +295,16 @@ private class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderL
         }
         border = JBUI.Borders.empty(3, indent, 3, 6)
         val word = statusWord(value.change.kind, value.change.untracked)
-        letter.text = statusLetter(value.change.kind, value.change.untracked)
+        letter.text = statusLetter(value.change.kind)
         letter.foreground = inkOf(
           when (value.change.kind) {
-            ChangeKind.ADDED -> if (value.change.untracked) dimInkOf() else J3Palette.stateGreen
+            ChangeKind.ADDED -> J3Palette.stateGreen
             ChangeKind.DELETED -> J3Palette.stateRed
             ChangeKind.MODIFIED, ChangeKind.RENAMED -> dimInkOf()
           },
         )
         letter.accessibleContext.accessibleName = word
         letterTip = word
-        letterRight = indent + JBUI.scale(LETTER_WIDTH)
         fileText.fileName = value.name
         fileText.folder = value.folder
         fileText.nameInk = UIUtil.getListForeground()
@@ -287,7 +315,7 @@ private class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderL
         if (added != null && removed != null) tag.append(" ", dim)
         removed?.let { tag.append(it, SimpleTextAttributes(small, inkOf(J3Palette.stateRed))) }
         changeWord(value.change)?.let { tag.append(it, dim) }
-        spoken = listOfNotNull(word, value.name, value.folder.takeIf { it.isNotEmpty() }, added, removed, changeWord(value.change), if (value.viewed) "viewed" else null).joinToString(", ")
+        spoken = listOfNotNull(word, value.name, value.change.path.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }, added, removed, changeWord(value.change), if (value.viewed) "viewed" else null).joinToString(", ")
       }
     }
     return this
@@ -296,8 +324,10 @@ private class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderL
   private fun dimInkOf(): Shade = dimInk(ground)
 
   /** The status word, over the letter of a file row. */
-  override fun getToolTipText(event: java.awt.event.MouseEvent): String? =
-    letterTip?.takeIf { event.x < letterRight && event.x >= letterRight - JBUI.scale(LETTER_WIDTH) }
+  override fun getToolTipText(event: java.awt.event.MouseEvent): String? {
+    val left = insets.left
+    return letterTip?.takeIf { event.x >= left && event.x < left + letter.preferredSize.width }
+  }
 
   override fun getAccessibleContext(): javax.accessibility.AccessibleContext {
     if (accessibleContext == null) accessibleContext = object : AccessibleJPanel() {
@@ -311,7 +341,7 @@ private class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderL
       val g2 = g.create() as java.awt.Graphics2D
       try {
         g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
-        g2.color = if (ground == RowGround.SELECTED) J3Colors.selection else J3Colors.hover
+        g2.color = inkOf(rowGround(ground))
         val arc = JBUI.scale(CORNER) * 2
         g2.fillRoundRect(0, 0, width, height, arc, arc)
       }
@@ -509,19 +539,21 @@ internal class ChangesTab(
   private var summaryText = ""
   private val note = plainText()
   private val rows = CollectionListModel<ChangeRow>()
-  private val list = JBList(rows).apply {
+  private val list = object : JBList<ChangeRow>(rows) {
+    /** The rows take the width of the viewport and cut their words: the list never scrolls sideways. */
+    override fun getScrollableTracksViewportWidth(): Boolean = true
+  }.apply {
     selectionMode = ListSelectionModel.SINGLE_SELECTION
     cellRenderer = ChangeRowView { grouped }
     emptyText.text = ""
     border = JBUI.Borders.empty(0, 6)
-    // The row draws its own ground, rounded.
-    selectionBackground = background
+    styleChangeList(this)
   }
 
   /** Whether the files are listed in groups, one for each folder. Kept for the application. */
   var grouped: Boolean = changesGrouped()
     private set
-  private val listScroll = JBScrollPane(list).apply { border = JBUI.Borders.empty() }
+  private val listScroll = JBScrollPane(list, javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER).apply { border = JBUI.Borders.empty() }
   /** Before the first read of the scope ends, and a read that failed (board `FilesStates`, section 3). */
   private val reading = ReadingView(10) { actions.refresh() }
 
@@ -814,7 +846,7 @@ internal class ChangesTab(
     }) { row, _ -> activate(row) }
     list.addMouseListener(rowClick)
     list.addMouseMotionListener(rowClick)
-    com.intellij.ui.hover.ListHoverListener.DEFAULT.addTo(list)
+    installChangeHover(list)
     // The tooltip of a row comes from its renderer: the status word over the letter.
     javax.swing.ToolTipManager.sharedInstance().registerComponent(list)
     // Enter does what a click does. A group also opens and closes with the arrows and with Space, as a folder of a tree does.
@@ -967,7 +999,7 @@ internal class ChangesTab(
   }
 
   /** For a dev run: the row the list has as hovered. */
-  internal fun hoveredForDev(): Int = com.intellij.ui.hover.ListHoverListener.getHoveredIndex(list)
+  internal fun hoveredForDev(): Int = changeHovered(list)
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =

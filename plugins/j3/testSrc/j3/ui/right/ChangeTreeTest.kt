@@ -230,12 +230,11 @@ class ChangeTreeTest {
   }
 
   @Test
-  fun `a status has a letter and a word, and an untracked file says so`() {
+  fun `a status has a letter and a word, and an untracked file keeps its letter and says so in the word`() {
     val kinds = listOf(ChangeKind.MODIFIED, ChangeKind.ADDED, ChangeKind.DELETED, ChangeKind.RENAMED)
     assertEquals(listOf("M", "A", "D", "R"), kinds.map { statusLetter(it) })
     assertEquals(listOf("Modified", "Added", "Deleted", "Renamed"), kinds.map { statusWord(it) })
-    assertEquals("U", statusLetter(ChangeKind.ADDED, untracked = true))
-    assertEquals("Untracked", statusWord(ChangeKind.ADDED, untracked = true))
+    assertEquals("Added, untracked", statusWord(ChangeKind.ADDED, untracked = true))
   }
 
   @Test
@@ -252,9 +251,22 @@ class ChangeTreeTest {
     assertEquals("…/ui/chat", cut("src/j3/ui/chat", 9))
     assertEquals("…/chat", cut("src/j3/ui/chat", 8))
     assertEquals("…/chat", cut("src/j3/ui/chat", 6))
-    // Not even the last folder fits: its end is cut, and the mark stays.
-    assertEquals("…", cut("src/j3/ui/chat", 3).take(1))
+    assertEquals("…/ch…", cut("src/j3/ui/chat", 5))
     assertEquals("", cut("", 5))
+  }
+
+  @Test
+  fun `the whole cut text fits the room at every width, and nothing is drawn under one ellipsis`() {
+    val folder = "src/j3/ui/chat"
+    for (room in 0..20) {
+      val folderCut = cutFolder(folder) { it.length <= room }
+      assertTrue(folderCut.length <= room, "folder in $room: '$folderCut'")
+      val nameCut = cutEnd("Composer.kt") { it.length <= room }
+      assertTrue(nameCut.length <= room, "name in $room: '$nameCut'")
+    }
+    assertEquals("", cutFolder(folder) { it.length <= 0 })
+    assertEquals("", cutEnd("Composer.kt") { it.length <= 0 })
+    assertEquals("…", cutEnd("Composer.kt") { it.length <= 1 })
   }
 
   @Test
