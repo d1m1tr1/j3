@@ -47,6 +47,17 @@ class ContrastTest {
   }
 
   @Test
+  fun `the letter of the mark on a thread's tab reads at 3 to 1 on its ground in both themes`() {
+    for (id in listOf("claude", "codex", "antigravity", "custom-1") + j3.agents.AGENT_CATALOG.map { it.id }) {
+      val mark = j3.ui.chat.threadTabMark(id, id, ThreadStatus.IDLE)!!
+      for (dark in listOf(false, true)) {
+        val letter = ink("tab mark $id", mark.ink, mark.ground, dark, QUIET_CONTRAST)
+        assertTrue(letter.readable, letter.line())
+      }
+    }
+  }
+
+  @Test
   fun `the state words of a subagent and the chip of a pull request read at 4 and a half to 1 on the grounds they stand on`() {
     val grounds = mapOf("selection" to J3Palette.selection, "panel" to J3Palette.panel, "hover" to J3Palette.hover)
     for (dark in listOf(false, true)) {

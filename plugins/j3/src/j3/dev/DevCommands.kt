@@ -251,6 +251,7 @@ internal class DevCommands : ProjectActivity {
           "gone-folder" -> goneFolder(project)
           "project-commands" -> projectCommands(project)
           "inbox" -> inbox(project)
+          "tab-icons" -> tabIcons(project)
           "locate" -> {
             // Asks for the row of the thread in front, as the button of the header does.
             val controller = project.service<j3.ui.ThreadsController>()
@@ -680,6 +681,31 @@ internal class DevCommands : ProjectActivity {
     val state = project.service<j3.ui.ThreadsController>().state.value
     LOG.info("j3 dev inbox: " + state.groups.joinToString("; ") { group -> "${group.title} ${group.rows.size}=" + group.rows.map { "${it.title} [${it.chip}] ${it.subtitle} ${it.time}".trim() } } +
              " needsYou=${state.needsYouCount} working=${state.workingCount}")
+  }
+
+  /**
+   * Opens four thread tabs for the picture of the tab icons: Claude's thread needs the user (amber dot), Codex's works
+   * (green), Antigravity's failed (red) and a second Claude thread is done (no dot). The line says the mark of each tab.
+   */
+  private suspend fun tabIcons(project: Project) {
+    val store = ThreadSessions.getInstance().store
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val opened = listOf(
+      Triple("Fix paste into composer", "claude", ThreadState.WAITING),
+      Triple("Tidy routes", "codex", ThreadState.WORKING),
+      Triple("Add retry to uploads", "antigravity", ThreadState.IDLE),
+      Triple("Rename the helper", "claude", ThreadState.IDLE),
+    ).map { (title, agent, state) ->
+      val thread = store.create(repository, agent, null, title)
+      rememberDevThread(thread.id)
+      val failed = agent == "antigravity"
+      store.update(thread.id) { it.copy(title = title, state = state, outcome = if (failed) j3.threads.TurnOutcome.FAILED else j3.threads.TurnOutcome.DONE, finishedAt = System.currentTimeMillis(), readAt = System.currentTimeMillis()) }
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      thread.id
+    }
+    delay(1500)
+    LOG.info("j3 dev tab-icons: " + opened.joinToString("; ") { id -> store.get(id)?.let { "${it.title}=${j3.ui.chat.tabMarkOf(it)}" }.orEmpty() })
   }
 
   /** Makes the Threads window [width] wide, to see its page at that width. The line says the width it has then. */

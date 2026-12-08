@@ -116,6 +116,8 @@
     <!-- A file opens to be read: "Edit File" unlocks one file at a time. Its icon is its type mark, as in the tree of Files. -->
     <writingAccessProvider implementation="j3.ui.files.J3WritingAccessProvider"/>
     <fileIconProvider implementation="j3.ui.files.TypeMarkIconProvider" order="first"/>
+    <!-- A thread's tab, its entry in the tab list and in the recent files show its agent's mark and a state dot. -->
+    <fileIconProvider implementation="j3.ui.chat.ThreadTabIconProvider" order="first"/>
     <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="last"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
     <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>

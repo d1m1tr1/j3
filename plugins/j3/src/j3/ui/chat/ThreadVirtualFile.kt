@@ -37,21 +37,43 @@ internal class ThreadVirtualFile(val threadId: String) : LightVirtualFile("threa
 internal class ThreadFiles(private val project: Project) {
   private val files = ConcurrentHashMap<String, ThreadVirtualFile>()
 
+  /** What each open tab showed when it was last refreshed, so a tab is refreshed only when its title or its mark changed. */
+  private val shown = HashMap<String, TabLook>()
+
   fun file(threadId: String): ThreadVirtualFile = files.computeIfAbsent(threadId) { ThreadVirtualFile(it) }
 
   fun close(threadId: String) {
     val file = files.remove(threadId) ?: return
+    synchronized(shown) { shown.remove(threadId) }
     FileEditorManager.getInstance(project).closeFile(file)
   }
 
-  /** Tab titles come from the thread's title, which changes after the first message. */
+  /**
+   * Tab titles come from the thread's title, which changes after the first message. The mark of a tab follows the
+   * thread's agent and state. A tab is refreshed only when its title or its mark changed.
+   */
   fun refreshTitles() {
     val manager = FileEditorManager.getInstance(project)
-    for (file in files.values) if (manager.isFileOpen(file)) manager.updateFilePresentation(file)
+    val store = ThreadSessions.getInstance().store
+    for (file in files.values) {
+      if (!manager.isFileOpen(file)) {
+        synchronized(shown) { shown.remove(file.threadId) }
+        continue
+      }
+      val thread = store.get(file.threadId)
+      val look = TabLook(thread?.title?.ifBlank { "Thread" }, thread?.let { tabMarkOf(it) })
+      if (synchronized(shown) { shown.changed(file.threadId, look) }) manager.updateFilePresentation(file)
+    }
     // The line of a thread's colour label under its tab follows the thread too.
     com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) project.getService(ThreadTabLines::class.java).show() }, com.intellij.openapi.application.ModalityState.any())
   }
 }
+
+/** What a thread's tab shows: its [title] and its [mark]. */
+internal data class TabLook(val title: String?, val mark: TabMark?)
+
+/** Records [look] for [id] and says whether it differs from the one recorded before. The first look of a tab is a change. */
+internal fun MutableMap<String, TabLook>.changed(id: String, look: TabLook): Boolean = put(id, look) != look
 
 internal class ThreadTabTitleProvider : EditorTabTitleProvider {
   override fun getEditorTabTitle(project: Project, file: VirtualFile): String? {
