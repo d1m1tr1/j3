@@ -70,9 +70,9 @@ class ThreadTabIconTest {
         assertEquals(16, icon.iconWidth)
         assertEquals(16, icon.iconHeight)
         val ground = if (dark) mark.ground.dark else mark.ground.light
-        assertEquals(ground, rgb(image, 2, 8), "ground, dark=$dark")
-        assertEquals(if (dark) shade.dark else shade.light, rgb(image, 11, 5), "dot $tone, dark=$dark")
-        assertNear(ring.rgb and 0xFFFFFF, rgb(image, 11, 0), "ring $tone, dark=$dark")
+        assertEquals(ground, rgb(image, 2, 10), "ground, dark=$dark")
+        assertEquals(if (dark) shade.dark else shade.light, rgb(image, 13, 3), "dot $tone, dark=$dark")
+        assertNear(ring.rgb and 0xFFFFFF, rgb(image, 13, 6), "ring $tone, dark=$dark")
       }
     }
     finally {
@@ -86,7 +86,7 @@ class ThreadTabIconTest {
       val base = threadTabMark("claude", "Claude", ThreadStatus.IDLE)!!
       val (image) = picture(base, dark = true)
       assertEquals(base.ground.dark, rgb(image, 2, 8))
-      assertTrue(!near(ring.rgb and 0xFFFFFF, rgb(image, 11, 0)), "no ring is painted")
+      assertTrue(!near(ring.rgb and 0xFFFFFF, rgb(image, 13, 6)), "no ring is painted")
       assertEquals(0, image.getRGB(15, 0) ushr 24, "the corner of the rounded square is clear")
       for (x in 0 until 16) for (y in 0 until 16) if (image.getRGB(x, y) ushr 24 != 0) assertNotEquals(ring.rgb and 0xFFFFFF, rgb(image, x, y), "pixel $x,$y")
     }
@@ -101,9 +101,43 @@ class ThreadTabIconTest {
       val mark = threadTabMark("claude", "Claude", ThreadStatus.WORKING)!!
       val (image, icon) = picture(mark, dark = true, scale = 2f)
       assertEquals(32, icon.iconWidth)
-      assertEquals(mark.ground.dark, rgb(image, 4, 16))
-      assertEquals(J3Palette.stateGreen.dark, rgb(image, 22, 10))
-      assertNear(ring.rgb and 0xFFFFFF, rgb(image, 22, 0))
+      assertEquals(mark.ground.dark, rgb(image, 4, 20))
+      assertEquals(J3Palette.stateGreen.dark, rgb(image, 26, 6))
+      assertNear(ring.rgb and 0xFFFFFF, rgb(image, 26, 12))
+    }
+    finally {
+      com.intellij.ui.scale.JBUIScale.setUserScaleFactorForTest(1f)
+    }
+  }
+
+  /** The box of the pixels of [image] that are [wanted]: left, top, right, bottom (exclusive), or null for none. */
+  private fun box(image: BufferedImage, wanted: (Int, Int) -> Boolean): IntArray? {
+    var found: IntArray? = null
+    for (x in 0 until image.width) for (y in 0 until image.height) if (wanted(x, y)) {
+      val b = found ?: intArrayOf(x, y, x + 1, y + 1).also { found = it }
+      b[0] = minOf(b[0], x); b[1] = minOf(b[1], y); b[2] = maxOf(b[2], x + 1); b[3] = maxOf(b[3], y + 1)
+    }
+    return found
+  }
+
+  @Test
+  fun `the letter stands beside the dot and its ring, not under them, for C, X and A at 1x and 2x`() {
+    try {
+      for (id in listOf("claude", "codex", "antigravity")) for (scale in listOf(1f, 2f)) for (dark in listOf(true, false)) {
+        val mark = threadTabMark(id, id, ThreadStatus.WORKING)!!
+        val (withLetter) = picture(mark, dark, scale)
+        val (without) = picture(mark.copy(letter = " "), dark, scale)
+        val letter = box(withLetter) { x, y -> withLetter.getRGB(x, y) != without.getRGB(x, y) }
+        assertTrue(letter != null, "$id has ink")
+        // The ring and the dot are what is on the picture of the blank mark that is neither the ground nor clear.
+        val ground = if (dark) mark.ground.dark else mark.ground.light
+        val dotAndRing = box(without) { x, y -> without.getRGB(x, y) ushr 24 != 0 && (x * 2 >= without.width && y * 2 < without.height) && rgb(without, x, y) != ground }
+        assertTrue(dotAndRing != null, "$id has a dot")
+        val l = letter!!
+        val d = dotAndRing!!
+        val apart = l[2] <= d[0] || l[0] >= d[2] || l[3] <= d[1] || l[1] >= d[3]
+        assertTrue(apart, "$id at ${scale}x dark=$dark: letter ${l.toList()} meets the dot and its ring ${d.toList()}")
+      }
     }
     finally {
       com.intellij.ui.scale.JBUIScale.setUserScaleFactorForTest(1f)

@@ -65,7 +65,10 @@ fun threadTabMark(agentId: String, agentName: String, state: ThreadStatus): TabM
 fun tabMarkOf(thread: J3Thread): TabMark? =
   threadTabMark(thread.agentId, AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, threadStatus(thread))
 
-/** The icon of [TabMark]: a rounded square of 16 px with the letter, and the state dot with a ring in the tab's ground at its top right. */
+/**
+ * The icon of [TabMark], 16 px: a rounded square with the letter. With a dot the square is 13 px at the bottom left, and
+ * the 6 px state dot stands at the top right with a ring in the tab's ground.
+ */
 internal class ThreadTabIcon(
   private val mark: TabMark,
   private val dark: () -> Boolean = { !JBColor.isBright() },
@@ -84,29 +87,33 @@ internal class ThreadTabIcon(
       g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
       g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
       val size = iconWidth
-      val arc = JBUI.scale(CORNER) * 2
+      g2.clipRect(x, y, size, size)
+      val tone = mark.tone
+      // With a dot the mark is a smaller square at the bottom left and the dot stands beside the letter, not on it.
+      val side = JBUI.scale(if (tone == null) SIZE else SMALL).toFloat()
+      val top = y + size - side
+      val arc = JBUI.scale(if (tone == null) CORNER.toFloat() else SMALL_CORNER) * 2
       g2.color = colour(mark.ground)
-      g2.fillRoundRect(x, y, size, size, arc, arc)
-      g2.font = JBFont.label().deriveFont(Font.BOLD, JBUI.scale(LETTER).toFloat())
+      g2.fill(java.awt.geom.RoundRectangle2D.Float(x.toFloat(), top, side, side, arc, arc))
+      g2.font = JBFont.label().deriveFont(Font.BOLD, JBUI.scale(if (tone == null) LETTER else SMALL_LETTER).toFloat())
       g2.color = colour(mark.ink)
-      val metrics = g2.fontMetrics
-      g2.drawString(mark.letter, x + (size - metrics.stringWidth(mark.letter)) / 2, y + (size - metrics.height) / 2 + metrics.ascent)
-      val tone = mark.tone ?: return
-      // The ring and the dot share one centre: the ring is the dot's width and a ring wider.
+      // With a dot the letter sits a pixel low, so that it stays under the box of the dot's ring.
+      val drop = if (tone == null) 0f else JBUI.scale(1f)
+      val glyphs = g2.font.createGlyphVector(g2.fontRenderContext, mark.letter).visualBounds
+      g2.drawString(mark.letter, (x + (side - glyphs.width.toFloat()) / 2 - glyphs.x.toFloat()), top + (side - glyphs.height.toFloat()) / 2 - glyphs.y.toFloat() + drop)
+      val shade = when (tone) {
+        StateTone.GREEN -> J3Palette.stateGreen
+        StateTone.AMBER -> J3Palette.stateAmber
+        StateTone.RED -> J3Palette.stateRed
+        StateTone.DIM, StateTone.LINES, null -> return
+      }
+      val dot = JBUI.scale(DOT)
       val edge = JBUI.scale(RING)
-      val outer = JBUI.scale(DOT) + 2 * edge
-      val left = (x + size).toFloat() - outer
+      val left = (x + size).toFloat() - dot
       g2.color = ring()
-      g2.fill(java.awt.geom.Ellipse2D.Float(left, y.toFloat(), outer, outer))
-      g2.color = colour(
-        when (tone) {
-          StateTone.GREEN -> J3Palette.stateGreen
-          StateTone.AMBER -> J3Palette.stateAmber
-          StateTone.RED -> J3Palette.stateRed
-          StateTone.DIM, StateTone.LINES -> return
-        }
-      )
-      g2.fill(java.awt.geom.Ellipse2D.Float(left + edge, y + edge, outer - 2 * edge, outer - 2 * edge))
+      g2.fill(java.awt.geom.Ellipse2D.Float(left - edge, y - edge, dot + 2 * edge, dot + 2 * edge))
+      g2.color = colour(shade)
+      g2.fill(java.awt.geom.Ellipse2D.Float(left, y.toFloat(), dot, dot))
     }
     finally {
       g2.dispose()
@@ -121,8 +128,11 @@ internal class ThreadTabIcon(
     const val SIZE = 16
     const val CORNER = 4
     const val LETTER = 10
-    const val DOT = 7f
-    const val RING = 1.5f
+    const val SMALL = 13
+    const val SMALL_CORNER = 3.5f
+    const val SMALL_LETTER = 7
+    const val DOT = 6f
+    const val RING = 1f
   }
 }
 
