@@ -1142,16 +1142,16 @@ const val THREAD_LIST_LOOK_MS = 200L
  * The revision of the store, as the thread list looks at it. A change of a thread record (a state, an unread mark,
  * a title) comes at once. What streams in without changing a record, the chunks of a working thread, comes at most
  * every [THREAD_LIST_LOOK_MS], and the last one is delivered at the end of its period. A [StateFlow] never completes,
- * so no value is lost at the end. [records] is the thread list as the store has it now.
+ * so no value is lost at the end. [everyMs] is the period; a test makes it long. [records] is the thread list as the store has it now.
  */
 @OptIn(kotlinx.coroutines.FlowPreview::class)
-fun StateFlow<Long>.threadListLooks(records: () -> List<J3Thread>): Flow<Long> {
+fun StateFlow<Long>.threadListLooks(everyMs: Long = THREAD_LIST_LOOK_MS, records: () -> List<J3Thread>): Flow<Long> {
   var last = records()
   val changed = filter {
     val now = records()
     (!sameRecords(last, now)).also { last = now }
   }
-  return merge(sample(THREAD_LIST_LOOK_MS).onStart { emit(0L) }, changed)
+  return merge(sample(everyMs).onStart { emit(0L) }, changed)
 }
 
 /** True when [now] holds the very thread records [before] holds: the store gives the same object for a thread that did not change. */
