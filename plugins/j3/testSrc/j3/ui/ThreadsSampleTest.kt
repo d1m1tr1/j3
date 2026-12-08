@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class ThreadsSampleTest {
   /** Twenty changes, one every 5 ms: what a stream of chunks does to the revision of the store. */
+  private var records: List<j3.threads.J3Thread> = emptyList()
+
   private suspend fun burst(revision: MutableStateFlow<Long>) {
     repeat(20) { revision.value += 1; delay(5) }
   }
@@ -24,7 +26,7 @@ class ThreadsSampleTest {
     val sampled = AtomicInteger()
     val lastSeen = AtomicInteger(-1)
     val rawJob = launch { revision.collect { raw.incrementAndGet() } }
-    val sampledJob = launch { revision.threadListLooks().collect { sampled.incrementAndGet(); lastSeen.set(it.toInt()) } }
+    val sampledJob = launch { revision.threadListLooks { records }.collect { sampled.incrementAndGet(); lastSeen.set(it.toInt()) } }
     delay(100)
     burst(revision)
     withTimeout(5_000) { while (lastSeen.get() != 20) delay(10) }
@@ -39,7 +41,7 @@ class ThreadsSampleTest {
   fun `a change that comes alone is seen within one period`() = runBlocking {
     val revision = MutableStateFlow(0L)
     val seen = AtomicInteger(-1)
-    val job: Job = launch { revision.threadListLooks().collect { seen.set(it.toInt()) } }
+    val job: Job = launch { revision.threadListLooks { records }.collect { seen.set(it.toInt()) } }
     delay(300)
     revision.value = 1
     val began = System.currentTimeMillis()
@@ -49,4 +51,26 @@ class ThreadsSampleTest {
     assertTrue(took <= 2 * THREAD_LIST_LOOK_MS, "took $took ms")
     assertEquals(1, seen.get())
   }
+
+  @Test
+  fun `a change of a thread record is delivered at once, between two ticks`() = j3.withTempHome { runBlocking {
+    val store = j3.threads.ThreadStore()
+    val revision = MutableStateFlow(0L)
+    val seen = AtomicInteger(-1)
+    val job: Job = launch { revision.threadListLooks { store.list() }.collect { seen.set(it.toInt()) } }
+    val id = store.create("/tmp", "replay", null, "T").id
+    delay(450)
+    var slowest = 0L
+    for (trial in 1..5) {
+      delay(37L * trial)
+      store.update(id) { it.copy(title = "t$trial") }
+      val began = System.currentTimeMillis()
+      revision.value = 100L * trial
+      withTimeout(2_000) { while (seen.get() != 100 * trial) delay(1) }
+      slowest = maxOf(slowest, System.currentTimeMillis() - began)
+    }
+    job.cancel()
+    println("slowest delivery of a record change: $slowest ms")
+    assertTrue(slowest < THREAD_LIST_LOOK_MS / 2, "slowest $slowest ms")
+  } }
 }

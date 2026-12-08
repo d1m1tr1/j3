@@ -71,4 +71,31 @@ class ChatRebuildTest {
       assertTrue(!model.await { !it.running && it.items.any { i -> i.key == "c-9" } }.running)
     }
   }
+
+  private class BreakableStore : ThreadStore() {
+    @Volatile var broken = false
+    override fun transcript(id: String): List<TranscriptItem> {
+      if (broken) throw java.io.UncheckedIOException(java.io.IOException("the disk said no"))
+      return super.transcript(id)
+    }
+  }
+
+  @Test
+  fun `a failed read is read again by the next change of the store, though nothing of this thread changed`() = withTempHome {
+    agentTest { background ->
+      val store = BreakableStore()
+      val id = store.create("/tmp", "replay", null, "Mine").id
+      val other = store.create("/tmp", "replay", null, "Other").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background).loaded()
+      settle()
+      store.broken = true
+      // A direct refresh, as a picker that opens does: the read fails and the store is as it was.
+      model.pickerOpened().join()
+      assertTrue(model.await { it.readProblem != null }.readProblem != null)
+      store.broken = false
+      // A chunk of the other thread: nothing of this thread changed.
+      store.append(other, TranscriptItem.Notice("n-1", "chunk", isError = false))
+      assertEquals(null, model.await { it.readProblem == null }.readProblem)
+    }
+  }
 }

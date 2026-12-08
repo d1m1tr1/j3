@@ -12,6 +12,10 @@ import j3.threads.TurnOutcome
 import j3.usage.duration
 import j3.usage.isLimited
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.mapLatest
@@ -1135,9 +1139,21 @@ fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boole
 const val THREAD_LIST_LOOK_MS = 200L
 
 /**
- * The revision of the store, as the thread list looks at it: once at the start, then at most every [THREAD_LIST_LOOK_MS].
- * A change that comes last is not lost: it is delivered at the end of the period it came in.
+ * The revision of the store, as the thread list looks at it. A change of a thread record (a state, an unread mark,
+ * a title) comes at once. What streams in without changing a record, the chunks of a working thread, comes at most
+ * every [THREAD_LIST_LOOK_MS], and the last one is delivered at the end of its period. A [StateFlow] never completes,
+ * so no value is lost at the end. [records] is the thread list as the store has it now.
  */
 @OptIn(kotlinx.coroutines.FlowPreview::class)
-fun kotlinx.coroutines.flow.Flow<Long>.threadListLooks(): kotlinx.coroutines.flow.Flow<Long> =
-  this.sample(THREAD_LIST_LOOK_MS).onStart { emit(0L) }
+fun StateFlow<Long>.threadListLooks(records: () -> List<J3Thread>): Flow<Long> {
+  var last = records()
+  val changed = filter {
+    val now = records()
+    (!sameRecords(last, now)).also { last = now }
+  }
+  return merge(sample(THREAD_LIST_LOOK_MS).onStart { emit(0L) }, changed)
+}
+
+/** True when [now] holds the very thread records [before] holds: the store gives the same object for a thread that did not change. */
+fun sameRecords(before: List<J3Thread>, now: List<J3Thread>): Boolean =
+  before.size == now.size && before.indices.all { before[it] === now[it] }

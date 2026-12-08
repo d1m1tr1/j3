@@ -533,15 +533,16 @@ class ChatViewModel(
   /** What the last good [read] took from the store; null before the first one. Written under [refreshLock]. */
   @Volatile private var lookRead: StoreLook? = null
 
-  /** How often [read] made the whole state. For a test to count. */
-  @Volatile var rebuilds = 0
+  /** How often [read] was started, also when it failed. For a test to count. */
+  @Volatile internal var rebuilds = 0
     private set
 
   /** Reads again after a change of the store, but only when something [read] takes from the store is another. */
   private fun refreshForStore() {
     // A look that cannot be taken is a change: the read that follows says what went wrong.
     val same = try { StoreLook.of(store, threadId, projects()).sameAs(lookRead) } catch (_: Exception) { false }
-    if (!same) refresh()
+    // A read that failed is tried again at any change: the look of the last good read says nothing about it.
+    if (!same || _state.value.readProblem != null) refresh()
   }
 
   /**
@@ -1875,7 +1876,7 @@ class ChatViewModel(
     val (models, modelsKept) = shownChoices(session.models.value, kept?.models)
     val (efforts, effortsKept) = shownChoices(session.efforts.value, kept?.efforts.takeIf { session.models.value.isEmpty() })
     val row = if (thread == null || facts == null) null else newThreadChoices(
-      thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
+      thread, hasMessages(thread, all), look.projects, facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
       detached = isDetached(facts.isRepository, facts.unread, facts.detached),
     ).copy(checkoutBranch = facts.current, gitUnread = facts.unread)
