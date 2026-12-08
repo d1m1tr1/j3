@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.awt.FlowLayout
 import javax.swing.JPanel
 
 class CommitRowLayoutTest {
@@ -16,38 +15,62 @@ class CommitRowLayoutTest {
     assertFalse(commitRowWraps(60, 200, 8, 1000))
   }
 
-  private fun row(): Triple<JPanel, OutlineButton, JPanel> {
+  private class Row {
     val generate = OutlineButton("Generate", small = true, bare = true)
-    val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
-      add(OutlineButton(commitLabel(false)))
-      add(OutlineButton("Commit and Push…", inverse = true))
-    }
-    val panel = JPanel(CommitRowLayout(8, 4)).apply { add(generate); add(buttons) }
-    return Triple(panel, generate, buttons)
-  }
+    val commit = OutlineButton(commitLabel(false))
+    val push = OutlineButton("Commit and Push…", inverse = true)
+    val panel = JPanel(CommitRowLayout(8, 4, 6)).apply { add(generate); add(commit); add(push) }
+    val all get() = listOf(generate, commit, push)
 
-  @Test
-  fun `at a narrow width the buttons take a row under Generate and nothing overlaps`() {
-    val (panel, generate, buttons) = row()
-    val need = generate.preferredSize.width + 8 + buttons.preferredSize.width
-    panel.setSize(need - 20, 200)
-    panel.doLayout()
-    assertFalse(generate.bounds.intersects(buttons.bounds), "${generate.bounds} ${buttons.bounds}")
-    assertTrue(buttons.y >= generate.y + generate.height, "the buttons are under Generate")
-    assertEquals(panel.width, buttons.x + buttons.width, "right aligned")
-    assertEquals(generate.preferredSize.height + 4 + buttons.preferredSize.height, panel.preferredSize.height)
-    // The order of the children, and so of Tab, is Generate and then the buttons.
-    assertEquals(listOf(generate, buttons), panel.components.toList())
+    fun at(width: Int): Row {
+      panel.setSize(width, panel.getPreferredSize().height)
+      // The height depends on the width: the parent asks again, as it does after a layout.
+      panel.setSize(width, panel.preferredSize.height)
+      panel.doLayout()
+      return this
+    }
+
+    fun assertWhole(width: Int) {
+      val height = panel.preferredSize.height
+      for (button in all) {
+        assertTrue(button.x >= 0 && button.x + button.width <= width, "${button.text} is inside the width $width: ${button.bounds}")
+        assertTrue(button.y >= 0 && button.y + button.height <= height, "${button.text} is inside the height $height: ${button.bounds}")
+        assertEquals(button.preferredSize.height, button.height)
+      }
+      for (a in all) for (b in all) if (a !== b) assertFalse(a.bounds.intersects(b.bounds), "${a.text} and ${b.text} do not overlap")
+    }
   }
 
   @Test
   fun `at a wide width Generate is at the left and the buttons at the right on one row`() {
-    val (panel, generate, buttons) = row()
-    panel.setSize(generate.preferredSize.width + 8 + buttons.preferredSize.width + 50, 200)
-    panel.doLayout()
-    assertEquals(0, generate.x)
-    assertEquals(panel.width, buttons.x + buttons.width)
-    assertFalse(generate.bounds.intersects(buttons.bounds))
-    assertEquals(maxOf(generate.preferredSize.height, buttons.preferredSize.height), panel.preferredSize.height)
+    val row = Row().at(600)
+    assertEquals(0, row.generate.x)
+    assertEquals(600, row.push.x + row.push.width)
+    assertEquals(row.commit.x + row.commit.width + 6, row.push.x)
+    assertEquals(row.all.maxOf { it.preferredSize.height }, row.panel.preferredSize.height)
+    row.assertWhole(600)
+  }
+
+  @Test
+  fun `at a narrow width the buttons take a row under Generate`() {
+    val probe = Row()
+    val buttons = probe.commit.preferredSize.width + 6 + probe.push.preferredSize.width
+    val row = Row().at(buttons + 4)
+    assertTrue(row.commit.y >= row.generate.y + row.generate.height)
+    assertEquals(row.commit.y, row.push.y)
+    row.assertWhole(buttons + 4)
+    assertEquals(listOf(row.generate, row.commit, row.push), row.panel.components.toList())
+  }
+
+  @Test
+  fun `at the width of the widest button each button has a row of its own and none is clipped`() {
+    val probe = Row()
+    val widest = probe.all.maxOf { it.preferredSize.width }
+    val row = Row().at(widest)
+    assertTrue(row.commit.y >= row.generate.y + row.generate.height)
+    assertTrue(row.push.y >= row.commit.y + row.commit.height, "Commit and Push… is under Commit")
+    assertEquals(widest, row.push.x + row.push.width)
+    row.assertWhole(widest)
+    assertEquals(row.push.y + row.push.height, row.panel.preferredSize.height, "the height holds the last row")
   }
 }

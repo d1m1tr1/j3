@@ -269,10 +269,19 @@ internal class DevCommands : ProjectActivity {
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)
           "changes-more" -> changesPicture(project, "more") { it.moreForDev() }
-          "changes-grouped" -> changesPicture(project, "grouped") { it.performHeader(j3.ui.right.CHANGES_GROUP) }
+          "changes-grouped" -> {
+            // What the user had is noted first: `dev-clean` puts it back.
+            notePrior("changes.grouped", com.intellij.ide.util.PropertiesComponent.getInstance().getValue(j3.ui.right.CHANGES_GROUPED_KEY))
+            changesPicture(project, "grouped") { it.performHeader(j3.ui.right.CHANGES_GROUP) }
+          }
           "changes-amend" -> changesPicture(project, "amend") { it.amendForDev(true) }
           "changes-long" -> changesPicture(project, "long", longNames = true) {}
-          "threads-filter-on" -> project.service<j3.ui.ThreadsController>().filterUnread(true).let { LOG.info("j3 dev threads-filter-on: Unread only is on") }
+          "threads-filter-on" -> {
+            val controller = project.service<j3.ui.ThreadsController>()
+            notePrior("threads.unread", controller.marks.value.unreadOnly.toString())
+            controller.filterUnread(true)
+            LOG.info("j3 dev threads-filter-on: Unread only is on")
+          }
           "markdown-lists" -> markdownLists(project)
           "pdf-quote" -> pdfQuote(project)
           "terminal-tab" -> terminalTab(project)
@@ -2371,6 +2380,11 @@ internal class DevCommands : ProjectActivity {
   private suspend fun changesPicture(project: Project, name: String, longNames: Boolean = false, act: (j3.ui.right.ChangesTab) -> Unit) {
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
+    // Files are written only in a repository that a dev command made: `devRepository` also takes one with no marker.
+    if (!devRepositoryIsOurs(repository)) {
+      LOG.info("j3 dev changes-$name: $repository is not the dev repository of the dev build (no marker), nothing was written")
+      return
+    }
     J3Projects().add(repository)
     val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
     rememberDevThread(thread.id)
@@ -2755,6 +2769,26 @@ internal class DevCommands : ProjectActivity {
     return NetWatch.line(notes)
   }
 
+  private fun devRestoreFile() = J3Paths.home().resolve("dev-restore.txt")
+
+  /** Notes the earlier [value] of a setting that a dev command is about to change, once: `dev-clean` puts it back. */
+  private fun notePrior(key: String, value: String?) {
+    Files.createDirectories(J3Paths.home())
+    val lines = if (Files.exists(devRestoreFile())) Files.readAllLines(devRestoreFile()) else emptyList()
+    Files.write(devRestoreFile(), withPrior(lines, key, value))
+  }
+
+  /** Puts back the settings that dev commands changed, and forgets the record. */
+  private fun restorePriors(project: Project) {
+    if (!Files.exists(devRestoreFile())) return
+    for (prior in priorsOf(Files.readAllLines(devRestoreFile()))) when (prior.key) {
+      "changes.grouped" -> com.intellij.ide.util.PropertiesComponent.getInstance().setValue(j3.ui.right.CHANGES_GROUPED_KEY, prior.value)
+      "threads.unread" -> project.service<j3.ui.ThreadsController>().filterUnread(prior.value == "true")
+    }
+    Files.deleteIfExists(devRestoreFile())
+    LOG.info("j3 dev dev-clean: the settings that dev commands changed are put back")
+  }
+
   private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
   private fun devRepositoryMarker() = J3Paths.home().resolve("dev-repo.marker")
 
@@ -2775,6 +2809,7 @@ internal class DevCommands : ProjectActivity {
       LOG.info("j3 dev dev-clean: not the dev home, nothing was done ($it)")
       return
     }
+    restorePriors(project)
     val sessions = ThreadSessions.getInstance()
     val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
     // In the dev home, also the new-thread tabs the app itself opened for a dev folder (the chooser does, for a

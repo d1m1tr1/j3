@@ -45,69 +45,98 @@ internal class CommitAreaActions(
 )
 
 /**
- * An action with a key that holds only while the focus is inside one window of j3. The key is registered on the
- * component of that window, and the keymap keeps the key for its own action everywhere else.
- */
-/**
  * Whether the row of the commit box wraps: [generate] and [buttons] are their widths, [gap] the space between them,
- * and [room] the width of the row. It wraps when the three do not fit side by side.
+ * and [room] the width of the row. It wraps when they do not fit side by side.
  */
 fun commitRowWraps(generate: Int, buttons: Int, gap: Int, room: Int): Boolean = generate + gap + buttons > room
 
 /**
- * The layout of the row under the message of the commit box. It has two children, Generate and the panel of the
- * commit buttons, in that order. Side by side, Generate is at the left and the buttons at the right. When
- * [commitRowWraps] says so, Generate has a row of its own and the buttons are under it, at the right.
- * The width of the container decides, so a container with no width yet is one row.
+ * The layout of the row under the message of the commit box. Its children are Generate and then the commit buttons,
+ * in that order, which is also the order of Tab. Side by side, Generate is at the left and the buttons at the right.
+ * When [commitRowWraps] says so, Generate has a row of its own. The buttons are under it, at the right, and each
+ * goes on a row of its own when the two do not fit in one. The height is the height of these rows. The width of the
+ * container decides, so a container with no width yet is one row.
  */
-internal class CommitRowLayout(private val gap: Int, private val rowGap: Int) : java.awt.LayoutManager {
+internal class CommitRowLayout(private val gap: Int, private val rowGap: Int, private val buttonGap: Int = gap) : java.awt.LayoutManager {
   override fun addLayoutComponent(name: String?, comp: java.awt.Component?) {}
   override fun removeLayoutComponent(comp: java.awt.Component?) {}
 
-  private fun wraps(parent: java.awt.Container): Boolean {
-    val room = parent.width - parent.insets.left - parent.insets.right
-    return room > 0 && parent.componentCount == 2 && commitRowWraps(parent.getComponent(0).preferredSize.width, parent.getComponent(1).preferredSize.width, gap, room)
+  /** Where each child goes, as bounds in a container of [room] width with its top left at 0, and the size of all of them together. */
+  private fun place(children: List<java.awt.Component>, room: Int): Pair<List<java.awt.Rectangle>, java.awt.Dimension> {
+    val sizes = children.map { it.preferredSize }
+    val generate = sizes[0]
+    val buttons = sizes.drop(1)
+    val buttonsWidth = buttons.sumOf { it.width } + buttonGap * (buttons.size - 1).coerceAtLeast(0)
+    val buttonsHeight = buttons.maxOfOrNull { it.height } ?: 0
+    if (room <= 0 || !commitRowWraps(generate.width, buttonsWidth, gap, room)) {
+      val height = maxOf(generate.height, buttonsHeight)
+      val bounds = ArrayList<java.awt.Rectangle>()
+      bounds += java.awt.Rectangle(0, (height - generate.height) / 2, generate.width, generate.height)
+      var x = (if (room > 0) room else generate.width + gap + buttonsWidth) - buttonsWidth
+      for (size in buttons) {
+        bounds += java.awt.Rectangle(x, (height - size.height) / 2, size.width, size.height)
+        x += size.width + buttonGap
+      }
+      return bounds to java.awt.Dimension(generate.width + gap + buttonsWidth, height)
+    }
+    val bounds = ArrayList<java.awt.Rectangle>()
+    bounds += java.awt.Rectangle(0, 0, minOf(generate.width, room), generate.height)
+    var y = generate.height + rowGap
+    var width = generate.width
+    val together = buttonsWidth <= room
+    if (together) {
+      var x = room - buttonsWidth
+      for (size in buttons) {
+        bounds += java.awt.Rectangle(x, y + (buttonsHeight - size.height) / 2, size.width, size.height)
+        x += size.width + buttonGap
+      }
+      y += buttonsHeight
+      width = maxOf(width, buttonsWidth)
+    }
+    else {
+      // One button to a row, each at the right, each as wide as it is or as the room is.
+      for ((at, size) in buttons.withIndex()) {
+        val w = minOf(size.width, room)
+        bounds += java.awt.Rectangle(room - w, y, w, size.height)
+        y += size.height + if (at < buttons.size - 1) rowGap else 0
+        width = maxOf(width, w)
+      }
+    }
+    return bounds to java.awt.Dimension(width, y)
   }
 
+  private fun roomOf(parent: java.awt.Container): Int = parent.width - parent.insets.left - parent.insets.right
+
   override fun preferredLayoutSize(parent: java.awt.Container): java.awt.Dimension {
-    if (parent.componentCount != 2) return java.awt.Dimension()
-    val a = parent.getComponent(0).preferredSize
-    val b = parent.getComponent(1).preferredSize
+    if (parent.componentCount < 2) return java.awt.Dimension()
+    val size = place(parent.components.toList(), roomOf(parent)).second
     val inset = parent.insets
-    val size = if (wraps(parent)) java.awt.Dimension(maxOf(a.width, b.width), a.height + rowGap + b.height) else java.awt.Dimension(a.width + gap + b.width, maxOf(a.height, b.height))
     return java.awt.Dimension(size.width + inset.left + inset.right, size.height + inset.top + inset.bottom)
   }
 
   override fun minimumLayoutSize(parent: java.awt.Container): java.awt.Dimension = preferredLayoutSize(parent)
 
-  /** Whether the last layout wrapped: the height the parent asked for was for the other way when this changes. */
-  private var wrapped = false
+  /** The height of the last layout: the height the parent asked for was for another width when this changes. */
+  private var laidHeight = -1
 
   override fun layoutContainer(parent: java.awt.Container) {
-    if (parent.componentCount != 2) return
-    if (wraps(parent) != wrapped) {
-      wrapped = !wrapped
-      javax.swing.SwingUtilities.invokeLater { parent.revalidate() }
-    }
-    val generate = parent.getComponent(0)
-    val buttons = parent.getComponent(1)
-    val a = generate.preferredSize
-    val b = buttons.preferredSize
+    if (parent.componentCount < 2) return
+    val children = parent.components.toList()
+    val (bounds, size) = place(children, roomOf(parent))
     val inset = parent.insets
-    val room = parent.width - inset.left - inset.right
-    val bWidth = minOf(b.width, room)
-    if (wraps(parent)) {
-      generate.setBounds(inset.left, inset.top, minOf(a.width, room), a.height)
-      buttons.setBounds(inset.left + room - bWidth, inset.top + a.height + rowGap, bWidth, b.height)
-    }
-    else {
-      val height = maxOf(a.height, b.height)
-      generate.setBounds(inset.left, inset.top + (height - a.height) / 2, a.width, a.height)
-      buttons.setBounds(inset.left + room - bWidth, inset.top + (height - b.height) / 2, bWidth, b.height)
+    for ((child, at) in children.zip(bounds)) child.setBounds(inset.left + at.x, inset.top + at.y, at.width, at.height)
+    if (size.height != laidHeight) {
+      laidHeight = size.height
+      javax.swing.SwingUtilities.invokeLater { parent.revalidate() }
     }
   }
 }
 
+/**
+ * An action with a key that holds only while the focus is inside one window of j3.
+ * The key is registered on the component of that window.
+ * The keymap keeps the key for its own action everywhere else.
+ */
 internal abstract class WindowKeyAction : DumbAwareAction()
 
 /**
@@ -231,15 +260,11 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
         add(messageScroll, BorderLayout.CENTER)
         // `Generate` at the left, the two commit buttons at the right, 6 px apart.
         // When the box is too narrow for all three, Generate goes on a row above the two commit buttons.
-        add(JPanel(CommitRowLayout(JBUI.scale(8), JBUI.scale(4))).apply {
+        add(JPanel(CommitRowLayout(JBUI.scale(8), JBUI.scale(4), JBUI.scale(6))).apply {
           isOpaque = false
           add(generateButton)
-          add(JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
-            isOpaque = false
-            add(commitButton)
-            add(Box.createHorizontalStrut(JBUI.scale(6)))
-            add(pushButton)
-          })
+          add(commitButton)
+          add(pushButton)
         }, BorderLayout.SOUTH)
       }
 
