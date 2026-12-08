@@ -22,6 +22,11 @@ class WorktreeCleanRealTest {
     assertEquals("the j3 home is the user's .j3", devOnlyProblem("m6-copy", "/Users/u/.j3", "/Users/u", same))
     assertNotNull(devOnlyProblem("m6-copy", null, "/Users/u", same))
     assertNotNull(devOnlyProblem("m5-html", null, "/Users/u", same))
+    // Codex on the closing review: the commands of the restyle make a repository, threads or a setting of their own.
+    for (command in listOf("pulls-rows", "pulls-none", "changes-turn", "changes-empty", "changes-more", "changes-grouped", "changes-amend", "changes-long", "threads-filter-on", "threads-scroll 4")) {
+      assertEquals("the j3 home is the user's .j3", devOnlyProblem(command, "/Users/u/.j3", "/Users/u", same), command)
+      assertNull(devOnlyProblem(command, "/Users/u/.j3-dev", "/Users/u", same), command)
+    }
     // A command that only looks is not held back by this.
     assertNull(devOnlyProblem("wheel", "/Users/u/.j3", "/Users/u", same))
     // A name that only begins like one of them is another command.

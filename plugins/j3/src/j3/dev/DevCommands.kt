@@ -109,6 +109,7 @@ internal class DevCommands : ProjectActivity {
         // `threads-width <px>` makes the Threads window that wide, as dragging its edge does.
         if (command.startsWith("threads-width ")) return@watched threadsWidth(project, command.removePrefix("threads-width ").trim().toIntOrNull() ?: return@watched)
         // `changes-width <px>` makes the Changes window that wide, and says how its header is drawn then.
+        if (command.startsWith("threads-scroll ")) return@watched threadsScroll(project, command.removePrefix("threads-scroll ").trim().toIntOrNull() ?: return@watched)
         if (command.startsWith("changes-width ")) return@watched changesWidth(project, command.removePrefix("changes-width ").trim().toIntOrNull() ?: return@watched)
         // `dev-many`, `dev-many gitlog`, `dev-many init`, `dev-many changes commit`, `dev-many terminal`: a project folder of several repositories.
         if (command == "dev-many" || command.startsWith("dev-many ")) return@watched devMany(project, command.removePrefix("dev-many").trim())
@@ -269,15 +270,17 @@ internal class DevCommands : ProjectActivity {
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)
           "pulls-rows" -> pullsRows(project)
+          "pulls-none" -> pullsNone(project)
           "changes-more" -> changesPicture(project, "more") { it.moreForDev() }
-          "changes-grouped" -> {
-            // What the user had is noted first: `dev-clean` puts it back.
+          "changes-grouped" -> changesPicture(project, "grouped") {
+            // What the user had is noted first, once the dev repository is known to be ours: `dev-clean` puts it back.
             notePrior("changes.grouped", com.intellij.ide.util.PropertiesComponent.getInstance().getValue(j3.ui.right.CHANGES_GROUPED_KEY))
-            changesPicture(project, "grouped") { it.performHeader(j3.ui.right.CHANGES_GROUP) }
+            it.performHeader(j3.ui.right.CHANGES_GROUP)
           }
           "changes-amend" -> changesPicture(project, "amend") { it.amendForDev(true) }
           "changes-long" -> changesPicture(project, "long", longNames = true) {}
           "threads-filter-on" -> {
+            devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return@watched LOG.info("j3 dev threads-filter-on: not run: $it") }
             val controller = project.service<j3.ui.ThreadsController>()
             notePrior("threads.unread", controller.marks.value.unreadOnly.toString())
             controller.filterUnread(true)
@@ -711,7 +714,7 @@ internal class DevCommands : ProjectActivity {
       val buttons = root?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, com.intellij.openapi.actionSystem.impl.ActionButton::class.java) }.orEmpty()
         .filter { it.isShowing && it.y < 40 }.map { "${it.action.templatePresentation.text ?: it.presentation.text}@${it.locationOnScreen.x - root!!.locationOnScreen.x}+${it.width}" }
       "window=${window.component.width} header=[${tab?.describeHeader()}] label='${choice?.text}' labelAt=${choice?.let { it.locationOnScreen.x - root.locationOnScreen.x }} " +
-      "labelWidth=${choice?.width} wants=${choice?.preferredSize?.width} buttons=$buttons"
+      "labelWidth=${choice?.width} wants=${choice?.preferredSize?.width} seen=${choice?.visibleRect?.width} spare=${choice?.spare()} tight=${choice?.tight} buttons=$buttons"
     }
     LOG.info("j3 dev changes-width: asked=$width $line")
   }
@@ -1295,8 +1298,10 @@ internal class DevCommands : ProjectActivity {
    * picked, "This turn" last, and one line says the chips and the files of each. The tab is left on "This turn".
    */
   private suspend fun changesTurn(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return LOG.info("j3 dev changes-turn: not run: $it") }
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
+    if (!devRepositoryIsOurs(repository)) return LOG.info("j3 dev changes-turn: $repository is not the dev repository of the dev build, nothing was done")
     J3Projects().add(repository)
     val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
     rememberDevThread(thread.id)
@@ -2381,10 +2386,12 @@ internal class DevCommands : ProjectActivity {
    * `dev-frame-changes-empty.png` in Since start.
    */
   /**
-   * `pulls-rows`: the Pull requests window with four rows (open with a thread, draft, merged, closed) of the dev
-   * repository, noted as read: `gh` is not asked.
+   * `pulls-rows`: the Pull requests window with four rows of the dev repository (open with a thread, draft, merged,
+   * closed). They are noted as read, so `gh` is not asked.
    */
   private suspend fun pullsRows(project: Project) {
+    // The dev home first: nothing is made before that is known.
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return LOG.info("j3 dev pulls-rows: not run: $it") }
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
     if (!devRepositoryIsOurs(repository)) return LOG.info("j3 dev pulls-rows: $repository is not the dev repository of the dev build, nothing was done")
@@ -2408,12 +2415,29 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev pulls-rows: shown for $repository")
   }
 
+  /** `pulls-none`: every tab of the editor is closed and the Pull requests window shown: no project is in front. */
+  private suspend fun pullsNone(project: Project) {
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).let { manager -> manager.openFiles.forEach { manager.closeFile(it) } } }
+    delay(1000)
+    showWindow(project, j3.ui.windows.J3Window.PULLS)
+    delay(1500)
+    LOG.info("j3 dev pulls-none: shown with no tab in front")
+  }
+
+  /** `threads-scroll <n>`: the Threads list scrolls to its row n (the first is 1). */
+  private suspend fun threadsScroll(project: Project, n: Int) {
+    val id = withContext(Dispatchers.EDT) { project.service<j3.ui.ThreadsController>().scrollForDev(n) }
+    delay(1500)
+    LOG.info("j3 dev threads-scroll: row $n ${if (id == null) "is not there" else "is thread $id"}")
+  }
+
   /**
    * `changes-more`, `changes-grouped`, `changes-amend` and `changes-long`: a thread on the dev repository with changed
    * files, the Changes window open, and [act] done on its tab. With [longNames] the files lie in deep folders and have
    * long names. Amend stays on until `dev-clean`. Say nothing in a picture but what the window shows.
    */
   private suspend fun changesPicture(project: Project, name: String, longNames: Boolean = false, act: (j3.ui.right.ChangesTab) -> Unit) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return LOG.info("j3 dev changes-$name: not run: $it") }
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
     // Files are written only in a repository that a dev command made: `devRepository` also takes one with no marker.
@@ -2447,8 +2471,10 @@ internal class DevCommands : ProjectActivity {
   }
 
   private suspend fun changesEmpty(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return LOG.info("j3 dev changes-empty: not run: $it") }
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
+    if (!devRepositoryIsOurs(repository)) return LOG.info("j3 dev changes-empty: $repository is not the dev repository of the dev build, nothing was done")
     J3Projects().add(repository)
     val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
     rememberDevThread(thread.id)

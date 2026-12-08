@@ -325,6 +325,13 @@ internal class ThreadsController(private val project: Project, private val scope
     locate.value = LocateRequest(id, locates.incrementAndGet())
   }
 
+  /** For a dev run: the list scrolls to the row [n] (the first is 1) of the rows as they are listed; the thread of that row, or null. */
+  fun scrollForDev(n: Int): String? {
+    val id = _state.value.groups.flatMap { it.rows }.getOrNull(n - 1)?.threadId ?: return null
+    locate.value = LocateRequest(id, locates.incrementAndGet())
+    return id
+  }
+
   fun groupByProject(on: Boolean) {
     byProject.value = on
     com.intellij.ide.util.PropertiesComponent.getInstance().setValue(GROUP_BY_PROJECT_KEY, on)
