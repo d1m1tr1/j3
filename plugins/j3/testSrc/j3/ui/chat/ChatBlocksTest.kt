@@ -230,10 +230,15 @@ class ChatBlocksTest {
     val zone = java.time.ZoneId.of("UTC")
     val at = java.time.Instant.parse("2026-12-08T18:24:30Z").toEpochMilli()
     val done = ChatBlock.Activity("a", emptyList(), running = false, seconds = 5, turn = 2)
-    assertEquals("18:24", turnEndTime(done, true, at, zone))
-    assertEquals(null, turnEndTime(done, false, at, zone))
-    assertEquals(null, turnEndTime(done.copy(running = true), true, at, zone))
-    assertEquals(null, turnEndTime(done, true, null, zone))
+    assertEquals("18:24", turnEndTime(done, true, 2, at, emptyList(), zone))
+    assertEquals(null, turnEndTime(done, false, 2, at, emptyList(), zone))
+    assertEquals(null, turnEndTime(done.copy(running = true), true, 2, at, emptyList(), zone))
+    assertEquals(null, turnEndTime(done, true, 2, null, emptyList(), zone))
+    // The last turn has an answer only: the last work is of an older turn, which gets no time.
+    assertEquals(null, turnEndTime(done, true, 3, at, emptyList(), zone))
+    // A cut after the time took the turn back: the time is of a turn that is gone. An older cut leaves it.
+    assertEquals(null, turnEndTime(done, true, 2, at, listOf(at + 1000), zone))
+    assertEquals("18:24", turnEndTime(done, true, 2, at, listOf(at - 1000), zone))
   }
 
   @Test

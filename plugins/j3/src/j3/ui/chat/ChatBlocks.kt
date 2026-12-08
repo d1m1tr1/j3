@@ -100,11 +100,13 @@ fun turnHead(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapse
 }
 
 /**
- * The end time at the right of the head of [block]: `18:24`, in [zone]. Only the head of the [last] work of a finished
- * turn has one, and only when the thread kept the time it ended ([finishedAt], epoch milliseconds). Otherwise null.
+ * The end time at the right of the head of [block]: `18:24`, in [zone]. Only the head of the [last] work of the
+ * thread's last turn ([lastTurn]) has one, when that turn is finished and the thread kept the time it ended
+ * ([finishedAt], epoch milliseconds). A cut at or after that time ([cutTimes]) took the turn back, so the time is of
+ * a turn that is gone: it is not said. Otherwise null.
  */
-fun turnEndTime(block: ChatBlock.Activity, last: Boolean, finishedAt: Long?, zone: java.time.ZoneId): String? =
-  if (!last || block.running || finishedAt == null) null
+fun turnEndTime(block: ChatBlock.Activity, last: Boolean, lastTurn: Int, finishedAt: Long?, cutTimes: List<Long>, zone: java.time.ZoneId): String? =
+  if (!last || block.running || block.turn != lastTurn || finishedAt == null || cutTimes.any { it >= finishedAt }) null
   else java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(java.time.Instant.ofEpochMilli(finishedAt).atZone(zone))
 
 /** What a screen reader says for the head: the [head] text, then the [tip] when there is one. `Worked for 21s · 6 steps, read 6 files`. */
