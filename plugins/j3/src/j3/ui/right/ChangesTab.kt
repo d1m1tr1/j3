@@ -441,7 +441,7 @@ internal class ChangesTab(
   /** For the dev commands: what the header's totals draw; set by the window. */
   var countSaid: () -> String = { "none" }
 
-  /** For a dev run: the totals' visibility and width as the toolbar sees them; set by the window. */
+  /** For a dev run: whether the totals are visible and showing, and their words; set by the window. */
   var totalsSized: () -> String = { "none" }
 
   /** For the dev commands: where Review is drawn and presses it there when it can be pressed; set by the window. */
@@ -1041,7 +1041,7 @@ internal class ChangesTab(
   /** The button of the window's header that opens the More menu: a dev run opens the menu under it, as a press does. */
   internal var moreAnchor: () -> javax.swing.JComponent? = { null }
 
-  /** For a dev run: the More menu of the commit area, open under its button in the header, or under the tab when there is none. */
+  /** For a dev run: opens the More menu of the commit area. It opens under its button in the header, or under the tab when there is none. */
   internal fun moreForDev() = showMore(moreAnchor() ?: this)
 
   /** For a dev run: the row the list has as hovered. */

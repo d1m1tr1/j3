@@ -115,8 +115,8 @@ class HeaderChoiceTest {
   }
 
   @Test
-  fun `at the widths of a narrow window the chevron is whole inside what the toolbar shows, and the totals give way first`() {
-    // The room left to the select beside the title, the totals and the buttons, in a window of 300 and of 240 pixels.
+  fun `at the widths of a narrow window the chevron is whole inside what the toolbar shows`() {
+    // The room left to the select beside the title and the buttons, in a window of 300 and of 240 pixels.
     for (room in listOf(150, 110, 70, 40)) {
       val (choice, _) = inToolbar("Since start", room)
       val fit = choice.fitNow()

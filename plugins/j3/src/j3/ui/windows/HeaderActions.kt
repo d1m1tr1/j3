@@ -505,7 +505,7 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
     label.parent?.repaint()
   }
 
-  /** For a dev run: whether the totals are on show, and their words: `visible=true '+4 −1'`, or `none`. */
+  /** For a dev run: whether the totals are visible and showing, and their words: `visible=true showing=true '+4 −1'`, or `none`. */
   fun sizeSaid(): String = made.firstOrNull()?.let { "visible=${it.isVisible} showing=${it.isShowing} '${it.getCharSequence(true)}'" } ?: "none"
 
   /** For a dev run: what the header says, or `none`. */

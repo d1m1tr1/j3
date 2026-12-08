@@ -2419,9 +2419,17 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev pulls-rows: shown for $repository")
   }
 
-  /** `pulls-none`: every tab of the editor is closed and the Pull requests window shown: no project is in front. */
+  /**
+   * `pulls-none`: every tab of the editor is closed, the project filter of the Threads list is cleared, and the Pull
+   * requests window is shown: no project is in front. The earlier filter is noted, and `dev-clean` puts it back.
+   */
   private suspend fun pullsNone(project: Project) {
-    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).let { manager -> manager.openFiles.forEach { manager.closeFile(it) } } }
+    withContext(Dispatchers.EDT) {
+      val controller = project.service<j3.ui.ThreadsController>()
+      notePrior("threads.project", controller.projectFilter.value)
+      controller.showProject(null, bring = false)
+      FileEditorManager.getInstance(project).let { manager -> manager.openFiles.forEach { manager.closeFile(it) } }
+    }
     delay(1000)
     showWindow(project, j3.ui.windows.J3Window.PULLS)
     delay(1500)
@@ -2839,6 +2847,7 @@ internal class DevCommands : ProjectActivity {
     for (prior in priorsOf(Files.readAllLines(devRestoreFile()))) when (prior.key) {
       "changes.grouped" -> com.intellij.ide.util.PropertiesComponent.getInstance().setValue(j3.ui.right.CHANGES_GROUPED_KEY, prior.value)
       "threads.unread" -> project.service<j3.ui.ThreadsController>().filterUnread(prior.value == "true")
+      "threads.project" -> project.service<j3.ui.ThreadsController>().showProject(prior.value, bring = false)
     }
     Files.deleteIfExists(devRestoreFile())
     LOG.info("j3 dev dev-clean: the settings that dev commands changed are put back")
