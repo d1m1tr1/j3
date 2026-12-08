@@ -1044,7 +1044,7 @@ internal class ChangesTab(
     "${scopeControl().name.lowercase()} at $width: " + CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
 
   /** What the scopes of the header are drawn as ([headerControl]): always the select. */
-  fun scopeControl(): j3.ui.Control = scopeMenu()?.let { headerControl(it.entries.size, width, 0) } ?: j3.ui.Control.SELECT
+  fun scopeControl(): j3.ui.Control = headerControl()
 
   /** For the dev commands: what the header's scopes draw; set by the window. */
   var scopeSaid: () -> List<String> = { emptyList() }

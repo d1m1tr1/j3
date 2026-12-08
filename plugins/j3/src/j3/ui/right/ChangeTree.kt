@@ -173,18 +173,22 @@ fun cutFolder(folder: String, fits: (String) -> Boolean): String {
     val text = "…/" + names.takeLast(keep).joinToString("/")
     if (fits(text)) return text
   }
-  val last = names.last()
-  for (length in last.length - 1 downTo 0) {
-    val text = "…/" + last.take(length) + "…"
+  val last = j3.ui.diff.graphemes(names.last())
+  for (length in last.size - 1 downTo 0) {
+    val text = "…/" + last.take(length).joinToString("") + "…"
     if (fits(text)) return text
   }
   return if (fits("…")) "…" else ""
 }
 
-/** [text] cut at its end with a `…` until [fits] says yes. Empty when not even the `…` fits. Left-to-right text only. */
+/** [text] cut at its end with a `…` until [fits] says yes. Empty when not even the `…` fits. The cut is between whole characters. Left-to-right text only. */
 fun cutEnd(text: String, fits: (String) -> Boolean): String {
   if (fits(text)) return text
-  for (length in text.length - 1 downTo 0) if (fits(text.take(length) + "…")) return text.take(length) + "…"
+  val parts = j3.ui.diff.graphemes(text)
+  for (length in parts.size - 1 downTo 0) {
+    val cut = parts.take(length).joinToString("") + "…"
+    if (fits(cut)) return cut
+  }
   return ""
 }
 
@@ -235,12 +239,8 @@ const val CHANGES_COLLAPSE_ALL = "j3.Changes.CollapseAll"
 /** The actions of Changes that the More menu of the header holds, with Read again: each keeps its id and its key. */
 val CHANGES_HEADER_IDS: List<String> = listOf(CHANGES_REFRESH, CHANGES_GROUP, CHANGES_EXPAND_ALL, CHANGES_COLLAPSE_ALL)
 
-/**
- * What the scopes of a header are drawn as: always the select ([j3.ui.Control.SELECT]), at every width and for any
- * number of scopes. The tabs were drawn only while they fitted, and the header's row stayed too crowded.
- */
-@Suppress("UNUSED_PARAMETER")
-fun headerControl(count: Int, width: Int, tabsWidth: Int, reviewWidth: Int = 0): j3.ui.Control = j3.ui.Control.SELECT
+/** What the scopes of a header are drawn as: always the select ([j3.ui.Control.SELECT]), at every width and for any number of scopes. */
+fun headerControl(): j3.ui.Control = j3.ui.Control.SELECT
 
 /**
  * The four actions of the header of Changes: Read again, and the three of the More menu that fold the list. [thread] is false with no thread in front and for a thread with no

@@ -108,14 +108,41 @@ fun openedStep(items: List<TranscriptItem>, key: String): OpenedStep? = when (va
 fun skillOfStep(items: List<TranscriptItem>, key: String): String? =
   (items.firstOrNull { it.key == key } as? TranscriptItem.ToolCall)?.let { j3.threads.skillName(it) }
 
-/** Line counts of the diffs already seen, so a diff is compared once and not with every look at the transcript. */
+/**
+ * Line counts of the diffs already seen, so a diff is compared once and not with every look at the transcript.
+ * A diff is known by identity and held weakly: when its chat lets it go, its entry goes too.
+ */
 internal class LineCounts {
-  private val known = java.util.IdentityHashMap<FileDiff, Pair<Int, Int>?>()
+  private class Entry(diff: FileDiff, queue: java.lang.ref.ReferenceQueue<FileDiff>, val counts: Pair<Int, Int>?) : java.lang.ref.WeakReference<FileDiff>(diff, queue) {
+    val hash = System.identityHashCode(diff)
+  }
+
+  private val known = HashMap<Int, MutableList<Entry>>()
+  private val gone = java.lang.ref.ReferenceQueue<FileDiff>()
+
+  /** The number of diffs held now. */
+  val size: Int get() {
+    purge()
+    return known.values.sumOf { it.size }
+  }
+
+  private fun purge() {
+    while (true) {
+      val entry = gone.poll() as? Entry ?: return
+      known[entry.hash]?.let { list ->
+        list.remove(entry)
+        if (list.isEmpty()) known.remove(entry.hash)
+      }
+    }
+  }
 
   fun of(diff: FileDiff): Pair<Int, Int>? {
-    if (known.containsKey(diff)) return known[diff]
-    if (known.size > 2_000) known.clear()
-    return lineCounts(diff).also { known[diff] = it }
+    purge()
+    val hash = System.identityHashCode(diff)
+    known[hash]?.firstOrNull { it.get() === diff }?.let { return it.counts }
+    val counts = lineCounts(diff)
+    known.getOrPut(hash) { ArrayList(1) } += Entry(diff, gone, counts)
+    return counts
   }
 }
 

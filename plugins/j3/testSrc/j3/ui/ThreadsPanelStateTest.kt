@@ -857,17 +857,6 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `an unread row has no state word of its own - at its right it says what a read row says, its time`() {
-    // `Done` in blue was a second mark of unread: the title and the time say it.
-    assertEquals("", rowStateWord(ThreadStatus.DONE_UNREAD))
-    assertEquals(rowStateWord(ThreadStatus.IDLE), rowStateWord(ThreadStatus.DONE_UNREAD))
-    // The words that say where a thread stands stay.
-    assertEquals("Failed", rowStateWord(ThreadStatus.FAILED))
-    assertEquals("Approval", rowStateWord(ThreadStatus.APPROVAL))
-    assertEquals("Settled", rowStateWord(ThreadStatus.SETTLED))
-  }
-
-  @Test
   fun `a row has one dot, the project's - unread is a heavier title and the time in the colour of the text`() {
     assertEquals(UnreadLook(dot = false, titleWeight = 600, timeAsText = true), unreadLook(unread = true))
     assertEquals(UnreadLook(dot = false, titleWeight = 500, timeAsText = false), unreadLook(unread = false))

@@ -138,17 +138,6 @@ class ChangeTreeTest {
   }
 
   @Test
-  fun `the scopes of the header are the select at every width and for every number of scopes`() {
-    for (width in listOf(0, 345, 760, 2000)) {
-      assertEquals(j3.ui.Control.SELECT, headerControl(count = 1, width = width, tabsWidth = 80), "one scope at $width")
-      assertEquals(j3.ui.Control.SELECT, headerControl(count = 2, width = width, tabsWidth = 150), "two scopes at $width")
-      assertEquals(j3.ui.Control.SELECT, headerControl(count = 4, width = width, tabsWidth = 330), "four scopes at $width")
-      assertEquals(j3.ui.Control.SELECT, headerControl(count = 5, width = width, tabsWidth = 400), "five scopes at $width")
-    }
-    assertEquals(j3.ui.Control.SELECT, headerControl(count = 3, width = 760, tabsWidth = 290, reviewWidth = 112))
-  }
-
-  @Test
   fun `a folder of sources is blue, a folder of tests is green, and any other is grey`() {
     // The folders of the boards.
     assertEquals(FolderTone.SOURCE, folderTone("src/j3/ui/chat"))
@@ -223,13 +212,6 @@ class ChangeTreeTest {
   }
 
   @Test
-  fun `the header shows the select where the tabs fitted before`() {
-    // The board's 760 and the dev window's 360: the same answer.
-    assertEquals(j3.ui.Control.SELECT, headerControl(3, 760, 290, reviewWidth = 60 + 52))
-    assertEquals(j3.ui.Control.SELECT, headerControl(3, 360, 290, reviewWidth = 60 + 52))
-  }
-
-  @Test
   fun `a status has a letter and a word, and an untracked file keeps its letter and says so in the word`() {
     val kinds = listOf(ChangeKind.MODIFIED, ChangeKind.ADDED, ChangeKind.DELETED, ChangeKind.RENAMED)
     assertEquals(listOf("M", "A", "D", "R"), kinds.map { statusLetter(it) })
@@ -279,5 +261,13 @@ class ChangeTreeTest {
         assertTrue(ratio >= j3.ui.TEXT_CONTRAST, "$name on $ground, dark=$dark: $ratio")
       }
     }
+  }
+
+  @Test
+  fun `a name and a folder are cut between whole characters`() {
+    val thumb = "\uD83D\uDC4D\uD83C\uDFFD"
+    assertEquals("ab…", cutEnd("ab${thumb}cd") { it.length <= 4 })
+    assertEquals("…/ab…", cutFolder("x/ab${thumb}cd") { it.length <= 6 })
+    assertEquals("a…", cutEnd("ae\u0301f") { it.length <= 3 })
   }
 }

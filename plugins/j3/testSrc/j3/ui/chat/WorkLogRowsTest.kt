@@ -76,6 +76,22 @@ class WorkLogRowsTest {
   }
 
   @Test
+  fun `a diff that its chat lets go is not kept by the counts`() {
+    val counts = LineCounts()
+    var diff: j3.agents.FileDiff? = j3.agents.FileDiff("a", "one\n", "one\ntwo\n" + "x".repeat(1_000) + "\n")
+    assertEquals(2 to 0, counts.of(diff!!))
+    // A copy that is equal but not the same is another entry: the key is the identity.
+    assertEquals(2 to 0, counts.of(diff.copy()))
+    diff = null
+    for (round in 0 until 50) {
+      System.gc()
+      if (counts.size == 0) break
+      Thread.sleep(20)
+    }
+    assertEquals(0, counts.size)
+  }
+
+  @Test
   fun `a closed subagent still shows its steps that failed, and an open one shows all`() {
     val agent = rows.filterIsInstance<WorkRow.Agent>().single()
     assertEquals(listOf("t1-tool-c3"), childrenShown(agent, open = false).map { (it as WorkRow.Step).line.key })

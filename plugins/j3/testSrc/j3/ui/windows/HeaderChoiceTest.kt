@@ -1,5 +1,6 @@
 package j3.ui.windows
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.awt.image.BufferedImage
@@ -17,6 +18,29 @@ class HeaderChoiceTest {
     return -1
   }
 
+  /**
+   * The ink of [choice] at its preferred width must reach as far right as at a much wider one: nothing is cut. A
+   * blank picture fails: the reference must have ink, and the chevron must lie right of the words.
+   */
+  private fun assertWhole(choice: HeaderChoice) {
+    // The test has no pictures of the platform's icons: a block of the size of the chevron stands in for it.
+    val size = choice.icon.iconWidth
+    choice.icon = object : javax.swing.Icon {
+      override fun paintIcon(c: java.awt.Component?, g: java.awt.Graphics, x: Int, y: Int) {
+        g.color = java.awt.Color.WHITE
+        g.fillRect(x, y, size, size)
+      }
+
+      override fun getIconWidth(): Int = size
+      override fun getIconHeight(): Int = size
+    }
+    val wide = lastInk(choice, choice.preferredSize.width + 80)
+    val wordsEnd = choice.insets.left + choice.getFontMetrics(choice.font).stringWidth(choice.text)
+    assertTrue(wide > wordsEnd, "the reference shows no chevron: last ink $wide, words end $wordsEnd")
+    assertEquals(wide, lastInk(choice, choice.preferredSize.width), "the chevron is cut")
+    assertTrue(lastInk(choice, choice.preferredSize.width - 12) < wide, "a narrower select does cut it, so this check can fail")
+  }
+
   @Test
   fun `the select of a scope is as wide as its words, its gap and its chevron, and paints its chevron whole`() {
     val choice = HeaderChoice { }.apply { text = "Uncommitted" }
@@ -25,7 +49,7 @@ class HeaderChoiceTest {
     val needed = choice.insets.left + words + choice.iconTextGap + icon.iconWidth + choice.insets.right
     assertTrue(choice.preferredSize.width >= needed, "preferred ${choice.preferredSize.width}, needed $needed")
     assertTrue(choice.minimumSize.width >= needed, "minimum ${choice.minimumSize.width}, needed $needed")
-    assertTrue(lastInk(choice, choice.preferredSize.width) <= choice.preferredSize.width - choice.insets.right, "the chevron is cut")
+    assertWhole(choice)
   }
 
   @Test
@@ -35,7 +59,7 @@ class HeaderChoiceTest {
       val choice = HeaderChoice { }.apply { text = "Uncommitted" }
       val needed = choice.insets.left + choice.getFontMetrics(choice.font).stringWidth("Uncommitted") + choice.iconTextGap + choice.icon.iconWidth + choice.insets.right
       assertTrue(choice.preferredSize.width >= needed, "preferred ${choice.preferredSize.width}, needed $needed")
-      assertTrue(lastInk(choice, choice.preferredSize.width) <= choice.preferredSize.width - choice.insets.right, "the chevron is cut")
+      assertWhole(choice)
     }
     finally {
       com.intellij.ui.scale.JBUIScale.setUserScaleFactorForTest(1f)

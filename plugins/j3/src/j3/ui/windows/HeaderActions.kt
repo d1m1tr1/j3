@@ -356,8 +356,8 @@ internal class HeaderIconButton(onPress: (HeaderIconButton) -> Unit) : javax.swi
 }
 
 /**
- * An icon button in the header of a window, as the boards draw it: [look] says its icon, name and tooltip, and a press
- * runs [press] with the button, for a menu under it. Not drawn while [look] is null. It is reached with Tab.
+ * An icon button in the header of a window, as the boards draw it. [look] says its icon, name and tooltip.
+ * A press runs [press] with the button, for a menu under it. It is not drawn while [look] is null. Tab reaches it.
  */
 internal class HeaderIconAction(private val look: () -> HeaderIconLook?, private val press: (JComponent) -> Unit) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
