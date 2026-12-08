@@ -44,13 +44,14 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     val scope = ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope, changes::scopeTip, changes::scopeControl)
     changes.scopeSaid = scope::said
     val totals = TotalsAction({ changes.headerTotals }) { changes.headerTurning }
-    // With under about four characters of room the totals give way to the select, which then says their words.
+    // When the header is too narrow for the select whole, the totals give way. The select then says their words.
     scope.onTight = totals::hide
     scope.givenBack = totals::givenBack
     scope.totalsSaid = totals::words
     val read = HeaderIconAction(changes::readLook) { changes.refresh() }
     val review = HeaderIconAction(changes::reviewLook) { changes.askReview() }
     val more = HeaderIconAction(changes::moreLook) { changes.showMore(it) }
+    changes.moreAnchor = more::anchor
     changes.onReview = {
       totals.refresh()
       review.refresh()

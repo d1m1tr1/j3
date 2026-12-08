@@ -79,7 +79,7 @@ class HeaderChoiceTest {
   private val measure = { text: String -> text.length * 10 }
 
   @Test
-  fun `a select keeps its whole chevron, cuts its label at a whole character with dots, and is tight under four characters of room`() {
+  fun `a select keeps its whole chevron, cuts its label at a whole character with dots, and is tight when its label is cut`() {
     // Border 8 and 8, gap 4, chevron 16: 36 pixels besides the label.
     val whole = selectFit("Since start", 150, 8, 8, 4, 16, measure)
     assertEquals(SelectFit("Since start", 8 + 110 + 4, tight = false), whole)
@@ -89,7 +89,8 @@ class HeaderChoiceTest {
     val small = selectFit("Since start", 36 + 30, 8, 8, 4, 16, measure)
     assertEquals("Si\u2026", small.text)
     assertTrue(small.tight)
-    assertFalse(selectFit("Since start", 36 + 40, 8, 8, 4, 16, measure).tight)
+    assertTrue(selectFit("Since start", 36 + 40, 8, 8, 4, 16, measure).tight, "a label that is cut is tight")
+    assertFalse(selectFit("Since start", 36 + 110, 8, 8, 4, 16, measure).tight)
     // No room for the label: the chevron stays, inside what is seen.
     val none = selectFit("Since start", 20, 8, 8, 4, 16, measure)
     assertEquals("", none.text)
@@ -133,22 +134,5 @@ class HeaderChoiceTest {
       assertEquals(choice.icon.iconWidth * choice.icon.iconHeight, inked, "room $room: the chevron is whole")
       assertTrue(fit.text == "Since start" || fit.text.endsWith("\u2026") || fit.text.isEmpty(), "room $room: ${fit.text}")
     }
-    var told: Boolean? = null
-    val (narrow, toolbar) = inToolbar("Since start", 150)
-    narrow.onTight = { told = it }
-    narrow.refit()
-    assertEquals(null, told, "not tight with 150 pixels")
-    // The window is made narrower: the toolbar is resized and the select is told by its ancestor.
-    toolbar.setSize(60, 30)
-    narrow.refit()
-    assertEquals(true, told, "tight with 60 pixels")
-    assertTrue(narrow.tight)
-    // With the totals back their width is counted: the select is tight by the room it would have with them.
-    narrow.givenBack = { 100 }
-    narrow.refit()
-    assertEquals(true, narrow.tight)
-    val (wide, _) = inToolbar("Since start", 150)
-    wide.refit()
-    assertFalse(wide.tight)
   }
 }

@@ -1020,8 +1020,11 @@ internal class ChangesTab(
   /** For a dev run: switches Amend on or off in the commit area, as the More menu's entry does. */
   internal fun amendForDev(on: Boolean) = commitArea.tickAmend(on)
 
-  /** For a dev run: the More menu of the commit area, open under the tab. */
-  internal fun moreForDev() = showMore(this)
+  /** The button of the window's header that opens the More menu: a dev run opens the menu under it, as a press does. */
+  internal var moreAnchor: () -> javax.swing.JComponent? = { null }
+
+  /** For a dev run: the More menu of the commit area, open under its button in the header, or under the tab when there is none. */
+  internal fun moreForDev() = showMore(moreAnchor() ?: this)
 
   /** For a dev run: the row the list has as hovered. */
   internal fun hoveredForDev(): Int = changeHovered(list)

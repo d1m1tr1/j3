@@ -35,19 +35,19 @@ internal fun keepHeaderIcons(toolWindow: ToolWindow) {
 /**
  * How a closed select is drawn in [seen] pixels: its label [text], and where its chevron stands, [iconX]. The chevron
  * is whole and inside [seen] always. The label is cut at its end between whole characters, with a `…`. The select is
- * [tight] when under about four characters of room are left for the label.
+ * [tight] when its label does not fit whole.
  */
 data class SelectFit(val text: String, val iconX: Int, val tight: Boolean)
 
 /**
- * The look of a select that has [seen] pixels, with [left] and [right] of border, [gap] before a chevron that is
- * [iconWidth] wide. [measure] gives the width of a text.
+ * The look of a select that has [seen] pixels. It has [left] and [right] of border, and [gap] before a chevron that
+ * is [iconWidth] wide. [measure] gives the width of a text.
  */
 fun selectFit(label: String, seen: Int, left: Int, right: Int, gap: Int, iconWidth: Int, measure: (String) -> Int): SelectFit {
   val room = seen - left - right - gap - iconWidth
   val text = if (measure(label) <= room) label else j3.ui.right.cutEnd(label) { measure(it) <= room }
   val iconX = minOf(left + measure(text) + (if (text.isEmpty()) 0 else gap), seen - iconWidth).coerceAtLeast(0)
-  return SelectFit(text, iconX, tight = room < measure("0000"))
+  return SelectFit(text, iconX, tight = text != label)
 }
 
 /**
@@ -70,10 +70,10 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
   /** What the select is told when [tight] changes: the totals beside it give way first. */
   var onTight: (Boolean) -> Unit = {}
 
-  /** The width that something beside the select took before it gave way, 0 while it shows: the select is tight by the room it would have with it. */
+  /** The width that something beside the select took before it gave way, 0 while it shows. The row is tight by the room it would have with it. */
   var givenBack: () -> Int = { 0 }
 
-  /** Whether the select has under about four characters of room, with what is beside it shown. */
+  /** Whether the header row is too narrow for the select whole, with what is beside it shown. */
   var tight: Boolean = false
     private set
 
@@ -86,14 +86,52 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
     return selectFit(text.orEmpty(), seenWidth(), insets.left, insets.right, iconTextGap, chevron?.iconWidth ?: 0, getFontMetrics(font)::stringWidth)
   }
 
+  /** The header row the select lies in: the nearest ancestor laid out as a border layout with a part at its east. */
+  private fun row(): java.awt.Container? {
+    var up: java.awt.Container? = parent
+    while (up != null) {
+      val layout = up.layout
+      if (layout is java.awt.BorderLayout && layout.getLayoutComponent(java.awt.BorderLayout.EAST) != null) return up
+      up = up.parent
+    }
+    return null
+  }
+
+  /**
+   * The pixels the header row has left when its middle and its east take the width they ask for. Under 0 the middle,
+   * and the select in it, is cut by that much. Null while the row has no width yet. The widths of the select and its
+   * parents say nothing of this. A toolbar gives a select the width it asks for, and the row makes the cut.
+   */
+  internal fun spare(): Int? {
+    val row = row() ?: return null
+    if (row.width <= 0) return null
+    val layout = row.layout as java.awt.BorderLayout
+    var used = row.insets.left + row.insets.right
+    var parts = 0
+    for (place in listOf(java.awt.BorderLayout.CENTER, java.awt.BorderLayout.EAST, java.awt.BorderLayout.WEST)) {
+      val part = layout.getLayoutComponent(place) ?: continue
+      if (!part.isVisible) continue
+      used += part.preferredSize.width
+      parts++
+    }
+    return row.width - used - layout.hgap * (parts - 1).coerceAtLeast(0)
+  }
+
   /** Looks at the room again; says it to [onTight] when it changed. */
   fun refit() {
     if (plain) return
-    val now = selectFit(text.orEmpty(), seenWidth() - givenBack(), insets.left, insets.right, iconTextGap, icon?.iconWidth ?: 0, getFontMetrics(font)::stringWidth).tight
+    val spare = spare() ?: return
+    // With what was given back shown again, the row would have that much less.
+    val now = spare - givenBack() < 0
     if (now != tight) {
       tight = now
       onTight(now)
     }
+  }
+
+  private var watched: java.awt.Container? = null
+  private val rowWatch = object : java.awt.event.ComponentAdapter() {
+    override fun componentResized(e: java.awt.event.ComponentEvent) = refit()
   }
 
   override fun setBounds(x: Int, y: Int, width: Int, height: Int) {
@@ -103,7 +141,15 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
 
   override fun addNotify() {
     super.addNotify()
+    // A row that is made wider gives the select no more width than it asks for: the row is watched too.
+    watched = row()?.also { it.addComponentListener(rowWatch) }
     refit()
+  }
+
+  override fun removeNotify() {
+    watched?.removeComponentListener(rowWatch)
+    watched = null
+    super.removeNotify()
   }
 
   init {
@@ -481,6 +527,9 @@ internal class HeaderIconAction(private val look: () -> HeaderIconLook?, private
   fun refresh() {
     for (button in made) fill(button)
   }
+
+  /** The button that is on show, for a menu to open under: null when none is. */
+  fun anchor(): JComponent? = made.firstOrNull { it.isShowing }
 
   private fun fill(button: HeaderIconButton) {
     val now = look()
