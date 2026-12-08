@@ -82,6 +82,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.intellij.openapi.application.EDT
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.text.selection.DisableSelection
 import com.intellij.openapi.fileChooser.FileChooser
@@ -928,8 +929,8 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
     }
     return
   }
-  // The one thing in the thread waiting for the user: drawn in the colours the list uses for "Approval".
-  val shape = RoundedCornerShape(10.dp)
+  // The one thing in the thread waiting for the user: a quiet card, as board `Approval` draws it. Only the dot is amber.
+  val shape = RoundedCornerShape(12.dp)
   // The card Enter is for says where it is drawn, and that it is no longer drawn when it goes.
   val sight = LocalApprovalSight.current?.takeIf { state.enter?.key == item.key }
   androidx.compose.runtime.DisposableEffect(sight) { onDispose { sight?.card = null } }
@@ -938,15 +939,16 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
       // Where the whole card is laid out, also the part of it that the list cuts off: a card that is half hidden is not seen.
       val top = it.positionInWindow().y.toInt()
       sight.card = top to top + it.size.height
-    }).fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape).padding(12.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    }).fillMaxWidth().border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape).padding(horizontal = 14.dp, vertical = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      // Why this request is asked in this mode is said when the pointer rests on the mark.
-      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(card.modeNote) }) {
-        Pill("Approval", j3.ui.shadeColor(j3.ui.J3Palette.amberGround), j3.ui.shadeColor(j3.ui.J3Palette.amber))
+    // Why this request is asked in this mode is said when the pointer rests on the head.
+    org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(card.modeNote) }) {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The dot is decoration: it has no name of its own.
+        Box(Modifier.size(7.dp).background(j3.ui.shadeColor(j3.ui.J3Palette.amber), CircleShape))
+        Text(styled(card.heading), fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f))
       }
-      Text(styled(card.heading), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
     }
     if (card.detail != null) {
       // A character that is not drawn stands here as its number, in the colour of a warning: it is told from the same letters typed out.
@@ -958,14 +960,14 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
           if (piece.escaped) pop()
         }
       }
-      Text(words, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-           modifier = Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.window), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
+      Text(words, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+           modifier = Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.inlineCode), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp))
     }
     if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
     // A project's rule made this ask: the card says which, as the board draws it.
     card.ruleNote?.let { ChipText(it, color = colors.text.info, fontSize = 12.sp) }
-    if (state.takesAnswers) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      for (button in card.buttons) PillButton(button.label, button.primary, button.tip) {
+    if (state.takesAnswers) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      for (button in card.buttons) PillButton(button.label, button.primary, button.tip, corner = 8.dp, horizontal = 14.dp, vertical = 5.dp, fontSize = 14.sp) {
         val always = card.always
         val once = item.choices.firstOrNull { it.allows && it.once }
         if (button.id == ALWAYS_RULE_BUTTON && always != null && once != null) model.answerAlways(item.key, always.pattern, once.id, item.revision)

@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import j3.ui.J3Palette
 import j3.ui.ThemeKeys
@@ -63,20 +64,21 @@ internal fun IconBox(tip: String, onClick: () -> Unit, modifier: Modifier = Modi
  * tooltip; none for null.
  */
 @Composable
-internal fun PillButton(label: String, primary: Boolean, tip: String?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun PillButton(label: String, primary: Boolean, tip: String?, modifier: Modifier = Modifier, enabled: Boolean = true,
+  corner: Dp = 6.dp, horizontal: Dp = 10.dp, vertical: Dp = 4.dp, fontSize: TextUnit = TextUnit.Unspecified, onClick: () -> Unit) {
   val source = remember { MutableInteractionSource() }
   val under by source.collectIsHoveredAsState()
   val hovered = j3.ui.LocalShown.current?.hovered ?: under
-  val shape = RoundedCornerShape(6.dp)
+  val shape = RoundedCornerShape(corner)
   // The one look of a button with words: a button of a Swing part is drawn from the same.
   val look = j3.ui.diff.buttonLook(main = primary, on = false, enabled = enabled, hover = hovered, dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark)
   fun colour(rgb: Int) = Color(0xFF000000L or rgb.toLong())
   val button: @Composable () -> Unit = {
     Box(
       modifier.clip(shape).background(look.ground?.let { colour(it) } ?: Color.Transparent).border(1.dp, colour(look.line), shape)
-        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = horizontal, vertical = vertical),
     ) {
-      Text(label, color = colour(look.text), fontWeight = if (primary) androidx.compose.ui.text.font.FontWeight.Medium else null, maxLines = 1, softWrap = false,
+      Text(label, color = colour(look.text), fontSize = fontSize, fontWeight = if (primary) androidx.compose.ui.text.font.FontWeight.Medium else null, maxLines = 1, softWrap = false,
            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
   }
