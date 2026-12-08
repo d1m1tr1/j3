@@ -71,21 +71,42 @@ private fun turnSummary(counts: List<Pair<StepKind, Int>>): String {
 }
 
 /**
- * The line over a turn's work: `Turn 1 · 9 steps · 4m 02s · read 6 files, ran 11 commands`. [steps] is [stepCount]
- * and [counts] what was done by kind: files for reading and editing, calls for the rest ([WorkHead.said]). Work
- * from before the first message ([turn] is 0) is `Earlier work`. A running turn has a clock ([elapsed]), a finished one the time it took
- * ([seconds]); a time that is not known is left out. The summary is said only while the work is folded ([open] is
- * false). Later work of the same turn says `Turn 2, continued`. Work with no tool call says `thinking`.
+ * The line over a turn's work: `Worked for 21s · 6 steps`, or `Working for 14s · 6 steps` while it runs. [steps] is
+ * [stepCount]. A time that is not known is left out, and so is a count of no step. A running turn with no step yet
+ * says `thinking`. A running turn has a clock ([elapsed]), a finished one the time it took ([seconds]), both as
+ * [turnTime] says it. Work from before the first message ([turn] is 0) is `Earlier work`. Later work of the same
+ * turn is `Turn 2, continued`. These two keep the older line: the count, the clock, and the summary of [counts]
+ * while the work is folded ([open] is false). The summary of the other lines is in [turnHeadTip].
  */
 fun turnHead(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapsed: Long?, seconds: Long?, counts: List<Pair<StepKind, Int>>, open: Boolean): String {
-  val time = if (running) elapsed?.let { clock(it) } else seconds?.let { turnTime(it) }
-  return listOfNotNull(
-    (if (turn > 0) "Turn $turn" else "Earlier work") + if (continued) ", continued" else "",
-    if (counts.isEmpty()) "thinking" else if (steps == 1) "1 step" else "$steps steps",
-    time,
-    turnSummary(counts).takeIf { !open && it.isNotEmpty() },
-  ).joinToString(" · ")
+  if (turn <= 0 || continued) {
+    val time = if (running) elapsed?.let { clock(it) } else seconds?.let { turnTime(it) }
+    return listOfNotNull(
+      (if (turn > 0) "Turn $turn" else "Earlier work") + if (continued) ", continued" else "",
+      if (counts.isEmpty()) "thinking" else if (steps == 1) "1 step" else "$steps steps",
+      time,
+      turnSummary(counts).takeIf { !open && it.isNotEmpty() },
+    ).joinToString(" · ")
+  }
+  val time = if (running) elapsed else seconds
+  val word = (if (running) "Working" else "Worked") + (time?.let { " for ${turnTime(it)}" } ?: "")
+  val count = when {
+    steps == 1 -> "1 step"
+    steps > 1 -> "$steps steps"
+    running -> "thinking"
+    else -> null
+  }
+  return listOfNotNull(word, count).joinToString(" · ")
 }
+
+/**
+ * What was done in the turn, said in the tip of [turnHead]: `read 6 files, ran 11 commands`. The parameters are those
+ * of [turnHead]. It is null when nothing is to say, and when the work is open: the rows say it then. The older
+ * lines of `Earlier work` and `, continued` have the summary in the line, and have no tip.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun turnHeadTip(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapsed: Long?, seconds: Long?, counts: List<Pair<StepKind, Int>>, open: Boolean): String? =
+  if (open || turn <= 0 || continued) null else turnSummary(counts).takeIf { it.isNotEmpty() }
 
 /**
  * Groups a transcript for display. Everything the agent did in a turn is one activity: its thoughts, plans and tool

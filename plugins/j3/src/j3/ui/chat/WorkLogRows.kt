@@ -162,9 +162,14 @@ internal fun WorkLogView(
         .padding(vertical = 4.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Text(if (open) "▾" else "▸", color = dim)
-      // A long summary goes on a second line when the column is too narrow for it: nothing is cut off at the right.
-      Text(turnHead(block.turn, block.continued, stepCount(log.second), block.running, elapsed, block.seconds, log.first.said, open), color = dim, modifier = Modifier.weight(1f))
+      val steps = stepCount(log.second)
+      val head = turnHead(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
+      val tip = turnHeadTip(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
+      // A long line goes on a second line when the column is too narrow for it: nothing is cut off at the right.
+      val line: @Composable () -> Unit = {
+        Text("$head ${if (open) "⌄" else "›"}", color = dim, fontSize = 14.sp)
+      }
+      Box(Modifier.weight(1f)) { if (tip == null) line() else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { line() } }
     }
     for (row in if (open) log.second else outsideFold(log.second)) WorkRowView(row, context)
   }

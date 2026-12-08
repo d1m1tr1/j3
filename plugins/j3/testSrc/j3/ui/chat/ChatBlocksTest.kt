@@ -183,32 +183,46 @@ class ChatBlocksTest {
     turnHead(turn, continued, steps, running, elapsed, seconds, counts, open)
 
   @Test
-  fun `a folded turn says its number, its steps, how long it took and what was done`() {
-    assertEquals("Turn 1 · 9 steps · 4m 02s · read 6 files, ran 11 commands", head())
-    // In this order, each in the singular for one, and a kind with none is left out. A tool j3 does not know is not said.
-    assertEquals("Turn 3 · 9 steps · 4m 02s · read 6 files, edited 1 file, ran 11 commands, searched 3 times, 2 subagents", head(turn = 3, counts = counts))
-    assertEquals("Turn 1 · 1 step · 38s · read 1 file, ran 1 command, searched 1 time, 1 subagent",
-                 head(steps = 1, seconds = 38, counts = listOf(StepKind.AGENT to 1, StepKind.COMMAND to 1, StepKind.READ to 1, StepKind.SEARCH to 1)))
+  fun `a finished turn says how long it worked and its steps, in one plain line`() {
+    assertEquals("Worked for 21s · 6 steps", head(steps = 6, seconds = 21))
+    assertEquals("Worked for 4m 02s · 9 steps", head())
+    assertEquals("Worked for 38s · 1 step", head(steps = 1, seconds = 38))
+    // The summary is no part of the line, folded or open.
+    assertEquals("Worked for 4m 02s · 9 steps", head(open = true, counts = counts))
     // How long it took is not known: it is left out.
-    assertEquals("Turn 1 · 9 steps · read 6 files, ran 11 commands", head(seconds = null))
-    assertEquals("Turn 1 · 2 steps", head(steps = 2, seconds = null, counts = listOf(StepKind.OTHER to 2)))
+    assertEquals("Worked · 2 steps", head(steps = 2, seconds = null, counts = listOf(StepKind.OTHER to 2)))
   }
 
   @Test
-  fun `an open turn says no summary, and a running one has a clock`() {
-    assertEquals("Turn 2 · 4 steps · 1:12", head(turn = 2, steps = 4, running = true, elapsed = 72, seconds = null, open = true))
-    assertEquals("Turn 2 · 4 steps", head(turn = 2, steps = 4, running = true, elapsed = null, seconds = null, open = true))
-    assertEquals("Turn 1 · 9 steps · 4m 02s", head(open = true))
-    // A finished turn says how long it took, never a clock. A running one never says a time it took.
-    assertEquals("Turn 1 · 9 steps · 4m 02s", head(open = true, elapsed = 99))
-    assertEquals("Turn 2 · 4 steps · 0:05 · ran 11 commands", head(turn = 2, steps = 4, running = true, elapsed = 5, seconds = 300, counts = listOf(StepKind.COMMAND to 11)))
+  fun `a running turn says how long it has worked`() {
+    assertEquals("Working for 14s · 6 steps", head(steps = 6, running = true, elapsed = 14, seconds = null))
+    assertEquals("Working for 1m 12s · 4 steps", head(steps = 4, running = true, elapsed = 72, seconds = null, open = true))
+    assertEquals("Working · 4 steps", head(steps = 4, running = true, elapsed = null, seconds = null))
+    // A running turn never says a time it took.
+    assertEquals("Working for 5s · 4 steps", head(steps = 4, running = true, elapsed = 5, seconds = 300))
+    assertEquals("Working for 3s · thinking", head(steps = 0, running = true, elapsed = 3, seconds = null, counts = emptyList()))
   }
 
   @Test
-  fun `later work of the same turn says continued, and a turn of thoughts only says thinking`() {
+  fun `a turn with no step says no count`() {
+    assertEquals("Worked for 21s", head(steps = 0, seconds = 21, counts = emptyList()))
+  }
+
+  @Test
+  fun `earlier work and continued work keep their older line`() {
     assertEquals("Turn 2, continued · 3 steps · ran 2 commands", head(turn = 2, continued = true, steps = 3, seconds = null, counts = listOf(StepKind.COMMAND to 2)))
-    assertEquals("Turn 2 · thinking", head(turn = 2, steps = 2, seconds = null, counts = emptyList()))
-    assertEquals("Turn 2 · thinking · 0:07", head(turn = 2, steps = 1, running = true, elapsed = 7, seconds = null, counts = emptyList(), open = true))
+    assertEquals("Turn 2, continued · thinking · 0:07", head(turn = 2, continued = true, steps = 1, running = true, elapsed = 7, seconds = null, counts = emptyList(), open = true))
+  }
+
+  @Test
+  fun `the folded summary is the tip of the head`() {
+    assertEquals("read 6 files, ran 11 commands", turnHeadTip(1, false, 9, false, null, 242, listOf(StepKind.COMMAND to 11, StepKind.READ to 6), false))
+    assertEquals("read 6 files, edited 1 file, ran 11 commands, searched 3 times, 2 subagents", turnHeadTip(3, false, 9, false, null, 242, counts, false))
+    assertEquals("read 1 file, ran 1 command, searched 1 time, 1 subagent",
+                 turnHeadTip(1, false, 1, false, null, 38, listOf(StepKind.AGENT to 1, StepKind.COMMAND to 1, StepKind.READ to 1, StepKind.SEARCH to 1), false))
+    // Nothing done, or the work is open: no tip.
+    assertEquals(null, turnHeadTip(1, false, 2, false, null, 5, listOf(StepKind.OTHER to 2), false))
+    assertEquals(null, turnHeadTip(1, false, 9, false, null, 242, counts, true))
   }
 
   @Test
