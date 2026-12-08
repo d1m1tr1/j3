@@ -282,7 +282,7 @@ internal class DevCommands : ProjectActivity {
             controller.filterUnread(true)
             LOG.info("j3 dev threads-filter-on: Unread only is on")
           }
-          "markdown-lists" -> markdownLists(project)
+          "markdown-lists" -> say(project, "markdown-lists")
           "pdf-quote" -> pdfQuote(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
@@ -1148,6 +1148,13 @@ internal class DevCommands : ProjectActivity {
     val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
     frame.paint(graphics)
+    // A popup that has a window of its own, such as the More menu, is painted over the frame where it stands on the screen.
+    if (over == null && frame.isShowing) for (popup in java.awt.Window.getWindows()) {
+      if (popup === frame || !popup.isShowing || popup.owner == null || !generateSequence(popup.owner) { it.owner }.contains(frame) || popup.width >= frame.width) continue
+      val at = graphics.create(popup.x - frame.x, popup.y - frame.y, popup.width, popup.height)
+      popup.paint(at)
+      at.dispose()
+    }
     graphics.dispose()
     val file = J3Paths.home().resolve(if (name.isEmpty()) "dev-frame.png" else "dev-frame-$name.png")
     ImageIO.write(image, "png", file.toFile())
@@ -2408,18 +2415,6 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.EDT) { tab?.let(act) }
     delay(1000)
     LOG.info("j3 dev changes-$name: tab=${if (tab == null) "none" else withContext(Dispatchers.EDT) { tab.describeRows() }}")
-  }
-
-  /** `markdown-lists`: a thread of the Replay agent whose one message holds an ordered list, a task list and a nested list. */
-  private suspend fun markdownLists(project: Project) {
-    val sessions = ThreadSessions.getInstance()
-    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
-    rememberDevThread(thread.id)
-    sessions.store.append(thread.id, TranscriptItem.AgentMessage("t1-lists", "Three kinds of list:\n\n1. First step\n2. Second step\n3. Third step\n\n" +
-      "- [x] Done task\n- [ ] Open task\n- [ ] Another open task\n\n- Fruit\n  - Apple\n  - Pear\n    - Green\n- Vegetables\n  1. Carrot\n  2. Leek\n"))
-    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
-    delay(1500)
-    LOG.info("j3 dev markdown-lists: items=${sessions.store.transcript(thread.id).size}")
   }
 
   private suspend fun changesEmpty(project: Project) {

@@ -1353,9 +1353,16 @@ class ThreadsPanelStateTest {
     assertEquals(true, thirdLineShown(row(subtitle = "j3/fix")))
     assertEquals(true, thirdLineShown(row(waiting = "Running tests")))
     assertEquals(true, thirdLineShown(row(worktree = true)))
-    assertEquals(true, thirdLineShown(row(pull = "#45 open")))
-    assertEquals(true, thirdLineShown(row(lines = 3 to 1)))
-    assertEquals(true, thirdLineShown(row(RowKind.WORKING)))
+    // A state word or counts alone make no third line: they stand at the right end of the title line.
+    for (alone in listOf(row(pull = "#45 open"), row(lines = 3 to 1), row(RowKind.WORKING))) {
+      assertEquals(false, thirdLineShown(alone))
+      assertEquals(true, stateOnTitleLine(alone))
+      assertEquals(true, menuOnTitleLine(alone))
+    }
+    assertEquals(false, stateOnTitleLine(row()))
+    assertEquals(true, thirdLineShown(row(subtitle = "j3/fix", pull = "#45 open")))
+    assertEquals(false, stateOnTitleLine(row(subtitle = "j3/fix", pull = "#45 open")))
+    assertEquals(false, stateOnTitleLine(row(RowKind.SETTLED, pull = "#45 open")))
     assertEquals(false, thirdLineShown(row(RowKind.SETTLED, subtitle = "j3/fix")))
     // The menu button is on the title line of a row with no third line, and on the third line of the others.
     assertEquals(true, menuOnTitleLine(row()))

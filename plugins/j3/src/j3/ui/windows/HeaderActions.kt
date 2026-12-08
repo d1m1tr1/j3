@@ -33,6 +33,24 @@ internal fun keepHeaderIcons(toolWindow: ToolWindow) {
 }
 
 /**
+ * How a closed select is drawn in [seen] pixels: its label [text], and where its chevron stands, [iconX]. The chevron
+ * is whole and inside [seen] always. The label is cut at its end between whole characters, with a `…`. The select is
+ * [tight] when under about four characters of room are left for the label.
+ */
+data class SelectFit(val text: String, val iconX: Int, val tight: Boolean)
+
+/**
+ * The look of a select that has [seen] pixels, with [left] and [right] of border, [gap] before a chevron that is
+ * [iconWidth] wide. [measure] gives the width of a text.
+ */
+fun selectFit(label: String, seen: Int, left: Int, right: Int, gap: Int, iconWidth: Int, measure: (String) -> Int): SelectFit {
+  val room = seen - left - right - gap - iconWidth
+  val text = if (measure(label) <= room) label else j3.ui.right.cutEnd(label) { measure(it) <= room }
+  val iconX = minOf(left + measure(text) + (if (text.isEmpty()) 0 else gap), seen - iconWidth).coerceAtLeast(0)
+  return SelectFit(text, iconX, tight = room < measure("0000"))
+}
+
+/**
  * A choice in a header whose list does not fit as tabs or is not fixed ([j3.ui.choiceControl]): its value as small
  * text and a chevron, with no outline; the list opens under it. A click runs [onClick].
  */
@@ -49,8 +67,54 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
       repaint()
     }
 
+  /** What the select is told when [tight] changes: the totals beside it give way first. */
+  var onTight: (Boolean) -> Unit = {}
+
+  /** The width that something beside the select took before it gave way, 0 while it shows: the select is tight by the room it would have with it. */
+  var givenBack: () -> Int = { 0 }
+
+  /** Whether the select has under about four characters of room, with what is beside it shown. */
+  var tight: Boolean = false
+    private set
+
+  /** The width of the select that can be seen: a toolbar that is too narrow for it cuts it at its end. */
+  private fun seenWidth(): Int = if (parent == null) width else visibleRect.width.takeIf { it > 0 } ?: width
+
+  /** How the select is drawn now, for the room it has. */
+  internal fun fitNow(): SelectFit {
+    val chevron = icon
+    return selectFit(text.orEmpty(), seenWidth(), insets.left, insets.right, iconTextGap, chevron?.iconWidth ?: 0, getFontMetrics(font)::stringWidth)
+  }
+
+  /** Looks at the room again; says it to [onTight] when it changed. */
+  fun refit() {
+    if (plain) return
+    val now = selectFit(text.orEmpty(), seenWidth() - givenBack(), insets.left, insets.right, iconTextGap, icon?.iconWidth ?: 0, getFontMetrics(font)::stringWidth).tight
+    if (now != tight) {
+      tight = now
+      onTight(now)
+    }
+  }
+
+  override fun setBounds(x: Int, y: Int, width: Int, height: Int) {
+    super.setBounds(x, y, width, height)
+    refit()
+  }
+
+  override fun addNotify() {
+    super.addNotify()
+    refit()
+  }
+
   init {
     icon = AllIcons.General.ChevronDown
+    // A toolbar that is narrower than the select does not resize it: its parts are cut. Its width is looked at again then.
+    addHierarchyBoundsListener(object : java.awt.event.HierarchyBoundsAdapter() {
+      override fun ancestorResized(e: java.awt.event.HierarchyEvent) {
+        refit()
+        repaint()
+      }
+    })
     horizontalTextPosition = SwingConstants.LEFT
     iconTextGap = JBUI.scale(4)
     font = JBUI.Fonts.smallFont()
@@ -123,7 +187,23 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
         g2.dispose()
       }
     }
-    super.paintComponent(g)
+    val chevron = icon
+    if (plain || chevron == null) return super.paintComponent(g)
+    // The label is cut with `…` and the chevron stays whole inside what can be seen.
+    val fit = fitNow()
+    val g2 = g.create() as Graphics2D
+    try {
+      com.intellij.util.ui.GraphicsUtil.setupAAPainting(g2)
+      g2.font = font
+      g2.color = if (isEnabled) foreground else com.intellij.util.ui.UIUtil.getLabelDisabledForeground()
+      val metrics = g2.fontMetrics
+      val box = insets
+      g2.drawString(fit.text, box.left, box.top + (height - box.top - box.bottom - metrics.height) / 2 + metrics.ascent)
+      (if (isEnabled) chevron else com.intellij.openapi.util.IconLoader.getDisabledIcon(chevron)).paintIcon(this, g2, fit.iconX, (height - chevron.iconHeight) / 2)
+    }
+    finally {
+      g2.dispose()
+    }
   }
 }
 
@@ -131,7 +211,11 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
  * The scopes of a header, as [j3.ui.choiceControl] says for them: tabs with every scope on show while they fit, the
  * select ([HeaderChoice]) when they do not, plain words for one scope. [control] says which, for the tabs' [words].
  */
-internal class HeaderScopes(private val onPick: (Int) -> Unit, onOpen: (JComponent) -> Unit) : javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)) {
+internal class HeaderScopes(
+  private val onPick: (Int) -> Unit, onOpen: (JComponent) -> Unit,
+  /** What the totals beside the select say: it says it when they are hidden. */
+  private val hidden: () -> String? = { null },
+) : javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)) {
   val tabs = j3.ui.J3Tabs { onPick(it) }
   val choice = HeaderChoice(onOpen)
 
@@ -156,7 +240,10 @@ internal class HeaderScopes(private val onPick: (Int) -> Unit, onOpen: (JCompone
   fun show(words: List<j3.ui.TabWord>, picked: Int, label: String, control: j3.ui.Control, tip: String) {
     tabs.show(words.map { it.copy(tip = it.tip ?: tip) }, picked)
     if (choice.text != label) choice.text = label
-    choice.toolTipText = tip
+    // The totals give way when the select is tight: their words are then said by the select.
+    val said = if (choice.tight) listOfNotNull(tip, hidden()).joinToString(". ") else tip
+    choice.toolTipText = said
+    choice.accessibleContext.accessibleDescription = said
     choice.plain = control == j3.ui.Control.TEXT
     val asTabs = control == j3.ui.Control.TABS
     if (tabs.isVisible != asTabs || choice.isVisible == asTabs) {
@@ -182,6 +269,15 @@ internal class ScopeAction(
   private val control: () -> j3.ui.Control = { j3.ui.Control.SELECT },
 ) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  /** Told when the select has too little room, and when it has enough again: the totals hide and show. */
+  var onTight: (Boolean) -> Unit = {}
+
+  /** The width the totals gave back by hiding; 0 while they show. */
+  var givenBack: () -> Int = { 0 }
+
+  /** What the totals say, for the select to say while they are hidden. */
+  var totalsSaid: () -> String? = { null }
 
   override fun update(e: AnActionEvent) {
     val now = menu()
@@ -215,6 +311,7 @@ internal class ScopeAction(
   fun said(): List<String> = made.filter { it.isShowing }.map { it.said() }
 
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent = HeaderScopes(
+    hidden = { totalsSaid() },
     // Every press asks for its scope: the pick of the list as it is drawn may be another that is on its way.
     onPick = { at -> menu()?.entries?.getOrNull(at)?.let(pick) },
     onOpen = { component ->
@@ -234,6 +331,11 @@ internal class ScopeAction(
     },
   ).also {
     made += it
+    it.choice.givenBack = { givenBack() }
+    it.choice.onTight = { tight ->
+      onTight(tight)
+      fill(it)
+    }
     fill(it)
   }
 
@@ -426,6 +528,26 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
 
   private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<com.intellij.ui.SimpleColoredComponent, Boolean>())
 
+  /** Whether the totals give way to the select beside them: they are not drawn, and the select says their words. */
+  var hidden: Boolean = false
+    private set
+
+  /** The width the totals had when they last showed. */
+  private var shownWidth = 0
+
+  /** Hides or shows the totals. */
+  fun hide(on: Boolean) {
+    if (hidden == on) return
+    hidden = on
+    refresh()
+  }
+
+  /** The width that hiding the totals gave back; 0 while they show. */
+  fun givenBack(): Int = if (hidden) shownWidth else 0
+
+  /** The words of the totals, with the count of files: for the select to say while they are hidden. */
+  fun words(): String? = totals()?.let { listOfNotNull(it.added, it.removed).joinToString(" ").let { lines -> if (lines.isEmpty()) it.tip else "$lines, ${it.tip}" } }
+
   /** Says the totals in every header now: the toolbar asks [update] only now and then. */
   fun refresh() {
     for (label in made) fill(label)
@@ -434,7 +556,7 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
   private fun fill(label: com.intellij.ui.SimpleColoredComponent) {
     val now = totals()
     val turns = turning()
-    label.isVisible = now != null || turns
+    label.isVisible = (now != null || turns) && !hidden
     // `clear` takes the icon away too: the turning mark is set after it.
     label.clear()
     label.icon = if (turns) com.intellij.ui.AnimatedIcon.Default.INSTANCE else null
@@ -447,6 +569,7 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
     label.toolTipText = now?.tip
     label.accessibleContext.accessibleName = listOfNotNull(now?.added, now?.removed).joinToString(" ").ifEmpty { now?.tip.orEmpty() }
     label.accessibleContext.accessibleDescription = now?.tip
+    if (label.isVisible) shownWidth = label.preferredSize.width
     label.parent?.revalidate()
     label.parent?.repaint()
   }

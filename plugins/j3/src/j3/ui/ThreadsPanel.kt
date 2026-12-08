@@ -497,8 +497,11 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
           RowControl.MENU -> RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
         }
       }
-      // A row with no third line has the menu button here, so its height is the same with or without it.
-      else if (menuOnTitleLine(row) && RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+      // A row with no third line has its state word and the menu button here: the title is cut before them, and the height is the same with or without the button.
+      else {
+        if (stateOnTitleLine(row)) rowState(row)?.let { RowStateWord(row, it, soft) }
+        if (menuOnTitleLine(row) && RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+      }
     }
     if (thirdLineShown(row)) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The words give way to what is at the right: they are cut, and the state word and the menu stay.
@@ -507,29 +510,33 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         // What a thread that works runs or waits for takes the place of the subtitle, which the tooltip then says.
         rowThirdLine(row).takeIf { it.isNotEmpty() }?.let { Text(it, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
       }
-      rowState(row)?.let { state ->
-        when (state.tone) {
-          StateTone.LINES -> row.lines?.let { lines ->
-            val (added, removed) = linesText(lines)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(added, color = shadeColor(J3Palette.stateGreen), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-              Text(removed, color = shadeColor(J3Palette.stateRed), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-            }
-          }
-          else -> Text(
-            state.text, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false,
-            color = when (state.tone) {
-              StateTone.AMBER -> shadeColor(J3Palette.stateAmber)
-              StateTone.RED -> shadeColor(J3Palette.stateRed)
-              StateTone.GREEN -> shadeColor(J3Palette.stateGreen)
-              else -> soft
-            },
-          )
-        }
-      }
+      rowState(row)?.let { RowStateWord(row, it, soft) }
       // Everything else a thread can do is in its menu.
       if (RowControl.MENU in controls && !menuOnTitleLine(row)) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
     }
+  }
+}
+
+/** The state word at the right of a row: a word, or its counts of lines in green and red. */
+@Composable
+private fun RowStateWord(row: ThreadRow, state: RowState, soft: Color) {
+  when (state.tone) {
+    StateTone.LINES -> row.lines?.let { lines ->
+      val (added, removed) = linesText(lines)
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(added, color = shadeColor(J3Palette.stateGreen), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+        Text(removed, color = shadeColor(J3Palette.stateRed), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+      }
+    }
+    else -> Text(
+      state.text, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false,
+      color = when (state.tone) {
+        StateTone.AMBER -> shadeColor(J3Palette.stateAmber)
+        StateTone.RED -> shadeColor(J3Palette.stateRed)
+        StateTone.GREEN -> shadeColor(J3Palette.stateGreen)
+        else -> soft
+      },
+    )
   }
 }
 

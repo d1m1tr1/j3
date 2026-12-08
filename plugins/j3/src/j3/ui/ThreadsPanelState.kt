@@ -739,12 +739,14 @@ fun pullChipLook(tone: j3.pulls.PullTone?, selected: Boolean): PullChipLook = wh
 fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isEmpty()
 
 /**
- * Whether [row] draws a third line. It has one when it has something to put on it: words, the mark of a worktree,
- * or a state word. Else the row is two lines high. A settled row is always one line. The pointer, the selection and
- * the focus do not change this, so a row never changes its height.
+ * Whether [row] draws a third line. It has one when it has words or the mark of a worktree to put on it. Else the
+ * row is two lines high. A state word alone does not make a line: it stands on the title line ([stateOnTitleLine]).
+ * A settled row is always one line. The pointer, the selection and the focus do not change this.
  */
-fun thirdLineShown(row: ThreadRow): Boolean =
-  row.kind != RowKind.SETTLED && (rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row) || rowState(row) != null)
+fun thirdLineShown(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && (rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row))
+
+/** Whether the state word or the counts of [row] stand at the right end of its title line: the row has a state word and no third line. */
+fun stateOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row) && rowState(row) != null
 
 /**
  * Whether the menu button of [row] stands at the right of its title line.
