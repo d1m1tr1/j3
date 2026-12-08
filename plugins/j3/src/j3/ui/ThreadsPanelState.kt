@@ -640,6 +640,45 @@ fun deletedWorktreeNote(worktree: String, branch: String?, clean: Boolean): Stri
 /** `+48` and `−6`: the signs say which is which, also without the colours. */
 fun linesText(lines: Pair<Int, Int>): Pair<String, String> = "+${lines.first}" to "\u2212${lines.second}"
 
+/** The colour family of the state word at the right of a row's third line. */
+enum class StateTone { DIM, AMBER, RED, GREEN, LINES }
+
+/** The state word of a row: its [text] and its [tone]. With [StateTone.LINES] the text is `+a \u2212r`, drawn in green and red. */
+data class RowState(val text: String, val tone: StateTone)
+
+/**
+ * The one state word at the right of the third line of [row]. A thread that needs the user says the cause, amber or
+ * red. A thread that works says `Working`. A done thread says its pull request, else the lines it changed. Null for
+ * nothing to say.
+ */
+fun rowState(row: ThreadRow): RowState? {
+  val needs = row.status == ThreadStatus.APPROVAL || row.status == ThreadStatus.QUESTION || row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
+  val failed = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
+  fun done(): RowState? = row.pull?.let { RowState(it, StateTone.DIM) }
+    ?: row.lines?.let { linesText(it).let { (added, removed) -> RowState("$added $removed", StateTone.LINES) } }
+  return when (row.kind) {
+    RowKind.NEEDS_YOU -> row.chip.takeIf { it.isNotEmpty() }?.let { RowState(it, if (failed) StateTone.RED else StateTone.AMBER) }
+    RowKind.WORKING -> RowState("Working", StateTone.GREEN)
+    RowKind.DONE -> done()
+    // A found thread can be in any state: it says the same as the row of its section would.
+    RowKind.FOUND -> when {
+      row.status == ThreadStatus.WORKING -> RowState("Working", StateTone.GREEN)
+      needs -> RowState(row.status.label, if (failed) StateTone.RED else StateTone.AMBER)
+      else -> done()
+    }
+    RowKind.DRAFT, RowKind.SETTLED -> null
+  }
+}
+
+/** The words of the tooltip of [row] that its marks used to show: the agent in full, the checks, and the talk. */
+fun rowTipWords(row: ThreadRow): List<String> =
+  listOfNotNull(row.agentTip.takeIf { row.agentMark.isNotEmpty() && it.isNotEmpty() }) + row.checkMarks.map { it.second } +
+    listOfNotNull("talks to other threads".takeIf { row.talked.isNotEmpty() })
+
+/** Whether the row of a [kind] shows `Settle` in place of its time: a done row that is hovered, selected or has the keyboard focus. */
+fun settleShown(kind: RowKind, hovered: Boolean, selected: Boolean, focused: Boolean): Boolean =
+  kind == RowKind.DONE && (hovered || selected || focused)
+
 /** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
 fun elapsed(seconds: Long): String {
   val s = seconds.coerceAtLeast(0)

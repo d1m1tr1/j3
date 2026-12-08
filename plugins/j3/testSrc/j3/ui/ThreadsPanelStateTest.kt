@@ -1301,4 +1301,41 @@ class ThreadsPanelStateTest {
     assertEquals(listOf(ProjectChoice(null, "All projects", 2), ProjectChoice("/x/alpha", "alpha", 1), ProjectChoice(SCRATCH_PROJECT, "Scratch", 1)), choices)
     assertEquals("Scratch", toolbarTitle(inside).project)
   }
+
+  @Test
+  fun `a row's state word is the chip of a thread that needs the user, Working, or the pull request over the lines`() {
+    fun row(kind: RowKind, status: ThreadStatus = ThreadStatus.IDLE, chip: String = "", pull: String? = null, lines: Pair<Int, Int>? = null) =
+      ThreadRow("A", "t", "s", status = status, kind = kind, chip = chip, pull = pull, lines = lines)
+    assertEquals(RowState("Approval", StateTone.AMBER), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.APPROVAL, chip = "Approval")))
+    assertEquals(RowState("Question", StateTone.AMBER), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.QUESTION, chip = "Question")))
+    assertEquals(RowState("Failed", StateTone.RED), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.FAILED, chip = "Failed")))
+    assertEquals(RowState("Limited", StateTone.RED), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.LIMITED, chip = "Limited")))
+    assertEquals(RowState("Working", StateTone.GREEN), rowState(row(RowKind.WORKING, ThreadStatus.WORKING)))
+    assertEquals(RowState("#45 open", StateTone.DIM), rowState(row(RowKind.DONE, pull = "#45 open")))
+    // The pull request wins over the lines.
+    assertEquals(RowState("#45 open", StateTone.DIM), rowState(row(RowKind.DONE, pull = "#45 open", lines = 12 to 2)))
+    assertEquals(RowState("+12 \u22122", StateTone.LINES), rowState(row(RowKind.DONE, lines = 12 to 2)))
+    assertEquals(null, rowState(row(RowKind.DONE)))
+    assertEquals(null, rowState(row(RowKind.SETTLED, pull = "#45 open")))
+  }
+
+  @Test
+  fun `a row's tooltip says in words the agent, the checks and the talk that its marks showed`() {
+    val row = threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.IDLE).copy(modelId = "replay-slow")), now).groups.single().rows.single()
+    assertEquals("Re", row.agentMark)
+    assertEquals(listOf("Replay \u00b7 replay-slow"), rowTipWords(row))
+    val full = row.copy(checkMarks = listOf("Cx" to "Checked by Codex"), talked = "Talked to B")
+    assertEquals(listOf("Replay \u00b7 replay-slow", "Checked by Codex", "talks to other threads"), rowTipWords(full))
+    assertEquals(emptyList<String>(), rowTipWords(ThreadRow("A", "t", "s")))
+  }
+
+  @Test
+  fun `Settle shows on a done row that is hovered, selected or focused, and on no other`() {
+    assertEquals(false, settleShown(RowKind.DONE, hovered = false, selected = false, focused = false))
+    assertEquals(true, settleShown(RowKind.DONE, hovered = true, selected = false, focused = false))
+    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = true, focused = false))
+    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = false, focused = true))
+    assertEquals(false, settleShown(RowKind.WORKING, hovered = true, selected = true, focused = true))
+    assertEquals(false, settleShown(RowKind.SETTLED, hovered = true, selected = true, focused = true))
+  }
 }

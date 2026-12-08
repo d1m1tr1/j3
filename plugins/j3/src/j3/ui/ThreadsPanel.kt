@@ -229,6 +229,10 @@ private val TITLE_LINE = 19.5.sp
 private val SMALL = 12.sp
 private val SMALL_LINE = 18.sp
 
+/** The size and the line of the title of a thread's row. */
+private val ROW_TITLE = 14.sp
+private val ROW_TITLE_LINE = 21.sp
+
 /** The head of a section of the list: the title in sentence case. A closed head adds the count and a `›` at the right. A click closes and opens the section. */
 @Composable
 private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onClick: () -> Unit) {
@@ -276,15 +280,6 @@ private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldS
       )
     }
   }
-}
-
-/** The mark of a thread that needs the user: the cause, on a ground of its colour. */
-@Composable
-private fun Chip(text: String, red: Boolean) {
-  Text(
-    text, color = shadeColor(if (red) J3Palette.red else J3Palette.amber), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1,
-    modifier = Modifier.background(shadeColor(if (red) J3Palette.redGround else J3Palette.amberGround), RoundedCornerShape(9.dp)).padding(horizontal = 7.dp),
-  )
 }
 
 /** A small square button with a drawn glyph: the row's controls are buttons, not words. */
@@ -374,22 +369,30 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: 
 /** What the link mark of a review row says. */
 const val REVIEWS_ABOVE = "Reviews the thread above"
 
+/**
+ * A row with something to say under the pointer says it over the whole row: why a settled thread keeps its worktree,
+ * and the marks as words. The row keeps its place in either case: a tip that comes or goes does not take a press of
+ * the pointer away.
+ */
 @Composable
 private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
-  // A row with something to say under the pointer says it over the whole row. The row keeps its place in either
-  // case: a tip that comes or goes does not take a press of the pointer away.
-  org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.tip) }, enabled = row.tip.isNotEmpty()) { ThreadRowDrawn(row, actions, closed, onToggleChildren) }
+  val words = listOfNotNull(row.tip.takeIf { it.isNotEmpty() }) + rowTipWords(row)
+  org.jetbrains.jewel.ui.component.Tooltip(
+    tooltip = { Column { for (word in words) Text(word) } }, enabled = words.isNotEmpty(),
+  ) { ThreadRowDrawn(row, actions, closed, onToggleChildren) }
 }
 
 @Composable
 private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
   val dim = JewelTheme.globalColors.text.info
-  // The second line, and the title of a settled thread: quieter than a title.
+  // The first and the third line, and the title of a settled thread: quieter than a title.
   val soft = shadeColor(if (row.selected) J3Palette.onSelection else J3Palette.soft)
-  val shape = RoundedCornerShape(6.dp)
+  val shape = RoundedCornerShape(9.dp)
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
-  // The thread in front has the ground of what is picked; the row under the pointer a fainter one.
+  val focused by source.collectIsFocusedAsState()
+  val line = themeColor(ThemeKeys.LINE, J3Palette.line)
+  // The thread in front has the ground of what is picked and a thin outline; the row under the pointer a fainter ground.
   val fill = when {
     row.selected -> themeColor(ThemeKeys.SELECTION, J3Palette.selection)
     hovered -> JewelTheme.globalColors.borders.normal.copy(alpha = 0.35f)
@@ -397,62 +400,51 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
   }
   val oneLine = row.kind == RowKind.SETTLED
   val controls = rowControls(row.kind, hovered, row.selected)
-  // Three lines that read as one block: the project and the status, the title alone, then the branch or what is more urgent.
+  // Three lines that read as one block: the project and the time, the title alone, then the branch and the state word.
   // The colour label: a thin bar at the row's left edge, in the padding beside the words.
   val bar = labelColour(row.label, JewelTheme.isDark)
   Column(
-    Modifier.fillMaxWidth().background(fill, shape).hoverable(source)
+    Modifier.fillMaxWidth().background(fill, shape).then(if (row.selected) Modifier.border(1.dp, line, shape) else Modifier).hoverable(source)
       // Unread has no mark of its own to describe: the row says it, with its label.
       .then(rowStateSaid(row.label.takeIf { bar != null }, row.unread)?.let { said -> Modifier.semantics { stateDescription = said } } ?: Modifier)
       .then(if (bar == null) Modifier else Modifier.drawBehind {
         val inset = (if (oneLine) 4.dp else 6.dp).toPx()
         drawRoundRect(bar, topLeft = Offset(2.dp.toPx(), inset), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height - 2 * inset), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
       })
-      .clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 8.dp),
+      .clickable(interactionSource = source, indication = null) { actions.open(row.threadId) }.padding(horizontal = 10.dp, vertical = if (oneLine) 5.dp else 8.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
     // The time of an unread row is drawn as text, not dim: with the heavier title it is how the row says so.
     val timeColour = if (unreadLook(row.unread).timeAsText) JewelTheme.globalColors.text.normal else soft
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The name gives way to the status: it is cut where the status begins.
+      // The name gives way to the time: it is cut where the time begins.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         ProjectDot(row.projectDot, soft)
         Text(row.projectLabel, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (row.pinMark) Canvas(Modifier.size(10.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
       }
-      // The pull request of the thread's branch, as the board draws it at the row's right: `#41 merged`.
-      row.pull?.let { PullChip(it, row.pullTone) }
-      when (row.kind) {
-        RowKind.NEEDS_YOU -> {
-          Chip(row.chip, red = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED)
-          if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+      if (settleShown(row.kind, hovered, row.selected, focused)) {
+        // Hidden until the pointer or the focus is on the row, and then in place of the time.
+        org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Mark as dealt with; moves to Settled") }) {
+          Text(
+            "\u2713 Settle", color = shadeColor(J3Palette.blue), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false,
+            modifier = Modifier.semantics { contentDescription = "Settle thread"; role = Role.Button }.clickable { actions.settle(row.threadId, true) },
+          )
         }
-        RowKind.WORKING -> Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-        RowKind.DONE -> {
-          // An unread row says here what a read one says, its time ([rowStateWord]): its title and the time's colour say that it is unread.
-          rowStateWord(row.status).takeIf { it.isNotEmpty() }?.let { Text(it, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1) }
-          if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-        }
-        RowKind.DRAFT -> Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-        RowKind.FOUND -> {
-          // A thread that works keeps its clock here too.
-          if (row.status == ThreadStatus.WORKING) Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          else if (rowStateWord(row.status).isNotEmpty()) Text(rowStateWord(row.status), color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          else if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-        }
-        RowKind.SETTLED -> {}
       }
+      else if (row.kind == RowKind.DRAFT) Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+      else if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
     }
     // The title alone, so it has the whole width. In a settled row it shares its one line with the controls.
-    Row(Modifier.heightIn(min = 19.5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = 21.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The mark that closes and opens the subagents under the row.
       if (row.children.isNotEmpty()) Text(
-        if (closed) "▸" else "▾", color = dim,
+        if (closed) "\u25b8" else "\u25be", color = dim,
         modifier = Modifier.semantics { contentDescription = if (closed) "Show subagents" else "Hide subagents"; role = Role.Button }.clickable(onClick = onToggleChildren),
       )
       // Unread: the title heavier, and the time above as text. No dot: the row's one dot is the project's.
       Text(
-        row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = TITLE, lineHeight = TITLE_LINE,
+        row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = ROW_TITLE, lineHeight = ROW_TITLE_LINE,
         color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (row.unread) FontWeight(unreadLook(true).titleWeight) else if (oneLine) null else FontWeight.Medium,
       )
       if (oneLine) {
@@ -468,33 +460,33 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
     // What a thread that works runs or waits for, on a line of its own: the branch keeps its line under it.
     if (!oneLine && row.waiting.isNotEmpty()) Text(row.waiting, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The words give way to what is at the right: they are cut, and the counts, Settle and the agent's mark stay.
+      // The words give way to what is at the right: they are cut, and the state word and the menu stay.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (row.worktree) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
-        if (row.subtitle.isNotEmpty()) Text(row.subtitle, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (row.kind == RowKind.DONE) row.lines?.let { lines ->
-          val (added, removed) = linesText(lines)
-          if (row.subtitle.isNotEmpty()) Text("·", color = soft, fontSize = SMALL, lineHeight = SMALL_LINE)
-          Text(added, color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          Text(removed, color = statusColor(ThreadStatus.FAILED), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        if (row.subtitle.isNotEmpty()) Text(row.subtitle, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      }
+      rowState(row)?.let { state ->
+        when (state.tone) {
+          StateTone.LINES -> row.lines?.let { lines ->
+            val (added, removed) = linesText(lines)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(added, color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+              Text(removed, color = statusColor(ThreadStatus.FAILED), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+            }
+          }
+          else -> Text(
+            state.text, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false,
+            color = when (state.tone) {
+              StateTone.AMBER -> shadeColor(J3Palette.amber)
+              StateTone.RED -> shadeColor(J3Palette.red)
+              StateTone.GREEN -> statusColor(ThreadStatus.WORKING)
+              else -> soft
+            },
+          )
         }
       }
       // Everything else a thread can do is in its menu.
       if (RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
-      // Always there, not only under the pointer: settling is what a done thread waits for.
-      if (row.kind == RowKind.DONE) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Mark as dealt with; moves to Settled") }) {
-        Text(
-          "Settle", color = shadeColor(J3Palette.blue), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1,
-          modifier = Modifier.semantics { contentDescription = "Settle thread"; role = Role.Button }.clickable { actions.settle(row.threadId, true) },
-        )
-      }
-      if (row.agentMark.isNotEmpty()) AgentMark(row.agentMark, row.agentTip, soft)
-      // A thread that another agent has checked carries that agent's mark beside its own.
-      for ((mark, tip) in row.checkMarks) AgentMark(mark, tip, soft)
-      // A thread whose agent messaged another thread carries the link mark: with whom, under the pointer.
-      if (row.talked.isNotEmpty()) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.talked) }) {
-        Text("⇄", color = shadeColor(J3Palette.talkMark), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, modifier = Modifier.semantics { contentDescription = row.talked })
-      }
     }
   }
 }
@@ -506,17 +498,6 @@ private fun ProjectDot(place: Int?, ink: Color) {
   Canvas(Modifier.size(8.dp)) {
     if (color != null) drawCircle(color)
     else drawCircle(ink, radius = size.width / 2 - 0.75f, style = Stroke(width = 1.5f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(2.5f, 2f))))
-  }
-}
-
-/** The mark of the agent of a thread: two letters in a thin outline. Its tooltip says the agent and the model. */
-@Composable
-private fun AgentMark(mark: String, tip: String, ink: Color) {
-  org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
-    Text(
-      mark, color = ink, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, fontWeight = FontWeight.Medium,
-      modifier = Modifier.semantics { contentDescription = tip }.border(1.dp, ink.copy(alpha = 0.45f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
-    )
   }
 }
 
