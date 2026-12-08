@@ -202,4 +202,10 @@ class J3ActionsTest {
     assertEquals("Group and sort", groupAndSortName(filtering = false))
     assertEquals("Group and sort, filter on", groupAndSortName(filtering = true))
   }
+
+  @Test
+  fun `the title row of the thread list is hidden while the window is docked or sliding, and shown while it has a window of its own`() {
+    assertFalse(titleRowShown(ownWindow = false))
+    assertTrue(titleRowShown(ownWindow = true))
+  }
 }

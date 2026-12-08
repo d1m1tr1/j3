@@ -69,7 +69,7 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
         override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
       },
     ))
-    hideTitleRow(toolWindow)
+    hideTitleRow(project, toolWindow)
     // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
     toolWindow.addJ3ComposeTab("") {
       val state by controller.state.collectAsState()
@@ -85,13 +85,22 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 }
 
 /**
- * Hides the title row of [toolWindow]. Its actions stay in reach: New Thread is in the top bar, the window's own
- * items are in the menu of its stripe button and in the menu of the "Group and sort" button ([showListMenu]), and a click on the stripe
- * button hides the window. Call it after the title actions are set, which makes the decorator. Without a decorator, as in a test, it does nothing.
+ * Hides the title row of [toolWindow] while it is docked or sliding ([titleRowShown]). The decorator holds the row.
+ * It exists once the content manager does, so call this after the title actions are set. The type is followed
+ * until the window is disposed. The actions of the row stay in reach. New Thread is in the top bar.
+ * The window's own items are in the menu of its stripe button and in the menu of the "Group and sort" button ([ThreadsController.showListMenu]).
+ * Shift+Escape hides the window from the keyboard.
  */
-private fun hideTitleRow(toolWindow: ToolWindow) {
-  val decorator = try { (toolWindow as? com.intellij.openapi.wm.ex.ToolWindowEx)?.decorator } catch (_: NullPointerException) { null }
-  decorator?.setHeaderVisible(false)
+private fun hideTitleRow(project: Project, toolWindow: ToolWindow) {
+  fun apply() {
+    if (toolWindow.contentManagerIfCreated == null) return
+    val own = toolWindow.type == com.intellij.openapi.wm.ToolWindowType.FLOATING || toolWindow.type == com.intellij.openapi.wm.ToolWindowType.WINDOWED
+    (toolWindow as? com.intellij.openapi.wm.ex.ToolWindowEx)?.decorator?.setHeaderVisible(titleRowShown(own))
+  }
+  apply()
+  project.messageBus.connect(toolWindow.disposable).subscribe(com.intellij.openapi.wm.ex.ToolWindowManagerListener.TOPIC, object : com.intellij.openapi.wm.ex.ToolWindowManagerListener {
+    override fun stateChanged(toolWindowManager: com.intellij.openapi.wm.ToolWindowManager) = apply()
+  })
 }
 
 /** One entry for each project of the switcher: picking it shows only that project's threads. For the top bar and for the list's header. */
@@ -254,11 +263,13 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /**
    * Opens the menu of the "Group and sort" button ([listMenu]) under the button at [bounds], in pixels of the Compose root at
-   * [density]. [host] is the panel that holds the root. `Filter…` opens [filterPopup] at the same place. On the UI thread.
+   * [density]. [host] is the panel that holds the root. Without it the window's component is the anchor.
+   * `Filter…` opens [filterPopup] at the same place. On the UI thread.
    */
   fun showListMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) {
-    if (host == null || !host.isShowing) return
-    val at = com.intellij.ui.awt.RelativePoint(host, if (bounds == null) java.awt.Point(0, 0) else java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt()))
+    // The panel of the tab; the tool window's own component when the panel is not given.
+    val anchor = host?.takeIf { it.isShowing } ?: com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component?.takeIf { it.isShowing } ?: return
+    val at = com.intellij.ui.awt.RelativePoint(anchor, if (bounds == null || anchor !== host) java.awt.Point(0, 0) else java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt()))
     val group = DefaultActionGroup()
     for (entry in listMenu(byProject.value)) {
       val choose: () -> Unit = when (entry.text) {
@@ -289,12 +300,12 @@ internal class ThreadsController(private val project: Project, private val scope
     }
     // The title row is hidden ([hideTitleRow]): what its menu held and the stripe button's menu lacks stays here.
     val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
-    val window = listOfNotNull(manager.getAction("TW.ViewModeGroup"), manager.getAction("ResizeToolWindowGroup"))
+    val window = listOfNotNull(manager.getAction("TW.ViewModeGroup"), manager.getAction("ResizeToolWindowGroup"), manager.getAction("MaximizeToolWindow"))
     if (window.isNotEmpty()) {
       group.addSeparator()
       group.addAll(window)
     }
-    selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(host), showDisabled = true, icons = true).show(at)
+    selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(anchor), showDisabled = true, icons = true).show(at)
   }
 
   /** The thread whose row the list is asked to show; null when it has shown it. */

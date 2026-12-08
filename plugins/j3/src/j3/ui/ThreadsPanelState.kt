@@ -337,6 +337,12 @@ fun listMenu(grouped: Boolean): List<MenuEntry> = listOf(MenuEntry("Filter…"),
  */
 fun groupAndSortName(filtering: Boolean): String = if (filtering) "Group and sort, filter on" else "Group and sort"
 
+/**
+ * Whether the title row of the thread list is drawn. It is hidden while the window is docked or sliding. A floating window or a
+ * window of its own ([ownWindow]) has no other handle to move it by, so the row is drawn there.
+ */
+fun titleRowShown(ownWindow: Boolean): Boolean = ownWindow
+
 /** One press of Locate Open Thread. It names the thread whose row is asked for. [number] tells two presses for one thread apart. */
 data class LocateRequest(val threadId: String, val number: Long)
 

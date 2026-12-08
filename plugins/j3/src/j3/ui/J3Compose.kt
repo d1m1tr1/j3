@@ -35,11 +35,22 @@ fun j3ComposePanel(content: @Composable () -> Unit): JComponent {
   return keepWheel(panel)
 }
 
-/** A tab of a tool window that is a Compose surface of j3: Jewel's own, whose wheel turns stay in it ([keepWheel]). */
+/**
+ * A tab of a tool window that is a Compose surface of j3: Jewel's own, whose wheel turns stay in it ([keepWheel]).
+ * The content has [LocalHostPanel]: the panel of the tab, which a popup under a part of the content needs.
+ */
 fun ToolWindow.addJ3ComposeTab(name: String, content: @Composable ToolWindowScope.() -> Unit) {
   val before = contentManager.contents.toSet()
-  addComposeTab(name, content = content)
-  for (added in contentManager.contents) if (added !in before) keepWheel(added.component)
+  var host: JComponent? = null
+  addComposeTab(name) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalHostPanel provides { host }) { content() }
+  }
+  for (added in contentManager.contents) {
+    if (added !in before) {
+      host = added.component
+      keepWheel(added.component)
+    }
+  }
 }
 
 /** For dev runs: where the conversation of each thread that is on screen stands, as the first row in sight and how far it is scrolled. */
