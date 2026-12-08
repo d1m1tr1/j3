@@ -5,8 +5,6 @@ import j3.permissions.PermissionMode
 import j3.permissions.description
 import j3.permissions.label
 import j3.permissions.warning
-import j3.sessions.ModeEntry
-import j3.sessions.ReportedModes
 import j3.sessions.ShownModes
 
 /**
@@ -30,20 +28,8 @@ fun modeAfterToggle(current: PermissionMode, beforePlan: PermissionMode?, offere
 /** Whether Shift+Tab in the box toggles Plan: Plan is [planAvailable], and no menu is open, where Tab picks. */
 fun shiftTabToggles(menuOpen: Boolean, planAvailable: Boolean): Boolean = !menuOpen && planAvailable
 
-/**
- * The modes of the mode menu: [modes] with Plan in it. An agent that [reported] a plan mode of its own in its
- * session has Plan, though [shownModes] leaves Plan out for it. Plan then comes first, in the place of the line that
- * only says where the agent is when the thread [current]ly plans. Before the session says so, Plan is not added.
- */
-fun permissionEntries(modes: ShownModes, reported: ReportedModes?, current: PermissionMode): ShownModes {
-  if (reported == null || PermissionMode.PLAN !in reported.ids || modes.entries.any { it.mode == PermissionMode.PLAN }) return modes
-  val plan = ModeEntry(PermissionMode.PLAN.label, PermissionMode.PLAN)
-  val lead = modes.entries.firstOrNull()?.takeIf { it.mode == null }
-  if (lead == null) return ShownModes(listOf(plan) + modes.entries, if (current == PermissionMode.PLAN) 0 else modes.selected + 1)
-  // The line that says where the agent is stays unless it is in Plan: then Plan is the mode in force.
-  if (current == PermissionMode.PLAN && modes.selected == 0) return ShownModes(listOf(plan) + modes.entries.drop(1), 0)
-  return ShownModes(listOf(lead, plan) + modes.entries.drop(1), modes.selected.let { if (it == 0) 0 else it + 1 })
-}
+/** The modes of the mode menu: all that the agent offers, Plan among them. In plan mode Plan is the one that is marked. */
+fun permissionEntries(modes: ShownModes): ShownModes = modes
 
 /** The label of the mode button: `Plan` in plan mode, else the label of the mode in force in [modes]. */
 fun modeButtonLabel(modes: ShownModes, current: PermissionMode): String =

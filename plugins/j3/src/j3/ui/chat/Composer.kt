@@ -919,7 +919,7 @@ fun Composer(
 private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: Boolean = false) {
   val colors = JewelTheme.globalColors
   val amber = j3.ui.shadeColor(j3.ui.J3Palette.amber)
-  val entries = state.shownModes
+  val entries = permissionEntries(state.shownModes)
   val label = modeButtonLabel(entries, state.permissionMode)
   var open by remember { mutableStateOf(false) }
   var closedAt by remember { mutableStateOf(0L) }

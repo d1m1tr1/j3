@@ -1900,9 +1900,7 @@ class ChatViewModel(
       agentName = agent?.name ?: if (missing != null) thread!!.agentId else agentName,
       permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
       permissionModes = agent?.modes ?: modes,
-      shownModes = (thread?.permissionMode ?: PermissionMode.SUPERVISED).let { stored ->
-        permissionEntries(j3.sessions.shownModes(agent, modes, session.reportedModes.value, stored), session.reportedModes.value, stored)
-      },
+      shownModes = j3.sessions.shownModes(agent, modes, session.reportedModes.value, thread?.permissionMode ?: PermissionMode.SUPERVISED),
       efforts = efforts,
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),

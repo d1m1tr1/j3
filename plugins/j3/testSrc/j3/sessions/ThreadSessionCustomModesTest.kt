@@ -128,7 +128,7 @@ class ThreadSessionCustomModesTest {
       val agent = ModeAgent(listOf("default", "plan"), "default")
       val f = fixture(background, custom(agent))
       f.session.send("hello")
-      val menu = j3.ui.chat.permissionEntries(f.shown(), f.session.reportedModes.value, PermissionMode.SUPERVISED)
+      val menu = j3.ui.chat.permissionEntries(f.shown())
       assertFalse(menu.entries.any { it.mode == PermissionMode.PLAN })
       assertFalse(j3.ui.chat.planAvailable(menu, PermissionMode.SUPERVISED))
       f.session.selectPermissionMode(PermissionMode.PLAN)
@@ -145,7 +145,7 @@ class ThreadSessionCustomModesTest {
       ) { agent }
       val f = fixture(background, definition)
       f.session.send("hello")
-      fun menu() = j3.ui.chat.permissionEntries(f.shown(), f.session.reportedModes.value, f.store.get(f.id)!!.permissionMode)
+      fun menu() = j3.ui.chat.permissionEntries(f.shown())
       assertTrue(menu().entries.any { it.mode == PermissionMode.PLAN })
       f.session.selectPermissionMode(PermissionMode.AUTO_ACCEPT_EDITS)
       f.session.selectPermissionMode(PermissionMode.PLAN)
