@@ -77,11 +77,14 @@ jobs:
     timeout-minutes: 340
     permissions:
       contents: read
-    env:
-      # Fixed places, known before anything is made there: the cleanup at the end removes them whatever failed.
-      KEYCHAIN: ${{ runner.temp }}/j3-signing.keychain-db
-      P12: ${{ runner.temp }}/j3-signing.p12
     steps:
+      - name: Places of the signing files
+        # Fixed places, known before anything is made there: the cleanup at the end removes them whatever failed.
+        # A job's own env cannot read the runner context, so a step sets them.
+        # language=bash
+        run: |
+          echo "KEYCHAIN=$RUNNER_TEMP/j3-signing.keychain-db" >> "$GITHUB_ENV"
+          echo "P12=$RUNNER_TEMP/j3-signing.p12" >> "$GITHUB_ENV"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
