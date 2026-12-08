@@ -60,7 +60,13 @@ class ThreadsPanelStateTest {
   private fun limited(until: Long? = now / 1000 + 72 * 60) = idle { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 5, readAt = 0, limitedUntil = until) }
 
   @Test
-  fun `the list is an inbox - pinned, needs you, working, done and not settled, settled - and an empty section is left out`() {
+  fun `a section head says its title, and a closed one adds the count`() {
+    assertEquals("Working", sectionHeadText("Working", 1, false))
+    assertEquals("Settled 12", sectionHeadText("Settled", 12, true))
+  }
+
+  @Test
+  fun `the list is an inbox - pinned, needs you, working, done, settled - and an empty section is left out`() {
     val state = threadsPanelState(listOf(
       thread("A", "/x/alpha", ThreadState.WORKING),
       thread("B", "/x/alpha", ThreadState.IDLE),
@@ -69,7 +75,7 @@ class ThreadsPanelStateTest {
       thread("E", "/x/beta", ThreadState.WAITING),
       thread("P", "/x/beta", ThreadState.IDLE).copy(pinned = true),
     ), now)
-    assertEquals(listOf("Pinned", "Needs you", "Working", "Done, not settled", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf("Pinned", "Needs you", "Working", "Done", "Settled"), state.groups.map { it.title })
     assertEquals(listOf(PINNED_ID, NEEDS_YOU_ID, WORKING_ID, DONE_ID, SETTLED_ID), state.groups.map { it.id })
     assertEquals(listOf("pinned", "needs-you", "working", "done", "settled"), state.groups.map { it.id })
     assertEquals(listOf(listOf("P"), listOf("E"), listOf("A"), listOf("B", "C"), listOf("D")), state.groups.map { group -> group.rows.map { it.threadId } })
@@ -366,7 +372,7 @@ class ThreadsPanelStateTest {
     assertEquals("No project" to null, state.groups[1].rows.single().let { it.projectLabel to it.projectDot })
     // Not grouped: one section, and each row says its project.
     val flat = threadsPanelState(threads, now)
-    assertEquals(listOf("Needs you", "Working", "Done, not settled", "Settled"), flat.groups.map { it.title })
+    assertEquals(listOf("Needs you", "Working", "Done", "Settled"), flat.groups.map { it.title })
     assertEquals(listOf("No project", "beta", "alpha"), flat.groups[2].rows.map { it.projectLabel })
   }
 
@@ -609,7 +615,7 @@ class ThreadsPanelStateTest {
       thread("E", "/x/beta", ThreadState.SETTLED),
     )
     val state = threadsPanelState(threads)
-    assertEquals(listOf("Pinned", "Working", "Done, not settled", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf("Pinned", "Working", "Done", "Settled"), state.groups.map { it.title })
     assertEquals(listOf("B", "D"), state.groups[0].rows.map { it.threadId })
     // A row says where it belongs.
     assertEquals(listOf("alpha", "beta"), state.groups[0].rows.map { it.projectLabel })
@@ -617,7 +623,7 @@ class ThreadsPanelStateTest {
     // In its own section the heading says it; the row carries no mark.
     assertEquals(listOf(false, false), state.groups[0].rows.map { it.pinMark })
     // Without a pinned thread the section is not there.
-    assertEquals(listOf("Working", "Done, not settled", "Settled"), threadsPanelState(threads.map { it.copy(pinned = false) }).groups.map { it.title })
+    assertEquals(listOf("Working", "Done", "Settled"), threadsPanelState(threads.map { it.copy(pinned = false) }).groups.map { it.title })
   }
 
   @Test
@@ -644,7 +650,7 @@ class ThreadsPanelStateTest {
       thread("C", "/x/alpha", ThreadState.IDLE).copy(title = "Share again"),
     ))
     val found = state.search("share")
-    assertEquals(listOf("Pinned", "Done, not settled"), found.groups.map { it.title })
+    assertEquals(listOf("Pinned", "Done"), found.groups.map { it.title })
     assertEquals(listOf("A"), found.groups[0].rows.map { it.threadId })
     assertEquals(listOf("Pinned"), state.search("other").groups.map { it.title })
   }
@@ -677,7 +683,7 @@ class ThreadsPanelStateTest {
     )
     assertEquals(listOf("A", "B"), shownInProject(threads, "/x/alpha").map { it.id })
     assertEquals(threads, shownInProject(threads, null))
-    assertEquals(listOf("Pinned", "Done, not settled"), threadsPanelState(shownInProject(threads, "/x/alpha")).groups.map { it.title })
+    assertEquals(listOf("Pinned", "Done"), threadsPanelState(shownInProject(threads, "/x/alpha")).groups.map { it.title })
   }
 
   @Test
@@ -1058,7 +1064,7 @@ class ThreadsPanelStateTest {
       thread("C", "/x/beta", ThreadState.SETTLED).copy(title = "Share page copy"),
     ), now)
     val found = state.search("SHARE")
-    assertEquals(listOf("Done, not settled", "Settled"), found.groups.map { it.title })
+    assertEquals(listOf("Done", "Settled"), found.groups.map { it.title })
     assertEquals(listOf("A", "C"), found.groups.flatMap { it.rows }.map { it.threadId })
     assertEquals(listOf("C"), state.search("beta").groups.flatMap { it.rows }.map { it.threadId })
     assertEquals(state, state.search("  "))

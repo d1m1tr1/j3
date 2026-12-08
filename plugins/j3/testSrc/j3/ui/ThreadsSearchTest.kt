@@ -24,7 +24,7 @@ class ThreadsSearchTest {
   @Test
   fun `threads found by title or project come first, then the threads found only by a message, with the snippet under the title`() {
     val found = state.search("share", listOf(hit("C", "t2-a", "…we share the token…"), hit("B", "t1-u", "share it")))
-    assertEquals(listOf("Done, not settled", "In messages"), found.groups.map { it.title })
+    assertEquals(listOf("Done", "In messages"), found.groups.map { it.title })
     assertEquals(listOf("A"), found.groups[0].rows.map { it.threadId })
     // In the order the hits came: the index gives the newest first.
     assertEquals(listOf("C" to "…we share the token…", "B" to "share it"), found.groups[1].rows.map { it.threadId to it.subtitle })

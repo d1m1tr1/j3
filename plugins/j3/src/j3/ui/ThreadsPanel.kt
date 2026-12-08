@@ -229,18 +229,17 @@ private val TITLE_LINE = 19.5.sp
 private val SMALL = 12.sp
 private val SMALL_LINE = 18.sp
 
-/** The head of a section of the list: small capitals with the count at the right. Needs you is amber. A click closes and opens the section. */
+/** The head of a section of the list: the title in sentence case. A closed head adds the count and a `›` at the right. A click closes and opens the section. */
 @Composable
 private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onClick: () -> Unit) {
-  val ink = if (group.id == NEEDS_YOU_ID) statusColor(ThreadStatus.APPROVAL) else JewelTheme.globalColors.text.info
+  val ink = JewelTheme.globalColors.text.info
   Row(
     Modifier.fillMaxWidth().semantics { contentDescription = "${group.title}, ${group.rows.size}"; role = Role.Button }.clickable(onClick = onClick)
-      .padding(start = 6.dp, end = 6.dp, top = if (first) 8.dp else 10.dp, bottom = 2.dp).heightIn(min = 16.5.dp),
+      .padding(start = 6.dp, end = 6.dp, top = if (first) 8.dp else 10.dp, bottom = 2.dp).heightIn(min = 18.dp),
     horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
   ) {
-    for (words in listOf(group.title.uppercase(), "${group.rows.size}" + if (closed) " ▸" else "")) {
-      Text(words, color = ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.04.em, lineHeight = 16.5.sp, maxLines = 1)
-    }
+    Text(sectionHeadText(group.title, group.rows.size, closed), color = ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1)
+    if (closed) Text("›", color = ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1)
   }
 }
 

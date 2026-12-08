@@ -62,6 +62,9 @@ private const val LINE_LOOKED_AT = 400
 /** The most characters of a text that are looked through for its first line. */
 private const val TEXT_LOOKED_AT = 4_000
 
+/** The words of a section head: the title while the section is open, and the title with the count while it is closed. */
+fun sectionHeadText(title: String, count: Int, closed: Boolean): String = if (closed) "$title $count" else title
+
 /**
  * The first line of [text] that is not blank, trimmed and cut to [LINE_LOOKED_AT] characters. Only the first
  * [TEXT_LOOKED_AT] characters of the text are looked at: what an agent wrote can be of any length, and a row is
@@ -795,7 +798,7 @@ fun threadsPanelState(
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, RowKind.WORKING) }, WORKING_ID)
   val done = idle.filter { !it.pinned }
   if (!byProject) {
-    if (done.isNotEmpty()) groups += ThreadGroup("Done, not settled", done.map { row(it, RowKind.DONE) }, DONE_ID)
+    if (done.isNotEmpty()) groups += ThreadGroup("Done", done.map { row(it, RowKind.DONE) }, DONE_ID)
   }
   else {
     val (scratch, inProjects) = done.partition { it.id in scratchIds }
