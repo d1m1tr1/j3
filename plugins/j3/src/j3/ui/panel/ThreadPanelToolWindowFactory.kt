@@ -623,7 +623,13 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** Brings the Changes window up with [scope] picked for the thread [threadId], and no file or notice from before. */
   fun showChangesScope(threadId: String, scope: j3.ui.right.ChangeScope) {
     right.choose(threadId) { it.copy(scope = scope, selected = null, notice = null) }
-    showChangesWindow()
+    val manager = ToolWindowManager.getInstance(project)
+    manager.invokeLater {
+      val window = manager.getToolWindow(J3Window.CHANGES.id) ?: return@invokeLater
+      window.show {
+        com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java)?.scopePicked()
+      }
+    }
   }
 
   /**

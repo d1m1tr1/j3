@@ -31,8 +31,8 @@ sealed interface ChatBlock {
   ) : ChatBlock
 
   /**
-   * The row at the end of a finished turn that edited files: [turn] says how many, and [last] is whether it is the
-   * thread's last turn, which decides the scope of Changes that the row opens: see [turnFilesScope].
+   * The row at the end of a finished turn that edited files. [turn] says how many files and lines.
+   * [last] is true for the thread's last turn. It decides the scope that the row opens: see [turnFilesScope].
    */
   data class Files(override val key: String, val turn: TurnFiles, val last: Boolean) : ChatBlock
 
@@ -48,10 +48,14 @@ data class TurnFiles(val files: Int, val added: Int, val removed: Int)
 private val turnLineCounts = LineCounts()
 
 /** The files that the finished turn [activity] edited, counted once each, and the sum of the lines its edit steps say. Null while the turn runs, and when it edited nothing. */
-fun turnFiles(activity: ChatBlock.Activity): TurnFiles? = turnFiles(listOf(activity))
+fun turnFiles(activity: ChatBlock.Activity, workDir: String? = null): TurnFiles? = turnFiles(listOf(activity), workDir)
 
-/** As [turnFiles], for all the work of one turn: it can have more than one activity. */
-fun turnFiles(activities: List<ChatBlock.Activity>): TurnFiles? {
+/**
+ * As [turnFiles], for all the work of one turn: it can have more than one activity. A path is made absolute against
+ * [workDir] and normalised, without the file system, so two names of one file count once. The step model has no
+ * move: each path of a step counts as it is.
+ */
+fun turnFiles(activities: List<ChatBlock.Activity>, workDir: String? = null): TurnFiles? {
   if (activities.isEmpty() || activities.any { it.running }) return null
   val paths = HashSet<String>()
   var added = 0
@@ -63,13 +67,21 @@ fun turnFiles(activities: List<ChatBlock.Activity>): TurnFiles? {
       if (j3.threads.callEnd(tool, answered[tool.key]) != j3.threads.CallEnd.DONE) continue
       val edited = tool.paths.ifEmpty { listOfNotNull(tool.diff?.path) }
       if (edited.isEmpty()) continue
-      paths += edited
+      paths += edited.map { normalised(it, workDir) }
       val lines = tool.diff?.let { diff -> synchronized(turnLineCounts) { turnLineCounts.of(diff) } }
       added += lines?.first ?: 0
       removed += lines?.second ?: 0
     }
   }
   return if (paths.isEmpty()) null else TurnFiles(paths.size, added, removed)
+}
+
+private fun normalised(path: String, workDir: String?): String = try {
+  val given = java.nio.file.Path.of(path)
+  (if (workDir != null) java.nio.file.Path.of(workDir).resolve(given) else given).normalize().toString()
+}
+catch (_: java.nio.file.InvalidPathException) {
+  path
 }
 
 /** `1 file changed`, `3 files changed`. */
@@ -175,7 +187,7 @@ fun turnHeadTip(turn: Int, continued: Boolean, steps: Int, running: Boolean, ela
  * Markdown files has a card of them at its end. In Plan mode ([planMode]) the step list of a thread whose agent asked
  * for no review of a plan is a card too ([ChatBlock.PlanSteps]); its row in the work log stays.
  */
-fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Boolean = false): List<ChatBlock> {
+fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Boolean = false, workDir: String? = null): List<ChatBlock> {
   val blocks = ArrayList<ChatBlock>()
   val run = ArrayList<TranscriptItem>()
   // What the agent said since the run's last step: part of the run when another step follows, on its own when none does.
@@ -191,7 +203,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   // The activities of the turn being read.
   val turnWork = ArrayList<ChatBlock.Activity>()
   fun closeTurn() {
-    if (turn > 0) turnFiles(turnWork)?.let { blocks += ChatBlock.Files("files:$turn", it, last = turn == lastTurn) }
+    if (turn > 0) turnFiles(turnWork, workDir)?.let { blocks += ChatBlock.Files("files:$turn", it, last = turn == lastTurn) }
     turnWork.clear()
     if (turn > 0) written[turn]?.let { j3.threads.documentCard(it) }?.let { blocks += ChatBlock.Documents(turn, it) }
   }

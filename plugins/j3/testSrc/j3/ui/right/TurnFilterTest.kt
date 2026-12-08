@@ -51,4 +51,9 @@ class TurnFilterTest {
     assertEquals("None of the 12 documents of turn 4 is among these changes.", filterEmpty(filter))
     assertEquals("The document of turn 2 is not among these changes.", filterEmpty(TurnFilter("t1", 2, setOf("a.md"))))
   }
+
+  @Test
+  fun `a scope picked from the files row drops the filter`() {
+    assertEquals(null, filterAfterScopePicked(TurnFilter("t", 1, setOf("docs/a.md"))))
+  }
 }

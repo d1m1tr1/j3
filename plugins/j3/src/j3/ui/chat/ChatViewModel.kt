@@ -1890,7 +1890,7 @@ class ChatViewModel(
       placeHasBranch = thread?.branch != null && scratch == false,
       title = thread?.title ?: "",
       items = items,
-      blocks = chatBlocks(items, running, planMode = thread?.permissionMode == PermissionMode.PLAN),
+      blocks = chatBlocks(items, running, planMode = thread?.permissionMode == PermissionMode.PLAN, workDir = thread?.workDir),
       running = running,
       canSend = thread != null && !running && missing == null,
       missingAgent = missing,

@@ -379,4 +379,16 @@ class ChatBlocksTest {
     val items = listOf(TranscriptItem.UserMessage("t1-u", "design"), wrote("t1-a", "/w/docs/spec.md", "Spec"), TranscriptItem.AgentMessage("t1-m", "Done."))
     assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "files:1", "documents:1"), chatBlocks(items, turnRunning = false).map { it.key })
   }
+
+  @Test
+  fun `an absolute and a relative name of one file count once`() {
+    val turn = turnFiles(finished(edit("a", "/w/src/A.kt", "1\n", "2\n"), edit("b", "src/./A.kt", "2\n", "3\n"), edit("c", "src/x/../A.kt", "3\n", "4\n")), "/w")
+    assertEquals(1, turn?.files)
+  }
+
+  @Test
+  fun `a binary edit with no counts is one file and no line`() {
+    val binary = TranscriptItem.ToolCall("b", "Edit", "edit", ToolStatus.DONE, diff = FileDiff("/w/a.png", null, null, tooLarge = true), paths = listOf("/w/a.png"))
+    assertEquals(TurnFiles(1, 0, 0), turnFiles(finished(binary, binary), "/w"))
+  }
 }
