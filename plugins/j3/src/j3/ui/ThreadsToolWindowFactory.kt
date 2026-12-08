@@ -68,30 +68,8 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       object : DumbAwareAction("New Thread", "Start a new thread", AllIcons.General.Add) {
         override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
       },
-      // The list of the chooser in the top bar: both show and set the same filter.
-      object : DumbAwareAction("Filter Threads", "Show the threads of one project, of some labels, or the unread ones", j3.ui.windows.J3Icons.Filter), com.intellij.openapi.actionSystem.Toggleable {
-        override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
-        override fun update(e: AnActionEvent) = com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, controller.projectFilter.value != null || controller.marks.value.narrows)
-        override fun actionPerformed(e: AnActionEvent) {
-          val popup = controller.filterPopup()
-          val button = e.inputEvent?.component
-          if (button != null) popup.showUnderneathOf(button) else popup.showInBestPositionFor(e.dataContext)
-        }
-      },
-      object : DumbAwareAction("Locate Open Thread", "Show the row of the thread whose tab is in front", j3.ui.windows.J3Icons.Locate) {
-        override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
-        override fun update(e: AnActionEvent) {
-          e.presentation.isEnabled = controller.visibleId() != null
-        }
-        override fun actionPerformed(e: AnActionEvent) = controller.locateOpen()
-      },
     ))
-    // In the menu of the header's three dots.
-    toolWindow.setAdditionalGearActions(DefaultActionGroup(object : com.intellij.openapi.project.DumbAwareToggleAction("Group by Project", "Show the done threads under their projects", null) {
-      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
-      override fun isSelected(e: AnActionEvent) = controller.byProject.value
-      override fun setSelected(e: AnActionEvent, state: Boolean) = controller.groupByProject(state)
-    }))
+    // Filter, Locate open thread and Group by project are in the menu of the list's "Group and sort" button.
     // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
     toolWindow.addJ3ComposeTab("") {
       val state by controller.state.collectAsState()
@@ -262,6 +240,37 @@ internal class ThreadsController(private val project: Project, private val scope
     }
     rows += unread
     return menuPopup(menuPanel(rows), swatches).also { popup = it }
+  }
+
+  /**
+   * Opens the menu of the "Group and sort" button ([listMenu]) under the button at [bounds], in pixels of the Compose root at
+   * [density]. [host] is the panel that holds the root. `Filter…` opens [filterPopup] at the same place. On the UI thread.
+   */
+  fun showListMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) {
+    if (host == null || !host.isShowing) return
+    val at = com.intellij.ui.awt.RelativePoint(host, if (bounds == null) java.awt.Point(0, 0) else java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt()))
+    val group = DefaultActionGroup()
+    for (entry in listMenu(byProject.value)) {
+      val choose: () -> Unit = when (entry.text) {
+        "Filter…" -> { { filterPopup().show(at) } }
+        "Locate open thread" -> ::locateOpen
+        else -> { { groupByProject(!byProject.value) } }
+      }
+      val enabled = entry.text != "Locate open thread" || visibleId() != null
+      group.add(
+        if (entry.checked == null) object : DumbAwareAction(entry.text) {
+          override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+          override fun update(e: AnActionEvent) { e.presentation.isEnabled = enabled }
+          override fun actionPerformed(e: AnActionEvent) = choose()
+        }
+        else object : com.intellij.openapi.project.DumbAwareToggleAction(entry.text) {
+          override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+          override fun isSelected(e: AnActionEvent) = entry.checked
+          override fun setSelected(e: AnActionEvent, state: Boolean) = choose()
+        },
+      )
+    }
+    selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(host), showDisabled = true).show(at)
   }
 
   /** The thread whose row the list is asked to show; null when it has shown it. */
@@ -906,6 +915,7 @@ internal class ThreadsController(private val project: Project, private val scope
     archivedScope = { all -> showArchived(all) },
     closeArchived = { showArchived(null) },
     restore = ::restore,
+    listMenu = ::showListMenu,
     shown = { ids -> shown.value = ids },
     search = ::searchMessages,
     located = { done -> locate.update { afterLocated(it, done) } },

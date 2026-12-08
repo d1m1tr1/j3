@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +91,8 @@ class ThreadsPanelActions(
   val closeArchived: () -> Unit = {},
   /** `Restore` of a row of the archived list: the thread is back in the list, as Settled. */
   val restore: (threadId: String) -> Unit = {},
+  /** The button "Group and sort" asks for its menu: the panel that holds it, and the button's bounds in pixels of the Compose root at the density. */
+  val listMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) -> Unit = { _, _, _ -> },
 )
 
 /** A small upper-case label over a group of rows or a section, with something short at its right. */
@@ -151,7 +155,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   Column(Modifier.fillMaxSize()) {
     if (archived != null) ArchivedPanel(archived, actions, Modifier.weight(1f))
     else {
-      FilterField(query, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
+      FilterField(query, actions.listMenu, Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp))
       if (state.groups.isEmpty() && state.filtered) {
         // The filter by label or unread leaves nothing: said, and the filter's button is where it is taken off.
         Text("No thread passes the filter.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
@@ -248,39 +252,55 @@ private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onC
 }
 
 /**
- * The field that filters the list, as the boards draw it: a thin outline, the search glyph, and `Filter` while it is
- * empty. It takes the whole width.
+ * The top of the list, as the boards draw it: the search glyph, `Filter threads` while the field is empty, 14 sp, with
+ * no outline, and at its right the icon button "Group and sort" ([GROUP_AND_SORT]), which asks for the menu of [listMenu].
+ * The field takes the width that the button leaves.
  */
 @Composable
-private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, modifier: Modifier = Modifier) {
+private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, openMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) -> Unit, modifier: Modifier = Modifier) {
   val dim = JewelTheme.globalColors.text.info
   val source = remember { MutableInteractionSource() }
-  val focused by source.collectIsFocusedAsState()
-  val shape = RoundedCornerShape(6.dp)
   val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-  val line = if (focused) JewelTheme.globalColors.outlines.focused else themeColor(ThemeKeys.LINE, J3Palette.line)
-  Row(
-    // A click on the glyph or beside the text puts the caret into the field.
-    modifier.fillMaxWidth().border(1.dp, line, shape).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() }
-      .padding(horizontal = 8.dp, vertical = 3.dp),
-    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Canvas(Modifier.size(14.dp)) {
-      val w = size.width
-      drawCircle(dim, radius = w * 7f / 24f, center = Offset(w * 11f / 24f, w * 11f / 24f), style = Stroke(width = w * 1.8f / 24f))
-      drawLine(dim, Offset(w * 16.5f / 24f, w * 16.5f / 24f), Offset(w * 20f / 24f, w * 20f / 24f), strokeWidth = w * 1.8f / 24f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+  var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  val density = androidx.compose.ui.platform.LocalDensity.current.density
+  val host = LocalHostPanel.current
+  Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+      // A click on the glyph or beside the text puts the caret into the field.
+      Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() },
+      horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Canvas(Modifier.size(15.dp)) {
+        val w = size.width
+        drawCircle(dim, radius = w * 7f / 24f, center = Offset(w * 11f / 24f, w * 11f / 24f), style = Stroke(width = w * 1.8f / 24f))
+        drawLine(dim, Offset(w * 16.5f / 24f, w * 16.5f / 24f), Offset(w * 20f / 24f, w * 20f / 24f), strokeWidth = w * 1.8f / 24f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+      }
+      Box(Modifier.weight(1f).heightIn(min = 21.dp), contentAlignment = Alignment.CenterStart) {
+        if (query.text.isEmpty()) Text("Filter threads", color = dim, fontSize = FIELD, maxLines = 1)
+        androidx.compose.foundation.text.BasicTextField(
+          state = query, modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Filter threads" }, interactionSource = source,
+          lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+          textStyle = JewelTheme.defaultTextStyle.copy(color = JewelTheme.globalColors.text.normal, fontSize = FIELD),
+          cursorBrush = androidx.compose.ui.graphics.SolidColor(JewelTheme.globalColors.text.normal),
+        )
+      }
     }
-    Box(Modifier.weight(1f).heightIn(min = 19.5.dp), contentAlignment = Alignment.CenterStart) {
-      if (query.text.isEmpty()) Text("Filter", color = dim, fontSize = TITLE, maxLines = 1)
-      androidx.compose.foundation.text.BasicTextField(
-        state = query, modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Filter threads" }, interactionSource = source,
-        lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-        textStyle = JewelTheme.defaultTextStyle.copy(color = JewelTheme.globalColors.text.normal, fontSize = TITLE),
-        cursorBrush = androidx.compose.ui.graphics.SolidColor(JewelTheme.globalColors.text.normal),
-      )
+    // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
+    j3.ui.chat.IconBox(GROUP_AND_SORT, onClick = { openMenu(host(), bounds, density) }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = 28.dp) { ink ->
+      val w = size.width
+      val stroke = w * 1.7f / 24f
+      for ((y, from, to) in listOf(Triple(6f, 4f, 20f), Triple(12f, 7f, 17f), Triple(18f, 10f, 14f))) {
+        drawLine(ink, Offset(w * from / 24f, w * y / 24f), Offset(w * to / 24f, w * y / 24f), strokeWidth = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+      }
     }
   }
 }
+
+/** The tooltip and the accessible name of the button at the right of the filter field. */
+internal const val GROUP_AND_SORT = "Group and sort"
+
+/** The size of the words in the filter field. */
+private val FIELD = 14.sp
 
 /** A small square button with a drawn glyph: the row's controls are buttons, not words. */
 @Composable

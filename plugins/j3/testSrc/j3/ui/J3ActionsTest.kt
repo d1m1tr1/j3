@@ -184,4 +184,16 @@ class J3ActionsTest {
     // No other action of j3 takes the key in the keymap.
     assertEquals(1, Regex("""first-keystroke="meta K"""").findAll(plugin).count())
   }
+
+  @Test
+  fun `the menu of the Group and sort button lists Filter, Locate open thread and Group by project, in that order`() {
+    assertEquals(listOf("Filter…", "Locate open thread", "Group by project"), listMenu(grouped = false).map { it.text })
+    assertEquals(listOf("Filter…", "Locate open thread", "Group by project"), listMenu(grouped = true).map { it.text })
+  }
+
+  @Test
+  fun `only Group by project has a check state, and it follows the grouping`() {
+    assertEquals(listOf(null, null, false), listMenu(grouped = false).map { it.checked })
+    assertEquals(listOf(null, null, true), listMenu(grouped = true).map { it.checked })
+  }
 }

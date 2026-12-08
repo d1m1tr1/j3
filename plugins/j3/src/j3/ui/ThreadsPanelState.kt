@@ -325,6 +325,12 @@ fun isDraft(thread: J3Thread): Boolean =
   // A conversation that was cut back has no session until its next message.
   !thread.handoffDue
 
+/** One entry of the menu of the list's "Group and sort" button: its [text], and for an entry that is on or off whether it is [checked]. */
+data class MenuEntry(val text: String, val checked: Boolean? = null)
+
+/** The entries of the menu of the "Group and sort" button, top to bottom. `Group by project` is checked when the list is [grouped]. */
+fun listMenu(grouped: Boolean): List<MenuEntry> = listOf(MenuEntry("Filter…"), MenuEntry("Locate open thread"), MenuEntry("Group by project", grouped))
+
 /** One press of Locate Open Thread: the thread whose row is asked for. [number] tells two presses for one thread apart. */
 data class LocateRequest(val threadId: String, val number: Long)
 
