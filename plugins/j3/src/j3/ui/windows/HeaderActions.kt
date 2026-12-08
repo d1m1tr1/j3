@@ -618,16 +618,23 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
     label.toolTipText = now?.tip
     label.accessibleContext.accessibleName = listOfNotNull(now?.added, now?.removed).joinToString(" ").ifEmpty { now?.tip.orEmpty() }
     label.accessibleContext.accessibleDescription = now?.tip
-    if (label.isVisible) shownWidth = label.preferredSize.width
+    if (!hidden && label.isVisible) shownWidth = label.preferredSize.width
     label.parent?.revalidate()
     label.parent?.repaint()
   }
+
+  /** For a dev run: the totals' visibility and width as the toolbar sees them: `visible=false width=0`, or `none`. */
+  fun sizeSaid(): String = made.firstOrNull { it.isShowing }?.let { "visible=${it.isVisible} width=${it.width} wants=${it.preferredSize.width} shown=$shownWidth hidden=$hidden" } ?: "none"
 
   /** For a dev run: what the header says, or `none`. */
   fun said(): String = made.firstOrNull { it.isShowing }?.let { "${it.getCharSequence(true)} '${it.toolTipText}'" } ?: "none"
 
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
-    com.intellij.ui.SimpleColoredComponent().apply {
+    // While the totals are hidden they ask for no width at all, whatever the toolbar does with the component's visibility.
+    object : com.intellij.ui.SimpleColoredComponent() {
+      override fun getPreferredSize(): java.awt.Dimension = if (hidden) java.awt.Dimension() else super.getPreferredSize()
+      override fun getMinimumSize(): java.awt.Dimension = preferredSize
+    }.apply {
       isOpaque = false
       font = JBUI.Fonts.smallFont()
       border = JBUI.Borders.emptyRight(8)

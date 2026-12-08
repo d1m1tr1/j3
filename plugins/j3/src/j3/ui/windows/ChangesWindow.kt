@@ -58,6 +58,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     }
     changes.pressReviewInHeader = review::pressDrawn
     changes.countSaid = totals::said
+    changes.totalsSized = totals::sizeSaid
     changes.onFilled = {
       scope.refresh()
       totals.refresh()

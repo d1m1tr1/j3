@@ -121,4 +121,23 @@ class HeaderRowTest {
     header.row.setSize(0, 0)
     assertEquals(null, header.scopes.choice.spare())
   }
+
+  @Test
+  fun `hidden totals ask for no width, also when the toolbar makes the component visible again`() {
+    val header = Row("This turn")
+    val full = header.row.preferredSize.width
+    header.resize(full - 6)
+    assertTrue(header.totals.hidden)
+    // The toolbar sets the visibility from the action's presentation, which says visible always.
+    header.totalsLabel.isVisible = true
+    assertEquals(0, header.totalsLabel.preferredSize.width)
+    assertEquals(0, header.totalsLabel.minimumSize.width)
+    header.resize(full - 6)
+    assertEquals(full - header.totals.givenBack(), header.row.preferredSize.width, "the east lost the width of the totals")
+    // Room for both: the totals are back with their own width, and the select is not tight.
+    header.resize(full + 30)
+    assertFalse(header.totals.hidden)
+    assertTrue(header.totalsLabel.preferredSize.width > 0)
+    assertFalse(header.scopes.choice.tight)
+  }
 }

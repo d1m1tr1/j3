@@ -441,6 +441,9 @@ internal class ChangesTab(
   /** For the dev commands: what the header's totals draw; set by the window. */
   var countSaid: () -> String = { "none" }
 
+  /** For a dev run: the totals' visibility and width as the toolbar sees them; set by the window. */
+  var totalsSized: () -> String = { "none" }
+
   /** For the dev commands: where Review is drawn and presses it there when it can be pressed; set by the window. */
   var pressReviewInHeader: () -> String = { "none" }
 
@@ -691,7 +694,7 @@ internal class ChangesTab(
   /** `Merge into main…` of the scope Branch, where board 2 has it, with the ⋮ menu at its right and one line under it. */
   private val mergeButton = j3.ui.diff.OutlineButton("").apply { border = JBUI.Borders.empty(4, 12); addActionListener { thread?.let { now -> now.branchBase?.let { base -> actions.askMerge(now.threadId, base) } } } }
   private val mergeMoreAction = object : com.intellij.openapi.project.DumbAwareAction("More options", null, AllIcons.Actions.More) {
-    override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = showMore(mergeMore)
+    override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) { showMore(mergeMore) }
   }
   private val mergeMore: com.intellij.openapi.actionSystem.impl.ActionButton = com.intellij.openapi.actionSystem.impl.ActionButton(
     mergeMoreAction, mergeMoreAction.templatePresentation.clone(), "j3.Changes.Merge", com.intellij.openapi.actionSystem.ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE,
@@ -908,12 +911,27 @@ internal class ChangesTab(
 
   /** The ⋮ menu of the commit area, under its button: what the board draws no button for. */
   fun showMore(under: javax.swing.JComponent) {
+    openMore(under)
+  }
+
+  /** The menu most recently opened by [showMore], for a dev run to look at. */
+  internal var lastMore: com.intellij.openapi.ui.popup.ListPopup? = null
+
+  private fun openMore(under: javax.swing.JComponent) {
     val now = thread ?: return
     val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
     for (entry in moreEntries()) group.add(moreAction(now, entry))
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
-    j3.ui.selectPopup(null, group, context, showDisabled = true).showUnderneathOf(under)
+    val popup = j3.ui.selectPopup(null, group, context, showDisabled = true)
+    lastMore = popup
+    popup.showUnderneathOf(under)
   }
+
+  /** What the More menu is now, for a dev run: whether it is shown, and where. */
+  internal fun moreMenuSaid(): String = lastMore?.let { popup ->
+    val where = try { popup.content.locationOnScreen.let { "${it.x},${it.y}" } } catch (_: Exception) { "not on screen" }
+    "shown=${popup.isVisible} at=$where size=${popup.size.width}x${popup.size.height} anchor=${moreAnchor()?.let { if (it.isShowing) "${it.locationOnScreen.x},${it.locationOnScreen.y}" else "not showing" }}"
+  } ?: "none opened (thread=${thread != null})"
 
   /** The entries of the More menu now: the ticks are the list's grouping and the commit area's Amend. */
   private fun moreEntries(): List<MoreEntry> = changesMore(pushBranch, grouped, commitArea.amendTicked())

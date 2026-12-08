@@ -714,6 +714,7 @@ internal class DevCommands : ProjectActivity {
       val buttons = root?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, com.intellij.openapi.actionSystem.impl.ActionButton::class.java) }.orEmpty()
         .filter { it.isShowing && it.y < 40 }.map { "${it.action.templatePresentation.text ?: it.presentation.text}@${it.locationOnScreen.x - root!!.locationOnScreen.x}+${it.width}" }
       "window=${window.component.width} header=[${tab?.describeHeader()}] label='${choice?.text}' labelAt=${choice?.let { it.locationOnScreen.x - root.locationOnScreen.x }} " +
+      "east=${root?.let { r -> com.intellij.util.ui.UIUtil.findComponentsOfType(r, com.intellij.openapi.actionSystem.impl.ActionToolbarImpl::class.java).filter { it.isShowing }.joinToString("|") { "${it.width}/${it.preferredSize.width}" } }} totals=[${tab?.totalsSized?.invoke()}] " +
       "labelWidth=${choice?.width} wants=${choice?.preferredSize?.width} seen=${choice?.visibleRect?.width} spare=${choice?.spare()} tight=${choice?.tight} buttons=$buttons"
     }
     LOG.info("j3 dev changes-width: asked=$width $line")
@@ -2467,7 +2468,8 @@ internal class DevCommands : ProjectActivity {
     }
     withContext(Dispatchers.EDT) { tab?.let(act) }
     delay(1000)
-    LOG.info("j3 dev changes-$name: tab=${if (tab == null) "none" else withContext(Dispatchers.EDT) { tab.describeRows() }}")
+    LOG.info("j3 dev changes-$name: tab=${if (tab == null) "none" else withContext(Dispatchers.EDT) { tab.describeRows() }}" +
+             if (name == "more") " popup=[${withContext(Dispatchers.EDT) { tab?.moreMenuSaid() }}]" else "")
   }
 
   private suspend fun changesEmpty(project: Project) {
