@@ -8,7 +8,7 @@ import androidx.compose.ui.text.withStyle
  * The ground behind inline code on a page, the board's `#2B2D30` in the dark. Opaque: the letters lay it behind
  * themselves and the rounded shape is drawn under that, and two layers of a colour one can see through would show.
  */
-fun inlineCodeGround(dark: Boolean): Color = if (dark) Color(0xFF2B2D30) else Color(0xFFEBECF0)
+fun inlineCodeGround(dark: Boolean): Color = Color(j3.ui.J3Palette.inlineCode.argb(dark))
 
 /** Where inline code is in [text]: the stretches whose ground is [ground], in order. An empty one is none. */
 fun codeRanges(text: AnnotatedString, ground: Color): List<IntRange> =

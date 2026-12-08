@@ -17,5 +17,5 @@ fun headingLook(level: Int, inCard: Boolean, body: Float): HeadingLook? = when {
   level == 1 -> HeadingLook(20f, bold = true, rule = false, above = 10, below = 0)
   level == 2 -> HeadingLook(17f, bold = true, rule = false, above = 10, below = 0)
   level == 3 -> HeadingLook(15f, bold = true, rule = false, above = 10, below = 0)
-  else -> HeadingLook(body, bold = true, rule = false, above = 10, below = 0)
+  else -> HeadingLook(body, bold = true, rule = false, above = 2, below = 0)
 }

@@ -140,6 +140,20 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
         strokeCap = androidx.compose.ui.graphics.StrokeCap.Butt, textColor = Color(0xFF000000L or quote.text.toLong()),
       ),
       thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), 1.dp, bar),
+      // An indented block of a message has code text of 13 sp; the rest of its style stays.
+      code = MarkdownStyling.Code.create().let { code ->
+        if (inCard) code else {
+          val old = code.indented
+          MarkdownStyling.Code(
+            MarkdownStyling.Code.Indented.create(
+              textStyle = old.editorTextStyle.copy(fontSize = codeSp(agentMessage = true).sp), padding = old.padding, shape = old.shape,
+              background = old.background, borderWidth = old.borderWidth, borderColor = old.borderColor, fillWidth = old.fillWidth,
+              scrollsHorizontally = old.scrollsHorizontally,
+            ),
+            code.fenced,
+          )
+        }
+      },
       // Rows of a list in a message stand 6 apart; a card keeps the platform's spacing.
       list = if (inCard) MarkdownStyling.List.create(base) else MarkdownStyling.List(
         MarkdownStyling.List.Ordered.create(numberStyle = body, itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
@@ -206,7 +220,7 @@ fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier, card: Boole
     }
   }
   else {
-    MarkdownBody(markdown, modifier)
+    androidx.compose.runtime.CompositionLocalProvider(LocalCodeSp provides codeSp(agentMessage = true)) { MarkdownBody(markdown, modifier) }
   }
 }
 
@@ -243,7 +257,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
         is MarkdownPart.Code -> CodeBlock(part)
         is MarkdownPart.Unreadable -> {
           // The text as it was written, before anything was read in it.
-          Text(markdown, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = ChatLook.CODE_SP.sp)
+          Text(markdown, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = LocalCodeSp.current.sp)
           Text(UNREADABLE_MARKDOWN, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
         }
       }
@@ -259,6 +273,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
  */
 @Composable
 internal fun CodeBlock(block: MarkdownPart.Code) {
+  val codeSize = LocalCodeSp.current
   val colors = JewelTheme.globalColors
   val shape = RoundedCornerShape(8.dp)
   val code = block.code
@@ -305,7 +320,7 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
       CopyButton({ block.code })
     }
     Text(
-      text, fontFamily = FontFamily.Monospace, fontSize = ChatLook.CODE_SP.sp, softWrap = false,
+      text, fontFamily = FontFamily.Monospace, fontSize = codeSize.sp, softWrap = false,
       onTextLayout = { if (sides.isNotEmpty()) layout = it },
       modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
         .drawBehind {

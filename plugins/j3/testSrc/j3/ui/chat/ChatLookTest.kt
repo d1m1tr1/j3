@@ -9,4 +9,10 @@ class ChatLookTest {
     assertEquals(520, bubbleMaxWidth(720))
     assertEquals(320, bubbleMaxWidth(400))
   }
+
+  @Test
+  fun `code is 13 sp in a message of the agent's own and 12 in a card, a plan and a page`() {
+    assertEquals(13, codeSp(agentMessage = true))
+    assertEquals(12, codeSp(agentMessage = false))
+  }
 }

@@ -13,6 +13,9 @@ data class Shade(val light: Int, val dark: Int) {
  * taken from the theme where it is used; these are the ones it does not have.
  */
 object J3Palette {
+  /** The ground behind inline code in an agent message. */
+  val inlineCode = Shade(0xEBECF0, 0x2B2D30)
+
   /** Added lines, and a thread that works. */
   val green = Shade(0x2E7D32, 0x7EC482)
 

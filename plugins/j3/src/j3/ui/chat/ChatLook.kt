@@ -26,3 +26,9 @@ object ChatLook {
 
 /** The widest the user's bubble is in a [column] of that width: 80 percent of it, and at most [ChatLook.BUBBLE_MAX]. */
 fun bubbleMaxWidth(column: Int): Int = minOf(ChatLook.BUBBLE_MAX, column * 80 / 100)
+
+/** The size of code in sp: [ChatLook.CODE_SP] in a message of the agent's own, the older 12 in a card, a plan and a page. */
+fun codeSp(agentMessage: Boolean): Int = if (agentMessage) ChatLook.CODE_SP else 12
+
+/** The size of the code blocks drawn inside, in sp. Only a message of the agent's own sets it to [ChatLook.CODE_SP]. */
+internal val LocalCodeSp = androidx.compose.runtime.compositionLocalOf { codeSp(agentMessage = false) }
