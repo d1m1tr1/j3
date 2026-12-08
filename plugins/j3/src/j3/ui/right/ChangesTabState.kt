@@ -347,7 +347,10 @@ fun filterChip(filter: TurnFilter): String = "Documents of turn ${filter.turn} Â
 /** What the cross of the chip is called. */
 const val FILTER_OFF = "Show all changes"
 
-/** The filter after a scope is chosen from outside, as the row of files changed does: none, so Review lists every file that the row counts. */
+/**
+ * The filter after the cross of the chip, or after a scope is picked from the chat: none.
+ * Then Review lists every file that the row of files changed counts.
+ */
 @Suppress("UNUSED_PARAMETER")
 fun filterAfterScopePicked(filter: TurnFilter?): TurnFilter? = null
 

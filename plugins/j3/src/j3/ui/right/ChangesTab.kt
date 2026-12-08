@@ -379,15 +379,9 @@ internal class ChangesTab(
     render(threadState.value, lastBusy)
   }
 
-  /** A scope was picked from the chat: the filter of documents goes, see [filterAfterScopePicked]. On the UI thread. */
-  fun scopePicked() {
-    filter = filterAfterScopePicked(filter)
-    render(threadState.value, lastBusy)
-  }
-
-  /** The cross of the chip: every change is listed again. On the UI thread. */
+  /** The cross of the chip, and a scope picked from the chat: every change is listed again. On the UI thread. */
   fun showAllChanges() {
-    filter = null
+    filter = filterAfterScopePicked(filter)
     render(threadState.value, lastBusy)
   }
 

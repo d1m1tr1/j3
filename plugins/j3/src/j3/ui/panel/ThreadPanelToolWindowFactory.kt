@@ -627,7 +627,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     manager.invokeLater {
       val window = manager.getToolWindow(J3Window.CHANGES.id) ?: return@invokeLater
       window.show {
-        com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java)?.scopePicked()
+        com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java)?.showAllChanges()
       }
     }
   }
