@@ -5,24 +5,10 @@ import j3.ui.Ink
 import j3.ui.J3Colors
 import j3.ui.J3Palette
 import j3.ui.diff.clipped
+import j3.ui.diff.graphemes
 import j3.ui.windows.J3Icons
 import java.awt.Dimension
 import java.awt.Graphics
-
-/** The parts of [text] that a reader sees as one character each: an emoji, or a letter with its accents, is one part. */
-private fun graphemes(text: String): List<String> {
-  val breaks = java.text.BreakIterator.getCharacterInstance()
-  breaks.setText(text)
-  val parts = mutableListOf<String>()
-  var start = breaks.first()
-  var end = breaks.next()
-  while (end != java.text.BreakIterator.DONE) {
-    parts += text.substring(start, end)
-    start = end
-    end = breaks.next()
-  }
-  return parts
-}
 
 /**
  * The branch line as it is drawn in [room], measured by [measure]. It is whole when it fits. Else the name of the

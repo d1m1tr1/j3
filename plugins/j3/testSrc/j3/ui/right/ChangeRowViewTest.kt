@@ -73,6 +73,13 @@ class ChangeRowViewTest {
   }
 
   @Test
+  fun `the platform paints the plain ground of the list under a selected row, so only the rounded ground of the row shows`() {
+    val list = JBList<ChangeRow>()
+    styleChangeList(list)
+    assertEquals(list.background, RenderingUtil.getSelectionBackground(list))
+  }
+
+  @Test
   fun `the pointer in the empty space under the last row hovers no row`() {
     val list: JList<ChangeRow> = listOf(file("a.kt"), file("b.kt"))
     list.setSize(300, 500)

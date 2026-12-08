@@ -84,6 +84,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
   }
   /** `Generate`: quiet text at the left of the row under the message. */
   private val generateButton = OutlineButton("Generate", small = true, bare = true).apply {
+    standsOn = J3Colors.window
     border = JBUI.Borders.empty(4, 0, 4, 8)
     bareInk = J3Colors.boxDim
     addActionListener { actions.generate() }
@@ -145,8 +146,8 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
 
   /** Whether Amend can be ticked now: not while the area is hidden or a commit runs. */
   private var amendAllowed = false
-  private val commitButton = OutlineButton(commitLabel(false)).apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(false) } }
-  private val pushButton = OutlineButton("Commit and Push…", inverse = true).apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(true) } }
+  private val commitButton = OutlineButton(commitLabel(false)).apply { standsOn = J3Colors.window; border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(false) } }
+  private val pushButton = OutlineButton("Commit and Push…", inverse = true).apply { standsOn = J3Colors.window; border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(true) } }
   private val note = plainText().apply { font = JBUI.Fonts.smallFont() }
   private val stop = ActionLink("Stop") { actions.stop() }.apply { font = JBUI.Fonts.smallFont(); toolTipText = "Stop the commit. Nothing is committed" }
 

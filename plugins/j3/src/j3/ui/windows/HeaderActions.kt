@@ -94,6 +94,21 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
     }
   }
 
+  /**
+   * The width of its words, the gap and the chevron, with the border, worked out at each call. It is never less,
+   * so a width kept from an earlier text cannot cut the chevron.
+   */
+  override fun getPreferredSize(): java.awt.Dimension {
+    val size = super.getPreferredSize()
+    val words = text.orEmpty()
+    val chevron = icon
+    var width = insets.left + insets.right + getFontMetrics(font).stringWidth(words)
+    if (chevron != null) width += chevron.iconWidth + if (words.isEmpty()) 0 else iconTextGap
+    return java.awt.Dimension(maxOf(size.width, width), size.height)
+  }
+
+  override fun getMinimumSize(): java.awt.Dimension = preferredSize
+
   override fun paintComponent(g: Graphics) {
     // No outline of its own: only the keyboard draws one, round the words it is on.
     if (isFocusOwner) {
@@ -127,6 +142,15 @@ internal class HeaderScopes(private val onPick: (Int) -> Unit, onOpen: (JCompone
     add(choice)
     tabs.isVisible = false
   }
+
+  /** The border and the parts on show side by side, worked out at each call: a width kept from an earlier look cannot cut the select. */
+  override fun getPreferredSize(): java.awt.Dimension {
+    val parts = components.filter { it.isVisible }.map { it.preferredSize }
+    val inset = insets
+    return java.awt.Dimension(inset.left + inset.right + parts.sumOf { it.width }, inset.top + inset.bottom + (parts.maxOfOrNull { it.height } ?: 0))
+  }
+
+  override fun getMinimumSize(): java.awt.Dimension = preferredSize
 
   /** Says the scopes: as tabs the [words] with the one at [picked], as a select the [label]. On the UI thread. */
   fun show(words: List<j3.ui.TabWord>, picked: Int, label: String, control: j3.ui.Control, tip: String) {

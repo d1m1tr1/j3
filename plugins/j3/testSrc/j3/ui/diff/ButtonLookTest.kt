@@ -66,6 +66,16 @@ class ButtonLookTest {
   }
 
   @Test
+  fun `words are cut between whole characters, never inside an emoji or between a letter and its accent`() {
+    val measure = { text: String -> text.length * 10 }
+    // The thumb with a skin tone is four UTF-16 units; 60 would end in the middle of it.
+    assertEquals("ab…", clipped("ab\uD83D\uDC4D\uD83C\uDFFDcd", 60, measure))
+    assertEquals("ab\uD83D\uDC4D\uD83C\uDFFD…", clipped("ab\uD83D\uDC4D\uD83C\uDFFDcd", 70, measure))
+    // An e and its accent are one character.
+    assertEquals("a…", clipped("ae\u0301fg", 30, measure))
+  }
+
+  @Test
   fun `the words of every button are readable in each of its states, in the dark and in the light`() {
     for (dark in listOf(true, false)) {
       val inks = buttonInks(dark)
@@ -121,6 +131,34 @@ class ButtonLookTest {
     for (dark in listOf(true, false)) {
       val cancel = buttonInks(dark).first { it.name == "Cancel in the box of a comment" }
       assertTrue(cancel.readable, cancel.line())
+    }
+  }
+
+  @Test
+  fun `a button stands on the ground its owner names, else on the first opaque ancestor`() {
+    val button = OutlineButton("Commit")
+    val box = javax.swing.JPanel().apply { isOpaque = false; add(button) }
+    javax.swing.JPanel().apply { isOpaque = true; background = java.awt.Color(0x123456); add(box) }
+    assertEquals(0x123456, button.ringGround().rgb and 0xFFFFFF, "no ground named: the first opaque ancestor")
+    button.standsOn = j3.ui.J3Colors.commentGround
+    assertEquals(j3.ui.J3Colors.commentGround.rgb, button.ringGround().rgb)
+  }
+
+  @Test
+  fun `the focus ring has 3 to 1 in the box of a commit and in the box of a comment, for each button in them`() {
+    val p = J3Palette
+    for (dark in listOf(false, true)) {
+      fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+      // The buttons of the commit box: Generate and Commit have no fill, Commit and Push has the text colour. The buttons of the comment box: Add to message has the accent.
+      val cases = listOf(
+        Triple("Generate", null, p.window), Triple("Commit", null, p.window), Triple("Commit and Push", of(p.text), p.window),
+        Triple("Add to message", of(p.accent), p.commentGround), Triple("Send now", null, p.commentGround), Triple("Cancel", null, p.commentGround),
+      )
+      for ((name, fill, box) in cases) {
+        val ring = focusRing(fill, of(box), dark)
+        assertTrue(j3.ui.contrast(ring, of(box)) >= 3.0, "dark=$dark $name: ring on box ${j3.ui.contrast(ring, of(box))}")
+        if (fill != null) assertTrue(j3.ui.contrast(ring, fill) >= 3.0, "dark=$dark $name: ring on fill ${j3.ui.contrast(ring, fill)}")
+      }
     }
   }
 }

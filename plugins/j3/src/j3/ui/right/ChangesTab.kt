@@ -17,6 +17,7 @@ import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.components.panels.VerticalLayout
+import com.intellij.ui.render.RenderingUtil
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.changes.ChangeKind
@@ -135,16 +136,21 @@ private val HOVERED_ROW = com.intellij.openapi.util.Key.create<Int>("j3.changes.
  */
 internal fun styleChangeList(list: JList<*>) {
   list.background = JBColor(J3Palette.panel.light, J3Palette.panel.dark)
-  // The row draws its own selection ground, rounded: the platform paints the plain one.
+  // The row draws its own selection ground, rounded. The platform fills a square one first, from this property, focused or not: make it the plain ground.
   list.selectionBackground = list.background
-  com.intellij.ui.render.RenderingUtil.setHoverPaintingDisabled(list, true)
+  val plain = list.background
+  com.intellij.ui.ClientProperty.put(list, RenderingUtil.CUSTOM_SELECTION_BACKGROUND, java.util.function.Supplier { plain })
+  RenderingUtil.setHoverPaintingDisabled(list, true)
 }
 
 /** The row under [point], or -1 when the point is in the empty space under the last row. */
 internal fun changeHoverIndex(list: JList<*>, point: java.awt.Point): Int =
   list.locationToIndex(point).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(point) == true } ?: -1
 
-/** The row under the pointer after the list moved: [mouse] is the pointer in the list, null when it is outside; [hit] gives the row at a point, or -1. */
+/**
+ * The row under the pointer after the list moved, or -1. [mouse] is the pointer in the list, and null when it is
+ * outside. [hit] gives the row at a point, or -1.
+ */
 internal fun changeHoverAfterMove(mouse: java.awt.Point?, hit: (java.awt.Point) -> Int): Int = mouse?.let(hit) ?: -1
 
 /** The row the pointer is on, or -1. */

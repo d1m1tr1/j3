@@ -24,8 +24,9 @@ private fun smooth(g: Graphics): Graphics2D = (g.create() as Graphics2D).apply {
 data class ButtonLook(val ground: Int?, val line: Int, val text: Int)
 
 /**
- * The look of an [OutlineButton]. A button that is disabled has no fill, also the [main] one and one that is [on],
- * a quiet outline, and words that are dimmer than those of an enabled button and still plainly readable on the panel.
+ * The look of an [OutlineButton]. A button that is disabled has no fill. This is also true of the [main] one and one
+ * that is [on]. It has a quiet outline. Its words are dimmer than those of an enabled button, and they are still
+ * plainly readable on the panel.
  */
 fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dark: Boolean): ButtonLook {
   fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
@@ -42,7 +43,7 @@ fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dar
 /**
  * The colour of the focus ring of a button, as `0xRRGGBB`, in the theme that is [dark] or light. The ring stands outside
  * the button, next to the [ground] behind it. [fill] is the fill of the button, null for none. The ring is the focus
- * colour, or the text colour when the focus colour has less than 3 to 1 on the ground or the fill.
+ * colour. When that has less than 3 to 1 on the ground or the fill, the ring is the text colour.
  */
 fun focusRing(fill: Int?, ground: Int, dark: Boolean): Int {
   fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
@@ -81,14 +82,31 @@ fun buttonInks(dark: Boolean): List<j3.ui.Ink> {
   )
 }
 
+/** The parts of [text] that a reader sees as one character each: an emoji, or a letter with its accents, is one part. */
+fun graphemes(text: String): List<String> {
+  val breaks = java.text.BreakIterator.getCharacterInstance()
+  breaks.setText(text)
+  val parts = mutableListOf<String>()
+  var start = breaks.first()
+  var end = breaks.next()
+  while (end != java.text.BreakIterator.DONE) {
+    parts += text.substring(start, end)
+    start = end
+    end = breaks.next()
+  }
+  return parts
+}
+
 /**
- * [text] as it is drawn in [room], measured by [measure]: whole when it fits, else as much of its start as fits
- * with `…` after it, the dots alone when no letter fits beside them, and nothing when not even they do.
+ * [text] as it is drawn in [room], measured by [measure]. It is whole when it fits. Else it is as much of its start as
+ * fits, cut between whole characters, with `…` after it. It is the dots alone when no letter fits beside them, and
+ * nothing when not even they do.
  */
 fun clipped(text: String, room: Int, measure: (String) -> Int): String {
   if (text.isEmpty() || measure(text) <= room) return text
-  for (kept in text.length - 1 downTo 1) {
-    val cut = text.substring(0, kept).trimEnd() + "…"
+  val parts = graphemes(text)
+  for (kept in parts.size - 1 downTo 1) {
+    val cut = parts.take(kept).joinToString("").trimEnd() + "…"
     if (measure(cut) <= room) return cut
   }
   return if (measure("…") <= room) "…" else ""
@@ -115,6 +133,16 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       field = value
       repaint()
     }
+
+  /**
+   * The ground the button stands on, when its owner paints one that is not opaque: the box of a commit or a comment.
+   * The ring is chosen against it. Null: the ground of the first opaque ancestor.
+   */
+  var standsOn: java.awt.Color? = null
+
+  /** The ground behind the button, which the ring has to show on: [standsOn], else the first opaque ancestor, else the panel. */
+  internal fun ringGround(): java.awt.Color =
+    standsOn ?: generateSequence<java.awt.Component>(this) { it.parent }.firstOrNull { it !== this && it.isOpaque }?.background ?: J3Colors.panel
 
   /** For the states sheet: the pointer and the keyboard as the button is drawn with, whatever they do. Null in every window. */
   var shown: j3.ui.Shown? = null
@@ -173,7 +201,7 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       }
       if (focused && off == null) {
         // The ring is the outermost line. One pixel of the ground behind stays between it and the button, which is drawn smaller.
-        val behind = generateSequence<java.awt.Component>(this) { it.parent }.firstOrNull { it !== this && it.isOpaque }?.background ?: J3Colors.panel
+        val behind = ringGround()
         val fill = ground?.let { it.rgb and 0xFFFFFF }
         g2.color = java.awt.Color(focusRing(fill, behind.rgb and 0xFFFFFF, dark))
         g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)

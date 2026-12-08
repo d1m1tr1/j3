@@ -212,12 +212,13 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     background = J3Colors.window
     border = JBUI.Borders.empty(6, 8)
   }
-  private val addButton = OutlineButton("Add to message", main = true).apply { toolTipText = "Attach to the next message"; addActionListener { addComment(sendNow = false) } }
-  private val sendNowButton = OutlineButton("Send now").apply { toolTipText = "Send this comment to the agent now"; addActionListener { addComment(sendNow = true) } }
-  private val cancelButton = OutlineButton("Cancel", bare = true).apply { bareInk = J3Colors.boxDim; toolTipText = "Cancel"; addActionListener { closeComment() } }
+  private val addButton = OutlineButton("Add to message", main = true).apply { standsOn = J3Colors.commentGround; toolTipText = "Attach to the next message"; addActionListener { addComment(sendNow = false) } }
+  private val sendNowButton = OutlineButton("Send now").apply { standsOn = J3Colors.commentGround; toolTipText = "Send this comment to the agent now"; addActionListener { addComment(sendNow = true) } }
+  private val cancelButton = OutlineButton("Cancel", bare = true).apply { standsOn = J3Colors.commentGround; bareInk = J3Colors.boxDim; toolTipText = "Cancel"; addActionListener { closeComment() } }
 
   /** `Cancel` as an ✕ in the corner of the box, for a box with no room for the word ([commentRow]). */
   private val cancelCorner = OutlineButton("✕", bare = true).apply {
+    standsOn = J3Colors.commentGround
     compact = true
     toolTipText = "Cancel"
     isVisible = false
