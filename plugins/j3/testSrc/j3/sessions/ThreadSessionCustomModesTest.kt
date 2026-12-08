@@ -123,6 +123,41 @@ class ThreadSessionCustomModesTest {
   }
 
   @Test
+  fun `a session of an agent that learns its modes does not offer Plan, even when the agent lists a plan mode`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "plan"), "default")
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      val menu = j3.ui.chat.permissionEntries(f.shown(), f.session.reportedModes.value, PermissionMode.SUPERVISED)
+      assertFalse(menu.entries.any { it.mode == PermissionMode.PLAN })
+      assertFalse(j3.ui.chat.planAvailable(menu, PermissionMode.SUPERVISED))
+      f.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+    }
+  }
+
+  @Test
+  fun `an agent with static modes that include Plan has Plan in the menu, which records the mode before Plan and restores it`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "acceptEdits", "plan"), "default")
+      val definition = AgentDefinition(
+        "static:x", "X", modeIds = mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits", PermissionMode.PLAN to "plan"),
+      ) { agent }
+      val f = fixture(background, definition)
+      f.session.send("hello")
+      fun menu() = j3.ui.chat.permissionEntries(f.shown(), f.session.reportedModes.value, f.store.get(f.id)!!.permissionMode)
+      assertTrue(menu().entries.any { it.mode == PermissionMode.PLAN })
+      f.session.selectPermissionMode(PermissionMode.AUTO_ACCEPT_EDITS)
+      f.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.PLAN, f.store.get(f.id)!!.permissionMode)
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.store.get(f.id)!!.modeBeforePlan)
+      val offered = menu().entries.mapNotNull { it.mode }
+      f.session.selectPermissionMode(j3.ui.chat.modeAfterToggle(PermissionMode.PLAN, f.store.get(f.id)!!.modeBeforePlan, offered))
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.store.get(f.id)!!.permissionMode)
+    }
+  }
+
+  @Test
   fun `an agent that reports only a mode without asking is never shown as Supervised`() = withTempHome {
     agentTest { background ->
       val agent = ModeAgent(listOf("full"), "full", names = mapOf("full" to "Full Auto"))

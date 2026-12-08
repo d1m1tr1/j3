@@ -661,7 +661,7 @@ fun Composer(
   Column(
     Modifier.fillMaxWidth()
       // A soft shadow of 1 dp, in the light theme only.
-      .then(if (JewelTheme.isDark) Modifier else Modifier.shadow(1.dp, boxShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.12f)))
+      .then(if (JewelTheme.isDark) Modifier else Modifier.shadow(1.dp, boxShape, clip = false, ambientColor = j3.ui.shadeColor(j3.ui.J3Palette.boxShadow).copy(alpha = 0.12f), spotColor = j3.ui.shadeColor(j3.ui.J3Palette.boxShadow).copy(alpha = 0.12f)))
       .background(j3.ui.themeColor(j3.ui.ThemeKeys.WINDOW, j3.ui.J3Palette.window), boxShape).border(1.dp, j3.ui.shadeColor(boxOutline(boxFocused)), boxShape)
       .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
       .padding(start = boxLook.start.dp, top = boxLook.top.dp, end = boxLook.end.dp, bottom = boxLook.bottom.dp),
@@ -919,7 +919,7 @@ fun Composer(
 private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: Boolean = false) {
   val colors = JewelTheme.globalColors
   val amber = j3.ui.shadeColor(j3.ui.J3Palette.amber)
-  val entries = permissionEntries(state.shownModes)
+  val entries = state.shownModes
   val label = modeButtonLabel(entries, state.permissionMode)
   var open by remember { mutableStateOf(false) }
   var closedAt by remember { mutableStateOf(0L) }

@@ -44,13 +44,36 @@ class ComposerBarTest {
   }
 
   @Test
-  fun `the mode menu lists Plan with the other modes when the agent offers it, and marks the mode in force`() {
-    assertEquals(all, permissionEntries(all))
-    assertEquals(0, permissionEntries(all.copy(selected = 0)).selected)
-    assertEquals(PermissionMode.PLAN, permissionEntries(all).entries.first().mode)
-    val without = modes(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS)
-    assertEquals(false, permissionEntries(without).entries.any { it.mode == PermissionMode.PLAN })
-    assertEquals(modes(null, PermissionMode.SUPERVISED, selected = 0), permissionEntries(modes(null, PermissionMode.SUPERVISED, selected = 0)))
+  fun `the menu has Plan for an agent with static modes that include it, and not for one without`() {
+    val withPlan = j3.agents.AgentDefinition("a", "A", modeIds = mapOf(PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "default")) { error("not connected") }
+    val shown = j3.sessions.shownModes(withPlan, emptyList(), null, PermissionMode.SUPERVISED)
+    val entries = permissionEntries(shown, null, PermissionMode.SUPERVISED)
+    assertEquals(true, entries.entries.any { it.mode == PermissionMode.PLAN })
+    assertEquals(true, planAvailable(entries, PermissionMode.SUPERVISED))
+    val without = j3.agents.AgentDefinition("b", "B", modeIds = mapOf(PermissionMode.SUPERVISED to "default")) { error("not connected") }
+    val none = permissionEntries(j3.sessions.shownModes(without, emptyList(), null, PermissionMode.SUPERVISED), null, PermissionMode.SUPERVISED)
+    assertEquals(false, none.entries.any { it.mode == PermissionMode.PLAN })
+    assertEquals(false, shiftTabToggles(menuOpen = false, planAvailable = planAvailable(none, PermissionMode.SUPERVISED)))
+  }
+
+  @Test
+  fun `an agent that learns its modes has no Plan before its session reports one, and Plan first after`() {
+    val learning = j3.agents.AgentDefinition("c", "C", learnsModes = true) { error("not connected") }
+    val before = permissionEntries(j3.sessions.shownModes(learning, emptyList(), null, PermissionMode.SUPERVISED), null, PermissionMode.SUPERVISED)
+    assertEquals(false, before.entries.any { it.mode == PermissionMode.PLAN })
+    assertEquals(false, planAvailable(before, PermissionMode.SUPERVISED))
+    val reported = j3.sessions.ReportedModes(mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.PLAN to "plan"), mapOf("default" to "Default", "plan" to "Plan"), "default")
+    val shown = j3.sessions.shownModes(learning, emptyList(), reported, PermissionMode.SUPERVISED)
+    assertEquals(false, shown.entries.any { it.mode == PermissionMode.PLAN })
+    val after = permissionEntries(shown, reported, PermissionMode.SUPERVISED)
+    assertEquals(PermissionMode.PLAN, after.entries.first().mode)
+    assertEquals(PermissionMode.SUPERVISED, after.entries[after.selected].mode)
+    assertEquals(true, shiftTabToggles(menuOpen = false, planAvailable = planAvailable(after, PermissionMode.SUPERVISED)))
+    // In plan mode the line that says where the agent is gives way to Plan, which is then the mode in force.
+    val inPlan = j3.sessions.ReportedModes(reported.ids, reported.names, "plan")
+    val planShown = permissionEntries(j3.sessions.shownModes(learning, emptyList(), inPlan, PermissionMode.PLAN), inPlan, PermissionMode.PLAN)
+    assertEquals(PermissionMode.PLAN, planShown.entries[planShown.selected].mode)
+    assertEquals(false, planShown.entries.any { it.mode == null && it.label != "Auto" })
   }
 
   @Test

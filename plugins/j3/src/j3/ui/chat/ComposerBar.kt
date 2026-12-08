@@ -5,10 +5,12 @@ import j3.permissions.PermissionMode
 import j3.permissions.description
 import j3.permissions.label
 import j3.permissions.warning
+import j3.sessions.ModeEntry
+import j3.sessions.ReportedModes
 import j3.sessions.ShownModes
 
 /**
- * Whether Plan can be pressed, from the menu or with Shift+Tab: the agent offers it, or the thread is in plan mode
+ * Whether Plan can be pressed, from the menu or with Shift+Tab. The agent offers it, or the thread is in plan mode
  * already and so can leave it. Plan is the permission mode [PermissionMode.PLAN], not a setting of its own.
  */
 fun planAvailable(modes: ShownModes, current: PermissionMode): Boolean =
@@ -28,8 +30,20 @@ fun modeAfterToggle(current: PermissionMode, beforePlan: PermissionMode?, offere
 /** Whether Shift+Tab in the box toggles Plan: Plan is [planAvailable], and no menu is open, where Tab picks. */
 fun shiftTabToggles(menuOpen: Boolean, planAvailable: Boolean): Boolean = !menuOpen && planAvailable
 
-/** The modes of the mode menu: all that the agent offers, Plan among them. In plan mode Plan is the one that is marked. */
-fun permissionEntries(modes: ShownModes): ShownModes = modes
+/**
+ * The modes of the mode menu: [modes] with Plan in it. An agent that [reported] a plan mode of its own in its
+ * session has Plan, though [shownModes] leaves Plan out for it. Plan then comes first, in the place of the line that
+ * only says where the agent is when the thread [current]ly plans. Before the session says so, Plan is not added.
+ */
+fun permissionEntries(modes: ShownModes, reported: ReportedModes?, current: PermissionMode): ShownModes {
+  if (reported == null || PermissionMode.PLAN !in reported.ids || modes.entries.any { it.mode == PermissionMode.PLAN }) return modes
+  val plan = ModeEntry(PermissionMode.PLAN.label, PermissionMode.PLAN)
+  val lead = modes.entries.firstOrNull()?.takeIf { it.mode == null }
+  if (lead == null) return ShownModes(listOf(plan) + modes.entries, if (current == PermissionMode.PLAN) 0 else modes.selected + 1)
+  // The line that says where the agent is stays unless it is in Plan: then Plan is the mode in force.
+  if (current == PermissionMode.PLAN && modes.selected == 0) return ShownModes(listOf(plan) + modes.entries.drop(1), 0)
+  return ShownModes(listOf(lead, plan) + modes.entries.drop(1), modes.selected.let { if (it == 0) 0 else it + 1 })
+}
 
 /** The label of the mode button: `Plan` in plan mode, else the label of the mode in force in [modes]. */
 fun modeButtonLabel(modes: ShownModes, current: PermissionMode): String =
@@ -50,7 +64,7 @@ fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands
   if (question) return "Answer above, or type a message to queue"
   // Lines of a file go with the message: the box says what to do with them. While a turn runs, what a message does comes first.
   if (selection && !running) return SELECTION_PLACEHOLDER
-  // While a turn runs, the hint is all the box says: what a message does, and the key for Steer where there is a Steer.
+  // While a turn runs, the box says only what a message does.
   if (running) return if (canSteer) composerHint(running = true) else QUEUE_HINT
   return "${composerHint(running = false)} @ files" + (if (skills) ", $ skills" else "") + if (commands) ", / commands" else ""
 }

@@ -94,6 +94,9 @@ object J3Palette {
   /** A stronger outline: of a button that is not the main one, and of a row drawn in dashes. */
   val strongLine = Shade(0xB4B8BF, 0x4E5157)
 
+  /** The colour of the composer's soft shadow in the light theme, drawn at a low alpha. */
+  val boxShadow = Shade(0x000000, 0x000000)
+
   /** The main button: its ground, and its text. */
   val accent = Shade(0x3574F0, 0x3574F0)
   val onAccent = Shade(0xFFFFFF, 0xFFFFFF)
