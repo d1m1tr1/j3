@@ -196,4 +196,10 @@ class J3ActionsTest {
     assertEquals(listOf(null, null, false), listMenu(grouped = false).map { it.checked })
     assertEquals(listOf(null, null, true), listMenu(grouped = true).map { it.checked })
   }
+
+  @Test
+  fun `the Group and sort button says in its name that a filter is on`() {
+    assertEquals("Group and sort", groupAndSortName(filtering = false))
+    assertEquals("Group and sort, filter on", groupAndSortName(filtering = true))
+  }
 }

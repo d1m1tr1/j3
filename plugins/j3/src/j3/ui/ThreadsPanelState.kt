@@ -325,13 +325,19 @@ fun isDraft(thread: J3Thread): Boolean =
   // A conversation that was cut back has no session until its next message.
   !thread.handoffDue
 
-/** One entry of the menu of the list's "Group and sort" button: its [text], and for an entry that is on or off whether it is [checked]. */
+/** One entry of the menu of the list's "Group and sort" button. It has its [text]. [checked] is null, or says whether an entry that is on or off is on. */
 data class MenuEntry(val text: String, val checked: Boolean? = null)
 
-/** The entries of the menu of the "Group and sort" button, top to bottom. `Group by project` is checked when the list is [grouped]. */
+/** The entries of the menu of the "Group and sort" button, top to bottom. `Group by project` is checked while the list is [grouped]. */
 fun listMenu(grouped: Boolean): List<MenuEntry> = listOf(MenuEntry("Filter…"), MenuEntry("Locate open thread"), MenuEntry("Group by project", grouped))
 
-/** One press of Locate Open Thread: the thread whose row is asked for. [number] tells two presses for one thread apart. */
+/**
+ * The tooltip and the accessible name of the "Group and sort" button. While a filter by label or `Unread only` is on
+ * ([filtering]) they say so, and the button shows a dot.
+ */
+fun groupAndSortName(filtering: Boolean): String = if (filtering) "Group and sort, filter on" else "Group and sort"
+
+/** One press of Locate Open Thread. It names the thread whose row is asked for. [number] tells two presses for one thread apart. */
 data class LocateRequest(val threadId: String, val number: Long)
 
 /** The request that is open after the request [done] ended. A request made since stays. */
@@ -680,8 +686,8 @@ fun rowState(row: ThreadRow): RowState? {
 fun rowThirdLine(row: ThreadRow): String = row.waiting.ifEmpty { row.subtitle }
 
 /**
- * The words of the tooltip of [row] that its marks and its third line cannot show. They are the subtitle when
- * [ThreadRow.waiting] took its place, the agent in full, the checks, and the talk with the thread it was with.
+ * The words of the tooltip of [row] that its marks and its third line cannot show. These are four things. First, the
+ * subtitle, when [ThreadRow.waiting] took its place. Then the agent in full, the checks, and the talk with the thread it was with.
  */
 fun rowTipWords(row: ThreadRow): List<String> =
   listOfNotNull(row.subtitle.takeIf { row.waiting.isNotEmpty() && it.isNotEmpty() }) +

@@ -91,7 +91,10 @@ class ThreadsPanelActions(
   val closeArchived: () -> Unit = {},
   /** `Restore` of a row of the archived list: the thread is back in the list, as Settled. */
   val restore: (threadId: String) -> Unit = {},
-  /** The button "Group and sort" asks for its menu: the panel that holds it, and the button's bounds in pixels of the Compose root at the density. */
+  /**
+   * The button "Group and sort" asks for its menu. It gives the panel that holds the button, and the button's bounds.
+   * The bounds are in pixels of the Compose root, at the density.
+   */
   val listMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) -> Unit = { _, _, _ -> },
 )
 
@@ -155,7 +158,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   Column(Modifier.fillMaxSize()) {
     if (archived != null) ArchivedPanel(archived, actions, Modifier.weight(1f))
     else {
-      FilterField(query, actions.listMenu, Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp))
+      FilterField(query, actions.listMenu, state.filtered, Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp))
       if (state.groups.isEmpty() && state.filtered) {
         // The filter by label or unread leaves nothing: said, and the filter's button is where it is taken off.
         Text("No thread passes the filter.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
@@ -252,12 +255,12 @@ private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onC
 }
 
 /**
- * The top of the list, as the boards draw it: the search glyph, `Filter threads` while the field is empty, 14 sp, with
- * no outline, and at its right the icon button "Group and sort" ([GROUP_AND_SORT]), which asks for the menu of [listMenu].
- * The field takes the width that the button leaves.
+ * The top of the list, as the boards draw it. It has the search glyph, and `Filter threads` while the field is empty, in 14 sp
+ * with no outline. At its right is the icon button "Group and sort", which asks for the menu of [listMenu].
+ * The button has a dot while a filter is [filtering]. The field takes the width that the button leaves.
  */
 @Composable
-private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, openMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) -> Unit, modifier: Modifier = Modifier) {
+private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, openMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) -> Unit, filtering: Boolean, modifier: Modifier = Modifier) {
   val dim = JewelTheme.globalColors.text.info
   val source = remember { MutableInteractionSource() }
   val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -286,18 +289,17 @@ private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldS
       }
     }
     // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
-    j3.ui.chat.IconBox(GROUP_AND_SORT, onClick = { openMenu(host(), bounds, density) }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = 28.dp) { ink ->
+    val dot = JewelTheme.globalColors.outlines.focused
+    j3.ui.chat.IconBox(groupAndSortName(filtering), onClick = { openMenu(host(), bounds, density) }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = 28.dp) { ink ->
       val w = size.width
       val stroke = w * 1.7f / 24f
       for ((y, from, to) in listOf(Triple(6f, 4f, 20f), Triple(12f, 7f, 17f), Triple(18f, 10f, 14f))) {
         drawLine(ink, Offset(w * from / 24f, w * y / 24f), Offset(w * to / 24f, w * y / 24f), strokeWidth = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
       }
+      if (filtering) drawCircle(dot, radius = w * 3.2f / 24f, center = Offset(w * 20.5f / 24f, w * 2.5f / 24f))
     }
   }
 }
-
-/** The tooltip and the accessible name of the button at the right of the filter field. */
-internal const val GROUP_AND_SORT = "Group and sort"
 
 /** The size of the words in the filter field. */
 private val FIELD = 14.sp

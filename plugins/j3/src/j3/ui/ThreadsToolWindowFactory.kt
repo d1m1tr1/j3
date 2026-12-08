@@ -69,7 +69,7 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
         override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
       },
     ))
-    // Filter, Locate open thread and Group by project are in the menu of the list's "Group and sort" button.
+    hideTitleRow(toolWindow)
     // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
     toolWindow.addJ3ComposeTab("") {
       val state by controller.state.collectAsState()
@@ -82,6 +82,16 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived)
     }
   }
+}
+
+/**
+ * Hides the title row of [toolWindow]. Its actions stay in reach: New Thread is in the top bar, the window's own
+ * items are in the menu of its stripe button and in the menu of the "Group and sort" button ([showListMenu]), and a click on the stripe
+ * button hides the window. Call it after the title actions are set, which makes the decorator. Without a decorator, as in a test, it does nothing.
+ */
+private fun hideTitleRow(toolWindow: ToolWindow) {
+  val decorator = try { (toolWindow as? com.intellij.openapi.wm.ex.ToolWindowEx)?.decorator } catch (_: NullPointerException) { null }
+  decorator?.setHeaderVisible(false)
 }
 
 /** One entry for each project of the switcher: picking it shows only that project's threads. For the top bar and for the list's header. */
@@ -257,20 +267,34 @@ internal class ThreadsController(private val project: Project, private val scope
         else -> { { groupByProject(!byProject.value) } }
       }
       val enabled = entry.text != "Locate open thread" || visibleId() != null
+      val picture: javax.swing.Icon = when (entry.text) {
+        "Filter…" -> j3.ui.windows.J3Icons.Filter
+        "Locate open thread" -> j3.ui.windows.J3Icons.Locate
+        else -> MenuIcons.of("stack")
+      }
       group.add(
-        if (entry.checked == null) object : DumbAwareAction(entry.text) {
+        if (entry.checked == null) object : DumbAwareAction(entry.text), RowIcon {
+          override val rowIcon: javax.swing.Icon = picture
           override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
           override fun update(e: AnActionEvent) { e.presentation.isEnabled = enabled }
           override fun actionPerformed(e: AnActionEvent) = choose()
         }
-        else object : com.intellij.openapi.project.DumbAwareToggleAction(entry.text) {
+        else object : com.intellij.openapi.project.DumbAwareToggleAction(entry.text), RowIcon {
+          override val rowIcon: javax.swing.Icon = picture
           override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
           override fun isSelected(e: AnActionEvent) = entry.checked
           override fun setSelected(e: AnActionEvent, state: Boolean) = choose()
         },
       )
     }
-    selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(host), showDisabled = true).show(at)
+    // The title row is hidden ([hideTitleRow]): what its menu held and the stripe button's menu lacks stays here.
+    val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+    val window = listOfNotNull(manager.getAction("TW.ViewModeGroup"), manager.getAction("ResizeToolWindowGroup"))
+    if (window.isNotEmpty()) {
+      group.addSeparator()
+      group.addAll(window)
+    }
+    selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(host), showDisabled = true, icons = true).show(at)
   }
 
   /** The thread whose row the list is asked to show; null when it has shown it. */
