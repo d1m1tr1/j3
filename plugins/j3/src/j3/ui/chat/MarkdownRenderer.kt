@@ -91,10 +91,32 @@ private val CHEVRON_DOWN = listOf("M4 6l4 4 4-4")
 /** The ground of a ticked task box, the accent of the boards. */
 private val TICKED = Color(0xFF3574F0)
 
+/** Whether the text drawn is in a list item of a renderer with full rows. */
+private val LocalInListItem = androidx.compose.runtime.compositionLocalOf { false }
+
+/** Line height with the half-leading kept above and under a line: the platform's default trims it from the ends of a block. */
+internal val FULL_LEADING = androidx.compose.ui.text.style.LineHeightStyle(
+  androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
+)
+
+/** [styling] with the half-leading kept: see [FULL_LEADING]. */
+@OptIn(ExperimentalJewelApi::class)
+private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling.Paragraph {
+  val old = styling.inlinesStyling
+  return MarkdownStyling.Paragraph(
+    org.jetbrains.jewel.markdown.rendering.InlinesStyling(
+      old.textStyle.copy(lineHeightStyle = FULL_LEADING), old.inlineCode, old.link, old.linkDisabled, old.linkFocused, old.linkHovered, old.linkPressed,
+      old.linkVisited, old.emphasis, old.strongEmphasis, old.inlineHtml,
+    ),
+  )
+}
+
 /**
  * The renderer of Markdown in j3, in a message, a card, a plan and a page: the platform's, with a link icon on a
  * heading, real boxes in a task list, j3's own code block wherever a fenced block stands, and a frame round `<kbd>`.
- * With [codeGround], inline code of a paragraph has a rounded ground: 4 round and 3 wider than its letters.
+ * With [codeGround], inline code of a paragraph has a rounded ground: 4 round and 3 wider than its letters. With
+ * [fullRows], the text of a list item keeps the half-leading above and under its lines, so rows of a list stand one
+ * line height and the styled gap apart, as on the board. The platform trims that leading from a block of text.
  */
 @OptIn(ExperimentalJewelApi::class)
 internal open class J3BlockRenderer(
@@ -102,14 +124,21 @@ internal open class J3BlockRenderer(
   rendererExtensions: List<MarkdownRendererExtension>,
   inlineRenderer: InlineMarkdownRenderer = InlineMarkdownRenderer.create(rendererExtensions),
   private val codeGround: Color? = null,
+  private val fullRows: Boolean = false,
 ) : DefaultMarkdownBlockRenderer(rootStyling, rendererExtensions, inlineRenderer) {
+
+  @Composable
+  override fun RenderListItem(block: MarkdownBlock.ListItem, enabled: Boolean, onUrlClick: (String) -> Unit, modifier: Modifier) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalInListItem provides fullRows) { super.RenderListItem(block, enabled, onUrlClick, modifier) }
+  }
 
   @Composable
   override fun RenderParagraph(block: MarkdownBlock.Paragraph, styling: MarkdownStyling.Paragraph, enabled: Boolean, onUrlClick: (String) -> Unit, modifier: Modifier) {
     var layout by remember(block) { mutableStateOf<TextLayoutResult?>(null) }
     val frame = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
+    val inItem = LocalInListItem.current
     RenderParagraph(
-      block = block, styling = styling, enabled = enabled, onUrlClick = onUrlClick, onTextLayout = { layout = it },
+      block = block, styling = if (inItem) remember(styling) { withFullLeading(styling) } else styling, enabled = enabled, onUrlClick = onUrlClick, onTextLayout = { layout = it },
       modifier = modifier.drawBehind {
         val drawn = layout ?: return@drawBehind
         val text = drawn.layoutInput.text
@@ -167,7 +196,7 @@ internal open class J3BlockRenderer(
       for ((index, item) in block.children.withIndex()) {
         val task = tasks[index]
         Row {
-          if (task != null) TaskBox(task.done) else Text(
+          if (task != null) TaskBox(task.done, if (fullRows) 5.dp else 2.dp) else Text(
             styling.bullet.toString(), style = styling.bulletStyle, modifier = Modifier.widthIn(min = styling.markerMinWidth),
           )
           Spacer(Modifier.width(if (task != null) 6.dp else styling.bulletContentGap))
@@ -190,7 +219,7 @@ internal open class J3BlockRenderer(
           Text("${block.startFrom + index}${block.delimiter}", style = styling.numberStyle, modifier = Modifier.widthIn(min = styling.numberMinWidth))
           Spacer(Modifier.width(styling.numberContentGap))
           if (task != null) {
-            TaskBox(task.done)
+            TaskBox(task.done, if (fullRows) 5.dp else 2.dp)
             Spacer(Modifier.width(6.dp))
           }
           RenderListItem(task?.item ?: item, enabled, onUrlClick, Modifier)
@@ -206,18 +235,18 @@ internal open class J3BlockRenderer(
   }
 
   override fun createCopy(rootStyling: MarkdownStyling?, rendererExtensions: List<MarkdownRendererExtension>?, inlineRenderer: InlineMarkdownRenderer?): MarkdownBlockRenderer =
-    J3BlockRenderer(rootStyling ?: this.rootStyling, rendererExtensions ?: this.rendererExtensions, inlineRenderer ?: this.inlineRenderer, codeGround)
+    J3BlockRenderer(rootStyling ?: this.rootStyling, rendererExtensions ?: this.rendererExtensions, inlineRenderer ?: this.inlineRenderer, codeGround, fullRows)
 
   override operator fun plus(extension: MarkdownRendererExtension): MarkdownBlockRenderer =
-    J3BlockRenderer(rootStyling, rendererExtensions + extension, inlineRenderer, codeGround)
+    J3BlockRenderer(rootStyling, rendererExtensions + extension, inlineRenderer, codeGround, fullRows)
 }
 
 /** A read-only task box, 14 px, as board `Markdown` draws it: ticked, it is the accent with a white tick. */
 @Composable
-internal fun TaskBox(done: Boolean) {
+internal fun TaskBox(done: Boolean, top: androidx.compose.ui.unit.Dp = 2.dp) {
   val shape = RoundedCornerShape(3.dp)
   Box(
-    Modifier.padding(top = 2.dp).size(14.dp).background(if (done) TICKED else Color.Transparent, shape)
+    Modifier.padding(top = top).size(14.dp).background(if (done) TICKED else Color.Transparent, shape)
       .border(1.dp, if (done) TICKED else j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape),
   ) {
     if (done) LineIcon(listOf("M4 7.3l2 2 4.2-4.4"), Color.White, size = 14f)

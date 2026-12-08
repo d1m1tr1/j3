@@ -156,18 +156,18 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
       },
       // Rows of a list in a message stand 6 apart; a card keeps the platform's spacing.
       list = if (inCard) MarkdownStyling.List.create(base) else MarkdownStyling.List(
-        MarkdownStyling.List.Ordered.create(numberStyle = body, itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
-        MarkdownStyling.List.Unordered.create(bulletStyle = body.copy(fontWeight = FontWeight.Black), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
+        MarkdownStyling.List.Ordered.create(numberStyle = body.copy(lineHeightStyle = FULL_LEADING), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
+        MarkdownStyling.List.Unordered.create(bulletStyle = body.copy(fontWeight = FontWeight.Black, lineHeightStyle = FULL_LEADING), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
       ),
     )
   }
-  fun renderer(styling: MarkdownStyling, codeGround: Color? = null): MarkdownBlockRenderer {
+  fun renderer(styling: MarkdownStyling, codeGround: Color? = null, fullRows: Boolean = false): MarkdownBlockRenderer {
     val extensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))
-    return J3BlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), codeGround)
+    return J3BlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), codeGround, fullRows)
   }
   val styling = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = false) }
   val processor = remember { chatMarkdownProcessor() }
-  val renderer = remember(styling) { renderer(styling, ground) }
+  val renderer = remember(styling) { renderer(styling, ground, fullRows = true) }
   // The same for a card, but for its headings: see [headingLook].
   val card = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = true).let { CardMarkdown(it, renderer(it)) } }
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card) {
