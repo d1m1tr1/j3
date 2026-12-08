@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.border
@@ -48,7 +49,6 @@ import org.jetbrains.jewel.foundation.theme.JewelTheme
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -370,9 +370,8 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: 
 const val REVIEWS_ABOVE = "Reviews the thread above"
 
 /**
- * A row with something to say under the pointer says it over the whole row: why a settled thread keeps its worktree,
- * and the marks as words. The row keeps its place in either case: a tip that comes or goes does not take a press of
- * the pointer away.
+ * The tooltip of a row says why a settled thread keeps its worktree, and the marks of the row as words.
+ * The row keeps its place with or without a tip. A tip that comes or goes does not take a press away.
  */
 @Composable
 private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
@@ -390,7 +389,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
   val shape = RoundedCornerShape(9.dp)
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
-  val focused by source.collectIsFocusedAsState()
+  var focusWithin by remember { mutableStateOf(false) }
   val line = themeColor(ThemeKeys.LINE, J3Palette.line)
   // The thread in front has the ground of what is picked and a thin outline; the row under the pointer a fainter ground.
   val fill = when {
@@ -399,7 +398,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
     else -> Color.Transparent
   }
   val oneLine = row.kind == RowKind.SETTLED
-  val controls = rowControls(row.kind, hovered, row.selected)
+  val controls = rowControls(row.kind, hovered, row.selected, focusWithin)
   // Three lines that read as one block: the project and the time, the title alone, then the branch and the state word.
   // The colour label: a thin bar at the row's left edge, in the padding beside the words.
   val bar = labelColour(row.label, JewelTheme.isDark)
@@ -411,6 +410,8 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         val inset = (if (oneLine) 4.dp else 6.dp).toPx()
         drawRoundRect(bar, topLeft = Offset(2.dp.toPx(), inset), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height - 2 * inset), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
       })
+      // Before the clickable: the row has the focus when it or a button in it has.
+      .onFocusChanged { focusWithin = it.hasFocus }
       .clickable(interactionSource = source, indication = null) { actions.open(row.threadId) }.padding(horizontal = 10.dp, vertical = if (oneLine) 5.dp else 8.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
@@ -423,7 +424,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         Text(row.projectLabel, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (row.pinMark) Canvas(Modifier.size(10.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
       }
-      if (settleShown(row.kind, hovered, row.selected, focused)) {
+      if (settleShown(row.kind, hovered, row.selected, focusWithin)) {
         // Hidden until the pointer or the focus is on the row, and then in place of the time.
         org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Mark as dealt with; moves to Settled") }) {
           Text(
@@ -457,29 +458,28 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         }
       }
     }
-    // What a thread that works runs or waits for, on a line of its own: the branch keeps its line under it.
-    if (!oneLine && row.waiting.isNotEmpty()) Text(row.waiting, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The words give way to what is at the right: they are cut, and the state word and the menu stay.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (row.worktree) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
-        if (row.subtitle.isNotEmpty()) Text(row.subtitle, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (row.worktree && row.waiting.isEmpty()) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
+        // What a thread that works runs or waits for takes the place of the subtitle, which the tooltip then says.
+        rowThirdLine(row).takeIf { it.isNotEmpty() }?.let { Text(it, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
       }
       rowState(row)?.let { state ->
         when (state.tone) {
           StateTone.LINES -> row.lines?.let { lines ->
             val (added, removed) = linesText(lines)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(added, color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-              Text(removed, color = statusColor(ThreadStatus.FAILED), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+              Text(added, color = shadeColor(J3Palette.stateGreen), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+              Text(removed, color = shadeColor(J3Palette.stateRed), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
             }
           }
           else -> Text(
             state.text, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false,
             color = when (state.tone) {
-              StateTone.AMBER -> shadeColor(J3Palette.amber)
-              StateTone.RED -> shadeColor(J3Palette.red)
-              StateTone.GREEN -> statusColor(ThreadStatus.WORKING)
+              StateTone.AMBER -> shadeColor(J3Palette.stateAmber)
+              StateTone.RED -> shadeColor(J3Palette.stateRed)
+              StateTone.GREEN -> shadeColor(J3Palette.stateGreen)
               else -> soft
             },
           )

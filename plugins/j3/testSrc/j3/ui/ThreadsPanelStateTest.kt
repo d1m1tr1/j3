@@ -1317,6 +1317,14 @@ class ThreadsPanelStateTest {
     assertEquals(RowState("+12 \u22122", StateTone.LINES), rowState(row(RowKind.DONE, lines = 12 to 2)))
     assertEquals(null, rowState(row(RowKind.DONE)))
     assertEquals(null, rowState(row(RowKind.SETTLED, pull = "#45 open")))
+    assertEquals(null, rowState(row(RowKind.DRAFT, chip = "draft")))
+    assertEquals(null, rowState(row(RowKind.NEEDS_YOU, ThreadStatus.APPROVAL)))
+    assertEquals(RowState("Working", StateTone.GREEN), rowState(row(RowKind.FOUND, ThreadStatus.WORKING)))
+    assertEquals(RowState("Approval", StateTone.AMBER), rowState(row(RowKind.FOUND, ThreadStatus.APPROVAL)))
+    assertEquals(RowState("Failed", StateTone.RED), rowState(row(RowKind.FOUND, ThreadStatus.FAILED)))
+    assertEquals(RowState("#45 open", StateTone.DIM), rowState(row(RowKind.FOUND, pull = "#45 open", lines = 1 to 1)))
+    assertEquals(RowState("+1 \u22121", StateTone.LINES), rowState(row(RowKind.FOUND, lines = 1 to 1)))
+    assertEquals(null, rowState(row(RowKind.FOUND)))
   }
 
   @Test
@@ -1325,17 +1333,25 @@ class ThreadsPanelStateTest {
     assertEquals("Re", row.agentMark)
     assertEquals(listOf("Replay \u00b7 replay-slow"), rowTipWords(row))
     val full = row.copy(checkMarks = listOf("Cx" to "Checked by Codex"), talked = "Talked to B")
-    assertEquals(listOf("Replay \u00b7 replay-slow", "Checked by Codex", "talks to other threads"), rowTipWords(full))
+    assertEquals(listOf("Replay \u00b7 replay-slow", "Checked by Codex", "talks to other threads", "Talked to B"), rowTipWords(full))
+    // What a thread runs takes the place of the subtitle on the third line, and the tooltip says the subtitle.
+    val busy = row.copy(subtitle = "j3/fix", waiting = "Running tests")
+    assertEquals("Running tests", rowThirdLine(busy))
+    assertEquals("j3/fix", rowThirdLine(busy.copy(waiting = "")))
+    assertEquals(listOf("j3/fix", "Replay \u00b7 replay-slow"), rowTipWords(busy))
     assertEquals(emptyList<String>(), rowTipWords(ThreadRow("A", "t", "s")))
   }
 
   @Test
   fun `Settle shows on a done row that is hovered, selected or focused, and on no other`() {
-    assertEquals(false, settleShown(RowKind.DONE, hovered = false, selected = false, focused = false))
-    assertEquals(true, settleShown(RowKind.DONE, hovered = true, selected = false, focused = false))
-    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = true, focused = false))
-    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = false, focused = true))
-    assertEquals(false, settleShown(RowKind.WORKING, hovered = true, selected = true, focused = true))
-    assertEquals(false, settleShown(RowKind.SETTLED, hovered = true, selected = true, focused = true))
+    assertEquals(false, settleShown(RowKind.DONE, hovered = false, selected = false, focusWithin = false))
+    assertEquals(true, settleShown(RowKind.DONE, hovered = true, selected = false, focusWithin = false))
+    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = true, focusWithin = false))
+    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = false, focusWithin = true))
+    assertEquals(false, settleShown(RowKind.WORKING, hovered = true, selected = true, focusWithin = true))
+    assertEquals(false, settleShown(RowKind.SETTLED, hovered = true, selected = true, focusWithin = true))
+    // The menu button stays while the focus is in the row.
+    assertEquals(listOf(RowControl.MENU), rowControls(RowKind.DONE, hovered = false, selected = false, focusWithin = true))
+    assertEquals(emptyList<RowControl>(), rowControls(RowKind.DONE, hovered = false, selected = false))
   }
 }

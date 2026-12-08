@@ -28,6 +28,15 @@ object J3Palette {
   /** The amber of a mark in code on the [inlineCode] ground: 4.5 to 1 at least in both themes. */
   val amberOnCode = Shade(0x8A5A00, 0xF2C55C)
 
+  /** The green of a state word on a row: 4.5 to 1 at least on the plain, hover and selection grounds. */
+  val stateGreen = Shade(0x236B28, 0x7EC482)
+
+  /** The amber of a state word on a row: same rule as [stateGreen]. */
+  val stateAmber = Shade(0x855600, 0xF2C55C)
+
+  /** The red of a state word on a row: same rule as [stateGreen]. */
+  val stateRed = Shade(0xB02020, 0xF59A9A)
+
   /** A finished turn that was not looked at. */
   val blue = Shade(0x2F5BD3, 0xA8C4FF)
 

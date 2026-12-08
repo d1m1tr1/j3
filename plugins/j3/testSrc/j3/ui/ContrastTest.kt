@@ -35,4 +35,14 @@ class ContrastTest {
     // Under the lowest ratio that is accepted: refused, with the same name and colours.
     assertFalse(acceptedLow(white, dark = true, listOf(LowContrast("Allow once", dark = true, text = 0xFFFFFF, ground = 0x3574F0, least = 4.4))))
   }
+
+  @Test
+  fun `the state words of a row read at 4 and a half to 1 on the plain, hover and selection grounds in both themes`() {
+    val words = mapOf("green" to J3Palette.stateGreen, "amber" to J3Palette.stateAmber, "red" to J3Palette.stateRed)
+    val grounds = mapOf("selection" to J3Palette.selection, "panel" to J3Palette.panel, "hover" to J3Palette.hover)
+    for ((word, ink) in words) for ((ground, shade) in grounds) {
+      assertTrue(contrast(ink.light, shade.light) >= TEXT_CONTRAST, "$word on $ground, light")
+      assertTrue(contrast(ink.dark, shade.dark) >= TEXT_CONTRAST, "$word on $ground, dark")
+    }
+  }
 }

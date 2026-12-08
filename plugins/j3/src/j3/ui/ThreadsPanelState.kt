@@ -80,8 +80,8 @@ enum class RowControl { REOPEN, MENU }
  * The controls drawn on a row of [kind]: under the pointer, and on the row of the thread in front, where the
  * keyboard reaches them after Next or Previous thread. A settled row has Reopen before its menu.
  */
-fun rowControls(kind: RowKind, hovered: Boolean, selected: Boolean): List<RowControl> = when {
-  !hovered && !selected -> emptyList()
+fun rowControls(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean = false): List<RowControl> = when {
+  !hovered && !selected && !focusWithin -> emptyList()
   kind == RowKind.SETTLED -> listOf(RowControl.REOPEN, RowControl.MENU)
   else -> listOf(RowControl.MENU)
 }
@@ -647,9 +647,9 @@ enum class StateTone { DIM, AMBER, RED, GREEN, LINES }
 data class RowState(val text: String, val tone: StateTone)
 
 /**
- * The one state word at the right of the third line of [row]. A thread that needs the user says the cause, amber or
- * red. A thread that works says `Working`. A done thread says its pull request, else the lines it changed. Null for
- * nothing to say.
+ * The one state word at the right of the third line of [row].
+ * A thread that needs the user says the cause, amber or red. A thread that works says `Working`.
+ * A done thread says its pull request, else the lines it changed. Null means nothing to say.
  */
 fun rowState(row: ThreadRow): RowState? {
   val needs = row.status == ThreadStatus.APPROVAL || row.status == ThreadStatus.QUESTION || row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
@@ -670,14 +670,24 @@ fun rowState(row: ThreadRow): RowState? {
   }
 }
 
-/** The words of the tooltip of [row] that its marks used to show: the agent in full, the checks, and the talk. */
-fun rowTipWords(row: ThreadRow): List<String> =
-  listOfNotNull(row.agentTip.takeIf { row.agentMark.isNotEmpty() && it.isNotEmpty() }) + row.checkMarks.map { it.second } +
-    listOfNotNull("talks to other threads".takeIf { row.talked.isNotEmpty() })
+/** The words of the third line of [row]: what a thread that works runs or waits for, else the subtitle. */
+fun rowThirdLine(row: ThreadRow): String = row.waiting.ifEmpty { row.subtitle }
 
-/** Whether the row of a [kind] shows `Settle` in place of its time: a done row that is hovered, selected or has the keyboard focus. */
-fun settleShown(kind: RowKind, hovered: Boolean, selected: Boolean, focused: Boolean): Boolean =
-  kind == RowKind.DONE && (hovered || selected || focused)
+/**
+ * The words of the tooltip of [row] that its marks and its third line cannot show. They are the subtitle when
+ * [ThreadRow.waiting] took its place, the agent in full, the checks, and the talk with the thread it was with.
+ */
+fun rowTipWords(row: ThreadRow): List<String> =
+  listOfNotNull(row.subtitle.takeIf { row.waiting.isNotEmpty() && it.isNotEmpty() }) +
+    listOfNotNull(row.agentTip.takeIf { row.agentMark.isNotEmpty() && it.isNotEmpty() }) + row.checkMarks.map { it.second } +
+    (if (row.talked.isNotEmpty()) listOf("talks to other threads", row.talked) else emptyList())
+
+/**
+ * Whether the row of a [kind] shows `Settle` in place of its time: a done row that is hovered, selected, or has the
+ * keyboard focus on it or on a part of it. The focus on the button must keep the button.
+ */
+fun settleShown(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean): Boolean =
+  kind == RowKind.DONE && (hovered || selected || focusWithin)
 
 /** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
 fun elapsed(seconds: Long): String {
