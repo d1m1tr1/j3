@@ -1382,4 +1382,13 @@ class ThreadsPanelStateTest {
     val said = rowSaid(full, label = "Purple") ?: ""
     for (part in listOf("Unread, label Purple", "Keeps its worktree", "j3/fix", "Replay \u00b7 slow", "Checked by Codex", "talks to other threads", "Talked to B")) assertTrue(part in said, "$part in: $said")
   }
+
+  @Test
+  fun `a right press opens the menu of a row, and on macOS so does Control with the left button`() {
+    assertEquals(true, opensRowMenu(secondary = true, primary = false, control = false, mac = false))
+    assertEquals(true, opensRowMenu(secondary = true, primary = false, control = false, mac = true))
+    assertEquals(false, opensRowMenu(secondary = false, primary = true, control = false, mac = true))
+    assertEquals(false, opensRowMenu(secondary = false, primary = true, control = true, mac = false))
+    assertEquals(true, opensRowMenu(secondary = false, primary = true, control = true, mac = true))
+  }
 }

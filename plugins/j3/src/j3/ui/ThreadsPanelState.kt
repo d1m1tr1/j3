@@ -522,6 +522,12 @@ fun rowStateSaid(label: String?, unread: Boolean): String? = when {
 }
 
 /**
+ * Whether a press on a row opens its menu. A secondary press does. On macOS a primary press with Control held
+ * does too, as it does in the rest of the system: [secondary], [primary] and [control] describe the press.
+ */
+fun opensRowMenu(secondary: Boolean, primary: Boolean, control: Boolean, mac: Boolean): Boolean = secondary || (mac && primary && control)
+
+/**
  * What a row says to a screen reader: its state ([rowStateSaid]), the words of its tooltip ([ThreadRow.tip] and
  * [rowTipWords]). Null when it has none. The tooltip answers the pointer only, so the same words go in the semantics.
  */

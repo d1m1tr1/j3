@@ -8,6 +8,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
@@ -432,6 +436,20 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         val inset = (if (oneLine) 4.dp else 6.dp).toPx()
         drawRoundRect(bar, topLeft = Offset(2.dp.toPx(), inset), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height - 2 * inset), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
       })
+      // The right button, and Control with the left one on macOS, open the row's menu, as its ⋮ button does. The press is
+      // taken in the first pass, so the click below that opens the thread does not see it.
+      .pointerInput(row.threadId) {
+        awaitPointerEventScope {
+          while (true) {
+            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press &&
+                opensRowMenu(event.buttons.isSecondaryPressed, event.buttons.isPrimaryPressed, event.keyboardModifiers.isCtrlPressed, com.intellij.openapi.util.SystemInfo.isMac)) {
+              event.changes.forEach { it.consume() }
+              actions.menu(row.threadId)
+            }
+          }
+        }
+      }
       // Before the clickable: the row has the focus when it or a button in it has.
       .onFocusChanged { focusWithin = it.hasFocus }
       .clickable(interactionSource = source, indication = null) { actions.open(row.threadId) }.padding(horizontal = 10.dp, vertical = if (oneLine) 5.dp else 8.dp),
