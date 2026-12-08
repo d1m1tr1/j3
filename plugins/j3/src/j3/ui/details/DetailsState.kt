@@ -604,11 +604,24 @@ fun snapshots(section: SnapshotsSection?, messages: Map<Int, String>, worktree: 
 }
 
 /**
+ * What the session of a thread says of itself, for the rows `Model` and `Mode`: the picker's [models] and [efforts],
+ * and the [modeLabel] of the mode in force, as the mode menu names it. The row falls back to the stored id and mode.
+ */
+data class ThreadChoices(val modeLabel: String? = null, val models: List<j3.agents.ModelChoice> = emptyList(), val efforts: List<j3.agents.ModelChoice> = emptyList())
+
+/** The label of the mode in force for [thread] of [agent], as the mode menu shows it. [reported] is what the session said of its modes. */
+fun modeInForce(thread: J3Thread, agent: j3.agents.AgentDefinition?, reported: j3.sessions.ReportedModes?): String? =
+  j3.sessions.shownModes(agent, emptyList(), reported, thread.permissionMode).let { it.entries.getOrNull(it.selected)?.label }
+
+/**
  * The facts of [thread]: who answers and with which model, in which mode, since when, and how many turns. [agentName] is what j3 calls its agent, [turns]
  * how many turns it has had, and [started] whether it has had a message.
  */
-fun threadRows(thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zone: java.time.ZoneId, started: Boolean): List<FactRow> {
-  val model = listOfNotNull(thread.modelId, thread.effortId).joinToString(" · ")
+fun threadRows(
+  thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zone: java.time.ZoneId, started: Boolean, choices: ThreadChoices = ThreadChoices(),
+): List<FactRow> {
+  val model = listOfNotNull(thread.modelId?.let { id -> choices.models.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id },
+                            thread.effortId?.let { id -> choices.efforts.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id }).joinToString(" · ")
   val planning = thread.permissionMode == PermissionMode.PLAN
   val since = startedText(thread.createdAt, nowMs, 0, zone)
   return listOfNotNull(
@@ -616,7 +629,7 @@ fun threadRows(thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zon
     model.takeIf { it.isNotEmpty() }?.let { FactRow("Model", it) },
     // In plan mode the row says `Plan`, and after it the mode the thread comes back to.
     if (planning) FactRow("Mode", PermissionMode.PLAN.label, thread.modeBeforePlan?.let { "· was ${it.label}" }.orEmpty())
-    else FactRow("Mode", thread.permissionMode.label, "· Normal"),
+    else FactRow("Mode", choices.modeLabel ?: thread.permissionMode.label, "· Normal"),
     if (started) FactRow("Started", since) else FactRow("Started", "not yet", style = FactStyle.DIM),
     turns.takeIf { started && it > 0 }?.let { FactRow("Turns", it.toString()) },
     // The colour label, with its swatch; a click opens the swatches.

@@ -425,6 +425,42 @@ class DetailsStateTest {
     assertNull(snapshots(j3.ui.panel.SnapshotsSection(emptyList(), note = "none"), emptyMap(), true))
   }
 
+  private fun rowsOf(thread: J3Thread, turns: Int = 2, started: Boolean = true, picked: ThreadChoices = ThreadChoices()) =
+    threadRows(thread, "Claude", turns, 3_600_000, java.time.ZoneOffset.UTC, started, picked)
+
+  @Test
+  fun `the Model row says the label of the picker, and the id when the agent has no model list`() {
+    val withList = ThreadChoices(models = listOf(j3.agents.ModelChoice("fable", "Fable 5.2")), efforts = listOf(j3.agents.ModelChoice("xhigh", "Xhigh")))
+    val named = thread().copy(modelId = "fable", effortId = "xhigh")
+    assertEquals(FactRow("Model", "Fable 5.2 · Xhigh"), rowsOf(named, picked = withList).first { it.name == "Model" })
+    assertEquals(FactRow("Model", "fable · xhigh"), rowsOf(named).first { it.name == "Model" })
+    // A model that the list does not hold keeps its id.
+    assertEquals(FactRow("Model", "other"), rowsOf(thread().copy(modelId = "other"), picked = withList).first { it.name == "Model" })
+    assertTrue(rowsOf(thread().copy(modelId = null)).none { it.name == "Model" })
+  }
+
+  @Test
+  fun `the Mode row says the mode in force as the menu does, and Plan in plan mode`() {
+    fun mode(rows: List<FactRow>) = rows.first { it.name == "Mode" }.value
+    assertEquals("Supervised", mode(rowsOf(thread())))
+    // An agent of the user's that said nothing of its modes goes by its own permissions.
+    val own = j3.agents.AgentDefinition("custom:x", "X", learnsModes = true) { error("no agent") }
+    val owned = thread().copy(agentId = "custom:x")
+    val inForce = modeInForce(owned, own, j3.sessions.ReportedModes(emptyMap(), mapOf("turbo" to "Turbo"), "turbo"))
+    assertEquals("Agent's mode: Turbo", inForce)
+    assertEquals("Agent's mode: Turbo", mode(rowsOf(owned, picked = ThreadChoices(modeLabel = inForce))))
+    assertEquals(j3.sessions.OWN_PERMISSIONS, mode(rowsOf(owned, picked = ThreadChoices(modeLabel = modeInForce(owned, own, j3.sessions.ReportedModes(emptyMap(), mapOf("turbo" to "Turbo"), "turbo").copy(current = null))))))
+    val planning = thread().copy(permissionMode = j3.permissions.PermissionMode.PLAN)
+    assertEquals("Plan", mode(rowsOf(planning, picked = ThreadChoices(modeLabel = "Supervised"))))
+  }
+
+  @Test
+  fun `the Turns row counts the turns, and a thread that has not started has none`() {
+    assertEquals(FactRow("Turns", "2"), rowsOf(thread()).first { it.name == "Turns" })
+    assertTrue(rowsOf(thread(), turns = 0, started = false).none { it.name == "Turns" })
+    assertTrue(rowsOf(thread(), turns = 0, started = true).none { it.name == "Turns" })
+  }
+
   @Test
   fun `the facts of the thread`() {
     val rows = threadRows(thread().copy(createdAt = 0), agentName = "Claude", turns = 3, nowMs = 3_600_000, zone = java.time.ZoneOffset.UTC, started = true)

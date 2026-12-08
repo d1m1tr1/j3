@@ -18,8 +18,12 @@ class ThreadBarTest {
   }
 
   @Test
-  fun `the plan pill names plan mode`() {
-    assertEquals("Plan mode · read-only", PLAN_PILL)
+  fun `the bar says where the thread works and nothing of the model, the mode or the turn`() {
+    val project = placeLine("/Users/me/j3", scratch = false, worktree = false, branch = null, baseBranch = null)
+    assertEquals(listOf("j3"), threadBarParts(project))
+    val worktree = placeLine("/Users/me/j3", scratch = false, worktree = true, branch = "j3/paste-fix", baseBranch = "main")
+    assertEquals(listOf("j3", "worktree j3/paste-fix", "from main"), threadBarParts(worktree))
+    assertEquals(emptyList<String>(), threadBarParts(emptyList()))
   }
 
   @Test

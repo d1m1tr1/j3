@@ -53,8 +53,11 @@ fun turnOf(items: List<TranscriptItem>): Int = items.count { (it is TranscriptIt
 /** The chip at the right end of the bar while the thread is in plan mode. */
 const val PLAN_PILL = "Plan mode · read-only"
 
+/** The parts of the left of the thread bar: the [place] and nothing else. Who answers, the mode and the turn are in Details. */
+fun threadBarParts(place: List<String>): List<String> = place.filter { it.isNotBlank() }
+
 /**
- * Where the thread works, for the start of the info line: `j3`, and for a thread in a worktree of its own
+ * Where the thread works, for the left of the thread bar: `j3`, and for a thread in a worktree of its own
  * `j3`, `worktree j3/paste-fix`, `from main`. The base is said only when the user picked one. A thread with no
  * project says so.
  */
@@ -165,9 +168,9 @@ class ThreadTabActions(
 )
 
 /**
- * The line over a thread's conversation, across the tab: at the left where it works; at the right a button for each
- * script of `j3.json` and `+`. The Details window says who answers, the mode and the turn. Too narrow for both, the
- * buttons go to a line of their own.
+ * The line over a thread's conversation, across the tab. At the left it says where the thread works. At the right it has
+ * a button for each script of `j3.json` and `+`. The Details window says who answers, the mode and the turn. Too narrow
+ * for both, the buttons go to a line of their own.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -186,7 +189,7 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
         val click = actions.showPlace?.takeIf { state.placeHasBranch }
         Row(Modifier.weight(1f, fill = false).then(if (click != null) Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = click) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-          for ((index, part) in state.place.withIndex()) {
+          for ((index, part) in threadBarParts(state.place).withIndex()) {
             if (index > 0) Text("·", color = faint, fontSize = 14.sp)
             Text(part, color = soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
           }

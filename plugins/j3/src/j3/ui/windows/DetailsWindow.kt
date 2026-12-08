@@ -63,6 +63,13 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           repos = { j3.repos.RepoService.getInstance().lists()[it].orEmpty() },
           notes = { id -> runCatching { sessions.store.notesFile(id) }.getOrNull() },
           artifacts = { thread -> artifactsReader.rows(j3.artifacts.ArtifactPlace.Thread(thread.id, thread.projectPath)) },
+          choices = { thread ->
+            val session = sessions.getOrNull(thread.id)
+            j3.ui.details.ThreadChoices(
+              j3.ui.details.modeInForce(thread, j3.agents.AgentDefinitions.byId(thread.agentId), session?.reportedModes?.value),
+              session?.models?.value.orEmpty(), session?.efforts?.value.orEmpty(),
+            )
+          },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
