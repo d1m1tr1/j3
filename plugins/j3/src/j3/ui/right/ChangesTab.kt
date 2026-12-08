@@ -790,7 +790,7 @@ internal class ChangesTab(
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
   private val pullRequest = JButton("Create pull request").apply { addActionListener { shownLink?.let { actions.browse(it) } } }
   private val pushButtons = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0))
-  private val branchLine = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+  private val branchLine = BranchLine()
 
   /** The push that the window shows and asks about, as it was drawn. */
   private var shownAsking: j3.git.PushState.Asking? = null
@@ -1005,7 +1005,7 @@ internal class ChangesTab(
   fun describe(): String =
     "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
     "note=${state?.note} viewed='${viewedWords.text}' bar=${if (viewedPanel.isVisible) "%.2f".format(java.util.Locale.ROOT, viewedBar.share) else "none"} junk='${describeJunk()}' " +
-    "push='${pushText.text}' branch='${branchLine.text}' commitArea=[${commitArea.describe()}] merge=[${describeMerge()}] more=${describeMore()} message='${message.text}' status='${status.text}'"
+    "push='${pushText.text}' branch='${branchLine.whole}' commitArea=[${commitArea.describe()}] merge=[${describeMerge()}] more=${describeMore()} message='${message.text}' status='${status.text}'"
 
   /** The rows of the list, each as a word: a group as `[label count]` with `+` when it is closed, a file as its name and counts. */
   fun describeRows(): List<String> = rows.items.map { row ->
@@ -1187,8 +1187,8 @@ internal class ChangesTab(
     pushDismiss.isVisible = line?.dismiss != null
     pushDismiss.text = line?.dismiss ?: "Close"
     pushButtons.isVisible = line != null && (line.confirm || line.dismiss != null || line.link != null)
-    branchLine.text = j3.git.branchStateText(now?.branchState)
-    branchLine.isVisible = branchLine.text.isNotEmpty()
+    branchLine.say(now?.branch, j3.git.branchStateText(now?.branchState))
+    branchLine.isVisible = branchLine.whole.isNotEmpty()
   }
 
   private fun render(thread: ThreadPanelState?, busy: Boolean) {

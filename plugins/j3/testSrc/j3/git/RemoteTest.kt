@@ -28,9 +28,20 @@ class RemoteTest {
 
   @Test
   fun `the branch state is told in words, and not at all when it is not known`() {
-    assertEquals("2 ahead · 0 behind of main", branchStateText(BranchState(2, 0, "main")))
-    assertEquals("0 ahead · 3 behind of release/1.2", branchStateText(BranchState(0, 3, "release/1.2")))
+    assertEquals("2 ahead, 0 behind main", branchStateText(BranchState(2, 0, "main")))
+    assertEquals("0 ahead, 3 behind release/1.2", branchStateText(BranchState(0, 3, "release/1.2")))
+    assertEquals("0 ahead, 0 behind the start (feebd708)", branchStateText(BranchState(0, 0, "the start (feebd708)")))
     assertEquals("", branchStateText(null))
+  }
+
+  @Test
+  fun `the branch line names the branch before the counts, and is only the counts for a thread with no branch`() {
+    val state = BranchState(0, 0, "main")
+    assertEquals("paste-fix · 0 ahead, 0 behind main", branchLineText("paste-fix", state))
+    assertEquals("0 ahead, 0 behind main", branchLineText(null, state))
+    assertEquals("0 ahead, 0 behind main", branchLineText(" ", state))
+    assertEquals("", branchLineText("paste-fix", null))
+    assertEquals("", branchLineText(null, null))
   }
 
   @Test

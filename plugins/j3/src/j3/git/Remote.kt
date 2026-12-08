@@ -8,8 +8,17 @@ import java.net.URLEncoder
 /** How a branch stands against [base]: commits it has that the base has not, and the other way round. */
 data class BranchState(val ahead: Int, val behind: Int, val base: String)
 
-/** `2 ahead · 0 behind of main`; empty when the state is not known. */
-fun branchStateText(state: BranchState?): String = if (state == null) "" else "${state.ahead} ahead · ${state.behind} behind of ${state.base}"
+/** `2 ahead, 0 behind main`, or `0 ahead, 0 behind the start (feebd708)`; empty when the state is not known. */
+fun branchStateText(state: BranchState?): String = if (state == null) "" else "${state.ahead} ahead, ${state.behind} behind ${state.base}"
+
+/**
+ * The branch line of the Changes window: `paste-fix · 0 ahead, 0 behind main`. Only the counts when the thread has
+ * no [branch], and empty when the [state] is not known.
+ */
+fun branchLineText(branch: String?, state: BranchState?): String {
+  val counts = branchStateText(state)
+  return if (counts.isEmpty() || branch.isNullOrBlank()) counts else "$branch · $counts"
+}
 
 /**
  * A remote address as it is shown: without the user name and password it may carry, and without anything after a
