@@ -64,4 +64,15 @@ class ContrastTest {
       }
     }
   }
+
+  @Test
+  fun `the state words of a pull request row read at 4 and a half to 1 on the window ground and on the hover ground`() {
+    for (dark in listOf(false, true)) {
+      fun of(shade: Shade) = if (dark) shade.dark else shade.light
+      for (tone in j3.pulls.PullTone.entries) for ((name, ground) in mapOf("window" to J3Palette.panel, "hover" to J3Palette.hover)) {
+        val ink = j3.pulls.pullStateShade(tone)
+        assertTrue(contrast(of(ink), of(ground)) >= TEXT_CONTRAST, "$tone on $name, dark=$dark: ${contrast(of(ink), of(ground))}")
+      }
+    }
+  }
 }

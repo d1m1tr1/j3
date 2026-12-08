@@ -713,7 +713,7 @@ fun subagentWordShade(status: ThreadStatus): Shade? = when (status) {
   ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
 }
 
-private val PULL_MERGED = Shade(0x6B3FC0, 0xC7B0FA)
+internal val PULL_MERGED = Shade(0x6B3FC0, 0xC7B0FA)
 private val PULL_MERGED_GROUND = Shade(0xEDE3FD, 0x352A4D)
 private val PULL_OPEN_GROUND = Shade(0xE3F2E5, 0x1F3326)
 

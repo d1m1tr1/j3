@@ -268,6 +268,7 @@ internal class DevCommands : ProjectActivity {
           "files" -> files(project)
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)
+          "pulls-rows" -> pullsRows(project)
           "changes-more" -> changesPicture(project, "more") { it.moreForDev() }
           "changes-grouped" -> {
             // What the user had is noted first: `dev-clean` puts it back.
@@ -2379,6 +2380,34 @@ internal class DevCommands : ProjectActivity {
    * Changes window shown in Since start and in Uncommitted. The line says the note of each; the window is drawn to
    * `dev-frame-changes-empty.png` in Since start.
    */
+  /**
+   * `pulls-rows`: the Pull requests window with four rows (open with a thread, draft, merged, closed) of the dev
+   * repository, noted as read: `gh` is not asked.
+   */
+  private suspend fun pullsRows(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    if (!devRepositoryIsOurs(repository)) return LOG.info("j3 dev pulls-rows: $repository is not the dev repository of the dev build, nothing was done")
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.store.update(thread.id) { it.copy(branch = "j3/paste-fix") }
+    val now = System.currentTimeMillis()
+    fun pull(number: Int, title: String, head: String, state: j3.pulls.PullState, draft: Boolean = false, ago: Long) =
+      j3.pulls.Pull(number, title, state, draft, head, "main", "https://github.com/acme/dev-repo/pull/$number", now - ago)
+    val pulls = listOf(
+      pull(45, "Fix paste into composer", "j3/paste-fix", j3.pulls.PullState.OPEN, ago = 2 * 3_600_000L), pull(44, "Tidy the routes table", "j3/routes", j3.pulls.PullState.OPEN, draft = true, ago = 86_400_000L),
+      pull(43, "Bump the test runner", "deps/runner", j3.pulls.PullState.MERGED, ago = 3 * 86_400_000L), pull(42, "Try a simpler queue", "j3/queue", j3.pulls.PullState.CLOSED, ago = 5 * 86_400_000L),
+    )
+    val service = project.service<j3.pulls.PullsService>()
+    service.readForDev(repository, j3.pulls.PullsView.Shown("acme/dev-repo", j3.pulls.pullRows(pulls, mapOf("j3/paste-fix" to thread.id), now), now - 120_000, mine = false))
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    showWindow(project, j3.ui.windows.J3Window.PULLS)
+    delay(1500)
+    LOG.info("j3 dev pulls-rows: shown for $repository")
+  }
+
   /**
    * `changes-more`, `changes-grouped`, `changes-amend` and `changes-long`: a thread on the dev repository with changed
    * files, the Changes window open, and [act] done on its tab. With [longNames] the files lie in deep folders and have

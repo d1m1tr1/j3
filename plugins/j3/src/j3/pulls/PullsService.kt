@@ -115,6 +115,15 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     }
   }
 
+  /**
+   * For a dev run: notes [view] as what `gh` just read for the project [folder] and the choice `Open`. The window then
+   * shows it, and `gh` is not asked for a minute.
+   */
+  internal fun readForDev(folder: String, view: PullsView, now: Long = System.currentTimeMillis()) {
+    read[PullsAsk(folder, false)] = view
+    asked[folder] = now
+  }
+
   private fun put(view: PullsView) {
     _view.value = view
     shownCount.value++

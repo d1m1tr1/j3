@@ -179,4 +179,31 @@ class PullsListTest {
     assertEquals(slug, pullsClaim(asked, "/p", now + 1_000, { true }) { slug }?.slug)
     assertEquals(now + 1_000, asked["/p"])
   }
+
+  @Test
+  fun `each message of the window has a heading and a sentence of its own`() {
+    val rows = PullsView.Shown(slug, emptyList(), now, mine = false)
+    assertEquals(PullsMessage("No project in front", PULLS_NO_PROJECT), pullsMessage(PullsView.Waiting, hasProject = false))
+    assertEquals(PullsMessage("Reading the pull requests\u2026", null), pullsMessage(PullsView.Waiting, hasProject = true))
+    assertEquals(PullsMessage("No pull requests", "No open pull requests in $slug."), pullsMessage(rows, hasProject = true))
+    assertEquals(PullsMessage("No pull requests", "None of the open pull requests are yours."), pullsMessage(rows.copy(mine = true), hasProject = true))
+    // A failure keeps its sentence and says no heading of its own.
+    val failed = PullsView.Failed("gh is not signed in.", GhProblem.NotSignedIn)
+    assertEquals(PullsMessage(null, "gh is not signed in."), pullsMessage(failed, hasProject = true))
+    // Rows have no message.
+    assertNull(pullsMessage(rows.copy(rows = listOf(PullRow(1, "open", PullTone.OPEN, "t", "a \u2192 b", "u", null))), hasProject = true))
+  }
+
+  @Test
+  fun `the choice beside the title says Open or Mine`() {
+    assertEquals(listOf("Open", "Mine"), listOf(false, true).map { pullsChoiceLabel(it) })
+  }
+
+  @Test
+  fun `the second line of a row says its number first, and the state is one word`() {
+    val row = PullRow(45, "draft", PullTone.DRAFT, "Fix paste", "j3/paste-fix \u2192 main \u00b7 2h", "u", "t1")
+    assertEquals("#45 \u00b7 j3/paste-fix \u2192 main \u00b7 2h", pullLine(row))
+    assertEquals(listOf("Open", "Draft", "Merged", "Closed"), listOf(PullTone.OPEN, PullTone.DRAFT, PullTone.MERGED, PullTone.CLOSED).map { pullStateWord(it) })
+    assertEquals("Pull request #45, Fix paste, Draft", pullRowSaid(row))
+  }
 }

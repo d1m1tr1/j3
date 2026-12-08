@@ -2,6 +2,15 @@ package j3.ui.windows
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.remember
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,17 +44,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.Presentation
+import com.intellij.openapi.actionSystem.ex.CustomComponentAction
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.DumbAwareToggleAction
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import javax.swing.JComponent
+import j3.pulls.PullsMessage
+import j3.pulls.pullLine
+import j3.pulls.pullRowSaid
+import j3.pulls.pullStateShade
+import j3.pulls.pullStateWord
+import j3.pulls.pullsChoiceLabel
+import j3.pulls.pullsMessage
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import j3.pulls.GhProblem
 import j3.pulls.PullRow
-import j3.pulls.PullTone
 import j3.pulls.PullsService
 import j3.pulls.PullsView
-import j3.pulls.pullsEmpty
 import j3.pulls.pullsHeader
 import j3.ui.J3Palette
 import j3.ui.Shade
@@ -78,6 +103,26 @@ internal class PullsWindowFactory : ToolWindowFactory, DumbAware {
         showing.value = toolWindow.isVisible
       }
     })
+    /** The project folder and branch of the thread or project in front. */
+    fun place(): Pair<String?, String?> {
+      val place = follow.view.value?.place
+      val folder = when (place) {
+        is j3.repos.Place.Thread -> place.project
+        is j3.repos.Place.Project -> place.project
+        else -> null
+      }
+      val branch = (place as? j3.repos.Place.Thread)?.let { j3.sessions.ThreadSessions.getInstance().store.get(it.threadId)?.branch }
+      return folder to branch
+    }
+    fun ask() = place().let { (folder, branch) -> pulls.show(folder, { branchThreads(folder) }, branch) }
+    // Beside the title: the choice `Open` / `Mine`. At the right, before the window's own buttons: Refresh.
+    val choice = PullsChoiceAction({ pulls.mine.value }) { pulls.mine.value = it }
+    val refresh = HeaderIconAction({ HeaderIconLook(J3Icons.Refresh, "Refresh", "Read the pull requests again") }) { ask() }
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.EDT)
+    com.intellij.openapi.util.Disposer.register(toolWindow.disposable) { scope.cancel() }
+    scope.launch { pulls.mine.collect { choice.refresh() } }
+    (toolWindow as? com.intellij.openapi.wm.ex.ToolWindowEx)?.setTabActions(choice)
+    toolWindow.setTitleActions(listOf(refresh))
     toolWindow.addJ3ComposeTab("") {
       val view by follow.view.collectAsState()
       val visible by showing.collectAsState()
@@ -90,13 +135,10 @@ internal class PullsWindowFactory : ToolWindowFactory, DumbAware {
         else -> null
       }
       val branch = (place as? j3.repos.Place.Thread)?.let { j3.sessions.ThreadSessions.getInstance().store.get(it.threadId)?.branch }
-      fun ask() = pulls.show(folder, { branchThreads(folder) }, branch)
       // Asked while shown only: a hidden window asks gh nothing, and a read it asked for before does not start.
       LaunchedEffect(visible) { pulls.visible = visible }
       LaunchedEffect(visible, folder, mine, branch) { if (visible) ask() }
-      PullsPanel(shown, mine, folder != null, actions = PullsActions(
-        pick = { pulls.mine.value = it },
-        refresh = { ask() },
+      PullsPanel(shown, folder != null, actions = PullsActions(
         open = { row -> openPage(row.url) },
         thread = { id -> j3.ui.ThreadLinks.open(id) },
         compare = { url -> openPage(url) },
@@ -104,6 +146,47 @@ internal class PullsWindowFactory : ToolWindowFactory, DumbAware {
         signIn = { folder?.let { if (pulls.devGh != null || !pulls.inDevHome) signIn(project, it, pulls.devGh) } },
       ))
     }
+  }
+}
+
+/**
+ * The choice `Open` / `Mine` beside the title of the window: a quiet select of the header, with text and a chevron.
+ * [mine] says the choice now and [pick] changes it.
+ */
+internal class PullsChoiceAction(private val mine: () -> Boolean, private val pick: (Boolean) -> Unit) : DumbAwareAction(), CustomComponentAction {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun actionPerformed(e: AnActionEvent) {}
+
+  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HeaderChoice, Boolean>())
+
+  /** Says the choice in every header now. */
+  fun refresh() {
+    for (choice in made) fill(choice)
+  }
+
+  private fun fill(choice: HeaderChoice) {
+    val label = pullsChoiceLabel(mine())
+    if (choice.text != label) choice.text = label
+  }
+
+  override fun createCustomComponent(presentation: Presentation, place: String): JComponent = HeaderChoice { component ->
+    val group = DefaultActionGroup()
+    for (isMine in listOf(false, true)) group.add(object : DumbAwareToggleAction(pullsChoiceLabel(isMine)) {
+      override fun getActionUpdateThread() = ActionUpdateThread.EDT
+      override fun isSelected(e: AnActionEvent) = mine() == isMine
+      override fun setSelected(e: AnActionEvent, state: Boolean) = pick(isMine)
+    })
+    val context = com.intellij.ide.DataManager.getInstance().getDataContext(component)
+    j3.ui.selectPopup(null, group, context).showUnderneathOf(component)
+  }.apply {
+    toolTipText = "Which pull requests are listed"
+    made += this
+    fill(this)
+  }
+
+  override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
+    (component as? HeaderChoice)?.let { fill(it) }
   }
 }
 
@@ -135,8 +218,6 @@ private fun signIn(project: Project, folder: String, devGh: java.nio.file.Path?)
 
 /** What the window's controls do. */
 internal class PullsActions(
-  val pick: (mine: Boolean) -> Unit = {},
-  val refresh: () -> Unit = {},
   val open: (PullRow) -> Unit = {},
   val thread: (threadId: String) -> Unit = {},
   val compare: (url: String) -> Unit = {},
@@ -145,35 +226,22 @@ internal class PullsActions(
 
 private val SMALL = 12.sp
 private val BODY = 13.sp
+private val TITLE = 14.sp
 private val EDGE = Shade(0xB4B8C4, 0x4E5157)
 
-/** The window's content (board `Pulls`, 1 to 3): the head with `Open` / `Mine` and Refresh, then the rows, or one sentence. */
+/** The window's content (board `Pulls`, 4): the line of the repository and the rows, or one message in the middle. The choice and Refresh are in the title row. */
 @Composable
-internal fun PullsPanel(view: PullsView, mine: Boolean, hasProject: Boolean, actions: PullsActions = PullsActions(), nowMs: () -> Long = System::currentTimeMillis) {
+internal fun PullsPanel(view: PullsView, hasProject: Boolean, actions: PullsActions = PullsActions(), nowMs: () -> Long = System::currentTimeMillis) {
   val dim = JewelTheme.globalColors.text.info
-  val line = themeColor(ThemeKeys.LINE, J3Palette.line)
   // The age under the head moves with the clock.
   val now by produceState(nowMs()) { while (true) { delay(30_000); value = nowMs() } }
+  val message = pullsMessage(view, hasProject)
   Column(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The window's own head says "Pull requests"; the choice and Refresh stand at the right, as on the board.
-      Box(Modifier.weight(1f))
-      Segments(listOf("Open", "Mine"), if (mine) 1 else 0) { actions.pick(it == 1) }
-      Text("⟳", color = dim, fontSize = 15.sp, modifier = Modifier.semantics { contentDescription = "Refresh"; role = Role.Button }.clickable { actions.refresh() }.padding(horizontal = 2.dp))
-    }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(line))
     when {
-      !hasProject -> Message(j3.pulls.PULLS_NO_PROJECT)
-      view is PullsView.Waiting -> Message("Reading the pull requests…")
-      view is PullsView.Failed -> Message(view.sentence) {
-        if (view.problem == GhProblem.NotInstalled && view.compare != null) Link("Open the compare page") { actions.compare(view.compare) }
-        if (view.problem == GhProblem.NotSignedIn) EdgeButton("Sign in in terminal", actions.signIn)
-      }
-      view is PullsView.Shown && view.rows.isEmpty() -> Message(pullsEmpty(view.slug, view.mine))
+      message != null -> Message(message, view, actions)
       view is PullsView.Shown -> {
         Text(pullsHeader(view.slug, view.readAt, now), color = dim, fontSize = SMALL, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.hover)))
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
           items(view.rows, key = { it.number }) { row -> PullRowView(row, actions) }
         }
       }
@@ -181,12 +249,30 @@ internal fun PullsPanel(view: PullsView, mine: Boolean, hasProject: Boolean, act
   }
 }
 
+/** A message in the middle of the window: a pull request glyph, a heading, the sentence, and what a failure offers. */
 @Composable
-private fun Message(text: String, actions: @Composable () -> Unit = {}) {
-  Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text(text, color = JewelTheme.globalColors.text.info, fontSize = BODY)
-    actions()
+private fun Message(message: PullsMessage, view: PullsView, actions: PullsActions) {
+  val dim = JewelTheme.globalColors.text.info
+  Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+    Canvas(Modifier.size(28.dp)) { pullGlyph(dim) }
+    message.heading?.let { Text(it, fontSize = TITLE, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center) }
+    message.sentence?.let { Text(it, color = dim, fontSize = BODY, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 220.dp)) }
+    if (view is PullsView.Failed) {
+      if (view.problem == GhProblem.NotInstalled && view.compare != null) Link("Open the compare page") { actions.compare(view.compare) }
+      if (view.problem == GhProblem.NotSignedIn) EdgeButton("Sign in in terminal", actions.signIn)
+    }
   }
+}
+
+/** The mark of a pull request: two dots on a line, and a dot with an arrow that bends to it. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.pullGlyph(ink: Color) {
+  val w = size.width
+  val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 1.7f / 24f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+  for ((x, y) in listOf(6f to 5f, 6f to 19f, 18f to 19f)) drawCircle(ink, radius = w * 2.2f / 24f, center = Offset(w * x / 24f, w * y / 24f), style = stroke)
+  drawLine(ink, Offset(w * 6f / 24f, w * 7.2f / 24f), Offset(w * 6f / 24f, w * 16.8f / 24f), strokeWidth = stroke.width, cap = stroke.cap)
+  val bend = androidx.compose.ui.graphics.Path().apply { moveTo(w * 18f / 24f, w * 16.8f / 24f); lineTo(w * 18f / 24f, w * 9f / 24f); cubicTo(w * 18f / 24f, w * 6f / 24f, w * 16f / 24f, w * 5f / 24f, w * 13f / 24f, w * 5f / 24f) }
+  drawPath(bend, ink, style = stroke)
+  drawPath(androidx.compose.ui.graphics.Path().apply { moveTo(w * 15f / 24f, w * 2.6f / 24f); lineTo(w * 12.4f / 24f, w * 5f / 24f); lineTo(w * 15f / 24f, w * 7.4f / 24f) }, ink, style = stroke)
 }
 
 @Composable
@@ -194,47 +280,31 @@ private fun Link(text: String, onClick: () -> Unit) {
   Text(text, color = shadeColor(J3Palette.blue), fontSize = BODY, maxLines = 1, modifier = Modifier.semantics { role = Role.Button }.clickable(onClick = onClick))
 }
 
+/** One row, in the shape of a thread row: the title, then the line `#45 · j3/paste-fix → main · 2h · thread` and the state word at its right. */
 @Composable
 private fun PullRowView(row: PullRow, actions: PullsActions) {
   val dim = JewelTheme.globalColors.text.info
-  Column(Modifier.fillMaxWidth()) {
-    Row(
-      Modifier.fillMaxWidth().semantics { role = Role.Button; contentDescription = "Pull request #${row.number}" }.clickable { actions.open(row) }.padding(horizontal = 12.dp, vertical = 6.dp),
-      horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top,
-    ) {
-      Text("#${row.number}", fontFamily = FontFamily.Monospace, fontSize = SMALL, modifier = Modifier.width(34.dp).padding(top = 1.dp), maxLines = 1)
-      Chip(row.chip, row.tone)
-      Column(Modifier.weight(1f)) {
-        Text(row.title, fontSize = BODY, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(row.line, color = dim, fontSize = SMALL, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-          row.threadId?.let { id ->
-            Text(" · ", color = dim, fontSize = SMALL)
-            Text("thread", color = shadeColor(J3Palette.blue), fontSize = SMALL, modifier = Modifier.semantics { role = Role.Button }.clickable { actions.thread(id) })
-          }
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val shape = RoundedCornerShape(9.dp)
+  Column(
+    Modifier.fillMaxWidth().background(if (hovered) shadeColor(J3Palette.hover) else Color.Transparent, shape).hoverable(source)
+      .semantics { role = Role.Button; contentDescription = pullRowSaid(row) }.clickable { actions.open(row) }.padding(horizontal = 10.dp, vertical = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp),
+  ) {
+    Text(row.title, fontSize = TITLE, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Text(pullLine(row), color = dim, fontSize = SMALL, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        row.threadId?.let { id ->
+          Text(" \u00b7 ", color = dim, fontSize = SMALL)
+          Text("thread", color = shadeColor(J3Palette.blue), fontSize = SMALL, maxLines = 1, modifier = Modifier.semantics { role = Role.Button }.clickable { actions.thread(id) })
         }
       }
+      Text(pullStateWord(row.tone), color = shadeColor(pullStateShade(row.tone)), fontSize = SMALL, maxLines = 1, softWrap = false)
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.hover)))
   }
 }
-
-/** The state of a pull request as a small pill: draft dim, open green, merged purple, closed red. */
-@Composable
-internal fun Chip(text: String, tone: PullTone) {
-  val ink = when (tone) {
-    PullTone.DRAFT -> JewelTheme.globalColors.text.info
-    PullTone.OPEN -> shadeColor(J3Palette.green)
-    PullTone.MERGED -> shadeColor(PURPLE)
-    PullTone.CLOSED -> shadeColor(J3Palette.red)
-  }
-  Text(
-    text, color = ink, fontSize = 11.sp, maxLines = 1,
-    modifier = Modifier.border(1.dp, shadeColor(EDGE), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp),
-  )
-}
-
-private val PURPLE = Shade(0x7A44C9, 0xA571E6)
 
 @Composable
 private fun EdgeButton(text: String, onClick: () -> Unit) {
@@ -243,21 +313,4 @@ private fun EdgeButton(text: String, onClick: () -> Unit) {
     text, fontSize = BODY, maxLines = 1,
     modifier = Modifier.border(1.dp, shadeColor(EDGE), shape).semantics { role = Role.Button }.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 2.dp),
   )
-}
-
-@Composable
-private fun Segments(choices: List<String>, on: Int, pick: (Int) -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val edge = shadeColor(EDGE)
-  Row(Modifier.border(1.dp, edge, shape).clip(shape), verticalAlignment = Alignment.CenterVertically) {
-    for ((at, choice) in choices.withIndex()) {
-      if (at > 0) Box(Modifier.size(width = 1.dp, height = 22.dp).background(edge))
-      Text(
-        choice, fontSize = BODY, maxLines = 1,
-        modifier = Modifier.background(if (at == on) shadeColor(J3Palette.selection) else Color.Transparent)
-          .semantics { role = Role.RadioButton; stateDescription = if (at == on) "selected" else "not selected" }
-          .clickable { if (at != on) pick(at) }.padding(horizontal = 10.dp, vertical = 2.dp),
-      )
-    }
-  }
 }

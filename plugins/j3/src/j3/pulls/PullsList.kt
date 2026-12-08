@@ -87,6 +87,43 @@ fun pullsHeader(slug: String, readAt: Long, now: Long): String {
   return "$slug · read $read"
 }
 
+/** The words of the choice beside the title: `Open` for all open pull requests, `Mine` for the user's own. */
+fun pullsChoiceLabel(mine: Boolean): String = if (mine) "Mine" else "Open"
+
+/** The heading and the sentence of a message that fills the window. [heading] is null for a failure, which keeps its sentence; [sentence] is null where there is none. */
+data class PullsMessage(val heading: String?, val sentence: String?)
+
+/** What fills the window for [view], or null when it shows rows. [hasProject] is false when no project is in front. */
+fun pullsMessage(view: PullsView, hasProject: Boolean): PullsMessage? = when {
+  !hasProject -> PullsMessage("No project in front", PULLS_NO_PROJECT)
+  view is PullsView.Waiting -> PullsMessage("Reading the pull requests\u2026", null)
+  view is PullsView.Failed -> PullsMessage(null, view.sentence)
+  view is PullsView.Shown && view.rows.isEmpty() -> PullsMessage("No pull requests", pullsEmpty(view.slug, view.mine))
+  else -> null
+}
+
+/** The second line of a row: `#45 · j3/paste-fix → main · 2h`. The link to the thread is drawn after it. */
+fun pullLine(row: PullRow): String = "#${row.number} \u00b7 ${row.line}"
+
+/** The state of a row as one word: `Open`, `Draft`, `Merged` or `Closed`. */
+fun pullStateWord(tone: PullTone): String = when (tone) {
+  PullTone.OPEN -> "Open"
+  PullTone.DRAFT -> "Draft"
+  PullTone.MERGED -> "Merged"
+  PullTone.CLOSED -> "Closed"
+}
+
+/** The shade of the state word of a row: green, dim, purple or red. It reads at 4.5 to 1 on the window ground and on the hover ground. */
+fun pullStateShade(tone: PullTone): j3.ui.Shade = when (tone) {
+  PullTone.OPEN -> j3.ui.J3Palette.stateGreen
+  PullTone.DRAFT -> j3.ui.J3Palette.soft
+  PullTone.MERGED -> j3.ui.PULL_MERGED
+  PullTone.CLOSED -> j3.ui.J3Palette.stateRed
+}
+
+/** What a screen reader says of a row: the number, the title and the state. */
+fun pullRowSaid(row: PullRow): String = "Pull request #${row.number}, ${row.title}, ${pullStateWord(row.tone)}"
+
 /** What a list without rows says: of the repository, or of the user's own. */
 fun pullsEmpty(slug: String, mine: Boolean): String = if (mine) "None of the open pull requests are yours." else "No open pull requests in $slug."
 
