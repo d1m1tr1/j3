@@ -4,6 +4,7 @@ import j3.changes.ChangeKind
 import j3.changes.FileChange
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ChangeTreeTest {
@@ -226,5 +227,45 @@ class ChangeTreeTest {
     // The board's 760 and the dev window's 360: the same answer.
     assertEquals(j3.ui.Control.SELECT, headerControl(3, 760, 290, reviewWidth = 60 + 52))
     assertEquals(j3.ui.Control.SELECT, headerControl(3, 360, 290, reviewWidth = 60 + 52))
+  }
+
+  @Test
+  fun `a status has a letter and a word, and an untracked file says so`() {
+    val kinds = listOf(ChangeKind.MODIFIED, ChangeKind.ADDED, ChangeKind.DELETED, ChangeKind.RENAMED)
+    assertEquals(listOf("M", "A", "D", "R"), kinds.map { statusLetter(it) })
+    assertEquals(listOf("Modified", "Added", "Deleted", "Renamed"), kinds.map { statusWord(it) })
+    assertEquals("U", statusLetter(ChangeKind.ADDED, untracked = true))
+    assertEquals("Untracked", statusWord(ChangeKind.ADDED, untracked = true))
+  }
+
+  @Test
+  fun `the list is flat unless the saved choice is true`() {
+    assertEquals(false, groupedAtStart(null))
+    assertEquals(false, groupedAtStart("false"))
+    assertEquals(true, groupedAtStart("true"))
+  }
+
+  @Test
+  fun `a folder that is too long is cut from the left and keeps its nearest folders`() {
+    fun cut(folder: String, room: Int) = cutFolder(folder) { it.length <= room }
+    assertEquals("src/j3/ui/chat", cut("src/j3/ui/chat", 14))
+    assertEquals("…/ui/chat", cut("src/j3/ui/chat", 9))
+    assertEquals("…/chat", cut("src/j3/ui/chat", 8))
+    assertEquals("…/chat", cut("src/j3/ui/chat", 6))
+    // Not even the last folder fits: its end is cut, and the mark stays.
+    assertEquals("…", cut("src/j3/ui/chat", 3).take(1))
+    assertEquals("", cut("", 5))
+  }
+
+  @Test
+  fun `the dim words of a row read at 4 and a half to 1 on the plain, hover and selection grounds`() {
+    for (ground in RowGround.values()) for (dark in listOf(false, true)) {
+      val back = rowGround(ground)
+      val inks = mapOf("dim" to dimInk(ground), "green" to j3.ui.J3Palette.stateGreen, "red" to j3.ui.J3Palette.stateRed)
+      for ((name, ink) in inks) {
+        val ratio = j3.ui.contrast(if (dark) ink.dark else ink.light, if (dark) back.dark else back.light)
+        assertTrue(ratio >= j3.ui.TEXT_CONTRAST, "$name on $ground, dark=$dark: $ratio")
+      }
+    }
   }
 }

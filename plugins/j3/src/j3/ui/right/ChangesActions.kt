@@ -19,10 +19,10 @@ import j3.workspace.J3Workspace
 import javax.swing.Icon
 import javax.swing.SwingUtilities
 
-/** Whether the files of Changes are listed in groups, one for each folder. Kept for the application; on at first. */
+/** Whether the files of Changes are listed in groups, one for each folder. Kept for the application; flat at first; a saved choice wins. */
 internal const val CHANGES_GROUPED_KEY = "j3.changes.grouped"
 
-internal fun changesGrouped(): Boolean = com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(CHANGES_GROUPED_KEY, true)
+internal fun changesGrouped(): Boolean = com.intellij.ide.util.PropertiesComponent.getInstance().getValue(CHANGES_GROUPED_KEY).let(::groupedAtStart)
 
 /** The diff tab that an action is about: the one the focus is in, or the one in front in the editor area. */
 internal fun diffTabOf(e: AnActionEvent): j3.ui.diff.DiffTab? {

@@ -31,7 +31,7 @@ enum class FileStatus { ADDED, MODIFIED, IGNORED }
 
 private fun statusOf(kind: ChangeKind): FileStatus? = when (kind) {
   ChangeKind.ADDED -> FileStatus.ADDED
-  ChangeKind.MODIFIED -> FileStatus.MODIFIED
+  ChangeKind.MODIFIED, ChangeKind.RENAMED -> FileStatus.MODIFIED
   ChangeKind.DELETED -> null
 }
 

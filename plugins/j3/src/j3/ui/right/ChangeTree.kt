@@ -2,6 +2,8 @@ package j3.ui.right
 
 import j3.changes.ChangeKind
 import j3.changes.FileChange
+import j3.ui.J3Palette
+import j3.ui.Shade
 
 /** One row of the list of Changes: a group of files in a folder, or a file. */
 sealed interface ChangeRow {
@@ -133,6 +135,67 @@ fun changeCounts(change: FileChange): Pair<String?, String?> = when {
 
 /** The dim word a row says in place of counts: a binary file has no lines to count. */
 fun changeWord(change: FileChange): String? = if (change.binary) "binary" else null
+
+/** The letter a row says for a status: `M`, `A`, `D` or `R`. An [untracked] file says `U`, as git has no record of it. */
+fun statusLetter(kind: ChangeKind, untracked: Boolean = false): String = when {
+  untracked -> "U"
+  else -> when (kind) {
+    ChangeKind.ADDED -> "A"
+    ChangeKind.MODIFIED -> "M"
+    ChangeKind.DELETED -> "D"
+    ChangeKind.RENAMED -> "R"
+  }
+}
+
+/** The word for [statusLetter]: the tooltip and the accessible text of the letter. */
+fun statusWord(kind: ChangeKind, untracked: Boolean = false): String = when {
+  untracked -> "Untracked"
+  else -> when (kind) {
+    ChangeKind.ADDED -> "Added"
+    ChangeKind.MODIFIED -> "Modified"
+    ChangeKind.DELETED -> "Deleted"
+    ChangeKind.RENAMED -> "Renamed"
+  }
+}
+
+/** Whether Changes lists files in groups at the start: only when the saved choice [saved] is `true`. No saved choice means a flat list. */
+fun groupedAtStart(saved: String?): Boolean = saved == "true"
+
+/**
+ * [folder] cut from its left side with a `…` until [fits] says yes, so the nearest folders stay: `…/ui/chat`. When
+ * not even the last folder fits, the end of that folder is cut too.
+ */
+fun cutFolder(folder: String, fits: (String) -> Boolean): String {
+  if (fits(folder)) return folder
+  val names = folder.split('/')
+  for (keep in names.size - 1 downTo 1) {
+    val text = "…/" + names.takeLast(keep).joinToString("/")
+    if (fits(text)) return text
+  }
+  val last = names.last()
+  for (length in last.length - 1 downTo 0) {
+    val text = "…/" + last.take(length) + "…"
+    if (fits(text)) return text
+  }
+  return "…"
+}
+
+/** The ground a row of Changes stands on. */
+enum class RowGround { PLAIN, HOVER, SELECTED }
+
+/** The shade of the ground [ground]. */
+fun rowGround(ground: RowGround): Shade = when (ground) {
+  RowGround.PLAIN -> J3Palette.panel
+  RowGround.HOVER -> J3Palette.hover
+  RowGround.SELECTED -> J3Palette.selection
+}
+
+/** The shade of the dim words of a row on [ground]: 4.5 to 1 at least in both themes. [J3Palette.dim] is too light on the other two grounds. */
+fun dimInk(ground: RowGround): Shade = when (ground) {
+  RowGround.PLAIN -> J3Palette.dim
+  RowGround.HOVER -> J3Palette.soft
+  RowGround.SELECTED -> J3Palette.onSelection
+}
 
 /** What kind of folder a row of Changes stands for: its icon is blue for sources, green for tests and grey for anything else. */
 enum class FolderTone { SOURCE, TEST, OTHER }

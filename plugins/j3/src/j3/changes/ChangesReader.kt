@@ -15,7 +15,8 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 
-enum class ChangeKind { ADDED, MODIFIED, DELETED }
+/** How git sees a changed file. The reader lists no [RENAMED] file now: it reads with `--no-renames`. */
+enum class ChangeKind { ADDED, MODIFIED, DELETED, RENAMED }
 
 /** What the "This turn" list says when the snapshot it is measured from cannot be read. */
 const val SNAPSHOT_GONE = "The snapshot from before this turn is gone."
