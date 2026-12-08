@@ -112,7 +112,7 @@ class SkillsMenuTest {
     assertEquals("Ask for a change. @ files, \$ skills, / commands", placeholder(running = false, canSteer = false, question = false, commands = true, skills = true))
     assertEquals("Ask for a change. @ files, / commands", placeholder(running = false, canSteer = false, question = false, commands = true))
     assertEquals("Ask for a change. @ files, \$ skills", placeholder(running = false, canSteer = false, question = false, commands = false, skills = true))
-    assertEquals("Steer or queue. @ files, \$ skills, / commands", placeholder(running = true, canSteer = true, question = false, commands = true, skills = true))
+    assertEquals("Queue a message. ⌘↵ steers now", placeholder(running = true, canSteer = true, question = false, commands = true, skills = true))
     assertEquals("Ask for a change. @ files, \$ skills, / commands", formPlaceholder(commands = true, skills = true))
     assertEquals(true, hasSkillsReader("claude") && hasSkillsReader("codex"))
     assertEquals(false, hasSkillsReader("replay") || hasSkillsReader("custom-1"))

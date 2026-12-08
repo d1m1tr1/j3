@@ -109,24 +109,26 @@ internal fun QuietButton(
   if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
 }
 
-/** The one main button of a row: a disc on the accent with a picture, dim when it cannot be pressed. */
+/**
+ * The one round button of a row, 32 by 32: filled with the text colour, with a glyph in the colour of the window.
+ * It is dim when it cannot be pressed.
+ */
 @Composable
 internal fun RoundButton(tip: String, enabled: Boolean, onClick: () -> Unit, glyph: DrawScope.(Color) -> Unit) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
-  val accent = shadeColor(J3Palette.accent)
+  val ground = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.normal
+  val ink = themeColor(ThemeKeys.WINDOW, J3Palette.window)
   Tooltip(tooltip = { Text(tip) }) {
     Box(
-      Modifier.size(28.dp).clip(androidx.compose.foundation.shape.CircleShape).background(accent.copy(alpha = if (!enabled) 0.35f else if (hovered) 0.88f else 1f))
+      Modifier.size(32.dp).clip(androidx.compose.foundation.shape.CircleShape).background(ground.copy(alpha = if (!enabled) 0.35f else if (hovered) 0.88f else 1f))
         .hoverable(source).clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
       contentAlignment = Alignment.Center,
     ) {
-      Canvas(Modifier.size(16.dp)) { glyph(shadeColor24(enabled)) }
+      Canvas(Modifier.size(16.dp)) { glyph(ink) }
     }
   }
 }
-
-private fun shadeColor24(enabled: Boolean): Color = Color.White.copy(alpha = if (enabled) 1f else 0.6f)
 
 /** An arrow up: send. */
 internal fun DrawScope.sendGlyph(ink: Color) {

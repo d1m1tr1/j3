@@ -604,8 +604,8 @@ fun snapshots(section: SnapshotsSection?, messages: Map<Int, String>, worktree: 
 }
 
 /**
- * What the session of a thread says of itself, for the rows `Model` and `Mode`: the picker's [models] and [efforts],
- * and the [modeLabel] of the mode in force, as the mode menu names it. The row falls back to the stored id and mode.
+ * What the session of a thread says of itself, for the rows `Model` and `Mode`. These are the picker's [models] and
+ * [efforts], and the [modeLabel] of the mode in force, as the mode menu names it. The row falls back to the stored id and mode.
  */
 data class ThreadChoices(val modeLabel: String? = null, val models: List<j3.agents.ModelChoice> = emptyList(), val efforts: List<j3.agents.ModelChoice> = emptyList())
 

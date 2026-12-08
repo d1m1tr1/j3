@@ -187,16 +187,16 @@ fun headLead(clone: j3.projects.CloneTabState?, added: String?): String = when {
 }
 
 /**
- * The outline of the box of the prompt: the accent while the caret is in it ([focused]); else the stronger line in
- * the [form] of a new thread, as its board draws it, and null for the quiet line of the theme.
+ * The outline of the box of the prompt: the accent while the caret is in it ([focused]), else the stronger line.
+ * The new-thread form has the same box as a conversation.
  */
-fun boxOutline(focused: Boolean, form: Boolean = false): j3.ui.Shade? = if (focused) j3.ui.J3Palette.accent else if (form) j3.ui.J3Palette.strongLine else null
+fun boxOutline(focused: Boolean): j3.ui.Shade = if (focused) j3.ui.J3Palette.accent else j3.ui.J3Palette.strongLine
 
-/** The box of the prompt in numbers: the [radius] of its corners, its [padding], and the [gap] between its rows. */
-data class BoxLook(val radius: Int, val padding: Int, val gap: Int)
+/** The box of the prompt in numbers: the [radius] of its corners, its padding on four sides, and the [gap] between its rows. */
+data class BoxLook(val radius: Int, val start: Int, val end: Int, val top: Int, val bottom: Int, val gap: Int)
 
 /** The box of a thread that has not started ([newThread]), and of a conversation: the same corners and padding, the rows of a conversation closer. */
-fun composerBox(newThread: Boolean): BoxLook = BoxLook(radius = 12, padding = 12, gap = if (newThread) 10 else 8)
+fun composerBox(newThread: Boolean): BoxLook = BoxLook(radius = 18, start = 18, end = 14, top = 14, bottom = 10, gap = if (newThread) 10 else 8)
 
 /** What the tab says when the thread did not start by itself because its prompt could not be read. */
 const val NOT_STARTED_UNREAD = "Not started: the prompt could not be read. Write it again and press Start."

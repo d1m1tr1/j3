@@ -8,14 +8,14 @@ import j3.permissions.warning
 import j3.sessions.ShownModes
 
 /**
- * Whether Plan is on, for the switch `Normal | Plan`. Null when there is no switch: the agent offers no plan mode
- * and the thread is not in one. Plan is the permission mode [PermissionMode.PLAN], not a setting of its own.
+ * Whether Plan can be pressed, from the menu or with Shift+Tab: the agent offers it, or the thread is in plan mode
+ * already and so can leave it. Plan is the permission mode [PermissionMode.PLAN], not a setting of its own.
  */
-fun planSwitch(modes: ShownModes, current: PermissionMode): Boolean? =
-  if (current == PermissionMode.PLAN) true else if (modes.entries.any { it.mode == PermissionMode.PLAN }) false else null
+fun planAvailable(modes: ShownModes, current: PermissionMode): Boolean =
+  current == PermissionMode.PLAN || modes.entries.any { it.mode == PermissionMode.PLAN }
 
 /**
- * The mode after the switch was pressed. Into Plan when the agent offers it ([offered]); else nothing changes. Out
+ * The mode after Plan was toggled. Into Plan when the agent offers it ([offered]); else nothing changes. Out
  * of Plan to the mode the thread had before ([beforePlan]) when it is still offered, and to Supervised when it is
  * not known or not offered: never to a mode wider than the one from before.
  */
@@ -25,14 +25,15 @@ fun modeAfterToggle(current: PermissionMode, beforePlan: PermissionMode?, offere
   else -> PermissionMode.SUPERVISED
 }
 
-/** Whether Shift+Tab in the box presses the switch: there is one ([switch] is not null), and no menu is open, where Tab picks. */
-fun shiftTabToggles(menuOpen: Boolean, switch: Boolean?): Boolean = !menuOpen && switch != null
+/** Whether Shift+Tab in the box toggles Plan: Plan is [planAvailable], and no menu is open, where Tab picks. */
+fun shiftTabToggles(menuOpen: Boolean, planAvailable: Boolean): Boolean = !menuOpen && planAvailable
 
-/** The modes of the permissions button: [modes] without Plan, which the switch is for. In plan mode none of them is marked (-1). */
-fun permissionEntries(modes: ShownModes): ShownModes {
-  val kept = modes.entries.withIndex().filter { it.value.mode != PermissionMode.PLAN }
-  return ShownModes(kept.map { it.value }, kept.indexOfFirst { it.index == modes.selected })
-}
+/** The modes of the mode menu: all that the agent offers, Plan among them. In plan mode Plan is the one that is marked. */
+fun permissionEntries(modes: ShownModes): ShownModes = modes
+
+/** The label of the mode button: `Plan` in plan mode, else the label of the mode in force in [modes]. */
+fun modeButtonLabel(modes: ShownModes, current: PermissionMode): String =
+  if (current == PermissionMode.PLAN) PermissionMode.PLAN.label else modes.entries.getOrNull(modes.selected)?.label ?: current.label
 
 /** `Fable 5.2 · Xhigh`, `Fable 5.2`; the agent's name when no model is known. */
 fun modelButtonLabel(agent: String, model: ModelChoice?, effort: ModelChoice?): String {
@@ -49,9 +50,15 @@ fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands
   if (question) return "Answer above, or type a message to queue"
   // Lines of a file go with the message: the box says what to do with them. While a turn runs, what a message does comes first.
   if (selection && !running) return SELECTION_PLACEHOLDER
-  val does = if (!running) "Ask for a change." else if (canSteer) "Steer or queue." else "Queue."
-  return "$does @ files" + (if (skills) ", $ skills" else "") + if (commands) ", / commands" else ""
+  // While a turn runs, the hint is all the box says: what a message does, and the key for Steer where there is a Steer.
+  if (running) return if (canSteer) composerHint(running = true) else QUEUE_HINT
+  return "${composerHint(running = false)} @ files" + (if (skills) ", $ skills" else "") + if (commands) ", / commands" else ""
 }
+
+/** The first words of the empty box: while a turn is [running] a message queues, and the key for Steer is named. */
+fun composerHint(running: Boolean): String = if (running) "Queue a message. ⌘↵ steers now" else "Ask for a change."
+
+private const val QUEUE_HINT = "Queue a message."
 
 /**
  * What the empty box of a thread says: [placeholder], and while a question of one field that takes free text waits,
@@ -71,27 +78,40 @@ fun formPlaceholder(commands: Boolean, selection: Boolean = false, skills: Boole
 /** What the empty box says while a selection of a file goes with the next message. */
 const val SELECTION_PLACEHOLDER = "Ask about the selection, or for a change"
 
-/** The one main button of the composer's row. */
-enum class MainButton { SEND, QUEUE }
+/** What the round button of the composer's row does. */
+enum class RoundAction { SEND, STOP, QUEUE }
 
 /**
- * What the right end of the composer's row has. One main button: [MainButton.SEND] while nothing runs,
- * [MainButton.QUEUE] while a turn runs, which is also what Enter does. [steer] is null when there is no Steer, else
- * whether it can be pressed. [stop] is there while a turn runs.
+ * The round button: [RoundAction.SEND] while nothing [running]. While a turn runs it is [RoundAction.STOP] for an
+ * empty box and [RoundAction.QUEUE] when the box [hasText]. Queue is also what Enter does.
  */
-data class ComposerControls(val main: MainButton, val mainEnabled: Boolean, val steer: Boolean?, val stop: Boolean)
+fun roundAction(running: Boolean, hasText: Boolean): RoundAction = when {
+  !running -> RoundAction.SEND
+  hasText -> RoundAction.QUEUE
+  else -> RoundAction.STOP
+}
+
+/**
+ * What the right end of the composer's row has. The [round] button and whether it can be pressed ([roundEnabled]).
+ * [steer] is null when there is no Steer, else whether it can be pressed. [stop] is the Stop icon button before
+ * Queue: Stop is the round button itself when the box is empty.
+ */
+data class ComposerControls(val round: RoundAction, val roundEnabled: Boolean, val steer: Boolean?, val stop: Boolean)
 
 /**
  * [ComposerControls] for a box that holds something to send or not ([content]: text, a chip or a review comment).
- * An empty box sends nothing, so its buttons are dim. A thread whose agent is gone ([missingAgent]) sends nothing.
+ * An empty box sends nothing, so Send and Queue are dim. A thread whose agent is gone ([missingAgent]) sends nothing.
  * A turn that waits for an approval is a turn that runs.
  */
-fun composerControls(running: Boolean, content: Boolean, canSend: Boolean, canSteer: Boolean, missingAgent: Boolean): ComposerControls = ComposerControls(
-  main = if (running) MainButton.QUEUE else MainButton.SEND,
-  mainEnabled = content && !missingAgent && (running || canSend),
-  steer = if (running && canSteer && !missingAgent) content else null,
-  stop = running,
-)
+fun composerControls(running: Boolean, content: Boolean, canSend: Boolean, canSteer: Boolean, missingAgent: Boolean): ComposerControls {
+  val round = roundAction(running, content)
+  return ComposerControls(
+    round = round,
+    roundEnabled = if (round == RoundAction.STOP) true else content && !missingAgent && (running || canSend),
+    steer = if (running && canSteer && !missingAgent) content else null,
+    stop = round == RoundAction.QUEUE,
+  )
+}
 
 /** A line under the composer's box. */
 data class ComposerNote(val text: String, val warning: Boolean)
@@ -118,8 +138,3 @@ fun permissionsTip(modes: ShownModes, mode: PermissionMode): String {
   val said = inForce?.mode?.takeIf { mode != PermissionMode.PLAN } ?: mode
   return "Permissions: ${said.warning ?: said.description}"
 }
-
-/** Whether the box is so narrow, at [widthDp] wide, that the switch is drawn as one word: every control then keeps its place. */
-fun composerCompact(widthDp: Int): Boolean = widthDp < COMPACT_BELOW
-
-private const val COMPACT_BELOW = 420

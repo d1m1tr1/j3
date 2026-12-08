@@ -14,13 +14,12 @@ class ComposerBarTest {
   private val all = modes(PermissionMode.PLAN, PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS, selected = 1)
 
   @Test
-  fun `the switch is there for an agent with a plan mode and says whether Plan is on, and an agent without one has no switch`() {
-    assertEquals(false, planSwitch(all, PermissionMode.SUPERVISED))
-    assertEquals(true, planSwitch(all.copy(selected = 0), PermissionMode.PLAN))
-    assertNull(planSwitch(modes(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS), PermissionMode.SUPERVISED))
-    assertNull(planSwitch(modes(null), PermissionMode.SUPERVISED))
-    // A thread that is in plan mode can always leave it.
-    assertEquals(true, planSwitch(modes(PermissionMode.SUPERVISED), PermissionMode.PLAN))
+  fun `Plan can be pressed for an agent with a plan mode, and a thread in plan mode can always leave it`() {
+    assertEquals(true, planAvailable(all, PermissionMode.SUPERVISED))
+    assertEquals(true, planAvailable(all.copy(selected = 0), PermissionMode.PLAN))
+    assertEquals(false, planAvailable(modes(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS), PermissionMode.SUPERVISED))
+    assertEquals(false, planAvailable(modes(null), PermissionMode.SUPERVISED))
+    assertEquals(true, planAvailable(modes(PermissionMode.SUPERVISED), PermissionMode.PLAN))
   }
 
   @Test
@@ -38,21 +37,42 @@ class ComposerBarTest {
   }
 
   @Test
-  fun `Shift-Tab is for the switch only when there is one and no menu is open`() {
-    assertEquals(true, shiftTabToggles(menuOpen = false, switch = false))
-    assertEquals(true, shiftTabToggles(menuOpen = false, switch = true))
-    assertEquals(false, shiftTabToggles(menuOpen = true, switch = false))
-    assertEquals(false, shiftTabToggles(menuOpen = false, switch = null))
+  fun `Shift-Tab presses Plan only when Plan is available and no menu is open`() {
+    assertEquals(true, shiftTabToggles(menuOpen = false, planAvailable = true))
+    assertEquals(false, shiftTabToggles(menuOpen = true, planAvailable = true))
+    assertEquals(false, shiftTabToggles(menuOpen = false, planAvailable = false))
   }
 
   @Test
-  fun `the permissions button lists the modes without Plan, and the mode in force stays the one that is marked`() {
-    assertEquals(modes(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS, selected = 0), permissionEntries(all))
-    assertEquals(3, permissionEntries(all.copy(selected = 4)).selected)
-    // In plan mode none of them is in force.
-    assertEquals(-1, permissionEntries(all.copy(selected = 0)).selected)
-    // The line that only says where the agent is stays.
+  fun `the mode menu lists Plan with the other modes when the agent offers it, and marks the mode in force`() {
+    assertEquals(all, permissionEntries(all))
+    assertEquals(0, permissionEntries(all.copy(selected = 0)).selected)
+    assertEquals(PermissionMode.PLAN, permissionEntries(all).entries.first().mode)
+    val without = modes(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS)
+    assertEquals(false, permissionEntries(without).entries.any { it.mode == PermissionMode.PLAN })
     assertEquals(modes(null, PermissionMode.SUPERVISED, selected = 0), permissionEntries(modes(null, PermissionMode.SUPERVISED, selected = 0)))
+  }
+
+  @Test
+  fun `the mode button reads Plan in plan mode, and the label of the mode in force otherwise`() {
+    assertEquals("Plan", modeButtonLabel(all.copy(selected = 0), PermissionMode.PLAN))
+    assertEquals("Plan", modeButtonLabel(modes(PermissionMode.SUPERVISED, selected = 0), PermissionMode.PLAN))
+    assertEquals(PermissionMode.SUPERVISED.label, modeButtonLabel(all, PermissionMode.SUPERVISED))
+    assertEquals("Agent's own mode", modeButtonLabel(modes(null, PermissionMode.SUPERVISED, selected = 0), PermissionMode.SUPERVISED))
+  }
+
+  @Test
+  fun `the round button is Send while idle, Stop with an empty box, and Queue with text`() {
+    assertEquals(RoundAction.SEND, roundAction(running = false, hasText = false))
+    assertEquals(RoundAction.SEND, roundAction(running = false, hasText = true))
+    assertEquals(RoundAction.STOP, roundAction(running = true, hasText = false))
+    assertEquals(RoundAction.QUEUE, roundAction(running = true, hasText = true))
+  }
+
+  @Test
+  fun `the hint says what a message does while a turn runs`() {
+    assertEquals("Queue a message. ⌘↵ steers now", composerHint(running = true))
+    assertEquals("Ask for a change.", composerHint(running = false))
   }
 
   @Test
@@ -67,14 +87,14 @@ class ComposerBarTest {
   fun `the empty box says what a message does now and what can be typed`() {
     assertEquals("Ask for a change. @ files, / commands", placeholder(running = false, canSteer = false, question = false, commands = true))
     assertEquals("Ask for a change. @ files", placeholder(running = false, canSteer = true, question = false, commands = false))
-    assertEquals("Steer or queue. @ files, / commands", placeholder(running = true, canSteer = true, question = false, commands = true))
-    assertEquals("Queue. @ files, / commands", placeholder(running = true, canSteer = false, question = false, commands = true))
-    assertEquals("Queue. @ files", placeholder(running = true, canSteer = false, question = false, commands = false))
+    assertEquals("Queue a message. ⌘↵ steers now", placeholder(running = true, canSteer = true, question = false, commands = true))
+    assertEquals("Queue a message.", placeholder(running = true, canSteer = false, question = false, commands = true))
+    assertEquals("Queue a message.", placeholder(running = true, canSteer = false, question = false, commands = false))
     assertEquals("Answer above, or type a message to queue", placeholder(running = true, canSteer = true, question = true, commands = true))
     // Lines of a file go with the next message: the box says what to do with them, as its board does. Not over what a message does while a turn runs.
     assertEquals("Ask about the selection, or for a change", placeholder(running = false, canSteer = false, question = false, commands = true, selection = true))
     assertEquals("Ask about the selection, or for a change", formPlaceholder(commands = false, selection = true))
-    assertEquals("Steer or queue. @ files", placeholder(running = true, canSteer = true, question = false, commands = false, selection = true))
+    assertEquals("Queue a message. ⌘↵ steers now", placeholder(running = true, canSteer = true, question = false, commands = false, selection = true))
     assertEquals("Answer above, or type a message to queue", placeholder(running = false, canSteer = false, question = true, commands = false, selection = true))
     assertEquals("Ask for a change. @ files", formPlaceholder(commands = false))
   }
@@ -89,19 +109,19 @@ class ComposerBarTest {
     composerControls(running, content, canSend, canSteer, missingAgent)
 
   @Test
-  fun `the row has one main button - Send while nothing runs, Queue while a turn runs, dim with an empty box`() {
-    // Idle and empty, idle with text.
-    assertEquals(ComposerControls(MainButton.SEND, mainEnabled = false, steer = null, stop = false), controls(running = false, content = false))
-    assertEquals(ComposerControls(MainButton.SEND, mainEnabled = true, steer = null, stop = false), controls(running = false, content = true))
-    // Running, running with text. Waiting for an approval is a running turn.
-    assertEquals(ComposerControls(MainButton.QUEUE, mainEnabled = false, steer = false, stop = true), controls(running = true, content = false))
-    assertEquals(ComposerControls(MainButton.QUEUE, mainEnabled = true, steer = true, stop = true), controls(running = true, content = true))
+  fun `the round button shows Send, Stop or Queue by state, and the Stop icon button shows only before Queue`() {
+    assertEquals(ComposerControls(RoundAction.SEND, roundEnabled = false, steer = null, stop = false), controls(running = false, content = false))
+    assertEquals(ComposerControls(RoundAction.SEND, roundEnabled = true, steer = null, stop = false), controls(running = false, content = true))
+    // Running with an empty box: the round button is Stop, so there is no second one. Waiting for an approval is a running turn.
+    assertEquals(ComposerControls(RoundAction.STOP, roundEnabled = true, steer = false, stop = false), controls(running = true, content = false))
+    assertEquals(ComposerControls(RoundAction.QUEUE, roundEnabled = true, steer = true, stop = true), controls(running = true, content = true))
     // An agent that takes no message in the middle of a turn has no Steer.
-    assertEquals(ComposerControls(MainButton.QUEUE, mainEnabled = true, steer = null, stop = true), controls(running = true, content = true, canSteer = false))
+    assertEquals(ComposerControls(RoundAction.QUEUE, roundEnabled = true, steer = null, stop = true), controls(running = true, content = true, canSteer = false))
     // Nobody would answer: nothing is sent, and a turn that still runs can be stopped.
-    assertEquals(ComposerControls(MainButton.SEND, mainEnabled = false, steer = null, stop = false), controls(running = false, content = true, missingAgent = true))
-    assertEquals(ComposerControls(MainButton.QUEUE, mainEnabled = false, steer = null, stop = true), controls(running = true, content = true, missingAgent = true))
-    assertEquals(ComposerControls(MainButton.SEND, mainEnabled = false, steer = null, stop = false), controls(running = false, content = true, canSend = false))
+    assertEquals(ComposerControls(RoundAction.SEND, roundEnabled = false, steer = null, stop = false), controls(running = false, content = true, missingAgent = true))
+    assertEquals(ComposerControls(RoundAction.QUEUE, roundEnabled = false, steer = null, stop = true), controls(running = true, content = true, missingAgent = true))
+    assertEquals(ComposerControls(RoundAction.STOP, roundEnabled = true, steer = null, stop = false), controls(running = true, content = false, missingAgent = true))
+    assertEquals(ComposerControls(RoundAction.SEND, roundEnabled = false, steer = null, stop = false), controls(running = false, content = true, canSend = false))
   }
 
   @Test
@@ -126,13 +146,5 @@ class ComposerBarTest {
                  permissionsTip(modes(null, PermissionMode.SUPERVISED, selected = 0), PermissionMode.SUPERVISED))
     // In plan mode no line of the list is the one in force: the mode itself is said.
     assertEquals("Permissions: Reads and proposes; changes nothing until you accept", permissionsTip(all.copy(selected = 0), PermissionMode.PLAN))
-  }
-
-  @Test
-  fun `in a very narrow box the switch is one word, so that every control keeps its place`() {
-    assertEquals(false, composerCompact(widthDp = 705))
-    assertEquals(false, composerCompact(widthDp = 420))
-    assertEquals(true, composerCompact(widthDp = 419))
-    assertEquals(true, composerCompact(widthDp = 200))
   }
 }
