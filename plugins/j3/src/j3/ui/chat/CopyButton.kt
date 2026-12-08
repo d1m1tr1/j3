@@ -107,7 +107,12 @@ fun copyKeyName(key: Key): String? = when (key) {
   else -> null
 }
 
-/** The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard. A second press while it says Copied copies again and starts the 1.5 s anew. With [iconOnly] it is a square of 28 with the icon alone: the tooltip and the name are [label], and the tick still shows for a time after a copy. */
+/**
+ * The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard.
+ * A second press while it says Copied copies again and starts the 1.5 s anew.
+ * With [iconOnly] it is a square of 28 with the icon alone. The tooltip and the name are [label].
+ * The tick still shows for a time after a copy.
+ */
 @Composable
 fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy", iconOnly: Boolean = false) {
   val source = remember { MutableInteractionSource() }

@@ -79,17 +79,21 @@ internal fun SendButtons(text: String, itemKey: String?, size: androidx.compose.
   if (text.isBlank()) return
   DisableSelection {
     IconBox(SEND_TIP, onClick = { send(text, itemKey, false) }, size = size) { forwardGlyph(it) }
-    // Where the button is, in the window of the panel that has the keyboard: the menu opens under it, for a press with the keyboard too.
+    // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
     var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val density = androidx.compose.ui.platform.LocalDensity.current.density
-    IconBox(MORE_TIP, onClick = { showMoreMenu(bounds, density) { send(text, itemKey, true) } }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = size) { moreGlyph(it) }
+    val host = j3.ui.LocalHostPanel.current
+    IconBox(MORE_TIP, onClick = { showMoreMenu(host(), bounds, density) { send(text, itemKey, true) } }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = size) { moreGlyph(it) }
   }
 }
 
-/** Opens the menu [moreEntries] under the button at [bounds] (in pixels of the panel that has the keyboard, at [density]); its entry runs [ask]. On the UI thread. */
-private fun showMoreMenu(bounds: androidx.compose.ui.geometry.Rect?, density: Float, ask: () -> Unit) {
-  val frame = com.intellij.openapi.wm.WindowManager.getInstance().findVisibleFrame() ?: return
-  val host = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().focusOwner?.takeIf { it.isShowing }
+/**
+ * Opens the menu [moreEntries] under the button at [bounds]. The bounds are in pixels of the Compose root, at [density].
+ * [host] is the panel that holds the root. Without bounds the menu opens at the origin of the panel. Its entry runs [ask].
+ * On the UI thread.
+ */
+private fun showMoreMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float, ask: () -> Unit) {
+  if (host == null || !host.isShowing) return
   val group = DefaultActionGroup()
   for (entry in moreEntries()) {
     group.add(object : DumbAwareAction(entry) {
@@ -97,11 +101,9 @@ private fun showMoreMenu(bounds: androidx.compose.ui.geometry.Rect?, density: Fl
       override fun actionPerformed(e: AnActionEvent) = ask()
     })
   }
-  val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane))
-  if (host != null && bounds != null) {
-    popup.show(com.intellij.ui.awt.RelativePoint(host, java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt())))
-  }
-  else popup.showInCenterOf(frame.rootPane)
+  val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(host))
+  val at = if (bounds == null) java.awt.Point(0, 0) else java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt())
+  popup.show(com.intellij.ui.awt.RelativePoint(host, at))
 }
 
 /** The two quiet links beside `Copy`: [SEND_TO_THREAD] and [ASK_ANOTHER_THREAD]. Drawn only where a list can open. Each opens a list; neither sends anything. */

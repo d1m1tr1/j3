@@ -48,7 +48,7 @@ internal fun IconBox(tip: String, onClick: () -> Unit, modifier: Modifier = Modi
     Box(
       modifier.size(size).clip(RoundedCornerShape(6.dp)).background(if (hovered && enabled) themeColor(ThemeKeys.HOVER, J3Palette.hover) else Color.Transparent)
         .then(if (focused) Modifier.border(1.dp, ring, RoundedCornerShape(6.dp)) else Modifier)
-        .hoverable(source).clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
+        .hoverable(source).clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
       contentAlignment = Alignment.Center,
     ) {
       // A button that is off has a colour of its own: a faded one could not be seen on the panel.
