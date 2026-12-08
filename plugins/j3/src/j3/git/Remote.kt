@@ -12,15 +12,6 @@ data class BranchState(val ahead: Int, val behind: Int, val base: String)
 fun branchStateText(state: BranchState?): String = if (state == null) "" else "${state.ahead} ahead, ${state.behind} behind ${state.base}"
 
 /**
- * The branch line of the Changes window: `paste-fix · 0 ahead, 0 behind main`. Only the counts when the thread has
- * no [branch], and empty when the [state] is not known.
- */
-fun branchLineText(branch: String?, state: BranchState?): String {
-  val counts = branchStateText(state)
-  return if (counts.isEmpty() || branch.isNullOrBlank()) counts else "$branch · $counts"
-}
-
-/**
  * A remote address as it is shown: without the user name and password it may carry, and without anything after a
  * `?` or a `#`, where a token can ride. Only the place is left.
  */

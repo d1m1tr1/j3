@@ -9,22 +9,42 @@ import j3.ui.windows.J3Icons
 import java.awt.Dimension
 import java.awt.Graphics
 
+/** The parts of [text] that a reader sees as one character each: an emoji, or a letter with its accents, is one part. */
+private fun graphemes(text: String): List<String> {
+  val breaks = java.text.BreakIterator.getCharacterInstance()
+  breaks.setText(text)
+  val parts = mutableListOf<String>()
+  var start = breaks.first()
+  var end = breaks.next()
+  while (end != java.text.BreakIterator.DONE) {
+    parts += text.substring(start, end)
+    start = end
+    end = breaks.next()
+  }
+  return parts
+}
+
 /**
- * The branch line as it is drawn in [room], measured by [measure]: whole when it fits. Else the name of the branch
- * is cut in the middle with `…`, as little as can be, so that the [counts] stay. With no room for any of the name
- * the [counts] are cut at their end.
+ * The branch line as it is drawn in [room], measured by [measure]. It is whole when it fits. Else the name of the
+ * branch is cut in the middle with `…`, as little as can be, so that the [counts] stay. The cut keeps whole
+ * characters: it never splits an emoji or a letter from its accent. With no room for any of the name, the [counts]
+ * are cut at their end.
  */
 fun branchLineFit(branch: String, counts: String, room: Int, measure: (String) -> Int): String {
   val whole = "$branch · $counts"
   if (measure(whole) <= room) return whole
-  for (kept in branch.length - 1 downTo 1) {
-    val cut = branch.take((kept + 1) / 2) + "…" + branch.takeLast(kept / 2) + " · " + counts
+  val parts = graphemes(branch)
+  for (kept in parts.size - 1 downTo 1) {
+    val cut = parts.take((kept + 1) / 2).joinToString("") + "…" + parts.takeLast(kept / 2).joinToString("") + " · " + counts
     if (measure(cut) <= room) return cut
   }
   return clipped(counts, room, measure)
 }
 
-/** The dim words of the branch line on the ground of the bottom of the Changes window, and on the window ground, in the theme that is [dark] or light. */
+/**
+ * The dim words of the branch line in the theme that is [dark] or light. They are on the ground of the bottom of
+ * the Changes window, and on the window ground.
+ */
 fun branchLineInks(dark: Boolean): List<Ink> = listOf(
   j3.ui.ink("Branch line", J3Palette.boxDim, J3Palette.panel, dark),
   j3.ui.ink("Branch line on the window ground", J3Palette.boxDim, J3Palette.window, dark),
@@ -32,8 +52,8 @@ fun branchLineInks(dark: Boolean): List<Ink> = listOf(
 
 /**
  * The line `[branch glyph] paste-fix · 0 ahead, 0 behind main` at the bottom of the Changes window. The glyph is
- * decoration. A name that is too long for the room is cut so that the counts stay; the tooltip and the accessible
- * name always say the whole line.
+ * decoration, and a thread with no branch has no glyph. A name that is too long for the room is cut so that the
+ * counts stay. The tooltip and the accessible name always say the whole line.
  */
 internal class BranchLine : JBLabel() {
   /** The whole line, as the tooltip says it; empty while there is nothing to say. */
@@ -44,7 +64,6 @@ internal class BranchLine : JBLabel() {
 
   init {
     foreground = J3Colors.boxDim
-    icon = J3Icons.Branch
     iconTextGap = 6
   }
 
@@ -53,6 +72,7 @@ internal class BranchLine : JBLabel() {
     val name = branch?.takeIf { it.isNotBlank() }
     val line = if (counts.isEmpty()) "" else if (name == null) counts else "$name · $counts"
     if (line == whole && name == this.branch) return
+    icon = if (name == null) null else J3Icons.Branch
     whole = line
     this.branch = name
     this.counts = counts

@@ -1,5 +1,6 @@
 package j3.ui.right
 
+import j3.ui.diff.clipped
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -57,5 +58,55 @@ class BranchLineTest {
     for (dark in listOf(false, true)) {
       for (ink in branchLineInks(dark)) assertTrue(ink.readable, "${ink.line()} dark=$dark")
     }
+  }
+
+  /** Every `…` cut of [branch] that [branchLineFit] makes, over all rooms, keeps whole graphemes only. */
+  private fun assertCutsWhole(branch: String) {
+    val graphemes = java.text.BreakIterator.getCharacterInstance().let { it.setText(branch); val l = mutableListOf<String>(); var a = it.first(); var b = it.next(); while (b != java.text.BreakIterator.DONE) { l += branch.substring(a, b); a = b; b = it.next() }; l }
+    for (room in 0..(branch.length + counts.length + 3) * 10 step 10) {
+      val line = branchLineFit(branch, counts, room, tens)
+      if (!line.contains("…") || !line.endsWith(" · $counts")) continue
+      val name = line.removeSuffix(" · $counts")
+      val head = name.substringBefore("…")
+      val tail = name.substringAfter("…")
+      assertTrue(graphemes.joinToString("").startsWith(head) && graphemes.joinToString("").endsWith(tail), "$name of $branch")
+      val headCount = graphemes.runningFold("") { acc, g -> acc + g }
+      assertTrue(head in headCount, "head '$head' of $branch is whole graphemes")
+      assertTrue(tail in graphemes.runningFold("") { acc, g -> g + acc }.let { _ -> graphemes.indices.map { graphemes.drop(it).joinToString("") } + "" }, "tail '$tail' of $branch is whole graphemes")
+    }
+  }
+
+  @Test
+  fun `a cut never splits an emoji, a combining accent or a CJK name`() {
+    assertCutsWhole("fix-\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00-\uD83D\uDE00\uD83D\uDE00-end")
+    assertCutsWhole("e\u0301e\u0301e\u0301e\u0301-na\u0308me-e\u0301e\u0301e\u0301")
+    assertCutsWhole("\u4FEE\u590D\u7C98\u8D34\u9519\u8BEF\u5206\u652F\u540D\u79F0")
+    val letters: (String) -> Int = { it.codePointCount(0, it.length) * 10 }
+    val line = branchLineFit("\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", counts, 10 * (counts.length + 3 + 3), letters)
+    assertTrue(line.startsWith("\uD83D\uDE00\u2026\uD83D\uDE00 \u00B7 "), line)
+  }
+
+  @Test
+  fun `a name of one grapheme or two is cut without a broken character`() {
+    assertEquals("a · $counts", branchLineFit("a", counts, 1000, tens))
+    assertEquals("ab · $counts", branchLineFit("ab", counts, 1000, tens))
+    val tight = 10 * (counts.length + 3 + 1)
+    assertEquals(clipped(counts, tight, tens), branchLineFit("ab", counts, tight, tens), "two letters cannot be made shorter: the counts are cut")
+    assertEquals(clipped(counts, tight, tens), branchLineFit("\uD83D\uDE00\uD83D\uDE00", counts, tight, tens))
+  }
+
+  @Test
+  fun `the glyph shows only when the thread has a branch, and the line is the counts alone without one`() {
+    val label = BranchLine()
+    label.say("paste-fix", counts)
+    assertNotNull(label.icon)
+    label.say(null, counts)
+    assertEquals(null, label.icon, "no glyph without a branch")
+    label.setSize(3000, 20)
+    assertEquals(counts, label.text)
+    assertEquals(counts, label.toolTipText)
+    label.say("paste-fix", counts)
+    assertNotNull(label.icon, "the glyph comes back")
+    assertEquals("paste-fix · $counts", label.toolTipText)
   }
 }

@@ -35,16 +35,6 @@ class RemoteTest {
   }
 
   @Test
-  fun `the branch line names the branch before the counts, and is only the counts for a thread with no branch`() {
-    val state = BranchState(0, 0, "main")
-    assertEquals("paste-fix · 0 ahead, 0 behind main", branchLineText("paste-fix", state))
-    assertEquals("0 ahead, 0 behind main", branchLineText(null, state))
-    assertEquals("0 ahead, 0 behind main", branchLineText(" ", state))
-    assertEquals("", branchLineText("paste-fix", null))
-    assertEquals("", branchLineText(null, null))
-  }
-
-  @Test
   fun `a GitHub remote gives its compare page, whichever way the remote is written`() {
     val page = "https://github.com/postplan/app/compare/main...j3/expiring-share-links?expand=1"
     assertEquals(page, compareUrl("https://github.com/postplan/app.git", "j3/expiring-share-links", "main"))
