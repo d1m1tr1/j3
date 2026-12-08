@@ -226,6 +226,19 @@ internal fun DrawScope.eyeGlyph(ink: Color) {
   drawCircle(ink, 3 * unit, Offset(12 * unit, 12 * unit), style = androidx.compose.ui.graphics.drawscope.Stroke(2f * unit))
 }
 
+/** An arrow to the right: send to another place. */
+internal fun DrawScope.forwardGlyph(ink: Color) {
+  stroke24(ink, 4f, 12f, 17f, 12f, 1.7f)
+  stroke24(ink, 12f, 6f, 18f, 12f, 1.7f)
+  stroke24(ink, 18f, 12f, 12f, 18f, 1.7f)
+}
+
+/** Three dots in a row: more actions. */
+internal fun DrawScope.moreGlyph(ink: Color) {
+  val unit = size.width / 24f
+  for (x in listOf(5f, 12f, 19f)) drawCircle(ink, 1.6f * unit, Offset(x * unit, 12 * unit))
+}
+
 /** `×`. */
 internal fun DrawScope.crossGlyph(ink: Color) {
   stroke24(ink, 6f, 6f, 18f, 18f, 2f)

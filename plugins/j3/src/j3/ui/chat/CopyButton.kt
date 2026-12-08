@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,9 +107,9 @@ fun copyKeyName(key: Key): String? = when (key) {
   else -> null
 }
 
-/** The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard. A second press while it says Copied copies again and starts the 1.5 s anew. */
+/** The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard. A second press while it says Copied copies again and starts the 1.5 s anew. With [iconOnly] it is a square of 28 with the icon alone: the tooltip and the name are [label], and the tick still shows for a time after a copy. */
 @Composable
-fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy") {
+fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy", iconOnly: Boolean = false) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   val focused by source.collectIsFocusedAsState()
@@ -147,9 +148,10 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
   val shape = RoundedCornerShape(5.dp)
   val ring = colors.outlines.focused
   val keys = remember { CopyKeys() }
-  Tooltip(tooltip = { Text(COPY_TIP) }) {
+  Tooltip(tooltip = { Text(if (iconOnly) label else COPY_TIP) }) {
     Row(
       modifier
+        .then(if (iconOnly) Modifier.size(28.dp) else Modifier)
         .then(if (look.tone == CopyTone.HOVER) Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.line), shape) else Modifier)
         // The ring stands 1 px off the button, as the board's outline does, and takes no room: the button does not move.
         .then(if (look.ring) Modifier.drawBehind {
@@ -167,6 +169,7 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
           role = Role.Button
           liveRegion = LiveRegionMode.Polite
           stateDescription = look.label
+          if (iconOnly) contentDescription = label
           onClick { copy(); true }
         }
         // One focus stop and one key handler: Enter or Space copies once per press. The pointer's press is a tap.
@@ -180,11 +183,11 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
         .focusable(interactionSource = source)
         // A click takes the keyboard too: Space then copies this button, not the one focused before.
         .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); copy() }) }
-        .padding(horizontal = 7.dp, vertical = 1.dp),
-      horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
+        .padding(horizontal = if (iconOnly) 0.dp else 7.dp, vertical = if (iconOnly) 0.dp else 1.dp),
+      horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-      Canvas(Modifier.size(14.dp)) { if (look.icon == CopyIcon.COPY) copyGlyph(ink) else tickGlyph(ink) }
-      Text(look.label, color = ink, fontSize = 12.sp, maxLines = 1)
+      Canvas(Modifier.size(if (iconOnly) 15.dp else 14.dp)) { if (look.icon == CopyIcon.COPY) copyGlyph(ink) else tickGlyph(ink) }
+      if (!iconOnly) Text(look.label, color = ink, fontSize = 12.sp, maxLines = 1)
     }
   }
 }

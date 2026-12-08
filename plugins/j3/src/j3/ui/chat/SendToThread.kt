@@ -56,6 +56,42 @@ fun sendRowText(target: SendTarget): String = if (target.note.isEmpty()) target.
  */
 val LocalSendTo = staticCompositionLocalOf<((text: String, itemKey: String?, ask: Boolean) -> Unit)?> { null }
 
+/** What the More menu of a message lists: the ways to hand it on that are not the one button [SEND_TIP]. */
+fun moreEntries(): List<String> = listOf(ASK_ANOTHER_THREAD)
+
+const val SEND_TIP = "Send to a thread"
+const val MORE_TIP = "More"
+
+/**
+ * The buttons "Send to a thread" and "More" of a message, as icons 28 by 28 ([IconBox]). The first opens the list of
+ * threads as [SEND_TO_THREAD] did; the menu of the second holds [ASK_ANOTHER_THREAD], which opens it as before.
+ * Drawn only where a list can open. Neither sends anything.
+ */
+@Composable
+internal fun SendButtons(text: String, itemKey: String?, size: androidx.compose.ui.unit.Dp = 28.dp) {
+  val send = LocalSendTo.current ?: return
+  if (text.isBlank()) return
+  DisableSelection {
+    IconBox(SEND_TIP, onClick = { send(text, itemKey, false) }, size = size) { forwardGlyph(it) }
+    IconBox(MORE_TIP, onClick = { showMoreMenu { send(text, itemKey, true) } }, size = size) { moreGlyph(it) }
+  }
+}
+
+/** Opens the menu [moreEntries] where the pointer is; its entry runs [ask]. On the UI thread. */
+private fun showMoreMenu(ask: () -> Unit) {
+  val frame = com.intellij.openapi.wm.WindowManager.getInstance().findVisibleFrame() ?: return
+  val pointer = java.awt.MouseInfo.getPointerInfo()?.location
+  val group = DefaultActionGroup()
+  for (entry in moreEntries()) {
+    group.add(object : DumbAwareAction(entry) {
+      override fun getActionUpdateThread() = ActionUpdateThread.EDT
+      override fun actionPerformed(e: AnActionEvent) = ask()
+    })
+  }
+  val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane))
+  if (pointer != null) popup.showInScreenCoordinates(frame.rootPane, pointer) else popup.showInCenterOf(frame.rootPane)
+}
+
 /** The two quiet links beside `Copy`: [SEND_TO_THREAD] and [ASK_ANOTHER_THREAD]. Drawn only where a list can open. Each opens a list; neither sends anything. */
 @Composable
 internal fun SendLinks(text: String, itemKey: String?) {

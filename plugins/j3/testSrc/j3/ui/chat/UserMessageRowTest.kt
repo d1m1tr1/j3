@@ -44,4 +44,21 @@ class UserMessageRowTest {
     assertEquals(UserRowFocus.ATTACHMENTS, userRowFocus(message.copy(text = "", attachments = listOf(picture))))
     assertEquals(UserRowFocus.NONE, userRowFocus(message.copy(text = "")))
   }
+
+  @Test
+  fun `an agent message offers no action at rest`() {
+    assertEquals(emptyList<RowAction>(), agentRowOffer(hovered = false, focused = false, sendTo = true))
+  }
+
+  @Test
+  fun `an agent message offers all three actions under the pointer and with the keyboard on it`() {
+    val all = listOf(RowAction.COPY, RowAction.SEND, RowAction.MORE)
+    assertEquals(all, agentRowOffer(hovered = true, focused = false, sendTo = true))
+    assertEquals(all, agentRowOffer(hovered = false, focused = true, sendTo = true))
+  }
+
+  @Test
+  fun `where no list of threads can open an agent message offers Copy alone`() {
+    assertEquals(listOf(RowAction.COPY), agentRowOffer(hovered = true, focused = false, sendTo = false))
+  }
 }

@@ -26,4 +26,9 @@ class SendToThreadTest {
     assertEquals("Test run of “make test”: exit 0, as j3 saw it.", evidenceWords(evidenceOf(test, 0, 1_000, RunEnd.ENDED, null)))
     assertEquals("Test run of “make test”: stopped, as j3 saw it.", evidenceWords(evidenceOf(test, null, 1_000, RunEnd.STOPPED, null)))
   }
+
+  @Test
+  fun `the More menu of a message lists Ask another thread`() {
+    assertEquals(listOf("Ask another thread…"), moreEntries())
+  }
 }

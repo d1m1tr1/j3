@@ -21,6 +21,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -512,14 +513,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
   val colors = JewelTheme.globalColors
   when (item) {
     is TranscriptItem.UserMessage -> UserMessageRow(item, model)
-    is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      MarkdownMessage(item.text, card = false)
-      // The markdown as the agent wrote it, which is what pastes well elsewhere; and the ways to hand it to another thread.
-      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CopyLink(item.text)
-        SendLinks(item.text, item.key)
-      }
-    }
+    is TranscriptItem.AgentMessage -> AgentMessageRow(item)
     is TranscriptItem.Thought -> MarkdownMessage(item.text)
     is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text("Plan", color = colors.text.info)
@@ -840,6 +834,31 @@ private fun RulesSentLine(sent: j3.permissions.rules.SentRules) {
     if (open) {
       for (rule in sent.never) Text(styled("Never run `${rule.replace('`', '\'')}`"), color = dim, fontSize = 12.sp)
       for (rule in sent.ask) Text(styled("Always asked `${rule.replace('`', '\'')}`"), color = dim, fontSize = 12.sp)
+    }
+  }
+}
+
+/**
+ * An agent message with its three action buttons under it ([agentRowOffer]). The buttons are always composed, so the
+ * Tab key reaches them; they are drawn clear (alpha 0) until the pointer is over the message or the keyboard is in
+ * it, and a button that has the keyboard shows. The row is 28 high whether they show or not.
+ */
+@Composable
+private fun AgentMessageRow(item: TranscriptItem.AgentMessage) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  var focused by remember { mutableStateOf(false) }
+  val sendTo = LocalSendTo.current != null && item.text.isNotBlank()
+  val shown = agentRowOffer(hovered, focused, sendTo).isNotEmpty()
+  val all = agentRowOffer(hovered = true, focused = true, sendTo = sendTo)
+  Column(Modifier.hoverable(source).onFocusChanged { focused = it.hasFocus }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    MarkdownMessage(item.text, card = false)
+    // The markdown as the agent wrote it, which is what pastes well elsewhere; and the ways to hand it to another thread.
+    Row(Modifier.height(28.dp).alpha(if (shown) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+      DisableSelection {
+        if (RowAction.COPY in all) CopyButton({ item.text }, iconOnly = true)
+        if (RowAction.SEND in all) SendButtons(item.text, item.key)
+      }
     }
   }
 }

@@ -139,6 +139,19 @@ fun userRowOffer(message: TranscriptItem.UserMessage, running: Boolean, hovered:
   return UserRowOffer(steer = message.steer, copy = shown && message.text.isNotEmpty(), edit = shown && !message.steer && !running)
 }
 
+/** An action under an agent message: copy the text, send it to a thread, and the menu [MORE]. */
+enum class RowAction { COPY, SEND, MORE }
+
+/**
+ * What the row of an agent message offers. Nothing stands there until the pointer is over the message ([hovered])
+ * or the keyboard is in it ([focused]). [sendTo] says a list of threads can open: without it only [RowAction.COPY] stays.
+ */
+fun agentRowOffer(hovered: Boolean, focused: Boolean, sendTo: Boolean): List<RowAction> = when {
+  !hovered && !focused -> emptyList()
+  sendTo -> listOf(RowAction.COPY, RowAction.SEND, RowAction.MORE)
+  else -> listOf(RowAction.COPY)
+}
+
 /** Where the keyboard stands in the row of the user's message, so that its actions can be reached without a pointer. */
 enum class UserRowFocus { BUBBLE, ATTACHMENTS, NONE }
 
