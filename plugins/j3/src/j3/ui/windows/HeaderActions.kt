@@ -247,8 +247,8 @@ internal data class HeaderIconLook(val icon: Icon, val name: String, val tip: St
 
 /**
  * An icon button of a header, with no outline: a ground under the pointer and a ring round it for the keyboard. It is
- * a Swing button, so it is a push button to a screen reader, has a click action, takes Space, and answers a click of the
- * primary mouse button only. [onPress] runs on each press. The tooltip is the one of the component, and the accessible
+ * a Swing button. So it is a push button to a screen reader, has a click action, and takes Space. It answers a click
+ * of the primary mouse button only. [onPress] runs on each press. The tooltip is the one of the component, and the accessible
  * name and description are set from the look ([show]).
  */
 internal class HeaderIconButton(onPress: (HeaderIconButton) -> Unit) : javax.swing.JButton() {

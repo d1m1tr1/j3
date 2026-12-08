@@ -9,8 +9,8 @@ data class CommitDraft(val message: String = "", val amend: Boolean = false)
 
 /**
  * The commit area at the bottom of Changes as it is drawn. [commit] says the two commit buttons can be pressed, and
- * [whyNot] why they cannot. [pushShown] says `Commit and Push…` is drawn. [amend] says the Amend box can be
- * ticked. [note] is the one line under the buttons, a problem when [problem] is true. [running] says a commit of
+ * [whyNot] why they cannot. [pushShown] says `Commit and Push…` is drawn. [amend] says Amend can be
+ * ticked, in the More menu. [note] is the one line under the buttons, a problem when [problem] is true. [running] says a commit of
  * the thread runs: the note then has a Stop link.
  */
 data class CommitAreaState(
@@ -38,14 +38,31 @@ fun inRepository(state: CommitAreaState, target: j3.repos.Repo?, choices: List<j
   )
 }
 
-/** The rows of the commit message box for a text of [lines] lines as they are drawn: three, more with the text, and eight at most. */
-fun messageRows(lines: Int): Int = lines.coerceIn(3, 8)
+/** The rows of the commit message box for a text of [lines] lines as they are drawn: two, more with the text, and eight at most. */
+fun messageRows(lines: Int): Int = lines.coerceIn(2, 8)
+
+/** What the `Commit` button says: `Amend commit` while Amend is on, so the user sees that the last commit changes. */
+fun commitLabel(amend: Boolean): String = if (amend) "Amend commit" else "Commit"
+
+/**
+ * The words of the commit box on their ground in the theme that is [dark] or light: the placeholder, `Generate`, and
+ * the label of the filled button, which is the window ground on the text colour. For the test of their contrast.
+ */
+fun commitBoxInks(dark: Boolean): List<j3.ui.Ink> {
+  val palette = j3.ui.J3Palette
+  return listOf(
+    j3.ui.ink("Commit message placeholder", palette.boxDim, palette.window, dark),
+    j3.ui.ink("Generate", palette.boxDim, palette.window, dark),
+    j3.ui.ink("Commit button", palette.text, palette.window, dark),
+    j3.ui.ink("Commit and Push… button", palette.window, palette.text, dark),
+  )
+}
 
 /** What the note says while a commit runs. */
 const val COMMITTING = "Committing…"
 
 /** What the note says while a turn of the thread runs. A commit then takes the files as they are on disk at the press. */
-const val TURN_RUNS_NOTE = "A turn is running: files may still change."
+const val TURN_RUNS_NOTE = "A turn is running. Files can still change."
 
 /**
  * The commit area for the scope [scope] of a thread. It is not drawn for a thread with no project ([scratch]) and
@@ -55,7 +72,7 @@ const val TURN_RUNS_NOTE = "A turn is running: files may still change."
  * commit is.
  *
  * A commit needs a message, no commit that runs, no refusal, and a file to commit or Amend ticked. A running turn
- * does not turn the buttons off: the note says the files may still change. One note at a time, the first that
+ * does not turn the buttons off: the note says the files can still change. One note at a time, the first that
  * applies: where the commit is, why the list is not committed from, why the last commit is not amended, that
  * there is nothing to commit, that a turn runs.
  */
@@ -215,7 +232,7 @@ data class MoreItem(val entry: MoreEntry, val enabled: Boolean, val reason: Stri
 
 /**
  * The items of the More menu for [entries]. [folds] gives the header action behind Group, Expand all and Collapse
- * all; one that cannot run says why. [amendEnabled] says whether the Amend box can be ticked.
+ * all; one that cannot run says why. [amendEnabled] says whether Amend can be ticked.
  */
 fun moreItems(entries: List<MoreEntry>, folds: Map<MoreKey, ActionView>, amendEnabled: Boolean): List<MoreItem> = entries.map { entry ->
   val view = entry.key?.let { folds[it] }

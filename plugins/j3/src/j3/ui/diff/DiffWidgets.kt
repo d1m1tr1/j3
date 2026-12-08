@@ -83,7 +83,9 @@ fun clipped(text: String, room: Int, measure: (String) -> Int): String {
  * one main act of a row. [small] is the size of a control of a toolbar. [bare] has no outline: `Cancel`.
  * While [on] is true the button is filled as a choice that is picked.
  */
-internal class OutlineButton(text: String, private val main: Boolean = false, private val small: Boolean = false, private val bare: Boolean = false) : JButton(text) {
+internal class OutlineButton(text: String, private val main: Boolean = false, private val small: Boolean = false, private val bare: Boolean = false, private val inverse: Boolean = false) : JButton(text) {
+  /** The colour of the words of a [bare] button; null for the dim one. */
+  var bareInk: java.awt.Color? = null
   var on: Boolean = false
     set(value) {
       field = value
@@ -147,6 +149,7 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       val ground = when {
         off != null -> null
         main -> java.awt.Color(buttonLook(main = true, on = on, enabled = true, hover = over, dark = !com.intellij.ui.JBColor.isBright()).ground!!)
+        inverse -> J3Colors.text
         on -> J3Colors.selection
         over && !bare -> J3Colors.hover
         else -> null
@@ -160,6 +163,7 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
           off != null -> java.awt.Color(off.line)
           focused -> JBUI.CurrentTheme.Focus.focusColor()
           main -> ground ?: J3Colors.accent
+          inverse -> J3Colors.text
           small -> J3Colors.line
           else -> J3Colors.strongLine
         }
@@ -170,7 +174,8 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       g2.color = when {
         off != null -> java.awt.Color(off.text)
         main -> J3Colors.onAccent
-        bare -> J3Colors.dim
+        inverse -> J3Colors.window
+        bare -> bareInk ?: J3Colors.dim
         else -> UIUtil.getLabelForeground()
       }
       g2.font = font

@@ -642,7 +642,6 @@ internal class ChangesTab(
     pickRepository = { root -> thread?.threadId?.let { id -> choices.choose(id) { it.copy(commitIn = root) } } },
     stop = { thread?.threadId?.let { id -> actions.stopCommit(id) } },
     drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft, commitRoot) } },
-    more = { under -> showMore(under) },
   ))
   /** `Merge into main…` of the scope Branch, where board 2 has it, with the ⋮ menu at its right and one line under it. */
   private val mergeButton = j3.ui.diff.OutlineButton("").apply { border = JBUI.Borders.empty(4, 12); addActionListener { thread?.let { now -> now.branchBase?.let { base -> actions.askMerge(now.threadId, base) } } } }

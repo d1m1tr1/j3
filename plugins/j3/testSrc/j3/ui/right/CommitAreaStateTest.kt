@@ -63,7 +63,7 @@ class CommitAreaStateTest {
   @Test
   fun `a running turn does not turn the commit off, and the note says the files may still change`() {
     val during = area(turnRuns = true)
-    assertEquals(listOf(true, "A turn is running: files may still change.", false), listOf(during.commit, during.note, during.problem))
+    assertEquals(listOf(true, "A turn is running. Files can still change.", false), listOf(during.commit, during.note, during.problem))
     // A reason the buttons are off comes before it.
     assertEquals("Nothing to commit.", area(turnRuns = true, selection = none).note)
   }
@@ -181,8 +181,24 @@ class CommitAreaStateTest {
   }
 
   @Test
-  fun `the message box is three rows high until the text has more, and grows to eight`() {
-    assertEquals(listOf(3, 3, 3, 4, 8, 8), listOf(0, 1, 3, 4, 8, 20).map { messageRows(it) })
+  fun `the message box is two rows high until the text has more, and grows to eight`() {
+    assertEquals(listOf(2, 2, 2, 3, 8, 8), listOf(0, 1, 2, 3, 8, 20).map { messageRows(it) })
+  }
+
+  @Test
+  fun `the commit button says Amend commit while Amend is on`() {
+    assertEquals("Commit", commitLabel(amend = false))
+    assertEquals("Amend commit", commitLabel(amend = true))
+  }
+
+  @Test
+  fun `the words of the commit box are readable in both themes`() {
+    for (dark in listOf(false, true)) for (ink in commitBoxInks(dark)) assertTrue(ink.readable, ink.line())
+    // The filled button is the text colour with the window ground for its label, as the round send button is.
+    val filled = commitBoxInks(false).first { it.name == "Commit and Push… button" }
+    assertEquals(listOf(j3.ui.J3Palette.window.light, j3.ui.J3Palette.text.light), listOf(filled.text, filled.ground))
+    val night = commitBoxInks(true).first { it.name == "Commit and Push… button" }
+    assertEquals(listOf(j3.ui.J3Palette.window.dark, j3.ui.J3Palette.text.dark), listOf(night.text, night.ground))
   }
 
   @Test

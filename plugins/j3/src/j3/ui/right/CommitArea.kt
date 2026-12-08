@@ -1,16 +1,13 @@
 package j3.ui.right
 
-import com.intellij.icons.AllIcons
-import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CustomShortcutSet
-import com.intellij.openapi.actionSystem.impl.ActionButton
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.ActionLink
-import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
@@ -35,10 +32,8 @@ internal class CommitAreaActions(
   val commit: (andPush: Boolean) -> Unit,
   /** The user pressed Stop while a commit runs. */
   val stop: () -> Unit,
-  /** The user typed in the message box, or ticked or unticked Amend. */
+  /** The user typed in the message box, or ticked or unticked Amend in the More menu. */
   val drafted: (CommitDraft) -> Unit,
-  /** The user pressed ⋮: the menu opens under [under]. */
-  val more: (under: JComponent) -> Unit,
   /** The user chose the repository to commit in, by its root. */
   val pickRepository: (root: String) -> Unit = {},
   /** The user pressed `Generate`: the thread's agent is asked once for a message. */
@@ -56,14 +51,13 @@ internal class CommitAreaActions(
 internal abstract class WindowKeyAction : DumbAwareAction()
 
 /**
- * The commit area at the bottom of Changes, as board 1 draws it: the label `Commit message`, a box of three rows,
- * `Amend`, the buttons `Commit` and `Commit and Push…`, and ⋮ at the right. Under them one line says where the
- * commit is. The area only draws: what it shows comes from [show], and what the user does goes to [actions].
+ * The commit area at the bottom of Changes, as the board `Main` draws it: one rounded box with the message (the
+ * placeholder `Commit message`, two to eight rows) and a row under it. In the row `Generate` stands at the left, and
+ * `Commit` and `Commit and Push…` at the right. Amend is in the More menu: while it is on, `Commit` reads
+ * `Amend commit`. Under the box one line says where the commit is. The area only draws: what it shows comes from [show], and what the user does goes to [actions].
  * Made and used on the UI thread.
  */
 internal class CommitArea(private val actions: CommitAreaActions) : JPanel(VerticalLayout(JBUI.scale(8))) {
-  private val label = JBLabel("Commit message").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
-
   /** `Commit in: backend`, in a place of several repositories: a choice when there is more than one to commit in. */
   private val repository = j3.ui.windows.HeaderChoice { under -> chooseRepository(under) }.apply { toolTipText = "The one repository that Commit acts on" }
   private val repositoryWords = JBLabel().apply { foreground = J3Colors.soft; font = JBUI.Fonts.smallFont() }
@@ -87,8 +81,12 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
     j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
   }
-  /** `Generate` at the right of the label, as the board `Generate` draws it. */
-  private val generateButton = OutlineButton("Generate", small = true).apply { border = JBUI.Borders.empty(2, 10); addActionListener { actions.generate() } }
+  /** `Generate`: quiet text at the left of the row under the message. */
+  private val generateButton = OutlineButton("Generate", small = true, bare = true).apply {
+    border = JBUI.Borders.empty(4, 0, 4, 8)
+    bareInk = J3Colors.boxDim
+    addActionListener { actions.generate() }
+  }
 
   /** The line under the box while Generate runs, or why it gave no message. */
   private val generateLine = plainText().apply { font = JBUI.Fonts.smallFont(); isVisible = false }
@@ -119,6 +117,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     // The room around the text is of the box, not of the text: a line never shows in it.
     border = JBUI.Borders.empty()
     accessibleContext.accessibleName = "Commit message"
+    emptyText.appendText("Commit message", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.boxDim))
   }
 
   /** The height of one row of the message. */
@@ -139,19 +138,14 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
       return java.awt.Dimension(super.getPreferredSize().width, messageRows(lines) * row)
     }
   }
-  private val amend = JBCheckBox("Amend").apply {
-    isOpaque = false
-    font = JBUI.Fonts.smallFont()
-    foreground = J3Colors.soft
-    toolTipText = "Change the last commit of this thread instead of making a new one"
-    addActionListener { if (!filling) actions.drafted(CommitDraft(message.text, isSelected)) }
-  }
-  private val commitButton = OutlineButton("Commit", main = true).apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(false) } }
-  private val pushButton = OutlineButton("Commit and Push…").apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(true) } }
-  private val moreAction = object : DumbAwareAction("More commit options", null, AllIcons.Actions.More) {
-    override fun actionPerformed(e: AnActionEvent) = actions.more(moreButton)
-  }
-  private val moreButton: ActionButton = ActionButton(moreAction, moreAction.templatePresentation.clone(), "j3.Changes.Commit", ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE)
+
+  /** Whether Amend is on. The More menu of Changes ticks it ([tickAmend]); the draft says it again at each [show]. */
+  private var amendOn = false
+
+  /** Whether Amend can be ticked now: not while the area is hidden or a commit runs. */
+  private var amendAllowed = false
+  private val commitButton = OutlineButton(commitLabel(false)).apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(false) } }
+  private val pushButton = OutlineButton("Commit and Push…", inverse = true).apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(true) } }
   private val note = plainText().apply { font = JBUI.Fonts.smallFont() }
   private val stop = ActionLink("Stop") { actions.stop() }.apply { font = JBUI.Fonts.smallFont(); toolTipText = "Stop the commit. Nothing is committed" }
 
@@ -167,54 +161,45 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     isOpaque = false
     border = JBUI.Borders.empty(0)
     add(repositoryRow)
-    add(JPanel(VerticalLayout(JBUI.scale(4))).apply {
-      isOpaque = false
-      add(JPanel(BorderLayout()).apply {
+    add(object : JPanel(BorderLayout(0, JBUI.scale(8))) {
+      init {
         isOpaque = false
-        add(label, BorderLayout.WEST)
-        add(generateButton, BorderLayout.EAST)
-      })
-      add(object : JPanel(BorderLayout()) {
-        init {
+        // One pixel for the line, then 10 px above, 12 at the left, 10 at the right and 8 below, as the board has them.
+        border = JBUI.Borders.empty(11, 13, 9, 11)
+        add(messageScroll, BorderLayout.CENTER)
+        // `Generate` at the left, the two commit buttons at the right, 6 px apart.
+        add(JPanel(BorderLayout()).apply {
           isOpaque = false
-          // One pixel for the line, then 6 by 8 px around the text.
-          border = JBUI.Borders.empty(7, 9)
-          add(messageScroll, BorderLayout.CENTER)
-        }
+          add(generateButton, BorderLayout.WEST)
+          add(JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
+            isOpaque = false
+            add(commitButton)
+            add(Box.createHorizontalStrut(JBUI.scale(6)))
+            add(pushButton)
+          }, BorderLayout.EAST)
+        }, BorderLayout.SOUTH)
+      }
 
-        override fun paintComponent(g: java.awt.Graphics) {
-          val g2 = g.create() as java.awt.Graphics2D
-          try {
-            g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
-            g2.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE)
-            val arc = JBUI.scale(6) * 2f
-            // Half a pixel inside the bounds: each of the four edges is one whole pixel of the line colour.
-            val box = java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, arc, arc)
-            g2.color = J3Colors.window
-            g2.fill(box)
-            g2.color = if (message.isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
-            g2.draw(box)
-          }
-          finally {
-            g2.dispose()
-          }
+      override fun paintComponent(g: java.awt.Graphics) {
+        val g2 = g.create() as java.awt.Graphics2D
+        try {
+          g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+          g2.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE)
+          val arc = JBUI.scale(12) * 2f
+          // Half a pixel inside the bounds: each of the four edges is one whole pixel of the line colour.
+          val box = java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, arc, arc)
+          g2.color = J3Colors.window
+          g2.fill(box)
+          g2.color = if (message.isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.strongLine
+          g2.draw(box)
         }
-      })
+        finally {
+          g2.dispose()
+        }
+      }
     })
     add(generateLine)
     add(offer)
-    add(amend)
-    // The two buttons at the left, 6 px apart, and ⋮ at the right edge, as the board has them.
-    add(JPanel(BorderLayout()).apply {
-      isOpaque = false
-      add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-        isOpaque = false
-        add(commitButton)
-        add(Box.createHorizontalStrut(JBUI.scale(6)))
-        add(pushButton)
-      }, BorderLayout.WEST)
-      add(moreButton, BorderLayout.EAST)
-    })
     add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
       isOpaque = false
       add(note, BorderLayout.CENTER)
@@ -222,7 +207,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     })
     message.document.addDocumentListener(object : DocumentAdapter() {
       override fun textChanged(e: DocumentEvent) {
-        if (!filling) actions.drafted(CommitDraft(message.text, amend.isSelected))
+        if (!filling) actions.drafted(CommitDraft(message.text, amendOn))
         // The box grows and shrinks with the text. The scroll pane ends a validation: the area itself is laid out again.
         messageScroll.revalidate()
         this@CommitArea.revalidate()
@@ -304,8 +289,9 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
       repositoryWords.text = state.commitIn.orEmpty()
       before.text = state.before.orEmpty()
       before.isVisible = state.before != null
-      amend.isSelected = draft.amend
-      amend.isEnabled = state.amend
+      amendOn = draft.amend
+      amendAllowed = state.amend
+      commitButton.text = commitLabel(draft.amend)
       message.isEditable = !state.running
       commitButton.isEnabled = state.commit
       pushButton.isEnabled = state.commit
@@ -338,15 +324,18 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     return true
   }
 
-  /** Whether Amend is ticked. */
-  fun amendTicked(): Boolean = amend.isSelected
+  /** Whether Amend is on. */
+  fun amendTicked(): Boolean = amendOn
 
   /** Whether Amend can be ticked now: not while the area is hidden or a commit runs. */
-  fun amendEnabled(): Boolean = amend.isEnabled
+  fun amendEnabled(): Boolean = amendAllowed
 
-  /** For the dev commands: ticks or unticks Amend, as a click does. */
+  /** Turns Amend on or off, as the More menu and the dev commands do: the draft goes to the window, and `Commit` changes its words. */
   fun tickAmend(on: Boolean) {
-    if (amend.isSelected != on) amend.doClick()
+    if (amendOn == on) return
+    amendOn = on
+    commitButton.text = commitLabel(on)
+    actions.drafted(CommitDraft(message.text, on))
   }
 
   /** For the dev commands: presses `Commit`, or `Commit and Push…`, when the button can be pressed. */
@@ -360,9 +349,9 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
   /** A line for whoever checks the area without looking at it. */
   fun describe(): String = if (!isVisible) "hidden" else
     (state?.commitIn?.let { "in='$it' choices=${state?.repositories?.map { choice -> choice.second }} before='${state?.before.orEmpty()}' " }.orEmpty()) +
-    "message='${message.text.lines().firstOrNull().orEmpty()}' rows=${messageScroll.height / rowHeight().coerceAtLeast(1)} amend=${amend.isSelected}${if (amend.isEnabled) "" else " (off)"} " +
+    "message='${message.text.lines().firstOrNull().orEmpty()}' rows=${messageScroll.height / rowHeight().coerceAtLeast(1)} amend=$amendOn${if (amendAllowed) "" else " (off)"} " +
     "commit=${if (commitButton.isEnabled) "on" else "off"} '${commitButton.toolTipText}' " +
-    "push=${if (!pushButton.isVisible) "none" else if (pushButton.isEnabled) "on" else "off"} '${pushButton.toolTipText}' more='${moreAction.templatePresentation.text}' " +
+    "push=${if (!pushButton.isVisible) "none" else if (pushButton.isEnabled) "on" else "off"} '${pushButton.toolTipText}' " +
     "note='${note.text}'${if (stop.isVisible) " [Stop]" else ""} " +
     "generate=${if (generateButton.isEnabled) "on" else "off"} '${generateButton.text}' tip='${generateButton.toolTipText}' line='${generateLine.text}' offered='${offeredText.text.lines().firstOrNull().orEmpty()}'"
 }

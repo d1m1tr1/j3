@@ -206,6 +206,8 @@ object J3Colors {
   val markText: JBColor = of(J3Palette.markText)
   val tick: JBColor = of(J3Palette.tick)
   val soft: JBColor = of(J3Palette.soft)
+  val text: JBColor = of(J3Palette.text)
+  val boxDim: JBColor = of(J3Palette.boxDim)
   val strongLine: JBColor = of(J3Palette.strongLine)
   val accent: JBColor = of(J3Palette.accent)
   val onAccent: JBColor = of(J3Palette.onAccent)
