@@ -1361,9 +1361,9 @@ internal class ChangesTab(
   }
 
   /**
-   * Fills the window for a thread whose folder holds several repositories: a head for each with something to show,
-   * its files under it, the sums in the line under the header, and a commit area that names the one repository it
-   * acts on. Only what is uncommitted is listed: the other scopes are of one tree.
+   * Fills the window for a thread whose folder holds several repositories. Each repository with something to show has
+   * a head, and its files are under it. The sums are in the line under the header. The commit area names the one
+   * repository it acts on. Only what is uncommitted is listed: the other scopes are of one tree.
    */
   private fun renderSeveral(now: ThreadPanelState, several: List<j3.changes.RepoChanges>, choice: ChangesChoice, busy: Boolean) {
     // A review is of one repository's changes: a place of several has no Review.

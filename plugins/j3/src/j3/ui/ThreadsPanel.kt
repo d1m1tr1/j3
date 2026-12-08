@@ -479,8 +479,10 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
           RowControl.MENU -> RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
         }
       }
+      // A row with no third line has the menu button here, so its height is the same with or without it.
+      else if (menuOnTitleLine(row) && RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
     }
-    if (thirdLineShown(row, controls)) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (thirdLineShown(row)) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The words give way to what is at the right: they are cut, and the state word and the menu stay.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (worktreeMarkShown(row)) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
@@ -508,7 +510,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
         }
       }
       // Everything else a thread can do is in its menu.
-      if (RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+      if (RowControl.MENU in controls && !menuOnTitleLine(row)) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
     }
   }
 }

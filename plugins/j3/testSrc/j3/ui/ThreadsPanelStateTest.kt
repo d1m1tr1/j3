@@ -1356,21 +1356,32 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a row draws its third line only when it has words, a worktree glyph, a state word or a menu to show on it`() {
+  fun `a row draws its third line only when it has words, a worktree glyph or a state word, and never changes its height`() {
     fun row(kind: RowKind = RowKind.DONE, subtitle: String = "", waiting: String = "", worktree: Boolean = false, pull: String? = null, lines: Pair<Int, Int>? = null) =
       ThreadRow("A", "t", subtitle, kind = kind, waiting = waiting, worktree = worktree, pull = pull, lines = lines)
-    val none = emptyList<RowControl>()
     // No subtitle, no waiting text and no state word: no third line, as "Clone a project" and "Palette search" in the picture.
-    assertEquals(false, thirdLineShown(row(), none))
-    assertEquals(true, thirdLineShown(row(subtitle = "j3/fix"), none))
-    assertEquals(true, thirdLineShown(row(waiting = "Running tests"), none))
-    assertEquals(true, thirdLineShown(row(worktree = true), none))
-    assertEquals(true, thirdLineShown(row(pull = "#45 open"), none))
-    assertEquals(true, thirdLineShown(row(lines = 3 to 1), none))
-    assertEquals(true, thirdLineShown(row(RowKind.WORKING), none))
-    // The menu is drawn on the third line: a row that shows it has the line.
-    assertEquals(true, thirdLineShown(row(), listOf(RowControl.MENU)))
-    // A settled row is one line, whatever it holds.
-    assertEquals(false, thirdLineShown(row(RowKind.SETTLED, subtitle = "j3/fix"), listOf(RowControl.REOPEN, RowControl.MENU)))
+    assertEquals(false, thirdLineShown(row()))
+    assertEquals(true, thirdLineShown(row(subtitle = "j3/fix")))
+    assertEquals(true, thirdLineShown(row(waiting = "Running tests")))
+    assertEquals(true, thirdLineShown(row(worktree = true)))
+    assertEquals(true, thirdLineShown(row(pull = "#45 open")))
+    assertEquals(true, thirdLineShown(row(lines = 3 to 1)))
+    assertEquals(true, thirdLineShown(row(RowKind.WORKING)))
+    assertEquals(false, thirdLineShown(row(RowKind.SETTLED, subtitle = "j3/fix")))
+    // The menu button is on the title line of a row with no third line, and on the third line of the others.
+    assertEquals(true, menuOnTitleLine(row()))
+    assertEquals(false, menuOnTitleLine(row(subtitle = "j3/fix")))
+    assertEquals(false, menuOnTitleLine(row(RowKind.SETTLED)))
+    // The lines of a row are the same for every state of the pointer, the selection and the focus.
+    for (r in listOf(row(), row(subtitle = "x"), row(RowKind.SETTLED), row(RowKind.WORKING))) {
+      val counts = HashSet<Int>()
+      for (hovered in listOf(false, true)) for (selected in listOf(false, true)) for (focus in listOf(false, true)) {
+        val controls = rowControls(r.kind, hovered, selected, focus)
+        counts += 2 + (if (thirdLineShown(r)) 1 else 0)
+        // Each control has a place: the menu on the title line or the third line, never a line of its own.
+        if (RowControl.MENU in controls) assertEquals(r.kind != RowKind.SETTLED, menuOnTitleLine(r) || thirdLineShown(r))
+      }
+      assertEquals(1, counts.size)
+    }
   }
 }

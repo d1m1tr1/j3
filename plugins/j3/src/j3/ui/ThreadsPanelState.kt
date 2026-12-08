@@ -730,11 +730,14 @@ fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isE
 
 /**
  * Whether [row] draws a third line. It has one when it has something to put on it: words, the mark of a worktree,
- * a state word, or a control of [controls]. Else the row is two lines high. A settled row is always one line.
+ * or a state word. Else the row is two lines high. A settled row is always one line. The pointer, the selection and
+ * the focus do not change this, so a row never changes its height.
  */
-fun thirdLineShown(row: ThreadRow, controls: List<RowControl>): Boolean =
-  row.kind != RowKind.SETTLED &&
-    (rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row) || rowState(row) != null || RowControl.MENU in controls)
+fun thirdLineShown(row: ThreadRow): Boolean =
+  row.kind != RowKind.SETTLED && (rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row) || rowState(row) != null)
+
+/** Whether the menu button of [row] stands at the right of its title line: a row with no third line has no other place for it. */
+fun menuOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row)
 
 /**
  * The words of the tooltip of [row] that its marks and its third line cannot show. These are four things. First, the
