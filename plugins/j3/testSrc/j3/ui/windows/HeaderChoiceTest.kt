@@ -79,18 +79,15 @@ class HeaderChoiceTest {
   private val measure = { text: String -> text.length * 10 }
 
   @Test
-  fun `a select keeps its whole chevron, cuts its label at a whole character with dots, and is tight when its label is cut`() {
+  fun `a select keeps its whole chevron, cuts its label at a whole character with dots`() {
     // Border 8 and 8, gap 4, chevron 16: 36 pixels besides the label.
     val whole = selectFit("Since start", 150, 8, 8, 4, 16, measure)
-    assertEquals(SelectFit("Since start", 8 + 110 + 4, tight = false), whole)
+    assertEquals(SelectFit("Since start", 8 + 110 + 4), whole)
     val cut = selectFit("Since start", 36 + 70, 8, 8, 4, 16, measure)
     assertEquals("Since \u2026", cut.text)
     assertEquals(8 + 70 + 4, cut.iconX, "the chevron follows the label")
     val small = selectFit("Since start", 36 + 30, 8, 8, 4, 16, measure)
     assertEquals("Si\u2026", small.text)
-    assertTrue(small.tight)
-    assertTrue(selectFit("Since start", 36 + 40, 8, 8, 4, 16, measure).tight, "a label that is cut is tight")
-    assertFalse(selectFit("Since start", 36 + 110, 8, 8, 4, 16, measure).tight)
     // No room for the label: the chevron stays, inside what is seen.
     val none = selectFit("Since start", 20, 8, 8, 4, 16, measure)
     assertEquals("", none.text)

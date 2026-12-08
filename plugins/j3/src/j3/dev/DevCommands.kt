@@ -714,8 +714,7 @@ internal class DevCommands : ProjectActivity {
       val buttons = root?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, com.intellij.openapi.actionSystem.impl.ActionButton::class.java) }.orEmpty()
         .filter { it.isShowing && it.y < 40 }.map { "${it.action.templatePresentation.text ?: it.presentation.text}@${it.locationOnScreen.x - root!!.locationOnScreen.x}+${it.width}" }
       "window=${window.component.width} header=[${tab?.describeHeader()}] label='${choice?.text}' labelAt=${choice?.let { it.locationOnScreen.x - root.locationOnScreen.x }} " +
-      "east=${root?.let { r -> com.intellij.util.ui.UIUtil.findComponentsOfType(r, com.intellij.openapi.actionSystem.impl.ActionToolbarImpl::class.java).filter { it.isShowing }.joinToString("|") { "${it.width}/${it.preferredSize.width}" } }} totals=[${tab?.totalsSized?.invoke()}] " +
-      "labelWidth=${choice?.width} wants=${choice?.preferredSize?.width} seen=${choice?.visibleRect?.width} spare=${choice?.spare()} tight=${choice?.tight} buttons=$buttons"
+      "totals=[${tab?.totalsSized?.invoke()}] labelWidth=${choice?.width} wants=${choice?.preferredSize?.width} seen=${choice?.visibleRect?.width} buttons=$buttons"
     }
     LOG.info("j3 dev changes-width: asked=$width $line")
   }
@@ -1150,12 +1149,16 @@ internal class DevCommands : ProjectActivity {
       return@withContext
     }
     if (over != null) note("$said: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
-    val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+    // A popup that has a window of its own, such as the More menu, is painted where it stands on the screen: the picture grows to hold it.
+    val popups = if (over == null && frame.isShowing) java.awt.Window.getWindows().filter {
+      it !== frame && it.isShowing && it.owner != null && generateSequence(it.owner) { w -> w.owner }.contains(frame) && it.width < frame.width
+    } else emptyList()
+    val box = popups.fold(java.awt.Rectangle(frame.x, frame.y, frame.width, frame.height)) { acc, popup -> acc.union(popup.bounds) }
+    val image = BufferedImage(box.width.coerceAtLeast(1), box.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
+    graphics.translate(frame.x - box.x, frame.y - box.y)
     frame.paint(graphics)
-    // A popup that has a window of its own, such as the More menu, is painted over the frame where it stands on the screen.
-    if (over == null && frame.isShowing) for (popup in java.awt.Window.getWindows()) {
-      if (popup === frame || !popup.isShowing || popup.owner == null || !generateSequence(popup.owner) { it.owner }.contains(frame) || popup.width >= frame.width) continue
+    for (popup in popups) {
       val at = graphics.create(popup.x - frame.x, popup.y - frame.y, popup.width, popup.height)
       popup.paint(at)
       at.dispose()
