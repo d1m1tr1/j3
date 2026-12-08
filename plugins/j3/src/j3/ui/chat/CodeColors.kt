@@ -44,8 +44,8 @@ internal fun platformSpans(code: String, fileName: String): List<Span> {
 }
 
 /**
- * What a code block stands on, all as `0xAARRGGBB`: its [ground], the [text] with no token colour, and the grounds of
- * the [added] and the [removed] lines of a diff, null where the scheme has none.
+ * What a code block stands on, all as `0xAARRGGBB`. The [ground] is the code area. The [text] is the colour of words
+ * with no token colour. The [added] and the [removed] are the grounds of the lines of a diff, null where the scheme has none.
  */
 internal data class CodeGrounds(val ground: Int, val text: Int, val added: Int?, val removed: Int?)
 

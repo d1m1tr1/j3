@@ -944,7 +944,8 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   ) {
     // Why this request is asked in this mode is said when the pointer rests on the head.
     org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(card.modeNote) }) {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      // A screen reader says "Approval" and then the question, as the chip and the question did.
+      Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Approval: ${card.heading}" }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         // The dot is decoration: it has no name of its own.
         Box(Modifier.size(7.dp).background(j3.ui.shadeColor(j3.ui.J3Palette.amber), CircleShape))
         Text(styled(card.heading), fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -952,7 +953,7 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
     }
     if (card.detail != null) {
       // A character that is not drawn stands here as its number, in the colour of a warning: it is told from the same letters typed out.
-      val mark = j3.ui.shadeColor(j3.ui.J3Palette.amber)
+      val mark = j3.ui.shadeColor(j3.ui.J3Palette.amberOnCode)
       val words = androidx.compose.ui.text.buildAnnotatedString {
         for (piece in card.pieces) {
           if (piece.escaped) pushStyle(androidx.compose.ui.text.SpanStyle(color = mark, fontWeight = FontWeight.Medium))

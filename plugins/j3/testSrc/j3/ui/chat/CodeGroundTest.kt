@@ -46,4 +46,28 @@ class CodeGroundTest {
       assertTrue(j3.ui.contrast(grounds.text and 0xFFFFFF, grounds.ground and 0xFFFFFF) >= j3.ui.TEXT_CONTRAST, "%06X on %06X".format(foreground, background))
     }
   }
+
+  /** The default colours of the `TEXT` key of a scheme file of the platform: the text and the ground, as `0xRRGGBB`. */
+  private fun defaults(path: String): Pair<Int, Int> {
+    val file = javaClass.getResource(path)?.readText() ?: error("the scheme file $path is not on the test classpath")
+    val body = Regex("""<option name="TEXT">\s*<value>(.*?)</value>""", RegexOption.DOT_MATCHES_ALL).find(file)!!.groupValues[1]
+    fun color(name: String) = Regex("""name="$name" value="([0-9A-Fa-f]+)"""").find(body)!!.groupValues[1].toInt(16)
+    return color("FOREGROUND") to color("BACKGROUND")
+  }
+
+  @Test
+  fun `text with no token colour is 4·5 to 1 at least on the ground in the bundled Islands Dark and light schemes`() {
+    for (path in listOf("/themes/islands/IslandSchemeDark.xml", "/themes/expUI/expUI_lightScheme.xml")) {
+      val (text, ground) = defaults(path)
+      assertTrue(j3.ui.contrast(text, ground) >= j3.ui.TEXT_CONTRAST, "$path: %06X on %06X".format(text, ground))
+    }
+  }
+
+  @Test
+  fun `the amber of an escaped character is 4·5 to 1 at least on the ground of a command box in both themes`() {
+    val amber = j3.ui.J3Palette.amberOnCode
+    val ground = j3.ui.J3Palette.inlineCode
+    assertTrue(j3.ui.contrast(amber.light, ground.light) >= j3.ui.TEXT_CONTRAST, "light: %.2f".format(j3.ui.contrast(amber.light, ground.light)))
+    assertTrue(j3.ui.contrast(amber.dark, ground.dark) >= j3.ui.TEXT_CONTRAST, "dark: %.2f".format(j3.ui.contrast(amber.dark, ground.dark)))
+  }
 }

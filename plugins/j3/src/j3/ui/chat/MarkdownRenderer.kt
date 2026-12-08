@@ -114,9 +114,10 @@ private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling
 /**
  * The renderer of Markdown in j3, in a message, a card, a plan and a page: the platform's, with a link icon on a
  * heading, real boxes in a task list, j3's own code block wherever a fenced block stands, and a frame round `<kbd>`.
- * With [codeGround], inline code of a paragraph has a rounded ground: 4 round and 3 wider than its letters. With
- * [fullRows], the text of a list item keeps the half-leading above and under its lines, so rows of a list stand one
- * line height and the styled gap apart, as on the board. The platform trims that leading from a block of text.
+ * With [codeGround], inline code of a paragraph has a rounded ground: 4 round and 3 wider than its letters.
+ * With [fullRows], the text of a list item keeps the half-leading above and under its lines.
+ * Then the rows of a list stand one line height and the styled gap apart, as on the board.
+ * The platform trims that leading from a block of text.
  */
 @OptIn(ExperimentalJewelApi::class)
 internal open class J3BlockRenderer(

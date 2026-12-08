@@ -25,6 +25,9 @@ object J3Palette {
   /** A thread that needs the user. */
   val amber = Shade(0x9A6700, 0xF2C55C)
 
+  /** The amber of a mark in code on the [inlineCode] ground: 4.5 to 1 at least in both themes. */
+  val amberOnCode = Shade(0x8A5A00, 0xF2C55C)
+
   /** A finished turn that was not looked at. */
   val blue = Shade(0x2F5BD3, 0xA8C4FF)
 
