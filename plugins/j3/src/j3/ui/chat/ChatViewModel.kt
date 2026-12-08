@@ -67,6 +67,8 @@ data class ChatState(
   val queued: List<QueuedMessage> = emptyList(),
   /** When the running turn started, for the clock on it; null when nothing runs. */
   val turnStartedAt: Long? = null,
+  /** When the last turn ended, in epoch milliseconds: the end time on the head of its work. Null when none ended or one runs. */
+  val finishedAt: Long? = null,
   /** The folder the agent works in: paths in it are shown from it. */
   val workDir: String? = null,
   /** The agent's own commands, for the `/` menu. Empty until the agent has started, and for agents that list none. */
@@ -1876,6 +1878,7 @@ class ChatViewModel(
       openRequests = requests.count,
       enter = requests.enter,
       turn = turnOf(items),
+      finishedAt = if (running) null else thread?.finishedAt,
       skills = j3.threads.skillsOfTurn(items),
       skillsOffered = skillsRead?.takeIf { thread != null && it.agentId == thread.agentId && it.folder == thread.workDir }?.list.orEmpty(),
       skillsReader = readSkills != null && thread != null && hasSkillsReader(thread.agentId),

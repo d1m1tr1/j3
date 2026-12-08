@@ -28,6 +28,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.widthIn
@@ -145,6 +149,8 @@ internal fun WorkLogView(
   toggled: MutableMap<String, Boolean>, onOpenDiff: (FileDiff) -> Unit, onOpenFile: ((java.nio.file.Path) -> Unit)? = null,
   /** The commands the project declares: a step that ran one with a kind has j3's card of its result under it. */
   declared: List<j3.actions.ProjectScript> = emptyList(),
+  /** The end time at the right of the head: see [turnEndTime]. */
+  endTime: String? = null,
   item: @Composable (TranscriptItem) -> Unit,
 ) {
   val counts = remember { LineCounts() }
@@ -155,21 +161,24 @@ internal fun WorkLogView(
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
   val context = LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile)
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val steps = stepCount(log.second)
+    val head = turnHead(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
+    val tip = turnHeadTip(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
+    val spoken = turnHeadSpoken(head, tip)
     // Folded, the line stands for all the work under it, and is ruled off from what the agent said after it.
     Row(
       Modifier.fillMaxWidth().clickable(onClick = onToggle)
+        .semantics(mergeDescendants = true) { contentDescription = spoken; role = Role.Button }
         .then(if (open) Modifier else Modifier.drawBehind { drawLine(rule, Offset(0f, size.height - 0.5.dp.toPx()), Offset(size.width, size.height - 0.5.dp.toPx()), 1.dp.toPx()) })
         .padding(vertical = 4.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      val steps = stepCount(log.second)
-      val head = turnHead(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
-      val tip = turnHeadTip(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
       // A long line goes on a second line when the column is too narrow for it: nothing is cut off at the right.
       val line: @Composable () -> Unit = {
         Text("$head ${if (open) "⌄" else "›"}", color = dim, fontSize = 14.sp)
       }
       Box(Modifier.weight(1f)) { if (tip == null) line() else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { line() } }
+      if (endTime != null) Text(endTime, color = dim, fontSize = 12.sp, maxLines = 1)
     }
     for (row in if (open) log.second else outsideFold(log.second)) WorkRowView(row, context)
   }

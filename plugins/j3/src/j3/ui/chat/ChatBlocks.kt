@@ -100,6 +100,17 @@ fun turnHead(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapse
 }
 
 /**
+ * The end time at the right of the head of [block]: `18:24`, in [zone]. Only the head of the [last] work of a finished
+ * turn has one, and only when the thread kept the time it ended ([finishedAt], epoch milliseconds). Otherwise null.
+ */
+fun turnEndTime(block: ChatBlock.Activity, last: Boolean, finishedAt: Long?, zone: java.time.ZoneId): String? =
+  if (!last || block.running || finishedAt == null) null
+  else java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(java.time.Instant.ofEpochMilli(finishedAt).atZone(zone))
+
+/** What a screen reader says for the head: the [head] text, then the [tip] when there is one. `Worked for 21s · 6 steps, read 6 files`. */
+fun turnHeadSpoken(head: String, tip: String?): String = if (tip == null) head else "$head, $tip"
+
+/**
  * What was done in the turn, said in the tip of [turnHead]: `read 6 files, ran 11 commands`. The parameters are those
  * of [turnHead]. It is null when nothing is to say, and when the work is open: the rows say it then. The older
  * lines of `Earlier work` and `, continued` have the summary in the line, and have no tip.

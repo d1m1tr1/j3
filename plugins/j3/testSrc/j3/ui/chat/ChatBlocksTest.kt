@@ -226,6 +226,23 @@ class ChatBlocksTest {
   }
 
   @Test
+  fun `only the last finished turn with a stored end has an end time at the right`() {
+    val zone = java.time.ZoneId.of("UTC")
+    val at = java.time.Instant.parse("2026-12-08T18:24:30Z").toEpochMilli()
+    val done = ChatBlock.Activity("a", emptyList(), running = false, seconds = 5, turn = 2)
+    assertEquals("18:24", turnEndTime(done, true, at, zone))
+    assertEquals(null, turnEndTime(done, false, at, zone))
+    assertEquals(null, turnEndTime(done.copy(running = true), true, at, zone))
+    assertEquals(null, turnEndTime(done, true, null, zone))
+  }
+
+  @Test
+  fun `a screen reader hears the head and then the summary`() {
+    assertEquals("Worked for 21s · 6 steps, read 6 files, ran 11 commands", turnHeadSpoken("Worked for 21s · 6 steps", "read 6 files, ran 11 commands"))
+    assertEquals("Worked for 21s · 6 steps", turnHeadSpoken("Worked for 21s · 6 steps", null))
+  }
+
+  @Test
   fun `the time a turn took is in seconds, in minutes and seconds, or in hours and minutes`() {
     assertEquals("38s", turnTime(38))
     assertEquals("4m 02s", turnTime(242))
