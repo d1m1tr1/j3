@@ -108,9 +108,26 @@ class CommitAreaStateTest {
   }
 
   @Test
-  fun `the menu has the push only for a thread with a branch of its own`() {
-    assertEquals(listOf("Push…", "Show Git Log", "Open Commit Window"), commitMenu("j3/paste-fix"))
-    assertEquals(listOf("Show Git Log", "Open Commit Window"), commitMenu(null))
+  fun `the More menu has the push only for a thread with a branch of its own`() {
+    fun shape(entries: List<MoreEntry>) = entries.map { entry ->
+      when {
+        entry.key == null -> "-"
+        entry.checked == null -> entry.label
+        else -> "${if (entry.checked) "[x]" else "[ ]"} ${entry.label}"
+      }
+    }
+    assertEquals(
+      listOf("[x] Group by folder", "Expand all", "Collapse all", "-", "[ ] Amend", "Push…", "Show Git Log", "Open Commit Window"),
+      shape(changesMore("j3/paste-fix", grouped = true, amend = false)),
+    )
+    assertEquals(
+      listOf("[ ] Group by folder", "Expand all", "Collapse all", "-", "[x] Amend", "Show Git Log", "Open Commit Window"),
+      shape(changesMore(null, grouped = false, amend = true)),
+    )
+    assertEquals(
+      listOf(MoreKey.GROUP, MoreKey.EXPAND_ALL, MoreKey.COLLAPSE_ALL, null, MoreKey.AMEND, MoreKey.PUSH, MoreKey.GIT_LOG, MoreKey.COMMIT_WINDOW),
+      changesMore("b", grouped = true, amend = false).map { it.key },
+    )
   }
 
   @Test

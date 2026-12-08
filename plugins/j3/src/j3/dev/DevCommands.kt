@@ -7982,13 +7982,9 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.EDT) { changes.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
     delay(4000)
     val line = withContext(Dispatchers.EDT) {
-      val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
-      val tabs = (j3.ui.J3Tabs.width(listOf("Uncommitted", "Branch vs main", "Last turn").map { j3.ui.TabWord(it) }, changes) / scale).toInt()
-      val right = (changes.reviewWidth() / scale).toInt()
-      val needs = j3.ui.right.HEADER_FIXED + tabs + right
-      val window = (changes.width / scale).toInt()
-      "window=$window control=${changes.scopeControl()} boardTabs=$tabs countAndReview=$right needs=$needs fits=${window >= needs} " +
-      "count='${changes.countSaid()}' scopes=${changes.scopeSaid()} header=[${changes.describeHeader()}]"
+      val window = (changes.width / com.intellij.ui.scale.JBUIScale.scale(1f)).toInt()
+      "window=$window control=${changes.scopeControl()} " +
+      "totals='${changes.countSaid()}' scopes=${changes.scopeSaid()} header=[${changes.describeHeader()}]"
     }
     frame(project, "p15-changes-header", quiet = true, logs = false)
     return line
@@ -8665,7 +8661,7 @@ internal class DevCommands : ProjectActivity {
     val window = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Changes") }
     val tab = withContext(Dispatchers.EDT) { window?.takeIf { it.isVisible }?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) } }
     if (tab == null || withContext(Dispatchers.EDT) { tab.scopeMenu() } == null) return "window[not open on a thread with a repository] picture=$picture"
-    suspend fun said() = withContext(Dispatchers.EDT) { "width=${tab.width} control=${tab.scopeControl().name.lowercase()} header=${tab.headerShown().name.lowercase()} drawn=${tab.scopeSaid()}" }
+    suspend fun said() = withContext(Dispatchers.EDT) { "width=${tab.width} control=${tab.scopeControl().name.lowercase()} drawn=${tab.scopeSaid()}" }
     val narrow = said()
     val was = withContext(Dispatchers.EDT) { tab.width }
     withContext(Dispatchers.EDT) { (window as? com.intellij.openapi.wm.ex.ToolWindowEx)?.stretchWidth(com.intellij.util.ui.JBUI.scale(560) - was) }

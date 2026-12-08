@@ -400,15 +400,31 @@ class ChangesTabStateTest {
   }
 
   @Test
-  fun `P15C - the count of files stands in the header beside Review, and the line under it keeps the rest`() {
+  fun `the totals stand in the header, the count of files is their tooltip, and the line under it keeps the branch`() {
     val summary = ChangesSummary("18 files", "+40", "−12", "branch: 20 files")
-    assertEquals("18 files", headerFiles(summary))
-    assertNull(headerFiles(null))
-    assertEquals(listOf("+40", "−12", "branch: 20 files"), belowHeader(summary, busy = false))
-    // A refresh is the header's turning mark now (board `FilesStates`), no word of the line.
+    assertEquals(HeaderTotals("+40", "−12", "18 files"), headerTotals(summary))
+    assertNull(headerTotals(null))
+    assertEquals(listOf("branch: 20 files"), belowHeader(summary, busy = false))
+    // A refresh is the header's turning mark (board `FilesStates`), no word of the line.
     assertEquals(emptyList<String>(), belowHeader(null, busy = true))
-    assertEquals(listOf("+40", "−12", "branch: 20 files"), belowHeader(summary, busy = true))
-    assertEquals(emptyList<String>(), belowHeader(ChangesSummary("2 files", null, null, null), busy = false))
+    assertEquals(listOf("branch: 20 files"), belowHeader(summary, busy = true))
+    // Nothing else to show: the line goes.
+    assertEquals(emptyList<String>(), belowHeader(ChangesSummary("2 files", "+3", "−1", null), busy = false))
+    assertEquals(HeaderTotals(null, null, "2 files"), headerTotals(ChangesSummary("2 files", null, null, null)))
+  }
+
+  @Test
+  fun `the tooltip of the totals says the count of files`() {
+    assertEquals("1 file", totalsTip(1))
+    assertEquals("4 files", totalsTip(4))
+    assertEquals("0 files", totalsTip(0))
+  }
+
+  @Test
+  fun `the tooltip of Review is its words, and the reason when it cannot be pressed`() {
+    assertEquals("Review", reviewTooltip("Review", enabled = true, reason = "Ask Codex to review 3 files (Uncommitted). Starts a read-only thread."))
+    assertEquals("Review: Nothing to review", reviewTooltip("Review", enabled = false, reason = "Nothing to review"))
+    assertEquals("Open the review", reviewTooltip("Open the review", enabled = true, reason = "Open the review"))
   }
 
   @Test

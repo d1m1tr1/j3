@@ -59,22 +59,38 @@ fun branchSummary(files: Int, ahead: Int?): String = filesText(files) + (ahead?.
  */
 data class ChangesSummary(val files: String, val added: String?, val removed: String?, val branch: String?)
 
-/** What the header says of the files, beside Review (board `ReviewButton`): `18 files`; null while nothing is read. */
-fun headerFiles(summary: ChangesSummary?): String? = summary?.files
+/**
+ * The totals in the header: the lines [added] and [removed] (`+12`, `−2`), and the count of files as [tip], which is
+ * their tooltip.
+ */
+data class HeaderTotals(val added: String?, val removed: String?, val tip: String)
+
+/** What the header says of the changes, at its right; null while nothing is read. */
+fun headerTotals(summary: ChangesSummary?): HeaderTotals? = summary?.let { HeaderTotals(it.added, it.removed, it.files) }
+
+/** The tooltip of the totals for [files] files: `1 file`, `4 files`. */
+fun totalsTip(files: Int): String = if (files == 1) "1 file" else "$files files"
 
 /**
- * The words of the line under the header, the count of files aside ([headerFiles]): the lines added and removed,
- * the branch's count. A refresh that runs is the header's turning mark ([headerTurns]), no word here.
+ * The tooltip of the Review icon: its [words] alone while it can be pressed, and the [reason] after them when it cannot.
+ * The whole of what a press asks for is the accessible description.
+ */
+fun reviewTooltip(words: String, enabled: Boolean, reason: String): String =
+  if (enabled || reason.isBlank() || reason == words) words else "$words: $reason"
+
+/**
+ * The words of the line under the header: the branch's count. The totals are the header's ([headerTotals]), and so is
+ * the turning mark of a refresh that runs ([headerTurns]).
  */
 @Suppress("UNUSED_PARAMETER")
 fun belowHeader(summary: ChangesSummary?, busy: Boolean): List<String> =
-  listOfNotNull(summary?.added, summary?.removed, summary?.branch)
+  listOfNotNull(summary?.branch)
 
 /** The summary of a place of several repositories: none while no repository of it was read ([anyRead]), so the header says no count. */
 fun severalSummary(anyRead: Boolean, count: Int, added: String?, removed: String?): ChangesSummary? =
   if (!anyRead) null else ChangesSummary(filesText(count), added, removed, null)
 
-private fun filesText(count: Int): String = if (count == 1) "1 file" else "$count files"
+private fun filesText(count: Int): String = totalsTip(count)
 
 /** Every changed file of [changes], listed or not. */
 private fun fileCount(changes: ThreadChanges): Int = changes.files.size + changes.notListed + changes.unnamed

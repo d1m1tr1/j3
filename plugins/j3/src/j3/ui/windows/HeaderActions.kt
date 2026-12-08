@@ -23,6 +23,7 @@ import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.SwingConstants
 
@@ -241,113 +242,211 @@ internal class DimTitleAction(private val words: () -> String?) : DumbAwareActio
   }
 }
 
+/** How an icon button of a header looks now: its [icon], its [name] for a screen reader, its tooltip [tip], and whether a press does something. */
+internal data class HeaderIconLook(val icon: Icon, val name: String, val tip: String, val enabled: Boolean = true, val description: String? = null)
+
 /**
- * `Review` in the header of Changes, at the right of the scope, as the board `ReviewButton` draws it: an outlined
- * button that says [shown]'s words, dim while it cannot be pressed, its tooltip under the pointer. A press runs
- * [press]. Not drawn while [shown] is null.
+ * An icon button of a header, with no outline: a ground under the pointer and a ring round it for the keyboard. It is
+ * reached with Tab. A click, Space or Enter runs [onPress]. The tooltip is the one of the component, and the accessible
+ * name is set from the look ([show]).
  */
-internal class ReviewAction(private val shown: () -> j3.ui.right.ReviewShown?, private val press: () -> Unit) : DumbAwareAction(), CustomComponentAction {
-  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+internal class HeaderIconButton(private val onPress: (HeaderIconButton) -> Unit) : JComponent() {
+  private var icon: Icon? = null
+  private var hovered = false
 
-  override fun update(e: AnActionEvent) {
-    val now = shown()
-    e.presentation.isVisible = now != null
-    e.presentation.isEnabled = now?.enabled == true
-    e.presentation.text = now?.words.orEmpty()
-    e.presentation.description = now?.tooltip
-  }
+  init {
+    isOpaque = false
+    isFocusable = true
+    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    addMouseListener(object : MouseAdapter() {
+      override fun mousePressed(e: MouseEvent) = click()
 
-  override fun actionPerformed(e: AnActionEvent) = press()
+      override fun mouseEntered(e: MouseEvent) {
+        hovered = true
+        repaint()
+      }
 
-  /** The buttons that were made for this action. One that is gone is forgotten. */
-  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<j3.ui.diff.OutlineButton, Boolean>())
-
-  /** Says Review in every header now: the toolbar asks [update] only now and then. */
-  fun refresh() {
-    for (button in made) fill(button)
-  }
-
-  private fun fill(button: j3.ui.diff.OutlineButton) {
-    val now = shown()
-    button.isVisible = now != null
-    if (now == null) return
-    if (button.text != now.words) button.text = now.words
-    button.isEnabled = now.enabled
-    button.toolTipText = now.tooltip
-    button.parent?.revalidate()
-  }
-
-  /** For a dev run: presses the Review that is drawn, when it can be pressed. Says where it is: `header`, or `none`. */
-  fun pressDrawn(): String {
-    val button = made.firstOrNull { it.isShowing } ?: return "none"
-    if (button.isEnabled) button.doClick()
-    return "header"
-  }
-
-  override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
-    j3.ui.diff.OutlineButton("Review", small = true).apply {
-      border = JBUI.Borders.empty(1, 10)
-      addActionListener { press() }
-    }.also {
-      made += it
-      fill(it)
+      override fun mouseExited(e: MouseEvent) {
+        hovered = false
+        repaint()
+      }
+    })
+    addFocusListener(object : java.awt.event.FocusAdapter() {
+      override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
+      override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
+    })
+    for (key in listOf(java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_ENTER)) {
+      registerKeyboardAction({ click() }, javax.swing.KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
     }
+  }
 
-  override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
-    (component as? j3.ui.diff.OutlineButton)?.let { fill(it) }
+  /** Presses the button when it can be pressed. */
+  fun click() {
+    if (isEnabled) onPress(this)
+  }
+
+  /** Draws [look]. */
+  fun show(look: HeaderIconLook) {
+    icon = look.icon
+    isEnabled = look.enabled
+    toolTipText = look.tip
+    accessibleContext.accessibleName = look.name
+    accessibleContext.accessibleDescription = look.description ?: look.tip
+    cursor = if (look.enabled) Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
+    revalidate()
+    repaint()
+  }
+
+  override fun getAccessibleContext(): javax.accessibility.AccessibleContext {
+    if (accessibleContext == null) {
+      accessibleContext = object : AccessibleJComponent() {
+        override fun getAccessibleRole(): javax.accessibility.AccessibleRole = javax.accessibility.AccessibleRole.PUSH_BUTTON
+      }
+    }
+    return accessibleContext
+  }
+
+  override fun getPreferredSize(): java.awt.Dimension = java.awt.Dimension(JBUI.scale(SIDE), JBUI.scale(SIDE))
+  override fun getMinimumSize(): java.awt.Dimension = preferredSize
+  override fun getMaximumSize(): java.awt.Dimension = preferredSize
+
+  override fun paintComponent(g: Graphics) {
+    val g2 = g.create() as Graphics2D
+    try {
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+      val arc = JBUI.scale(6) * 2
+      if (hovered && isEnabled) {
+        g2.color = J3Colors.hover
+        g2.fillRoundRect(0, 0, width, height, arc, arc)
+      }
+      if (isFocusOwner) {
+        g2.color = JBUI.CurrentTheme.Focus.focusColor()
+        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+      }
+      val now = icon ?: return
+      val drawn = if (isEnabled) now else com.intellij.openapi.util.IconLoader.getDisabledIcon(now)
+      drawn.paintIcon(this, g2, (width - drawn.iconWidth) / 2, (height - drawn.iconHeight) / 2)
+    }
+    finally {
+      g2.dispose()
+    }
+  }
+
+  private companion object {
+    /** The side of the button, at a scale of one: as the icon buttons of the platform's headers are. */
+    const val SIDE = 22
   }
 }
 
 /**
- * The count of the files Changes lists, in the header beside Review, as the board `ReviewButton` draws it: `18 files`,
- * dim, in the small font. Not drawn while nothing is read.
+ * An icon button in the header of a window, as the boards draw it: [look] says its icon, name and tooltip, and a press
+ * runs [press] with the button, for a menu under it. Not drawn while [look] is null. It is reached with Tab.
  */
-internal class FilesCountAction(
-  private val words: () -> String?,
-  /** Whether a refresh runs after the first read: the turning mark stands before the count. */
-  private val turning: () -> Boolean = { false },
-) : DumbAwareAction(), CustomComponentAction {
+internal class HeaderIconAction(private val look: () -> HeaderIconLook?, private val press: (JComponent) -> Unit) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
-    // Always in the toolbar: the toolbar asks this only now and then, and its label hides itself while there is no count.
-    e.presentation.isVisible = true
-    e.presentation.text = words().orEmpty()
+    val now = look()
+    e.presentation.isVisible = now != null
+    e.presentation.isEnabled = now?.enabled == true
+    e.presentation.text = now?.name.orEmpty()
+    e.presentation.description = now?.tip
   }
 
   override fun actionPerformed(e: AnActionEvent) {}
 
-  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<JBLabel, Boolean>())
+  /** The buttons that were made for this action. One that is gone is forgotten. */
+  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HeaderIconButton, Boolean>())
 
-  /** Says the count in every header now: the toolbar asks [update] only now and then. */
+  /** Says the look in every header now: the toolbar asks [update] only now and then. */
+  fun refresh() {
+    for (button in made) fill(button)
+  }
+
+  private fun fill(button: HeaderIconButton) {
+    val now = look()
+    button.isVisible = now != null
+    if (now == null) return
+    button.show(now)
+    button.parent?.revalidate()
+  }
+
+  /** For a dev run: presses the button that is drawn, when it can be pressed. Says where it is: `header`, or `none`. */
+  fun pressDrawn(): String {
+    val button = made.firstOrNull { it.isShowing } ?: return "none"
+    button.click()
+    return "header"
+  }
+
+  /** For a dev run: the name and the tooltip of the button that is drawn, or `none`. */
+  fun said(): String = made.firstOrNull { it.isShowing }?.let { "${it.accessibleContext.accessibleName} '${it.toolTipText}'" } ?: "none"
+
+  override fun createCustomComponent(presentation: Presentation, place: String): JComponent = HeaderIconButton { press(it) }.also {
+    made += it
+    fill(it)
+  }
+
+  override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
+    (component as? HeaderIconButton)?.let { fill(it) }
+  }
+}
+
+/**
+ * The totals of Changes at the right of its header: `+12 −2`, the added lines green and the removed ones red. The
+ * count of files is its tooltip. With no line counted it says the count itself, dim. While a refresh runs after the
+ * first read, the turning mark stands before it ([turning]).
+ */
+internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?, private val turning: () -> Boolean = { false }) : DumbAwareAction(), CustomComponentAction {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun update(e: AnActionEvent) {
+    // Always in the toolbar: the toolbar asks this only now and then, and its label hides itself while there is nothing to say.
+    e.presentation.isVisible = true
+    e.presentation.text = totals()?.tip.orEmpty()
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {}
+
+  private val made = java.util.Collections.newSetFromMap(java.util.WeakHashMap<com.intellij.ui.SimpleColoredComponent, Boolean>())
+
+  /** Says the totals in every header now: the toolbar asks [update] only now and then. */
   fun refresh() {
     for (label in made) fill(label)
   }
 
-  private fun fill(label: JBLabel) {
-    val now = words()
+  private fun fill(label: com.intellij.ui.SimpleColoredComponent) {
+    val now = totals()
     val turns = turning()
     label.isVisible = now != null || turns
     label.icon = if (turns) com.intellij.ui.AnimatedIcon.Default.INSTANCE else null
-    if (label.text != now.orEmpty()) label.text = now.orEmpty()
+    label.clear()
+    if (now != null) {
+      val lines = listOfNotNull(now.added, now.removed)
+      if (lines.isEmpty()) label.append(now.tip, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim))
+      now.added?.let { label.append(it, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
+      now.removed?.let { label.append(if (now.added == null) it else " $it", com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
+    }
+    label.toolTipText = now?.tip
+    label.accessibleContext.accessibleName = listOfNotNull(now?.added, now?.removed).joinToString(" ").ifEmpty { now?.tip.orEmpty() }
+    label.accessibleContext.accessibleDescription = now?.tip
     label.parent?.revalidate()
     label.parent?.repaint()
   }
 
   /** For a dev run: what the header says, or `none`. */
-  fun said(): String = made.firstOrNull { it.isShowing }?.text ?: "none"
+  fun said(): String = made.firstOrNull { it.isShowing }?.let { "${it.getCharSequence(true)} '${it.toolTipText}'" } ?: "none"
 
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
-    JBLabel().apply {
-      foreground = j3.ui.J3Colors.dim
+    com.intellij.ui.SimpleColoredComponent().apply {
+      isOpaque = false
       font = JBUI.Fonts.smallFont()
-      border = JBUI.Borders.emptyRight(j3.ui.right.HEADER_COUNT_GAP)
+      border = JBUI.Borders.emptyRight(8)
     }.also {
       made += it
       fill(it)
     }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
-    (component as? JBLabel)?.let { fill(it) }
+    (component as? com.intellij.ui.SimpleColoredComponent)?.let { fill(it) }
   }
 }

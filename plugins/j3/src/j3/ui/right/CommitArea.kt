@@ -338,6 +338,12 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     return true
   }
 
+  /** Whether Amend is ticked. */
+  fun amendTicked(): Boolean = amend.isSelected
+
+  /** Whether Amend can be ticked now: not while the area is hidden or a commit runs. */
+  fun amendEnabled(): Boolean = amend.isEnabled
+
   /** For the dev commands: ticks or unticks Amend, as a click does. */
   fun tickAmend(on: Boolean) {
     if (amend.isSelected != on) amend.doClick()

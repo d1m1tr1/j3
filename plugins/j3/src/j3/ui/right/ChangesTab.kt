@@ -269,14 +269,13 @@ internal class ChangesTab(
   private val agentReady: (threadId: String) -> Boolean = { true },
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
-  private val counts = SimpleColoredComponent().apply { isOpaque = false; font = JBUI.Fonts.smallFont() }
   private val branchCount = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
   /** What a press of Review asks for: the scope, its base, the files and the scope's words, as the list shows them. */
   private var reviewAsk: (() -> Unit)? = null
 
   /**
    * What `Review` says now, or null while it is not drawn. It is drawn in the window's header, at the right of the
-   * scope, as the board `ReviewButton` draws it ([j3.ui.windows.ReviewAction]). Only ever a press starts a review.
+   * scope, as an icon button ([j3.ui.windows.HeaderIconAction]). Only ever a press starts a review.
    */
   var reviewShown: ReviewShown? = null
     private set
@@ -284,7 +283,7 @@ internal class ChangesTab(
   /** Told when [reviewShown] changed; set by the window. */
   var onReview: () -> Unit = {}
 
-  /** For the dev commands: what the header's count of files draws; set by the window. */
+  /** For the dev commands: what the header's totals draw; set by the window. */
   var countSaid: () -> String = { "none" }
 
   /** For the dev commands: where Review is drawn and presses it there when it can be pressed; set by the window. */
@@ -292,7 +291,6 @@ internal class ChangesTab(
 
   private val summaryLine = JPanel(BorderLayout()).apply {
     isOpaque = false
-    add(counts, BorderLayout.WEST)
     add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
       isOpaque = false
       add(branchCount)
@@ -326,12 +324,19 @@ internal class ChangesTab(
     return "${shown.words} ${if (shown.enabled) "on" else "off"} '${shown.tooltip}' at ${pressReviewInHeader()}"
   }
 
-  /** How wide Review is drawn in the header, at the scale the window has; 0 while it is not drawn. */
-  fun reviewWidth(): Int = (reviewShown?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it.words) + JBUI.scale(2 * 10 + 2 + 8) } ?: 0) +
-                           headerCountWidth(headerFilesText?.let { getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(it) }, JBUI.scale(HEADER_COUNT_GAP))
+  /** How Review looks in the header now: its icon, its words, and its tooltip ([reviewTooltip]); null while it is not drawn. */
+  fun reviewLook(): j3.ui.windows.HeaderIconLook? = reviewShown?.let {
+    j3.ui.windows.HeaderIconLook(AllIcons.Actions.Preview, it.words, reviewTooltip(it.words, it.enabled, it.tooltip), it.enabled, description = it.tooltip)
+  }
 
-  /** The count of files the header says beside Review ([headerFiles]); null while nothing is read. */
-  var headerFilesText: String? = null
+  /** How Read again looks in the header now; null with no thread in front. */
+  fun readLook(): j3.ui.windows.HeaderIconLook? = headerView(CHANGES_REFRESH)?.let { j3.ui.windows.HeaderIconLook(j3.ui.windows.J3Icons.Refresh, "Read again", it.hover) }
+
+  /** How More looks in the header now; null with no thread in front. */
+  fun moreLook(): j3.ui.windows.HeaderIconLook? = thread?.let { j3.ui.windows.HeaderIconLook(AllIcons.Actions.More, "More", "More") }
+
+  /** What the header says of the changes, at its right ([headerTotals]); null while nothing is read. */
+  var headerTotals: HeaderTotals? = null
     private set
 
   /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
@@ -744,28 +749,77 @@ internal class ChangesTab(
   }
 
   /** The ⋮ menu of the commit area, under its button: what the board draws no button for. */
-  private fun showMore(under: javax.swing.JComponent) {
+  fun showMore(under: javax.swing.JComponent) {
     val now = thread ?: return
     val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
-    for ((label, act) in moreMenu(now)) group.add(object : com.intellij.openapi.project.DumbAwareAction(label) {
-      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = act()
-    })
+    for (entry in moreEntries()) group.add(moreAction(now, entry))
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
     j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
   }
 
-  /** The entries of the ⋮ menu for [now], in their order, each with what it does. */
-  private fun moreMenu(now: ThreadPanelState): List<Pair<String, () -> Unit>> = commitMenu(pushBranch).map { label ->
-    label to when (label) {
+  /** The entries of the More menu now: the ticks are the list's grouping and the commit area's Amend. */
+  private fun moreEntries(): List<MoreEntry> = changesMore(pushBranch, grouped, commitArea.amendTicked())
+
+  /** The leading icon of an entry of the More menu. */
+  private fun moreIcon(key: MoreKey): javax.swing.Icon = when (key) {
+    MoreKey.GROUP -> AllIcons.Actions.GroupByPackage
+    MoreKey.EXPAND_ALL -> AllIcons.Actions.Expandall
+    MoreKey.COLLAPSE_ALL -> AllIcons.Actions.Collapseall
+    MoreKey.AMEND -> AllIcons.Actions.Edit
+    MoreKey.PUSH -> AllIcons.Vcs.Push
+    MoreKey.GIT_LOG -> j3.ui.windows.J3Icons.GitLog
+    MoreKey.COMMIT_WINDOW -> AllIcons.Actions.Commit
+  }
+
+  /** Does what the entry [key] of the More menu does, for [now]. The caller has checked that it can run. */
+  private fun runMore(now: ThreadPanelState, key: MoreKey) {
+    when (key) {
+      MoreKey.GROUP -> performHeader(CHANGES_GROUP)
+      MoreKey.EXPAND_ALL -> performHeader(CHANGES_EXPAND_ALL)
+      MoreKey.COLLAPSE_ALL -> performHeader(CHANGES_COLLAPSE_ALL)
+      MoreKey.AMEND -> commitArea.tickAmend(!commitArea.amendTicked())
       // j3 shows what goes where and asks first: the push is of the repository that the commit area names.
-      "Push…" -> { -> actions.askPush(now.threadId, commitRoot) }
-      "Show Git Log" -> { -> actions.gitLog() }
-      else -> { -> actions.openCommitWindow() }
+      MoreKey.PUSH -> actions.askPush(now.threadId, commitRoot)
+      MoreKey.GIT_LOG -> actions.gitLog()
+      MoreKey.COMMIT_WINDOW -> actions.openCommitWindow()
     }
   }
 
-  /** The labels of the ⋮ menu, for whoever checks the window without looking at it. */
-  fun describeMore(): List<String> = thread?.let { now -> moreMenu(now).map { it.first } }.orEmpty()
+  /** The id of the header action that an entry of the More menu is the home of; null for the others. */
+  private fun headerIdOf(key: MoreKey): String? = when (key) {
+    MoreKey.GROUP -> CHANGES_GROUP
+    MoreKey.EXPAND_ALL -> CHANGES_EXPAND_ALL
+    MoreKey.COLLAPSE_ALL -> CHANGES_COLLAPSE_ALL
+    else -> null
+  }
+
+  /** The menu item of [entry]: a separator, an item with a tick, or a plain item; dim, with its reason as the hint, when it cannot run. */
+  private fun moreAction(now: ThreadPanelState, entry: MoreEntry): com.intellij.openapi.actionSystem.AnAction {
+    val key = entry.key ?: return com.intellij.openapi.actionSystem.Separator.getInstance()
+    val icon = moreIcon(key)
+    fun enable(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+      val view = headerIdOf(key)?.let { headerView(it) }
+      e.presentation.isEnabled = if (key == MoreKey.AMEND) commitArea.amendEnabled() else view?.enabled != false
+      e.presentation.description = view?.reasonWhenDisabled
+    }
+    if (entry.checked == null) return object : com.intellij.openapi.project.DumbAwareAction(entry.label, null, icon) {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) = enable(e)
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = runMore(now, key)
+    }
+    return object : com.intellij.openapi.project.DumbAwareToggleAction(entry.label, null, icon) {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        super.update(e)
+        enable(e)
+      }
+      override fun isSelected(e: com.intellij.openapi.actionSystem.AnActionEvent): Boolean = moreEntries().firstOrNull { it.key == key }?.checked == true
+      override fun setSelected(e: com.intellij.openapi.actionSystem.AnActionEvent, state: Boolean) = runMore(now, key)
+    }
+  }
+
+  /** The labels of the More menu, for whoever checks the window without looking at it. */
+  fun describeMore(): List<String> = if (thread == null) emptyList() else moreEntries().filter { it.key != null }.map { it.label }
 
   /** The commit area, for the dev commands. */
   fun commitArea(): CommitArea = commitArea
@@ -820,39 +874,18 @@ internal class ChangesTab(
     }
   }
 
-  /** The buttons of the header: the action of each without the prefix of its id, whether it can be pressed, and its tooltip. */
+  /** The header: how the scopes are drawn, and the actions of Read again and of the More menu (the action of each without the prefix of its id, whether it can run, and its tooltip). */
   fun describeHeader(): String =
-    "${headerShown().name.lowercase()} at $width: " + CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
+    "${scopeControl().name.lowercase()} at $width: " + CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
 
-  /** The scopes of the header as tabs, as wide as they are drawn, at the scale the window has. */
-  private fun scopeTabsWidth(menu: ScopeMenu): Int = j3.ui.J3Tabs.width(menu.entries.map { j3.ui.TabWord(scopeLabel(it, menu.base)) }, this)
-
-  /** What the scopes of the header are drawn as at the width the window has now ([headerControl]): tabs while all of them fit. */
-  fun scopeControl(): j3.ui.Control {
-    val menu = scopeMenu() ?: return j3.ui.Control.SELECT
-    val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
-    return headerControl(menu.entries.size, (width / scale).toInt(), (scopeTabsWidth(menu) / scale).toInt(), (reviewWidth() / scale).toInt())
-  }
+  /** What the scopes of the header are drawn as ([headerControl]): always the select. */
+  fun scopeControl(): j3.ui.Control = scopeMenu()?.let { headerControl(it.entries.size, width, 0) } ?: j3.ui.Control.SELECT
 
   /** For the dev commands: what the header's scopes draw; set by the window. */
   var scopeSaid: () -> List<String> = { emptyList() }
 
-  /** Whether the header has room for its four icons beside the scopes, at the width the window has now ([headerFits]). */
-  fun headerShown(): HeaderShown {
-    val menu = scopeMenu() ?: return HeaderShown.ICONS
-    // The scopes as the header draws them: the tabs, or the label with the room around it and the chevron.
-    val small = getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(menu.label) + JBUI.scale(2 * 8 + 4)
-    val drawn = when (scopeControl()) {
-      j3.ui.Control.TABS -> scopeTabsWidth(menu)
-      j3.ui.Control.SELECT -> small + AllIcons.General.ChevronDown.iconWidth
-      j3.ui.Control.TEXT -> small
-    }
-    val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
-    return headerFits((width / scale).toInt(), (drawn / scale).toInt(), (reviewWidth() / scale).toInt())
-  }
-
-  /** The button of the header action [id] as it would be drawn now. Null when it is not drawn. */
-  fun headerView(id: String): ActionView? = changesHeaderActions(thread != null, grouped, groupKeys(state?.files.orEmpty()).size).firstOrNull { it.id == id }
+  /** The header action [id] as it is drawn now: Read again, or an entry of the More menu. Null when it is not drawn. */
+  fun headerView(id: String): ActionView? = changesHeaderActions(thread != null, grouped, groupKeys(state?.files.orEmpty()).size, changesShortcuts(CHANGES_HEADER_IDS)).firstOrNull { it.id == id }
 
   /** Does what the action [id] of the header does. The caller has checked that it can run. */
   fun performHeader(id: String) {
@@ -974,24 +1007,14 @@ internal class ChangesTab(
   /** Reads the folder of the thread in front again. */
   fun refresh() = actions.refresh()
 
-  /** Fills the line under the header. */
+  /** Fills the line under the header, and the totals in the header. */
   private fun showSummary(summary: ChangesSummary?, busy: Boolean) {
-    counts.clear()
-    val dim = SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)
-    // The count of files is the header's, beside Review (board `ReviewButton`); the line keeps the lines and the rest.
-    var first = true
-    fun put(text: String, style: SimpleTextAttributes) {
-      counts.append(if (first) text else "  $text", style)
-      first = false
-    }
-    summary?.added?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
-    summary?.removed?.let { put(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
     branchCount.text = summary?.branch.orEmpty()
     summaryText = listOfNotNull(summary?.files, summary?.added, summary?.removed, summary?.branch).joinToString(" ")
     summaryLine.isVisible = belowHeader(summary, busy).isNotEmpty()
-    val files = headerFiles(summary)
-    if (files != headerFilesText) {
-      headerFilesText = files
+    val totals = headerTotals(summary)
+    if (totals != headerTotals) {
+      headerTotals = totals
       onReview()
     }
   }

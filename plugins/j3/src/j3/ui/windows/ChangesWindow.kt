@@ -40,28 +40,27 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     content.setDisposer(changes)
     content.isCloseable = false
     toolWindow.contentManager.addContent(content)
-    // Beside the title: which changes are listed. At the right: read the folder again, and how the files are listed.
+    // Beside the title: which changes are listed, always as the select. At the right: the totals, then three icon buttons.
     val scope = ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope, changes::scopeTip, changes::scopeControl)
     changes.scopeSaid = scope::said
-    // Review at the right of the scope, first of the header's buttons, as the board `ReviewButton` draws it.
-    val review = ReviewAction(changes::reviewShown, changes::askReview)
-    // The count of files before Review, as the board draws it.
-    val count = FilesCountAction({ changes.headerFilesText }) { changes.headerTurning }
+    val totals = TotalsAction({ changes.headerTotals }) { changes.headerTurning }
+    val read = HeaderIconAction(changes::readLook) { changes.refresh() }
+    val review = HeaderIconAction(changes::reviewLook) { changes.askReview() }
+    val more = HeaderIconAction(changes::moreLook) { changes.showMore(it) }
     changes.onReview = {
-      count.refresh()
+      totals.refresh()
       review.refresh()
     }
     changes.pressReviewInHeader = review::pressDrawn
-    changes.countSaid = count::said
+    changes.countSaid = totals::said
     changes.onFilled = {
       scope.refresh()
-      count.refresh()
+      totals.refresh()
+      read.refresh()
       review.refresh()
+      more.refresh()
     }
     (toolWindow as? ToolWindowEx)?.setTabActions(scope)
-    val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
-    toolWindow.setTitleActions(listOf(count, review) + j3.ui.right.CHANGES_HEADER_IDS.mapNotNull { manager.getAction(it) })
-    // In a narrow window the four icons are entries of the menu of the window instead: the scope is never cut.
-    toolWindow.setAdditionalGearActions(com.intellij.openapi.actionSystem.DefaultActionGroup(j3.ui.right.CHANGES_HEADER_IDS.map { j3.ui.right.ChangesMenuAction(it) }))
+    toolWindow.setTitleActions(listOf(totals, read, review, more))
   }
 }

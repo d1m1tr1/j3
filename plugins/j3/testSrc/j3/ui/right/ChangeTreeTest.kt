@@ -119,64 +119,31 @@ class ChangeTreeTest {
   }
 
   @Test
-  fun `the buttons of the header say what they do, and why they cannot`() {
+  fun `the actions of the header say what they do, and why they cannot`() {
     fun hover(grouped: Boolean, groups: Int = 2) = changesHeaderActions(thread = true, grouped = grouped, groups = groups).map { "${it.id.removePrefix("j3.Changes.")}: ${it.hover}${if (it.enabled) "" else " (off)"}" }
-    assertEquals(listOf("Refresh: Refresh", "GroupByFolder: Group by Folder", "ExpandAll: Expand All", "CollapseAll: Collapse All"), hover(grouped = true))
+    assertEquals(listOf("Refresh: Read again", "GroupByFolder: Group by folder", "ExpandAll: Expand all", "CollapseAll: Collapse all"), hover(grouped = true))
     assertEquals(
-      listOf("Refresh: Refresh", "GroupByFolder: Group by Folder", "ExpandAll: Expand all: group the files by folder first (off)", "CollapseAll: Collapse all: group the files by folder first (off)"),
+      listOf("Refresh: Read again", "GroupByFolder: Group by folder", "ExpandAll: Expand all: group the files by folder first (off)", "CollapseAll: Collapse all: group the files by folder first (off)"),
       hover(grouped = false),
     )
     assertEquals(
-      listOf("Refresh: Refresh", "GroupByFolder: Group by Folder", "ExpandAll: Expand all: no changed file is in a folder (off)", "CollapseAll: Collapse all: no changed file is in a folder (off)"),
+      listOf("Refresh: Read again", "GroupByFolder: Group by folder", "ExpandAll: Expand all: no changed file is in a folder (off)", "CollapseAll: Collapse all: no changed file is in a folder (off)"),
       hover(grouped = true, groups = 0),
     )
-    // With no thread of a project in front nothing can be read or grouped: the buttons are not drawn.
+    // With no thread of a project in front nothing can be read or grouped: nothing is drawn.
     assertEquals(emptyList<ActionView>(), changesHeaderActions(thread = false, grouped = true, groups = 0))
     assertEquals(listOf("refresh", "group", "expandAll", "collapseAll"), changesHeaderActions(true, true, 1).map { it.icon })
-    assertEquals("Refresh  ⌘R", changesHeaderActions(true, true, 1, mapOf(CHANGES_REFRESH to "⌘R")).first().hover)
+    assertEquals("Read again  ⌘R", changesHeaderActions(true, true, 1, mapOf(CHANGES_REFRESH to "⌘R")).first().hover)
   }
 
   @Test
-  fun `the icons of the header go into its menu before the scope loses a letter`() {
-    val icons = CHANGES_HEADER_IDS.size * HEADER_ICON
-    // Room for the title, the label, the four icons and the two buttons of the window: the icons are drawn.
-    assertEquals(HeaderShown.ICONS, headerFits(HEADER_FIXED + 118 + icons, 118))
-    assertEquals(HeaderShown.ICONS, headerFits(600, 118))
-    // One pixel less: the label would be cut, so the icons go.
-    assertEquals(HeaderShown.MENU, headerFits(HEADER_FIXED + 118 + icons - 1, 118))
-    // The window of the board at its narrowest, with `Branch vs main`: the label is whole, and the icons are in the menu.
-    assertEquals(HeaderShown.MENU, headerFits(345, 118))
-    // A short label leaves room at the same width.
-    assertEquals(HeaderShown.ICONS, headerFits(345, 70))
-    // A window that is not laid out yet says nothing about room.
-    assertEquals(HeaderShown.ICONS, headerFits(0, 118))
-  }
-
-  @Test
-  fun `Review in the header takes its room before the scopes and the icons do`() {
-    val icons = CHANGES_HEADER_IDS.size * HEADER_ICON
-    // As the board `ReviewButton` draws it: the title, the scopes, and Review at the right of the same row.
-    assertEquals(HeaderShown.ICONS, headerFits(HEADER_FIXED + 118 + icons + 64, 118, reviewWidth = 64))
-    assertEquals(HeaderShown.MENU, headerFits(HEADER_FIXED + 118 + icons + 63, 118, reviewWidth = 64))
-    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = HEADER_FIXED + 150 + 64, tabsWidth = 150, reviewWidth = 64))
-    // One pixel less: a tab would be cut, or Review pushed out, so the scopes are a select.
-    assertEquals(j3.ui.Control.SELECT, headerControl(count = 2, width = HEADER_FIXED + 150 + 63, tabsWidth = 150, reviewWidth = 64))
-  }
-
-  @Test
-  fun `the scopes of the header are tabs while all of them fit beside the title, and a select when they do not`() {
-    // Two scopes, 150 wide as tabs, in the board's window at its narrowest: tabs.
-    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = 345, tabsWidth = 150))
-    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = HEADER_FIXED + 150, tabsWidth = 150))
-    // One pixel less and a tab would be cut: the select, which says the scope whole.
-    assertEquals(j3.ui.Control.SELECT, headerControl(count = 2, width = HEADER_FIXED + 149, tabsWidth = 150))
-    assertEquals(j3.ui.Control.SELECT, headerControl(count = 4, width = 345, tabsWidth = 330))
-    assertEquals(j3.ui.Control.TABS, headerControl(count = 4, width = 700, tabsWidth = 330))
-    // More than four are never tabs, and one scope is no choice: plain text.
-    assertEquals(j3.ui.Control.SELECT, headerControl(count = 5, width = 2000, tabsWidth = 400))
-    assertEquals(j3.ui.Control.TEXT, headerControl(count = 1, width = 345, tabsWidth = 80))
-    // A window that is not laid out yet says nothing about room.
-    assertEquals(j3.ui.Control.TABS, headerControl(count = 2, width = 0, tabsWidth = 150))
+  fun `the scopes of the header are the select at every width and for every number of scopes`() {
+    for (width in listOf(0, 345, 760, 2000)) {
+      assertEquals(j3.ui.Control.SELECT, headerControl(count = 2, width = width, tabsWidth = 150), "two scopes at $width")
+      assertEquals(j3.ui.Control.SELECT, headerControl(count = 4, width = width, tabsWidth = 330), "four scopes at $width")
+      assertEquals(j3.ui.Control.SELECT, headerControl(count = 5, width = width, tabsWidth = 400), "five scopes at $width")
+    }
+    assertEquals(j3.ui.Control.SELECT, headerControl(count = 3, width = 760, tabsWidth = 290, reviewWidth = 112))
   }
 
   @Test
@@ -254,12 +221,9 @@ class ChangeTreeTest {
   }
 
   @Test
-  fun `P15C - the scopes are tabs only where they, the count and Review fit beside the title`() {
-    // The board's 760: the three tabs, `18 files` and Review fit.
-    assertEquals(j3.ui.Control.TABS, headerControl(3, 760, 290, reviewWidth = 60 + 52))
-    // The width the dev window opens Changes at (about 360): they do not; the select says the scope.
+  fun `the header shows the select where the tabs fitted before`() {
+    // The board's 760 and the dev window's 360: the same answer.
+    assertEquals(j3.ui.Control.SELECT, headerControl(3, 760, 290, reviewWidth = 60 + 52))
     assertEquals(j3.ui.Control.SELECT, headerControl(3, 360, 290, reviewWidth = 60 + 52))
-    assertEquals(52, headerCountWidth(44, gap = 8))
-    assertEquals(0, headerCountWidth(null, gap = 8))
   }
 }

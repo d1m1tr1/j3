@@ -44,6 +44,6 @@ class ReadStatesTest {
 
   @Test
   fun `P15D - the line under the header no longer says refreshing`() {
-    assertEquals(listOf("+3"), belowHeader(ChangesSummary("1 file", "+3", null, null), busy = true))
+    assertEquals(emptyList<String>(), belowHeader(ChangesSummary("1 file", "+3", null, null), busy = true))
   }
 }

@@ -50,7 +50,7 @@ internal object PopupStates {
     return listOf(
       Sample("changes-scope", null, group = scopes),
       Sample("commit-in", null) { group(act("backend"), act("web"), act("libs/proto")) },
-      Sample("commit-more", null) { group(*j3.ui.right.commitMenu("j3/paste-fix").map { act(it) }.toTypedArray()) },
+      Sample("commit-more", null) { group(*j3.ui.right.changesMore("j3/paste-fix", grouped = true, amend = false).map<_, com.intellij.openapi.actionSystem.AnAction> { if (it.key == null) com.intellij.openapi.actionSystem.Separator.getInstance() else if (it.checked != null) tick(it.label, it.checked) else act(it.label) }.toTypedArray()) },
       Sample("gitlog-repositories", "Repositories", multi = true, showDisabled = true) {
         group(act("sintick", enabled = false), tick("    backend  ·  main", true), tick("    web  ·  main", true), tick("        libs/proto", false), act("    libs/later  ·  not initialised", enabled = false))
       },

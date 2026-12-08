@@ -186,8 +186,26 @@ fun afterCommit(result: CommitResult?, andPush: Boolean, branch: String?): Boole
   // The commit went to the branch the folder is on. When that is not the thread's branch, a push of the thread's branch would not send it.
   result is CommitResult.Done && andPush && branch != null && result.branch == branch
 
-/** The entries of the ⋮ menu of the commit area, in their order. `Push…` only for a thread with a branch of its own. */
-fun commitMenu(branch: String?): List<String> = listOfNotNull("Push…".takeIf { branch != null }, "Show Git Log", "Open Commit Window")
+/** What an entry of the More menu of Changes does. */
+enum class MoreKey { GROUP, EXPAND_ALL, COLLAPSE_ALL, AMEND, PUSH, GIT_LOG, COMMIT_WINDOW }
+
+/** One entry of the More menu of Changes. A null [key] is a separator. [checked] is null for an entry that has no tick. */
+data class MoreEntry(val key: MoreKey?, val label: String, val checked: Boolean? = null)
+
+/**
+ * The entries of the More menu in the header of Changes, in their order. [grouped] and [amend] say the two ticks.
+ * `Push…` is there only for a thread with a [branch] of its own.
+ */
+fun changesMore(branch: String?, grouped: Boolean, amend: Boolean): List<MoreEntry> = listOfNotNull(
+  MoreEntry(MoreKey.GROUP, "Group by folder", grouped),
+  MoreEntry(MoreKey.EXPAND_ALL, "Expand all"),
+  MoreEntry(MoreKey.COLLAPSE_ALL, "Collapse all"),
+  MoreEntry(null, ""),
+  MoreEntry(MoreKey.AMEND, "Amend", amend),
+  MoreEntry(MoreKey.PUSH, "Push…").takeIf { branch != null },
+  MoreEntry(MoreKey.GIT_LOG, "Show Git Log"),
+  MoreEntry(MoreKey.COMMIT_WINDOW, "Open Commit Window"),
+)
 
 /**
  * The button `Merge into main…` of the scope Branch as it is drawn. [tooltip] says what it does, or why it cannot be

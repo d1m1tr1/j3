@@ -161,48 +161,19 @@ const val CHANGES_GROUP = "j3.Changes.GroupByFolder"
 const val CHANGES_EXPAND_ALL = "j3.Changes.ExpandAll"
 const val CHANGES_COLLAPSE_ALL = "j3.Changes.CollapseAll"
 
-/** The actions of the header of Changes, in the order their buttons are drawn. */
+/** The actions of Changes that the More menu of the header holds, with Read again: each keeps its id and its key. */
 val CHANGES_HEADER_IDS: List<String> = listOf(CHANGES_REFRESH, CHANGES_GROUP, CHANGES_EXPAND_ALL, CHANGES_COLLAPSE_ALL)
 
-/** How the header of Changes offers its four actions: as icons, or as entries of the menu of the window. */
-enum class HeaderShown { ICONS, MENU }
-
 /**
- * The room of the header that neither the scope nor the four icons take, at a scale of one: the title, the gaps,
- * and the two buttons of the window itself (its menu and Hide).
+ * What the scopes of a header are drawn as: always the select ([j3.ui.Control.SELECT]), at every width and for any
+ * number of scopes. The tabs were drawn only while they fitted, and the header's row stayed too crowded.
  */
-const val HEADER_FIXED = 150
-
-/** The room one icon of the header takes, at a scale of one. */
-const val HEADER_ICON = 26
+@Suppress("UNUSED_PARAMETER")
+fun headerControl(count: Int, width: Int, tabsWidth: Int, reviewWidth: Int = 0): j3.ui.Control = j3.ui.Control.SELECT
 
 /**
- * Whether a header that is [width] wide has room for the four icons beside a scope label that is [labelWidth]
- * wide, and `Review` that is [reviewWidth] wide. Where it has not, the icons go into the menu: the label is never cut.
- * All widths are at a scale of one.
- * A [width] of zero is a window that is not laid out yet, and says nothing.
- */
-fun headerFits(width: Int, labelWidth: Int, reviewWidth: Int = 0): HeaderShown =
-  if (width <= 0 || width >= HEADER_FIXED + labelWidth + reviewWidth + CHANGES_HEADER_IDS.size * HEADER_ICON) HeaderShown.ICONS else HeaderShown.MENU
-
-/** The gap between the count of files and Review in the header, at a scale of one. */
-const val HEADER_COUNT_GAP = 8
-
-/** The room the count of files takes beside Review, at a scale of one: its words ([wordsWidth]) and the [gap] before Review; 0 with no count. */
-fun headerCountWidth(wordsWidth: Int?, gap: Int): Int = wordsWidth?.let { it + gap } ?: 0
-
-/**
- * What the [count] scopes of a header are drawn as in a window that is [width] wide, when all of them as tabs are
- * [tabsWidth] wide ([j3.ui.choiceControl]): tabs while every one fits beside the title, the window's two buttons and
- * `Review` ([reviewWidth] wide), else a select, which says the scope whole. All widths are at a scale of one; a
- * [width] of zero says nothing.
- */
-fun headerControl(count: Int, width: Int, tabsWidth: Int, reviewWidth: Int = 0): j3.ui.Control =
-  j3.ui.choiceControl(count, grows = false, fits = width <= 0 || width >= HEADER_FIXED + tabsWidth + reviewWidth)
-
-/**
- * The icon buttons of the header of Changes. [thread] is false with no thread in front and for a thread with no
- * project: then no button is drawn. [grouped] says the files are in groups, and [groups] how many groups there are.
+ * The four actions of the header of Changes: Read again, and the three of the More menu that fold the list. [thread] is false with no thread in front and for a thread with no
+ * project: then none is drawn. [grouped] says the files are in groups, and [groups] how many groups there are.
  * [shortcuts] gives the key of an action id as text.
  */
 fun changesHeaderActions(thread: Boolean, grouped: Boolean, groups: Int, shortcuts: Map<String, String> = emptyMap()): List<ActionView> {
@@ -215,10 +186,10 @@ fun changesHeaderActions(thread: Boolean, grouped: Boolean, groups: Int, shortcu
   }
   fun folds(id: String, icon: String, name: String, subject: String) = ActionView(id, icon, named(id, name), why == null, why?.let { "$subject: $it" })
   return listOf(
-    ActionView(CHANGES_REFRESH, "refresh", named(CHANGES_REFRESH, "Refresh"), true),
-    ActionView(CHANGES_GROUP, "group", named(CHANGES_GROUP, "Group by Folder"), true),
-    folds(CHANGES_EXPAND_ALL, "expandAll", "Expand All", "Expand all"),
-    folds(CHANGES_COLLAPSE_ALL, "collapseAll", "Collapse All", "Collapse all"),
+    ActionView(CHANGES_REFRESH, "refresh", named(CHANGES_REFRESH, "Read again"), true),
+    ActionView(CHANGES_GROUP, "group", named(CHANGES_GROUP, "Group by folder"), true),
+    folds(CHANGES_EXPAND_ALL, "expandAll", "Expand all", "Expand all"),
+    folds(CHANGES_COLLAPSE_ALL, "collapseAll", "Collapse all", "Collapse all"),
   )
 }
 
