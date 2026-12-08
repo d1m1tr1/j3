@@ -1384,4 +1384,13 @@ class ThreadsPanelStateTest {
       assertEquals(1, counts.size)
     }
   }
+
+  @Test
+  fun `a row says in its semantics the words its tooltip says, so a screen reader and the keyboard have them`() {
+    val bare = ThreadRow("A", "t", "j3/fix")
+    assertEquals(null, rowSaid(bare, label = null))
+    val full = bare.copy(waiting = "Running tests", agentMark = "Re", agentTip = "Replay \u00b7 slow", checkMarks = listOf("Cx" to "Checked by Codex"), talked = "Talked to B", unread = true, tip = "Keeps its worktree")
+    val said = rowSaid(full, label = "Purple") ?: ""
+    for (part in listOf("Unread, label Purple", "Keeps its worktree", "j3/fix", "Replay \u00b7 slow", "Checked by Codex", "talks to other threads", "Talked to B")) assertTrue(part in said, "$part in: $said")
+  }
 }

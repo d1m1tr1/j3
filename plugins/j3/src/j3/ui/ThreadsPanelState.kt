@@ -527,6 +527,13 @@ fun rowStateSaid(label: String?, unread: Boolean): String? = when {
   else -> label?.let { "Label $it" }
 }
 
+/**
+ * What a row says to a screen reader: its state ([rowStateSaid]), the words of its tooltip ([ThreadRow.tip] and
+ * [rowTipWords]). Null when it has none. The tooltip answers the pointer only, so the same words go in the semantics.
+ */
+fun rowSaid(row: ThreadRow, label: String?): String? =
+  (listOfNotNull(rowStateSaid(label, row.unread), row.tip.takeIf { it.isNotEmpty() }) + rowTipWords(row)).takeIf { it.isNotEmpty() }?.joinToString(". ")
+
 /** The bar after `New Thread on This Branch` for a thread whose [branch] is gone: it says so, and nothing was made. */
 fun branchGoneBar(threadId: String, branch: String): SettleBar {
   // A branch's name is the repository's own text: one line of it, and cut in the bar.

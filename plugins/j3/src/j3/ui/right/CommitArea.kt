@@ -48,6 +48,66 @@ internal class CommitAreaActions(
  * An action with a key that holds only while the focus is inside one window of j3. The key is registered on the
  * component of that window, and the keymap keeps the key for its own action everywhere else.
  */
+/**
+ * Whether the row of the commit box wraps: [generate] and [buttons] are their widths, [gap] the space between them,
+ * and [room] the width of the row. It wraps when the three do not fit side by side.
+ */
+fun commitRowWraps(generate: Int, buttons: Int, gap: Int, room: Int): Boolean = generate + gap + buttons > room
+
+/**
+ * The layout of the row under the message of the commit box. It has two children, Generate and the panel of the
+ * commit buttons, in that order. Side by side, Generate is at the left and the buttons at the right. When
+ * [commitRowWraps] says so, Generate has a row of its own and the buttons are under it, at the right.
+ * The width of the container decides, so a container with no width yet is one row.
+ */
+internal class CommitRowLayout(private val gap: Int, private val rowGap: Int) : java.awt.LayoutManager {
+  override fun addLayoutComponent(name: String?, comp: java.awt.Component?) {}
+  override fun removeLayoutComponent(comp: java.awt.Component?) {}
+
+  private fun wraps(parent: java.awt.Container): Boolean {
+    val room = parent.width - parent.insets.left - parent.insets.right
+    return room > 0 && parent.componentCount == 2 && commitRowWraps(parent.getComponent(0).preferredSize.width, parent.getComponent(1).preferredSize.width, gap, room)
+  }
+
+  override fun preferredLayoutSize(parent: java.awt.Container): java.awt.Dimension {
+    if (parent.componentCount != 2) return java.awt.Dimension()
+    val a = parent.getComponent(0).preferredSize
+    val b = parent.getComponent(1).preferredSize
+    val inset = parent.insets
+    val size = if (wraps(parent)) java.awt.Dimension(maxOf(a.width, b.width), a.height + rowGap + b.height) else java.awt.Dimension(a.width + gap + b.width, maxOf(a.height, b.height))
+    return java.awt.Dimension(size.width + inset.left + inset.right, size.height + inset.top + inset.bottom)
+  }
+
+  override fun minimumLayoutSize(parent: java.awt.Container): java.awt.Dimension = preferredLayoutSize(parent)
+
+  /** Whether the last layout wrapped: the height the parent asked for was for the other way when this changes. */
+  private var wrapped = false
+
+  override fun layoutContainer(parent: java.awt.Container) {
+    if (parent.componentCount != 2) return
+    if (wraps(parent) != wrapped) {
+      wrapped = !wrapped
+      javax.swing.SwingUtilities.invokeLater { parent.revalidate() }
+    }
+    val generate = parent.getComponent(0)
+    val buttons = parent.getComponent(1)
+    val a = generate.preferredSize
+    val b = buttons.preferredSize
+    val inset = parent.insets
+    val room = parent.width - inset.left - inset.right
+    val bWidth = minOf(b.width, room)
+    if (wraps(parent)) {
+      generate.setBounds(inset.left, inset.top, minOf(a.width, room), a.height)
+      buttons.setBounds(inset.left + room - bWidth, inset.top + a.height + rowGap, bWidth, b.height)
+    }
+    else {
+      val height = maxOf(a.height, b.height)
+      generate.setBounds(inset.left, inset.top + (height - a.height) / 2, a.width, a.height)
+      buttons.setBounds(inset.left + room - bWidth, inset.top + (height - b.height) / 2, bWidth, b.height)
+    }
+  }
+}
+
 internal abstract class WindowKeyAction : DumbAwareAction()
 
 /**
@@ -170,15 +230,16 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
         border = JBUI.Borders.empty(11, 13, 9, 11)
         add(messageScroll, BorderLayout.CENTER)
         // `Generate` at the left, the two commit buttons at the right, 6 px apart.
-        add(JPanel(BorderLayout()).apply {
+        // When the box is too narrow for all three, Generate goes on a row above the two commit buttons.
+        add(JPanel(CommitRowLayout(JBUI.scale(8), JBUI.scale(4))).apply {
           isOpaque = false
-          add(generateButton, BorderLayout.WEST)
+          add(generateButton)
           add(JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
             isOpaque = false
             add(commitButton)
             add(Box.createHorizontalStrut(JBUI.scale(6)))
             add(pushButton)
-          }, BorderLayout.EAST)
+          })
         }, BorderLayout.SOUTH)
       }
 

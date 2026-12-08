@@ -427,7 +427,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
   Column(
     Modifier.fillMaxWidth().background(fill, shape).then(if (row.selected) Modifier.border(1.dp, line, shape) else Modifier).hoverable(source)
       // Unread has no mark of its own to describe: the row says it, with its label.
-      .then(rowStateSaid(row.label.takeIf { bar != null }, row.unread)?.let { said -> Modifier.semantics { stateDescription = said } } ?: Modifier)
+      .then(rowSaid(row, row.label.takeIf { bar != null })?.let { said -> Modifier.semantics { stateDescription = said } } ?: Modifier)
       .then(if (bar == null) Modifier else Modifier.drawBehind {
         val inset = (if (oneLine) 4.dp else 6.dp).toPx()
         drawRoundRect(bar, topLeft = Offset(2.dp.toPx(), inset), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height - 2 * inset), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))

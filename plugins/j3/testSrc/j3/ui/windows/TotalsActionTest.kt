@@ -45,4 +45,12 @@ class TotalsActionTest {
     assertNotNull(icon(label))
     assertEquals("", words(label))
   }
+
+  @Test
+  fun `the file count is the tooltip and the accessible description of the totals, and the name is the lines`() {
+    val label = made(TotalsAction({ totals }))
+    assertEquals("3 files", label.toolTipText)
+    assertEquals("3 files", label.accessibleContext.accessibleDescription)
+    assertEquals("+12 \u22122", label.accessibleContext.accessibleName)
+  }
 }
