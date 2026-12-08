@@ -514,7 +514,8 @@ class ChatViewModel(
   private val _state = MutableStateFlow(loadingChatState(agentName, modes))
   private fun refresh() = synchronized(refreshLock) {
     _state.value = try {
-      read()
+      val look = StoreLook.of(store, threadId, projects())
+      read(look).also { lookRead = look }
     }
     catch (e: kotlinx.coroutines.CancellationException) {
       throw e
@@ -528,6 +529,20 @@ class ChatViewModel(
     }
   }
   val state: StateFlow<ChatState> = _state
+
+  /** What the last good [read] took from the store; null before the first one. Written under [refreshLock]. */
+  @Volatile private var lookRead: StoreLook? = null
+
+  /** How often [read] made the whole state. For a test to count. */
+  @Volatile var rebuilds = 0
+    private set
+
+  /** Reads again after a change of the store, but only when something [read] takes from the store is another. */
+  private fun refreshForStore() {
+    // A look that cannot be taken is a change: the read that follows says what went wrong.
+    val same = try { StoreLook.of(store, threadId, projects()).sameAs(lookRead) } catch (_: Exception) { false }
+    if (!same) refresh()
+  }
 
   /**
    * Looks whether the folder the thread works in is there: when the tab opens and every two seconds. On [quickQueue]
@@ -1838,10 +1853,11 @@ class ChatViewModel(
     const val PASTED_VIEW_LIMIT = 2 * 1024 * 1024
   }
 
-  private fun read(): ChatState {
-    val thread = store.get(threadId)
+  private fun read(look: StoreLook): ChatState {
+    rebuilds++
+    val thread = look.thread
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
-    val all = if (thread == null) emptyList() else store.transcript(threadId)
+    val all = look.transcript
     // What a cut hides is in the file and nowhere on show: not drawn, not found, not recalled.
     val items = visibleItems(all)
     val agents = allAgents()
@@ -1867,7 +1883,7 @@ class ChatViewModel(
     // Under the box of a thread that has no message, once its project has a thread to start from.
     val source = if (thread == null || facts == null || row?.locked != false || first != null) null
                  else if (thread.continues != null) store.get(thread.continues)
-                 else continueCandidate(store.list(), thread, ::hasBegun, scratch = facts.scratch)
+                 else continueCandidate(look.threads, thread, ::hasBegun, scratch = facts.scratch)
     return ChatState(
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
@@ -1969,7 +1985,7 @@ class ChatViewModel(
     scope.launch(Dispatchers.IO) { runCards.settleStale(threadId) }
     scope.launch(Dispatchers.IO) { refresh() }
     // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
-    scope.launch { store.revision.collect { refresh() } }
+    scope.launch { store.revision.collect { refreshForStore() } }
     scope.launch { session.models.collect { refresh() } }
     scope.launch { session.efforts.collect { refresh() } }
     scope.launch { session.reportedModes.collect { refresh() } }

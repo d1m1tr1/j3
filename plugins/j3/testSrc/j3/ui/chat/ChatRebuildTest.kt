@@ -1,0 +1,74 @@
+package j3.ui.chat
+
+import j3.agents.AgentDefinitions
+import j3.agents.agentTest
+import j3.sessions.ThreadSession
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class ChatRebuildTest {
+  private suspend fun ChatViewModel.await(what: (ChatState) -> Boolean): ChatState = withTimeout(10_000) { state.first(what) }
+
+  private fun tabs(store: ThreadStore, background: kotlinx.coroutines.CoroutineScope, count: Int): List<Pair<String, ChatViewModel>> = (1..count).map { n ->
+    val id = store.create("/tmp", "replay", null, "Thread $n").id
+    id to ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background).loaded()
+  }
+
+  /** The collectors of the revision run on their own threads: a pause that is long enough for all of them to have looked. */
+  private suspend fun settle() = delay(400)
+
+  @Test
+  fun `a streamed chunk of one thread rebuilds that tab only, with five tabs open`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val all = tabs(store, background, 5)
+      settle()
+      val before = all.map { it.second.rebuilds }
+      val (id, model) = all.first()
+      repeat(20) { n -> store.append(id, TranscriptItem.Notice("chunk-$n", "chunk $n", isError = false)) }
+      // The tab of the changed thread shows the last chunk.
+      assertTrue(model.await { s -> s.items.any { it.key == "chunk-19" } }.items.isNotEmpty())
+      settle()
+      val after = all.map { it.second.rebuilds }
+      println("rebuilds per tab for 20 chunks of the first thread: before=$before after=$after")
+      assertTrue(after[0] > before[0], "the tab of the changed thread rebuilt")
+      assertEquals(before.drop(1), after.drop(1), "the four other tabs did not rebuild")
+    }
+  }
+
+  @Test
+  fun `a change of another thread's own record rebuilds the tabs, as they may list it`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val all = tabs(store, background, 3)
+      settle()
+      val before = all.map { it.second.rebuilds }
+      store.update(all[0].first) { it.copy(title = "Renamed") }
+      all[0].second.await { it.title == "Renamed" }
+      settle()
+      val after = all.map { it.second.rebuilds }
+      assertTrue(after.indices.all { after[it] > before[it] }, "before=$before after=$after")
+    }
+  }
+
+  @Test
+  fun `the last change is shown when a thread ends its turn after chunks`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val all = tabs(store, background, 2)
+      val (id, model) = all.first()
+      store.update(id) { it.copy(state = j3.threads.ThreadState.WORKING) }
+      model.await { it.running }
+      repeat(10) { n -> store.append(id, TranscriptItem.Notice("c-$n", "c $n", isError = false)) }
+      store.update(id) { it.copy(state = j3.threads.ThreadState.IDLE) }
+      assertTrue(!model.await { !it.running && it.items.any { i -> i.key == "c-9" } }.running)
+    }
+  }
+}
