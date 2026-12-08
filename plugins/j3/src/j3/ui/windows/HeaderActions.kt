@@ -247,20 +247,23 @@ internal data class HeaderIconLook(val icon: Icon, val name: String, val tip: St
 
 /**
  * An icon button of a header, with no outline: a ground under the pointer and a ring round it for the keyboard. It is
- * reached with Tab. A click, Space or Enter runs [onPress]. The tooltip is the one of the component, and the accessible
- * name is set from the look ([show]).
+ * a Swing button, so it is a push button to a screen reader, has a click action, takes Space, and answers a click of the
+ * primary mouse button only. [onPress] runs on each press. The tooltip is the one of the component, and the accessible
+ * name and description are set from the look ([show]).
  */
-internal class HeaderIconButton(private val onPress: (HeaderIconButton) -> Unit) : JComponent() {
-  private var icon: Icon? = null
+internal class HeaderIconButton(onPress: (HeaderIconButton) -> Unit) : javax.swing.JButton() {
   private var hovered = false
 
   init {
     isOpaque = false
+    isContentAreaFilled = false
+    isBorderPainted = false
+    isFocusPainted = false
     isFocusable = true
+    border = JBUI.Borders.empty()
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    addActionListener { onPress(this) }
     addMouseListener(object : MouseAdapter() {
-      override fun mousePressed(e: MouseEvent) = click()
-
       override fun mouseEntered(e: MouseEvent) {
         hovered = true
         repaint()
@@ -275,14 +278,13 @@ internal class HeaderIconButton(private val onPress: (HeaderIconButton) -> Unit)
       override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
       override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
     })
-    for (key in listOf(java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_ENTER)) {
-      registerKeyboardAction({ click() }, javax.swing.KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
-    }
+    // The button of the platform's look takes Space; Enter presses it too, as in a header of the platform.
+    registerKeyboardAction({ click() }, javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0), WHEN_FOCUSED)
   }
 
   /** Presses the button when it can be pressed. */
   fun click() {
-    if (isEnabled) onPress(this)
+    if (isEnabled) doClick(0)
   }
 
   /** Draws [look]. */
@@ -290,20 +292,11 @@ internal class HeaderIconButton(private val onPress: (HeaderIconButton) -> Unit)
     icon = look.icon
     isEnabled = look.enabled
     toolTipText = look.tip
-    accessibleContext.accessibleName = look.name
-    accessibleContext.accessibleDescription = look.description ?: look.tip
+    getAccessibleContext().accessibleName = look.name
+    getAccessibleContext().accessibleDescription = look.description ?: look.tip
     cursor = if (look.enabled) Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
     revalidate()
     repaint()
-  }
-
-  override fun getAccessibleContext(): javax.accessibility.AccessibleContext {
-    if (accessibleContext == null) {
-      accessibleContext = object : AccessibleJComponent() {
-        override fun getAccessibleRole(): javax.accessibility.AccessibleRole = javax.accessibility.AccessibleRole.PUSH_BUTTON
-      }
-    }
-    return accessibleContext
   }
 
   override fun getPreferredSize(): java.awt.Dimension = java.awt.Dimension(JBUI.scale(SIDE), JBUI.scale(SIDE))
@@ -418,8 +411,9 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
     val now = totals()
     val turns = turning()
     label.isVisible = now != null || turns
-    label.icon = if (turns) com.intellij.ui.AnimatedIcon.Default.INSTANCE else null
+    // `clear` takes the icon away too: the turning mark is set after it.
     label.clear()
+    label.icon = if (turns) com.intellij.ui.AnimatedIcon.Default.INSTANCE else null
     if (now != null) {
       val lines = listOfNotNull(now.added, now.removed)
       if (lines.isEmpty()) label.append(now.tip, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim))

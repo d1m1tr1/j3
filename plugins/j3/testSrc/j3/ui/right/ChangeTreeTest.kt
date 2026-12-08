@@ -139,6 +139,7 @@ class ChangeTreeTest {
   @Test
   fun `the scopes of the header are the select at every width and for every number of scopes`() {
     for (width in listOf(0, 345, 760, 2000)) {
+      assertEquals(j3.ui.Control.SELECT, headerControl(count = 1, width = width, tabsWidth = 80), "one scope at $width")
       assertEquals(j3.ui.Control.SELECT, headerControl(count = 2, width = width, tabsWidth = 150), "two scopes at $width")
       assertEquals(j3.ui.Control.SELECT, headerControl(count = 4, width = width, tabsWidth = 330), "four scopes at $width")
       assertEquals(j3.ui.Control.SELECT, headerControl(count = 5, width = width, tabsWidth = 400), "five scopes at $width")

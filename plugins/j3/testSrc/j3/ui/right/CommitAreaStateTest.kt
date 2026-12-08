@@ -277,4 +277,38 @@ class CommitAreaStateTest {
     assertEquals(reading, amendRead(reading, "t", read.copy(root = "/a")))
     assertEquals(emptyMap<String, AmendView>(), amendRead(emptyMap(), "t", read))
   }
+
+  @Test
+  fun `the More menu lists an entry that cannot run, dim, with its reason`() {
+    val off = ActionView(CHANGES_EXPAND_ALL, "expandAll", "Expand all", false, "Expand all: group the files by folder first")
+    val on = ActionView(CHANGES_GROUP, "group", "Group by folder", true)
+    val items = moreItems(
+      changesMore("b", grouped = false, amend = false),
+      mapOf(MoreKey.GROUP to on, MoreKey.EXPAND_ALL to off, MoreKey.COLLAPSE_ALL to off.copy(id = CHANGES_COLLAPSE_ALL, reasonWhenDisabled = "Collapse all: group the files by folder first")),
+      amendEnabled = false,
+    )
+    // Every entry is in the list: none is left out for being off.
+    assertEquals(changesMore("b", grouped = false, amend = false), items.map { it.entry })
+    fun item(key: MoreKey?) = items.first { it.entry.key == key }
+    assertEquals(true, item(MoreKey.GROUP).enabled)
+    assertEquals(false, item(MoreKey.EXPAND_ALL).enabled)
+    assertEquals("Expand all: group the files by folder first", item(MoreKey.EXPAND_ALL).reason)
+    assertEquals("Collapse all: group the files by folder first", item(MoreKey.COLLAPSE_ALL).reason)
+    assertEquals(false, item(MoreKey.AMEND).enabled)
+    assertEquals(MORE_AMEND_OFF, item(MoreKey.AMEND).reason)
+    assertEquals(true, item(MoreKey.PUSH).enabled)
+    assertEquals(null, item(MoreKey.PUSH).reason)
+    assertEquals(true, moreItems(changesMore(null, true, true), emptyMap(), amendEnabled = true).first { it.entry.key == MoreKey.AMEND }.enabled)
+  }
+
+  @Test
+  fun `choosing an entry of the More menu runs its action`() {
+    val ran = ArrayList<String>()
+    val handlers = MoreHandlers(
+      group = { ran += "group" }, expandAll = { ran += "expand" }, collapseAll = { ran += "collapse" }, amend = { ran += "amend" },
+      push = { ran += "push" }, gitLog = { ran += "log" }, commitWindow = { ran += "window" },
+    )
+    for (entry in changesMore("b", grouped = true, amend = false)) entry.key?.let { handlers.run(it) }
+    assertEquals(listOf("group", "expand", "collapse", "amend", "push", "log", "window"), ran)
+  }
 }

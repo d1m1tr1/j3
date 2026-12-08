@@ -754,7 +754,7 @@ internal class ChangesTab(
     val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
     for (entry in moreEntries()) group.add(moreAction(now, entry))
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
-    j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
+    j3.ui.selectPopup(null, group, context, showDisabled = true).showUnderneathOf(under)
   }
 
   /** The entries of the More menu now: the ticks are the list's grouping and the commit area's Amend. */
@@ -771,41 +771,39 @@ internal class ChangesTab(
     MoreKey.COMMIT_WINDOW -> AllIcons.Actions.Commit
   }
 
-  /** Does what the entry [key] of the More menu does, for [now]. The caller has checked that it can run. */
-  private fun runMore(now: ThreadPanelState, key: MoreKey) {
-    when (key) {
-      MoreKey.GROUP -> performHeader(CHANGES_GROUP)
-      MoreKey.EXPAND_ALL -> performHeader(CHANGES_EXPAND_ALL)
-      MoreKey.COLLAPSE_ALL -> performHeader(CHANGES_COLLAPSE_ALL)
-      MoreKey.AMEND -> commitArea.tickAmend(!commitArea.amendTicked())
-      // j3 shows what goes where and asks first: the push is of the repository that the commit area names.
-      MoreKey.PUSH -> actions.askPush(now.threadId, commitRoot)
-      MoreKey.GIT_LOG -> actions.gitLog()
-      MoreKey.COMMIT_WINDOW -> actions.openCommitWindow()
-    }
-  }
+  /** What each entry of the More menu does, for [now]. */
+  private fun moreHandlers(now: ThreadPanelState) = MoreHandlers(
+    group = { performHeader(CHANGES_GROUP) },
+    expandAll = { performHeader(CHANGES_EXPAND_ALL) },
+    collapseAll = { performHeader(CHANGES_COLLAPSE_ALL) },
+    amend = { commitArea.tickAmend(!commitArea.amendTicked()) },
+    // j3 shows what goes where and asks first: the push is of the repository that the commit area names.
+    push = { actions.askPush(now.threadId, commitRoot) },
+    gitLog = { actions.gitLog() },
+    commitWindow = { actions.openCommitWindow() },
+  )
 
-  /** The id of the header action that an entry of the More menu is the home of; null for the others. */
-  private fun headerIdOf(key: MoreKey): String? = when (key) {
-    MoreKey.GROUP -> CHANGES_GROUP
-    MoreKey.EXPAND_ALL -> CHANGES_EXPAND_ALL
-    MoreKey.COLLAPSE_ALL -> CHANGES_COLLAPSE_ALL
-    else -> null
+  /** The items of the More menu now, each with whether it can run and why not. */
+  private fun moreItemsNow(): List<MoreItem> {
+    val views = mapOf(MoreKey.GROUP to CHANGES_GROUP, MoreKey.EXPAND_ALL to CHANGES_EXPAND_ALL, MoreKey.COLLAPSE_ALL to CHANGES_COLLAPSE_ALL)
+      .mapNotNull { (key, id) -> headerView(id)?.let { key to it } }.toMap()
+    return moreItems(moreEntries(), views, commitArea.amendEnabled())
   }
 
   /** The menu item of [entry]: a separator, an item with a tick, or a plain item; dim, with its reason as the hint, when it cannot run. */
   private fun moreAction(now: ThreadPanelState, entry: MoreEntry): com.intellij.openapi.actionSystem.AnAction {
     val key = entry.key ?: return com.intellij.openapi.actionSystem.Separator.getInstance()
     val icon = moreIcon(key)
+    val handlers = moreHandlers(now)
     fun enable(e: com.intellij.openapi.actionSystem.AnActionEvent) {
-      val view = headerIdOf(key)?.let { headerView(it) }
-      e.presentation.isEnabled = if (key == MoreKey.AMEND) commitArea.amendEnabled() else view?.enabled != false
-      e.presentation.description = view?.reasonWhenDisabled
+      val item = moreItemsNow().firstOrNull { it.entry.key == key }
+      e.presentation.isEnabled = item?.enabled != false
+      e.presentation.description = item?.reason
     }
     if (entry.checked == null) return object : com.intellij.openapi.project.DumbAwareAction(entry.label, null, icon) {
       override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
       override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) = enable(e)
-      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = runMore(now, key)
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = handlers.run(key)
     }
     return object : com.intellij.openapi.project.DumbAwareToggleAction(entry.label, null, icon) {
       override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
@@ -814,7 +812,7 @@ internal class ChangesTab(
         enable(e)
       }
       override fun isSelected(e: com.intellij.openapi.actionSystem.AnActionEvent): Boolean = moreEntries().firstOrNull { it.key == key }?.checked == true
-      override fun setSelected(e: com.intellij.openapi.actionSystem.AnActionEvent, state: Boolean) = runMore(now, key)
+      override fun setSelected(e: com.intellij.openapi.actionSystem.AnActionEvent, state: Boolean) = handlers.run(key)
     }
   }
 
@@ -874,7 +872,10 @@ internal class ChangesTab(
     }
   }
 
-  /** The header: how the scopes are drawn, and the actions of Read again and of the More menu (the action of each without the prefix of its id, whether it can run, and its tooltip). */
+  /**
+   * The header: how the scopes are drawn, then Read again and the folding entries of the More menu.
+   * Each shows its id without the prefix, whether it can run, and its tooltip.
+   */
   fun describeHeader(): String =
     "${scopeControl().name.lowercase()} at $width: " + CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
 

@@ -207,8 +207,44 @@ fun changesMore(branch: String?, grouped: Boolean, amend: Boolean): List<MoreEnt
   MoreEntry(MoreKey.COMMIT_WINDOW, "Open Commit Window"),
 )
 
+/** Why Amend of the More menu cannot be ticked: the commit area is not there, or a commit runs. */
+const val MORE_AMEND_OFF = "Amend needs the commit area, and no commit that runs."
+
+/** An entry of the More menu as the popup lists it: whether it can run, and why not. A refused entry stays in the list. */
+data class MoreItem(val entry: MoreEntry, val enabled: Boolean, val reason: String?)
+
 /**
- * The button `Merge into main…` of the scope Branch as it is drawn. [tooltip] says what it does, or why it cannot be
+ * The items of the More menu for [entries]. [folds] gives the header action behind Group, Expand all and Collapse
+ * all; one that cannot run says why. [amendEnabled] says whether the Amend box can be ticked.
+ */
+fun moreItems(entries: List<MoreEntry>, folds: Map<MoreKey, ActionView>, amendEnabled: Boolean): List<MoreItem> = entries.map { entry ->
+  val view = entry.key?.let { folds[it] }
+  when {
+    entry.key == MoreKey.AMEND && !amendEnabled -> MoreItem(entry, false, MORE_AMEND_OFF)
+    view != null && !view.enabled -> MoreItem(entry, false, view.reasonWhenDisabled)
+    else -> MoreItem(entry, true, null)
+  }
+}
+
+/** What each entry of the More menu does. */
+class MoreHandlers(
+  private val group: () -> Unit, private val expandAll: () -> Unit, private val collapseAll: () -> Unit, private val amend: () -> Unit,
+  private val push: () -> Unit, private val gitLog: () -> Unit, private val commitWindow: () -> Unit,
+) {
+  /** Does what the entry [key] does. The caller has checked that it can run. */
+  fun run(key: MoreKey) = when (key) {
+    MoreKey.GROUP -> group()
+    MoreKey.EXPAND_ALL -> expandAll()
+    MoreKey.COLLAPSE_ALL -> collapseAll()
+    MoreKey.AMEND -> amend()
+    MoreKey.PUSH -> push()
+    MoreKey.GIT_LOG -> gitLog()
+    MoreKey.COMMIT_WINDOW -> commitWindow()
+  }
+}
+
+/**
+ * The button `Merge into main…' of the scope Branch as it is drawn. [tooltip] says what it does, or why it cannot be
  * pressed. [note] is the line under it, a problem when [problem] is true. [running] says the merge runs: the note
  * then has a Stop link. [settle] says the merge was made: the note then offers to settle the thread.
  */
