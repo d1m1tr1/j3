@@ -57,7 +57,8 @@ class ThreadSessionQuestionTest {
 
   private fun fixture(background: CoroutineScope, agent: AgentDefinition = AgentDefinitions.replay): Fixture {
     val store = ThreadStore()
-    val id = store.create("/tmp", agent.id, null, "New thread").id
+    // A folder of j3's own: a thread there has no snapshots. A thread in "/tmp" snapshots the whole of /tmp at each turn.
+    val id = store.create(j3.threads.Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).toString(), agent.id, null, "New thread").id
     return Fixture(store, id, ThreadSession(id, store, agent, background))
   }
 
