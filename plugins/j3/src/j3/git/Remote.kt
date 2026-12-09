@@ -198,6 +198,7 @@ internal fun pushBranch(
 ): PushResult {
   secretIn(address)?.let { return PushResult.Refused(it) }
   val commit: String
+  var heads: String? = null
   val run = try {
     val now = pushAddresses(workDir, environment) ?: return PushResult.Refused("This repository has no remote named origin. j3 does not add one.")
     if (now != listOf(address)) {
@@ -207,17 +208,31 @@ internal fun pushBranch(
                .takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
              ?: return PushResult.Refused("The branch $branch has no commit to push.")
     beforePush()
-    dropSymbolicTrackingRef(workDir, branch, environment)?.let { return PushResult.Refused(it) }
     val name = "j3-confirmed://${java.util.UUID.randomUUID()}/"
+    // A remote made for this push, with the made-up address and no fetch mapping. Since git 2.56 a push writes the tracking
+    // ref of the remote it goes to, through that remote's fetch mapping: with none, git writes no tracking ref at all.
+    val remote = "j3-push-${java.util.UUID.randomUUID()}"
+    heads = localHeads(workDir, environment)
     // git's own words are read to tell why a push was refused: they are asked for in English.
     runProcess(
-      workDir, listOf("git", "push", "--no-follow-tags", "--recurse-submodules=no", name, "$commit:refs/heads/$branch"), timeoutSeconds,
+      workDir, listOf("git", "push", "--no-follow-tags", "--recurse-submodules=no", remote, "$commit:refs/heads/$branch"), timeoutSeconds,
       mapOf("GIT_TERMINAL_PROMPT" to "0", "LANGUAGE" to "en") + environment +
-      withConfig(environment, "url.$address.insteadOf" to name, "url.$address.pushInsteadOf" to name),
+      withConfig(environment, "remote.$remote.url" to name, "url.$address.insteadOf" to name, "url.$address.pushInsteadOf" to name),
     )
   }
   catch (_: GitUnavailable) {
     return PushResult.Refused("git was not found.")
+  }
+  // No push moves a local branch. One that moved anyway is told, and the push is not reported as done.
+  try {
+    val before = heads
+    val after = if (before != null) localHeads(workDir, environment) else null
+    if (before != null && after != before) {
+      val moved = (before.lines() + after!!.lines()).filter { it.isNotBlank() }.groupBy { it.substringBefore(' ') }.filterValues { it.distinct().size > 1 }.keys
+      return PushResult.Refused("A branch moved during the push (${moved.joinToString(", ")}). j3 did not expect that. Check the branches before you go on.")
+    }
+  }
+  catch (_: GitUnavailable) {
   }
   if (run.ok) {
     try {
@@ -229,21 +244,9 @@ internal fun pushBranch(
   return pushResult(if (run.ok) 0 else 1, run.output + "\n" + run.errors)
 }
 
-/**
- * Removes `refs/remotes/origin/<branch>` when it is a symbolic ref, so that it stands for no other branch. Since git 2.56
- * a push writes the tracking ref of the remote that the address belongs to. It follows a symbolic ref there, and moves
- * the local branch that the ref names. [makeOriginUpstream] writes the ref again, as a plain ref, after the push.
- * Returns why the ref could not be removed, or null.
- */
-private fun dropSymbolicTrackingRef(workDir: String, branch: String, environment: Map<String, String>): String? {
-  val ref = "refs/remotes/origin/$branch"
-  if (!runGit(workDir, "symbolic-ref", "-q", ref, extraEnvironment = environment).ok) return null
-  runGit(workDir, "update-ref", "--no-deref", "-d", ref, extraEnvironment = environment)
-  if (runGit(workDir, "symbolic-ref", "-q", ref, extraEnvironment = environment).ok) {
-    return "The ref $ref stands for another branch and j3 could not remove it. j3 did not push."
-  }
-  return null
-}
+/** Every local branch with its commit, one per line, for comparing before and after a push. */
+private fun localHeads(workDir: String, environment: Map<String, String>): String =
+  runGit(workDir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", extraEnvironment = environment).output
 
 /**
  * The variables that give one git command the settings [pairs] on top of the ones it gets through its environment
@@ -270,8 +273,10 @@ private fun makeOriginUpstream(workDir: String, branch: String, address: String,
   // The branch of the remote is written only where git itself keeps it by default.
   val fetch = runGit(workDir, "config", "--get-all", "remote.origin.fetch", extraEnvironment = environment)
   if (fetch.ok && "+refs/heads/*:refs/remotes/origin/*" in fetch.output.lines().map { it.trim() }) {
-    // The name itself is written. A name that stands for another branch is not followed to it.
-    runGit(workDir, "update-ref", "--no-deref", "refs/remotes/origin/$branch", commit, extraEnvironment = environment)
+    // The name itself is written. A name that stands for another branch is removed first, and is not followed to it.
+    val ref = "refs/remotes/origin/$branch"
+    if (runGit(workDir, "symbolic-ref", "-q", ref, extraEnvironment = environment).ok) runGit(workDir, "symbolic-ref", "--delete", ref, extraEnvironment = environment)
+    runGit(workDir, "update-ref", "--no-deref", ref, commit, extraEnvironment = environment)
   }
   runGit(workDir, "config", "branch.$branch.remote", "origin", extraEnvironment = environment)
   runGit(workDir, "config", "branch.$branch.merge", "refs/heads/$branch", extraEnvironment = environment)

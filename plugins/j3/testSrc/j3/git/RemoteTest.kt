@@ -231,23 +231,60 @@ class RemoteTest {
     assertEquals(git(work, "rev-parse", "HEAD"), git(work, "rev-parse", "refs/remotes/origin/j3/work"))
   }
 
-  @Test
-  fun `a tracking ref that stands for another branch is gone when git pushes`() = withRemote { work, bare, _ ->
-    // git 2.56 and later write the tracking ref of a push by itself, and follow a symbolic ref to the branch it names.
-    // No older git does: the test looks at the moment of the push, so it holds for every version.
-    git(work, "symbolic-ref", "refs/remotes/origin/j3/work", "refs/heads/main")
-    var symbolicAtPush: Boolean? = null
+  /** The command line and the settings of the push that [push] starts, as the seam of [processStarting] sees them. */
+  private fun pushStarted(block: () -> Unit): Pair<List<String>, Map<String, String>>? {
+    var seen: Pair<List<String>, Map<String, String>>? = null
     val before = j3.git.processStarting
-    j3.git.processStarting = { dir, command, _ ->
-      if ("push" in command) symbolicAtPush = runGit(dir, "symbolic-ref", "-q", "refs/remotes/origin/j3/work").ok
-    }
+    j3.git.processStarting = { _, command, environment -> if ("push" in command) seen = command to environment.toMap() }
     try {
-      assertEquals(PushResult.Done, push(work, "j3/work", "file://$bare"))
+      block()
     }
     finally {
       j3.git.processStarting = before
     }
-    assertEquals(false, symbolicAtPush)
+    return seen
+  }
+
+  @Test
+  fun `a push goes through a remote that has no fetch mapping, so that git writes no tracking ref`() = withRemote { work, bare, _ ->
+    val (command, environment) = pushStarted { assertEquals(PushResult.Done, push(work, "j3/work", "file://$bare")) }!!
+    val remote = command.drop(command.indexOf("push") + 1).first { !it.startsWith("--") }
+    val settings = (0 until environment.getValue("GIT_CONFIG_COUNT").toInt()).associate { environment.getValue("GIT_CONFIG_KEY_$it") to environment.getValue("GIT_CONFIG_VALUE_$it") }
+    assertTrue(remote != "origin" && "://" !in remote, remote)
+    assertTrue(settings.containsKey("remote.$remote.url"), settings.toString())
+    assertTrue(settings.keys.none { it.startsWith("remote.$remote.fetch") }, settings.toString())
+  }
+
+  @Test
+  fun `a symbolic ref planted at the last moment moves no other branch, and origin's branch is a plain ref after the push`() = withRemote { work, bare, _ ->
+    val main = git(work, "rev-parse", "refs/heads/main")
+    val result = pushBranch(work.toString(), "j3/work", "file://$bare", environment = local, beforePush = {
+      git(work, "symbolic-ref", "refs/remotes/origin/j3/work", "refs/heads/main")
+    })
+    assertEquals(PushResult.Done, result)
+    assertEquals(main, git(work, "rev-parse", "refs/heads/main"))
+    assertEquals(git(work, "rev-parse", "HEAD"), git(work, "rev-parse", "refs/remotes/origin/j3/work"))
+    assertTrue(runCatching { git(work, "symbolic-ref", "-q", "refs/remotes/origin/j3/work") }.isFailure, "the tracking ref is still symbolic")
+  }
+
+  @Test
+  fun `a fetch mapping of origin to a local branch or to origin's HEAD moves no other branch`() = withRemote { work, bare, _ ->
+    val main = git(work, "rev-parse", "refs/heads/main")
+    git(work, "config", "--add", "remote.origin.fetch", "+refs/heads/j3/work:refs/heads/main")
+    git(work, "config", "--add", "remote.origin.fetch", "+refs/heads/j3/work:refs/remotes/origin/HEAD")
+    assertEquals(PushResult.Done, push(work, "j3/work", "file://$bare"))
+    assertEquals(main, git(work, "rev-parse", "refs/heads/main"))
+  }
+
+  @Test
+  fun `a branch that moves during the push is told loudly`() = withRemote { work, bare, _ ->
+    val head = git(work, "rev-parse", "HEAD")
+    // What git 2.56 does through a symbolic tracking ref, done by a hook: the local main moves while the push runs.
+    val hook = work.resolve(".git/hooks/pre-push")
+    Files.writeString(hook, "#!/bin/sh\ngit update-ref refs/heads/main $head\n")
+    hook.toFile().setExecutable(true)
+    val result = push(work, "j3/work", "file://$bare")
+    assertTrue(result is PushResult.Refused && "moved" in result.reason && "refs/heads/main" in result.reason, result.toString())
   }
 
   @Test
