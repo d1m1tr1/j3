@@ -28,20 +28,25 @@ class AcpProcessTest {
   }
 
   @Test
-  fun `ending the scope stops the process and its children`() = agentTest { background ->
+  fun `ending the scope stops the process and its children`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
     val scope = CoroutineScope(background.coroutineContext + SupervisorJob())
     val exit = CompletableDeferred<Int>()
-    val marker = "j3-test-child-" + System.nanoTime()
-    // The shell starts a child and waits for it, the way the Claude adapter runs the claude program.
-    startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sh -c 'exec -a $marker sleep 60' & wait"), Path.of("/tmp"), emptyMap()) { exit.complete(it) }
-    delay(300)
-    val alive = ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(marker) }.count()
-    assertEquals(1, alive, "the child process must exist before the scope ends, or this test proves nothing")
-    scope.cancel()
-    withTimeout(5_000) { exit.await() }
-    delay(300)
-    val survivors = ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(marker) }.count()
-    assertEquals(0, survivors)
+    val note = folder.resolve("child.pid")
+    // The shell starts a child and waits for it, the way the Claude adapter runs the claude program. The child writes its own process id.
+    startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sh -c 'echo \$\$ > \"$note\"; exec sleep 60' & wait"), Path.of("/tmp"), emptyMap()) { exit.complete(it) }
+    withTimeout(5_000) { while (!java.nio.file.Files.exists(note) || java.nio.file.Files.readString(note).isBlank()) delay(20) }
+    val child = ProcessHandle.of(java.nio.file.Files.readString(note).trim().toLong()).get()
+    try {
+      delay(200)
+      assertEquals(true, child.isAlive, "the child process must exist before the scope ends, or this test proves nothing")
+      scope.cancel()
+      withTimeout(5_000) { exit.await() }
+      delay(300)
+      assertEquals(false, child.isAlive)
+    }
+    finally {
+      child.destroyForcibly()
+    }
   }
 
   @Test
