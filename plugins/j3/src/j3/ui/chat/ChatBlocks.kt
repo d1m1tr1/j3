@@ -53,7 +53,7 @@ fun turnFiles(activity: ChatBlock.Activity, workDir: String? = null): TurnFiles?
 /**
  * As [turnFiles], for all the work of one turn: it can have more than one activity. A path is made absolute against
  * [workDir] and normalised, without the file system, so two names of one file count once. The step model has no
- * move: each path of a step counts as it is.
+ * move: each path of a step counts as it is. A file outside [workDir] does not count: Changes cannot show it.
  */
 fun turnFiles(activities: List<ChatBlock.Activity>, workDir: String? = null): TurnFiles? {
   if (activities.isEmpty() || activities.any { it.running }) return null
@@ -66,8 +66,9 @@ fun turnFiles(activities: List<ChatBlock.Activity>, workDir: String? = null): Tu
       if (tool.kind != "edit" && tool.kind != "delete" && tool.kind != "move") continue
       if (j3.threads.callEnd(tool, answered[tool.key]) != j3.threads.CallEnd.DONE) continue
       val edited = tool.paths.ifEmpty { listOfNotNull(tool.diff?.path) }
-      if (edited.isEmpty()) continue
-      paths += edited.map { normalised(it, workDir) }
+      val inside = edited.filter { j3.threads.insideFolder(it, workDir) }.map { normalised(it, workDir) }
+      if (inside.isEmpty()) continue
+      paths += inside
       val lines = tool.diff?.let { diff -> synchronized(turnLineCounts) { turnLineCounts.of(diff) } }
       added += lines?.first ?: 0
       removed += lines?.second ?: 0
@@ -198,7 +199,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   var turn = 0
   var turnHasWork = false
   // The documents each turn wrote, by its number.
-  val written = j3.threads.documentsOf(items).groupBy { it.turn }
+  val written = j3.threads.documentsOf(items, workDir).groupBy { it.turn }
   val lastTurn = turnOf(items)
   // The activities of the turn being read.
   val turnWork = ArrayList<ChatBlock.Activity>()

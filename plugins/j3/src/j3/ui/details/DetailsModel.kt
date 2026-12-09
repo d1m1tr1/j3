@@ -108,7 +108,7 @@ internal class DetailsModel(
     val turns = j3.ui.chat.turnOf(items)
     val started = turns > 0 || !j3.ui.isDraft(shown)
     val folder = Path.of(shown.workDir)
-    val documents = threadDocuments(documentsOf(items), j3.threads.DOCUMENTS_LOOKED_AT).map { document ->
+    val documents = threadDocuments(documentsOf(items, shown.workDir), j3.threads.DOCUMENTS_LOOKED_AT).map { document ->
       val found = j3.threads.lookAtFile(folder, document.path)
       val look = found.look
       // One file is one row, however its path is spelled and however long it is: where it really is says which file it

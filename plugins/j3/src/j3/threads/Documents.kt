@@ -50,11 +50,27 @@ fun documentTitle(text: String?, path: String): String {
 }
 
 /**
+ * True when [path], as the agent gave it, is in [workDir] or under it. A relative path is read from [workDir]. The
+ * names are compared after `.` and `..` are resolved: the disk is not asked. With no [workDir] every path is in.
+ */
+fun insideFolder(path: String, workDir: String?): Boolean {
+  if (workDir == null) return true
+  return try {
+    val top = java.nio.file.Path.of(workDir).normalize()
+    top.resolve(path).normalize().startsWith(top)
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    false
+  }
+}
+
+/**
  * The Markdown files that the turns of [items] wrote, in the order they were first written, each once in a turn.
  * [items] is the transcript as it is shown. Only an edit that ended well wrote anything: not one that runs, failed,
- * was refused or was cut off. The last write of a file in a turn gives its title.
+ * was refused or was cut off. The last write of a file in a turn gives its title. A file outside [workDir] is no
+ * document of the thread: j3 opens no file there. That holds for the notes of the thread too, which have their own row.
  */
-fun documentsOf(items: List<TranscriptItem>): List<TurnDocument> {
+fun documentsOf(items: List<TranscriptItem>, workDir: String? = null): List<TurnDocument> {
   val answered = HashMap<String, TranscriptItem.Permission>()
   for (item in items) if (item is TranscriptItem.Permission && item.resolved) answered[item.toolCallKey] = item
   val out = ArrayList<TurnDocument>()
@@ -71,7 +87,7 @@ fun documentsOf(items: List<TranscriptItem>): List<TurnDocument> {
     item.diff?.path?.let { paths += it }
     paths += item.paths
     for (path in paths) {
-      if (!isMarkdownPath(path)) continue
+      if (!isMarkdownPath(path) || !insideFolder(path, workDir)) continue
       val document = TurnDocument(path, documentTitle(item.diff?.takeIf { it.path == path }?.after, path), turn)
       val at = inTurn[path]
       if (at == null) {

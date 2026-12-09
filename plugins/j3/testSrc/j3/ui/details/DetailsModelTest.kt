@@ -47,7 +47,8 @@ class DetailsModelTest {
     val shown = thread("a", project)
     val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "docs/plan.md"), wrote("t1-b", "docs/gone.md"), wrote("t1-c", root.resolve("secret.md").toString()))
     val facts = model(listOf(shown), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null))
-    assertEquals(listOf(DocState.REMOVED, DocState.REMOVED, DocState.THERE), facts.documents.map { it.state })
+    // The file outside the folder is no document of the thread: it is not listed.
+    assertEquals(listOf(DocState.REMOVED, DocState.THERE), facts.documents.map { it.state })
     assertEquals("docs/plan.md", facts.documents.last().path)
     assertEquals("a", facts.threadId)
     // No setup was read for the thread: no block of it, and nothing said about files of it.
@@ -79,10 +80,10 @@ class DetailsModelTest {
     val longInside = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "$deep/long.md"), wrote("t1-b", "./$deep/long.md"), wrote("t1-c", project.resolve("$deep/long.md").toString()),
                             wrote("t1-d", "$deep/../${"e".repeat(120)}/long.md"))
     assertEquals(listOf("$deep/long.md"), model(listOf(shown), mapOf("a" to longInside)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null)).documents.map { it.path })
-    // Two files outside the folder whose long paths are shown cut to the same words are two documents.
+    // Files outside the folder are not listed, whatever their paths.
     val long = "/elsewhere/" + "d".repeat(300)
     val cut = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "$long/one.md"), wrote("t1-b", "$long/two.md"))
-    assertEquals(2, model(listOf(shown), mapOf("a" to cut)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null)).documents.size)
+    assertEquals(0, model(listOf(shown), mapOf("a" to cut)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null)).documents.size)
   }
 
   @Test

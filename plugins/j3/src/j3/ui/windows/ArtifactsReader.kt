@@ -85,7 +85,7 @@ internal class ArtifactsReader(
     return artifactFacts(
       thread.id, thread.title, items, scripts,
       notes = notes?.let { j3.threads.readNotes(it) }?.let { j3.threads.notesSummary(it) }, notesTurn = notes?.let { j3.threads.notesChangedIn(items, it.toString()) },
-      removed = { path -> runCatching { j3.threads.lookAt(folder, path).state == DocState.REMOVED }.getOrDefault(false) }, nowMs = now,
+      removed = { path -> runCatching { j3.threads.lookAt(folder, path).state == DocState.REMOVED }.getOrDefault(false) }, nowMs = now, workDir = thread.workDir,
     ).copy(folder = thread.workDir)
   }
 

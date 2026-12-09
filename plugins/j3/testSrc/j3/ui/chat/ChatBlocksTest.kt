@@ -391,4 +391,17 @@ class ChatBlocksTest {
     val binary = TranscriptItem.ToolCall("b", "Edit", "edit", ToolStatus.DONE, diff = FileDiff("/w/a.png", null, null, tooLarge = true), paths = listOf("/w/a.png"))
     assertEquals(TurnFiles(1, 0, 0), turnFiles(finished(binary, binary), "/w"))
   }
+
+  @Test
+  fun `a file outside the thread's folder is not counted`() {
+    val notes = edit("n", "/home/.j3/threads/t/notes.md", "1\n", "1\n2\n3\n")
+    assertEquals(TurnFiles(1, 1, 0), turnFiles(finished(edit("a", "/w/A.kt", "1\n", "1\n2\n"), notes, edit("u", "../other/B.kt", "1\n", "2\n")), "/w"))
+    assertEquals(null, turnFiles(finished(notes), "/w"))
+    assertEquals(null, turnFiles(finished(edit("s", "/w-other/A.kt", "1\n", "2\n")), "/w"))
+  }
+
+  @Test
+  fun `with no folder known every edited file counts`() {
+    assertEquals(1, turnFiles(finished(edit("n", "/home/.j3/threads/t/notes.md", "1\n", "2\n")))?.files)
+  }
 }

@@ -37,6 +37,20 @@ class DocumentsTest {
   }
 
   @Test
+  fun `a file outside the thread's folder is no document of the thread`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      edit("t1-a", "/w/docs/a.md", "# A"),
+      edit("t1-n", "/home/.j3/threads/t/notes.md", "## Done"),
+      edit("t1-r", "docs/b.md", "# B"),
+      edit("t1-o", "../other/c.md", "# C"),
+    )
+    assertEquals(listOf(TurnDocument("/w/docs/a.md", "A", 1), TurnDocument("docs/b.md", "B", 1)), documentsOf(items, "/w"))
+    // With no folder known every Markdown file counts.
+    assertEquals(4, documentsOf(items).size)
+  }
+
+  @Test
   fun `a write that did not happen wrote no document`() {
     val refused = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))
     val items = listOf(

@@ -24,12 +24,12 @@ import j3.threads.findingsCount
  * ([notes] as they were counted, null for none or unread; [notesTurn] the turn the agent last wrote them in), the
  * plans that were approved and saved, the Markdown files its turns wrote, the last result of each command the
  * project declares with a kind ([scripts]), and the checks of other agents that ended. [removed] says whether a
- * file of the thread's folder is gone. A saved plan the agent wrote into later stays a plan, and is no document
+ * file of the thread's folder is gone. A Markdown file outside [workDir] is not listed. A saved plan the agent wrote into later stays a plan, and is no document
  * too. Counting a result can take a moment: not for the UI thread.
  */
 fun artifactFacts(
   threadId: String, title: String, items: List<TranscriptItem>, scripts: List<ProjectScript>, notes: NotesSummary?, notesTurn: Int?,
-  removed: (String) -> Boolean, nowMs: Long,
+  removed: (String) -> Boolean, nowMs: Long, workDir: String? = null,
 ): ArtifactFacts {
   // The turn each item stands in.
   val turnAt = HashMap<String, Int>()
@@ -43,7 +43,7 @@ fun artifactFacts(
     FileFacts(path, j3.ui.chat.planTitle(draft.text).first ?: path.substringAfterLast('/'), turnAt[draft.key] ?: 0, approved = true, removed = removed(path))
   }
   val planPaths = plans.mapTo(HashSet()) { it.path }
-  val documents = documentsOf(items).filter { it.path !in planPaths }.map { FileFacts(it.path, it.title, it.turn, removed = removed(it.path)) }
+  val documents = documentsOf(items, workDir).filter { it.path !in planPaths }.map { FileFacts(it.path, it.title, it.turn, removed = removed(it.path)) }
   val tests = j3.ui.chat.evidenceRows(items, scripts, nowMs, live = false).mapNotNull { row ->
     val evidence = row.evidence?.takeIf { it.state == EvidenceState.ENDED || it.state == EvidenceState.FAILED } ?: return@mapNotNull null
     TestFacts(
