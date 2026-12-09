@@ -232,6 +232,25 @@ class RemoteTest {
   }
 
   @Test
+  fun `a tracking ref that stands for another branch is gone when git pushes`() = withRemote { work, bare, _ ->
+    // git 2.56 and later write the tracking ref of a push by itself, and follow a symbolic ref to the branch it names.
+    // No older git does: the test looks at the moment of the push, so it holds for every version.
+    git(work, "symbolic-ref", "refs/remotes/origin/j3/work", "refs/heads/main")
+    var symbolicAtPush: Boolean? = null
+    val before = j3.git.processStarting
+    j3.git.processStarting = { dir, command, _ ->
+      if ("push" in command) symbolicAtPush = runGit(dir, "symbolic-ref", "-q", "refs/remotes/origin/j3/work").ok
+    }
+    try {
+      assertEquals(PushResult.Done, push(work, "j3/work", "file://$bare"))
+    }
+    finally {
+      j3.git.processStarting = before
+    }
+    assertEquals(false, symbolicAtPush)
+  }
+
+  @Test
   fun `a rule that rewrites addresses does not send a push somewhere else`() = withRemote { work, bare, root ->
     val shown = plan(work, "j3/work") as PushPlan.Ready
     val elsewhere = root.resolve("elsewhere.git")

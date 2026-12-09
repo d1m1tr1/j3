@@ -207,6 +207,7 @@ internal fun pushBranch(
                .takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
              ?: return PushResult.Refused("The branch $branch has no commit to push.")
     beforePush()
+    dropSymbolicTrackingRef(workDir, branch, environment)?.let { return PushResult.Refused(it) }
     val name = "j3-confirmed://${java.util.UUID.randomUUID()}/"
     // git's own words are read to tell why a push was refused: they are asked for in English.
     runProcess(
@@ -226,6 +227,22 @@ internal fun pushBranch(
     }
   }
   return pushResult(if (run.ok) 0 else 1, run.output + "\n" + run.errors)
+}
+
+/**
+ * Removes `refs/remotes/origin/<branch>` when it is a symbolic ref, so that it stands for no other branch. Since git 2.56
+ * a push writes the tracking ref of the remote that the address belongs to. It follows a symbolic ref there, and moves
+ * the local branch that the ref names. [makeOriginUpstream] writes the ref again, as a plain ref, after the push.
+ * Returns why the ref could not be removed, or null.
+ */
+private fun dropSymbolicTrackingRef(workDir: String, branch: String, environment: Map<String, String>): String? {
+  val ref = "refs/remotes/origin/$branch"
+  if (!runGit(workDir, "symbolic-ref", "-q", ref, extraEnvironment = environment).ok) return null
+  runGit(workDir, "update-ref", "--no-deref", "-d", ref, extraEnvironment = environment)
+  if (runGit(workDir, "symbolic-ref", "-q", ref, extraEnvironment = environment).ok) {
+    return "The ref $ref stands for another branch and j3 could not remove it. j3 did not push."
+  }
+  return null
 }
 
 /**
