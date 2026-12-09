@@ -86,3 +86,7 @@ fun backgroundEnd(item: TranscriptItem.Background, state: BackgroundState, exit:
   return item.copy(state = state.word, exit = exit, endedAt = at) to
     TranscriptItem.CommandEnded("bg-end-${item.toolKey}", item.command, state.word, exit, seconds)
 }
+
+/** The background commands of [items] that are in the state `running`, in order. */
+fun runningBackground(items: List<TranscriptItem>): List<TranscriptItem.Background> =
+  items.filterIsInstance<TranscriptItem.Background>().filter { backgroundState(it.state) == BackgroundState.RUNNING }

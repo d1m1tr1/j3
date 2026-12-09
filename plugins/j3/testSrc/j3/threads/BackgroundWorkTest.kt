@@ -144,4 +144,15 @@ class BackgroundWorkTest {
     for (state in BackgroundState.entries) assertEquals(state, backgroundState(state.word))
     assertEquals(listOf("running", "finished", "failed", "stopped", "gone"), BackgroundState.entries.map { it.word })
   }
+
+  @Test
+  fun `the running background items are those with the state running, in order`() {
+    val first = backgroundItem(call("t1-tool-a"), start, "s-1", now = 9_000)
+    val second = backgroundItem(call("t1-tool-b"), BackgroundStart("c7k2m9xqa", "/tmp/p/s/tasks/c7k2m9xqa.output"), "s-1", now = 9_000)
+    val ended = backgroundItem(call("t1-tool-c"), start, "s-1", now = 9_000).copy(state = "finished")
+    val unknown = backgroundItem(call("t1-tool-d"), start, "s-1", now = 9_000).copy(state = "paused")
+    val items = listOf(TranscriptItem.UserMessage("u1", "go"), first, call(), ended, second, unknown, TranscriptItem.CommandEnded("bg-end-t1-tool-c", "x", "running"))
+    assertEquals(listOf(first, second), runningBackground(items))
+    assertEquals(emptyList<TranscriptItem.Background>(), runningBackground(emptyList()))
+  }
 }

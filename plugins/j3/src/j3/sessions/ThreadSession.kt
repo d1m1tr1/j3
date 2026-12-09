@@ -215,6 +215,19 @@ class ThreadSession(
   /** The job of the reader of Claude's record; null when none runs. For tests. */
   internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
 
+  /**
+   * The sweep that the session does once at its start: [sweepBackground] on [Dispatchers.IO]. A sweep that fails,
+   * as for a thread that was deleted, changes nothing.
+   */
+  internal val swept: Job = scope.launch(Dispatchers.IO) {
+    try {
+      sweepBackground()
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+    }
+  }
+
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
 
@@ -3196,12 +3209,26 @@ class ThreadSession(
   }
 
   /**
+   * Ends as gone each background task that the thread keeps as running and that the live session does not follow.
+   * Such a task is of a session that is over: nothing can tell its end, and j3 does not know when it ended. The
+   * transcript is only peeked at, so a thread with no such task does not stay in memory. Reads a file: not for the
+   * UI thread.
+   */
+  internal fun sweepBackground() {
+    for (item in j3.threads.runningBackground(store.peekTranscript(threadId))) {
+      backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, unfollowedOnly = true)
+    }
+  }
+
+  /**
    * The background task [taskId] ended in [state] at the time [at]; a null [at] means that the time is not known.
    * The item of the task gets its end, and the notice of the end is added to the conversation. A task that is not
-   * running any more gets nothing: one task has one end and one notice.
+   * running any more gets nothing: one task has one end and one notice. With [unfollowedOnly], a task that the live
+   * session follows gets nothing also. That is asked in the step that writes.
    */
-  private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?) {
+  private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, unfollowedOnly: Boolean = false) {
     synchronized(transcriptOrder) {
+      if (unfollowedOnly && taskId in followedTasks) return
       followedTasks = followedTasks - taskId
       val item = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background ?: return
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return

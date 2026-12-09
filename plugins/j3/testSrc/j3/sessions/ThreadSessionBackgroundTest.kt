@@ -467,4 +467,102 @@ class ThreadSessionBackgroundTest {
       }
     }
   }
+
+  private val left = TranscriptItem.Background("bg-t1-tool-1", TASK, "t1-tool-1", COMMAND, TRIAL_PATH, startedAt = 5_000, sessionId = "s-0")
+
+  /** A store with a thread that an earlier run of the app left with [items], all on the disk and none in memory. */
+  private fun leftStore(vararg items: TranscriptItem, make: () -> ThreadStore = { ThreadStore() }): Pair<ThreadStore, String> {
+    val first = ThreadStore()
+    val id = first.create("/tmp", "scripted", null, "Left").id
+    for (item in items) first.append(id, item)
+    first.flush(id)
+    return make() to id
+  }
+
+  private fun sessionOf(store: ThreadStore, id: String, scope: CoroutineScope) =
+    ThreadSession(id, store, AgentDefinition("scripted", "Scripted") { ScriptedAgent { followedTurn() } }, scope, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+
+  private fun transcriptFile(home: Path, id: String) = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+
+  @Test
+  fun `a thread that is loaded with a running task says that the task is gone, with no time`() = withTempHome {
+    agentTest { background ->
+      val (store, id) = leftStore(TranscriptItem.UserMessage("u1", "go"), left, TranscriptItem.AgentMessage("a1", "Started."))
+      val session = sessionOf(store, id, background)
+      session.swept.join()
+      session.sweepBackground()
+      val items = store.transcript(id)
+      assertEquals(listOf("UserMessage", "Background", "AgentMessage", "CommandEnded"), items.map { it::class.simpleName })
+      assertEquals(left.copy(state = "gone"), items[1])
+      assertEquals(TranscriptItem.CommandEnded("bg-end-t1-tool-1", COMMAND, "gone", null, null), items.last())
+      assertEquals(emptySet<String>(), session.followedTasks)
+      // The end is on the disk: the next start of the app finds no running task.
+      assertEquals(items, ThreadStore().transcript(id))
+    }
+  }
+
+  @Test
+  fun `the sweep of a thread with no background item writes nothing, and does not keep the thread in memory`() = withTempHome { home ->
+    agentTest { background ->
+      val (store, id) = leftStore(TranscriptItem.UserMessage("u1", "go"), TranscriptItem.AgentMessage("a1", "Done."))
+      val before = Files.readAllBytes(transcriptFile(home, id))
+      val session = sessionOf(store, id, background)
+      session.swept.join()
+      session.sweepBackground()
+      store.flushAll()
+      assertTrue(before.contentEquals(Files.readAllBytes(transcriptFile(home, id))))
+      assertEquals(null, store.transcriptInMemory(id))
+    }
+  }
+
+  @Test
+  fun `the sweep does not touch a task that ended`() = withTempHome { home ->
+    agentTest { background ->
+      val finished = left.copy(state = "finished", exit = 0, endedAt = 46_000)
+      val notice = TranscriptItem.CommandEnded("bg-end-t1-tool-1", COMMAND, "finished", 0, 41)
+      val (store, id) = leftStore(TranscriptItem.UserMessage("u1", "go"), finished, notice)
+      val before = Files.readAllBytes(transcriptFile(home, id))
+      val session = sessionOf(store, id, background)
+      session.swept.join()
+      session.sweepBackground()
+      store.flushAll()
+      assertEquals(listOf(TranscriptItem.UserMessage("u1", "go"), finished, notice), store.transcript(id))
+      assertTrue(before.contentEquals(Files.readAllBytes(transcriptFile(home, id))))
+    }
+  }
+
+  @Test
+  fun `a second sweep does not touch a task that the live session follows`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.swept.join()
+      f.session.send("go")
+      f.session.sweepBackground()
+      assertEquals(listOf("running"), f.background().map { it.state })
+      assertEquals(emptyList<TranscriptItem.CommandEnded>(), f.notices())
+      assertEquals(setOf(TASK), f.session.followedTasks)
+    }
+  }
+
+  @Test
+  fun `the sweep at the start does not run on the thread that made the session`() = withTempHome {
+    agentTest { background ->
+      val readers = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+      val (store, id) = leftStore(TranscriptItem.UserMessage("u1", "go"), left) {
+        object : ThreadStore() {
+          override fun transcript(id: String): List<TranscriptItem> {
+            readers += Thread.currentThread()
+            return super.transcript(id)
+          }
+        }
+      }
+      val session = sessionOf(store, id, background)
+      // The sweep reads the whole transcript when it ends a task: that read shows its thread.
+      session.swept.join()
+      assertTrue(readers.isNotEmpty())
+      assertTrue(readers.none { it === Thread.currentThread() }, "read on ${readers.map { it.name }}")
+      assertEquals(listOf("gone"), ThreadStore().transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+    }
+  }
 }
