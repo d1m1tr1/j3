@@ -565,4 +565,25 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf("gone"), ThreadStore().transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
     }
   }
+
+  @Test
+  fun `Codex on 88285d29746e - the sweep of a session that was closed does not end the task of the session after it`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "New thread").id
+      val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent { followedTurn() } }
+      val first = ThreadSession(id, store, agent, background, claudeConfig = { config })
+      first.swept.join()
+      first.close()
+      val second = ThreadSession(id, store, agent, background, claudeConfig = { config })
+      second.swept.join()
+      second.send("go")
+      // The sweep of the first session comes late: it runs after the close, when the second session has a task.
+      first.sweepBackground()
+      assertEquals(listOf("running"), store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+      assertEquals(0, store.transcript(id).count { it is TranscriptItem.CommandEnded })
+      assertEquals(setOf(TASK), second.followedTasks)
+    }
+  }
 }
