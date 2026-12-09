@@ -164,7 +164,11 @@ private val NO_BYTES = ByteArray(0)
  * bytes before [sizeAtStart], and not before 0. A start that is not 0 can be inside a line: the bytes up to the first
  * line break are dropped. It keeps at most [readMax] bytes of a line that has no end yet. Not thread-safe.
  */
-class RecordReader(sizeAtStart: Long, private val readMax: Int = RECORD_READ_MAX, lookBack: Int = RECORD_LOOK_BACK) {
+class RecordReader(
+  sizeAtStart: Long, private val readMax: Int = RECORD_READ_MAX, lookBack: Int = RECORD_LOOK_BACK,
+  /** Opens the record for a read. */
+  private val open: (Path) -> SeekableByteChannel = ::openRecord,
+) {
   /**
    * Where the next read starts, in bytes from the start of the file. A start that is not 0 is one byte earlier: when
    * that byte is a line break, the start is not inside a line and no line is dropped.
@@ -181,20 +185,33 @@ class RecordReader(sizeAtStart: Long, private val readMax: Int = RECORD_READ_MAX
   /**
    * The whole lines that were added to [file] since the last call, without empty lines. One call reads at most
    * [readMax] bytes. A line longer than [readMax] bytes is dropped, and the line after it is given. A file that is
-   * shorter than the place moves the place to its end. An [IOException] changes nothing: the next call reads from
-   * the same place. Opens the file with [openRecord]. Not for the UI thread.
+   * shorter than the place moves the place to its end, and a part line at that end is not given. An [IOException]
+   * changes nothing: the next call reads from the same place. Not for the UI thread.
    */
   @Throws(IOException::class)
-  fun read(file: Path): List<String> = openRecord(file).use { channel ->
+  fun read(file: Path): List<String> {
+    val read = open(file).use { channel -> piece(channel) }
+    // Only now: a read or a close that failed leaves the reader as it was.
+    place = read.place
+    rest = read.rest
+    skipping = read.skipping
+    return read.lines
+  }
+
+  /** What one read gave, and the state of the reader after it. */
+  private class Piece(val lines: List<String>, val place: Long, val rest: ByteArray, val skipping: Boolean)
+
+  private fun piece(channel: SeekableByteChannel): Piece {
     val size = channel.size()
     var at = place
     var carry = rest
     var skip = skipping
     if (size < at) {
-      // The file was cut. What was kept of its old text is of no use.
-      at = size
+      // The file was cut. What was kept of its old text is of no use. The new end can be inside a line: the read
+      // starts one byte before it, and drops the bytes up to the first line break.
+      at = maxOf(0L, size - 1)
       carry = NO_BYTES
-      skip = false
+      skip = size > 0
     }
     val buffer = ByteBuffer.allocate(minOf(readMax.toLong(), size - at).toInt())
     channel.position(at)
@@ -221,10 +238,7 @@ class RecordReader(sizeAtStart: Long, private val readMax: Int = RECORD_READ_MAX
       kept = NO_BYTES
       skip = true
     }
-    place = at + count
-    rest = kept
-    skipping = skip
-    lines
+    return Piece(lines, at + count, kept, skip)
   }
 }
 

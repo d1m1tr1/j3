@@ -427,4 +427,37 @@ class ClaudeRecordTest {
     val file = record("a\n")
     assertEquals(listOf("a"), RecordReader(0).read(file))
   }
+
+  @Test
+  fun `a file cut to a part line gives no part of that line`() {
+    val file = record("one\ntwo\nthree\n")
+    val reader = RecordReader(0, readMax = 64, lookBack = 0)
+    reader.read(file)
+    // The new end is inside a line.
+    Files.writeString(file, "ab")
+    assertEquals(emptyList<String>(), reader.read(file))
+    add(file, "cd\n")
+    assertEquals(emptyList<String>(), reader.read(file))
+    add(file, "ef\n")
+    assertEquals(listOf("ef"), reader.read(file))
+  }
+
+  @Test
+  fun `a close that fails loses no line`() {
+    val file = record("one\ntwo\n")
+    var failing = true
+    val reader = RecordReader(0, readMax = 64, lookBack = 0) { path ->
+      val real = openRecord(path)
+      object : java.nio.channels.SeekableByteChannel by real {
+        override fun close() {
+          real.close()
+          if (failing) throw java.io.IOException("close failed")
+        }
+      }
+    }
+    assertThrows(java.io.IOException::class.java) { reader.read(file) }
+    assertEquals(0L, reader.place)
+    failing = false
+    assertEquals(listOf("one", "two"), reader.read(file))
+  }
 }
