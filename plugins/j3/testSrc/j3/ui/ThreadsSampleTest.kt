@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -19,8 +20,9 @@ class ThreadsSampleTest {
     repeat(20) { revision.value += 1; delay(5) }
   }
 
+  /** In the virtual time of [runTest], so the period of the sample and the pace of the burst do not depend on how fast the machine is. */
   @Test
-  fun `twenty chunks in a tenth of a second make a few reads, not twenty, and the last value comes`() = runBlocking {
+  fun `twenty chunks in a tenth of a second make a few reads, not twenty, and the last value comes`() = runTest {
     val revision = MutableStateFlow(0L)
     val raw = AtomicInteger()
     val sampled = AtomicInteger()
@@ -29,7 +31,8 @@ class ThreadsSampleTest {
     val sampledJob = launch { revision.threadListLooks(records = { records }).collect { sampled.incrementAndGet(); lastSeen.set(it.toInt()) } }
     delay(100)
     burst(revision)
-    withTimeout(5_000) { while (lastSeen.get() != 20) delay(10) }
+    delay(THREAD_LIST_LOOK_MS * 2)
+    assertEquals(20, lastSeen.get(), "the last value comes")
     rawJob.cancel()
     sampledJob.cancel()
     println("reads for 20 chunks: before=${raw.get()} after=${sampled.get()}")
