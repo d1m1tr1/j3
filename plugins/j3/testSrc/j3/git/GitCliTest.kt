@@ -204,24 +204,42 @@ class GitCliTest {
   }
 
   @Test
-  fun `a process that j3 did not see the command start is not stopped, and the answer says so`() {
+  fun `a process that j3 did not see the command start is not stopped`() {
     val dir = Files.createTempDirectory("j3-git")
-    // The command is over before j3 looks at what it started. What holds its output is then a process like any other:
-    // its number, and the number of its group, say nothing about who started it.
-    // It prints nothing: the reader of its output waits from the start, and is not between two reads when it ends.
+    // The command is over before j3 looks at what it started. What holds its pipes is then a process like any other:
+    // its number, and the number of its group, say nothing about who started it. No read waits for it: the run ends.
     val run = runProcess(
-      dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child"), timeoutSeconds = 30, readerWaitMs = 300, firstLookMs = 60_000,
+      dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo done"), timeoutSeconds = 30, readerWaitMs = 300, firstLookMs = 60_000,
     )
     val child = ProcessHandle.of(Files.readString(dir.resolve("child")).trim().toLong())
     try {
-      assertFalse(run.ok)
-      assertEquals(0, run.stdout.size)
-      assertTrue(run.errors.contains("could not be read to its end"), run.errors)
-      assertTrue(run.errors.contains(LEFT_BEHIND), run.errors)
+      assertTrue(run.ok, run.errors)
+      assertEquals("done", run.output)
       assertTrue(child.map { it.isAlive }.orElse(false), "a process nobody saw the command start was stopped")
     }
     finally {
       child.ifPresent { it.destroyForcibly() }
+    }
+  }
+
+  @Test
+  fun `a command whose output goes to a file leaves no reader thread when something holds its pipes`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val out = dir.resolve("out")
+    val marker = "j3-d9-${System.nanoTime()}"
+    // The output goes to a file: the output pipe is none, and only the error pipe is held, by a process of its own session.
+    val script = "(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' $marker &); echo started; sleep 30"
+    try {
+      val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", script), timeoutSeconds = 1, firstLookMs = 60_000, stdoutTo = out)
+      assertFalse(run.ok)
+      val until = System.currentTimeMillis() + 3_000
+      fun readers() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name in setOf("j3-git-errors", "j3-git-output") }
+      while (readers().isNotEmpty() && System.currentTimeMillis() < until) Thread.sleep(50)
+      assertEquals(emptyList<String>(), readers().map { it.name })
+      assertEquals("started", Files.readString(out).trim())
+    }
+    finally {
+      ProcessHandle.allProcesses().filter { handle -> handle.info().arguments().map { marker in it }.orElse(false) }.forEach { it.destroyForcibly() }
     }
   }
 
@@ -249,9 +267,9 @@ class GitCliTest {
   fun `a caller interrupted at any wait for the readers leaves no reader thread`() {
     val dir = Files.createTempDirectory("j3-git")
     val cases = listOf(
-      // The time limit: the wait for the output reader after the stop.
-      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started; sleep 30", 1L, 1_500L),
-      // The command ended: the wait for the output reader.
+      // The command runs, and a process of its own session holds its pipes: the wait for the command.
+      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started; sleep 30", 30L, 700L),
+      // The command ended at once: the run may be over before the interruption comes. No read waits for the holder.
       Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started", 30L, 700L),
       // The command ended and its output is read: the wait for the error reader.
       Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER >/dev/null &)", 30L, 700L),
@@ -273,7 +291,8 @@ class GitCliTest {
         caller.interrupt()
         caller.join(10_000)
         assertFalse(caller.isAlive, template)
-        assertTrue(failure is InterruptedException, "$template: $failure")
+        // Where the run ended before the interruption, it ended without a failure.
+        assertTrue(failure == null || failure is InterruptedException, "$template: $failure")
         val until = System.currentTimeMillis() + 3_000
         fun readers() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name in setOf("j3-git-errors", "j3-git-output") }
         while (readers().isNotEmpty() && System.currentTimeMillis() < until) Thread.sleep(50)
@@ -655,12 +674,14 @@ class GitCliTest {
   }
 
   @Test
-  fun `a command whose errors could not be read to their end does not say how it ended`() = j3.withTempHome { home ->
+  fun `a command that ends while something holds its errors open still says how it ended`() = j3.withTempHome { home ->
     val dir = Files.createDirectories(home.resolve("errors"))
-    // The command ends at once. What it started holds the errors open, and not the output.
+    // The command ends at once. What it started holds the errors open, and not the output. No read waits for it.
+    val started = System.currentTimeMillis()
     val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 3 >/dev/null & exit 1"), timeoutSeconds = 30, readerWaitMs = 300)
+    assertTrue(System.currentTimeMillis() - started < 2_000)
     assertFalse(run.ok)
-    assertEquals(null, run.exit)
+    assertEquals(1, run.exit)
     assertEquals(1, runProcess(dir.toString(), listOf("/bin/sh", "-c", "echo no >&2; exit 1"), timeoutSeconds = 30).exit)
   }
 

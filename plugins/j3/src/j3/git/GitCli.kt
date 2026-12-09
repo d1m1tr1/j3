@@ -606,32 +606,24 @@ internal fun runProcess(
       writer.isDaemon = true
       writer.start()
     }
-    // Read on the side: reading here would block until the process ends, and the time limit below would never apply.
+    // Read on the side, so that the time limit below applies. No read waits: [pollPipe] reads what is there and sleeps between.
     // No more than the cap is kept: a command that prints more is stopped where it is.
     val kept = java.io.ByteArrayOutputStream()
     val overflow = java.util.concurrent.atomic.AtomicBoolean()
+    val gaveUp = java.util.concurrent.atomic.AtomicBoolean()
     val reader = Thread({
-      try {
-        val chunk = ByteArray(64 * 1024)
-        while (true) {
-          // A cut is made at the cap itself: no read asks for more than the room left, and none waits at the cap.
-          val room = maxOutputBytes - kept.size()
-          if (cutAtLimit && room <= 0) {
-            overflow.set(true)
-            for (handle in family.members()) handle.destroyForcibly()
-            break
-          }
-          val read = process.inputStream.read(chunk, 0, if (cutAtLimit) minOf(chunk.size, room) else chunk.size)
-          if (read < 0) break
-          if (kept.size() + read > maxOutputBytes) {
-            overflow.set(true)
-            for (handle in family.members()) handle.destroyForcibly()
-            break
-          }
-          kept.write(chunk, 0, read)
+      val chunk = ByteArray(64 * 1024)
+      pollPipe(process, process.inputStream, gaveUp, chunk, { if (cutAtLimit) maxOutputBytes - kept.size() else chunk.size }) { read ->
+        // A cut is made at the cap itself: no read asks for more than the room left.
+        if (cutAtLimit && maxOutputBytes - kept.size() <= 0 || kept.size() + read > maxOutputBytes) {
+          overflow.set(true)
+          for (handle in family.members()) handle.destroyForcibly()
+          false
         }
-      }
-      catch (_: IOException) {
+        else {
+          kept.write(chunk, 0, read)
+          true
+        }
       }
     }, "j3-git-output")
     reader.isDaemon = true
@@ -640,17 +632,12 @@ internal fun runProcess(
     // waits for a reader and a command that complains without end costs no memory.
     val keptErrors = java.io.ByteArrayOutputStream()
     val errorReader = Thread({
-      try {
-        val chunk = ByteArray(8 * 1024)
-        while (true) {
-          val read = process.errorStream.read(chunk)
-          if (read < 0) break
-          val room = MAX_ERROR_BYTES - keptErrors.size()
-          if (room > 0) keptErrors.write(chunk, 0, minOf(read, room))
-          onErrors?.let { told -> try { told(chunk, read) } catch (_: Exception) {} }
-        }
-      }
-      catch (_: IOException) {
+      val chunk = ByteArray(8 * 1024)
+      pollPipe(process, process.errorStream, gaveUp, chunk, { chunk.size }) { read ->
+        val room = MAX_ERROR_BYTES - keptErrors.size()
+        if (room > 0) keptErrors.write(chunk, 0, minOf(read, room))
+        onErrors?.let { told -> try { told(chunk, read) } catch (_: Exception) {} }
+        true
       }
     }, "j3-git-errors")
     errorReader.isDaemon = true
@@ -668,6 +655,7 @@ internal fun runProcess(
     }
     /** Closes both streams of the command, so that a reader that something else holds open ends and does not stay as a thread. */
     fun closePipes() {
+      gaveUp.set(true)
       try { process.inputStream.close() } catch (_: IOException) {}
       try { process.errorStream.close() } catch (_: IOException) {}
     }
@@ -699,7 +687,7 @@ internal fun runProcess(
       // was read may be a part of the answer, and a part is never given out as an answer. The command is its parent
       // no more: only what the command was seen to start while it ran is stopped. A process that was not seen then
       // cannot be told from a process of another program, and is left alone.
-      if (reader.isAlive) {
+      if (reader.isAlive || family.held().any { it.pid() != process.pid() && it.isAlive }) {
         killAndWait(family)
         closePipes()
         return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end. $LEFT_BEHIND")
@@ -718,6 +706,47 @@ internal fun runProcess(
       closePipes()
       throw e
     }
+  }
+}
+
+/**
+ * Reads [stream] of [process] without a read that waits: a read that waits on a pipe cannot be ended on Linux when
+ * something that the command started holds the pipe open, and its thread would stay. Only what [java.io.InputStream.available]
+ * says is there is read, up to [room] bytes, and [take] is told how many bytes are in [chunk]. It returns false to stop. At no room, [take] gets 0 and the reading ends.
+ * The reading ends when [gaveUp] is set, or when the command has ended and nothing more is there.
+ */
+private fun pollPipe(process: Process, stream: java.io.InputStream, gaveUp: java.util.concurrent.atomic.AtomicBoolean, chunk: ByteArray, room: () -> Int, take: (Int) -> Boolean) {
+  var pause = 1L
+  var settled = false
+  try {
+    while (!gaveUp.get()) {
+      // At the cap no read is made and none waits: [take] is told of it with no bytes.
+      if (room() <= 0) {
+        take(0)
+        return
+      }
+      val ready = stream.available()
+      if (ready > 0) {
+        val read = stream.read(chunk, 0, minOf(ready, chunk.size, room()))
+        if (read < 0 || !take(read)) return
+        pause = 1
+        settled = false
+        continue
+      }
+      if (!process.isAlive) {
+        // The Java process class takes what is left in the pipe when the command ends: it is there a moment later.
+        if (settled) return
+        settled = true
+        Thread.sleep(2)
+        continue
+      }
+      Thread.sleep(pause)
+      pause = minOf(pause * 2, 10)
+    }
+  }
+  catch (_: IOException) {
+  }
+  catch (_: InterruptedException) {
   }
 }
 
