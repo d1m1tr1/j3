@@ -112,7 +112,7 @@ internal fun pushLine(state: j3.git.PushState): PushLine? {
     j3.git.PushState.Idle -> null
     is j3.git.PushState.Asking -> PushLine("Push ${place(state.target)}? Nothing is forced.", confirm = true, dismiss = "Cancel")
     is j3.git.PushState.Running -> PushLine("Pushing ${place(state.target)}…")
-    is j3.git.PushState.Pushed -> PushLine("Pushed ${place(state.target)}.", dismiss = "Close", link = state.link)
+    is j3.git.PushState.Pushed -> PushLine("Pushed ${place(state.target)}." + (state.warning?.let { " $it" } ?: ""), problem = state.warning != null, dismiss = "Close", link = state.link)
     is j3.git.PushState.Failed -> PushLine("Not pushed. ${state.reason}", problem = true, dismiss = "Close")
   }
 }

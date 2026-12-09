@@ -276,15 +276,70 @@ class RemoteTest {
     assertEquals(main, git(work, "rev-parse", "refs/heads/main"))
   }
 
+  private fun movingHook(work: Path, body: String) {
+    val hook = work.resolve(".git/hooks/pre-push")
+    Files.writeString(hook, "#!/bin/sh\n$body\n")
+    hook.toFile().setExecutable(true)
+  }
+
   @Test
-  fun `a branch that moves during the push is told loudly`() = withRemote { work, bare, _ ->
+  fun `a branch that moves during the push is told, and the push is still reported as done`() = withRemote { work, bare, _ ->
     val head = git(work, "rev-parse", "HEAD")
     // What git 2.56 does through a symbolic tracking ref, done by a hook: the local main moves while the push runs.
-    val hook = work.resolve(".git/hooks/pre-push")
-    Files.writeString(hook, "#!/bin/sh\ngit update-ref refs/heads/main $head\n")
-    hook.toFile().setExecutable(true)
+    movingHook(work, "git update-ref refs/heads/main $head")
     val result = push(work, "j3/work", "file://$bare")
-    assertTrue(result is PushResult.Refused && "moved" in result.reason && "refs/heads/main" in result.reason, result.toString())
+    assertTrue(result is PushResult.Warned && "was pushed" in result.warning && "refs/heads/main (moved)" in result.warning, result.toString())
+    assertEquals(head, git(bare, "rev-parse", "refs/heads/j3/work"))
+  }
+
+  @Test
+  fun `a branch that is made or deleted during the push is told by its name`() = withRemote { work, bare, _ ->
+    git(work, "branch", "gone")
+    movingHook(work, "git branch made HEAD; git branch -D gone")
+    val result = push(work, "j3/work", "file://$bare")
+    assertTrue(result is PushResult.Warned && "refs/heads/made (added)" in result.warning && "refs/heads/gone (deleted)" in result.warning, result.toString())
+  }
+
+  /** Runs [block] with the repository made unreadable for the [nth] `for-each-ref` that j3 starts, just before it starts. */
+  private fun breakingRefList(work: Path, nth: Int, block: () -> Unit) {
+    var seen = 0
+    val before = j3.git.processStarting
+    j3.git.processStarting = { _, command, _ ->
+      if ("for-each-ref" in command && ++seen == nth) Files.writeString(work.resolve(".git/packed-refs"), "this is not a list of refs\n")
+    }
+    try {
+      block()
+    }
+    finally {
+      j3.git.processStarting = before
+    }
+  }
+
+  @Test
+  fun `a push does not start when the local branches cannot be read, and says so`() = withRemote { work, bare, _ ->
+    var result: PushResult? = null
+    breakingRefList(work, 1) { result = push(work, "j3/work", "file://$bare") }
+    assertTrue(result is PushResult.Refused && "did not push" in (result as PushResult.Refused).reason, result.toString())
+    assertTrue(git(bare, "branch", "--list", "j3/work").isEmpty())
+  }
+
+  @Test
+  fun `a push is reported as done with a warning when the branches cannot be read after it`() = withRemote { work, bare, _ ->
+    var result: PushResult? = null
+    breakingRefList(work, 2) { result = push(work, "j3/work", "file://$bare") }
+    assertTrue(result is PushResult.Warned && "could not check" in (result as PushResult.Warned).warning, result.toString())
+    assertTrue(git(bare, "branch", "--list", "j3/work").isNotEmpty())
+  }
+
+  @Test
+  fun `a tracking ref that changes between the read and the write is not overwritten`() = withRemote { work, bare, _ ->
+    val other = git(work, "rev-parse", "refs/heads/main")
+    val result = pushBranch(work.toString(), "j3/work", "file://$bare", environment = local, betweenReadAndWrite = {
+      // The tracking ref is made by someone else after the push and before j3 writes it.
+      git(work, "update-ref", "refs/remotes/origin/j3/work", other)
+    })
+    assertTrue(result is PushResult.Warned && "refs/remotes/origin/j3/work" in result.warning && "not set" in result.warning, result.toString())
+    assertEquals(other, git(work, "rev-parse", "refs/remotes/origin/j3/work"))
   }
 
   @Test

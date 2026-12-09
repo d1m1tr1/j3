@@ -207,6 +207,8 @@ internal class ShipController(private val project: Project, private val scope: C
             else if (facts.push is PushPlan.Ready && plan.address != facts.push.address) StepEnd.Failed("The address of origin changed since the sheet was shown. Nothing was pushed.")
             else when (val pushed = j3.git.pushBranch(facts.workDir, facts.branch, plan.address, environment = gitEnv)) {
               PushResult.Done -> StepEnd.Done()
+              // The branch is on the remote. The run stops here so that the warning is read before a pull request is made.
+              is PushResult.Warned -> StepEnd.Failed(pushed.warning)
               is PushResult.Refused -> StepEnd.Failed(pushed.reason)
             }
           }

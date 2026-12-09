@@ -60,6 +60,9 @@ fun compareUrl(remoteUrl: String, branch: String, base: String?): String? {
 /** How a push ended. */
 sealed interface PushResult {
   data object Done : PushResult
+
+  /** The branch was pushed. [warning] says what else j3 found, and is shown with the success. */
+  data class Warned(val warning: String) : PushResult
   data class Refused(val reason: String) : PushResult
 }
 
@@ -195,10 +198,12 @@ internal fun pushBranch(
   workDir: String, branch: String, address: String, timeoutSeconds: Long = PUSH_TIMEOUT_SECONDS, environment: Map<String, String> = emptyMap(),
   /** For tests: runs after `origin` was looked at and before git pushes. */
   beforePush: () -> Unit = {},
+  /** For tests: runs after j3 read the tracking ref and before it writes it. */
+  betweenReadAndWrite: () -> Unit = {},
 ): PushResult {
   secretIn(address)?.let { return PushResult.Refused(it) }
   val commit: String
-  var heads: String? = null
+  val heads: Heads
   val run = try {
     val now = pushAddresses(workDir, environment) ?: return PushResult.Refused("This repository has no remote named origin. j3 does not add one.")
     if (now != listOf(address)) {
@@ -213,6 +218,7 @@ internal fun pushBranch(
     // ref of the remote it goes to, through that remote's fetch mapping: with none, git writes no tracking ref at all.
     val remote = "j3-push-${java.util.UUID.randomUUID()}"
     heads = localHeads(workDir, environment)
+    heads.problem?.let { return PushResult.Refused("j3 could not read the local branches, so it did not push: $it") }
     // git's own words are read to tell why a push was refused: they are asked for in English.
     runProcess(
       workDir, listOf("git", "push", "--no-follow-tags", "--recurse-submodules=no", remote, "$commit:refs/heads/$branch"), timeoutSeconds,
@@ -223,30 +229,48 @@ internal fun pushBranch(
   catch (_: GitUnavailable) {
     return PushResult.Refused("git was not found.")
   }
-  // No push moves a local branch. One that moved anyway is told, and the push is not reported as done.
+  val warnings = ArrayList<String>()
+  // No push moves a local branch. One that moved anyway is told, with what the push did.
   try {
-    val before = heads
-    val after = if (before != null) localHeads(workDir, environment) else null
-    if (before != null && after != before) {
-      val moved = (before.lines() + after!!.lines()).filter { it.isNotBlank() }.groupBy { it.substringBefore(' ') }.filterValues { it.distinct().size > 1 }.keys
-      return PushResult.Refused("A branch moved during the push (${moved.joinToString(", ")}). j3 did not expect that. Check the branches before you go on.")
+    val after = localHeads(workDir, environment)
+    if (after.problem != null) warnings += "j3 could not check that no other local branch changed: ${after.problem}"
+    else {
+      val before = heads.refs!!
+      val changed = (before.keys + after.refs!!.keys).sorted().mapNotNull { name ->
+        when {
+          name !in before -> "$name (added)"
+          name !in after.refs -> "$name (deleted)"
+          before[name] != after.refs[name] -> "$name (moved)"
+          else -> null
+        }
+      }
+      if (changed.isNotEmpty()) warnings += "Another local branch changed during the push: ${changed.joinToString(", ")}."
     }
   }
   catch (_: GitUnavailable) {
+    warnings += "j3 could not check that no other local branch changed: git was not found."
   }
   if (run.ok) {
     try {
-      makeOriginUpstream(workDir, branch, address, commit, environment)
+      makeOriginUpstream(workDir, branch, address, commit, environment, betweenReadAndWrite)?.let { warnings += it }
     }
     catch (_: GitUnavailable) {
     }
   }
-  return pushResult(if (run.ok) 0 else 1, run.output + "\n" + run.errors)
+  if (!run.ok) return pushResult(1, run.output + "\n" + run.errors).let { failed ->
+    if (warnings.isEmpty() || failed !is PushResult.Refused) failed else PushResult.Refused(failed.reason + " " + warnings.joinToString(" "))
+  }
+  return if (warnings.isEmpty()) PushResult.Done else PushResult.Warned("The branch was pushed. ${warnings.joinToString(" ")}")
 }
 
-/** Every local branch with its commit, one per line, for comparing before and after a push. */
-private fun localHeads(workDir: String, environment: Map<String, String>): String =
-  runGit(workDir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", extraEnvironment = environment).output
+/** The local branches with their commits, or why they could not be read. */
+private class Heads(val refs: Map<String, String>?, val problem: String?)
+
+private fun localHeads(workDir: String, environment: Map<String, String>): Heads {
+  val run = runGit(workDir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", extraEnvironment = environment)
+  if (!run.ok) return Heads(null, run.reason())
+  return Heads(run.output.lines().filter { it.isNotBlank() }.associate { it.substringBefore(' ') to it.substringAfter(' ') }, null)
+}
 
 /**
  * The variables that give one git command the settings [pairs] on top of the ones it gets through its environment
@@ -268,18 +292,26 @@ private fun withConfig(environment: Map<String, String>, vararg pairs: Pair<Stri
  * [branch], and the branch of `origin` is at [commit]. Nothing is recorded when `origin` does not send to [address]
  * any more: the push did not go to what `origin` is now.
  */
-private fun makeOriginUpstream(workDir: String, branch: String, address: String, commit: String, environment: Map<String, String>) {
-  if (pushAddresses(workDir, environment) != listOf(address)) return
+private fun makeOriginUpstream(workDir: String, branch: String, address: String, commit: String, environment: Map<String, String>, betweenReadAndWrite: () -> Unit = {}): String? {
+  if (pushAddresses(workDir, environment) != listOf(address)) return null
+  var problem: String? = null
   // The branch of the remote is written only where git itself keeps it by default.
   val fetch = runGit(workDir, "config", "--get-all", "remote.origin.fetch", extraEnvironment = environment)
   if (fetch.ok && "+refs/heads/*:refs/remotes/origin/*" in fetch.output.lines().map { it.trim() }) {
-    // The name itself is written. A name that stands for another branch is removed first, and is not followed to it.
     val ref = "refs/remotes/origin/$branch"
-    if (runGit(workDir, "symbolic-ref", "-q", ref, extraEnvironment = environment).ok) runGit(workDir, "symbolic-ref", "--delete", ref, extraEnvironment = environment)
-    runGit(workDir, "update-ref", "--no-deref", ref, commit, extraEnvironment = environment)
+    // Each step names the value it read: a ref that someone else changed meanwhile is not overwritten.
+    val symbolic = runGit(workDir, "symbolic-ref", "-q", ref, extraEnvironment = environment).takeIf { it.ok }?.output
+    val old = runGit(workDir, "for-each-ref", "--format=%(objectname)", ref, extraEnvironment = environment).output.takeIf { symbolic == null }.orEmpty()
+    betweenReadAndWrite()
+    val none = "0".repeat(commit.length)
+    val first = if (symbolic != null) runGit(workDir, "update-ref", "--no-deref", "--stdin", extraEnvironment = environment, stdin = "start\nsymref-delete $ref $symbolic\ncommit\n".toByteArray()) else null
+    val wrote = if (first != null && !first.ok) first
+                else runGit(workDir, "update-ref", "--no-deref", "--stdin", extraEnvironment = environment, stdin = "start\nupdate $ref $commit ${old.ifEmpty { none }}\ncommit\n".toByteArray())
+    if (!wrote.ok) problem = "The ref $ref was changed by someone else, so it is not set: ${wrote.reason()}"
   }
   runGit(workDir, "config", "branch.$branch.remote", "origin", extraEnvironment = environment)
   runGit(workDir, "config", "branch.$branch.merge", "refs/heads/$branch", extraEnvironment = environment)
+  return problem
 }
 
 private const val PUSH_TIMEOUT_SECONDS = 120L
@@ -318,7 +350,7 @@ sealed interface PushState {
   data class Running(val target: PushTarget) : PushState
 
   /** [link] is the page where a pull request can be opened, when the remote is one j3 knows. */
-  data class Pushed(val target: PushTarget, val link: String?) : PushState
+  data class Pushed(val target: PushTarget, val link: String?, val warning: String? = null) : PushState
   data class Failed(val reason: String) : PushState
 }
 
@@ -387,6 +419,7 @@ class Pushes(
     synchronized(this) {
       set(threadId, when (result) {
         PushResult.Done -> PushState.Pushed(target, compareUrl(mine.ready.address, target.branch, mine.base))
+        is PushResult.Warned -> PushState.Pushed(target, compareUrl(mine.ready.address, target.branch, mine.base), result.warning)
         is PushResult.Refused -> PushState.Failed(result.reason)
       })
     }
