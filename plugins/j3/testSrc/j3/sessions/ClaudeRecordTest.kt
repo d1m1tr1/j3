@@ -258,4 +258,147 @@ class ClaudeRecordTest {
     assertFalse("<" in escaped)
     assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, 0), taskEnd(escaped, running))
   }
+
+  /** A file two folders deep, as a record is. */
+  private fun record(text: String = ""): Path {
+    val folder = Files.createDirectories(temp.resolve("projects").resolve("p"))
+    return Files.writeString(folder.resolve("r.jsonl"), text)
+  }
+
+  private fun add(file: Path, text: String) {
+    Files.writeString(file, text, java.nio.file.StandardOpenOption.APPEND)
+  }
+
+  @Test
+  fun `only the lines added after the start are given, each once`() {
+    val file = record("old 1\nold 2\n")
+    val reader = RecordReader(Files.size(file), readMax = 64, lookBack = 0)
+    assertEquals(emptyList<String>(), reader.read(file))
+    add(file, "new 1\n")
+    assertEquals(listOf("new 1"), reader.read(file))
+    add(file, "new 2\nnew 3\n")
+    assertEquals(listOf("new 2", "new 3"), reader.read(file))
+    assertEquals(emptyList<String>(), reader.read(file))
+  }
+
+  @Test
+  fun `a reader that starts at 0 gives the first line`() {
+    val file = record("a\nb\n")
+    assertEquals(listOf("a", "b"), RecordReader(0, readMax = 64, lookBack = 16).read(file))
+    // A start that is shorter than the look back begins at 0 too.
+    assertEquals(listOf("a", "b"), RecordReader(4, readMax = 64, lookBack = 16).read(file))
+  }
+
+  @Test
+  fun `a line written in two halves is given once, after the second half`() {
+    val file = record()
+    val reader = RecordReader(0, readMax = 64, lookBack = 0)
+    add(file, "first ha")
+    assertEquals(emptyList<String>(), reader.read(file))
+    assertEquals(emptyList<String>(), reader.read(file))
+    add(file, "lf\nnext")
+    assertEquals(listOf("first half"), reader.read(file))
+    add(file, " é\r\n\n")
+    assertEquals(listOf("next é"), reader.read(file))
+    assertEquals(emptyList<String>(), reader.read(file))
+  }
+
+  @Test
+  fun `a line longer than one read is skipped, and the line after it is given`() {
+    val max = 32
+    val file = record("before\n" + "x".repeat(max + 10) + "\nafter\n")
+    val reader = RecordReader(0, readMax = max, lookBack = 0)
+    val given = ArrayList<String>()
+    repeat(4) { given += reader.read(file) }
+    assertEquals(listOf("before", "after"), given)
+    // A line of many reads is skipped too, and no part of it is given.
+    add(file, "y".repeat(max * 5 + 3) + "\nlast\n")
+    repeat(8) { given += reader.read(file) }
+    assertEquals(listOf("before", "after", "last"), given)
+  }
+
+  @Test
+  fun `a line of exactly one read is given`() {
+    val max = 32
+    val file = record("x".repeat(max - 1) + "\n" + "y".repeat(max) + "\nz\n")
+    val reader = RecordReader(0, readMax = max, lookBack = 0)
+    val given = ArrayList<String>()
+    repeat(4) { given += reader.read(file) }
+    assertEquals(listOf("x".repeat(max - 1), "y".repeat(max), "z"), given)
+  }
+
+  @Test
+  fun `new bytes of three reads take three reads, none longer than the limit`() {
+    val max = 100
+    val file = record()
+    val reader = RecordReader(0, readMax = max, lookBack = 0)
+    // 30 lines of 10 bytes each.
+    val lines = (0 until 30).map { "line %04d".format(it) }
+    add(file, lines.joinToString("") { it + "\n" })
+    val given = ArrayList<String>()
+    repeat(3) { round ->
+      val before = reader.place
+      given += reader.read(file)
+      assertEquals(max.toLong(), reader.place - before, "read ${round + 1}")
+    }
+    assertEquals(lines, given)
+    assertEquals(emptyList<String>(), reader.read(file))
+    assertEquals(300L, reader.place)
+  }
+
+  @Test
+  fun `a look back gives the last whole line before the start and no part line`() {
+    val file = record("line one\nline two\nline three\n")
+    // The start is the size. 15 bytes back is inside `line two`.
+    val reader = RecordReader(Files.size(file), readMax = 64, lookBack = 15)
+    assertEquals(listOf("line three"), reader.read(file))
+    add(file, "line four\n")
+    assertEquals(listOf("line four"), reader.read(file))
+  }
+
+  @Test
+  fun `a file cut to 0 and written again gives the new lines`() {
+    val file = record("one\ntwo\n")
+    val reader = RecordReader(0, readMax = 64, lookBack = 0)
+    assertEquals(listOf("one", "two"), reader.read(file))
+    add(file, "part of a li")
+    assertEquals(emptyList<String>(), reader.read(file))
+    Files.writeString(file, "")
+    assertEquals(emptyList<String>(), reader.read(file))
+    assertEquals(0L, reader.place)
+    add(file, "three\n")
+    // The part line of the old file is not put in front of the new line.
+    assertEquals(listOf("three"), reader.read(file))
+  }
+
+  @Test
+  fun `a file that became shorter moves the place to its end`() {
+    val file = record("one\ntwo\nthree\n")
+    val reader = RecordReader(0, readMax = 64, lookBack = 0)
+    reader.read(file)
+    Files.writeString(file, "x\n")
+    assertEquals(emptyList<String>(), reader.read(file))
+    assertEquals(2L, reader.place)
+    add(file, "four\n")
+    assertEquals(listOf("four"), reader.read(file))
+  }
+
+  @Test
+  fun `a missing file throws, and the file that is back gives its lines`() {
+    val file = record("one\n")
+    val reader = RecordReader(0, readMax = 64, lookBack = 0)
+    Files.delete(file)
+    assertThrows(java.io.IOException::class.java) { reader.read(file) }
+    assertEquals(0L, reader.place)
+    Files.writeString(file, "one\ntwo\n")
+    assertEquals(listOf("one", "two"), reader.read(file))
+  }
+
+  @Test
+  fun `the limits of a real read are 1 MB and 64 KB`() {
+    assertEquals(1024 * 1024, RECORD_READ_MAX)
+    assertEquals(64 * 1024, RECORD_LOOK_BACK)
+    val file = record("a\n")
+    assertEquals(listOf("a"), RecordReader(0).read(file))
+  }
 }

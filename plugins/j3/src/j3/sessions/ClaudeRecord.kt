@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
@@ -148,3 +149,82 @@ fun openRecord(file: Path): SeekableByteChannel {
     throw IOException(e)
   }
 }
+
+/** The most bytes that one read of Claude's record takes. A line longer than this is skipped. */
+const val RECORD_READ_MAX = 1024 * 1024
+
+/** How far before the noted size the first read of the record starts. A short command can end before j3 notes the size. */
+const val RECORD_LOOK_BACK = 64 * 1024
+
+private val NO_BYTES = ByteArray(0)
+
+/**
+ * Reads what is added to Claude's record of one session, in pieces of at most [readMax] bytes. It starts [lookBack]
+ * bytes before [sizeAtStart], and not before 0. A start that is not 0 can be inside a line: the bytes up to the first
+ * line break are dropped. It keeps at most [readMax] bytes of a line that has no end yet. Not thread-safe.
+ */
+class RecordReader(sizeAtStart: Long, private val readMax: Int = RECORD_READ_MAX, lookBack: Int = RECORD_LOOK_BACK) {
+  /**
+   * Where the next read starts, in bytes from the start of the file. A start that is not 0 is one byte earlier: when
+   * that byte is a line break, the start is not inside a line and no line is dropped.
+   */
+  var place: Long = maxOf(0L, sizeAtStart - lookBack - 1)
+    private set
+
+  /** The start of a line whose line break was not read yet. */
+  private var rest: ByteArray = NO_BYTES
+
+  /** The bytes up to the next line break are dropped: they belong to a line that is not read. */
+  private var skipping: Boolean = place != 0L
+
+  /**
+   * The whole lines that were added to [file] since the last call, without empty lines. One call reads at most
+   * [readMax] bytes. A line longer than [readMax] bytes is dropped, and the line after it is given. A file that is
+   * shorter than the place moves the place to its end. An [IOException] changes nothing: the next call reads from
+   * the same place. Opens the file with [openRecord]. Not for the UI thread.
+   */
+  @Throws(IOException::class)
+  fun read(file: Path): List<String> = openRecord(file).use { channel ->
+    val size = channel.size()
+    var at = place
+    var carry = rest
+    var skip = skipping
+    if (size < at) {
+      // The file was cut. What was kept of its old text is of no use.
+      at = size
+      carry = NO_BYTES
+      skip = false
+    }
+    val buffer = ByteBuffer.allocate(minOf(readMax.toLong(), size - at).toInt())
+    channel.position(at)
+    while (buffer.hasRemaining() && channel.read(buffer) >= 0) {
+      // Reads until the buffer is full or the file ends.
+    }
+    val bytes = buffer.array()
+    val count = buffer.position()
+    val lines = ArrayList<String>()
+    var lineStart = 0
+    for (index in 0 until count) {
+      if (bytes[index] != LINE_BREAK) continue
+      val length = carry.size + index - lineStart
+      if (skip) skip = false
+      else if (length in 1..readMax) {
+        val line = String(carry + bytes.copyOfRange(lineStart, index), Charsets.UTF_8).removeSuffix("\r")
+        if (line.isNotEmpty()) lines += line
+      }
+      carry = NO_BYTES
+      lineStart = index + 1
+    }
+    var kept = if (skip) NO_BYTES else carry + bytes.copyOfRange(lineStart, count)
+    if (kept.size > readMax) {
+      kept = NO_BYTES
+      skip = true
+    }
+    place = at + count
+    rest = kept
+    skipping = skip
+    lines
+  }
+}
+
+private const val LINE_BREAK = '\n'.code.toByte()
