@@ -439,7 +439,7 @@ class ReplayAgentTest {
     assertEquals(listOf(j3.threads.BackgroundStart("bii5195wh", j3.threads.TRIAL_PATH)), updates.mapNotNull { it.background })
     // The ask comes before the text, as in the trial.
     assertTrue(updates.indexOfFirst { it.backgroundAsked } < updates.indexOfFirst { it.background != null })
-    assertEquals("./tests.cmd --module intellij.j3.tests --test 'j3.*'", updates.firstNotNullOf { it.command })
+    assertEquals("./gradlew test --tests 'app.*'", updates.firstNotNullOf { it.command })
     assertEquals("The suite is running in the background. I commit when it ends.", events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
     c.close()
   }
@@ -453,7 +453,7 @@ class ReplayAgentTest {
       listOf("bg-1" to "bii5195wh", "bg-2" to "c7k2m9xqa"),
       updates.filter { it.background != null }.map { it.id to it.background!!.taskId },
     )
-    assertEquals(listOf("./tests.cmd --module intellij.j3.tests --test 'j3.*'", "npm run dev"), updates.mapNotNull { it.command }.distinct())
+    assertEquals(listOf("./gradlew test --tests 'app.*'", "npm run dev"), updates.mapNotNull { it.command }.distinct())
     c.close()
   }
 }

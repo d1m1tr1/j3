@@ -137,8 +137,10 @@ fun openRecord(file: Path): SeekableByteChannel {
   val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
   try {
     Files.newDirectoryStream(top).use { opened ->
-      // The Java runtime of macOS cannot open a name from an open folder. The path is checked before and after the open.
+      // The file system of the running app cannot open a name from an open folder. The path is checked before and after the open.
       if (opened !is SecureDirectoryStream<Path>) return openChecked(file, read)
+      // The names above the two that are opened from the folder: none of them is a link.
+      if (top.toRealPath() != top) throw NoSuchFileException(file.toString())
       opened.newDirectoryStream(folder.fileName, LinkOption.NOFOLLOW_LINKS).use { inner ->
         val attributes = inner.getFileAttributeView(file.fileName, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes()
         if (!attributes.isRegularFile) throw NoSuchFileException(file.toString())

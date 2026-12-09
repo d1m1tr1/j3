@@ -291,12 +291,12 @@ internal object ReplayScenarios {
 
   /** The agent starts the test suite in the background and ends its turn. */
   val background: List<ReplayStep> =
-    backgroundCommand("bg-1", "./tests.cmd --module intellij.j3.tests --test 'j3.*'", "bii5195wh") +
+    backgroundCommand("bg-1", "./gradlew test --tests 'app.*'", "bii5195wh") +
     message("The suite is running in the background. I commit when it ends.", 2)
 
   /** As [background], with a second command in the background. */
   val backgroundTwo: List<ReplayStep> =
-    backgroundCommand("bg-1", "./tests.cmd --module intellij.j3.tests --test 'j3.*'", "bii5195wh") +
+    backgroundCommand("bg-1", "./gradlew test --tests 'app.*'", "bii5195wh") +
     backgroundCommand("bg-2", "npm run dev", "c7k2m9xqa") +
     message("The suite and the dev server are running in the background.", 2)
 
