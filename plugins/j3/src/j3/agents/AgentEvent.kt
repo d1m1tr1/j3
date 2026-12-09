@@ -42,6 +42,10 @@ sealed interface AgentEvent {
     /** As on [ToolCallStarted]; null means "not said here". */
     val subject: String? = null,
     val command: String? = null,
+    /** The agent says here that the call runs in the background. False means "not said here". */
+    val backgroundAsked: Boolean = false,
+    /** The background task that the output of this update names. Null when the output names none. */
+    val background: j3.threads.BackgroundStart? = null,
   ) : AgentEvent
   /**
    * [toolKind] and [paths] are what the request itself says it is about, which can differ from what the tool call said

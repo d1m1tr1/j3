@@ -112,6 +112,29 @@ internal fun exitCode(rawOutput: JsonElement?): Int? {
   return if (value.isString) null else value.content.toIntOrNull()
 }
 
+/**
+ * Whether a tool call is asked to run in the background. The input of the call says it with `run_in_background: true`.
+ * The answer of Claude's tool says it with a `backgroundTaskId` under `_meta.claudeCode.toolResponse`.
+ */
+internal fun backgroundAsked(rawInput: JsonElement?, meta: JsonElement?): Boolean {
+  val flag = (rawInput as? JsonObject)?.get("run_in_background") as? JsonPrimitive
+  if (flag != null && !flag.isString && flag.content == "true") return true
+  val response = ((meta as? JsonObject)?.get("claudeCode") as? JsonObject)?.get("toolResponse") as? JsonObject
+  val taskId = response?.get("backgroundTaskId") as? JsonPrimitive
+  return taskId != null && taskId.isString && taskId.content.isNotBlank()
+}
+
+private const val RAW_START_MAX = 4_000
+
+/**
+ * The background task that the output of a tool call names. The raw output is read when it is a text of at most
+ * 4 000 characters. In all other cases [contentText] is read.
+ */
+internal fun backgroundStart(rawOutput: JsonElement?, contentText: String?): j3.threads.BackgroundStart? {
+  val raw = (rawOutput as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= RAW_START_MAX }
+  return j3.threads.parseBackgroundStart(if (raw != null) raw.content else contentText)
+}
+
 /** The name of j3's tool server in a session: the agent shows its tools under it (`mcp__j3__send_message`). */
 const val TOOL_SERVER_NAME: String = "j3"
 
@@ -744,15 +767,21 @@ class AcpAgentConnection(
         subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
       )
       val code = exitCode(update.rawOutput)
-      val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null
-      if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content), exitCode = code))
+      val asked = backgroundAsked(update.rawInput, update._meta)
+      val background = backgroundStart(update.rawOutput, output(update.content))
+      val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null ||
+                      asked || background != null
+      if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content), exitCode = code,
+                                                                backgroundAsked = asked, background = background))
       else listOf(started)
     }
     is SessionUpdate.ToolCallUpdate -> listOf(
       AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
                                  paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
                                  toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
-                                 exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput))
+                                 exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
+                                 backgroundAsked = backgroundAsked(update.rawInput, update._meta),
+                                 background = backgroundStart(update.rawOutput, output(update.content)))
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     // In either form the agent reports it: as a mode update, or as a change of its mode option.
