@@ -1,5 +1,6 @@
 name: Tests
-# Runs j3's own tests on macOS, Linux and Windows. j3 is built and tried on macOS; the other two show what still breaks there.
+# Runs j3's own tests on Linux, as the upstream project runs its tests. The repository's Bazel settings fit that runner.
+# The hosted Mac needed 82 minutes and the Windows runner has no test setup. The full suite runs on a Mac before a push.
 on:
   pull_request:
   push:
@@ -17,43 +18,13 @@ concurrency:
 
 jobs:
   tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    # Linux and Windows are not yet supported: their results are reported, but they do not fail the run.
-    continue-on-error: ${{ matrix.os != 'macos-latest' }}
-    timeout-minutes: 300
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
-      - name: Long paths for git on Windows
-        if: runner.os == 'Windows'
-        # The Kotlin plugin's test data has paths over 260 characters: the checkout fails without this.
-        shell: bash
-        # language=bash
-        run: git config --system core.longpaths true
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - if: runner.os == 'Linux'
-        uses: ./.github/actions/free_disk_space_and_expand_swap
-      - name: Bazel within the memory of the hosted Mac
-        if: runner.os == 'macOS'
-        # The hosted Mac has 7 GB and 3 cores. The repository's settings give the Bazel server 12 GB and run 6 compile
-        # actions at a time: the first build stopped for good in one Kotlin compile action. This file is read last.
-        # language=bash
-        run: |
-          {
-            echo 'startup --host_jvm_args=-Xmx3g'
-            echo 'common --jobs=3 --worker_max_multiplex_instances=JvmCompile=2'
-            echo 'common --local_resources=memory=HOST_RAM*.6 --local_resources=cpu=HOST_CPUS'
-          } > .bazelrc-user.bazelrc
+      - uses: ./.github/actions/free_disk_space_and_expand_swap
       - name: j3 tests
-        if: runner.os != 'Windows'
-        shell: bash
         # language=bash
         run: ./bazel.cmd test //plugins/j3:j3-tests_test --test_output=errors
-      - name: j3 tests (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: bazel.cmd test //plugins/j3:j3-tests_test --test_output=errors
