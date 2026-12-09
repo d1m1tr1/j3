@@ -82,6 +82,8 @@ internal object ReplayScenarios {
     "worklog" -> workLog
     "evidence" -> evidence
     "waiting" -> waiting
+    "background" -> background
+    "background-two" -> backgroundTwo
     "rules" -> rules
     "rules-change" -> rulesChange
     "rules-change-announced" -> rulesChangeAnnounced
@@ -257,6 +259,45 @@ internal object ReplayScenarios {
     | Link younger than 7 days | opens the draft |
     | Older | 404 |
   """.trimIndent()
+
+  /** The folder of the output files in the trial of 2026-12-10. */
+  private const val BACKGROUND_TASKS = "/private/tmp/claude-501/-private-tmp-j3-spike-work/406ae945-834c-41fb-8951-8ed0d0d8dd48/tasks"
+
+  /**
+   * The four updates of a command that the agent starts in the background, as Claude's adapter sent them in the
+   * trial: the call, its input with the ask, the answer of the tool with the task id, and the end with the start text.
+   */
+  private fun backgroundCommand(id: String, command: String, taskId: String): List<ReplayStep> {
+    val said = "Command running in background with ID: $taskId. Output is being written to: $BACKGROUND_TASKS/$taskId.output. " +
+               "You will be notified when it completes. To check interim output, use Read on that file path."
+    return listOf(
+      ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId(id), "Terminal", ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = claudeMeta("Bash"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        ToolCallId(id), title = command, rawInput = buildJsonObject { put("command", command); put("run_in_background", true) }, _meta = claudeMeta("Bash"),
+      )),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), _meta = buildJsonObject {
+        putJsonObject("claudeCode") {
+          put("toolName", "Bash")
+          putJsonObject("toolResponse") { put("stdout", ""); put("stderr", ""); put("interrupted", false); put("backgroundTaskId", taskId) }
+        }
+      })),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        ToolCallId(id), status = ToolCallStatus.COMPLETED, rawOutput = kotlinx.serialization.json.JsonPrimitive(said),
+        content = listOf(ToolCallContent.Content(ContentBlock.Text("```console\n$said\n```"))), _meta = claudeMeta("Bash"),
+      )),
+    )
+  }
+
+  /** The agent starts the test suite in the background and ends its turn. */
+  val background: List<ReplayStep> =
+    backgroundCommand("bg-1", "./tests.cmd --module intellij.j3.tests --test 'j3.*'", "bii5195wh") +
+    message("The suite is running in the background. I commit when it ends.", 2)
+
+  /** As [background], with a second command in the background. */
+  val backgroundTwo: List<ReplayStep> =
+    backgroundCommand("bg-1", "./tests.cmd --module intellij.j3.tests --test 'j3.*'", "bii5195wh") +
+    backgroundCommand("bg-2", "npm run dev", "c7k2m9xqa") +
+    message("The suite and the dev server are running in the background.", 2)
 
   private fun message(text: String, chunks: Int): List<ReplayStep> {
     val size = (text.length + chunks - 1) / chunks

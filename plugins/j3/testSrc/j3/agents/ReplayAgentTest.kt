@@ -427,4 +427,33 @@ class ReplayAgentTest {
     assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
     c.close()
   }
+
+  @Test
+  fun `the background scenario says that its call runs in the background, and names the task`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("background").toList()
+    val updates = events.filterIsInstance<AgentEvent.ToolCallUpdated>()
+    assertEquals(setOf("bg-1"), updates.map { it.id }.toSet())
+    assertTrue(updates.any { it.backgroundAsked })
+    assertEquals(listOf(j3.threads.BackgroundStart("bii5195wh", j3.threads.TRIAL_PATH)), updates.mapNotNull { it.background })
+    // The ask comes before the text, as in the trial.
+    assertTrue(updates.indexOfFirst { it.backgroundAsked } < updates.indexOfFirst { it.background != null })
+    assertEquals("./tests.cmd --module intellij.j3.tests --test 'j3.*'", updates.firstNotNullOf { it.command })
+    assertEquals("The suite is running in the background. I commit when it ends.", events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    c.close()
+  }
+
+  @Test
+  fun `the scenario with two background commands names two tasks`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val updates = c.prompt("background-two").toList().filterIsInstance<AgentEvent.ToolCallUpdated>()
+    assertEquals(
+      listOf("bg-1" to "bii5195wh", "bg-2" to "c7k2m9xqa"),
+      updates.filter { it.background != null }.map { it.id to it.background!!.taskId },
+    )
+    assertEquals(listOf("./tests.cmd --module intellij.j3.tests --test 'j3.*'", "npm run dev"), updates.mapNotNull { it.command }.distinct())
+    c.close()
+  }
 }

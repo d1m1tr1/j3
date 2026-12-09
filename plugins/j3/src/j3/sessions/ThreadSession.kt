@@ -190,6 +190,14 @@ class ThreadSession(
   /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
   private val transcriptOrder = Any()
 
+  /**
+   * The ids of the background tasks that the live connection started and that still run. It changes only under
+   * [transcriptOrder]. A task that is not here has no session that can tell its end.
+   */
+  @Volatile
+  var followedTasks: Set<String> = emptySet()
+    private set
+
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
 
@@ -848,6 +856,8 @@ class ThreadSession(
     /** The thread's first message, as far as the transcript goes: one that was refused is not in it. */
     val first = before.none { (it is TranscriptItem.UserMessage && !it.steer) || it is TranscriptItem.FromThread }
     val reducer = TranscriptReducer(turn)
+    // What the calls of this turn say about a run in the background. Used under [transcriptOrder] only.
+    val backgroundStarts = j3.threads.BackgroundStarts()
     steered = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
     var turnConnection: AgentConnection? = null
@@ -1079,6 +1089,13 @@ class ThreadSession(
             // In the same step as the writing of the tool call: no answer is taken between the new text of the
             // call and the new revision of its request.
             if (made is TranscriptItem.ToolCall) requestChanged(made.key)
+            // A call that now runs in the background gets its item after the call, once.
+            if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
+              backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
+                store.append(threadId, j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis()))
+                followedTasks = followedTasks + start.taskId
+              }
+            }
           }
         }
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
