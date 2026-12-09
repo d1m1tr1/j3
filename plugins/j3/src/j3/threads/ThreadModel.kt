@@ -372,6 +372,25 @@ sealed interface TranscriptItem {
   data class TalkPaused(override val key: String, val otherThread: String, val otherTitle: String, val continued: Boolean = false) : TranscriptItem
 
   /**
+   * A command that the agent started in the background with the tool call [toolKey]. [taskId] is the agent's id of
+   * the task and [outputPath] the file that gets its output: text of the agent's, checked before each read.
+   * [command] is one line. [startedAt] is when the call ended. [state] is a word of [BackgroundState]. [exit] and
+   * [endedAt] are null when they are not known. [sessionId] is the agent session that started the task.
+   */
+  @Serializable @SerialName("Background")
+  data class Background(
+    override val key: String, val taskId: String, val toolKey: String, val command: String, val outputPath: String, val startedAt: Long,
+    val state: String = "running", val exit: Int? = null, val endedAt: Long? = null, val sessionId: String? = null,
+  ) : TranscriptItem
+
+  /**
+   * The line that says how a background command ended, at the place in the conversation where it ended. [state] is
+   * a word of [BackgroundState]. [seconds] is how long the command ran. It is null when the end time is not known.
+   */
+  @Serializable @SerialName("CommandEnded")
+  data class CommandEnded(override val key: String, val command: String, val state: String, val exit: Int? = null, val seconds: Long? = null) : TranscriptItem
+
+  /**
    * Marks where the conversation was cut back: every item from the one with [fromKey] up to this marker is hidden.
    * The hidden items stay in the transcript; taking the marker out shows them again. [filesRestored] says the files
    * of the folder were put back as well, and [safetyCheckpoint] is the snapshot of the folder as it was just before.

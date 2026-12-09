@@ -1,5 +1,6 @@
 package j3.threads
 
+import j3.agents.ToolStatus
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -48,5 +49,99 @@ class BackgroundWorkTest {
     val id = "x".repeat(64)
     val path = "/" + "p".repeat(1023)
     assertEquals(BackgroundStart(id, path), parseBackgroundStart(text(id, path)))
+  }
+
+  private val start = BackgroundStart("bii5195wh", TRIAL_PATH)
+
+  private fun call(key: String = "t3-tool-x", command: String? = "npm run build", title: String = "Terminal", endedAt: Long? = 5_000) =
+    TranscriptItem.ToolCall(key, title, "execute", ToolStatus.DONE, startedAt = 1_000, endedAt = endedAt, command = command)
+
+  @Test
+  fun `the three updates of the trial give the start at the third, and nothing after`() {
+    val starts = BackgroundStarts()
+    assertNull(starts.note("c", asked = true, start = null))
+    assertNull(starts.note("c", asked = true, start = null))
+    assertEquals(start, starts.note("c", asked = false, start = start))
+    assertNull(starts.note("c", asked = false, start = start))
+    assertNull(starts.note("c", asked = true, start = start))
+  }
+
+  @Test
+  fun `the ask and the text in one update give the start at once`() {
+    val starts = BackgroundStarts()
+    assertEquals(start, starts.note("c", asked = true, start = start))
+    assertNull(starts.note("c", asked = true, start = start))
+  }
+
+  @Test
+  fun `the text first and the ask later give the start at the ask`() {
+    val starts = BackgroundStarts()
+    assertNull(starts.note("c", asked = false, start = start))
+    assertEquals(start, starts.note("c", asked = true, start = null))
+  }
+
+  @Test
+  fun `the text with no ask gives nothing`() {
+    val starts = BackgroundStarts()
+    assertNull(starts.note("c", asked = false, start = start))
+    assertNull(starts.note("c", asked = false, start = null))
+  }
+
+  @Test
+  fun `two calls do not mix`() {
+    val starts = BackgroundStarts()
+    val other = BackgroundStart("c7k2m9xqa", "/tmp/p/s/tasks/c7k2m9xqa.output")
+    assertNull(starts.note("a", asked = true, start = null))
+    assertNull(starts.note("b", asked = false, start = other))
+    assertEquals(start, starts.note("a", asked = false, start = start))
+    assertEquals(other, starts.note("b", asked = true, start = null))
+  }
+
+  @Test
+  fun `the shown command is the first line of the command, else of the title`() {
+    assertEquals("Terminal", shownCommand("", "Terminal"))
+    assertEquals("t", shownCommand(null, "t"))
+    assertEquals("Terminal", shownCommand("  \n", " Terminal \nmore"))
+    assertEquals("npm run build", shownCommand(" npm run build \n&& echo done", "Terminal"))
+    assertEquals("echo done", shownCommand("\necho done", "Terminal"))
+  }
+
+  @Test
+  fun `the item takes its key from the call and its start from the end of the call`() {
+    val item = backgroundItem(call(), start, "s-1", now = 9_000)
+    assertEquals(TranscriptItem.Background("bg-t3-tool-x", "bii5195wh", "t3-tool-x", "npm run build", TRIAL_PATH, startedAt = 5_000, sessionId = "s-1"), item)
+    assertEquals("running", item.state)
+    assertNull(item.exit)
+    assertNull(item.endedAt)
+    // A call that does not say when it ended started now. A call with no command shows its title.
+    val untimed = backgroundItem(call(command = null, title = "Terminal", endedAt = null), start, null, now = 9_000)
+    assertEquals(9_000, untimed.startedAt)
+    assertEquals("Terminal", untimed.command)
+    assertNull(untimed.sessionId)
+  }
+
+  @Test
+  fun `the end of a task gives the item its state and a notice`() {
+    val item = backgroundItem(call(), start, "s-1", now = 9_000)
+    val (ended, notice) = backgroundEnd(item, BackgroundState.FAILED, 1, at = 46_000)
+    assertEquals(item.copy(state = "failed", exit = 1, endedAt = 46_000), ended)
+    assertEquals(TranscriptItem.CommandEnded("bg-end-t3-tool-x", "npm run build", "failed", 1, 41), notice)
+  }
+
+  @Test
+  fun `a task that ended at an unknown time has no seconds, and a time before the start gives 0`() {
+    val item = backgroundItem(call(), start, "s-1", now = 9_000)
+    val (gone, notice) = backgroundEnd(item, BackgroundState.GONE, null, at = null)
+    assertEquals(item.copy(state = "gone"), gone)
+    assertEquals(TranscriptItem.CommandEnded("bg-end-t3-tool-x", "npm run build", "gone", null, null), notice)
+    assertEquals(0L, backgroundEnd(item, BackgroundState.FINISHED, 0, at = 4_000).second.seconds)
+  }
+
+  @Test
+  fun `a state word that this build does not know reads as gone`() {
+    assertEquals(BackgroundState.GONE, backgroundState("paused"))
+    assertEquals(BackgroundState.GONE, backgroundState(""))
+    for (state in BackgroundState.entries) assertEquals(state, backgroundState(state.word))
+    assertEquals(listOf("running", "finished", "failed", "stopped", "gone"), BackgroundState.entries.map { it.word })
   }
 }

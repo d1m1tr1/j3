@@ -537,6 +537,10 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.FromThread -> FromThreadCard(item, LocalOpenThread.current)
     is TranscriptItem.TalkAsk -> TalkAskCard(item, LocalOpenThread.current) { send -> model.answerTalk(item.key, send) }
     is TranscriptItem.TalkPaused -> TalkPausedNotice(item) { model.continueTalk(item.key) }
+    // The state of a background command is no row of the conversation.
+    is TranscriptItem.Background -> {}
+    // The notice of its end is not drawn yet.
+    is TranscriptItem.CommandEnded -> {}
   }
 }
 
