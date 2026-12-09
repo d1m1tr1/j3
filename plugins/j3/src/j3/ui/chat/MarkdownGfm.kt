@@ -172,23 +172,26 @@ fun fileTarget(url: String, folder: Path, base: Path = folder): FileTarget? {
 
 private const val CODE_LINK_MAX = 300
 private val CODE_LINK_LINE = Regex(":(\\d{1,7})(?::\\d{1,7})?$")
+private val CODE_LINK_HOST = Regex("(?i)[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(com|org|net|io|dev|ai|app|co|edu|gov)")
 private val CODE_LINK_NAME = Regex(".+\\.[A-Za-z][A-Za-z0-9]{0,9}$")
 
 /**
  * The address of the file that the words of a code span name, as [fileTarget] reads it; null when they name none.
  * A file here is a path with a folder and a name that has an ending: `docs/plans/work.md`, `src/A.kt:12`. A line
- * after the name is the line to open at. A name alone, a folder, a branch, a command, a pattern and a web address
- * are no file. The disk is not asked: the tab that opens the file asks.
+ * after the name is the line to open at. A name alone, a folder, a branch, a command, a pattern, a call, a package
+ * with a scope and a web address are no file. The disk is not asked: the tab that opens the file asks.
  */
 fun codeFileLink(code: String): String? {
   val words = code.trim().removePrefix("./")
-  if (words.isEmpty() || words.length > CODE_LINK_MAX || words.startsWith("~") || words.startsWith("-")) return null
-  if ("//" in words || words.any { it in "*?<>|\"'`$\\\n\t" }) return null
+  if (words.isEmpty() || words.length > CODE_LINK_MAX || words.startsWith("~") || words.startsWith("-") || words.startsWith("@")) return null
+  if ("//" in words || words.any { it in "*?<>|\"'`$\\\n\t[]{}()" }) return null
   val line = CODE_LINK_LINE.find(words)
   val path = if (line == null) words else words.substring(0, line.range.first)
   val slash = path.indexOf('/')
   // A space before the first folder is a command with a path after it.
   if (slash < 0 || ' ' in path.substring(0, slash) || ':' in path) return null
+  // `example.com/a.html` is a web address with no scheme.
+  if (CODE_LINK_HOST.matches(path.substring(0, slash))) return null
   if (!CODE_LINK_NAME.matches(path.substringAfterLast('/'))) return null
   val address = path.replace("%", "%25").replace(" ", "%20").replace("#", "%23")
   return if (line == null) address else "$address#L${line.groupValues[1]}"

@@ -429,9 +429,9 @@ private object SpanRenderer : MarkdownDelimitedInlineRendererExtension {
     node: InlineMarkdown.CustomDelimitedNode, inlineRenderer: InlineMarkdownRenderer, inlinesStyling: InlinesStyling, enabled: Boolean, onUrlClicked: ((String) -> Unit)?,
   ): AnnotatedString {
     val span = node as HtmlSpan
-    val inner = inlineRenderer.renderAsAnnotatedString(span.inlineContent, inlinesStyling, enabled, onUrlClicked)
     // A file's name in a code span that opens the file: the span in the colour of a link, on its ground.
     if (span.kind == SpanKind.FILE) return inlineRenderer.renderAsAnnotatedString(span.inlineContent, codeInLink(inlinesStyling), enabled, onUrlClicked)
+    val inner = inlineRenderer.renderAsAnnotatedString(span.inlineContent, inlinesStyling, enabled, onUrlClicked)
     return buildAnnotatedString {
       when (span.kind) {
         SpanKind.SUB -> withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = 0.75.em)) { append(inner) }

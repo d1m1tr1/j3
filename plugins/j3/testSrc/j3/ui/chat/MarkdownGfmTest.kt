@@ -187,8 +187,11 @@ class MarkdownGfmTest {
     assertEquals("src/A.kt", codeFileLink("./src/A.kt"))
     assertEquals("/w/src/A.kt", codeFileLink("/w/src/A.kt"))
     assertEquals("docs/a%20b.md", codeFileLink("docs/a b.md"))
+    assertEquals(".github/workflows/tests.yml", codeFileLink(".github/workflows/tests.yml"))
+    // An address with marks in the name is read back as the same file and line.
+    assertEquals(FileTarget("docs/a%20 b#+.md", 12), fileTarget(codeFileLink("docs/a%20 b#+.md:12")!!, Path.of("/w")))
     // No folder, no ending, a branch, a command, an address, a pattern: not a file to open.
-    for (not in listOf("ChatView.kt", "j3/main", "docs/plans", "./tests.cmd --module x", "git add a/b.kt", "https://a.b/c.md", "a/*.kt", "1/2.5", "~/x/a.md", "a/b.md:", "", "a//b.md".repeat(80))) {
+    for (not in listOf("ChatView.kt", "j3/main", "docs/plans", "./tests.cmd --module x", "git add a/b.kt", "https://a.b/c.md", "a/*.kt", "a/[bc].kt", "a/{b,c}.kt", "f(a/b.kt)", "example.com/a.html", "www.example.org/x/a.md", "@scope/pkg.js", "1/2.5", "~/x/a.md", "a/b.md:", "", "a//b.md".repeat(80))) {
       assertNull(codeFileLink(not), not)
     }
     val link = all(inlines("Plan: `docs/plans/work.md`, see `ChatView.kt` and `src/A.kt:12`.")).filterIsInstance<InlineMarkdown.Link>()
