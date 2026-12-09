@@ -144,6 +144,8 @@ class ThreadSession(
   private val allowRulesOf: (projectPath: String) -> List<String> = { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).read(it).patterns },
   /** The agents' messaging tools: what a new agent session is given, and who hears that the user spoke. */
   private val talk: j3.talk.TalkLink = j3.talk.TalkLink.NONE,
+  /** The folder of Claude's own files, where the record of an agent session is. Reads the environment: asked off the UI thread only. */
+  private val claudeConfig: () -> Path = { claudeConfigDir(j3.agents.agentEnv(), Path.of(System.getProperty("user.home"))) },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -197,6 +199,15 @@ class ThreadSession(
   @Volatile
   var followedTasks: Set<String> = emptySet()
     private set
+
+  /** How often Claude's record is read for the end of a background task, in milliseconds. */
+  internal var recordPollMs = 2_000L
+
+  /** Guards [follower]. Nothing else is locked while it is held. */
+  private val followLock = Any()
+
+  /** The reader of Claude's record for the tasks of [followedTasks]; null when none runs. */
+  private var follower: BackgroundFollower? = null
 
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
@@ -1092,8 +1103,10 @@ class ThreadSession(
             // A call that now runs in the background gets its item after the call, once.
             if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
               backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
-                store.append(threadId, j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis()))
+                val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
+                store.append(threadId, background)
                 followedTasks = followedTasks + start.taskId
+                followBackground(background)
               }
             }
           }
@@ -3127,6 +3140,50 @@ class ThreadSession(
           releaseTools(tools)
         }
       }
+    }
+  }
+
+  /**
+   * Starts to follow Claude's record for the task of [item], when no follower runs. The record is found from the
+   * output path of the task. A path that names no record of this agent session gets no follower: the task then ends
+   * with its session. All file work is on [Dispatchers.IO].
+   */
+  private fun followBackground(item: TranscriptItem.Background) {
+    scope.launch(Dispatchers.IO) {
+      val place = taskPlace(item.outputPath, item.taskId, item.sessionId) ?: return@launch
+      val record = { recordFile(claudeConfig(), place) }
+      // The size now: what the record holds from before the task is not read, but for the look back.
+      val size = try { record()?.let { java.nio.file.Files.size(it) } ?: 0L } catch (_: java.io.IOException) { 0L }
+      synchronized(followLock) {
+        if (follower != null) return@launch
+        follower = BackgroundFollower(
+          scope, recordPollMs, record, size,
+          // In one step with the end of the follower: a task that starts after this finds no follower, and starts one.
+          running = { synchronized(followLock) { followedTasks.also { if (it.isEmpty()) follower = null } } },
+          exited = null,
+          onEnd = { backgroundEnded(it.taskId, it.state, it.exit, System.currentTimeMillis()) },
+          onExit = {},
+        )
+      }
+    }
+  }
+
+  /**
+   * The background task [taskId] ended in [state] at the time [at]; a null [at] means that the time is not known.
+   * The item of the task gets its end, and the notice of the end is added to the conversation. A task that is not
+   * running any more gets nothing: one task has one end and one notice.
+   */
+  private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?) {
+    synchronized(transcriptOrder) {
+      followedTasks = followedTasks - taskId
+      val item = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background ?: return
+      if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
+      val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
+      store.append(threadId, ended)
+      store.append(threadId, notice)
+      // What the agent says next stands after the notice, in a row of its own.
+      steered = true
+      store.flush(threadId)
     }
   }
 
