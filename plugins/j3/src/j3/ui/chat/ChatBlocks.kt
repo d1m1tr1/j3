@@ -69,7 +69,8 @@ fun turnFiles(activities: List<ChatBlock.Activity>, workDir: String? = null): Tu
       val inside = edited.filter { j3.threads.insideFolder(it, workDir) }.map { normalised(it, workDir) }
       if (inside.isEmpty()) continue
       paths += inside
-      val lines = tool.diff?.let { diff -> synchronized(turnLineCounts) { turnLineCounts.of(diff) } }
+      // The step keeps one diff. Its lines count only when its own file is inside.
+      val lines = tool.diff?.takeIf { j3.threads.insideFolder(it.path, workDir) }?.let { diff -> synchronized(turnLineCounts) { turnLineCounts.of(diff) } }
       added += lines?.first ?: 0
       removed += lines?.second ?: 0
     }

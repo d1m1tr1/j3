@@ -51,17 +51,43 @@ fun documentTitle(text: String?, path: String): String {
 
 /**
  * True when [path], as the agent gave it, is in [workDir] or under it. A relative path is read from [workDir]. The
- * names are compared after `.` and `..` are resolved: the disk is not asked. With no [workDir] every path is in.
+ * names are compared after `.` and `..` are resolved. Only when they say no, the disk is asked for the real names
+ * of the two, so a folder that is reached through a link holds its files under both names. A part of [path] that
+ * is not on the disk keeps its name. The answer of the disk is kept. With no [workDir] every path is in.
  */
 fun insideFolder(path: String, workDir: String?): Boolean {
   if (workDir == null) return true
   return try {
     val top = java.nio.file.Path.of(workDir).normalize()
-    top.resolve(path).normalize().startsWith(top)
+    val asked = top.resolve(path).normalize()
+    asked.startsWith(top) || synchronized(insideByDisk) { insideByDisk.getOrPut(workDir to path) { realName(asked).startsWith(realName(top)) } }
   }
   catch (_: java.nio.file.InvalidPathException) {
     false
   }
+}
+
+private const val INSIDE_KEPT = 512
+
+/** What the disk said for a folder and a path: the oldest answer goes when there are more than [INSIDE_KEPT]. */
+private val insideByDisk = object : LinkedHashMap<Pair<String, String>, Boolean>(64, 0.75f, true) {
+  override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, Boolean>): Boolean = size > INSIDE_KEPT
+}
+
+/** The real name of [path]: of its longest part that is on the disk, with the rest of the names after it. */
+private fun realName(path: java.nio.file.Path): java.nio.file.Path {
+  var there: java.nio.file.Path? = path
+  while (there != null) {
+    val real = try {
+      there.toRealPath()
+    }
+    catch (_: java.io.IOException) {
+      null
+    }
+    if (real != null) return if (there == path) real else real.resolve(there.relativize(path)).normalize()
+    there = there.parent
+  }
+  return path
 }
 
 /**

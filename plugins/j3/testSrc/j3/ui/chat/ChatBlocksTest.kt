@@ -401,6 +401,14 @@ class ChatBlocksTest {
   }
 
   @Test
+  fun `a step that names a file inside and a file outside counts only the lines of the inside one`() {
+    val outsideDiff = TranscriptItem.ToolCall("m", "Edit", "edit", ToolStatus.DONE, diff = FileDiff("/home/notes.md", "1\n", "1\n2\n3\n"), paths = listOf("/w/A.kt", "/home/notes.md"))
+    assertEquals(TurnFiles(1, 0, 0), turnFiles(finished(outsideDiff), "/w"))
+    val insideDiff = outsideDiff.copy(diff = FileDiff("/w/A.kt", "1\n", "1\n2\n"))
+    assertEquals(TurnFiles(1, 1, 0), turnFiles(finished(insideDiff), "/w"))
+  }
+
+  @Test
   fun `with no folder known every edited file counts`() {
     assertEquals(1, turnFiles(finished(edit("n", "/home/.j3/threads/t/notes.md", "1\n", "2\n")))?.files)
   }

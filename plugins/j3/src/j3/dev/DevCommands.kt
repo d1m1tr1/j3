@@ -5047,7 +5047,7 @@ internal class DevCommands : ProjectActivity {
       Files.writeString(file, "# Paste images: design\n")
     }
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
-    fun card() = j3.threads.documentsOf(j3.threads.visibleItems(sessions.store.transcript(thread.id))).map { document ->
+    fun card() = j3.threads.documentsOf(j3.threads.visibleItems(sessions.store.transcript(thread.id)), folder).map { document ->
       "${document.title}|${folder?.let { j3.threads.lookAt(java.nio.file.Path.of(it), document.path) }?.let { "${it.relative}|${it.state}" }}|turn ${document.turn}"
     }
     // The card looks at its files every few seconds: the picture is taken after a look.

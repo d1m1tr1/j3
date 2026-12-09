@@ -51,6 +51,23 @@ class DocumentsTest {
   }
 
   @Test
+  fun `a folder reached through a link holds the files that the agent names by their real path`() {
+    val real = java.nio.file.Files.createTempDirectory("j3-inside").toRealPath()
+    try {
+      val folder = java.nio.file.Files.createDirectories(real.resolve("w"))
+      val link = java.nio.file.Files.createSymbolicLink(real.resolve("link"), folder)
+      assertEquals(true, insideFolder(folder.resolve("docs/a.md").toString(), link.toString()))
+      assertEquals(true, insideFolder(link.resolve("docs/a.md").toString(), folder.toString()))
+      assertEquals(true, insideFolder("docs/a.md", link.toString()))
+      assertEquals(false, insideFolder(real.resolve("other/a.md").toString(), link.toString()))
+      assertEquals(false, insideFolder(real.resolve("w-other/a.md").toString(), link.toString()))
+    }
+    finally {
+      real.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `a write that did not happen wrote no document`() {
     val refused = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))
     val items = listOf(
