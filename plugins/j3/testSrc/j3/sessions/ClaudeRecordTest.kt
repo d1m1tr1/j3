@@ -119,6 +119,23 @@ class ClaudeRecordTest {
     assertEquals(real, recordFile(config, place.copy(sessionId = "again")))
   }
 
+  @Test
+  fun `a record whose real file is not two names under the projects folder is no file`() {
+    val config = config()
+    val projects = config.resolve("projects")
+    // Deeper: the folder that is opened first would not be the projects folder.
+    val deep = Files.createDirectories(projects.resolve(PROJECT).resolve("deep"))
+    Files.writeString(deep.resolve("d.jsonl"), "{}\n")
+    Files.createSymbolicLink(projects.resolve(PROJECT).resolve("deeper.jsonl"), deep.resolve("d.jsonl"))
+    assertNull(recordFile(config, place.copy(sessionId = "deeper")))
+    Files.createSymbolicLink(projects.resolve("deep-project"), deep)
+    assertNull(recordFile(config, TaskPlace("deep-project", "d", TASK)))
+    // Less deep: a file of the projects folder itself.
+    Files.writeString(projects.resolve("top.jsonl"), "{}\n")
+    Files.createSymbolicLink(projects.resolve(PROJECT).resolve("upper.jsonl"), projects.resolve("top.jsonl"))
+    assertNull(recordFile(config, place.copy(sessionId = "upper")))
+  }
+
   private fun read(file: Path): String = openRecord(file).use { channel ->
     val bytes = java.nio.ByteBuffer.allocate(64)
     channel.read(bytes)
@@ -150,6 +167,15 @@ class ClaudeRecordTest {
     Files.move(found.parent, temp.resolve("moved"))
     Files.createSymbolicLink(found.parent, outside)
     assertThrows(java.io.IOException::class.java) { read(found) }
+  }
+
+  @Test
+  fun `a record that is named by a path with a link in it is not opened`() {
+    val config = config()
+    val found = recordFile(config, place)!!
+    Files.createSymbolicLink(temp.resolve("way"), found.parent.parent)
+    assertThrows(java.io.IOException::class.java) { read(temp.resolve("way").resolve(PROJECT).resolve(found.fileName)) }
+    assertEquals("{}\n", read(found))
   }
 
   @Test
@@ -259,9 +285,9 @@ class ClaudeRecordTest {
     assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, 0), taskEnd(escaped, running))
   }
 
-  /** A file two folders deep, as a record is. */
+  /** A file two folders deep, as a record is, by its real path, as [recordFile] gives it. */
   private fun record(text: String = ""): Path {
-    val folder = Files.createDirectories(temp.resolve("projects").resolve("p"))
+    val folder = Files.createDirectories(temp.toRealPath().resolve("projects").resolve("p"))
     return Files.writeString(folder.resolve("r.jsonl"), text)
   }
 

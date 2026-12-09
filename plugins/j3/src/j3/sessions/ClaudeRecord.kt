@@ -53,8 +53,8 @@ fun claudeConfigDir(env: Map<String, String>, home: Path): Path {
 
 /**
  * Claude's record of the session of [place] under [config]: `projects/<project>/<sessionId>.jsonl`. Null unless it
- * is a regular file whose real path is inside the real `projects` folder. Null when that cannot be read. The answer
- * is the real path. Reads the file system: not for the UI thread. Call it again before each read, and open the
+ * is a regular file whose real path is two names under the real `projects` folder. Null when that cannot be read.
+ * The answer is the real path. The `projects` folder is the user's own: what it is at the moment of the read counts. Reads the file system: not for the UI thread. Call it again before each read, and open the
  * file with [openRecord].
  */
 fun recordFile(config: Path, place: TaskPlace): Path? {
@@ -63,7 +63,8 @@ fun recordFile(config: Path, place: TaskPlace): Path? {
     val projects = config.resolve("projects")
     val file = projects.resolve(place.project).resolve("${place.sessionId}.jsonl")
     val real = file.toRealPath()
-    if (Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS) && real.startsWith(projects.toRealPath())) real else null
+    // Two names under the real folder, so [openRecord] opens that folder first and follows no link from there.
+    if (Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS) && real.parent?.parent == projects.toRealPath()) real else null
   }
   catch (_: IOException) {
     null
@@ -125,6 +126,9 @@ fun taskEnd(line: String, running: Set<String>): TaskEnd? {
  * The folder of the file and the file are then opened from it, and no link is followed in the two names. A name that
  * became a link after the check of [recordFile] thus gives an [IOException], not a file of another folder. A name
  * that is not a regular file gives one also. Not for the UI thread.
+ *
+ * Where the runtime cannot open a name from an open folder, the path is checked before the open and again after it.
+ * A link that is put in and taken out between the two checks is not seen there.
  */
 @Throws(IOException::class)
 fun openRecord(file: Path): SeekableByteChannel {
@@ -133,11 +137,8 @@ fun openRecord(file: Path): SeekableByteChannel {
   val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
   try {
     Files.newDirectoryStream(top).use { opened ->
-      if (opened !is SecureDirectoryStream<Path>) {
-        // This file system cannot open a name from an open folder. The two names are checked by path.
-        if (Files.isSymbolicLink(folder) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw NoSuchFileException(file.toString())
-        return Files.newByteChannel(file, read)
-      }
+      // The Java runtime of macOS cannot open a name from an open folder. The path is checked before and after the open.
+      if (opened !is SecureDirectoryStream<Path>) return openChecked(file, read)
       opened.newDirectoryStream(folder.fileName, LinkOption.NOFOLLOW_LINKS).use { inner ->
         val attributes = inner.getFileAttributeView(file.fileName, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes()
         if (!attributes.isRegularFile) throw NoSuchFileException(file.toString())
@@ -228,3 +229,20 @@ class RecordReader(sizeAtStart: Long, private val readMax: Int = RECORD_READ_MAX
 }
 
 private const val LINE_BREAK = '\n'.code.toByte()
+
+/** Whether [file] is a regular file now and no name of its path is a link. */
+private fun linkFree(file: Path): Boolean = Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && file.toRealPath() == file
+
+/** Opens [file] by its path, with no link followed in its last name. The path must be free of links before the open and after it. */
+private fun openChecked(file: Path, options: Set<java.nio.file.OpenOption>): SeekableByteChannel {
+  if (!linkFree(file)) throw NoSuchFileException(file.toString())
+  val channel = Files.newByteChannel(file, options)
+  try {
+    if (!linkFree(file)) throw NoSuchFileException(file.toString())
+    return channel
+  }
+  catch (e: Throwable) {
+    channel.close()
+    throw e
+  }
+}
