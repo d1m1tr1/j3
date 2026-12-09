@@ -326,19 +326,28 @@ class TsParserTest {
   }
 
   /**
-   * Runs [work] for [small] and for four times [small] and fails when the time grows much faster than the size: a scan
-   * to the end for each token grows as the square, 16 times, and a scan in proportion grows 4 times. The best of three
-   * runs counts, after a warm-up. The limit is 9 times: a slow machine slows both sizes alike, so no time in
-   * milliseconds is fixed here.
+   * Fails when the time of [work] grows much faster than its size. It runs [work] for [small] and for four times [small].
+   * A scan to the end for each token grows 16 times, and a scan in proportion grows 4 times. A size is timed by batches
+   * of runs of at least 50 ms each, so that no time is too short to trust. The best of three batches counts, after a
+   * warm-up. The limit is 9 times: a slow machine slows both sizes alike, so no fixed time is used.
    */
   private fun assertInProportion(name: String, small: Int, work: (Int) -> Unit) {
-    fun best(size: Int): Long = (1..3).minOf { val started = System.nanoTime(); work(size); System.nanoTime() - started }
+    fun batch(size: Int): Double {
+      var runs = 0
+      val started = System.nanoTime()
+      do {
+        work(size)
+        runs++
+      }
+      while (System.nanoTime() - started < 50_000_000L)
+      return (System.nanoTime() - started).toDouble() / runs
+    }
+    fun best(size: Int): Double = (1..3).minOf { batch(size) }
     work(small / 10)
     val short = best(small)
     val long = best(small * 4)
-    // A time under 10 ms is too short to measure: it counts as 10 ms.
-    val growth = long.toDouble() / maxOf(short, 10_000_000L)
-    assertTrue(growth <= 9.0) { "$name: four times the size took ${"%.1f".format(growth)} times as long (${short / 1_000_000} ms, ${long / 1_000_000} ms)" }
+    val growth = long / short
+    assertTrue(growth <= 9.0) { "$name: four times the size took ${"%.1f".format(growth)} times as long (${(short / 1e6).toLong()} ms, ${(long / 1e6).toLong()} ms)" }
   }
 
   @Test
