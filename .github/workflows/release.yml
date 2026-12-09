@@ -146,6 +146,16 @@ jobs:
           if [ -z "$identity" ]; then echo "No valid Developer ID Application identity of the team is in the certificate file."; exit 1; fi
           echo "::add-mask::$identity"
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
+      - name: Bazel within the memory of the hosted Mac
+        # The hosted Mac has 7 GB and 3 cores. The repository's settings give the Bazel server 12 GB and run 6 compile
+        # actions at a time: a build stopped for good in one Kotlin compile action. This file is read last.
+        # language=bash
+        run: |
+          {
+            echo 'startup --host_jvm_args=-Xmx3g'
+            echo 'common --jobs=3 --worker_max_multiplex_instances=JvmCompile=2'
+            echo 'common --local_resources=memory=HOST_RAM*.6 --local_resources=cpu=HOST_CPUS'
+          } > .bazelrc-user.bazelrc
       - name: Build j3-aarch64.dmg
         env:
           # Empty when signing is off: then the build is as it was, unsigned.
