@@ -325,25 +325,47 @@ class TsParserTest {
     assertTrue(bytes / 1e6 / seconds > 1.0, "slower than 1 MB/s")
   }
 
+  /**
+   * Runs [work] for [small] and for four times [small] and fails when the time grows much faster than the size: a scan
+   * to the end for each token grows as the square, 16 times, and a scan in proportion grows 4 times. The best of three
+   * runs counts, after a warm-up. The limit is 9 times: a slow machine slows both sizes alike, so no time in
+   * milliseconds is fixed here.
+   */
+  private fun assertInProportion(name: String, small: Int, work: (Int) -> Unit) {
+    fun best(size: Int): Long = (1..3).minOf { val started = System.nanoTime(); work(size); System.nanoTime() - started }
+    work(small / 10)
+    val short = best(small)
+    val long = best(small * 4)
+    // A time under 10 ms is too short to measure: it counts as 10 ms.
+    val growth = long.toDouble() / maxOf(short, 10_000_000L)
+    assertTrue(growth <= 9.0) { "$name: four times the size took ${"%.1f".format(growth)} times as long (${short / 1_000_000} ms, ${long / 1_000_000} ms)" }
+  }
+
   @Test
   fun `shapes that invite a scan to the end take time in proportion`() {
-    val inputs = listOf(
-      "nested patterns" to "let [".repeat(60_000) + "]".repeat(60_000),
-      "types without end" to "const x: ".repeat(100_000),
-      "values without end" to "const x = ".repeat(100_000),
-      "imports without end" to "import { ".repeat(100_000),
-      "arrows in arrows" to "a => ".repeat(150_000),
-      "members without end" to "class A { " + "m(): T ".repeat(100_000),
-      "angles" to "f<a, ".repeat(150_000),
-      "regular expressions that are none" to "/[".repeat(300_000),
-      "tags" to "x = " + "<a b={".repeat(100_000),
+    val inputs = listOf<Pair<String, (Int) -> String>>(
+      "nested patterns" to { n -> "let [".repeat(n * 6 / 10) + "]".repeat(n * 6 / 10) },
+      "types without end" to { n -> "const x: ".repeat(n) },
+      "values without end" to { n -> "const x = ".repeat(n) },
+      "imports without end" to { n -> "import { ".repeat(n) },
+      "arrows in arrows" to { n -> "a => ".repeat(n * 3 / 2) },
+      "members without end" to { n -> "class A { " + "m(): T ".repeat(n) },
+      "angles" to { n -> "f<a, ".repeat(n * 3 / 2) },
+      "regular expressions that are none" to { n -> "/[".repeat(n * 3) },
+      "tags" to { n -> "x = " + "<a b={".repeat(n) },
     )
     parse("const a = 1\n", "a.tsx")
-    for ((name, text) in inputs) {
-      val started = System.nanoTime()
-      parse(text, "a.tsx")
-      val took = (System.nanoTime() - started) / 1_000_000
-      assertTrue(took <= 2_000) { "$name took $took ms" }
+    // The largest size, four times the one given, is what the shapes had before: 100000 of the most.
+    for ((name, text) in inputs) assertInProportion(name, 25_000) { n -> parse(text(n), "a.tsx") }
+  }
+
+  @Test
+  fun `the check of proportion fails for a scan to the end for each token`() {
+    // A stub that does work for each pair of tokens: four times the size is 16 times the time.
+    val quadratic = org.junit.jupiter.api.Assertions.assertThrows(AssertionError::class.java) {
+      assertInProportion("a stub", 8_000) { n -> var sum = 0L; for (i in 0 until n) for (j in 0 until n) sum += i xor j; if (sum == 42L) println() }
     }
+    assertTrue(quadratic.message!!.startsWith("a stub: four times the size took")) { quadratic.message!! }
+    assertInProportion("a linear stub", 2_000) { n -> var sum = 0L; for (i in 0 until n * 1_000) sum += i xor 7; if (sum == 42L) println() }
   }
 }
