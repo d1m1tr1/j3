@@ -236,6 +236,18 @@ class MarkdownHtmlTest {
   }
 
   @Test
+  fun `pictures nested deep need no deep stack of the chat's own code`() {
+    // A thread of 768 KB: the default of a thread on Linux is 1 MB, and the platform's parser needs more than 512 KB here.
+    val n = 3_000
+    val text = "![<br>".repeat(n) + "x" + "](u)".repeat(n)
+    var failure: Throwable? = null
+    val thread = Thread(null, { try { blocks(text) } catch (e: Throwable) { failure = e } }, "j3-small-stack", 768 * 1024L)
+    thread.start()
+    thread.join()
+    assertEquals(null, failure?.toString())
+  }
+
+  @Test
   fun `follow-up Codex r2 - a summary's words parted by blank lines join as written, and the first summary names its details`() {
     assertEquals("A internal", (blocks("<details><summary>A\n\ninter**nal**\n\n</summary></details>").single() as DetailsBlock).summary)
     assertEquals("A &lt;", (blocks("<details><summary>A\n\n&amp;lt;\n\n</summary></details>").single() as DetailsBlock).summary)

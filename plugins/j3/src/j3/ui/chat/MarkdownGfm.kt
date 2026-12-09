@@ -504,10 +504,17 @@ private fun htmlBlocks(parent: Node) {
  * text. The tags among one parent's children are paired in one pass: a close pairs with the nearest open of its name
  * that is still open, at most [SPAN_DEPTH_MAX] deep; a tag left without a partner is text.
  */
-private fun inlineHtml(parent: Node) {
+private fun inlineHtml(root: Node) {
+  // A list, not a call for each level: the depth of a message must not decide the depth of the stack.
+  val pending = ArrayList<Node>().apply { add(root) }
+  while (pending.isNotEmpty()) inlineHtmlOf(pending.removeAt(pending.size - 1), pending)
+}
+
+/** The step of [inlineHtml] for [parent]: the children that have children of their own are added to [pending]. */
+private fun inlineHtmlOf(parent: Node, pending: MutableList<Node>) {
   val children = children(parent)
   if (children.none { it is HtmlInline }) {
-    for (child in children) if (child.firstChild != null) inlineHtml(child)
+    for (child in children) if (child.firstChild != null) pending += child
     return
   }
   // Which opening tag each closing one pairs with.
@@ -540,7 +547,7 @@ private fun inlineHtml(parent: Node) {
   for (child in children) {
     val here = into.last()
     if (child !is HtmlInline) {
-      if (child.firstChild != null) inlineHtml(child)
+      if (child.firstChild != null) pending += child
       here.appendChild(child)
       continue
     }
@@ -567,25 +574,34 @@ private fun pairedNode(tag: Tag): Node = when (tag.name) {
   else -> SpanNode(SPAN_TAGS.getValue(tag.name))
 }
 
-/** Each [CodeHolder] under [parent] becomes code that says its words, without their marks. */
-private fun codes(parent: Node) {
-  for (child in children(parent)) {
-    if (child is CodeHolder) {
-      val words = StringBuilder()
-      fun gather(node: Node) {
-        for (inside in children(node)) when (inside) {
-          is Text -> words.append(inside.literal)
-          is Code -> words.append(inside.literal)
-          is HardLineBreak, is org.commonmark.node.SoftLineBreak -> words.append(' ')
-          else -> gather(inside)
-        }
+/** Each [CodeHolder] under [root] becomes code that says its words, without their marks. */
+private fun codes(root: Node) {
+  // A list, not a call for each level: the depth of a message must not decide the depth of the stack.
+  val pending = ArrayList<Node>().apply { add(root) }
+  while (pending.isNotEmpty()) {
+    for (child in children(pending.removeAt(pending.size - 1))) {
+      if (child is CodeHolder) {
+        child.insertBefore(Code(wordsOf(child)))
+        child.unlink()
       }
-      gather(child)
-      child.insertBefore(Code(words.toString()))
-      child.unlink()
+      else if (child.firstChild != null) pending += child
     }
-    else if (child.firstChild != null) codes(child)
   }
+}
+
+/** The words under [holder] in reading order, with a line end as a space. */
+private fun wordsOf(holder: Node): String {
+  val words = StringBuilder()
+  val pending = ArrayList<Node>(children(holder).asReversed())
+  while (pending.isNotEmpty()) {
+    when (val inside = pending.removeAt(pending.size - 1)) {
+      is Text -> words.append(inside.literal)
+      is Code -> words.append(inside.literal)
+      is HardLineBreak, is org.commonmark.node.SoftLineBreak -> words.append(' ')
+      else -> pending.addAll(children(inside).asReversed())
+    }
+  }
+  return words.toString()
 }
 
 /** The deepest kept inline tags go in one another; deeper ones are shown as text. */
