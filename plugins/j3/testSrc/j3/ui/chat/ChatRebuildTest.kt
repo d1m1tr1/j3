@@ -24,26 +24,12 @@ class ChatRebuildTest {
   /** The collectors of the revision run on their own threads: a pause that is long enough for all of them to have looked. */
   private suspend fun settle() = delay(400)
 
-  /**
-   * Waits until no tab has rebuilt for a second. Each tab reads its thread and the others' records at start, and on a slow
-   * machine that is not over after the fixed [settle] pause: a count taken then is not a baseline.
-   */
-  private suspend fun settleStart(all: List<Pair<String, ChatViewModel>>) {
-    var counts = all.map { it.second.rebuilds }
-    var quietSince = System.nanoTime()
-    while (System.nanoTime() - quietSince < 1_000_000_000L) {
-      delay(50)
-      val now = all.map { it.second.rebuilds }
-      if (now != counts) { counts = now; quietSince = System.nanoTime() }
-    }
-  }
-
   @Test
   fun `a streamed chunk of one thread rebuilds that tab only, with five tabs open`() = withTempHome {
     agentTest { background ->
       val store = ThreadStore()
       val all = tabs(store, background, 5)
-      settleStart(all)
+      settle()
       val before = all.map { it.second.rebuilds }
       val (id, model) = all.first()
       repeat(20) { n -> store.append(id, TranscriptItem.Notice("chunk-$n", "chunk $n", isError = false)) }
