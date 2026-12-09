@@ -5,6 +5,7 @@ import j3.threads.TRIAL_PATH
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -81,7 +82,7 @@ class ClaudeRecordTest {
   @Test
   fun `the record file of a session is found in its project folder`() {
     val config = config()
-    assertEquals(config.resolve("projects").resolve(PROJECT).resolve("$SESSION.jsonl"), recordFile(config, place))
+    assertEquals(config.toRealPath().resolve("projects").resolve(PROJECT).resolve("$SESSION.jsonl"), recordFile(config, place))
   }
 
   @Test
@@ -110,10 +111,55 @@ class ClaudeRecordTest {
   fun `a record reached through a link that stays inside the projects folder is found`() {
     val config = config()
     val projects = config.resolve("projects")
+    // The answer is the real path: it has no link in it at the moment of the check.
+    val real = projects.toRealPath().resolve(PROJECT).resolve("$SESSION.jsonl")
     Files.createSymbolicLink(projects.resolve("alias"), projects.resolve(PROJECT))
-    assertEquals(projects.resolve("alias").resolve("$SESSION.jsonl"), recordFile(config, TaskPlace("alias", SESSION, TASK)))
+    assertEquals(real, recordFile(config, TaskPlace("alias", SESSION, TASK)))
     Files.createSymbolicLink(projects.resolve(PROJECT).resolve("again.jsonl"), projects.resolve(PROJECT).resolve("$SESSION.jsonl"))
-    assertEquals(projects.resolve(PROJECT).resolve("again.jsonl"), recordFile(config, place.copy(sessionId = "again")))
+    assertEquals(real, recordFile(config, place.copy(sessionId = "again")))
+  }
+
+  private fun read(file: Path): String = openRecord(file).use { channel ->
+    val bytes = java.nio.ByteBuffer.allocate(64)
+    channel.read(bytes)
+    String(bytes.array(), 0, bytes.position())
+  }
+
+  @Test
+  fun `the record that was found is opened and read`() {
+    val config = config()
+    assertEquals("{}\n", read(recordFile(config, place)!!))
+  }
+
+  @Test
+  fun `a record whose name became a link after the check is not opened`() {
+    val config = config()
+    val found = recordFile(config, place)!!
+    val secret = Files.writeString(temp.resolve("secret.txt"), "secret\n")
+    Files.delete(found)
+    Files.createSymbolicLink(found, secret)
+    assertThrows(java.io.IOException::class.java) { read(found) }
+  }
+
+  @Test
+  fun `a record whose project folder became a link after the check is not opened`() {
+    val config = config()
+    val found = recordFile(config, place)!!
+    val outside = Files.createDirectories(temp.resolve("outside"))
+    Files.writeString(outside.resolve("$SESSION.jsonl"), "secret\n")
+    Files.move(found.parent, temp.resolve("moved"))
+    Files.createSymbolicLink(found.parent, outside)
+    assertThrows(java.io.IOException::class.java) { read(found) }
+  }
+
+  @Test
+  fun `a record that became a folder, or went away, is not opened`() {
+    val config = config()
+    val found = recordFile(config, place)!!
+    Files.delete(found)
+    assertThrows(java.io.IOException::class.java) { read(found) }
+    Files.createDirectories(found)
+    assertThrows(java.io.IOException::class.java) { read(found) }
   }
 
   @Test

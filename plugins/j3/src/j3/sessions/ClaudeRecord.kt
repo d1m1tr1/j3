@@ -6,9 +6,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
+import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
 
 /**
  * Where Claude keeps a background task: the name of the project folder, the agent session and the task. The three
@@ -46,17 +52,22 @@ fun claudeConfigDir(env: Map<String, String>, home: Path): Path {
 
 /**
  * Claude's record of the session of [place] under [config]: `projects/<project>/<sessionId>.jsonl`. Null unless it
- * is a regular file whose real path is inside the real `projects` folder. Null when that cannot be read. Reads the
- * file system: not for the UI thread. Call it again before each read of the file.
+ * is a regular file whose real path is inside the real `projects` folder. Null when that cannot be read. The answer
+ * is the real path. Reads the file system: not for the UI thread. Call it again before each read, and open the
+ * file with [openRecord].
  */
 fun recordFile(config: Path, place: TaskPlace): Path? {
   if (!singleName(place.project) || !singleName(place.sessionId)) return null
   return try {
     val projects = config.resolve("projects")
     val file = projects.resolve(place.project).resolve("${place.sessionId}.jsonl")
-    if (Files.isRegularFile(file) && file.toRealPath().startsWith(projects.toRealPath())) file else null
+    val real = file.toRealPath()
+    if (Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS) && real.startsWith(projects.toRealPath())) real else null
   }
   catch (_: IOException) {
+    null
+  }
+  catch (_: SecurityException) {
     null
   }
   catch (_: InvalidPathException) {
@@ -95,4 +106,34 @@ fun taskEnd(line: String, running: Set<String>): TaskEnd? {
   }
   val exit = SUMMARY_TAG.find(content)?.groupValues?.get(1)?.let { EXIT_CODE.find(it) }?.groupValues?.get(1)?.toIntOrNull()
   return TaskEnd(taskId, state, exit)
+}
+
+/**
+ * Opens the record [file] that [recordFile] gave, for a read. The folder two names above the file is opened first.
+ * The folder of the file and the file are then opened from it, and no link is followed in the two names. A name that
+ * became a link after the check of [recordFile] thus gives an [IOException], not a file of another folder. A name
+ * that is not a regular file gives one also. Not for the UI thread.
+ */
+@Throws(IOException::class)
+fun openRecord(file: Path): SeekableByteChannel {
+  val folder = file.parent
+  val top = folder?.parent ?: throw NoSuchFileException(file.toString())
+  val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+  try {
+    Files.newDirectoryStream(top).use { opened ->
+      if (opened !is SecureDirectoryStream<Path>) {
+        // This file system cannot open a name from an open folder. The two names are checked by path.
+        if (Files.isSymbolicLink(folder) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw NoSuchFileException(file.toString())
+        return Files.newByteChannel(file, read)
+      }
+      opened.newDirectoryStream(folder.fileName, LinkOption.NOFOLLOW_LINKS).use { inner ->
+        val attributes = inner.getFileAttributeView(file.fileName, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes()
+        if (!attributes.isRegularFile) throw NoSuchFileException(file.toString())
+        return inner.newByteChannel(file.fileName, read)
+      }
+    }
+  }
+  catch (e: SecurityException) {
+    throw IOException(e)
+  }
 }
