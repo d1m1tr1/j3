@@ -40,6 +40,10 @@ internal fun trialEvents(id: String = "bg-1", asked: Boolean = true, start: Back
 
 /** An agent that answers each message with the events that [turn] gives for it, and then ends the turn. Its session is `s-1`. */
 internal class ScriptedAgent(private val turn: (String) -> List<AgentEvent>) : AgentConnection {
+  /** Completed by a test when the process of the agent ends. */
+  val exit = kotlinx.coroutines.CompletableDeferred<Int>()
+  override val exited: kotlinx.coroutines.Deferred<Int> get() = exit
+  @Volatile var closed = false
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s-1", emptyList(), null)
   override fun prompt(text: String): Flow<AgentEvent> = flow { for (event in turn(text)) emit(event) }
   override suspend fun answerPermission(requestId: String, choiceId: String?) {}
@@ -47,23 +51,27 @@ internal class ScriptedAgent(private val turn: (String) -> List<AgentEvent>) : A
   override suspend fun selectEffort(effortId: String) {}
   override suspend fun selectMode(modeId: String) = true
   override suspend fun cancel() {}
-  override fun close() {}
+  override fun close() { closed = true }
 }
 
 class ThreadSessionBackgroundTest {
-  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession) {
+  /** [agents] are the agents that the session made, in order. */
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val agents: List<ScriptedAgent> = emptyList()) {
+    fun agent(): ScriptedAgent = agents.last()
     fun items() = store.transcript(id)
+    fun notices() = items().filterIsInstance<TranscriptItem.CommandEnded>()
     fun background() = items().filterIsInstance<TranscriptItem.Background>()
   }
 
   private fun fixture(scope: CoroutineScope, config: Path? = null, turn: (String) -> List<AgentEvent>): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
-    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(turn) }
+    val made = java.util.concurrent.CopyOnWriteArrayList<ScriptedAgent>()
+    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(turn).also { made += it } }
     // Without a config folder of the test, the record is looked for where there is none.
     val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") })
     session.recordPollMs = 20
-    return Fixture(store, id, session)
+    return Fixture(store, id, session, made)
   }
 
   /** The start of the trial's task in the session `s-1`, which is the session of [ScriptedAgent]. */
@@ -284,6 +292,134 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf(TASK, "c7k2m9xqa", "third"), f.background().map { it.taskId })
       assertEquals(setOf(TASK, "c7k2m9xqa", "third"), f.session.followedTasks)
       assertEquals(3, f.background().map { it.key }.distinct().size)
+    }
+  }
+
+  private suspend fun Fixture.awaitFollowerOver() = withTimeout(10_000) { while (session.followerJob()?.isActive == true) delay(10) }
+
+  @Test
+  fun `a close of the session makes a running task gone, with one notice`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.send("go")
+      withTimeout(10_000) { while (f.session.followerJob() == null) delay(10) }
+      val item = f.background().single()
+      f.session.close()
+      val gone = f.background().single()
+      assertEquals(item.copy(state = "gone", endedAt = gone.endedAt), gone)
+      assertTrue(gone.endedAt!! >= item.startedAt)
+      assertEquals(listOf(TranscriptItem.CommandEnded("bg-end-${item.toolKey}", COMMAND, "gone", null, (gone.endedAt!! - item.startedAt) / 1000)), f.notices())
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      f.awaitFollowerOver()
+      assertEquals(null, f.session.followerJob())
+      assertTrue(f.agent().closed)
+    }
+  }
+
+  @Test
+  fun `a turn that fails makes a running task gone`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { text -> if (text == "go") followedTurn() else listOf(AgentEvent.Failed("The agent broke.")) }
+      f.session.send("go")
+      assertEquals("running", f.background().single().state)
+      f.session.send("again")
+      assertEquals("gone", f.background().single().state)
+      assertEquals(listOf("gone"), f.notices().map { it.state })
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      f.awaitFollowerOver()
+      // The task of a turn that fails in the same turn is gone too.
+      val g = fixture(background, config) { trialEvents(start = followed) + AgentEvent.Failed("The agent broke.") }
+      g.session.send("go")
+      assertEquals(listOf("gone"), g.background().map { it.state })
+      assertEquals(1, g.notices().size)
+    }
+  }
+
+  @Test
+  fun `the end of the agent's process between turns makes a running task gone, and the connection stays`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.send("go")
+      assertEquals("running", f.background().single().state)
+      f.agent().exit.complete(1)
+      f.awaitNotice()
+      assertEquals("gone", f.background().single().state)
+      assertEquals(listOf("gone"), f.notices().map { it.state })
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      f.awaitFollowerOver()
+      // The connection is not dropped for it.
+      assertEquals("/tmp", f.session.connectionFolder)
+      assertTrue(!f.agent().closed)
+    }
+  }
+
+  @Test
+  fun `a task with an output path that names no record is gone when the agent's process ends`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      // The trial's path names another session: no record is read for it.
+      val f = fixture(background, config) { trialEvents() + ended }
+      f.session.send("go")
+      f.agent().exit.complete(0)
+      f.awaitNotice()
+      assertEquals("gone", f.background().single().state)
+    }
+  }
+
+  @Test
+  fun `the record line and the close in the same moment give one end state and one notice`() = withTempHome { home ->
+    agentTest { background ->
+      repeat(50) { round ->
+        val (config, record) = config(home.resolve("round-$round"))
+        val f = fixture(background, config) { followedTurn() }
+        f.session.send("go")
+        withTimeout(10_000) { while (f.session.followerJob() == null) delay(5) }
+        // The follower reads each 20 ms. The close comes at a different moment of that time in each round.
+        add(record, "$RECORDED_END\n")
+        delay((round % 10) * 3L)
+        f.session.close()
+        f.awaitFollowerOver()
+        delay(30)
+        val item = f.background().single()
+        assertTrue(item.state == "finished" || item.state == "gone", "round $round: ${item.state}")
+        assertEquals(listOf(item.state), f.notices().map { it.state }, "round $round")
+        assertEquals(emptySet<String>(), f.session.followedTasks, "round $round")
+      }
+    }
+  }
+
+  @Test
+  fun `a task that ended before the close gets no second notice`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.send("go")
+      add(record, "$RECORDED_END\n")
+      f.awaitState("finished")
+      f.session.close()
+      delay(100)
+      assertEquals("finished", f.background().single().state)
+      assertEquals(listOf("finished"), f.notices().map { it.state })
+    }
+  }
+
+  @Test
+  fun `a task of a new session is followed after the tasks of the old session are gone`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.send("go")
+      f.session.close()
+      assertEquals(listOf("gone"), f.background().map { it.state })
+      f.session.send("go")
+      assertEquals(listOf("gone", "running"), f.background().map { it.state })
+      assertEquals(setOf(TASK), f.session.followedTasks)
+      add(record, "$RECORDED_END\n")
+      withTimeout(10_000) { while (f.notices().size < 2) delay(10) }
+      assertEquals(listOf("gone", "finished"), f.background().map { it.state })
     }
   }
 }

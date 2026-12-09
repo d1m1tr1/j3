@@ -209,6 +209,9 @@ class ThreadSession(
   /** The reader of Claude's record for the tasks of [followedTasks]; null when none runs. */
   private var follower: BackgroundFollower? = null
 
+  /** The job of the reader of Claude's record; null when none runs. For tests. */
+  internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
+
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
 
@@ -1106,7 +1109,7 @@ class ThreadSession(
                 val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
                 store.append(threadId, background)
                 followedTasks = followedTasks + start.taskId
-                followBackground(background)
+                followBackground(background, connection)
               }
             }
           }
@@ -3134,7 +3137,10 @@ class ThreadSession(
         // Only when the session still has it: an agent that a Stop or a close took is closed already.
         val owned = takeOut(fresh)
         try {
-          if (owned) fresh.close()
+          if (owned) {
+            fresh.close()
+            backgroundGone()
+          }
         }
         finally {
           releaseTools(tools)
@@ -3144,14 +3150,15 @@ class ThreadSession(
   }
 
   /**
-   * Starts to follow Claude's record for the task of [item], when no follower runs. The record is found from the
-   * output path of the task. A path that names no record of this agent session gets no follower: the task then ends
-   * with its session. All file work is on [Dispatchers.IO].
+   * Starts the follower for the task of [item], which [agent] started, when no follower runs. The follower reads
+   * Claude's record, which is found from the output path of the task. A path that names no record of this agent
+   * session gives no record: the task then ends with its session. The follower also sees the end of the process of
+   * [agent]. All file work is on [Dispatchers.IO].
    */
-  private fun followBackground(item: TranscriptItem.Background) {
+  private fun followBackground(item: TranscriptItem.Background, agent: AgentConnection) {
     scope.launch(Dispatchers.IO) {
-      val place = taskPlace(item.outputPath, item.taskId, item.sessionId) ?: return@launch
-      val record = { recordFile(claudeConfig(), place) }
+      val place = taskPlace(item.outputPath, item.taskId, item.sessionId)
+      val record = { place?.let { recordFile(claudeConfig(), it) } }
       // The size now: what the record holds from before the task is not read, but for the look back.
       val size = try { record()?.let { java.nio.file.Files.size(it) } ?: 0L } catch (_: java.io.IOException) { 0L }
       synchronized(followLock) {
@@ -3160,12 +3167,26 @@ class ThreadSession(
           scope, recordPollMs, record, size,
           // In one step with the end of the follower: a task that starts after this finds no follower, and starts one.
           running = { synchronized(followLock) { followedTasks.also { if (it.isEmpty()) follower = null } } },
-          exited = null,
+          exited = agent.exited,
           onEnd = { backgroundEnded(it.taskId, it.state, it.exit, System.currentTimeMillis()) },
-          onExit = {},
+          // The process of the agent ended between turns. The connection stays: the next turn finds it broken, as before.
+          onExit = { backgroundGone() },
         )
       }
     }
+  }
+
+  /**
+   * The agent session ended, or the process of its agent did: nothing can tell the end of its background tasks any
+   * more. The follower is cancelled, and each task that was followed ends as gone. Never called under [gate].
+   */
+  private fun backgroundGone() {
+    synchronized(followLock) {
+      follower?.job?.cancel()
+      follower = null
+    }
+    val now = System.currentTimeMillis()
+    for (taskId in followedTasks) backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now)
   }
 
   /**
@@ -3201,6 +3222,7 @@ class ThreadSession(
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }
     for (agent in taken) agent.close()
+    if (taken.isNotEmpty()) backgroundGone()
     _reportedModes.value = null
     // The agent's tools go with its session: a call still waiting in them delivers nothing.
     releaseTools(talkTools)

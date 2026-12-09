@@ -259,6 +259,12 @@ interface AgentConnection {
   val ended: java.util.concurrent.CompletableFuture<AgentEnd>? get() = null
 
   /**
+   * The exit of the agent's process, however it ends: it completes with the exit code. Null for a connection that
+   * has no process, and for one that does not tell.
+   */
+  val exited: kotlinx.coroutines.Deferred<Int>? get() = null
+
+  /**
    * Starts the agent's session. With a [resumeSessionId] the agent is asked to pick that earlier session up again;
    * if it cannot, a new session is started instead and [SessionInfo.resumed] is false.
    *

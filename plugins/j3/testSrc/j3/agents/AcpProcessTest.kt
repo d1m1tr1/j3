@@ -603,6 +603,16 @@ class ProcessAgentConnectionTest {
 
 
   @Test
+  fun `the exit of the agent's process is told with its code`() = agentTest { background ->
+    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, _ -> listOf("/bin/sh", "-c", "exit 7") }
+    val exited = connection.exited!!
+    assertEquals(false, exited.isCompleted)
+    runCatching { connection.start(java.nio.file.Path.of("/tmp")) }
+    assertEquals(7, kotlinx.coroutines.withTimeout(10_000) { exited.await() })
+    connection.close()
+  }
+
+  @Test
   fun `an agent process that dies before answering fails the start with its exit code`() = agentTest { background ->
     val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, _ -> listOf("/bin/sh", "-c", "exit 7") }
     val error = runCatching { connection.start(Path.of("/tmp")) }.exceptionOrNull()

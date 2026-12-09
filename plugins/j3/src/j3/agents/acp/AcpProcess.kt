@@ -306,6 +306,9 @@ class ProcessAgentConnection(
   private val command: suspend (cwd: Path, onStatus: (String) -> Unit) -> List<String>,
 ) : AgentConnection {
   private val exit = CompletableDeferred<Int>()
+
+  /** Completes with the exit code when the agent's process ends, by itself or by a stop. */
+  override val exited: kotlinx.coroutines.Deferred<Int> get() = exit
   @Volatile private var lineTooLong = false
 
   private fun exitMessage(code: Int) = if (lineTooLong) AGENT_LINE_TOO_LONG else "Agent process exited (code $code)"
