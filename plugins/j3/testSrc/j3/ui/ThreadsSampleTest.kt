@@ -20,7 +20,7 @@ class ThreadsSampleTest {
     repeat(20) { revision.value += 1; delay(5) }
   }
 
-  /** In the virtual time of [runTest], so the period of the sample and the pace of the burst do not depend on how fast the machine is. */
+  /** Runs in the virtual time of [runTest]. The sample's period and the burst's pace do not depend on the machine's speed. */
   @Test
   fun `twenty chunks in a tenth of a second make a few reads, not twenty, and the last value comes`() = runTest {
     val revision = MutableStateFlow(0L)
