@@ -26,7 +26,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
-private const val COMMAND = "./tests.cmd --module intellij.j3.tests --test 'j3.*'"
+private const val COMMAND = "./gradlew test --tests 'app.*'"
 private const val TASK = "bii5195wh"
 private const val PROJECT = "-private-tmp-j3-spike-work"
 
@@ -215,7 +215,8 @@ class ThreadSessionBackgroundTest {
       session.recordPollMs = 20
       val f = Fixture(store, id, session)
       val turn = launch { session.send("go") }
-      withTimeout(10_000) { while (f.background().isEmpty()) delay(10) }
+      // The first words of the agent are there before the end is written: the notice stands after them.
+      withTimeout(10_000) { while (f.items().none { it is TranscriptItem.AgentMessage }) delay(10) }
       add(record, "$RECORDED_END\n")
       f.awaitState("finished")
       gate.complete(Unit)
@@ -305,7 +306,10 @@ class ThreadSessionBackgroundTest {
       f.session.send("go")
       withTimeout(10_000) { while (f.session.followerJob() == null) delay(10) }
       val item = f.background().single()
+      val job = f.session.followerJob()!!
       f.session.close()
+      withTimeout(10_000) { job.join() }
+      assertTrue(job.isCancelled)
       val gone = f.background().single()
       assertEquals(item.copy(state = "gone", endedAt = gone.endedAt), gone)
       assertTrue(gone.endedAt!! >= item.startedAt)
@@ -380,9 +384,10 @@ class ThreadSessionBackgroundTest {
         // The follower reads each 20 ms. The close comes at a different moment of that time in each round.
         add(record, "$RECORDED_END\n")
         delay((round % 10) * 3L)
+        // The job is taken before the close forgets it. After its end, the follower writes nothing more.
+        val job = f.session.followerJob()
         f.session.close()
-        f.awaitFollowerOver()
-        delay(30)
+        withTimeout(10_000) { job?.join() }
         val item = f.background().single()
         assertTrue(item.state == "finished" || item.state == "gone", "round $round: ${item.state}")
         assertEquals(listOf(item.state), f.notices().map { it.state }, "round $round")
@@ -420,6 +425,46 @@ class ThreadSessionBackgroundTest {
       add(record, "$RECORDED_END\n")
       withTimeout(10_000) { while (f.notices().size < 2) delay(10) }
       assertEquals(listOf("gone", "finished"), f.background().map { it.state })
+    }
+  }
+
+  @Test
+  fun `a start of the follower that is late does not follow for a later session`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      // The first two questions for the config folder wait: they are the starts of the followers of two sessions.
+      val waits = listOf(java.util.concurrent.CountDownLatch(1), java.util.concurrent.CountDownLatch(1))
+      val asked = java.util.concurrent.atomic.AtomicInteger()
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "New thread").id
+      val made = java.util.concurrent.CopyOnWriteArrayList<ScriptedAgent>()
+      val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent { followedTurn() }.also { made += it } }
+      val session = ThreadSession(id, store, agent, background, claudeConfig = {
+        waits.getOrNull(asked.getAndIncrement())?.await()
+        config
+      })
+      session.recordPollMs = 20
+      val f = Fixture(store, id, session, made)
+      try {
+        f.session.send("go")
+        withTimeout(10_000) { while (asked.get() < 1) delay(5) }
+        f.session.close()
+        f.session.send("go")
+        withTimeout(10_000) { while (asked.get() < 2) delay(5) }
+        assertEquals(listOf("gone", "running"), f.background().map { it.state })
+        // The start for the first session goes on now. It must not put its follower in.
+        waits[0].countDown()
+        delay(150)
+        waits[1].countDown()
+        withTimeout(10_000) { while (f.session.followerJob() == null) delay(5) }
+        // The follower in place sees the end of the process of the second agent.
+        made[1].exit.complete(0)
+        withTimeout(10_000) { while (f.notices().size < 2) delay(10) }
+        assertEquals(listOf("gone", "gone"), f.background().map { it.state })
+      }
+      finally {
+        waits.forEach { it.countDown() }
+      }
     }
   }
 }

@@ -1,5 +1,6 @@
 package j3.sessions
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,8 @@ import java.nio.file.Path
  * 2. When [running] gives no task, it ends.
  * 3. It asks [file] for the record, reads what was added, and calls [onEnd] for each end of a task of [running].
  *
- * A record that is not there and a read that fails change nothing: the next round tries again. [sizeAtStart] is the
+ * A record that is not there and a read that fails change nothing: the next round tries again. An [onEnd] that
+ * throws does not end the follower. After [running] gave no task, it is not asked again. [sizeAtStart] is the
  * size of the record when the first task started. [job] ends also when [scope] ends.
  */
 class BackgroundFollower(
@@ -44,8 +46,19 @@ class BackgroundFollower(
       catch (_: IOException) {
         emptyList()
       }
-      // Asked again for each line: a task that one line ended is not ended by a second line.
-      for (line in lines) taskEnd(line, running())?.let(onEnd)
+      for (line in lines) {
+        // Asked again for each line: a task that one line ended is not ended by a second line.
+        val now = running()
+        if (now.isEmpty()) return@launch
+        val end = taskEnd(line, now) ?: continue
+        try {
+          onEnd(end)
+        }
+        catch (e: Exception) {
+          // The caller could not take this end, as when its thread was deleted. The follower goes on for the other tasks.
+          rethrowControlFlowException(e)
+        }
+      }
       delay(pollMs)
     }
   }

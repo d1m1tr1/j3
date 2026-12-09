@@ -157,4 +157,42 @@ class BackgroundFollowerTest {
       assertTrue(name != caller, name)
     }
   }
+
+  @Test
+  fun `an end that the caller cannot take does not stop the follower`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val ends = CopyOnWriteArrayList<TaskEnd>()
+    val follower = BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task, "second") }, exited = null,
+      onEnd = { if (it.taskId == task) throw IllegalStateException("Thread x does not exist.") else ends += it }, onExit = {},
+    )
+    add(file, "$RECORDED_END\n")
+    delay(100)
+    assertTrue(follower.job.isActive)
+    add(file, RECORDED_END.replace(task, "second") + "\n")
+    until("the second end is told") { ends.size == 1 }
+    assertEquals("second", ends.single().taskId)
+    assertTrue(follower.job.isActive)
+  }
+
+  @Test
+  fun `the follower ends at once when no task runs after a line, and asks no more`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val ends = CopyOnWriteArrayList<TaskEnd>()
+    val emptyAnswers = java.util.concurrent.atomic.AtomicInteger()
+    val follower = BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, exited = null,
+      // The one task is over after its end was told.
+      running = { if (ends.isEmpty()) setOf(task) else emptySet<String>().also { emptyAnswers.incrementAndGet() } },
+      onEnd = { ends += it }, onExit = {},
+    )
+    // Two lines in one read.
+    add(file, "$RECORDED_END\n$RECORDED_END\n")
+    withTimeout(5_000) { follower.job.join() }
+    delay(100)
+    assertEquals(1, ends.size)
+    assertEquals(1, emptyAnswers.get())
+  }
 }

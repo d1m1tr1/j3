@@ -209,6 +209,9 @@ class ThreadSession(
   /** The reader of Claude's record for the tasks of [followedTasks]; null when none runs. */
   private var follower: BackgroundFollower? = null
 
+  /** One more each time the followed tasks ended with their session ([backgroundGone]). Guarded by [followLock]. */
+  private var followRound = 0
+
   /** The job of the reader of Claude's record; null when none runs. For tests. */
   internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
 
@@ -3156,13 +3159,15 @@ class ThreadSession(
    * [agent]. All file work is on [Dispatchers.IO].
    */
   private fun followBackground(item: TranscriptItem.Background, agent: AgentConnection) {
+    val round = synchronized(followLock) { followRound }
     scope.launch(Dispatchers.IO) {
       val place = taskPlace(item.outputPath, item.taskId, item.sessionId)
       val record = { place?.let { recordFile(claudeConfig(), it) } }
       // The size now: what the record holds from before the task is not read, but for the look back.
       val size = try { record()?.let { java.nio.file.Files.size(it) } ?: 0L } catch (_: java.io.IOException) { 0L }
       synchronized(followLock) {
-        if (follower != null) return@launch
+        // The session of the task ended while the record was looked for: its follower is not put in for a later session.
+        if (round != followRound || follower?.job?.isActive == true) return@launch
         follower = BackgroundFollower(
           scope, recordPollMs, record, size,
           // In one step with the end of the follower: a task that starts after this finds no follower, and starts one.
@@ -3184,6 +3189,7 @@ class ThreadSession(
     synchronized(followLock) {
       follower?.job?.cancel()
       follower = null
+      followRound++
     }
     val now = System.currentTimeMillis()
     for (taskId in followedTasks) backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now)
