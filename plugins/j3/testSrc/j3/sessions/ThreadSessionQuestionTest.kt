@@ -33,9 +33,6 @@ import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** The time the rounds of the stop-and-answer test may take together, in nanoseconds. */
-private const val ROUNDS_BUDGET_NANOS = 10_000_000_000L
-
 class ThreadSessionQuestionTest {
   private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession) {
     fun thread() = store.get(id)!!
@@ -60,8 +57,7 @@ class ThreadSessionQuestionTest {
 
   private fun fixture(background: CoroutineScope, agent: AgentDefinition = AgentDefinitions.replay): Fixture {
     val store = ThreadStore()
-    // A folder of j3's own: a thread there has no snapshots. A thread in "/tmp" snapshots every file of the machine's /tmp at each turn.
-    val id = store.create(j3.threads.Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).toString(), agent.id, null, "New thread").id
+    val id = store.create("/tmp", agent.id, null, "New thread").id
     return Fixture(store, id, ThreadSession(id, store, agent, background))
   }
 
@@ -940,10 +936,7 @@ class ThreadSessionQuestionTest {
   @Test
   fun `Stop and an answer in the same moment - the answer is wholly before the stop, or refused`() = withTempHome {
     agentTest { background ->
-      // Up to 40 rounds, and no more once the time is used: a round takes as long as the machine is slow, and the test must end before the limit of agentTest.
-      val until = System.nanoTime() + ROUNDS_BUDGET_NANOS
-      var round = 0
-      while (round < 40 && (round < 2 || System.nanoTime() < until)) {
+      repeat(40) { round ->
         for (withPermission in listOf(false, true)) {
           val connection = Ordered(withPermission)
           val f = ordered(background, connection)
@@ -971,7 +964,6 @@ class ThreadSessionQuestionTest {
           if (answer in told) assertTrue(told.indexOf(answer) < told.indexOf("cancel"), "round $round permission=$withPermission: $told")
           assertTrue(told.count { it == answer } <= 1, "round $round: $told")
         }
-        round++
       }
     }
   }
