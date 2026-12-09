@@ -503,6 +503,116 @@ class ThreadStoreTest {
     assertEquals(listOf("a2"), ThreadStore().transcript(id).map { it.key })
   }
 
+  private val running = TranscriptItem.Background("bg-t1-tool-1", "bii5195wh", "t1-tool-1", "npm run build", TRIAL_PATH, startedAt = 5_000, sessionId = "s-1")
+  private val endNotice = TranscriptItem.CommandEnded("bg-end-t1-tool-1", "npm run build", "finished", 0, 41)
+
+  @Test
+  fun `a background command and the notice of its end are kept, in order`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val items = listOf(TranscriptItem.UserMessage("u1", "go"), running, TranscriptItem.AgentMessage("a1", "Started."), endNotice)
+    for (item in items) store.append(id, item)
+    store.flush(id)
+    assertEquals(items, ThreadStore().transcript(id))
+    // An item with each field set comes back equal too.
+    val full = running.copy(key = "bg-t1-tool-2", toolKey = "t1-tool-2", state = "failed", exit = 1, endedAt = 46_000)
+    val bare = TranscriptItem.CommandEnded("bg-end-t1-tool-2", "npm run dev", "gone")
+    store.append(id, full)
+    store.append(id, bare)
+    store.flush(id)
+    assertEquals(items + full + bare, ThreadStore().transcript(id))
+  }
+
+  @Test
+  fun `a background command that is written again with its end keeps its place, and is read once`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "go"))
+    store.append(id, running)
+    store.append(id, TranscriptItem.AgentMessage("a1", "Started."))
+    val finished = running.copy(state = "finished", exit = 0, endedAt = 46_000)
+    store.append(id, finished)
+    store.append(id, endNotice)
+    val expected = listOf(TranscriptItem.UserMessage("u1", "go"), finished, TranscriptItem.AgentMessage("a1", "Started."), endNotice)
+    assertEquals(expected, store.transcript(id))
+    store.flush(id)
+    val read = ThreadStore().transcript(id)
+    assertEquals(expected, read)
+    assertEquals(1, read.count { it is TranscriptItem.Background })
+    // The file is append-only: it has the item twice, and the later line counts.
+    val lines = Files.readAllLines(home.resolve("threads").resolve(id).resolve("transcript.jsonl"))
+    assertEquals(2, lines.count { "\"type\":\"Background\"" in it })
+  }
+
+  @Test
+  fun `a transcript line of an unknown kind stays between a background command and its notice after a rewrite`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    val later = """{"type":"later","key":"k"}"""
+    val json = kotlinx.serialization.json.Json
+    val runningLine = json.encodeToString(TranscriptItem.serializer(), running)
+    val noticeLine = json.encodeToString(TranscriptItem.serializer(), endNotice)
+    Files.writeString(file, """{"type":"UserMessage","key":"u1","text":"a"}""" + "\n" + runningLine + "\n" + later + "\n" + noticeLine + "\n")
+    assertEquals(listOf(TranscriptItem.UserMessage("u1", "a"), running, endNotice), store.transcript(id))
+    // The removal writes the whole file again.
+    store.remove(id, "u1")
+    assertEquals(listOf(runningLine, later, noticeLine), Files.readAllLines(file))
+    assertEquals(listOf(running, endNotice), ThreadStore().transcript(id))
+  }
+
+  @Test
+  fun `a build without the two background kinds keeps their lines in the file`() = withTempHome { home ->
+    // The same rule from the side of the other build: its line of a kind that this build does not know stands for a
+    // background line that an older build does not know.
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    val first = """{"type":"BackgroundOfLater","key":"bg-x","taskId":"t","state":"running"}"""
+    val second = """{"type":"CommandEndedOfLater","key":"bg-end-x","command":"c","state":"gone"}"""
+    Files.writeString(file, first + "\n" + """{"type":"UserMessage","key":"u1","text":"a"}""" + "\n" + second + "\n")
+    store.append(id, TranscriptItem.AgentMessage("a1", "b"))
+    store.remove(id, "u1")
+    assertEquals(listOf(first, second, """{"type":"AgentMessage","key":"a1","text":"b"}"""), Files.readAllLines(file))
+  }
+
+  @Test
+  fun `a transcript from before background work loads with no background item, and its file stays as it is`() = withTempHome { home ->
+    val old = "00000000-0000-4000-8000-0000000000b1"
+    val dir = home.resolve("threads").resolve(old)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$old","title":"Old","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":"406ae945-834c-41fb-8951-8ed0d0d8dd48","createdAt":1,"updatedAt":2}""")
+    val call = kotlinx.serialization.json.Json.encodeToString(TranscriptItem.serializer(),
+      TranscriptItem.ToolCall("t1-tool-1", "Terminal", "execute", j3.agents.ToolStatus.DONE, output = "```console\n$TRIAL_OUTPUT\n```", command = "npm run dev"))
+    val text = """{"type":"UserMessage","key":"u1","text":"go"}""" + "\n" + call + "\n" + """{"type":"AgentMessage","key":"a1","text":"Started."}""" + "\n"
+    val file = dir.resolve("transcript.jsonl")
+    Files.writeString(file, text)
+    val before = Files.readAllBytes(file)
+    val store = ThreadStore()
+    val items = store.transcript(old)
+    assertEquals(listOf("UserMessage", "ToolCall", "AgentMessage"), items.map { it::class.simpleName })
+    assertEquals(emptyList<TranscriptItem>(), items.filter { it is TranscriptItem.Background || it is TranscriptItem.CommandEnded })
+    store.flush(old)
+    store.flushAll()
+    assertTrue(before.contentEquals(Files.readAllBytes(file)))
+  }
+
+  @Test
+  fun `a background line with a state word that this build does not know loads, and reads as gone`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    Files.writeString(file,
+      """{"type":"Background","key":"bg-t1-tool-1","taskId":"bii5195wh","toolKey":"t1-tool-1","command":"npm run dev","outputPath":"$TRIAL_PATH","startedAt":5000,"state":"paused"}""" + "\n" +
+      """{"type":"CommandEnded","key":"bg-end-t1-tool-1","command":"npm run dev","state":"paused"}""" + "\n")
+    val items = store.transcript(id)
+    val item = items.first() as TranscriptItem.Background
+    assertEquals("paused", item.state)
+    assertEquals(BackgroundState.GONE, backgroundState(item.state))
+    assertEquals(BackgroundState.GONE, backgroundState((items.last() as TranscriptItem.CommandEnded).state))
+  }
+
   private fun fileOf(dir: java.nio.file.Path) = parsed(Files.readString(dir.resolve("thread.json"))).jsonObject
 
   private fun parsed(text: String) = kotlinx.serialization.json.Json.parseToJsonElement(text)
