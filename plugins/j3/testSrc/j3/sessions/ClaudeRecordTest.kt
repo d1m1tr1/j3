@@ -219,4 +219,43 @@ class ClaudeRecordTest {
     assertNull(taskEnd("""{"type":"queue-operation","operation":"enqueue","content":"<task-id>$TASK</task-id>"}""", running))
     assertNull(taskEnd("""{"type":7,"operation":"enqueue","content":"<task-notification><task-id>$TASK</task-id></task-notification>"}""", running))
   }
+
+  private fun line(content: String) = kotlinx.serialization.json.buildJsonObject {
+    put("type", kotlinx.serialization.json.JsonPrimitive("queue-operation"))
+    put("operation", kotlinx.serialization.json.JsonPrimitive("enqueue"))
+    put("content", kotlinx.serialization.json.JsonPrimitive(content))
+  }.toString()
+
+  @Test
+  fun `the state and the exit code of another notification are not given to a running task`() {
+    val other = "<task-notification><task-id>zzz</task-id><status>failed</status><summary>x (exit code 9)</summary></task-notification>"
+    val mine = "<task-notification><task-id>$TASK</task-id><status>completed</status><summary>y (exit code 0)</summary></task-notification>"
+    // Only the first notification of a line is read. The task of the trial is the second here.
+    assertNull(taskEnd(line(other + mine), running))
+    assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, 0), taskEnd(line(mine + other), running))
+    // Tags outside the notification are not read.
+    assertNull(taskEnd(line("<task-id>$TASK</task-id><task-notification><status>failed</status></task-notification>"), running))
+    assertEquals(
+      TaskEnd(TASK, BackgroundState.FINISHED, null),
+      taskEnd(line("<status>failed</status><summary>(exit code 9)</summary><task-notification><task-id>$TASK</task-id></task-notification>"), running),
+    )
+    // A notification with no end is none.
+    assertNull(taskEnd(line("<task-notification><task-id>$TASK</task-id><status>failed</status>"), running))
+  }
+
+  @Test
+  fun `a long line of open tags is read in a short time`() {
+    val hostile = line("<task-notification><task-id>$TASK</task-id>" + "<summary>".repeat(100_000) + "</task-notification>")
+    val started = System.nanoTime()
+    assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, null), taskEnd(hostile, running))
+    val ms = (System.nanoTime() - started) / 1_000_000
+    assertTrue(ms < 2_000, "took $ms ms")
+  }
+
+  @Test
+  fun `a line that writes the angle bracket as a JSON escape counts`() {
+    val escaped = endLine().replace("<", "\\u003c")
+    assertFalse("<" in escaped)
+    assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, 0), taskEnd(escaped, running))
+  }
 }
