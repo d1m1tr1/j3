@@ -713,6 +713,8 @@ class ThreadSessionQueueTest {
       val running = f.session.submit("long")!!.message
       f.awaitRunning()
       assertEquals(null, f.session.takeQueued(running.id))
+      // The turn is stopped, not waited for: the slow agent takes 200 steps, and how long that is depends on the machine.
+      f.session.stop()
       f.awaitIdle()
       assertEquals(listOf("long"), f.userMessages())
     }

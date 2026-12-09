@@ -280,8 +280,15 @@ class ChatViewModelTest {
       model.send("long")
       model.await { s -> s.items.any { it is TranscriptItem.AgentMessage } }
       tab.cancel()
+      // The turn writes on with no tab: its text grows by ten chunks. It is stopped then, not waited for to its end,
+      // because how long its 200 steps take depends on the machine.
+      fun written() = store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().sumOf { it.text.length }
+      val atClose = written()
+      withTimeout(20_000) { while (written() < atClose + 10 * 5) delay(50) }
+      assertEquals(ThreadState.WORKING, store.get(id)!!.state)
+      session.stop()
       withTimeout(20_000) { while (store.get(id)!!.state != ThreadState.IDLE) delay(50) }
-      assertEquals(200 * 5, (store.transcript(id).last() as TranscriptItem.AgentMessage).text.length)
+      assertTrue(written() < 200 * 5, "the turn was stopped before its end")
     }
   }
 
@@ -1450,7 +1457,11 @@ class ChatViewModelTest {
       kotlinx.coroutines.withTimeout(10_000) { while (f.comments.list(f.id).isNotEmpty()) kotlinx.coroutines.delay(10) }
       // A message right behind it does not carry them again, and nothing was left in the queue to go out later.
       f.model.steer("and this")
-      val done = f.model.await { s -> !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 3 }
+      // The agent has taken both into the turn. The turn is stopped then, not waited for to its end, because how long
+      // its 200 steps take depends on the machine.
+      f.model.await { s -> s.items.count { it is TranscriptItem.UserMessage } == 3 && s.items.filterIsInstance<TranscriptItem.AgentMessage>().joinToString("") { it.text }.contains("and this") }
+      f.model.stop()
+      val done = f.model.await { s -> !s.running && s.queued.isEmpty() }
       assertEquals(listOf("long", expected, "and this"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
       assertEquals(1, done.items.filterIsInstance<TranscriptItem.AgentMessage>().joinToString("") { it.text }.split("Review comments on your changes").size - 1)
     }
