@@ -1,5 +1,10 @@
 package j3.sessions
 
+import j3.threads.BackgroundState
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
@@ -57,4 +62,37 @@ fun recordFile(config: Path, place: TaskPlace): Path? {
   catch (_: InvalidPathException) {
     null
   }
+}
+
+/** How the background task [taskId] ended, as Claude's record says it. [exit] is null when the record gives no exit code. */
+data class TaskEnd(val taskId: String, val state: BackgroundState, val exit: Int?)
+
+private val TASK_ID_TAG = Regex("<task-id>([^<]*)</task-id>")
+private val STATUS_TAG = Regex("<status>([^<]*)</status>")
+private val SUMMARY_TAG = Regex("<summary>(.*?)</summary>", RegexOption.DOT_MATCHES_ALL)
+private val EXIT_CODE = Regex("\\(exit code (-?\\d{1,10})\\)")
+
+/** The text of the field [name] of a JSON object. Null when the field is not there or is not a text. */
+private fun text(line: JsonObject, name: String): String? = (line[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/**
+ * The end of a task that [line] of Claude's record tells, when the task is one of [running]. The line counts when it
+ * is a JSON object with the type `queue-operation` and the operation `enqueue`, and its content is a task
+ * notification. Null for each other line. The status `completed` and each unknown word give
+ * [BackgroundState.FINISHED].
+ */
+fun taskEnd(line: String, running: Set<String>): TaskEnd? {
+  // Most lines of the record are not notifications: they are not parsed.
+  if (running.isEmpty() || "<task-notification>" !in line) return null
+  val json = try { Json.parseToJsonElement(line) as? JsonObject } catch (_: SerializationException) { null } ?: return null
+  if (text(json, "type") != "queue-operation" || text(json, "operation") != "enqueue") return null
+  val content = text(json, "content")?.takeIf { "<task-notification>" in it } ?: return null
+  val taskId = TASK_ID_TAG.find(content)?.groupValues?.get(1)?.trim()?.takeIf { it in running } ?: return null
+  val state = when (STATUS_TAG.find(content)?.groupValues?.get(1)?.trim()) {
+    "failed" -> BackgroundState.FAILED
+    "killed", "stopped" -> BackgroundState.STOPPED
+    else -> BackgroundState.FINISHED
+  }
+  val exit = SUMMARY_TAG.find(content)?.groupValues?.get(1)?.let { EXIT_CODE.find(it) }?.groupValues?.get(1)?.toIntOrNull()
+  return TaskEnd(taskId, state, exit)
 }

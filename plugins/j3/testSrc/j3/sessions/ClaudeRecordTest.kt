@@ -1,5 +1,6 @@
 package j3.sessions
 
+import j3.threads.BackgroundState
 import j3.threads.TRIAL_PATH
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -13,6 +14,10 @@ import java.nio.file.Path
 private const val SESSION = "406ae945-834c-41fb-8951-8ed0d0d8dd48"
 private const val PROJECT = "-private-tmp-j3-spike-work"
 private const val TASK = "bii5195wh"
+
+/** The line of Claude's record that the spec quotes: the end of the task of the trial of 2026-12-10. */
+internal const val RECORDED_END =
+  """{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-09T22:10:53.626Z","sessionId":"406ae945-…","content":"<task-notification>\n<task-id>bii5195wh</task-id>\n<tool-use-id>toolu_01Hs…</tool-use-id>\n<output-file>…/tasks/bii5195wh.output</output-file>\n<status>completed</status>\n<summary>Background command \"Wait 25 seconds, then print a marker\" completed (exit code 0)</summary>\n</task-notification>"}"""
 
 class ClaudeRecordTest {
   @TempDir lateinit var temp: Path
@@ -118,5 +123,54 @@ class ClaudeRecordTest {
     Files.writeString(beside.resolve("x.jsonl"), "{}\n")
     Files.createSymbolicLink(config.resolve("projects").resolve("beside"), beside)
     assertNull(recordFile(config, TaskPlace("beside", "x", TASK)))
+  }
+
+  /** A line of Claude's record that says how a task ended, in the shape of [RECORDED_END]. */
+  private fun endLine(task: String = TASK, status: String = "completed", summary: String = "Background command \"x\" completed (exit code 0)") =
+    """{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-09T22:10:53.626Z","sessionId":"s","content":"<task-notification>\n<task-id>$task</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/p/s/tasks/$task.output</output-file>\n<status>$status</status>\n<summary>${summary.replace("\"", "\\\"")}</summary>\n</task-notification>"}"""
+
+  private val running = setOf(TASK)
+
+  @Test
+  fun `the recorded line says that the task finished with exit code 0`() {
+    assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, 0), taskEnd(RECORDED_END, running))
+    assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, 0), taskEnd(endLine(), running))
+  }
+
+  @Test
+  fun `the status word gives the state`() {
+    assertEquals(TaskEnd(TASK, BackgroundState.FAILED, 1), taskEnd(endLine(status = "failed", summary = "Background command \"x\" failed (exit code 1)"), running))
+    assertEquals(TaskEnd(TASK, BackgroundState.STOPPED, null), taskEnd(endLine(status = "killed", summary = "Background command \"x\" was killed"), running))
+    assertEquals(BackgroundState.STOPPED, taskEnd(endLine(status = "stopped"), running)?.state)
+    assertEquals(BackgroundState.FINISHED, taskEnd(endLine(status = "paused"), running)?.state)
+    // A line with no status word says only that the task ended.
+    assertEquals(BackgroundState.FINISHED, taskEnd(endLine().replace(Regex("<status>.*?</status>"), ""), running)?.state)
+  }
+
+  @Test
+  fun `the exit code is the number in the summary, when there is one`() {
+    assertNull(taskEnd(endLine(summary = "Background command \"x\" completed"), running)!!.exit)
+    assertEquals(137, taskEnd(endLine(status = "failed", summary = "Background command \"x\" failed (exit code 137)"), running)!!.exit)
+    assertNull(taskEnd(endLine(summary = "done (exit code 99999999999)"), running)!!.exit)
+    // A number outside the summary is not the exit code.
+    assertNull(taskEnd(endLine(summary = "done").replace("</summary>", "</summary>(exit code 3)"), running)!!.exit)
+  }
+
+  @Test
+  fun `a line that is not the end of a running task gives nothing`() {
+    assertNull(taskEnd(endLine(task = "zzz"), running))
+    assertNull(taskEnd(endLine(), emptySet()))
+    assertNull(taskEnd("not json", running))
+    assertNull(taskEnd("", running))
+    assertNull(taskEnd("[]", running))
+    assertNull(taskEnd("\"<task-notification><task-id>$TASK</task-id>\"", running))
+    assertNull(taskEnd(endLine().replace("\"type\":\"queue-operation\"", "\"type\":\"user\""), running))
+    assertNull(taskEnd(endLine().replace("\"operation\":\"enqueue\"", "\"operation\":\"dequeue\""), running))
+    assertNull(taskEnd("""{"type":"queue-operation","operation":"enqueue","content":["<task-notification><task-id>$TASK</task-id></task-notification>"]}""", running))
+    assertNull(taskEnd("""{"type":"queue-operation","operation":"enqueue","content":7}""", running))
+    assertNull(taskEnd("""{"type":"queue-operation","operation":"enqueue"}""", running))
+    // The id is there, but not in a notification.
+    assertNull(taskEnd("""{"type":"queue-operation","operation":"enqueue","content":"<task-id>$TASK</task-id>"}""", running))
+    assertNull(taskEnd("""{"type":7,"operation":"enqueue","content":"<task-notification><task-id>$TASK</task-id></task-notification>"}""", running))
   }
 }
