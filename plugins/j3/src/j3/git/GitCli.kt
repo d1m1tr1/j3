@@ -710,10 +710,12 @@ internal fun runProcess(
 }
 
 /**
- * Reads [stream] of [process] without a read that waits: a read that waits on a pipe cannot be ended on Linux when
- * something that the command started holds the pipe open, and its thread would stay. Only what [java.io.InputStream.available]
- * says is there is read, up to [room] bytes, and [take] is told how many bytes are in [chunk]. It returns false to stop. At no room, [take] gets 0 and the reading ends.
- * The reading ends when [gaveUp] is set, or when the command has ended and nothing more is there.
+ * Reads [stream] of [process] without a read that waits. On Linux a read that waits on a pipe cannot be ended when
+ * something that the command started holds the pipe open, and its thread would stay.
+ *
+ * Only what [java.io.InputStream.available] says is there is read, up to [room] bytes. [take] is told how many bytes
+ * are in [chunk], and returns false to stop. At no room, [take] gets 0 and the reading ends. The reading also ends when
+ * [gaveUp] is set, or when the command has ended and nothing more is there.
  */
 private fun pollPipe(process: Process, stream: java.io.InputStream, gaveUp: java.util.concurrent.atomic.AtomicBoolean, chunk: ByteArray, room: () -> Int, take: (Int) -> Boolean) {
   var pause = 1L

@@ -263,18 +263,19 @@ class GitCliTest {
     }
   }
 
+  private data class Case(val template: String, val limit: Long, val interruptAfter: Long, val mustInterrupt: Boolean)
+
   @Test
   fun `a caller interrupted at any wait for the readers leaves no reader thread`() {
     val dir = Files.createTempDirectory("j3-git")
     val cases = listOf(
-      // The command runs, and a process of its own session holds its pipes: the wait for the command.
-      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started; sleep 30", 30L, 700L),
-      // The command ended at once: the run may be over before the interruption comes. No read waits for the holder.
-      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started", 30L, 700L),
-      // The command ended and its output is read: the wait for the error reader.
-      Triple("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER >/dev/null &)", 30L, 700L),
+      // The command runs when the interruption comes, and a process of its own session holds its pipes: the caller must be told.
+      Case("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started; sleep 30", 30L, 700L, mustInterrupt = true),
+      // The command ends at once, and the run may be over before the interruption comes. No read waits for the holder.
+      Case("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER &); echo started", 30L, 700L, mustInterrupt = false),
+      Case("(perl -MPOSIX -e 'POSIX::setsid(); sleep 40' MARKER >/dev/null &)", 30L, 700L, mustInterrupt = false),
     )
-    for ((template, limit, interruptAfter) in cases) {
+    for ((template, limit, interruptAfter, mustInterrupt) in cases) {
       val marker = "j3-d9-${System.nanoTime()}"
       var failure: Throwable? = null
       val caller = Thread {
@@ -291,8 +292,9 @@ class GitCliTest {
         caller.interrupt()
         caller.join(10_000)
         assertFalse(caller.isAlive, template)
-        // Where the run ended before the interruption, it ended without a failure.
-        assertTrue(failure == null || failure is InterruptedException, "$template: $failure")
+        // Only a command that ends by itself may finish before the interruption.
+        if (mustInterrupt) assertTrue(failure is InterruptedException, "$template: $failure")
+        else assertTrue(failure == null || failure is InterruptedException, "$template: $failure")
         val until = System.currentTimeMillis() + 3_000
         fun readers() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name in setOf("j3-git-errors", "j3-git-output") }
         while (readers().isNotEmpty() && System.currentTimeMillis() < until) Thread.sleep(50)
