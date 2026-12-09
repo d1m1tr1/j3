@@ -253,6 +253,7 @@ internal object ReplayScenarios {
 
     - New column in migration `0042`
     - A check in `ShareLink.resolve`, see https://example.com/docs
+    - The reason is in `docs/links/expiry.md`, the check at `src/ShareLink.kt:12`
 
     | Case | Result |
     |---|---|

@@ -180,6 +180,28 @@ class MarkdownGfmTest {
   }
 
   @Test
+  fun `a code span that names a file is a link to that file, at its line`() {
+    assertEquals("docs/plans/work.md", codeFileLink("docs/plans/work.md"))
+    assertEquals("src/j3/ui/ChatView.kt#L221", codeFileLink("src/j3/ui/ChatView.kt:221"))
+    assertEquals("src/A.kt#L12", codeFileLink("src/A.kt:12:5"))
+    assertEquals("src/A.kt", codeFileLink("./src/A.kt"))
+    assertEquals("/w/src/A.kt", codeFileLink("/w/src/A.kt"))
+    assertEquals("docs/a%20b.md", codeFileLink("docs/a b.md"))
+    // No folder, no ending, a branch, a command, an address, a pattern: not a file to open.
+    for (not in listOf("ChatView.kt", "j3/main", "docs/plans", "./tests.cmd --module x", "git add a/b.kt", "https://a.b/c.md", "a/*.kt", "1/2.5", "~/x/a.md", "a/b.md:", "", "a//b.md".repeat(80))) {
+      assertNull(codeFileLink(not), not)
+    }
+    val link = all(inlines("Plan: `docs/plans/work.md`, see `ChatView.kt` and `src/A.kt:12`.")).filterIsInstance<InlineMarkdown.Link>()
+    assertEquals(listOf("docs/plans/work.md", "src/A.kt#L12"), link.map { it.destination })
+    // The link holds the code span: it keeps its look and its words.
+    assertEquals(listOf("docs/plans/work.md", "src/A.kt:12"), link.map { (it.inlineContent.single() as InlineMarkdown.Code).content })
+    assertEquals(FileTarget("docs/plans/work.md", null), fileTarget(link[0].destination, Path.of("/w")))
+    assertEquals(FileTarget("src/A.kt", 12), fileTarget(link[1].destination, Path.of("/w")))
+    // A code span inside a link keeps the link it has.
+    assertEquals(listOf("https://a.b"), all(inlines("[`src/A.kt`](https://a.b)")).filterIsInstance<InlineMarkdown.Link>().map { it.destination })
+  }
+
+  @Test
   fun `a heading's link is the address GitHub gives it`() {
     assertEquals("keep-the-file-name-of-a-pasted-image", headingSlug("Keep the file name of a pasted image"))
     assertEquals("whats-new-in-v2", headingSlug("What's new in v2?"))

@@ -99,6 +99,14 @@ internal val FULL_LEADING = androidx.compose.ui.text.style.LineHeightStyle(
   androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
 )
 
+/** [styling] with the inline code in the colour of a link. */
+@OptIn(ExperimentalJewelApi::class)
+internal fun codeInLink(styling: org.jetbrains.jewel.markdown.rendering.InlinesStyling): org.jetbrains.jewel.markdown.rendering.InlinesStyling =
+  org.jetbrains.jewel.markdown.rendering.InlinesStyling(
+    styling.textStyle, styling.inlineCode.copy(color = styling.link.color), styling.link, styling.linkDisabled, styling.linkFocused, styling.linkHovered,
+    styling.linkPressed, styling.linkVisited, styling.emphasis, styling.strongEmphasis, styling.inlineHtml,
+  )
+
 /** [styling] with the half-leading kept: see [FULL_LEADING]. */
 @OptIn(ExperimentalJewelApi::class)
 private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling.Paragraph {
@@ -422,6 +430,8 @@ private object SpanRenderer : MarkdownDelimitedInlineRendererExtension {
   ): AnnotatedString {
     val span = node as HtmlSpan
     val inner = inlineRenderer.renderAsAnnotatedString(span.inlineContent, inlinesStyling, enabled, onUrlClicked)
+    // A file's name in a code span that opens the file: the span in the colour of a link, on its ground.
+    if (span.kind == SpanKind.FILE) return inlineRenderer.renderAsAnnotatedString(span.inlineContent, codeInLink(inlinesStyling), enabled, onUrlClicked)
     return buildAnnotatedString {
       when (span.kind) {
         SpanKind.SUB -> withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = 0.75.em)) { append(inner) }

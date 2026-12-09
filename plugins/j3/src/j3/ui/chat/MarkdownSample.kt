@@ -6,7 +6,7 @@ package j3.ui.chat
  */
 const val MARKDOWN_SAMPLE: String = """# Keep the file name of a pasted image
 
-The composer dropped the name when the clipboard held both a file and a bitmap. See [issue #41](https://example.com/issues/41) and the note[^1]. Plain links autolink: https://example.com/paste. `Paste()` is **bold**, *italic*, ~~struck~~. Open [Composer.kt](src/Composer.kt#L12).
+The composer dropped the name when the clipboard held both a file and a bitmap. See [issue #41](https://example.com/issues/41) and the note[^1]. Plain links autolink: https://example.com/paste. The fix is in `src/paste/Names.kt:12`. `Paste()` is **bold**, *italic*, ~~struck~~. Open [Composer.kt](src/Composer.kt#L12).
 
 ## What changed
 

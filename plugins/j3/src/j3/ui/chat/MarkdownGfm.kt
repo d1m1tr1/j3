@@ -104,9 +104,12 @@ const val HTML_TABLE_CELLS_MAX = 10_000
 const val HTML_DEPTH_MAX = 16
 
 /** The inline tags that are kept, and the mention of a footnote, which is drawn as a raised number. */
-enum class SpanKind { SUB, SUP, KBD, NOTE }
+enum class SpanKind { SUB, SUP, KBD, NOTE, FILE }
 
-/** A stretch of a line inside a kept inline tag, or the number of a footnote's mention ([SpanKind.NOTE]). */
+/**
+ * A stretch of a line inside a kept inline tag, the number of a footnote's mention ([SpanKind.NOTE]), or a code
+ * span that names a file, with the link to the file around it ([SpanKind.FILE]).
+ */
 @OptIn(ExperimentalJewelApi::class)
 data class HtmlSpan(val kind: SpanKind, override val inlineContent: List<InlineMarkdown>) : InlineMarkdown.CustomDelimitedNode {
   override val openingDelimiter: String get() = ""
@@ -165,6 +168,49 @@ fun fileTarget(url: String, folder: Path, base: Path = folder): FileTarget? {
   val top = folder.normalize()
   if (!path.startsWith(top) || path == top) return null
   return FileTarget(top.relativize(path).joinToString("/"), line)
+}
+
+private const val CODE_LINK_MAX = 300
+private val CODE_LINK_LINE = Regex(":(\\d{1,7})(?::\\d{1,7})?$")
+private val CODE_LINK_NAME = Regex(".+\\.[A-Za-z][A-Za-z0-9]{0,9}$")
+
+/**
+ * The address of the file that the words of a code span name, as [fileTarget] reads it; null when they name none.
+ * A file here is a path with a folder and a name that has an ending: `docs/plans/work.md`, `src/A.kt:12`. A line
+ * after the name is the line to open at. A name alone, a folder, a branch, a command, a pattern and a web address
+ * are no file. The disk is not asked: the tab that opens the file asks.
+ */
+fun codeFileLink(code: String): String? {
+  val words = code.trim().removePrefix("./")
+  if (words.isEmpty() || words.length > CODE_LINK_MAX || words.startsWith("~") || words.startsWith("-")) return null
+  if ("//" in words || words.any { it in "*?<>|\"'`$\\\n\t" }) return null
+  val line = CODE_LINK_LINE.find(words)
+  val path = if (line == null) words else words.substring(0, line.range.first)
+  val slash = path.indexOf('/')
+  // A space before the first folder is a command with a path after it.
+  if (slash < 0 || ' ' in path.substring(0, slash) || ':' in path) return null
+  if (!CODE_LINK_NAME.matches(path.substringAfterLast('/'))) return null
+  val address = path.replace("%", "%25").replace(" ", "%20").replace("#", "%23")
+  return if (line == null) address else "$address#L${line.groupValues[1]}"
+}
+
+/** A code span that names a file ([codeFileLink]) and stands in no link becomes a link to that file, with the span in it. */
+private fun codeLinks(root: Node) {
+  // A list, not a call for each level: see [codes].
+  val pending = ArrayList<Node>().apply { add(root) }
+  while (pending.isNotEmpty()) {
+    for (child in children(pending.removeAt(pending.size - 1))) {
+      if (child is Link) continue
+      if (child is Code) {
+        val address = codeFileLink(child.literal.orEmpty()) ?: continue
+        // The span is what draws it in the colour of a link: the platform draws a code span in a link as any code.
+        val span = SpanNode(SpanKind.FILE)
+        child.insertBefore(span)
+        span.appendChild(Link(address, null).apply { appendChild(child) })
+      }
+      else if (child.firstChild != null) pending += child
+    }
+  }
 }
 
 /** The folder a page of the Markdown file [file] stands in: the project of [projects] it is in, else its own folder. */
@@ -332,6 +378,7 @@ private fun gfmPostProcess(document: Node) {
   footnotes(document)
   emoji(document)
   links(document)
+  codeLinks(document)
 }
 
 // --- HTML ---------------------------------------------------------------------------------------------------------
