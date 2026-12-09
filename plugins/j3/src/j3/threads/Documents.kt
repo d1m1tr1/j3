@@ -74,6 +74,16 @@ private val insideByDisk = object : LinkedHashMap<Pair<String, String>, Boolean>
   override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, Boolean>): Boolean = size > INSIDE_KEPT
 }
 
+/** [path] from the top of [workDir], by the real names of the two; null when it is not below, or is the folder. */
+private fun realBelow(path: String, workDir: String): String? = try {
+  val top = realName(java.nio.file.Path.of(workDir).normalize())
+  val real = realName(java.nio.file.Path.of(path).normalize())
+  if (real != top && real.startsWith(top)) top.relativize(real).joinToString("/") else null
+}
+catch (_: java.nio.file.InvalidPathException) {
+  null
+}
+
 /** The real name of [path]: of its longest part that is on the disk, with the rest of the names after it. */
 private fun realName(path: java.nio.file.Path): java.nio.file.Path {
   var there: java.nio.file.Path? = path
@@ -165,7 +175,8 @@ fun cardFolders(documents: List<TurnDocument>, workDir: String?): String {
 
 /**
  * The [documents] as paths from the top of the thread's folder [workDir], as git names a changed file: for the
- * filter of Changes. A path that is not below the folder, by its text, is left out. Text only: the disk is not asked.
+ * filter of Changes. A path that is not below the folder is left out. The disk is asked only for an absolute path
+ * that is not below the folder by its text ([insideFolder]).
  */
 fun documentPaths(documents: List<TurnDocument>, workDir: String): Set<String> {
   val top = workDir.trimEnd('/')
@@ -173,6 +184,11 @@ fun documentPaths(documents: List<TurnDocument>, workDir: String): Set<String> {
   for (document in documents) {
     val path = document.path
     if (path.isEmpty() || path.length > PATH_MAX) continue
+    // Named by the other name of a folder that is reached through a link: the real names say where it is.
+    if (path.startsWith("/") && !path.startsWith("$top/") && insideFolder(path, workDir)) {
+      realBelow(path, workDir)?.let { out += it }
+      continue
+    }
     // The whole path first, with its `.` and `..` taken out: only then it is asked whether it is below the folder.
     val names = ArrayList<String>()
     var above = false

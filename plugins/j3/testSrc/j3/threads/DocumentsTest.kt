@@ -61,6 +61,9 @@ class DocumentsTest {
       assertEquals(true, insideFolder("docs/a.md", link.toString()))
       assertEquals(false, insideFolder(real.resolve("other/a.md").toString(), link.toString()))
       assertEquals(false, insideFolder(real.resolve("w-other/a.md").toString(), link.toString()))
+      // The filter of Changes names such a file from the top of the folder too.
+      val named = listOf(TurnDocument(folder.resolve("docs/a.md").toString(), "A", 1), TurnDocument(real.resolve("other/b.md").toString(), "B", 1))
+      assertEquals(setOf("docs/a.md"), documentPaths(named, link.toString()))
     }
     finally {
       real.toFile().deleteRecursively()
