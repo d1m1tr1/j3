@@ -129,8 +129,21 @@ jobs:
           security import "$P12" -k "$KEYCHAIN" -P "$p12_password" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          identity="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | grep "($team_id)" | head -1 | awk '{print $2}')"
-          test -n "$identity"
+          # An identity is valid only with Apple's Developer ID intermediate certificate, and the runner may not have it.
+          for ca in DeveloperIDCA DeveloperIDG2CA; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$ca.cer" "https://www.apple.com/certificateauthority/$ca.cer"
+            security import "$RUNNER_TEMP/$ca.cer" -k "$KEYCHAIN" > /dev/null 2>&1 || true
+          done
+          # Counts only, so a failure says which condition did not hold. No name or number of the certificate is printed.
+          all="$(security find-identity -p codesigning "$KEYCHAIN" || true)"
+          valid="$(security find-identity -v -p codesigning "$KEYCHAIN" || true)"
+          count() { printf '%s\n' "$1" | grep -c "$2" || true; }
+          echo "identities: $(count "$all" '^ *[0-9]*) ') found, $(count "$valid" '^ *[0-9]*) ') valid"
+          echo "valid Developer ID Application: $(count "$valid" 'Developer ID Application'), of this team: $(printf '%s\n' "$valid" | grep 'Developer ID Application' | grep -c "($team_id)" || true)"
+          echo "other kinds found: $(printf '%s\n' "$all" | grep -oE '"(Apple Development|Apple Distribution|Mac Developer|3rd Party Mac Developer Application|Developer ID Installer)' | tr -d '"' | sort -u | tr '\n' ',')"
+          printf '%s\n' "$all" | grep -oE 'CSSMERR_[A-Z_]+' | sort -u || true
+          identity="$(printf '%s\n' "$valid" | grep "Developer ID Application" | grep "($team_id)" | head -1 | awk '{print $2}' || true)"
+          if [ -z "$identity" ]; then echo "No valid Developer ID Application identity of the team is in the certificate file."; exit 1; fi
           echo "::add-mask::$identity"
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
       - name: Build j3-aarch64.dmg
