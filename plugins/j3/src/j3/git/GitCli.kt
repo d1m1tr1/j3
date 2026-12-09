@@ -563,8 +563,7 @@ internal fun runProcess(
   /** An output over [maxOutputBytes] is cut there, at the end of a whole character, and the command is stopped: the run is [GitRun.cut], not failed. */
   cutAtLimit: Boolean = false,
 ): GitRun {
-  var wake: PipeWake? = null
-  try {
+  run {
     val limited = alone && ALONE_HERE
     val started = if (alone) aloneCommand(folder, command) ?: return GitRun(false, ByteArray(0), NOT_ALONE) else command
     val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + started).directory(Path.of(dir).toFile())
@@ -582,10 +581,6 @@ internal fun runProcess(
     }
     // Asked now: a process that has ended does not say when it began.
     val family = Family(process, grouped, process.info().startInstant().orElse(null))
-    val pipeWake = PipeWake(process).also { wake = it }
-    // Whether the thread that reads the output (0) or the errors (1) is in its read, and whether the run gave up on them.
-    val inRead = java.util.concurrent.atomic.AtomicIntegerArray(2)
-    val gaveUp = java.util.concurrent.atomic.AtomicBoolean()
     // What the command started is asked for while it runs: once it has ended, nothing says whose a process is.
     fun waitAndLook(): Boolean {
       val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
@@ -619,9 +614,6 @@ internal fun runProcess(
       try {
         val chunk = ByteArray(64 * 1024)
         while (true) {
-          // Set before the check: the run that gives up either is seen here or sees the read.
-          inRead.set(0, 1)
-          if (gaveUp.get()) break
           // A cut is made at the cap itself: no read asks for more than the room left, and none waits at the cap.
           val room = maxOutputBytes - kept.size()
           if (cutAtLimit && room <= 0) {
@@ -630,8 +622,7 @@ internal fun runProcess(
             break
           }
           val read = process.inputStream.read(chunk, 0, if (cutAtLimit) minOf(chunk.size, room) else chunk.size)
-          inRead.set(0, 0)
-          if (read < 0 || gaveUp.get()) break
+          if (read < 0) break
           if (kept.size() + read > maxOutputBytes) {
             overflow.set(true)
             for (handle in family.members()) handle.destroyForcibly()
@@ -652,11 +643,8 @@ internal fun runProcess(
       try {
         val chunk = ByteArray(8 * 1024)
         while (true) {
-          inRead.set(1, 1)
-          if (gaveUp.get()) break
           val read = process.errorStream.read(chunk)
-          inRead.set(1, 0)
-          if (read < 0 || gaveUp.get()) break
+          if (read < 0) break
           val room = MAX_ERROR_BYTES - keptErrors.size()
           if (room > 0) keptErrors.write(chunk, 0, minOf(read, room))
           onErrors?.let { told -> try { told(chunk, read) } catch (_: Exception) {} }
@@ -680,9 +668,6 @@ internal fun runProcess(
     }
     /** Closes both streams of the command, so that a reader that something else holds open ends and does not stay as a thread. */
     fun closePipes() {
-      // The reads of a pipe that is held open do not end by a close on Linux: they are woken first.
-      gaveUp.set(true)
-      pipeWake.wake { inRead.get(it) == 1 }
       try { process.inputStream.close() } catch (_: IOException) {}
       try { process.errorStream.close() } catch (_: IOException) {}
     }
@@ -733,9 +718,6 @@ internal fun runProcess(
       closePipes()
       throw e
     }
-  }
-  finally {
-    wake?.release()
   }
 }
 
