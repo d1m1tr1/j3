@@ -412,4 +412,67 @@ class ChatBlocksTest {
   fun `with no folder known every edited file counts`() {
     assertEquals(1, turnFiles(finished(edit("n", "/home/.j3/threads/t/notes.md", "1\n", "2\n")))?.files)
   }
+
+  private fun background(id: String, state: String = "running") =
+    TranscriptItem.Background("bg-t1-tool-$id", "task-$id", "t1-tool-$id", "npm run dev", "/tmp/p/s/tasks/task-$id.output", startedAt = 5_000, state = state, sessionId = "s")
+  private fun ended(id: String) = TranscriptItem.CommandEnded("bg-end-t1-tool-$id", "npm run dev", "finished", 0, 41)
+
+  @Test
+  fun `a background command makes no block, and does not change the activity of its turn`() {
+    val plain = listOf(user(1), tool("1"), tool("2"), message("t1-m1"))
+    val with = listOf(user(1), tool("1"), background("1"), tool("2"), message("t1-m1"))
+    assertEquals(chatBlocks(plain, turnRunning = false), chatBlocks(with, turnRunning = false))
+    assertEquals(chatBlocks(plain, turnRunning = true), chatBlocks(with, turnRunning = true))
+    // Also as the last item, and between the last step and the words of the agent.
+    assertEquals(chatBlocks(plain, turnRunning = false), chatBlocks(plain + background("1"), turnRunning = false))
+    val last = listOf(user(1), tool("1"), tool("2"), background("2"), message("t1-m1"))
+    assertEquals(chatBlocks(plain, turnRunning = false), chatBlocks(last, turnRunning = false))
+    assertEquals(listOf("UserMessage"), kinds(chatBlocks(listOf(user(1), background("1")), turnRunning = false)))
+  }
+
+  @Test
+  fun `the notice of an end between two steps of a running turn does not split the work, and stands after it`() {
+    val blocks = chatBlocks(listOf(user(1), tool("1"), ended("0"), tool("2")), turnRunning = true)
+    assertEquals(listOf("UserMessage", "Activity(2)", "CommandEnded"), kinds(blocks))
+    assertTrue(activities(blocks).single().running)
+    // The words of the agent between the steps stay in the work.
+    val words = chatBlocks(listOf(user(1), tool("1"), message("t1-m1"), ended("0"), message("t1-m2"), tool("2"), message("t1-m3")), turnRunning = true)
+    assertEquals(listOf("UserMessage", "Activity(4)", "CommandEnded", "AgentMessage"), kinds(words))
+    assertTrue(activities(words).single().running)
+  }
+
+  @Test
+  fun `the notice of an end after a finished turn stands after the blocks of that turn and before the next message`() {
+    val blocks = chatBlocks(listOf(user(1), tool("1"), message("t1-m1"), ended("1"), user(2), message("t2-m1")), turnRunning = false)
+    assertEquals(listOf("UserMessage", "Activity(1)", "AgentMessage", "CommandEnded", "UserMessage", "AgentMessage"), kinds(blocks))
+    assertEquals(listOf("UserMessage", "AgentMessage", "CommandEnded"), kinds(chatBlocks(listOf(user(1), message("t1-m1"), ended("1")), turnRunning = false)))
+  }
+
+  @Test
+  fun `the notice of an end stands before the words of the agent that follow it`() {
+    // No step follows the notice: the words after it are no part of the work.
+    val blocks = chatBlocks(listOf(user(1), tool("1"), message("t1-m1"), ended("1"), message("t1-m2")), turnRunning = true)
+    assertEquals(listOf("UserMessage", "Activity(1)", "AgentMessage", "CommandEnded", "AgentMessage"), kinds(blocks))
+    assertEquals(listOf("t1-m1", "bg-end-t1-tool-1", "t1-m2"), blocks.drop(2).map { (it as ChatBlock.Single).item.key })
+    assertTrue(activities(blocks).single().running)
+    // With no work in the turn, the notice stands where it is.
+    val bare = chatBlocks(listOf(user(1), message("t1-m1"), ended("1"), message("t1-m2")), turnRunning = false)
+    assertEquals(listOf("t1-u", "t1-m1", "bg-end-t1-tool-1", "t1-m2"), bare.map { (it as ChatBlock.Single).item.key })
+  }
+
+  @Test
+  fun `the rows of the background commands are all those of the transcript, and only a followed running one is shown as running`() {
+    val items = listOf(user(1), tool("1"), background("1"), background("2"), background("3", state = "finished"), background("4", state = "paused"))
+    val rows = backgroundRows(items)
+    assertEquals(listOf("task-1", "task-2", "task-3", "task-4"), rows.map { it.taskId })
+    assertEquals(
+      BackgroundRow("task-1", "npm run dev", 5_000, j3.threads.BackgroundState.RUNNING, null, null, "/tmp/p/s/tasks/task-1.output", "s"),
+      rows.first(),
+    )
+    assertEquals(j3.threads.BackgroundState.GONE, rows.last().state)
+    // A running row that the live session does not follow is not running for the line. An ended row is not either.
+    assertEquals(listOf("task-2"), backgroundRunning(rows, setOf("task-2", "task-3", "task-4")).map { it.taskId })
+    assertEquals(listOf("task-1", "task-2"), backgroundRunning(rows, setOf("task-1", "task-2")).map { it.taskId })
+    assertEquals(emptyList<BackgroundRow>(), backgroundRunning(rows, emptySet()))
+  }
 }

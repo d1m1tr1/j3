@@ -48,7 +48,10 @@ fun turnSnapshot(items: List<TranscriptItem>, turnRuns: Boolean): TurnSnapshot {
   if (at < 0) return TurnSnapshot.None
   (shown[at] as TranscriptItem.UserMessage).checkpoint?.let { return TurnSnapshot.Taken(it) }
   // What j3 itself writes before the agent starts: notices about the worktree, and the question about the setup scripts.
-  val agentSilent = shown.subList(at + 1, shown.size).all { it is TranscriptItem.Notice || (it is TranscriptItem.Permission && it.key.startsWith("setup-")) }
+  // The lines of a background command are j3's own also: a command of an earlier turn can end at any moment.
+  val agentSilent = shown.subList(at + 1, shown.size).all {
+    it is TranscriptItem.Notice || (it is TranscriptItem.Permission && it.key.startsWith("setup-")) || it is TranscriptItem.Background || it is TranscriptItem.CommandEnded
+  }
   // Only a thread that had a snapshot before can get one now: a folder that is no repository never has one.
   val hadOne = shown.subList(0, at).any { it is TranscriptItem.UserMessage && it.checkpoint != null }
   return if (turnRuns && agentSilent && hadOne) TurnSnapshot.Pending else TurnSnapshot.None

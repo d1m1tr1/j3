@@ -165,6 +165,10 @@ data class ChatState(
   /** For a review thread of a pull request: which one, and the reviewer's last answer, which `Post comment` shows before it posts it. */
   val reviewOfPull: j3.pulls.PullReview? = null,
   val lastAnswer: String? = null,
+  /** The background commands of the whole thread, also those that a cut hides, in order. */
+  val background: List<BackgroundRow> = emptyList(),
+  /** The ids of the background tasks that the live session follows. Only these are shown as running: see [backgroundRunning]. */
+  val followed: Set<String> = emptySet(),
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -1886,6 +1890,9 @@ class ChatViewModel(
                  else if (thread.continues != null) store.get(thread.continues)
                  else continueCandidate(look.threads, thread, ::hasBegun, scratch = facts.scratch)
     return ChatState(
+      // Of the whole transcript: a command that a cut hides still runs.
+      background = backgroundRows(all),
+      followed = session.followedTasks,
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
       reviewOfPull = thread?.reviewOfPull,

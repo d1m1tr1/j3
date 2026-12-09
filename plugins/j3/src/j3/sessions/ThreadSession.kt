@@ -1129,8 +1129,9 @@ class ThreadSession(
             if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
               backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
                 val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
-                store.append(threadId, background)
+                // Followed before the item is there: a reader of the item finds its task followed.
                 followedTasks = followedTasks + start.taskId
+                store.append(threadId, background)
                 followBackground(background, connection)
               }
             }

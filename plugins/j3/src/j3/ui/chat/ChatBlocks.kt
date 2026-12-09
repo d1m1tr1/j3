@@ -209,6 +209,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     turnWork.clear()
     if (turn > 0) written[turn]?.let { j3.threads.documentCard(it) }?.let { blocks += ChatBlock.Documents(turn, it) }
   }
+  // The notices of background commands that ended between two steps of the run.
+  val endedInWork = ArrayList<TranscriptItem>()
   fun closeRun() {
     if (run.isNotEmpty()) {
       // Work before the first message, as a transcript that was handed over can have it, has the number 0: it is no turn's.
@@ -219,6 +221,9 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
       turnSeconds = null
       run.clear()
     }
+    // The notice of an end that came between two steps stands after the work, and before what was said after it.
+    for (item in endedInWork) blocks += ChatBlock.Single(item)
+    endedInWork.clear()
     for (item in said) blocks += ChatBlock.Single(item)
     said.clear()
   }
@@ -230,6 +235,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     aside.clear()
   }
   for (item in items) {
+    // The state of a background command: the line over the message box shows it, and the conversation does not.
+    if (item is TranscriptItem.Background) continue
     if (fromAnotherThread(item)) {
       aside += item
       continue
@@ -250,11 +257,13 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     val isStep = item is TranscriptItem.Thought || item is TranscriptItem.Plan || item is TranscriptItem.ToolCall || item is TranscriptItem.Permission
     when {
       isStep -> {
-        run += said
+        // A notice of an end does not split the work: it leaves the words that it stood between, and stands after the work.
+        for (earlier in said) if (earlier is TranscriptItem.CommandEnded) endedInWork += earlier else run += earlier
         said.clear()
         run += item
       }
-      item is TranscriptItem.AgentMessage && run.isNotEmpty() -> said += item
+      // The notice of an end keeps its place among the words of the agent, for as long as no step follows it.
+      (item is TranscriptItem.AgentMessage || item is TranscriptItem.CommandEnded) && run.isNotEmpty() -> said += item
       else -> {
         closeRun()
         blocks += ChatBlock.Single(item)
@@ -278,7 +287,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   if (turnRunning) {
     // The last activity runs for as long as nothing follows it but what the agent is saying.
     val last = blocks.indexOfLast { it is ChatBlock.Activity }
-    if (last >= 0 && (last + 1 until blocks.size).all { (blocks[it] as? ChatBlock.Single)?.item.let { item -> item is TranscriptItem.AgentMessage || (item != null && fromAnotherThread(item)) } }) {
+    if (last >= 0 && (last + 1 until blocks.size).all { (blocks[it] as? ChatBlock.Single)?.item.let { item -> item is TranscriptItem.AgentMessage || (item != null && standsAside(item)) } }) {
       blocks[last] = (blocks[last] as ChatBlock.Activity).copy(running = true)
     }
   }
@@ -292,6 +301,33 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
 fun fromAnotherThread(item: TranscriptItem): Boolean = item is TranscriptItem.AnswerOffer || (item is TranscriptItem.Notice && item.link != null && item.key.startsWith("sent-")) ||
   // What j3's messaging tools say while a turn runs: the sender's card, a pause, a refusal. They stand after the turn's work.
   item is TranscriptItem.TalkAsk || item is TranscriptItem.TalkPaused || (item is TranscriptItem.Notice && item.key.startsWith("talk-"))
+
+/**
+ * Whether [item] is no part of the work of a turn and does not end that work: what another thread wrote
+ * ([fromAnotherThread]), and the notice that a background command ended.
+ */
+fun standsAside(item: TranscriptItem): Boolean = fromAnotherThread(item) || item is TranscriptItem.CommandEnded
+
+/**
+ * A background command of the thread, as the chat needs it. [exit] and [endedAt] are null when they are not known.
+ * [outputPath] is text of the agent: it is checked at each read. [sessionId] is the agent session that started it.
+ */
+data class BackgroundRow(
+  val taskId: String, val command: String, val startedAt: Long, val state: j3.threads.BackgroundState, val exit: Int?, val endedAt: Long?,
+  val outputPath: String, val sessionId: String?,
+)
+
+/** The background commands of [items], in order. */
+fun backgroundRows(items: List<TranscriptItem>): List<BackgroundRow> = items.filterIsInstance<TranscriptItem.Background>().map {
+  BackgroundRow(it.taskId, it.command, it.startedAt, j3.threads.backgroundState(it.state), it.exit, it.endedAt, it.outputPath, it.sessionId)
+}
+
+/**
+ * The commands of [rows] that run now: in the state running, and among the tasks that the live session follows
+ * ([followed]). A running row that no session follows has nothing that can tell its end: it is not shown as running.
+ */
+fun backgroundRunning(rows: List<BackgroundRow>, followed: Set<String>): List<BackgroundRow> =
+  rows.filter { it.state == j3.threads.BackgroundState.RUNNING && it.taskId in followed }
 
 /** The steps of a plan as the card of a step list draws them: numbered, the first line of each. */
 fun planStepsMarkdown(steps: List<j3.agents.PlanEntry>): String =

@@ -295,6 +295,11 @@ class ChangesTabStateTest {
     // The turn before had one: it is not the snapshot of this turn.
     assertEquals(TurnSnapshot.Pending, turnSnapshot(listOf(user(1, 0), said(1), user(2, null)), turnRuns = true))
     assertEquals(TurnSnapshot.Pending, turnSnapshot(listOf(user(1, 0), said(1), user(2, null), notice, setup), turnRuns = true))
+    // The notice of a background command that ended, and the item of the command, are j3's own lines.
+    val ended = TranscriptItem.CommandEnded("bg-end-t1-tool-1", "npm run dev", "finished", 0, 41)
+    val command = TranscriptItem.Background("bg-t1-tool-1", "task", "t1-tool-1", "npm run dev", "/tmp/p/s/tasks/task.output", startedAt = 5_000, state = "finished")
+    assertEquals(TurnSnapshot.Pending, turnSnapshot(listOf(user(1, 0), said(1), user(2, null), ended), turnRuns = true))
+    assertEquals(TurnSnapshot.Pending, turnSnapshot(listOf(user(1, 0), said(1), user(2, null), notice, command, ended), turnRuns = true))
     // The agent works: the snapshot would have been taken before.
     assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, 0), said(1), user(2, null), notice, said(2)), turnRuns = true))
     assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, 0), said(1), user(2, null)), turnRuns = false))

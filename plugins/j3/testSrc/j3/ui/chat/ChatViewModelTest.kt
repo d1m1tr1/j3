@@ -1729,4 +1729,42 @@ class ChatViewModelTest {
       }
     }
   }
+
+  /** A thread whose agent starts the trial's background command in each turn. Its session is `s-1`. */
+  private fun backgroundFixture(background: CoroutineScope): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", "scripted", null, "New thread").id
+    val agent = AgentDefinition("scripted", "Scripted") {
+      j3.sessions.ScriptedAgent { j3.sessions.trialEvents() + j3.agents.AgentEvent.MessageChunk("Started.") + j3.agents.AgentEvent.TurnEnded("end_turn") }
+    }
+    val session = ThreadSession(id, store, agent, background, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+    return Fixture(store, id, ChatViewModel(id, store, session, "Scripted", emptyList(), background).loaded(), session)
+  }
+
+  @Test
+  fun `the state has the background commands of the whole thread, and the tasks that the session follows`() = withTempHome {
+    agentTest { background ->
+      val f = backgroundFixture(background)
+      assertEquals(emptyList<BackgroundRow>(), f.model.state.value.background)
+      assertEquals(emptySet<String>(), f.model.state.value.followed)
+      f.model.send("go")
+      // In the first state that has the item, the session follows its task already.
+      val first = f.model.await { it.background.isNotEmpty() }
+      assertEquals(setOf("bii5195wh"), first.followed)
+      val state = f.model.await { s -> !s.running && s.background.isNotEmpty() }
+      val row = state.background.single()
+      assertEquals("bii5195wh", row.taskId)
+      assertEquals(j3.threads.BackgroundState.RUNNING, row.state)
+      assertEquals(j3.threads.TRIAL_PATH, row.outputPath)
+      assertEquals("s-1", row.sessionId)
+      assertEquals(listOf(row), backgroundRunning(state.background, state.followed))
+      // The item makes no block of its own.
+      assertTrue(state.blocks.none { it is ChatBlock.Single && it.item is TranscriptItem.Background })
+      // Behind a cut the item is not in the conversation, and it is still a command of the thread.
+      f.model.rewind("t1-u", restoreFiles = false).join()
+      val cut = f.model.await { s -> s.items.any { it is TranscriptItem.Cut } }
+      assertTrue(cut.items.none { it is TranscriptItem.Background })
+      assertEquals(listOf("bii5195wh"), cut.background.map { it.taskId })
+    }
+  }
 }
