@@ -253,6 +253,15 @@ internal fun DrawScope.crossGlyph(ink: Color) {
   stroke24(ink, 18f, 6f, 6f, 18f, 2f)
 }
 
+/** A terminal: a box with a prompt and a line, as the board `Background` draws it. */
+internal fun DrawScope.terminalGlyph(ink: Color) {
+  val unit = size.width / 24f
+  drawRoundRect(ink, Offset(3 * unit, 4 * unit), androidx.compose.ui.geometry.Size(18 * unit, 16 * unit), androidx.compose.ui.geometry.CornerRadius(2 * unit), style = androidx.compose.ui.graphics.drawscope.Stroke(1.7f * unit))
+  stroke24(ink, 7f, 9f, 10f, 12f, 1.7f)
+  stroke24(ink, 10f, 12f, 7f, 15f, 1.7f)
+  stroke24(ink, 13f, 15f, 17f, 15f, 1.7f)
+}
+
 /** The pictures of this file by name, for a caller outside the package. */
 internal object ControlGlyphs {
   fun DrawScope.plus(ink: Color) = plusGlyph(ink)

@@ -418,6 +418,13 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     // The agent's question sits above the composer while the turn waits. The composer stays usable under it.
     // Read once and not again: what was read last is shown, said to be out of date, and takes no answer.
     if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = JewelTheme.globalColors.text.warning)
+    // The background commands that run now: one line, always in the composition while one runs. A row of the list
+    // leaves the composition when the user scrolls up, and its live region and its place in the Tab order go with it.
+    val detailsFocus = remember { FocusRequester() }
+    val backgroundNow = backgroundRunning(state.background, state.followed)
+    backgroundLine(backgroundNow)?.let { line ->
+      BackgroundLineRow(line, StopLook("Stop", enabled = true, tip = null), backgroundNow.size, onDetails = {}, onStop = {}, detailsFocus = detailsFocus)
+    }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
                     notAnswered = questionProblem(question.key, state.buildRefused)) { answers ->
