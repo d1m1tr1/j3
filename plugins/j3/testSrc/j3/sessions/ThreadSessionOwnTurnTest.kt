@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -137,6 +138,9 @@ internal class WakingAgent(
   @Volatile var promptGate: CompletableDeferred<Unit>? = null
   @Volatile var promptEntered = CompletableDeferred<Unit>()
 
+  /** Runs in a prompt before its last event. */
+  @Volatile var beforeLast: (suspend () -> Unit)? = null
+
   /** What the agent answers to a steered message. */
   @Volatile var steerAnswer = SteerOutcome.INJECTED
 
@@ -167,7 +171,9 @@ internal class WakingAgent(
     for (own in woken) own.end("prompt")
     prompts += text
     try {
-      for (event in turn(text)) {
+      val events = turn(text)
+      for ((index, event) in events.withIndex()) {
+        if (index == events.lastIndex) beforeLast?.invoke()
         asks(event, lock)
         emit(event)
       }
@@ -231,6 +237,7 @@ internal class WakingAgent(
 class ThreadSessionOwnTurnTest {
   internal class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, private val made: List<WakingAgent>) {
     fun agent(): WakingAgent = made.last()
+    fun agentOrNull(): WakingAgent? = made.lastOrNull()
     fun thread() = store.get(id)!!
     fun items() = store.transcript(id)
     fun keys() = items().map { it.key }
@@ -700,6 +707,248 @@ class ThreadSessionOwnTurnTest {
       f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
       f.awaitIdle()
       assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+
+  private fun Fixture.answers() = items().filterIsInstance<TranscriptItem.AgentMessage>().map { it.text }
+  private fun Fixture.users() = items().filterIsInstance<TranscriptItem.UserMessage>()
+
+  @Test
+  fun `a message that is sent while an own turn runs waits, and is sent as the next turn after it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("at work"))
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      val submitted = f.session.submit("next")!!
+      assertTrue(submitted.waiting)
+      assertEquals(listOf("next"), f.session.queued.value.map { it.text })
+      // Nothing went to the agent while its own turn runs.
+      delay(100)
+      assertEquals(listOf("go"), f.agent().prompts.toList())
+      own.send(AgentEvent.MessageChunk(", and done"))
+      own.finish()
+      f.await("the answer of turn 2") { "t2-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1", "t2-u", "t2-m1"), f.keys())
+      assertEquals(listOf("go", "next"), f.agent().prompts.toList())
+      assertEquals(listOf("go", "next"), f.users().map { it.text })
+      assertEquals("at work, and done", (f.items()[2] as TranscriptItem.AgentMessage).text)
+      assertTrue(f.session.queued.value.isEmpty())
+    }
+  }
+
+  @Test
+  fun `after a Stop of an own turn a queued message waits, as after any Stop`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("at work"))
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      f.session.submit("next")
+      f.agent().onCancel = { own.finish(AgentEvent.TurnEnded("cancelled"), by = "stop") }
+      f.session.stop()
+      f.awaitIdle()
+      delay(100)
+      assertEquals(listOf("go"), f.agent().prompts.toList())
+      assertEquals(listOf("next"), f.session.queued.value.map { it.text })
+      assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
+      // The user sends it: it goes as turn 2.
+      f.session.sendNow(f.session.queued.value.single().id).join()
+      f.awaitIdle()
+      assertEquals(listOf("go", "next"), f.agent().prompts.toList())
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1", "t1-o1-n1", "t2-u", "t2-m1"), f.keys())
+    }
+  }
+
+  @Test
+  fun `a message steers an own turn when the agent takes it, and waits when the agent has no turn`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, steers = true)
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("first words"))
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      val events = CopyOnWriteArrayList<String>()
+      withTimeout(10_000) { f.session.steer(Message("look here"), onAccepted = { events += "accepted" }, onDropped = { events += "dropped" }, onWaiting = { events += "waiting" }).join() }
+      assertEquals(listOf("accepted"), events.toList())
+      assertEquals(listOf("look here"), f.agent().steered.toList())
+      val steered = f.users().last()
+      assertTrue(steered.steer)
+      assertEquals("look here", steered.text)
+      // What the agent says next stands under the steered message, in a new row of the own turn.
+      own.send(AgentEvent.MessageChunk("second words"))
+      f.await("the next words") { "t1-o1-m2" in f.keys() }
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1", steered.key, "t1-o1-m2"), f.keys())
+      assertEquals("first words", (f.items()[2] as TranscriptItem.AgentMessage).text)
+      // The agent says that it has no turn: the message waits behind the own turn, as a queued message does.
+      f.agent().steerAnswer = SteerOutcome.NO_RUNNING_TURN
+      withTimeout(10_000) { f.session.steer(Message("and this"), onAccepted = { events += "accepted" }, onDropped = { events += "dropped" }, onWaiting = { events += "waiting" }).join() }
+      assertEquals(listOf("and this"), f.session.queued.value.map { it.text })
+      assertTrue("waiting" in events)
+      assertEquals(1, f.users().count { it.steer })
+      own.finish()
+      f.await("the answer of turn 2") { "t2-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(listOf("go", "and this"), f.agent().prompts.toList())
+      assertEquals(1, turnOf(f.items().filter { it.key.startsWith("t1-") }))
+    }
+  }
+
+  @Test
+  fun `an own turn that opens while the worker ends a turn is run by that worker, before a queued message`() = withTempHome {
+    agentTest { background ->
+      lateinit var f: Fixture
+      // The agent opens its turn while the prompt `go` is read. The connection gives it when that prompt is over.
+      f = fixture(background) { text ->
+        if (text == "go") f.agent().wake().also { it.send(AgentEvent.MessageChunk("woke")); it.finish() }
+        listOf(AgentEvent.MessageChunk("answer to $text"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("first")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      val turn = launch { f.session.send("go") }
+      withTimeout(10_000) { agent.promptEntered.await() }
+      // The next message is in the queue before the turn of `go` ends.
+      assertTrue(f.session.submit("next")!!.waiting)
+      agent.promptGate = null
+      gate.complete(Unit)
+      turn.join()
+      f.awaitIdle()
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-o1-m1", "t3-u", "t3-m1"), f.keys())
+      assertEquals(listOf("answer to first", "answer to go", "woke", "answer to next"), f.answers())
+      assertEquals(listOf("first", "go", "next"), agent.prompts.toList())
+    }
+  }
+
+  @Test
+  fun `an own turn that opens after a message was picked is written once, in that turn, before the answer`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      val turn = launch { f.session.send("second") }
+      // Turn 2 is picked and its prompt has not started. The agent opens a turn by itself now.
+      withTimeout(10_000) { agent.promptEntered.await() }
+      val own = agent.wake()
+      for (n in 0 until 20) own.send(AgentEvent.MessageChunk("$n "))
+      own.send(*wakeEvents().toTypedArray())
+      delay(50)
+      // The session reads one stream at a time: nothing of the own turn is written while turn 2 waits for its prompt.
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u"), f.keys())
+      agent.promptGate = null
+      gate.complete(Unit)
+      turn.join()
+      f.awaitIdle()
+      assertEquals("prompt", own.endedBy)
+      // The rows of the own turn have keys of turn 2. They stand before the first event of the prompt, in order, once.
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-tool-wake-1", "t2-m2", "t2-m3"), f.keys())
+      assertEquals(listOf("started", (0 until 20).joinToString("") { "$it " }, "ended", "started"), f.answers())
+      assertEquals(ToolStatus.DONE, (f.items()[4] as TranscriptItem.ToolCall).status)
+      assertEquals(listOf("go", "second"), agent.prompts.toList())
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+      assertEquals(2, turnOf(f.items()))
+      // No worker runs it a second time.
+      delay(100)
+      assertEquals(7, f.items().size)
+      assertFalse(f.session.busy)
+    }
+  }
+
+  @Test
+  fun `a request of an own turn that a prompt took over is shown and answered in the turn of that prompt`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, folder = project(home).toString())
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      f.session.send("go")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      // The prompt ends only after the request has its answer.
+      agent.beforeLast = { withTimeout(10_000) { while (agent.permissionAnswers.isEmpty()) delay(5) } }
+      val turn = launch { f.session.send("second") }
+      withTimeout(10_000) { agent.promptEntered.await() }
+      val own = agent.wake()
+      own.send(*commandAsk().toTypedArray())
+      agent.promptGate = null
+      gate.complete(Unit)
+      f.await("the open request") { f.permissions().any { !it.resolved } }
+      f.await("the thread waits") { f.thread().state == ThreadState.WAITING }
+      val card = f.permissions().single()
+      assertEquals("t2-tool-wake-1", card.toolCallKey)
+      // The start of the prompt did not cancel the request, and nothing answered it.
+      assertEquals(emptyList<Pair<String, String?>>(), agent.permissionAnswers.toList())
+      f.session.answer(card.key, "allow", card.revision)
+      turn.join()
+      f.awaitIdle()
+      assertEquals(listOf("r1" to "allow"), agent.permissionAnswers.toList())
+      val answered = f.permissions().single()
+      assertTrue(answered.resolved && !answered.automatic)
+      assertEquals("allow", answered.chosenId)
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+
+  @Test
+  fun `each own turn of 200 that open when the worker lets go is run once, and no message is lost`() = withTempHome {
+    agentTest { background ->
+      // A scratch folder: no turn takes a snapshot, so each round is short.
+      val f = fixture(background, folder = Files.createDirectories(j3.J3Paths.scratch().resolve("rounds")).toString())
+      val rounds = 200
+      repeat(rounds) { round ->
+        val turn = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.send("m$round") }
+        // The agent opens its turn at the end of the turn of the prompt: a different moment in each round.
+        withTimeout(10_000) { while (f.agentOrNull()?.prompts?.size != round + 1 || f.thread().state != ThreadState.IDLE) Thread.onSpinWait() }
+        repeat((round % 16) * 200) { Thread.onSpinWait() }
+        val own = f.agent().wake()
+        own.send(AgentEvent.MessageChunk("r$round"))
+        own.finish()
+        turn.join()
+        f.await("the own turn of round $round") { f.answers().count { it == "r$round" } == 1 && !f.session.busy }
+      }
+      f.awaitIdle()
+      val answers = f.answers()
+      for (round in 0 until rounds) assertEquals(1, answers.count { it == "r$round" }, "round $round")
+      assertEquals(rounds, answers.count { it == "started" })
+      assertEquals((0 until rounds).map { "m$it" }, f.agent().prompts.toList())
+      assertEquals((0 until rounds).map { "m$it" }, f.users().map { it.text })
+      // Each own turn was taken: none waits in the connection.
+      assertNull(f.agent().takeOwnTurn())
+      assertTrue(f.agent().woken.all { it.endedBy != null })
+      assertEquals(f.keys().size, f.keys().toSet().size)
+    }
+  }
+
+  @Test
+  fun `the deletion of a thread stops its own turn and takes no later one`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("at work"))
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      // A second own turn waits in the connection.
+      val later = f.agent().wake()
+      later.send(AgentEvent.MessageChunk("later"))
+      f.agent().onCancel = { own.finish(AgentEvent.TurnEnded("cancelled"), by = "stop") }
+      assertTrue(f.session.retire(waitMs = 10_000))
+      assertFalse(f.session.busy)
+      assertEquals(1, f.agent().cancels.get())
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1", "t1-o1-n1"), f.keys())
+      // An own turn that opens now starts no worker.
+      f.agent().wake().send(AgentEvent.MessageChunk("too late"))
+      delay(150)
+      assertFalse(f.session.busy)
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1", "t1-o1-n1"), f.keys())
+      assertNull(later.endedBy)
     }
   }
 }

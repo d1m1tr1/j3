@@ -1194,7 +1194,20 @@ class ThreadSession(
       sentToAgent?.invoke(outgoing.text)
       val events = TurnEvents(connection, reducer, number) { handedOver() }
       taken = events
-      connection.prompt(outgoing).collect { events.take(it) }
+      connection.prompt(outgoing).collect { event ->
+        // A turn that the agent opened by itself after this message was picked. The connection ended it when the
+        // prompt started, so its events have an end. They come first, as rows of this turn. Its end is not the end
+        // of this turn. Its requests still wait at the agent, and are asked as requests of this turn.
+        var took = false
+        while (true) {
+          val own = connection.takeOwnTurn() ?: break
+          took = true
+          own.events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
+        }
+        // What the agent says to the message starts a new row, under the rows of its own turn.
+        if (took) synchronized(transcriptOrder) { reducer.split() }
+        events.take(event)
+      }
       // The events stopped with no end: the agent is gone, and an answer will not come. A Stop explains it as well.
       if (!events.sawEnd && !stopRequested) {
         broken = "The agent stopped without an answer."
@@ -1298,14 +1311,18 @@ class ThreadSession(
     private val backgroundStarts = j3.threads.BackgroundStarts()
     private var stopRepeated = false
 
-    suspend fun take(event: AgentEvent) {
+    /**
+     * Takes [event]. With [ofPrompt] false the event is of a turn that the agent opened by itself before the prompt
+     * of this turn started: it does not show that the agent has the message.
+     */
+    suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
       // Only what shows that the agent works on this message: what it lists and counts can come before the message is sent.
-      if (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
-          event is AgentEvent.QuestionAsked || event is AgentEvent.TurnEnded) onWork()
+      if (ofPrompt && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
+          event is AgentEvent.QuestionAsked || event is AgentEvent.TurnEnded)) onWork()
       // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
       // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
       // is sent once more, for this turn only.
-      if (stopRequested && !stopRepeated && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk ||
+      if (ofPrompt && stopRequested && !stopRepeated && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk ||
                                               event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
                                               event is AgentEvent.QuestionAsked)) {
         stopRepeated = true
