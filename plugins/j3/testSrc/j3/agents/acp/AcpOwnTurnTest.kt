@@ -567,4 +567,117 @@ class AcpOwnTurnTest {
     assertTrue(c.deliverPermission((own.last() as AgentEvent.PermissionAsked).requestId, "allow"))
     assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
   }
+
+  /** Waits until [turn] has ended, and gives the time that took in milliseconds. */
+  private suspend fun ended(turn: OwnTurn, withinMs: Long = 5_000): Long {
+    val from = System.nanoTime()
+    withTimeout(withinMs) { while (turn.endedBy == null) delay(5) }
+    return (System.nanoTime() - from) / 1_000_000
+  }
+
+  @Test
+  fun `quiet ends an own turn, not before its time`() = connected { c ->
+    c.ownQuietMs = 150
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    val took = ended(turn, 2_000)
+    assertEquals("quiet", turn.endedBy)
+    assertTrue(took >= 140, "ended after $took ms")
+    assertEquals(listOf(AgentEvent.MessageChunk("a"), AgentEvent.TurnEnded("end_turn")), withTimeout(10_000) { turn.events.toList() })
+  }
+
+  @Test
+  fun `a tool call with no end keeps an own turn open, and quiet ends the turn after the end of the call`() = connected { c ->
+    c.ownQuietMs = 150
+    c.notified(SessionUpdate.ToolCall(ToolCallId("x1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
+    val turn = taken(c)
+    delay(600)
+    assertNull(turn.endedBy)
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), status = ToolCallStatus.COMPLETED))
+    val took = ended(turn, 2_000)
+    assertEquals("quiet", turn.endedBy)
+    assertTrue(took >= 140, "ended $took ms after the end of the call")
+  }
+
+  @Test
+  fun `a tool call that failed is a call with an end`() = connected { c ->
+    c.ownQuietMs = 150
+    c.notified(SessionUpdate.ToolCall(ToolCallId("x1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), status = ToolCallStatus.FAILED))
+    val turn = taken(c)
+    ended(turn, 2_000)
+    assertEquals("quiet", turn.endedBy)
+  }
+
+  @Test
+  fun `a request that waits keeps an own turn open, and quiet ends the turn after the answer`() = connected { c ->
+    c.ownQuietMs = 150
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    // The request waits 2 s for its tool call, then it is shown.
+    val asked = first(turn, 1).single() as AgentEvent.PermissionAsked
+    delay(600)
+    assertNull(turn.endedBy)
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+    val took = ended(turn, 2_000)
+    assertEquals("quiet", turn.endedBy)
+    assertTrue(took >= 140, "ended $took ms after the answer")
+  }
+
+  @Test
+  fun `a question that waits keeps an own turn open`() = connected { c ->
+    c.ownQuietMs = 150
+    val form = ElicitationMode.Form(ElicitationSchema(properties = mapOf("colour" to ElicitationPropertySchema.StringProperty(title = "Colour"))))
+    val response = async { c.elicit(CreateElicitationRequest(ElicitationScope.Session(SessionId("s")), form, "Which colour?")) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    val asked = first(turn, 1).single() as AgentEvent.QuestionAsked
+    delay(600)
+    assertNull(turn.endedBy)
+    assertTrue(c.deliverQuestion(asked.requestId, null))
+    withTimeout(10_000) { response.await() }
+    ended(turn, 2_000)
+    assertEquals("quiet", turn.endedBy)
+  }
+
+  @Test
+  fun `each update restarts the time of quiet, a usage update and a mode update too`() = connected { c ->
+    c.ownQuietMs = 300
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    val updates = listOf(chunk("b"), SessionUpdate.UsageUpdate(1, 2), SessionUpdate.CurrentModeUpdate(SessionModeId("edits")), chunk("c"), SessionUpdate.UsageUpdate(2, 2), chunk("d"))
+    for (update in updates) {
+      delay(100)
+      c.notified(update)
+      assertNull(turn.endedBy)
+    }
+    ended(turn, 2_000)
+    assertEquals("quiet", turn.endedBy)
+  }
+
+  @Test
+  fun `the close of the connection stops the timer of an own turn`() = connected { c ->
+    c.ownQuietMs = 150
+    c.notified(SessionUpdate.ToolCall(ToolCallId("x1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
+    val turn = taken(c)
+    val timer: kotlinx.coroutines.Job = c.ownTurnTimer() ?: fail("no timer")
+    assertTrue(timer.isActive)
+    c.close()
+    withTimeout(10_000) { timer.join() }
+    assertFalse(timer.isActive)
+    assertEquals("closed", turn.endedBy)
+    assertNull(c.ownTurnTimer())
+  }
+
+  @Test
+  fun `the end of an own turn stops its timer`() = connected { c ->
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    val timer: kotlinx.coroutines.Job = c.ownTurnTimer() ?: fail("no timer")
+    turn.end()
+    withTimeout(10_000) { timer.join() }
+    assertFalse(timer.isActive)
+  }
 }

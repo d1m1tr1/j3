@@ -359,6 +359,13 @@ class AcpAgentConnection(
   @Volatile
   private var promptHeard = false
 
+  /**
+   * The time with no update after which an own turn ends. A tool call with no end, and a request that waits for the
+   * user, keep the turn open.
+   */
+  @Volatile
+  internal var ownQuietMs = 45_000L
+
   /** The own turns that no caller took, the oldest first. */
   private val ownWaiting = ArrayDeque<Own>()
 
@@ -405,6 +412,15 @@ class AcpAgentConnection(
      * is work that the agent did after the result of the prompt. [takeOwnTurn] gives it when the prompt is closed.
      */
     var held = false
+
+    /** The number of requests of the agent that are in this turn and have no answer. */
+    var asking = 0
+
+    /** The coroutine that ends this turn after quiet. It runs in the scope of the connection. */
+    var timer: kotlinx.coroutines.Job? = null
+
+    /** Tells [timer] to look at the turn now. */
+    val look = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     override fun end(reason: String) {
       if (!synchronized(turnLock) { endOwnTurn(this, reason, AgentEvent.TurnEnded("end_turn")) }) return
@@ -459,8 +475,35 @@ class AcpAgentConnection(
     turnCancelled = false
     val opened = Own()
     own = opened
+    opened.timer = scope.launch { watchOwnTurn(opened) }
     if (turn == null) offerOwnTurn(opened) else opened.held = true
     return opened
+  }
+
+  /** For tests: the timer of the open own turn. */
+  internal fun ownTurnTimer(): kotlinx.coroutines.Job? = synchronized(turnLock) { own?.timer }
+
+  /**
+   * The time in milliseconds after which [watchOwnTurn] looks at [turn] again. Null when the turn ended: this
+   * function ends the turn when its time of quiet passed. To be called with [turnLock] held.
+   */
+  private fun ownTurnWait(turn: Own): Long? {
+    if (own !== turn) return null
+    val quiet = ownQuietMs
+    val quietFor = (System.nanoTime() - turn.lastUpdate) / 1_000_000
+    if (quietFor < quiet) return quiet - quietFor
+    // The turn works, or waits for the user. The end of the call and the answer restart the time.
+    if (turn.openCalls.isNotEmpty() || turn.asking > 0) return quiet
+    endOwnTurn(turn, "quiet", AgentEvent.TurnEnded("end_turn"))
+    return null
+  }
+
+  /** Ends [turn] when it was quiet for [ownQuietMs]. It returns when the turn ended. */
+  private suspend fun watchOwnTurn(turn: Own) {
+    while (true) {
+      val wait = synchronized(turnLock) { ownTurnWait(turn) } ?: return
+      withTimeoutOrNull(wait.coerceAtLeast(1)) { turn.look.receive() }
+    }
   }
 
   /** Puts [opened] in the list of [takeOwnTurn] and tells [ownTurnSignals]. To be called with [turnLock] held. */
@@ -481,6 +524,7 @@ class AcpAgentConnection(
     ended.endedBy = reason
     if (last != null) ended.channel.trySend(last)
     ended.channel.close()
+    ended.timer?.cancel()
     own = null
     LOG.info("j3 agent own turn: ended by $reason")
     return true
@@ -492,7 +536,18 @@ class AcpAgentConnection(
    */
   private fun sink(opens: Boolean): SendChannel<AgentEvent>? = synchronized(turnLock) {
     // An own turn that is open beside a prompt is work after the result of that prompt. A request is part of that work.
-    if (closed) null else own?.channel ?: turn ?: if (opens) openOwnTurn().channel else null
+    // A request keeps its own turn open until [requestOver].
+    if (closed) null else own?.also { it.asking++ }?.channel ?: turn ?: if (opens) openOwnTurn().also { it.asking++ }.channel else null
+  }
+
+  /** The request that [sink] gave a sink to is over. For an own turn the time of quiet starts again. */
+  private fun requestOver(sink: SendChannel<AgentEvent>) {
+    synchronized(turnLock) {
+      own?.takeIf { it.channel === sink }?.let {
+        it.asking--
+        it.lastUpdate = System.nanoTime()
+      }
+    }
   }
 
   /** Sends [event] to [sink]. False when the sink closed: its turn ended, or the connection closed. */
@@ -523,7 +578,11 @@ class AcpAgentConnection(
    */
   private fun ownTurnUpdate(update: SessionUpdate) {
     // [notified] keeps the mode and the command list. They are no events of an own turn.
-    if (update is SessionUpdate.CurrentModeUpdate || update is SessionUpdate.ConfigOptionUpdate || update is SessionUpdate.AvailableCommandsUpdate) return
+    if (update is SessionUpdate.CurrentModeUpdate || update is SessionUpdate.ConfigOptionUpdate || update is SessionUpdate.AvailableCommandsUpdate) {
+      // It is a sign of life of the agent.
+      synchronized(turnLock) { own?.lastUpdate = System.nanoTime() }
+      return
+    }
     synchronized(turnLock) {
       if (closed) return
       val prompt = turn
@@ -960,6 +1019,17 @@ class AcpAgentConnection(
   @OptIn(UnstableApi::class)
   internal suspend fun elicit(request: CreateElicitationRequest): CreateElicitationResponse {
     val sink = sink(opens = true) ?: return CreateElicitationResponse(ElicitationAction.Cancel)
+    return try {
+      elicitIn(sink, request)
+    }
+    finally {
+      requestOver(sink)
+    }
+  }
+
+  /** [elicit], with the question shown in the turn of [sink]. */
+  @OptIn(UnstableApi::class)
+  private suspend fun elicitIn(sink: SendChannel<AgentEvent>, request: CreateElicitationRequest): CreateElicitationResponse {
     val form = request.mode as? ElicitationMode.Form
     if (form == null) {
       // With nobody to read the notice, the agent is told that nobody answered.
@@ -1084,6 +1154,18 @@ class AcpAgentConnection(
     toolCall: SessionUpdate.ToolCallUpdate, permissions: List<PermissionOption>, meta: JsonElement? = null,
   ): RequestPermissionResponse {
     val sink = sink(opens = true) ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
+    return try {
+      askPermissionIn(sink, toolCall, permissions, meta)
+    }
+    finally {
+      requestOver(sink)
+    }
+  }
+
+  /** [askPermission], with the request shown in the turn of [sink]. */
+  private suspend fun askPermissionIn(
+    sink: SendChannel<AgentEvent>, toolCall: SessionUpdate.ToolCallUpdate, permissions: List<PermissionOption>, meta: JsonElement?,
+  ): RequestPermissionResponse {
     // A permission request is a separate message from the updates of the turn, and can overtake the tool call it is
     // about. Hold it until that tool call has been shown, so the chat never asks about something not yet on screen.
     // The wait is bounded: an agent may ask about a tool call it never announced.
