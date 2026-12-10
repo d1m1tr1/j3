@@ -338,7 +338,9 @@ class ProcessAgentConnection(
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val backgroundSteps: Flow<AgentEvent> = kotlinx.coroutines.flow.flow { delegate?.backgroundSteps?.let { emitAll(it) } }
 
-  override fun backgroundAgentEnded(callId: String): Long = delegate?.backgroundAgentEnded(callId) ?: Long.MAX_VALUE
+  override fun backgroundAgentEnded(callId: String, last: (Long) -> Unit) {
+    delegate?.backgroundAgentEnded(callId, last)
+  }
 
   /**
    * The own turn of the started agent. Its events end with a failure when the process of the agent ends before

@@ -220,7 +220,7 @@ class ThreadSession(
    * that end; it has no limit until the connection said it.
    */
   private class EndedSteps(val steps: TranscriptReducer) {
-    var until = Long.MAX_VALUE
+    @Volatile var until = Long.MAX_VALUE
   }
 
   /**
@@ -3764,8 +3764,8 @@ class ThreadSession(
       try {
         // A later step of this subagent is work as each other: the connection opens an own turn for it.
         call?.let { id ->
-          val until = connection?.backgroundAgentEnded(id)
-          if (until != null) synchronized(transcriptOrder) { agentStepsOver[id]?.until = until }
+          val over = synchronized(transcriptOrder) { agentStepsOver[id] }
+          connection?.backgroundAgentEnded(id) { last -> over?.until = last }
         }
       }
       finally {

@@ -184,9 +184,9 @@ internal class WakingAgent(
   val agentsEnded = CopyOnWriteArrayList<String>()
   /** The place on the wire that this agent gives for the last event before such an end. */
   @Volatile var lastWire = Long.MAX_VALUE
-  override fun backgroundAgentEnded(callId: String): Long {
+  override fun backgroundAgentEnded(callId: String, last: (Long) -> Unit) {
+    last(lastWire)
     agentsEnded += callId
-    return lastWire
   }
 
   /** Changes each own turn as it is taken. A test gives a turn whose events come slowly. */

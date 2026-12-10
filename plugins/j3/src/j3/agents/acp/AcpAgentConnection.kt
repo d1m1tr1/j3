@@ -558,10 +558,12 @@ class AcpAgentConnection(
    */
   private val backgroundStepCalls = LinkedHashMap<String, String>()
 
-  override fun backgroundAgentEnded(callId: String): Long = synchronized(turnLock) {
-    backgroundCalls -= callId
-    backgroundStepCalls.values.removeAll { it == callId }
-    lastWire
+  override fun backgroundAgentEnded(callId: String, last: (Long) -> Unit) {
+    synchronized(turnLock) {
+      backgroundCalls -= callId
+      backgroundStepCalls.values.removeAll { it == callId }
+      last(lastWire)
+    }
   }
 
   /**
@@ -1565,7 +1567,9 @@ class AcpAgentConnection(
     val parent = said ?: launcher
     val toolName = claudeMeta(toolCall._meta, "toolName") ?: claudeMeta(meta, "toolName")
     if ((parent != null || toolName != null) && (launcher != null || toolCallId in announcedToolCalls.value)) {
-      sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent))
+      // With a place on the wire as the updates of the agent: the reader tells by it of which run of a subagent the step is.
+      val place = synchronized(turnLock) { ++lastWire }
+      sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent).also { it.wire = place })
     }
     val requestId = UUID.randomUUID().toString()
     val pending = Pending<String>(sink)

@@ -401,10 +401,11 @@ interface AgentConnection {
 
   /**
    * The background subagent that the tool call [callId] started has its end. A later step of it is work as each
-   * other. The answer is the place on the wire ([AgentEvent.ToolCallStarted.wire]) of the last event before that:
-   * a step that starts after it is of a subagent that was started again.
+   * other. [last] gets the place on the wire ([AgentEvent.ToolCallStarted.wire]) of the last event before that, and
+   * it gets it before the connection takes one more event: a step that starts after it is of a subagent that was
+   * started again. [last] is short and takes no lock. A connection with no such places does not call it.
    */
-  fun backgroundAgentEnded(callId: String): Long = Long.MAX_VALUE
+  fun backgroundAgentEnded(callId: String, last: (Long) -> Unit = {}) {}
 
   suspend fun cancel()
   fun close()

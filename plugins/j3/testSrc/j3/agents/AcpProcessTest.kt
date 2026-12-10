@@ -757,7 +757,9 @@ $then
       assertEquals("step-1" to "agent-1", step.id to step.parent)
       assertNull(connection.takeOwnTurn())
       // The session tells the end of the subagent through the wrapper, and gets the place of the last step on the wire.
-      assertEquals(step.wire, connection.backgroundAgentEnded("agent-1"))
+      var last = 0L
+      connection.backgroundAgentEnded("agent-1") { last = it }
+      assertEquals(step.wire, last)
     }
     finally {
       connection.close()

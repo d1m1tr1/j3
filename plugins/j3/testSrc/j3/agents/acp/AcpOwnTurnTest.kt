@@ -1202,13 +1202,22 @@ class AcpOwnTurnTest {
   @Test
   fun `after the end of the subagent a step of it opens an own turn`() = connected { c ->
     launched(c)
-    val until = c.backgroundAgentEnded(launcher.value)
+    var until = 0L
+    c.backgroundAgentEnded(launcher.value) { until = it }
     c.notified(steps().first())
     withTimeout(10_000) { c.ownTurnSignals.first() }
-    val started = first(taken(c), 1).single() as AgentEvent.ToolCallStarted
+    // Codex on a7f111038770: a request of that step says its parent in an update, which stands after the end too.
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(child, title = "sleep 12", _meta = under()), options) }
+    val events = first(taken(c), 3)
+    val started = events[0] as AgentEvent.ToolCallStarted
     assertEquals("call ${child.value} sleep 12", word(started))
     // The step stands after the end on the wire: the session tells it from a step that was sent before.
     assertTrue(until > 0 && started.wire > until, "$until ${started.wire}")
+    val said = events[1] as AgentEvent.ToolCallUpdated
+    assertEquals(launcher.value, said.parent)
+    assertTrue(said.wire > started.wire, "${started.wire} ${said.wire}")
+    assertTrue(c.deliverPermission((events[2] as AgentEvent.PermissionAsked).requestId, "allow"))
+    withTimeout(10_000) { response.await() }
     assertNull(withTimeoutOrNull(200) { c.backgroundSteps.first() })
   }
 
