@@ -151,6 +151,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       sendTo = { text, itemKey, ask -> showSendPopup(project, model, text, itemKey, ask) },
       openThread = { id -> project.service<j3.ui.ThreadsController>().actions.open(id) },
       openLines = { ref -> j3.ui.files.LiveSelectionWatcher.of(project).openLines(model.threadId, ref.path, ref.startLine) },
+      openPicture = { path -> openMessagePicture(project, path) },
       // The project's own file, never a worktree's copy: the rules are read from it.
       openRules = {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.EDT).launch {
@@ -220,7 +221,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
   }
   androidx.compose.runtime.CompositionLocalProvider(
-    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalOpenRules provides tab.openRules,
+    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalOpenRules provides tab.openRules,
     LocalMarkdownPlace provides place,
   ) {
   ProvideChatMarkdown {
@@ -819,15 +820,10 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
       }
     }
     if (item.attachments.isNotEmpty()) {
-      // What went with the message, by name. The files themselves stay where they are on disk.
+      // What went with the message: a picture as the picture, any other file by its name. The files stay where they are on disk.
       // A message without text has the keyboard here, so its actions can be reached without a pointer.
       val held = if (focus == UserRowFocus.ATTACHMENTS) Modifier.border(1.dp, ring, RoundedCornerShape(10.dp)).focusable().padding(2.dp) else Modifier
-      Row(held, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (attachment in item.attachments) {
-          Text(attachment.name, color = colors.text.info, maxLines = 1,
-               modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
-        }
-      }
+      SentAttachments(item.attachments, held)
     }
     Row(Modifier.heightIn(min = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       // Given to the agent in the middle of its turn, not at the start of one.
