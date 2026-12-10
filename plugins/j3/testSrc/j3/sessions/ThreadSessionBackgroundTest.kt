@@ -626,4 +626,31 @@ class ThreadSessionBackgroundTest {
       assertEquals(setOf(TASK), f.session.followedTasks)
     }
   }
+
+  @Test
+  fun `Codex on 06fcceefee15 - an end that the disk refuses does not fail the close, and the sweep of the next session ends the task`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.swept.join()
+      f.session.send("go")
+      // An item waits to be written, and the file takes no write: the end of the task cannot be written.
+      f.store.append(f.id, TranscriptItem.Notice("n1", "note", false))
+      val file = transcriptFile(home, f.id).toFile()
+      assertTrue(file.setWritable(false))
+      try {
+        f.session.close()
+      }
+      finally {
+        file.setWritable(true)
+      }
+      assertEquals(listOf("running"), f.background().map { it.state })
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      // The disk takes writes again. The thread is opened again: its new session ends the task that nothing follows.
+      val next = sessionOf(f.store, f.id, background)
+      next.swept.join()
+      assertEquals(listOf("gone"), f.background().map { it.state })
+      assertEquals(listOf("gone"), f.notices().map { it.state })
+    }
+  }
 }

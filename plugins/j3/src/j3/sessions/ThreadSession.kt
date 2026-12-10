@@ -3209,7 +3209,16 @@ class ThreadSession(
       followRound++
     }
     val now = System.currentTimeMillis()
-    for (taskId in followedTasks) backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now)
+    for (taskId in followedTasks) {
+      try {
+        backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now)
+      }
+      catch (e: java.io.IOException) {
+        // The end could not be written. The session ends all the same, and the other tasks get their end. The task
+        // is not followed any more: the sweep of the next session of the thread ends it. The kind of failure only.
+        LOG.warn("j3: the end of a background command was not written (${e.javaClass.simpleName})")
+      }
+    }
   }
 
   /**
@@ -3249,12 +3258,17 @@ class ThreadSession(
       }
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
       val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
-      store.append(threadId, ended)
-      store.append(threadId, notice)
-      // What the agent says next stands after the notice, in a row of its own.
-      steered = true
-      store.flush(threadId)
-      startedHere -= startedKey(item.key)
+      try {
+        store.append(threadId, ended)
+        store.append(threadId, notice)
+        // What the agent says next stands after the notice, in a row of its own.
+        steered = true
+        store.flush(threadId)
+      }
+      finally {
+        // Also after a write that failed: the task is not followed any more, and a later sweep can end it.
+        startedHere -= startedKey(item.key)
+      }
     }
   }
 
