@@ -3260,7 +3260,14 @@ class ThreadSession(
       val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
       try {
         store.append(threadId, ended)
-        store.append(threadId, notice)
+        try {
+          store.append(threadId, notice)
+        }
+        catch (e: java.io.IOException) {
+          // The notice was not taken. The item goes back to running: an end with no notice is no end, and a later sweep writes both.
+          try { store.append(threadId, item) } catch (again: java.io.IOException) { e.addSuppressed(again) }
+          throw e
+        }
         // What the agent says next stands after the notice, in a row of its own.
         steered = true
         store.flush(threadId)

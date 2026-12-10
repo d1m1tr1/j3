@@ -653,4 +653,32 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf("gone"), f.notices().map { it.state })
     }
   }
+
+  @Test
+  fun `Codex on 73548e4976dc - an end whose notice the disk refuses is taken back, and the next sweep writes both`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.swept.join()
+      f.session.send("go")
+      // Nothing waits to be written. The item with its end is taken in memory, and its write fails with the notice.
+      f.store.flush(f.id)
+      val file = transcriptFile(home, f.id).toFile()
+      assertTrue(file.setWritable(false))
+      try {
+        f.session.close()
+      }
+      finally {
+        file.setWritable(true)
+      }
+      assertEquals(listOf("running"), f.background().map { it.state })
+      assertEquals(emptyList<TranscriptItem.CommandEnded>(), f.notices())
+      val next = sessionOf(f.store, f.id, background)
+      next.swept.join()
+      assertEquals(listOf("gone"), f.background().map { it.state })
+      assertEquals(listOf("gone"), f.notices().map { it.state })
+      assertEquals(listOf("gone"), ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+      assertEquals(1, ThreadStore().transcript(f.id).count { it is TranscriptItem.CommandEnded })
+    }
+  }
 }
