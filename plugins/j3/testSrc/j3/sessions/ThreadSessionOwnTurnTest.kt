@@ -562,6 +562,39 @@ class ThreadSessionOwnTurnTest {
   }
 
   @Test
+  fun `Codex on 51ac818c9432 - a Stop while the session reads an own turn that ended at the agent sends no cancel`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      // The reader gets the first event and then waits: the turn has its end at the agent, and the session still reads it.
+      val goOn = CompletableDeferred<Unit>()
+      agent.taken = { turn ->
+        object : OwnTurn by turn {
+          override val events: Flow<AgentEvent> = flow {
+            turn.events.collect {
+              emit(it)
+              goOn.await()
+            }
+          }
+        }
+      }
+      val own = agent.wake()
+      own.send(AgentEvent.MessageChunk("ended"))
+      own.finish()
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
+      assertTrue(f.session.busy)
+      // A cancel would stop the next turn of the agent, which the user did not stop.
+      f.session.stop()
+      goOn.complete(Unit)
+      f.awaitIdle()
+      delay(100)
+      assertEquals(0, agent.cancels.get())
+      assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
+    }
+  }
+
+  @Test
   fun `a Stop with no turn does nothing, and the next own turn runs`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

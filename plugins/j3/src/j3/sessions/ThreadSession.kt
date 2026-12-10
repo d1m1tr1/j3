@@ -262,6 +262,13 @@ class ThreadSession(
    */
   @Volatile private var ownOpen: OwnTurn? = null
 
+  /**
+   * The own turn that the session reads now, for each agent. Null when it reads none. A Stop sends no cancel for a
+   * turn that has its end at the connection: the cancel would stop the next turn of the agent. Set and cleared by
+   * [runOwnTurn].
+   */
+  @Volatile private var ownRead: OwnTurn? = null
+
   /** The agent session whose project folder [recordProject] found, and the name of that folder. */
   @Volatile private var recordFound: Pair<String, String>? = null
 
@@ -1350,6 +1357,8 @@ class ThreadSession(
    * the ordinary way.
    */
   private suspend fun runOwnTurn(connection: AgentConnection, own: OwnTurn): Boolean {
+    // Before [running]: a Stop that finds a turn that runs finds also which own turn it is.
+    ownRead = own
     running.set(true)
     var taken: TurnEvents? = null
     var broken: String? = null
@@ -1376,7 +1385,7 @@ class ThreadSession(
       // turn of the agent.
       if (stopRequested) {
         events.stopRepeated = true
-        if (own.endedBy == null) scope.launch { if (own.endedBy == null) cancelTurn(number) }
+        if (own.endedBy == null) scope.launch { cancelTurn(number) }
       }
       // Claude's record tells the end of a turn. No other agent has such a record.
       if (agent.id == j3.agents.AgentDefinitions.claude.id) {
@@ -1417,6 +1426,7 @@ class ThreadSession(
       }
       finally {
         running.set(false)
+        ownRead = null
         // No answer is offered to another thread: no message of this turn asked for one.
         finishTurn(turn, taken?.endedNormally == true && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshot = true, part = part)
       }
@@ -3013,6 +3023,8 @@ class ThreadSession(
         }
         // An agent that never answers the cancel must not hold the lock the next turn needs: after a while it is
         // given up on and its connection closed, which ends the turn it was in.
+        // An own turn that has its end at the agent is read to that end. It gets no cancel.
+        if (ownRead?.endedBy != null) return
         val answered = withTimeoutOrNull(cancelTimeoutMs) { connection.cancel() }
         if (answered == null) dropConnection()
       }
