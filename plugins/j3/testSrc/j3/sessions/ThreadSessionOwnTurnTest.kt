@@ -495,13 +495,36 @@ class ThreadSessionOwnTurnTest {
       agent.onCancel = { own.finish(AgentEvent.TurnEnded("cancelled"), by = "stop") }
       // The turn has an open call and no event that shows new work. Nothing but a Stop ends it.
       own.send(AgentEvent.ToolCallUpdated("wake-1", ToolStatus.RUNNING, null, null, null))
+      f.await("the notice of the Stop") { "t1-o1-n1" in f.keys() }
       f.awaitIdle()
-      f.await("the end of the own turn") { own.endedBy != null && f.thread().outcome != null }
       assertEquals("stop", own.endedBy)
       assertEquals(1, agent.cancels.get())
       assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
       assertEquals(ThreadState.IDLE, f.thread().state)
       assertEquals(TranscriptItem.Notice("t1-o1-n1", "Stopped.", isError = false), f.items().last())
+    }
+  }
+
+  @Test
+  fun `Codex on 04d2fc3e3220 - a Stop for an own turn that ended at the agent sends no cancel to the next one`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      val woke = CompletableDeferred<WakingAgent.Woken>()
+      // The turn ends at the agent before the Stop and before the read. A cancel would stop the next turn of the agent.
+      f.session.ownPicked = {
+        f.session.ownPicked = null
+        val own = woke.await()
+        own.send(AgentEvent.MessageChunk("ended"))
+        own.finish()
+        f.session.stop()
+      }
+      woke.complete(agent.wake())
+      f.await("the end of the own turn") { "t1-o1-m1" in f.keys() && f.thread().outcome != null }
+      f.awaitIdle()
+      delay(100)
+      assertEquals(0, agent.cancels.get())
     }
   }
 
@@ -1566,6 +1589,8 @@ class ThreadSessionOwnTurnTest {
       val own = f.agent().wake()
       own.send(*wakeEvents().toTypedArray())
       own.finish()
+      // The session is idle also before the worker took the own turn. The answer shows that the turn was read.
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
       f.awaitIdle()
       val keys = f.keys()
       val notice = f.items().indexOfFirst { it is TranscriptItem.CommandEnded }
@@ -1682,6 +1707,8 @@ class ThreadSessionOwnTurnTest {
       slow.set(false)
       own.send(*wakeEvents().toTypedArray())
       own.finish()
+      // The session is idle also before the worker took the own turn. The answer shows that the turn was read.
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
       f.awaitIdle()
       val keys = f.keys()
       val notice = f.items().indexOfFirst { it is TranscriptItem.CommandEnded }

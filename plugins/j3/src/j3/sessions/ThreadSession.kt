@@ -1372,9 +1372,11 @@ class ThreadSession(
       taken = events
       // A Stop that came after the worker picked this turn found no turn to cancel. It is applied now, whatever
       // the first event of the turn is. Read after [running] was set: this turn or that Stop sees the other.
+      // A turn that ended at the agent gets no cancel: its events have an end, and the cancel would stop the next
+      // turn of the agent.
       if (stopRequested) {
         events.stopRepeated = true
-        scope.launch { cancelTurn(number) }
+        if (own.endedBy == null) scope.launch { if (own.endedBy == null) cancelTurn(number) }
       }
       // Claude's record tells the end of a turn. No other agent has such a record.
       if (agent.id == j3.agents.AgentDefinitions.claude.id) {
