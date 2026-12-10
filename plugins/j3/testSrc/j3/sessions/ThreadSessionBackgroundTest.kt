@@ -94,6 +94,12 @@ class ThreadSessionBackgroundTest {
   /** Waits for the notice of an end, and for the state of its item. The notice is written first, and the item gets its state after it. */
   private suspend fun Fixture.awaitNotice() = withTimeout(10_000) { while (notices().isEmpty() || notices().size > background().count { it.state != "running" }) delay(10) }
 
+  /**
+   * Waits until the session follows no task. The session takes a task out of the followed tasks after the item of
+   * the task has its end. So a reader that sees the end can still see the task as followed for a moment.
+   */
+  private suspend fun Fixture.awaitUnfollowed() = withTimeout(10_000) { while (session.followedTasks.isNotEmpty()) delay(10) }
+
   private suspend fun Fixture.awaitState(state: String) {
     awaitNotice()
     assertEquals(state, background().single().state)
@@ -116,7 +122,7 @@ class ThreadSessionBackgroundTest {
       val notice = f.items().last() as TranscriptItem.CommandEnded
       assertEquals(TranscriptItem.CommandEnded("bg-end-${item.toolKey}", COMMAND, "finished", 0, notice.seconds), notice)
       assertEquals((item.endedAt!! - item.startedAt) / 1000, notice.seconds)
-      assertEquals(emptySet<String>(), f.session.followedTasks)
+      f.awaitUnfollowed()
       // The end reaches the disk with no other write after it: a second store reads it.
       withTimeout(10_000) { while (ThreadStore().transcript(f.id).none { it is TranscriptItem.CommandEnded }) delay(10) }
       assertEquals(listOf("finished"), ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.Background>().map { it.state })
@@ -352,7 +358,7 @@ class ThreadSessionBackgroundTest {
       f.awaitNotice()
       assertEquals("gone", f.background().single().state)
       assertEquals(listOf("gone"), f.notices().map { it.state })
-      assertEquals(emptySet<String>(), f.session.followedTasks)
+      f.awaitUnfollowed()
       f.awaitFollowerOver()
       // The connection is not dropped for it.
       assertEquals("/tmp", f.session.connectionFolder)
@@ -728,7 +734,7 @@ class ThreadSessionBackgroundTest {
       delay(50)
       watch.cancel()
       assertEquals(emptyList<String>(), faults.toList())
-      assertEquals(emptySet<String>(), f.session.followedTasks)
+      f.awaitUnfollowed()
     }
   }
 }
