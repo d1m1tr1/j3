@@ -112,12 +112,6 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
         .then(if (focused) Modifier.border(1.dp, JewelTheme.globalColors.outlines.focused, shape) else Modifier)
         .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
         .hoverable(source)
-        .clearAndSetSemantics {
-          role = Role.Button
-          contentDescription = name
-          if (!enabled) disabled()
-          onClick { press(); true }
-        }
         .onKeyEvent { event ->
           val key = copyKeyName(event.key)
           if (keys.key(event.type == KeyEventType.KeyDown, key)) press()
@@ -126,6 +120,13 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
         .focusRequester(focus)
         .onFocusChanged { if (!it.isFocused) keys.letGo() }
         .focusable(interactionSource = source)
+        // After the focus: this clears only the text below it, and the node keeps what the focus says of itself.
+        .clearAndSetSemantics {
+          role = Role.Button
+          contentDescription = name
+          if (!enabled) disabled()
+          onClick { press(); true }
+        }
         .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); press() }) }
         .padding(horizontal = 6.dp, vertical = 2.dp),
     )
