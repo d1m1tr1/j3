@@ -112,7 +112,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
     }
     is AgentEvent.ToolCallUpdated -> {
       run = Run.NONE
-      val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING, startedAt = now(), answered = false)
+      val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: UNNAMED_CALL, "other", ToolStatus.PENDING, startedAt = now(), answered = false)
       val status = event.status ?: before.status
       val output = event.output?.let(::capOutput)
       // A plan review stays one: no later update may turn it into a tool call that a mode answers by itself.
@@ -209,7 +209,42 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
   fun know(id: String, call: TranscriptItem.ToolCall) {
     toolCalls.putIfAbsent(id, call)
   }
+
+  /**
+   * Takes [event] of a tool call when an event of the same call that the agent sent later was taken before it. Only
+   * what the call does not have yet is taken from [event]: the end, the output and the title that came later stay.
+   * Null for an event that is of no tool call.
+   */
+  fun applyOlder(event: AgentEvent): TranscriptItem.ToolCall? {
+    val (id, older) = when (event) {
+      is AgentEvent.ToolCallStarted -> event.id to AgentEvent.ToolCallUpdated(
+        event.id, null, event.title, null, null, event.paths, event.kind, event.toolName, event.parent, subject = event.subject, command = event.command,
+      )
+      is AgentEvent.ToolCallUpdated -> event.id to event
+      else -> return null
+    }
+    val before = toolCalls[id] ?: return apply(event) as? TranscriptItem.ToolCall
+    // A call that was first known by an update has the title and the kind that stand for "not said".
+    val unnamed = before.title == UNNAMED_CALL
+    return before.copy(
+      title = if (unnamed) older.title ?: before.title else before.title,
+      kind = if (before.kind == "other") older.kind ?: before.kind else before.kind,
+      status = if (before.status == ToolStatus.PENDING) older.status ?: before.status else before.status,
+      endedAt = before.endedAt ?: if (older.status == ToolStatus.DONE || older.status == ToolStatus.FAILED) now() else null,
+      output = before.output ?: older.output?.let(::capOutput),
+      diff = before.diff ?: older.diff?.let(::capped),
+      paths = (older.paths + before.paths).distinct(),
+      parent = before.parent ?: parentKey(id, older.parent),
+      toolName = before.toolName ?: older.toolName,
+      subject = before.subject ?: named(before.toolName ?: older.toolName, older.subject),
+      exitCode = before.exitCode ?: older.exitCode,
+      command = laterCommand(older.command, before.command),
+    ).also { toolCalls[id] = it }
+  }
 }
+
+/** The title of a call that the agent has not named yet. */
+private const val UNNAMED_CALL = "Tool"
 
 private val TOOL_HEAD = Regex("^t(\\d+)(?:-o(\\d+))?-tool-")
 

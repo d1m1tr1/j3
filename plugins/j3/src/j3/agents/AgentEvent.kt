@@ -26,7 +26,10 @@ sealed interface AgentEvent {
     val subject: String? = null,
     /** The command the call runs, as the agent gives it to its own tool; null when it gives none. The title is only what the agent calls it. */
     val command: String? = null,
-  ) : AgentEvent
+  ) : AgentEvent {
+    /** The place of the event on the wire of its connection: a later event has a higher number. 0 when it is not known. It is no part of what the event says. */
+    var wire: Long = 0
+  }
 
   /** A null [status] or [title] means "unchanged". */
   data class ToolCallUpdated(
@@ -46,7 +49,11 @@ sealed interface AgentEvent {
     val backgroundAsked: Boolean = false,
     /** The background task that the output of this update names. Null when the output names none. */
     val background: j3.threads.BackgroundStart? = null,
-  ) : AgentEvent
+  ) : AgentEvent {
+    /** As on [ToolCallStarted]. */
+    var wire: Long = 0
+  }
+
   /**
    * [toolKind] and [paths] are what the request itself says it is about, which can differ from what the tool call said
    * when it was announced. Null and empty when the request does not say.

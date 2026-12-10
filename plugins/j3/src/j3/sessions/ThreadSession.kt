@@ -216,11 +216,23 @@ class ThreadSession(
   private val agentStepOf = HashMap<String, String>()
 
   /**
+   * Per step of [agentStepOf], the place on the wire of the newest event of it that was written. A step comes by two
+   * ways, so an older event can be read after a newer one. Read and written under [transcriptOrder] only.
+   */
+  private val agentStepWire = HashMap<String, Long>()
+
+  /**
    * The steps that the connection gave with no prompt open before the session read the start of their subagent, the
    * oldest first. The connection knows the start when it puts it in the events of a turn, and the session reads
    * those events later. At most [EARLY_STEPS_MAX] are kept. Read and written under [transcriptOrder] only.
    */
   private val agentStepsEarly = ArrayDeque<AgentEvent>()
+
+  /**
+   * The tasks whose report came before the session read the start of their subagent, the oldest first. Such a
+   * subagent gets its end when its start is read. At most [ENDED_AGENTS_MAX]. Read and written under [transcriptOrder] only.
+   */
+  private val agentReportsEarly = LinkedHashSet<String>()
 
   /**
    * The calls whose background subagent got its end here, the oldest first. A step of such a subagent that still
@@ -1535,6 +1547,8 @@ class ThreadSession(
       // One step with the writing of a steered message: an event is either wholly before that message, in the row
       // it was already growing, or wholly after it, in a new row under it.
       var agentStarted = false
+      // The subagent that started here and whose report was read before.
+      var reported: String? = null
       val item = synchronized(transcriptOrder) {
         if (steered) {
           steered = false
@@ -1566,12 +1580,14 @@ class ThreadSession(
               agentStarted = start.kind == j3.threads.BackgroundKind.SUBAGENT
               // The steps of this subagent get the turn and the part of this call, whenever they come.
               if (agentStarted) j3.threads.headOf(background.toolKey)?.let { (turn, part) -> followSteps(event.id, background.toolKey, TranscriptReducer(turn, part)) }
+              if (agentStarted && agentReportsEarly.remove(start.taskId)) reported = start.taskId
             }
           }
         }
       }
       // One more background subagent runs: the thread keeps the count.
       if (agentStarted) agentsChanged(null)
+      reported?.let { backgroundEnded(it, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis()) }
       if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
         asked(connection, item, event, number)
         noteSubagents()
@@ -3782,8 +3798,11 @@ class ThreadSession(
       val key = reducer.keyOf(id)
       (store.transcript(threadId).lastOrNull { it.key == key } as? TranscriptItem.ToolCall)?.let { reducer.know(id, it) }
     }
+    val wire = (event as? AgentEvent.ToolCallStarted)?.wire ?: (event as? AgentEvent.ToolCallUpdated)?.wire ?: 0
+    val newest = agentStepWire[id] ?: 0
+    if (wire > newest) agentStepWire[id] = wire
     // A Stop of a turn does not stop a background subagent: a step that fails after it is not marked as interrupted.
-    val step = reducer.apply(event) as? TranscriptItem.ToolCall ?: return null
+    val step = (if (wire in 1 until newest) reducer.applyOlder(event) else reducer.apply(event) as? TranscriptItem.ToolCall) ?: return null
     store.append(threadId, step)
     requestChanged(step.key)
     return step
@@ -3797,9 +3816,16 @@ class ThreadSession(
   private fun lateStep(event: AgentEvent) {
     try {
       if (event is AgentEvent.BackgroundReported) {
-        if (event.taskId in followedTasks && followsSubagent(event.taskId)) {
-          backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
+        val ends = synchronized(transcriptOrder) {
+          // The start of this subagent was not read yet: its report is kept until then. A task with an item has its
+          // start, so the report of a subagent that has its end is dropped.
+          if (store.transcript(threadId).none { it is TranscriptItem.Background && it.taskId == event.taskId }) {
+            agentReportsEarly += event.taskId
+            while (agentReportsEarly.size > ENDED_AGENTS_MAX) agentReportsEarly.iterator().let { ids -> ids.next(); ids.remove() }
+          }
+          event.taskId in followedTasks && followsSubagent(event.taskId)
         }
+        if (ends) backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
         return
       }
       val step = synchronized(transcriptOrder) {
@@ -3858,6 +3884,7 @@ class ThreadSession(
         agentStepsEnded += callId
         while (agentStepsEnded.size > ENDED_AGENTS_MAX) agentStepsEnded.iterator().let { ids -> ids.next(); ids.remove() }
         agentStepOf.values.removeAll { it == callId }
+        agentStepWire.keys.retainAll(agentStepOf.keys)
         agentSteps.remove(callId)?.let { steps ->
           if (store.get(threadId) != null) j3.threads.storeEach(steps.close()) { store.append(threadId, it) }
         }
@@ -3976,8 +4003,11 @@ class ThreadSession(
     ownSignals = null
     agentStepsJob?.cancel()
     agentStepsJob = null
-    // A step that waited for the start of its subagent waits for nothing now.
-    synchronized(transcriptOrder) { agentStepsEarly.clear() }
+    // A step or a report that waited for the start of its subagent waits for nothing now.
+    synchronized(transcriptOrder) {
+      agentStepsEarly.clear()
+      agentReportsEarly.clear()
+    }
     lastMismatch = null
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }

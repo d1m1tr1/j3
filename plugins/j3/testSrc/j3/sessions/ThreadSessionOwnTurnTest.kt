@@ -2333,4 +2333,55 @@ class ThreadSessionOwnTurnTest {
       f.awaitIdle()
     }
   }
+
+  @Test
+  fun `Codex on 89822e644305 - a report that the listener reads before the turn has read the start of the subagent ends that subagent`() = withTempHome { home ->
+    agentTest { background ->
+      lateinit var f: Fixture
+      val (config, _) = config(home)
+      f = fixture(background, config = config) {
+        f.agent().steps.trySend(AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT))
+        Thread.sleep(200)
+        startedTurn
+      }
+      f.session.agentsDoneWaitMs = 100
+      f.store.markRead(f.id, at = 1)
+      val told = Told(background, f)
+      f.session.send("go")
+      assertEquals(listOf("finished"), f.items().filterIsInstance<TranscriptItem.Background>().map { it.state })
+      assertEquals(1, f.items().count { it is TranscriptItem.CommandEnded })
+      assertEquals(0, f.thread().backgroundAgents)
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+    }
+  }
+
+  @Test
+  fun `Codex on 89822e644305 - an event of a step that is read after a later event of the same step does not take its end or its output back`() = withTempHome { home ->
+    agentTest { background ->
+      lateinit var f: Fixture
+      val (config, record) = config(home)
+      val (start, _, end) = stepEvents()
+      (start as AgentEvent.ToolCallStarted).wire = 11
+      (end as AgentEvent.ToolCallUpdated).wire = 13
+      val middle = AgentEvent.ToolCallUpdated(STEP_CALL, ToolStatus.RUNNING, null, "part", null, parent = AGENT_CALL).apply { wire = 12 }
+      f = fixture(background, config = config) {
+        // The end of the step came after the result of the prompt. The session still reads the events of the prompt.
+        f.agent().steps.trySend(end)
+        Thread.sleep(200)
+        subagentEvents(start = agentStart) + start + middle + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+      }
+      f.session.recordPollMs = 20
+      f.session.send("go")
+      val step = f.step()!!
+      assertEquals(listOf(ToolStatus.DONE, false, "sleep 12", "sleep 12"), listOf(step.status, step.interrupted, step.title, step.command))
+      assertTrue(step.output!!.contains("Bash completed"), step.output)
+      // The end of the subagent has no open step to close.
+      add(record, agentEnd)
+      f.await("the end of the subagent") { f.items().filterIsInstance<TranscriptItem.Background>().single().state == "finished" }
+      assertEquals(step, f.step())
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+    }
+  }
 }

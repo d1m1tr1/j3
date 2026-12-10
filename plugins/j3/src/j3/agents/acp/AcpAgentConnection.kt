@@ -581,9 +581,24 @@ class AcpAgentConnection(
 
   /** [event] with [launcher] as its parent, when it names none. The session finds the subagent of a step by that parent. */
   private fun underLauncher(event: AgentEvent, launcher: String): AgentEvent = when {
-    event is AgentEvent.ToolCallStarted && event.parent == null -> event.copy(parent = launcher)
-    event is AgentEvent.ToolCallUpdated && event.parent == null -> event.copy(parent = launcher)
+    event is AgentEvent.ToolCallStarted && event.parent == null -> event.copy(parent = launcher).also { it.wire = event.wire }
+    event is AgentEvent.ToolCallUpdated && event.parent == null -> event.copy(parent = launcher).also { it.wire = event.wire }
     else -> event
+  }
+
+  /** The number of the last event of a tool call on the wire ([AgentEvent.ToolCallStarted.wire]). Guarded by [turnLock]. */
+  private var lastWire = 0L
+
+  /**
+   * [map], with the place on the wire in each event of a tool call. The steps of a background subagent reach the
+   * session by two ways, and the number says which event came first. To be called with [turnLock] held.
+   */
+  private fun wired(update: SessionUpdate): List<AgentEvent> = map(update).onEach { event ->
+    when (event) {
+      is AgentEvent.ToolCallStarted -> event.wire = ++lastWire
+      is AgentEvent.ToolCallUpdated -> event.wire = ++lastWire
+      else -> {}
+    }
   }
 
   /** Set by [close]. No own turn opens after that. A turn that no caller took before can still be taken. */
@@ -862,7 +877,7 @@ class AcpAgentConnection(
       if (prompt != null && promptOnWire != PromptOnWire.RESULTED) {
         // The agent sent this update before the result of the prompt. It is work of the turn of the prompt.
         // The sink has no limit, so it refuses an event only when its reader is gone.
-        for (event in map(update)) {
+        for (event in wired(update)) {
           if (prompt.trySend(event).isSuccess) noteToolCall(event)
         }
         return null
@@ -877,7 +892,7 @@ class AcpAgentConnection(
       }
       if (launcher != null) {
         // The id of a step is not kept with the calls that a turn announced: no turn ends that would let it go.
-        for (event in map(update)) backgroundStepsChannel.trySend(underLauncher(event, launcher))
+        for (event in wired(update)) backgroundStepsChannel.trySend(underLauncher(event, launcher))
         return null
       }
       val open = own
@@ -895,7 +910,7 @@ class AcpAgentConnection(
         // The call belongs to a turn that ended. Its update is dropped.
         if (update is SessionUpdate.ToolCallUpdate && update.toolCallId.value.let { it in settledCalls || it in announcedToolCalls.value }) return null
       }
-      val events = map(update)
+      val events = wired(update)
       if (events.isEmpty()) return null
       val into = open ?: openOwnTurn()
       for (event in events) {
@@ -1522,8 +1537,13 @@ class AcpAgentConnection(
     // The wait is bounded: an agent may ask about a tool call it never announced.
     val toolCallId = toolCall.toolCallId.value
     // A step of a background subagent that came with no prompt was shown by another way. It is never announced here.
-    val launcher = synchronized(turnLock) { backgroundStepCalls[toolCallId]?.takeIf { it in backgroundCalls } }
-    if (launcher == null) withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
+    val said = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId")
+    var launcher = synchronized(turnLock) { backgroundStepCalls[toolCallId]?.takeIf { it in backgroundCalls } }
+    if (launcher == null) {
+      withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
+      // The step can come in the wait, by its own way. Or the request itself names the subagent that runs.
+      launcher = synchronized(turnLock) { launcherOf(toolCallId, said) }
+    }
     if (toolCall.kind == ToolKind.SWITCH_MODE || toolCallId in planReviews) {
       // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
       // here when the agent never announced it (Codex does not).
@@ -1537,7 +1557,7 @@ class AcpAgentConnection(
     // nobody announced gets no row from this: its request stands alone, as before.
     // For a step of a background subagent the update goes in each case: the step went another way, and its reader
     // can be behind. The update says whose step the call is, so the request is put at the row of that step.
-    val parent = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId") ?: launcher
+    val parent = said ?: launcher
     val toolName = claudeMeta(toolCall._meta, "toolName") ?: claudeMeta(meta, "toolName")
     if ((parent != null || toolName != null) && (launcher != null || toolCallId in announcedToolCalls.value)) {
       sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent))

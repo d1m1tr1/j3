@@ -1313,4 +1313,33 @@ class AcpOwnTurnTest {
     c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("step-0"), status = ToolCallStatus.COMPLETED))
     assertEquals(listOf("update step-0 DONE"), first(taken(c), 1).map(::word))
   }
+
+  @Test
+  fun `Codex on 89822e644305 - a request that comes before its step says whose step it is, when the step came in the wait`() = connected { c ->
+    launched(c)
+    // The request names no parent.
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(child, title = "sleep 12"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    delay(100)
+    c.notified(steps().first())
+    val events = first(taken(c), 2)
+    assertEquals(listOf(child.value, launcher.value), (events[0] as AgentEvent.ToolCallUpdated).let { listOf(it.id, it.parent) })
+    val asked = events[1] as AgentEvent.PermissionAsked
+    assertEquals(child.value, asked.toolCallId)
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    withTimeout(10_000) { response.await() }
+  }
+
+  @Test
+  fun `Codex on 89822e644305 - the events of calls say their order on the wire, in a turn and as steps`() = connected { c ->
+    for (update in launch()) c.notified(update)
+    c.notified(steps()[1])
+    c.notified(SessionUpdate.UsageUpdate(1, 2, _meta = marked("human")))
+    val events = withTimeout(10_000) { taken(c).events.toList() }
+    c.notified(steps()[0])
+    c.notified(steps()[2])
+    val wires = (events + stepsOf(c, 3)).mapNotNull { (it as? AgentEvent.ToolCallStarted)?.wire ?: (it as? AgentEvent.ToolCallUpdated)?.wire }
+    assertTrue(wires.size >= 5, "$wires")
+    assertEquals(wires.sorted().distinct(), wires)
+  }
 }

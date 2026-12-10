@@ -444,4 +444,25 @@ class TranscriptReducerTest {
     other.know("c2", stored.copy(key = "t1-tool-c2"))
     assertEquals(listOf("t1-tool-c2" to true), other.close().map { it.key to it.interrupted })
   }
+
+  @Test
+  fun `an event that is older than the last one of its call gives only what the call does not have`() {
+    val r = TranscriptReducer(1)
+    val ended = r.apply(AgentEvent.ToolCallUpdated("c1", ToolStatus.DONE, null, "all", null)) as TranscriptItem.ToolCall
+    assertEquals("Tool", ended.title)
+    val named = r.applyOlder(AgentEvent.ToolCallStarted("c1", "sleep 12", "execute", listOf("/p/a"), toolName = "Bash", parent = "agent", command = "sleep 12"))!!
+    assertEquals(
+      ended.copy(title = "sleep 12", kind = "execute", paths = listOf("/p/a"), toolName = "Bash", parent = "t1-tool-agent", command = "sleep 12"), named,
+    )
+    // The status, the output and the title of a later event stay.
+    assertEquals(named, r.applyOlder(AgentEvent.ToolCallUpdated("c1", ToolStatus.RUNNING, "sleep", "part", null)))
+    // A call of which the later event said no end gets the end of the older one.
+    r.apply(AgentEvent.ToolCallUpdated("c2", null, "ls", "more", null))
+    val late = r.applyOlder(AgentEvent.ToolCallUpdated("c2", ToolStatus.DONE, null, "less", null))!!
+    assertEquals(listOf(ToolStatus.DONE, "more", "ls"), listOf(late.status, late.output, late.title))
+    assertEquals(true, late.endedAt != null)
+    // Nothing is known of the call: the event is taken as each other. An event of no call gives nothing.
+    assertEquals("ls", r.applyOlder(AgentEvent.ToolCallStarted("c3", "ls", "execute"))!!.title)
+    assertNull(r.applyOlder(AgentEvent.MessageChunk("a")))
+  }
 }
