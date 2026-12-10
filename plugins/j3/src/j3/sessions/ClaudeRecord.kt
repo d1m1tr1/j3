@@ -77,6 +77,45 @@ fun recordFile(config: Path, place: TaskPlace): Path? {
   }
 }
 
+/** The most names of Claude's `projects` folder that one search for a record looks at. */
+const val RECORD_PROJECTS_MAX = 2_000
+
+/**
+ * The name of the first folder of `<config>/projects` that has a regular file `<sessionId>.jsonl`. It is for a
+ * session that has no background task: the output path of a task names that folder. [sessionId] must be one name
+ * ([singleName]). A folder that is a link is not entered, and a file that is a link does not count. The search
+ * looks at no more than [max] names of `projects`. Null when it found no such file, and when a read failed.
+ * The name is not a proof: give it to [recordFile] before each read. Reads the file system: not for the UI thread.
+ */
+fun recordProject(config: Path, sessionId: String, max: Int = RECORD_PROJECTS_MAX): String? {
+  if (!singleName(sessionId)) return null
+  return try {
+    val projects = config.resolve("projects")
+    var seen = 0
+    Files.newDirectoryStream(projects).use { names ->
+      for (folder in names) {
+        if (seen++ >= max) return null
+        val name = folder.fileName?.toString() ?: continue
+        if (!singleName(name) || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
+        if (Files.isRegularFile(folder.resolve("$sessionId.jsonl"), LinkOption.NOFOLLOW_LINKS)) return name
+      }
+    }
+    null
+  }
+  catch (_: IOException) {
+    null
+  }
+  catch (_: java.nio.file.DirectoryIteratorException) {
+    null
+  }
+  catch (_: SecurityException) {
+    null
+  }
+  catch (_: InvalidPathException) {
+    null
+  }
+}
+
 /** How the background task [taskId] ended, as Claude's record says it. [exit] is null when the record gives no exit code. */
 data class TaskEnd(val taskId: String, val state: BackgroundState, val exit: Int?)
 
@@ -124,10 +163,10 @@ fun taskEnd(line: String, running: Set<String>): TaskEnd? {
 private const val TURN_END = "stop_hook_summary"
 
 /**
- * The time at which a turn of the agent ended, in epoch milliseconds, when [line] of Claude's record tells one. The
- * line counts when it is a JSON object with the type `system` and the subtype `stop_hook_summary`, and its
- * `timestamp` is a text that [java.time.Instant.parse] reads. Null for each other line. Only these three fields are
- * read.
+ * The time at which a turn of the agent ended, in epoch milliseconds, when [line] of Claude's record tells one.
+ * The line counts when it is a JSON object with the type `system` and the subtype `stop_hook_summary`.
+ * Its `timestamp` must be a text that [java.time.Instant.parse] reads. Null for each other line.
+ * Only these three fields are read.
  */
 fun turnEndAt(line: String): Long? {
   // Most lines of the record are no summary: they are not parsed.

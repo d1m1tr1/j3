@@ -488,4 +488,71 @@ class ClaudeRecordTest {
       "",
     )) assertNull(turnEndAt(line), line)
   }
+  /** A `projects` folder with the folders [names]. The record of the trial's session is in the folder [with]. */
+  private fun projects(names: List<String>, with: String?): Path {
+    val config = temp.resolve("search-${System.nanoTime()}")
+    for (name in names) Files.createDirectories(config.resolve("projects").resolve(name))
+    if (with != null) Files.writeString(config.resolve("projects").resolve(with).resolve("$SESSION.jsonl"), "{}\n")
+    return config
+  }
+
+  @Test
+  fun `the project folder of a session is found among the folders of projects`() {
+    val config = projects(listOf("-a", "-b", "-c"), with = "-b")
+    assertEquals("-b", recordProject(config, SESSION))
+    // The file that the name gives is the record, by the rules of part 28.
+    assertEquals(config.toRealPath().resolve("projects").resolve("-b").resolve("$SESSION.jsonl"), recordFile(config, TaskPlace("-b", SESSION, "")))
+    assertNull(recordProject(config, "another-session"))
+    assertNull(recordProject(projects(listOf("-a"), with = null), SESSION))
+  }
+
+  @Test
+  fun `a session id that is no single name finds no folder`() {
+    val config = projects(listOf("-a"), with = "-a")
+    Files.writeString(config.resolve("projects").resolve("x.jsonl"), "{}\n")
+    for (id in listOf("../x", "-a/$SESSION", "", ".", "..")) assertNull(recordProject(config, id), id)
+  }
+
+  @Test
+  fun `a folder that is a link is not entered, and a file that is a link is not counted`() {
+    val outside = Files.createDirectories(temp.resolve("outside-${System.nanoTime()}"))
+    Files.writeString(outside.resolve("$SESSION.jsonl"), "{}\n")
+    val linked = projects(listOf("-a"), with = null)
+    Files.createSymbolicLink(linked.resolve("projects").resolve("-link"), outside)
+    assertNull(recordProject(linked, SESSION))
+    val file = projects(listOf("-a"), with = null)
+    Files.createSymbolicLink(file.resolve("projects").resolve("-a").resolve("$SESSION.jsonl"), outside.resolve("$SESSION.jsonl"))
+    assertNull(recordProject(file, SESSION))
+    // A folder with the name of the record is no record.
+    val folder = projects(listOf("-a"), with = null)
+    Files.createDirectories(folder.resolve("projects").resolve("-a").resolve("$SESSION.jsonl"))
+    assertNull(recordProject(folder, SESSION))
+  }
+
+  @Test
+  fun `the search looks at no more folders than its limit`() {
+    val names = (1..6).map { "-p$it" }
+    val config = projects(names, with = "-p4")
+    // The order of the folders is that of the file system. The record is found from one limit on, and never under it.
+    val found = (0..6).map { recordProject(config, SESSION, max = it) }
+    assertNull(found[0])
+    assertEquals("-p4", found[6])
+    val first = found.indexOfFirst { it != null }
+    assertTrue(first >= 1)
+    assertEquals(List(first) { null } + List(7 - first) { "-p4" }, found)
+    // With the record in each folder but one, a limit of 1 looks at one folder only.
+    val one = projects(listOf("-x", "-y"), with = "-x")
+    val seen = recordProject(one, SESSION, max = 1)
+    val order = Files.newDirectoryStream(one.resolve("projects")).use { it.first().fileName.toString() }
+    assertEquals(if (order == "-x") "-x" else null, seen)
+    assertEquals(2_000, RECORD_PROJECTS_MAX)
+  }
+
+  @Test
+  fun `with no projects folder, and with a file in its place, the search finds nothing`() {
+    assertNull(recordProject(temp.resolve("no-config"), SESSION))
+    val config = Files.createDirectories(temp.resolve("file-config"))
+    Files.writeString(config.resolve("projects"), "x")
+    assertNull(recordProject(config, SESSION))
+  }
 }
