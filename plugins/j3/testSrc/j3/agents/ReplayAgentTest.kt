@@ -456,4 +456,61 @@ class ReplayAgentTest {
     assertEquals(listOf("./gradlew test --tests 'app.*'", "npm run dev"), updates.mapNotNull { it.command }.distinct())
     c.close()
   }
+
+  /** Takes each own turn of [c] as it opens and puts its events in one list, in the order in which they come. */
+  private fun kotlinx.coroutines.CoroutineScope.ownEvents(c: AgentConnection): java.util.concurrent.CopyOnWriteArrayList<AgentEvent> {
+    val events = java.util.concurrent.CopyOnWriteArrayList<AgentEvent>()
+    launch {
+      c.ownTurnSignals.collect {
+        while (true) {
+          val turn = c.takeOwnTurn() ?: break
+          launch { turn.events.collect { events += it } }
+        }
+      }
+    }
+    return events
+  }
+
+  private suspend fun awaitChunks(events: List<AgentEvent>, count: Int): List<String> = kotlinx.coroutines.withTimeout(5_000) {
+    while (events.count { it is AgentEvent.MessageChunk } < count) kotlinx.coroutines.delay(10)
+    events.filterIsInstance<AgentEvent.MessageChunk>().map { it.text }
+  }
+
+  @Test
+  fun `the wake scenario ends its turn, and then the agent works with no prompt - the work is an own turn, in order`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val own = ownEvents(c)
+    val events = c.prompt("wake").toList()
+    assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
+    assertEquals("started", events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    assertEquals(emptyList<AgentEvent>(), events.filter { it is AgentEvent.ToolCallStarted || it is AgentEvent.ToolCallUpdated })
+    assertEquals(emptyList<AgentEvent>(), own.toList())
+    // The work comes 300 ms after the result of the prompt.
+    assertEquals(listOf("ended"), awaitChunks(own, 1))
+    val work = own.filter { it !is AgentEvent.Usage }
+    val started = work.first() as AgentEvent.ToolCallStarted
+    assertEquals(listOf("wake-1", "Terminal", "execute", "Bash"), listOf(started.id, started.title, started.kind, started.toolName))
+    val updates = work.subList(1, work.size - 1).map { it as AgentEvent.ToolCallUpdated }
+    assertEquals(listOf("wake-1"), updates.map { it.id }.distinct())
+    assertEquals(listOf("echo woke > woke.txt", null, null, null), updates.map { it.title })
+    assertEquals(listOf(null, "Write a marker file", null, null), updates.map { it.output })
+    assertEquals(listOf(null, null, null, ToolStatus.DONE), updates.map { it.status })
+    assertEquals("echo woke > woke.txt", updates.first().command)
+    assertEquals(AgentEvent.MessageChunk("ended"), work.last())
+    assertEquals(2, own.count { it is AgentEvent.Usage })
+    c.close()
+  }
+
+  @Test
+  fun `fifty chunks that the agent sends with no prompt come in the order in which it sent them`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val own = ownEvents(c)
+    assertEquals(AgentEvent.TurnEnded("end_turn"), c.prompt("wake-quiet").toList().last())
+    assertEquals(listOf("ended"), awaitChunks(own, 1))
+    assertEquals(AgentEvent.TurnEnded("end_turn"), c.prompt("wake-many").toList().last())
+    assertEquals(listOf("ended") + (0 until 50).map { it.toString() }, awaitChunks(own, 51))
+    c.close()
+  }
 }

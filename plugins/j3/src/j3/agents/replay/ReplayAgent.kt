@@ -139,7 +139,7 @@ object ReplayAgent {
                                              else { line -> agentToClient.send(line.replace(LATER_ON_WIRE, "\"optionId\":\"later\",\"name\":\"Ask me later\",\"kind\":\"ask_later\"")) }
     val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), toClient, "j3-replay-agent")
     val agentProtocol = Protocol(connectionScope, agentTransport)
-    val support = ReplaySupport(modelsAsConfigOption, shape)
+    val support = ReplaySupport(modelsAsConfigOption, shape, connectionScope)
     Agent(agentProtocol, support)
     // Steering is an extension of the protocol, as in the real adapters: a request the library has no method for.
     agentProtocol.setRequestHandlerRaw(AcpMethod.AcpRequestResponseMethod(STEERING, PromptRequest.serializer(), PromptResponse.serializer())) { request ->
@@ -154,7 +154,11 @@ object ReplayAgent {
   }
 }
 
-private class ReplaySupport(private val modelsAsConfigOption: Boolean, private val shape: ReplayShape? = null) : AgentSupport {
+private class ReplaySupport(
+  private val modelsAsConfigOption: Boolean, private val shape: ReplayShape?,
+  /** The scope of the connection: the work that a session does with no prompt runs in it, and ends with it. */
+  private val scope: CoroutineScope,
+) : AgentSupport {
   /** The sessions of this connection, by id, for requests that name one. */
   val sessions = ConcurrentHashMap<String, ReplaySession>()
 
@@ -168,13 +172,13 @@ private class ReplaySupport(private val modelsAsConfigOption: Boolean, private v
     if (shape == ReplayShape.AUTH_REQUIRED_AT_START) throw com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required")
     val id = "replay-" + UUID.randomUUID()
     ReplayAgent.remembered[id] = AtomicInteger()
-    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd, shape, toolsOf(sessionParameters)).also { sessions[id] = it }
+    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd, shape, toolsOf(sessionParameters), scope).also { sessions[id] = it }
   }
 
   @UnstableApi
   override suspend fun resumeSession(sessionId: SessionId, sessionParameters: SessionCreationParameters): AgentSession {
     check(ReplayAgent.remembered.containsKey(sessionId.value)) { "Session ${sessionId.value} is not known." }
-    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd, shape, toolsOf(sessionParameters)).also { sessions[sessionId.value] = it }
+    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd, shape, toolsOf(sessionParameters), scope).also { sessions[sessionId.value] = it }
   }
 
   /** The stdio tool server the session was given, as it came over the protocol; null for none. */
@@ -186,6 +190,8 @@ private class ReplaySession(
   override val sessionId: SessionId, private val modelsAsConfigOption: Boolean, private val cwd: String, private val shape: ReplayShape? = null,
   /** The stdio tool server of the session: Replay starts it, as an agent does, for a `talk:` line. */
   private val tools: com.agentclientprotocol.model.McpServer.Stdio? = null,
+  /** The scope of the connection, for the work of a [ReplayStep.Later]. Null: such a step does nothing. */
+  private val scope: CoroutineScope? = null,
 ) : AgentSession {
   /** Scenarios name files relative to the project; agents must send absolute paths, so they are placed under the session's folder. */
   private fun absolute(path: String) = if (path.startsWith("/")) path else cwd.trimEnd('/') + "/" + path
@@ -432,6 +438,40 @@ private class ReplaySession(
     return true
   }
 
+  /** Sends the request of [step] through [client] and waits for the answer. True when the answer allows the call. */
+  private suspend fun asks(client: com.agentclientprotocol.common.ClientSessionOperations, step: ReplayStep.Ask): Boolean {
+    val response = client.requestPermissions(
+      SessionUpdate.ToolCallUpdate(
+        ToolCallId(step.toolCallId), title = step.title, kind = step.kind, rawInput = step.rawInput,
+        locations = step.locations.takeIf { it.isNotEmpty() }?.map { ToolCallLocation(absolute(it)) },
+        _meta = step.parent?.let { ReplayScenarios.claudeMeta(null, it) },
+      ),
+      listOf(
+        // Listed first, as real agents do: j3 must not pick it when approving on the user's behalf.
+        PermissionOption(PermissionOptionId("always"), "Always allow", PermissionOptionKind.ALLOW_ALWAYS),
+        PermissionOption(PermissionOptionId("allow"), "Allow", PermissionOptionKind.ALLOW_ONCE),
+        PermissionOption(PermissionOptionId("reject"), "Reject", PermissionOptionKind.REJECT_ONCE),
+      ) + if (shape != ReplayShape.UNKNOWN_OPTION_KIND) emptyList() else listOf(PermissionOption(PermissionOptionId("later"), "Ask me later", PermissionOptionKind.REJECT_ONCE)),
+    )
+    val outcome = response.outcome
+    return outcome is RequestPermissionOutcome.Selected && outcome.optionId.value in setOf("allow", "always")
+  }
+
+  /**
+   * Plays [steps] with no prompt open: each update and each request goes through [client]. It stops after a Stop.
+   * Only [ReplayStep.Send] and [ReplayStep.Ask] are played.
+   */
+  private suspend fun playLater(client: com.agentclientprotocol.common.ClientSessionOperations, steps: List<ReplayStep>) {
+    for (step in steps) {
+      if (cancelled) return
+      when (step) {
+        is ReplayStep.Send -> client.notify(absolute(step.update))
+        is ReplayStep.Ask -> playLater(client, if (asks(client, step)) step.allowed else step.refused)
+        else -> {}
+      }
+    }
+  }
+
   /** Returns false when the turn was cancelled part-way. */
   @OptIn(UnstableApi::class)
   private suspend fun FlowCollector<Event>.play(steps: List<ReplayStep>): Boolean {
@@ -448,27 +488,21 @@ private class ReplaySession(
             delay(step.meanwhileAfterMs)
             for (update in step.meanwhile) client.notify(absolute(update))
           }
-          val response = try {
-            currentCoroutineContext().client.requestPermissions(
-            SessionUpdate.ToolCallUpdate(
-              ToolCallId(step.toolCallId), title = step.title, kind = step.kind, rawInput = step.rawInput,
-              locations = step.locations.takeIf { it.isNotEmpty() }?.map { ToolCallLocation(absolute(it)) },
-              _meta = step.parent?.let { ReplayScenarios.claudeMeta(null, it) },
-            ),
-            listOf(
-              // Listed first, as real agents do: j3 must not pick it when approving on the user's behalf.
-              PermissionOption(PermissionOptionId("always"), "Always allow", PermissionOptionKind.ALLOW_ALWAYS),
-              PermissionOption(PermissionOptionId("allow"), "Allow", PermissionOptionKind.ALLOW_ONCE),
-              PermissionOption(PermissionOptionId("reject"), "Reject", PermissionOptionKind.REJECT_ONCE),
-            ) + if (shape != ReplayShape.UNKNOWN_OPTION_KIND) emptyList() else listOf(PermissionOption(PermissionOptionId("later"), "Ask me later", PermissionOptionKind.REJECT_ONCE)),
-            )
+          val allowed = try {
+            asks(client, step)
           }
           finally {
             late?.cancel()
           }
-          val outcome = response.outcome
-          val allowed = outcome is RequestPermissionOutcome.Selected && outcome.optionId.value in setOf("allow", "always")
           if (!play(if (allowed) step.allowed else step.refused)) return false
+        }
+        is ReplayStep.Later -> {
+          // The client of the prompt is taken now: it sends after the result of the prompt also.
+          val client = currentCoroutineContext().client
+          scope?.launch {
+            delay(step.afterMs)
+            playLater(client, step.steps)
+          }
         }
         is ReplayStep.PlanReview -> {
           if (mode != "plan") {

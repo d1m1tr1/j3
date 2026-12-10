@@ -50,6 +50,12 @@ internal sealed interface ReplayStep {
     val unannounced: Boolean = false,
   ) : ReplayStep
 
+  /**
+   * Work that the agent does with no prompt: [steps] are played [afterMs] after this step, and the turn does not
+   * wait for them. A [Send] goes out as an update with no prompt. An [Ask] goes out as a request.
+   */
+  data class Later(val afterMs: Long, val steps: List<ReplayStep>) : ReplayStep
+
   /** Asks the user a question and waits. Then says what it was told, or plays [unanswered]. */
   @OptIn(UnstableApi::class)
   data class Question(val message: String, val schema: ElicitationSchema, val unanswered: List<ReplayStep>) : ReplayStep
@@ -84,6 +90,10 @@ internal object ReplayScenarios {
     "waiting" -> waiting
     "background" -> background
     "background-two" -> backgroundTwo
+    "wake" -> wake
+    "wake-ask" -> wakeAsk
+    "wake-quiet" -> wakeQuiet
+    "wake-many" -> wakeMany
     "rules" -> rules
     "rules-change" -> rulesChange
     "rules-change-announced" -> rulesChangeAnnounced
@@ -299,6 +309,53 @@ internal object ReplayScenarios {
     backgroundCommand("bg-1", "./gradlew test --tests 'app.*'", "bii5195wh") +
     backgroundCommand("bg-2", "npm run dev", "c7k2m9xqa") +
     message("The suite and the dev server are running in the background.", 2)
+
+  private const val WAKE_COMMAND = "echo woke > woke.txt"
+
+  /**
+   * The work of the agent after it was told that its background command ended, as Claude's adapter sent it in the
+   * trial of 2026-12-10: the call, its input, its end, and the answer. With [ask] the agent asks before it runs the command.
+   */
+  @OptIn(UnstableApi::class)
+  private fun wakeWork(ask: Boolean): List<ReplayStep> {
+    val id = ToolCallId("wake-1")
+    val input = buildJsonObject { put("command", WAKE_COMMAND) }
+    val run = listOf(
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(id, _meta = buildJsonObject {
+        putJsonObject("claudeCode") {
+          put("toolName", "Bash")
+          putJsonObject("toolResponse") { put("stdout", ""); put("stderr", ""); put("interrupted", false) }
+        }
+      })),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        id, status = ToolCallStatus.COMPLETED, rawOutput = kotlinx.serialization.json.JsonPrimitive("(Bash completed with no output)"), _meta = claudeMeta("Bash"),
+      )),
+      ReplayStep.Send(SessionUpdate.UsageUpdate(36_668, 1_000_000)),
+    ) + message("ended", 1)
+    return listOf(
+      ReplayStep.Send(SessionUpdate.ToolCall(id, "Terminal", ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = claudeMeta("Bash"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(id, title = WAKE_COMMAND, rawInput = input, _meta = claudeMeta("Bash"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        id, rawInput = buildJsonObject { put("command", WAKE_COMMAND); put("description", "Write a marker file") },
+        content = listOf(ToolCallContent.Content(ContentBlock.Text("Write a marker file"))), _meta = claudeMeta("Bash"),
+      )),
+      ReplayStep.Send(SessionUpdate.UsageUpdate(36_649, 1_000_000)),
+    ) + if (!ask) run
+        else listOf(ReplayStep.Ask("wake-1", WAKE_COMMAND, allowed = run, refused = listOf(failed("wake-1")) + message("not run", 1), kind = ToolKind.EXECUTE, rawInput = input))
+  }
+
+  /** The agent ends its turn. Then it runs a command and answers, with no prompt. */
+  val wake: List<ReplayStep> = message("started", 1) + ReplayStep.Later(300, wakeWork(ask = false))
+
+  /** As [wake]. The agent asks before it runs the command. */
+  val wakeAsk: List<ReplayStep> = message("started", 1) + ReplayStep.Later(300, wakeWork(ask = true))
+
+  /** The agent ends its turn. Then it only answers, with no prompt. */
+  val wakeQuiet: List<ReplayStep> = message("started", 1) + ReplayStep.Later(300, message("ended", 1))
+
+  /** The agent ends its turn. Then it sends fifty numbered pieces of an answer, with no prompt. */
+  val wakeMany: List<ReplayStep> = message("started", 1) +
+    ReplayStep.Later(300, (0 until 50).map { ReplayStep.Send(SessionUpdate.AgentMessageChunk(ContentBlock.Text(it.toString()))) })
 
   private fun message(text: String, chunks: Int): List<ReplayStep> {
     val size = (text.length + chunks - 1) / chunks
