@@ -195,4 +195,96 @@ class BackgroundFollowerTest {
     assertEquals(1, ends.size)
     assertEquals(1, emptyAnswers.get())
   }
+  /** The line of Claude's record that tells the end of a turn at the time [at]. Only the fields that j3 reads. */
+  private fun summary(at: Long) = """{"type":"system","subtype":"stop_hook_summary","timestamp":"${java.time.Instant.ofEpochMilli(at)}"}"""
+
+  @Test
+  fun `with no task and an own turn open, a summary line that is not before its start reaches the caller once`() = agentTest { background ->
+    val file = recordPath()
+    val start = 1_765_000_000_000
+    // The summary of the turn of the prompt is in the look back. It is before the start of the own turn.
+    add(file, summary(start - 1) + "\n")
+    val ends = CopyOnWriteArrayList<Long>()
+    val follower = BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = Files.size(file), running = { emptySet() }, exited = null, onEnd = {}, onExit = {},
+      ownTurn = { start }, onTurnEnd = { ends += it },
+    )
+    delay(150)
+    assertEquals(emptyList<Long>(), ends.toList())
+    assertTrue(follower.job.isActive)
+    add(file, "{\"type\":\"user\"}\n" + summary(start) + "\n" + summary(start + 5) + "\n")
+    until("the end of the turn is told") { ends.isNotEmpty() }
+    delay(100)
+    assertEquals(listOf(start), ends.toList())
+  }
+
+  @Test
+  fun `the job ends when the own turn is closed and no task runs`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val open = java.util.concurrent.atomic.AtomicReference<Long?>(5L)
+    val asked = java.util.concurrent.atomic.AtomicInteger()
+    val follower = BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { emptySet() }, exited = null, onEnd = {}, onExit = {},
+      ownTurn = { open.get() }, onTurnEnd = {}, over = { asked.incrementAndGet(); true },
+    )
+    delay(100)
+    assertTrue(follower.job.isActive)
+    assertEquals(0, asked.get())
+    open.set(null)
+    withTimeout(5_000) { follower.job.join() }
+    assertFalse(follower.job.isCancelled)
+    assertEquals(1, asked.get())
+  }
+
+  @Test
+  fun `a follower that its owner does not let go reads on`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val seen = Seen()
+    val let = java.util.concurrent.atomic.AtomicBoolean(false)
+    val running = java.util.concurrent.atomic.AtomicReference(emptySet<String>())
+    val follower = BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { running.get() }, exited = null, onEnd = { seen.ends += it }, onExit = {},
+      over = { let.get() },
+    )
+    delay(100)
+    assertTrue(follower.job.isActive)
+    // A task that starts in that time is followed by the same follower.
+    running.set(setOf(task))
+    add(file, "$RECORDED_END\n")
+    until("the end is told") { seen.ends.size == 1 }
+    running.set(emptySet())
+    let.set(true)
+    withTimeout(5_000) { follower.job.join() }
+  }
+
+  @Test
+  fun `with a task and an own turn, one read finds the end of both`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val seen = Seen()
+    val ends = CopyOnWriteArrayList<Long>()
+    BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = { seen.ends += it }, onExit = {},
+      ownTurn = { 7L }, onTurnEnd = { ends += it },
+    )
+    add(file, "$RECORDED_END\n" + summary(1_765_000_000_000) + "\n")
+    until("both ends are told") { seen.ends.size == 1 && ends.size == 1 }
+    assertEquals(listOf(7L), ends.toList())
+  }
+
+  @Test
+  fun `with no own turn a summary line tells nothing`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val ends = CopyOnWriteArrayList<Long>()
+    BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = {}, onExit = {},
+      onTurnEnd = { ends += it },
+    )
+    add(file, summary(1_765_000_000_000) + "\n")
+    delay(150)
+    assertEquals(emptyList<Long>(), ends.toList())
+  }
 }

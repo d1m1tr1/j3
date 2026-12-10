@@ -238,6 +238,18 @@ class ThreadSession(
   /** One more each time the followed tasks ended with their session ([backgroundGone]). Guarded by [followLock]. */
   private var followRound = 0
 
+  /**
+   * The own turn that the session reads now, when the agent of the thread is Claude. Null when it reads none, and
+   * for each other agent: only Claude has a record that tells the end of a turn. Set and cleared by [runOwnTurn].
+   */
+  @Volatile private var ownOpen: OwnTurn? = null
+
+  /** The agent session whose project folder [recordProject] found, and the name of that folder. */
+  @Volatile private var recordFound: Pair<String, String>? = null
+
+  /** The agent session that the last search of [recordProject] was for, and the time of that search, as [System.nanoTime] gives it. */
+  @Volatile private var recordSearched: Pair<String, Long>? = null
+
   /** The job of the reader of Claude's record; null when none runs. For tests. */
   internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
 
@@ -1336,6 +1348,11 @@ class ThreadSession(
       val events = TurnEvents(connection, reducer, number) {}
       events.own = true
       taken = events
+      // Claude's record tells the end of a turn. No other agent has such a record.
+      if (agent.id == j3.agents.AgentDefinitions.claude.id) {
+        ownOpen = own
+        followOwnTurn(connection)
+      }
       own.events.collect { events.take(it) }
       // The events stopped with no end: the agent is gone. A Stop explains it as well.
       if (!events.sawEnd && !stopRequested) {
@@ -1348,6 +1365,8 @@ class ThreadSession(
       throw e
     }
     finally {
+      // The follower ends when no task runs.
+      if (ownOpen === own) ownOpen = null
       // The session reads this turn no more. A turn that is still open at the connection gets its end there: a
       // request of it does not wait with no reader.
       if (own.endedBy == null) try { own.end("reader") } catch (_: Exception) {}
@@ -1430,7 +1449,7 @@ class ThreadSession(
               followedTasks = followedTasks + start.taskId
               startedHere += startedKey(background.key)
               store.append(threadId, background)
-              followBackground(background, connection)
+              followBackground(connection)
             }
           }
         }
@@ -3454,29 +3473,65 @@ class ThreadSession(
   }
 
   /**
-   * Starts the follower for the task of [item], which [agent] started, when no follower runs. The follower reads
-   * Claude's record, which is found from the output path of the task. A path that names no record of this agent
-   * session gives no record: the task then ends with its session. The follower also sees the end of the process of
-   * [agent]. All file work is on [Dispatchers.IO].
+   * Starts the follower for a background task that [agent] started, when no follower runs. The follower reads
+   * Claude's record of the agent session ([recordOfSession]). With no record, the task ends with its session. The
+   * follower also sees the end of the process of [agent]. All file work is on [Dispatchers.IO].
    */
-  private fun followBackground(item: TranscriptItem.Background, agent: AgentConnection) {
+  private fun followBackground(agent: AgentConnection) = startFollower(agent)
+
+  /**
+   * Starts the follower for the own turn that the session reads now ([ownOpen]), when no follower runs. Only for a
+   * thread of Claude: no other agent has such a record.
+   */
+  private fun followOwnTurn(agent: AgentConnection) {
+    if (ownOpen != null) startFollower(agent)
+  }
+
+  /**
+   * Claude's record of the agent session of the thread. Null when it is not found. The project folder comes from
+   * the output path of a background task of this agent session. With no such task, [recordProject] looks for it,
+   * and the name is kept for the session. A search that found nothing is done again after ten reads. The file
+   * itself is proven by [recordFile] at each call. Reads the file system: not for the UI thread.
+   */
+  private fun recordOfSession(): Path? {
+    val sessionId = store.get(threadId)?.sessionId ?: return null
+    val config = claudeConfig()
+    val named = store.transcript(threadId).asReversed().firstNotNullOfOrNull { item ->
+      (item as? TranscriptItem.Background)?.takeIf { it.sessionId == sessionId }?.let { taskPlace(it.outputPath, it.taskId, it.sessionId)?.project }
+    }
+    val project = named ?: recordFound?.takeIf { it.first == sessionId }?.second ?: run {
+      val now = System.nanoTime()
+      val last = recordSearched
+      if (last != null && last.first == sessionId && now - last.second < recordPollMs * 10 * 1_000_000) return null
+      recordSearched = sessionId to now
+      recordProject(config, sessionId)?.also { recordFound = sessionId to it }
+    } ?: return null
+    return recordFile(config, TaskPlace(project, sessionId, ""))
+  }
+
+  /**
+   * Starts the reader of Claude's record of the session of [agent], when none runs. It follows the background tasks
+   * of [followedTasks] and the own turn of [ownOpen]. It ends when there is none of the two, in one step with the
+   * clearing of [follower]: a task or an own turn that starts after that step finds no follower, and starts one.
+   */
+  private fun startFollower(agent: AgentConnection) {
     val round = synchronized(followLock) { followRound }
     scope.launch(Dispatchers.IO) {
-      val place = taskPlace(item.outputPath, item.taskId, item.sessionId)
-      val record = { place?.let { recordFile(claudeConfig(), it) } }
-      // The size now: what the record holds from before the task is not read, but for the look back.
-      val size = try { record()?.let { java.nio.file.Files.size(it) } ?: 0L } catch (_: java.io.IOException) { 0L }
+      // The size now: what the record holds from before is not read, but for the look back.
+      val size = try { recordOfSession()?.let { java.nio.file.Files.size(it) } ?: 0L } catch (_: java.io.IOException) { 0L }
       synchronized(followLock) {
-        // The session of the task ended while the record was looked for: its follower is not put in for a later session.
+        // The session ended while the record was looked for: its follower is not put in for a later session.
         if (round != followRound || follower?.job?.isActive == true) return@launch
         follower = BackgroundFollower(
-          scope, recordPollMs, record, size,
-          // In one step with the end of the follower: a task that starts after this finds no follower, and starts one.
-          running = { synchronized(followLock) { followedTasks.also { if (it.isEmpty()) follower = null } } },
+          scope, recordPollMs, { recordOfSession() }, size,
+          running = { followedTasks },
           exited = agent.exited,
           onEnd = { backgroundEnded(it.taskId, it.state, it.exit, System.currentTimeMillis()) },
           // The process of the agent ended between turns. The connection stays: the next turn finds it broken, as before.
           onExit = { backgroundGone() },
+          ownTurn = { ownOpen?.startedAt },
+          onTurnEnd = { start -> ownOpen?.takeIf { it.startedAt == start }?.end("record") },
+          over = { synchronized(followLock) { (followedTasks.isEmpty() && ownOpen == null).also { if (it) follower = null } } },
         )
       }
     }

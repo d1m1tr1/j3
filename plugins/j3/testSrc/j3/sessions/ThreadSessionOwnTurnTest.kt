@@ -278,12 +278,16 @@ class ThreadSessionOwnTurnTest {
   }
 
   internal companion object {
-    fun fixture(scope: CoroutineScope, folder: String = "/tmp", agentId: String = "scripted", steers: Boolean = false, turn: ((String) -> List<AgentEvent>)? = null): Fixture {
+    fun fixture(
+      scope: CoroutineScope, folder: String = "/tmp", agentId: String = "scripted", steers: Boolean = false, config: Path? = null,
+      turn: ((String) -> List<AgentEvent>)? = null,
+    ): Fixture {
       val store = ThreadStore()
       val id = store.create(folder, agentId, null, "New thread").id
       val made = CopyOnWriteArrayList<WakingAgent>()
       val agent = AgentDefinition(agentId, "Scripted") { (if (turn == null) WakingAgent(steers) else WakingAgent(steers, turn)).also { made += it } }
-      val session = ThreadSession(id, store, agent, scope, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+      // Without a config folder of the test, the record is looked for where there is none.
+      val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") })
       return Fixture(store, id, session, made)
     }
   }
@@ -1341,4 +1345,113 @@ class ThreadSessionOwnTurnTest {
       assertEquals(TurnOutcome.DONE, f.thread().outcome)
     }
   }
+  // --- the record of Claude ends an own turn ---------------------------------------------------------------------------
+
+  /** A config folder of Claude. With [record], the session `s-1` has a record in it. Gives the folder and the file of the record. */
+  private fun config(home: Path, record: Boolean = true): Pair<Path, Path> {
+    val config = home.resolve("claude-config")
+    val file = Files.createDirectories(config.resolve("projects").resolve("-a-project")).resolve("s-1.jsonl")
+    if (record) Files.writeString(file, "{\"type\":\"user\"}\n")
+    return config to file
+  }
+
+  /** The line of the record that tells the end of a turn at the time [at]. Only the fields that j3 reads. */
+  private fun summary(at: Long) = """{"type":"system","subtype":"stop_hook_summary","timestamp":"${java.time.Instant.ofEpochMilli(at)}"}""" + "\n"
+
+  private fun add(file: Path, text: String) {
+    Files.writeString(file, text, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
+  }
+
+  @Test
+  fun `the record of Claude ends an own turn that has no end event, and an earlier summary ends nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, agentId = "claude", config = config)
+      f.session.recordPollMs = 20
+      f.session.send("go")
+      val start = System.currentTimeMillis()
+      // The summary of the turn of the prompt is in the record. It is before the start of the own turn.
+      add(record, summary(start - 1_000))
+      val own = f.agent().wake(startedAt = start)
+      own.send(*wakeEvents().toTypedArray())
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
+      delay(200)
+      assertNull(own.endedBy)
+      assertEquals(ThreadState.WORKING, f.thread().state)
+      assertTrue(f.session.followerJob()?.isActive == true)
+      add(record, summary(start + 50))
+      f.awaitIdle()
+      assertEquals("record", own.endedBy)
+      assertEquals(ThreadState.IDLE, f.thread().state)
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+      // The follower ends with the own turn: no task runs.
+      f.await("the follower is over") { f.session.followerJob()?.isActive != true }
+    }
+  }
+
+  @Test
+  fun `the record ends only the own turn that is open`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, agentId = "claude", config = config)
+      f.session.recordPollMs = 20
+      f.session.send("go")
+      val start = System.currentTimeMillis()
+      val first = f.agent().wake(startedAt = start)
+      first.send(AgentEvent.MessageChunk("one"))
+      f.await("the first own turn") { "t1-o1-m1" in f.keys() }
+      add(record, summary(start + 10))
+      f.awaitIdle()
+      assertEquals("record", first.endedBy)
+      // The second own turn starts later than that summary. A new summary ends it.
+      val second = f.agent().wake(startedAt = start + 5_000)
+      second.send(AgentEvent.MessageChunk("two"))
+      f.await("the second own turn") { "t1-o2-m1" in f.keys() }
+      delay(200)
+      assertNull(second.endedBy)
+      add(record, summary(start + 5_000))
+      f.awaitIdle()
+      assertEquals("record", second.endedBy)
+    }
+  }
+
+  @Test
+  fun `with no record file an own turn ends by the end of the agent, and the follower is over after it`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, record = false)
+      val f = fixture(background, agentId = "claude", config = config)
+      f.session.recordPollMs = 20
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("ended"))
+      f.await("the follower of the own turn") { f.session.followerJob()?.isActive == true }
+      delay(100)
+      assertNull(own.endedBy)
+      own.finish()
+      f.awaitIdle()
+      assertEquals("mark", own.endedBy)
+      f.await("the follower is over") { f.session.followerJob()?.isActive != true }
+    }
+  }
+
+  @Test
+  fun `a close of the session during an own turn cancels the follower`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, agentId = "claude", config = config)
+      f.session.recordPollMs = 20
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("at work"))
+      f.await("the follower of the own turn") { f.session.followerJob()?.isActive == true }
+      val job = f.session.followerJob()!!
+      f.session.close()
+      withTimeout(10_000) { job.join() }
+      assertTrue(job.isCancelled)
+      f.awaitIdle()
+      assertEquals("closed", own.endedBy)
+      assertNull(f.session.followerJob())
+    }
+  }
+
 }
