@@ -18,8 +18,9 @@ class TabsFitTest {
     assertEquals(listOf(0, 1, 2, 4), tabsThatFit(widths, gap = 10, room = 300, more = 24, picked = 4))
   }
 
-  @Test fun `P3 - in a very narrow row All and the picked tab stay`() {
-    assertEquals(listOf(0, 3), tabsThatFit(widths, gap = 10, room = 120, more = 24, picked = 3))
+  @Test fun `final review 6 - in a very narrow row the picked tab stays alone, and All goes under the button`() {
+    assertEquals(listOf(3), tabsThatFit(widths, gap = 10, room = 120, more = 24, picked = 3))
+    assertEquals(listOf(0, 3), tabsThatFit(widths, gap = 10, room = 150, more = 24, picked = 3))
   }
 
   @Test fun `P3 - no tab and one tab`() {
@@ -31,8 +32,8 @@ class TabsFitTest {
     for (picked in listOf(-1, 99)) assertEquals(listOf(0, 1, 2, 3), tabsThatFit(widths, gap = 10, room = 300, more = 24, picked = picked))
   }
 
-  @Test fun `P3 - room 0 keeps tab 0, and the picked tab with it`() {
-    assertEquals(listOf(0, 3), tabsThatFit(widths, gap = 10, room = 0, more = 24, picked = 3))
+  @Test fun `final review 6 - room 0 keeps the picked tab alone, and tab 0 when there is no pick`() {
+    assertEquals(listOf(3), tabsThatFit(widths, gap = 10, room = 0, more = 24, picked = 3))
     assertEquals(listOf(0), tabsThatFit(widths, gap = 10, room = 0, more = 24, picked = -1))
   }
 

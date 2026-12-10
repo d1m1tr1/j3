@@ -66,8 +66,9 @@ internal object TabsSeen {
  * no keyboard at all, for a row whose keys are another part's (the palette's field). A row too long for its place
  * goes on in a second line. With [oneLine] the row keeps to one line instead.
  * The tabs that have no room ([tabsThatFit]) go under a `•••` button in its own slot at the right edge.
- * Its menu lists them with their counts. The picked tab always stays in the row.
- * A row too narrow for the first tab, the picked tab and the button is clipped at its right edge. It never wraps.
+ * Its menu lists them in their order, with their counts. The picked tab always stays in the row. In a row too narrow
+ * for the first tab, the picked tab and the button, the first tab goes into the menu too. A row too narrow for the
+ * picked tab and the button is clipped at its right edge. It never wraps.
  * [name] is what a dev run knows the row by.
  */
 @OptIn(ExperimentalLayoutApi::class)
