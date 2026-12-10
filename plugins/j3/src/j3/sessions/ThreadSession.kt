@@ -1236,15 +1236,19 @@ class ThreadSession(
         // Each turn before it is older, so it came before the prompt also.
         val last = waiting.indexOfLast { own -> own.endedBy.let { it == "prompt" || (it != null && own.startedAt < promptAt) } }
         try {
-          repeat(last + 1) {
-            waiting.first().events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
-            waiting.removeFirst()
+          // Not cut short: each of these turns has ended, so the read is short. A cut in the middle would leave
+          // the rest to another reader, which has no knowledge of the rows and the calls of this one.
+          if (last >= 0) withContext(NonCancellable) {
+            repeat(last + 1) {
+              waiting.first().events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
+              waiting.removeFirst()
+            }
+            // What the agent says to the message starts a new row, under the rows of its own turn.
+            synchronized(transcriptOrder) { reducer.split() }
           }
-          // What the agent says to the message starts a new row, under the rows of its own turn.
-          if (last >= 0) synchronized(transcriptOrder) { reducer.split() }
         }
         finally {
-          // The turns that this turn does not read, and a turn whose read was cut off: the worker runs them.
+          // The turns that this turn does not read, and a turn whose read failed: the worker runs them.
           if (waiting.isNotEmpty()) synchronized(gate) { for (own in waiting.reversed()) ownAside.addFirst(connection to own) }
         }
       }

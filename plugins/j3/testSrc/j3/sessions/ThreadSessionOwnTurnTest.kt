@@ -1006,9 +1006,9 @@ class ThreadSessionOwnTurnTest {
   }
 
   @Test
-  fun `Codex on 3722759ce5c2 - an own turn whose read was cut off in a turn of a prompt is read to its end by a new worker`() = withTempHome {
+  fun `Codex on 9eb7799a4bad - an own turn that a prompt took over is read to its end when the turn is cut off`() = withTempHome {
     agentTest { background ->
-      // The prompt `second` gives no event until the test lets it.
+      // The prompt `second` gives no event.
       val f = fixture(background) { text ->
         if (text == "second") listOf(AgentEvent.TurnEnded("end_turn")) else listOf(AgentEvent.MessageChunk("started"), AgentEvent.TurnEnded("end_turn"))
       }
@@ -1019,14 +1019,15 @@ class ThreadSessionOwnTurnTest {
       agent.promptEntered = CompletableDeferred()
       agent.promptGate = gate
       agent.beforeLast = { CompletableDeferred<Unit>().await() }
-      // The events of the own turn stop after the first one, until the reader is cut off.
+      // The events of the own turn stop after the first one, until the test lets them go on.
       val reading = CompletableDeferred<Unit>()
+      val hold = CompletableDeferred<Unit>()
       agent.taken = { own ->
         object : OwnTurn by own {
           override val events: Flow<AgentEvent> = flow {
             own.events.collect {
               emit(it)
-              if (reading.complete(Unit)) CompletableDeferred<Unit>().await()
+              if (reading.complete(Unit)) hold.await()
             }
           }
         }
@@ -1041,13 +1042,16 @@ class ThreadSessionOwnTurnTest {
       assertEquals("prompt", own.endedBy)
       // The caller of the turn goes away while the session reads the own turn.
       turn.cancel()
+      delay(50)
+      hold.complete(Unit)
       turn.join()
-      f.await("the rest of the own turn") { f.answers().contains("b") }
       f.awaitIdle()
-      // Nothing of the own turn is lost, and nothing is there twice.
+      // The same reader wrote the rest: the rows are of turn 2, each once, and the call is closed.
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-tool-x", "t2-m2"), f.keys())
       assertEquals(listOf("started", "a", "b"), f.answers())
-      assertEquals(1, f.items().count { it is TranscriptItem.ToolCall })
-      assertEquals(f.keys().size, f.keys().toSet().size)
+      assertEquals(ToolStatus.FAILED, (f.items()[4] as TranscriptItem.ToolCall).status)
+      delay(100)
+      assertEquals(6, f.items().size)
       assertFalse(f.session.busy)
     }
   }
