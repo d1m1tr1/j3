@@ -52,7 +52,7 @@ internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let {
 /**
  * What a thread shows of the own turns of its agent, in words of j3 only. [notice] is the state of the last notice
  * of a background command, null with none. [noticeFirst] says that a notice stands before the first row of an own
- * turn. [continued] says that the chat draws work under `Turn N, continued`. [command] says that an own turn ran the
+ * turn. [continued] says that the chat draws work of an own turn under `Turn N, continued`. [command] says that an own turn ran the
  * command that was asked for. [answer] is the answer of the own turns when it is one short word of letters, `other`
  * for each other answer, and `none` with no answer. [card] says that an own turn asked the user for a permission.
  */
@@ -72,8 +72,9 @@ internal fun ownTurnSeen(items: List<j3.threads.TranscriptItem>, command: String
   return OwnTurnSeen(
     notice = (notices.lastOrNull()?.value as? j3.threads.TranscriptItem.CommandEnded)?.state?.takeIf { word -> word.length <= 12 && word.all { it.isLetter() } },
     noticeFirst = first >= 0 && notices.any { it.index < first },
-    continued = j3.ui.chat.chatBlocks(items, turnRunning = false).any { it is j3.ui.chat.ChatBlock.Activity && it.continued },
-    command = own.any { it is j3.threads.TranscriptItem.ToolCall && it.title.trim() == command },
+    continued = j3.ui.chat.chatBlocks(items, turnRunning = false).any { it is j3.ui.chat.ChatBlock.Activity && it.continued && it.steps.any(::ofOwn) },
+    // The command that the call kept counts. The title counts only for a call that kept none.
+    command = own.any { it is j3.threads.TranscriptItem.ToolCall && (it.command ?: it.title).trim() == command },
     answer = if (said.isEmpty()) "none" else if (said.length <= 12 && said.all { it in 'a'..'z' || it in 'A'..'Z' }) said else "other",
     card = own.any { it is j3.threads.TranscriptItem.Permission && !it.automatic },
   )

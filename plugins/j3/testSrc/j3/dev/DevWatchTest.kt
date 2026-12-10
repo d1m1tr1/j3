@@ -81,4 +81,23 @@ class DevWatchTest {
     assertEquals(false, ownTurnSeen(listOf(user, started, notice, call, asked.copy(automatic = true), ended), "echo woke > woke.txt").card)
     assertEquals(false, ownTurnSeen(listOf(user, started, notice, asked.copy(key = "perm-r1", toolCallKey = "t1-tool-w"), call, ended), "echo woke > woke.txt").card)
   }
+
+  @Test
+  fun `Codex on ee0018c7179e - the command of a call counts and not its title, and work of a prompt is no own turn`() {
+    val user = j3.threads.TranscriptItem.UserMessage("t1-u", "go")
+    val asked = "echo woke > woke.txt"
+    // The call has another title. Its command is the one that was asked for.
+    val named = j3.threads.TranscriptItem.ToolCall("t1-o1-tool-w", "Terminal", "execute", j3.agents.ToolStatus.DONE, command = asked)
+    assertEquals(true, ownTurnSeen(listOf(user, named), asked).command)
+    // The title is the command that was asked for. The command that ran is another one.
+    val other = j3.threads.TranscriptItem.ToolCall("t1-o1-tool-w", asked, "execute", j3.agents.ToolStatus.DONE, command = "rm -rf x")
+    assertEquals(false, ownTurnSeen(listOf(user, other), asked).command)
+    // Work of the prompt that a notice split is continued for the chat. It is no own turn.
+    val first = j3.threads.TranscriptItem.ToolCall("t1-tool-1", "a", "execute", j3.agents.ToolStatus.DONE)
+    val notice = j3.threads.TranscriptItem.Notice("t1-n1", "A notice.", false)
+    val second = j3.threads.TranscriptItem.ToolCall("t1-tool-2", "b", "execute", j3.agents.ToolStatus.DONE)
+    val split = listOf(user, first, notice, second)
+    assertEquals(true, j3.ui.chat.chatBlocks(split, turnRunning = false).any { it is j3.ui.chat.ChatBlock.Activity && it.continued })
+    assertEquals(false, ownTurnSeen(split, asked).continued)
+  }
 }

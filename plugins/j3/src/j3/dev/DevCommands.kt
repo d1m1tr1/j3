@@ -6647,7 +6647,8 @@ internal class DevCommands : ProjectActivity {
       }
     }
     finally {
-      withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+      // Also for a command that was cancelled: the theme of the user of the dev home is put back.
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
     }
     return "pictures=$pictures ${said.joinToString(" ")} theme=${before?.id}"
   }
