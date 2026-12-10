@@ -104,6 +104,9 @@ internal class WakingAgent(
   private var prompting = false
   private val late = ArrayList<Woken>()
 
+  /** The own turns that the prompt that is read now took over. */
+  private val adopted = CopyOnWriteArrayList<Woken>()
+
   /** The requests of the agent that wait for an answer, each with the own turn that asked it. A request of a prompt has no own turn. */
   private val waitingRequests = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
@@ -156,6 +159,17 @@ internal class WakingAgent(
     return own
   }
 
+  /**
+   * Opens an own turn and gives it at once, also while a prompt is read. The real connection behind its process
+   * wrapper does this: the wrapper reads the prompt to its end before the session has read what the wrapper keeps.
+   */
+  fun wakeNow(): Woken {
+    val own = Woken(System.currentTimeMillis())
+    woken += own
+    synchronized(lock) { give(own) }
+    return own
+  }
+
   private fun give(own: Woken) {
     waiting += own
     signals.trySend(Unit)
@@ -168,7 +182,10 @@ internal class WakingAgent(
     promptGate?.await()
     // The prompt starts: each own turn that is open ends, as the connection ends it.
     synchronized(lock) { prompting = true }
-    for (own in woken) own.end("prompt")
+    for (own in woken) if (own.endedBy == null) {
+      own.end("prompt")
+      adopted += own
+    }
     prompts += text
     try {
       val events = turn(text)
@@ -179,8 +196,10 @@ internal class WakingAgent(
       }
     }
     finally {
-      // The end of a prompt cancels its requests, and those of the own turns that it took over.
-      cancelRequests()
+      // The end of a prompt cancels its requests, and those of the own turns that it took over. No other request.
+      cancelRequests(lock)
+      for (own in adopted) cancelRequests(own)
+      adopted.clear()
       synchronized(lock) {
         prompting = false
         for (own in late) give(own)
@@ -906,7 +925,12 @@ class ThreadSessionOwnTurnTest {
       repeat(rounds) { round ->
         val turn = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.send("m$round") }
         // The agent opens its turn at the end of the turn of the prompt: a different moment in each round.
-        withTimeout(10_000) { while (f.agentOrNull()?.prompts?.size != round + 1 || f.thread().state != ThreadState.IDLE) Thread.onSpinWait() }
+        // A spin wait, with a time limit of its own: a time limit of a coroutine does not end a loop that does not suspend.
+        val limit = System.nanoTime() + 10_000_000_000
+        while (f.agentOrNull()?.prompts?.size != round + 1 || f.thread().state != ThreadState.IDLE) {
+          check(System.nanoTime() < limit) { "round $round: the turn of the prompt did not end" }
+          Thread.onSpinWait()
+        }
         repeat((round % 16) * 200) { Thread.onSpinWait() }
         val own = f.agent().wake()
         own.send(AgentEvent.MessageChunk("r$round"))
@@ -1056,6 +1080,69 @@ class ThreadSessionOwnTurnTest {
       assertEquals(ThreadState.SETTLED, f.thread().state)
       assertEquals(listOf("t1-u", "t1-m1", "t1-o1-tool-wake-1", "t1-o1-m1"), f.keys())
       assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+
+  @Test
+  fun `Codex on 5e8cae53a7db - an own turn that is open when a prompt is read does not hold the prompt, and runs after it`() = withTempHome {
+    agentTest { background ->
+      lateinit var f: Fixture
+      lateinit var own: WakingAgent.Woken
+      // The connection gives an open own turn while the session still reads the events of the prompt `second`.
+      f = fixture(background) { text ->
+        if (text == "second") own = f.agent().wakeNow().also { it.send(AgentEvent.MessageChunk("woke")) }
+        listOf(AgentEvent.MessageChunk("answer to $text"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("first")
+      val turn = launch { f.session.send("second") }
+      // The prompt is read to its end. Then the worker runs the own turn, as a part of that turn.
+      f.await("the words of the own turn") { "t2-o1-m1" in f.keys() }
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-o1-m1"), f.keys())
+      assertEquals(listOf("answer to first", "answer to second", "woke"), f.answers())
+      assertNull(own.endedBy)
+      assertEquals(ThreadState.WORKING, f.thread().state)
+      own.send(AgentEvent.MessageChunk(", and ended"))
+      own.finish()
+      turn.join()
+      f.awaitIdle()
+      assertEquals(listOf("answer to first", "answer to second", "woke, and ended"), f.answers())
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+
+  @Test
+  fun `Codex on 5e8cae53a7db - an own turn that a prompt took over is kept when the prompt ends with no event`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, folder = project(home).toString()) { text ->
+        if (text == "second") emptyList() else listOf(AgentEvent.MessageChunk("started"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      f.session.send("go")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      val turn = launch { f.session.send("second") }
+      withTimeout(10_000) { agent.promptEntered.await() }
+      val own = agent.wake()
+      own.send(AgentEvent.MessageChunk("woke"))
+      own.send(*commandAsk().toTypedArray())
+      agent.promptGate = null
+      gate.complete(Unit)
+      turn.join()
+      f.awaitIdle()
+      assertEquals("prompt", own.endedBy)
+      // The work of the own turn is in the turn of the message. Its request is shown as dismissed, not lost.
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-tool-wake-1", "perm-r1"), f.keys())
+      assertEquals("woke", (f.items()[3] as TranscriptItem.AgentMessage).text)
+      val card = f.permissions().single()
+      assertTrue(card.resolved && !card.automatic)
+      assertNull(card.chosenId)
+      assertEquals(emptyList<Pair<String, String?>>(), agent.permissionAnswers.toList())
+      assertEquals(listOf("r1"), agent.cancelledRequests.toList())
+      // The prompt had no end: the turn failed, as before this part.
+      assertEquals(TurnOutcome.FAILED, f.thread().outcome)
+      assertEquals("The agent stopped without an answer.", f.thread().problem)
     }
   }
 }

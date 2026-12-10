@@ -428,6 +428,12 @@ class ThreadSession(
   /** Names the worker that holds [workerActive], so a late release cannot take the claim away from a newer worker. */
   private var workerToken = 0L
   /**
+   * The own turns that a turn of a prompt took from the connection and did not read, each with its connection: they
+   * are open, or they started after the prompt. The worker runs them first. Guarded by [gate].
+   */
+  private val ownAside = ArrayDeque<Pair<AgentConnection, OwnTurn>>()
+
+  /**
    * Set when the agent opened a turn by itself while the session was claimed. Cleared when a worker asks the
    * connection and finds no such turn. Guarded by [gate].
    */
@@ -537,7 +543,7 @@ class ThreadSession(
     var held = false
     val token = synchronized(gate) {
       retired = false
-      if (!ownDue || workerActive) return
+      if ((!ownDue && ownAside.isEmpty()) || workerActive) return
       held = pending.isNotEmpty()
       claim()
     }
@@ -846,8 +852,11 @@ class ThreadSession(
         var ownAgent: AgentConnection? = null
         val next = transition.withLock { synchronized(gate) {
           // A thread that is being deleted takes no own turn.
-          val agent = connection
-          own = if (retired) null else agent?.takeOwnTurn()
+          // An own turn of a connection that the session let go is not run: its agent is closed.
+          ownAside.removeAll { it.first !== connection }
+          val aside = if (retired) null else ownAside.removeFirstOrNull()
+          val agent = aside?.first ?: connection
+          own = aside?.second ?: if (retired) null else agent?.takeOwnTurn()
           if (own != null) {
             ownAgent = agent
             // After a Stop or a failure the messages wait for the user. An own turn that ends well does not send them.
@@ -1194,20 +1203,33 @@ class ThreadSession(
       sentToAgent?.invoke(outgoing.text)
       val events = TurnEvents(connection, reducer, number) { handedOver() }
       taken = events
-      connection.prompt(outgoing).collect { event ->
-        // A turn that the agent opened by itself after this message was picked. The connection ended it when the
-        // prompt started, so its events have an end. They come first, as rows of this turn. Its end is not the end
-        // of this turn. Its requests still wait at the agent, and are asked as requests of this turn.
+      val promptAt = System.currentTimeMillis()
+      // Takes the turns that the agent opened by itself after this message was picked and before its prompt started.
+      // The connection ended such a turn when the prompt started, so its events have an end. They are rows of this
+      // turn. Its end is not the end of this turn. Its requests still wait at the agent, and are asked as requests
+      // of this turn. A turn that is open, or that started after the prompt, is not read here: it comes after the
+      // prompt on the wire, and a turn that is open has no end to wait for. The worker runs it after this turn.
+      suspend fun takeOver() {
         var took = false
         while (true) {
           val own = connection.takeOwnTurn() ?: break
+          val by = own.endedBy
+          if (by == null || (by != "prompt" && own.startedAt >= promptAt)) {
+            synchronized(gate) { ownAside += connection to own }
+            continue
+          }
           took = true
           own.events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
         }
         // What the agent says to the message starts a new row, under the rows of its own turn.
         if (took) synchronized(transcriptOrder) { reducer.split() }
+      }
+      connection.prompt(outgoing).collect { event ->
+        takeOver()
         events.take(event)
       }
+      // A prompt that gave no event after it took an own turn over: the work of that turn is still kept.
+      takeOver()
       // The events stopped with no end: the agent is gone, and an answer will not come. A Stop explains it as well.
       if (!events.sawEnd && !stopRequested) {
         broken = "The agent stopped without an answer."
@@ -1318,8 +1340,8 @@ class ThreadSession(
     private var stopRepeated = false
 
     /**
-     * Takes [event]. With [ofPrompt] false the event is of a turn that the agent opened by itself before the prompt
-     * of this turn started: it does not show that the agent has the message.
+     * Takes [event]. With [ofPrompt] false, the event is of an own turn that the prompt of this turn took over.
+     * Such an event does not show that the agent has the message.
      */
     suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
       // Only what shows that the agent works on this message: what it lists and counts can come before the message is sent.
