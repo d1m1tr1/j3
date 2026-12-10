@@ -1940,4 +1940,27 @@ class ChatViewModelTest {
       assertEquals(listOf("go", stopLine), f.userMessages())
     }
   }
+
+  @Test
+  fun `Codex on e69e6e3d4455 - each view of the thread lets Stop be pressed again when the time of a press is over`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stopFixture(background, home)
+      f.started()
+      val second = ChatViewModel(f.id, f.store, f.session, "Scripted", emptyList(), background).loaded()
+      for (model in listOf(f.model, second)) {
+        model.stopWaitMs = 600
+        model.stopTickMs = 50
+      }
+      f.pressStop()
+      second.await { s -> !s.running && s.stopping.isNotEmpty() }
+      // Nothing changes in the thread any more. The second view forgets the press by itself, and the task still runs.
+      val later = second.await { it.stopping.isEmpty() }
+      assertEquals(1, backgroundRunning(later.background, later.followed).size)
+      f.model.await { it.stopping.isEmpty() }
+      // After the time a press sends the message again.
+      withTimeout(10_000) { while (!second.stopBackground(listOf("bii5195wh"))) delay(10) }
+      second.await { s -> s.items.count { it is TranscriptItem.UserMessage } == 3 }
+      assertEquals(listOf("go", stopLine, stopLine), f.userMessages())
+    }
+  }
 }

@@ -480,6 +480,12 @@ class ChatViewModel(
   // Declared before the listeners below are started: they use it straight away.
   private val refreshLock = Any()
 
+  /** How long a press of `Stop` holds, in milliseconds. A test makes it short. */
+  internal var stopWaitMs = STOP_WAIT_MS
+
+  /** How often the view looks whether the time of a press of `Stop` is over, in milliseconds. */
+  internal var stopTickMs = 1_000L
+
   // The draft: what was typed last and is not on disk yet, numbered so that writes can be told apart by age.
   private val draftLock = Any()
   private val draftWriteLock = Any()
@@ -1561,14 +1567,9 @@ class ChatViewModel(
     val seen = _state.value
     val tasks = backgroundRunning(seen.background, seen.followed).filter { it.taskId in taskIds }
     // The session keeps who was asked: another view of the thread sends no second message.
-    val sent = session.askStop(tasks.map { it.taskId }, System.currentTimeMillis(), STOP_WAIT_MS) { ids -> stopMessage(tasks.filter { it.taskId in ids }) }
+    val sent = session.askStop(tasks.map { it.taskId }, System.currentTimeMillis(), stopWaitMs) { ids -> stopMessage(tasks.filter { it.taskId in ids }) }
     if (!sent) return false
-    scope.launch(Dispatchers.IO) {
-      refresh()
-      // `Stopping…` ends by itself when the task did not end.
-      delay(STOP_WAIT_MS)
-      refresh()
-    }
+    scope.launch(Dispatchers.IO) { refresh() }
     return true
   }
 
@@ -1927,7 +1928,7 @@ class ChatViewModel(
     val followed = session.followedTasks
     // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
     val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
-    val stopping = session.stopsAsked(System.currentTimeMillis(), STOP_WAIT_MS).filterKeys { it in runs }
+    val stopping = session.stopsAsked(System.currentTimeMillis(), stopWaitMs).filterKeys { it in runs }
     return ChatState(
       // Of the whole transcript: a command that a cut hides still runs.
       background = background,
@@ -2058,6 +2059,13 @@ class ChatViewModel(
           loadKnown()
           refresh()
         }
+      }
+    }
+    // `Stopping…` ends by itself when the task did not end. Each view of the thread looks: the press can be of another view.
+    scope.launch(Dispatchers.IO) {
+      while (true) {
+        delay(stopTickMs)
+        if (_state.value.stopping.isNotEmpty()) refresh()
       }
     }
     // "resets in…" moves with the clock, and the note goes when the limit has reset.
