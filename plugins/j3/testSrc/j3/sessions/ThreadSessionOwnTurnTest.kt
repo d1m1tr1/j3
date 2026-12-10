@@ -182,9 +182,13 @@ internal class WakingAgent(
 
   /** The calls whose background subagent the session told the end of. */
   val agentsEnded = CopyOnWriteArrayList<String>()
-  override fun backgroundAgentEnded(callId: String) {
+  /** The place on the wire that this agent gives for the last event before such an end. */
+  @Volatile var lastWire = Long.MAX_VALUE
+  override fun backgroundAgentEnded(callId: String): Long {
     agentsEnded += callId
+    return lastWire
   }
+
   /** Changes each own turn as it is taken. A test gives a turn whose events come slowly. */
   @Volatile var taken: (OwnTurn) -> OwnTurn = { it }
 
@@ -2506,6 +2510,32 @@ class ThreadSessionOwnTurnTest {
       f.await("no count") { f.thread().backgroundAgents == 0 }
       assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, j3.ui.threadStatus(f.thread()))
       assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+    }
+  }
+
+  @Test
+  fun `Codex on c342e6788aee - a step that waited through a turn after the end of its subagent keeps its end, and a step of a subagent that was started again is work of its turn`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, _) = withAgent(background, home) { text ->
+        if (text == "go") startedTurn else listOf(AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.agent().lastWire = 20
+      f.agent().steps.trySend(stepEvents().first())
+      f.await("the step") { f.step() != null }
+      add(record, agentEnd)
+      f.await("the end of the subagent") { f.agent().agentsEnded.isNotEmpty() }
+      // A whole turn is read before the end of the step that waited.
+      f.session.send("more")
+      f.agent().stepsRead(stepEvents().last(), *stepEvents("c2").toTypedArray())
+      assertEquals(ToolStatus.DONE to false, f.step()!!.let { it.status to it.interrupted })
+      assertEquals(ToolStatus.DONE to false, f.step("t1-tool-c2")!!.let { it.status to it.interrupted })
+      // The agent started the subagent again: the connection opens an own turn for its new step.
+      val own = f.agent().wake()
+      own.send((stepEvents("c3").first() as AgentEvent.ToolCallStarted).also { it.wire = 21 })
+      f.await("the new step") { f.step("t2-o1-tool-c3") != null }
+      assertEquals(ToolStatus.PENDING to false, f.step("t2-o1-tool-c3")!!.let { it.status to it.interrupted })
+      own.finish()
+      f.awaitIdle()
     }
   }
 }

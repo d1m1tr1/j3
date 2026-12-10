@@ -216,11 +216,19 @@ class ThreadSession(
   private val agentStepOf = HashMap<String, String>()
 
   /**
-   * As [agentSteps], for the subagents that got their end while events of their steps could still wait to be read,
-   * in a turn or in the steps that came with no turn. Such an event is older than the end, and it changes the row
-   * of its step. Let go at the end of each turn ([closeOpenCalls]), and at most [ENDED_AGENTS_MAX] are kept. Read and written under [transcriptOrder] only.
+   * The [steps] of a background subagent that got its end. [until] is the place on the wire of the last event before
+   * that end; it has no limit until the connection said it.
    */
-  private val agentStepsOver = HashMap<String, TranscriptReducer>()
+  private class EndedSteps(val steps: TranscriptReducer) {
+    var until = Long.MAX_VALUE
+  }
+
+  /**
+   * As [agentSteps], for the subagents that got their end, the oldest first. Events of their steps can still wait to
+   * be read, in a turn or in the steps that came with no turn. Such an event changes the row of its step. At most
+   * [ENDED_STEPS_MAX] are kept, of the live connection only. Read and written under [transcriptOrder] only.
+   */
+  private val agentStepsOver = LinkedHashMap<String, EndedSteps>()
 
   /**
    * The steps that the connection gave with no prompt open before the session read the start of their subagent, the
@@ -1558,7 +1566,7 @@ class ThreadSession(
         reducer.apply(event, stopped = stopRequested).let { applied ->
           // A request of a step of a background subagent names the row of that step, which has the key head of its subagent.
           if (applied is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
-            agentStepOf[event.toolCallId]?.let { agentSteps[it] ?: agentStepsOver[it] }?.let { applied.copy(toolCallKey = it.keyOf(event.toolCallId)) } ?: applied
+            agentStepOf[event.toolCallId]?.let { agentSteps[it] ?: agentStepsOver[it]?.steps }?.let { applied.copy(toolCallKey = it.keyOf(event.toolCallId)) } ?: applied
           }
           else applied
         }.also { made ->
@@ -1641,9 +1649,6 @@ class ThreadSession(
   private fun closeOpenCalls(reducer: TranscriptReducer) {
     // One call that cannot be written does not keep the others open, nor the rest of the turn's end from happening.
     synchronized(transcriptOrder) {
-      // Each event of the turn was read: no older event of a step of an ended subagent comes any more.
-      agentStepsOver.clear()
-      agentStepOf.values.retainAll(agentSteps.keys)
       if (store.get(threadId) == null) return
       // A step of a background subagent that runs is no call of the turn, also when this reducer wrote its first
       // row: its own reducer has it. A row that another writer gave an end is not written over with an older copy.
@@ -3595,6 +3600,11 @@ class ThreadSession(
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
       ownSignals = scope.launch { fresh.ownTurnSignals.collect { ownTurnOpened() } }
+      // The events and the numbers of the connection before this one are over.
+      synchronized(transcriptOrder) {
+        agentStepsOver.clear()
+        agentStepOf.values.retainAll(agentSteps.keys)
+      }
       agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(it) } }
       handedOver = true
       return fresh
@@ -3753,7 +3763,10 @@ class ThreadSession(
       // the task is not followed then, and the thread does not say Working for it.
       try {
         // A later step of this subagent is work as each other: the connection opens an own turn for it.
-        call?.let { connection?.backgroundAgentEnded(it) }
+        call?.let { id ->
+          val until = connection?.backgroundAgentEnded(id)
+          if (until != null) synchronized(transcriptOrder) { agentStepsOver[id]?.until = until }
+        }
       }
       finally {
         agents?.let { agentsChanged(it) }
@@ -3796,8 +3809,10 @@ class ThreadSession(
       is AgentEvent.ToolCallUpdated -> event.id to event.parent
       else -> return null
     }
-    val launcher = parent?.takeIf { it in agentSteps || it in agentStepsOver } ?: agentStepOf[id] ?: return null
-    val reducer = agentSteps[launcher] ?: agentStepsOver[launcher] ?: return null
+    val wire = (event as? AgentEvent.ToolCallStarted)?.wire ?: (event as? AgentEvent.ToolCallUpdated)?.wire ?: 0
+    // A new step after the end is of a subagent that the agent started again: it is work of the turn.
+    val launcher = parent?.takeIf { it in agentSteps } ?: agentStepOf[id] ?: parent?.takeIf { p -> agentStepsOver[p]?.let { wire <= it.until } == true } ?: return null
+    val reducer = agentSteps[launcher] ?: agentStepsOver[launcher]?.steps ?: return null
     if (agentStepOf.put(id, launcher) == null) {
       // The first event of this step here. A row of it that another reducer wrote under this key is taken over.
       val key = reducer.keyOf(id)
@@ -3888,14 +3903,14 @@ class ThreadSession(
       if (sweptKey == null) item.callId?.let { callId ->
         ofCall(callId)
         agentStepsEnded += callId
-        while (agentStepsEnded.size > ENDED_AGENTS_MAX) {
-          val oldest = agentStepsEnded.first()
-          agentStepsEnded -= oldest
-          agentStepsOver -= oldest
-          if (oldest !in agentSteps) agentStepOf.values.removeAll { it == oldest }
-        }
+        while (agentStepsEnded.size > ENDED_AGENTS_MAX) agentStepsEnded.iterator().let { ids -> ids.next(); ids.remove() }
         agentSteps.remove(callId)?.let { steps ->
-          agentStepsOver[callId] = steps
+          agentStepsOver[callId] = EndedSteps(steps)
+          while (agentStepsOver.size > ENDED_STEPS_MAX) {
+            val oldest = agentStepsOver.keys.first()
+            agentStepsOver -= oldest
+            agentStepOf.values.removeAll { it == oldest }
+          }
           if (store.get(threadId) != null) j3.threads.storeEach(steps.close()) { store.append(threadId, it) }
         }
       }
@@ -4161,6 +4176,9 @@ class ThreadSession(
 
     /** How many calls of ended background subagents the session keeps, to drop their late steps. */
     const val ENDED_AGENTS_MAX = 200
+
+    /** How many ended background subagents of a connection keep the reducer of their steps. */
+    const val ENDED_STEPS_MAX = 20
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */
     private const val SKIPPED_NAMED = 5

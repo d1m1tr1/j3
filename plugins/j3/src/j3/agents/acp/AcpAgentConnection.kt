@@ -558,11 +558,10 @@ class AcpAgentConnection(
    */
   private val backgroundStepCalls = LinkedHashMap<String, String>()
 
-  override fun backgroundAgentEnded(callId: String) {
-    synchronized(turnLock) {
-      backgroundCalls -= callId
-      backgroundStepCalls.values.removeAll { it == callId }
-    }
+  override fun backgroundAgentEnded(callId: String): Long = synchronized(turnLock) {
+    backgroundCalls -= callId
+    backgroundStepCalls.values.removeAll { it == callId }
+    lastWire
   }
 
   /**

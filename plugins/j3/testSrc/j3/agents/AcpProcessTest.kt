@@ -756,8 +756,8 @@ $then
       val step = withTimeout(10_000) { connection.backgroundSteps.first() } as AgentEvent.ToolCallStarted
       assertEquals("step-1" to "agent-1", step.id to step.parent)
       assertNull(connection.takeOwnTurn())
-      // The session tells the end of the subagent through the wrapper. It fails nothing.
-      connection.backgroundAgentEnded("agent-1")
+      // The session tells the end of the subagent through the wrapper, and gets the place of the last step on the wire.
+      assertEquals(step.wire, connection.backgroundAgentEnded("agent-1"))
     }
     finally {
       connection.close()

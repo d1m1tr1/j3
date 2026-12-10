@@ -310,11 +310,11 @@ class CustomAgentsTest {
     val ended = java.util.concurrent.CopyOnWriteArrayList<String>()
     val behind = object : AgentConnection by Timed(CompletableDeferred(), 0, 0) {
       override val backgroundSteps: Flow<AgentEvent> = flow { emit(step) }
-      override fun backgroundAgentEnded(callId: String) { ended += callId }
+      override fun backgroundAgentEnded(callId: String): Long { ended += callId; return 7 }
     }
     val limited = StartLimit(behind, 300, "too long")
     assertEquals(listOf<AgentEvent>(step), limited.backgroundSteps.toList())
-    limited.backgroundAgentEnded("agent-1")
+    assertEquals(7L, limited.backgroundAgentEnded("agent-1"))
     assertEquals(listOf("agent-1"), ended.toList())
     // A connection that has no such steps gives none.
     val plain = StartLimit(Timed(CompletableDeferred(), 0, 0), 300, "too long")

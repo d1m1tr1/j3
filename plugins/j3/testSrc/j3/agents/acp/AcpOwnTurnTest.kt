@@ -1202,10 +1202,13 @@ class AcpOwnTurnTest {
   @Test
   fun `after the end of the subagent a step of it opens an own turn`() = connected { c ->
     launched(c)
-    c.backgroundAgentEnded(launcher.value)
+    val until = c.backgroundAgentEnded(launcher.value)
     c.notified(steps().first())
     withTimeout(10_000) { c.ownTurnSignals.first() }
-    assertEquals(listOf("call ${child.value} sleep 12"), first(taken(c), 1).map(::word))
+    val started = first(taken(c), 1).single() as AgentEvent.ToolCallStarted
+    assertEquals("call ${child.value} sleep 12", word(started))
+    // The step stands after the end on the wire: the session tells it from a step that was sent before.
+    assertTrue(until > 0 && started.wire > until, "$until ${started.wire}")
     assertNull(withTimeoutOrNull(200) { c.backgroundSteps.first() })
   }
 

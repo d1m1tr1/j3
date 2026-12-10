@@ -399,8 +399,12 @@ interface AgentConnection {
    */
   val backgroundSteps: Flow<AgentEvent> get() = kotlinx.coroutines.flow.emptyFlow()
 
-  /** The background subagent that the tool call [callId] started has its end. A later step of it is work as each other. */
-  fun backgroundAgentEnded(callId: String) {}
+  /**
+   * The background subagent that the tool call [callId] started has its end. A later step of it is work as each
+   * other. The answer is the place on the wire ([AgentEvent.ToolCallStarted.wire]) of the last event before that:
+   * a step that starts after it is of a subagent that was started again.
+   */
+  fun backgroundAgentEnded(callId: String): Long = Long.MAX_VALUE
 
   suspend fun cancel()
   fun close()
