@@ -202,6 +202,19 @@ class ThreadSession(
   var followedTasks: Set<String> = emptySet()
     private set
 
+  /**
+   * Per running background subagent, by the agent's id of the tool call that started it: the reducer that writes
+   * its steps. The reducer has the turn and the part of that call, so a step has the key head of its subagent in
+   * each turn, and with no turn. Read and written under [transcriptOrder] only.
+   */
+  private val agentSteps = HashMap<String, TranscriptReducer>()
+
+  /**
+   * Per step of a running background subagent, by the agent's id of the step: the id of the call that started its
+   * subagent. A request of a step names the step by its id only. Read and written under [transcriptOrder] only.
+   */
+  private val agentStepOf = HashMap<String, String>()
+
   /** Per followed background task, when the user asked the agent to stop it, in epoch milliseconds. Guarded by itself. */
   private val stopAsked = HashMap<String, Long>()
 
@@ -344,6 +357,15 @@ class ThreadSession(
 
   /** Listens for the turns that the agent of the current connection starts by itself. Ends with the connection. */
   @Volatile private var ownSignals: Job? = null
+
+  /**
+   * Listens for the steps of background subagents that the current connection gives with no prompt open
+   * ([AgentConnection.backgroundSteps]). Ends with the connection.
+   */
+  @Volatile private var agentStepsJob: Job? = null
+
+  /** The listener for the steps of background subagents; null when no connection is open. For tests. */
+  internal fun agentStepsListener(): Job? = agentStepsJob
 
   /** The mode of the agent's own that the last notice about an unpicked mode between turns was written for. */
   @Volatile private var lastMismatch: String? = null
@@ -1478,6 +1500,13 @@ class ThreadSession(
      * Such an event does not show that the agent has the message.
      */
     suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
+      // A step of a running background subagent is no work of this turn. Its own reducer writes it, under the row
+      // of its subagent. It does not show that the agent has the message, and it repeats no Stop.
+      if (synchronized(transcriptOrder) { agentStep(event) } != null) {
+        subagentsSeen = true
+        noteSubagents()
+        return
+      }
       // Only what shows that the agent works on this message: what it lists and counts can come before the message is sent.
       if (ofPrompt && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
           event is AgentEvent.QuestionAsked || event is AgentEvent.TurnEnded)) onWork()
@@ -1498,7 +1527,13 @@ class ThreadSession(
           steered = false
           reducer.split()
         }
-        reducer.apply(event, stopped = stopRequested).also { made ->
+        reducer.apply(event, stopped = stopRequested).let { applied ->
+          // A request of a step of a background subagent names the row of that step, which has the key head of its subagent.
+          if (applied is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
+            agentStepOf[event.toolCallId]?.let { agentSteps[it] }?.let { applied.copy(toolCallKey = it.keyOf(event.toolCallId)) } ?: applied
+          }
+          else applied
+        }.also { made ->
           // A request or a question is written where it is taken in ([asked], [questionAsked]): shown before, it
           // could be answered while nothing is there yet to take the answer, and the answer would be lost.
           if (made != null && made !is TranscriptItem.Permission && !(made is TranscriptItem.Question && event is AgentEvent.QuestionAsked)) store.append(threadId, made)
@@ -1516,6 +1551,8 @@ class ThreadSession(
               store.append(threadId, background)
               followBackground(connection)
               agentStarted = start.kind == j3.threads.BackgroundKind.SUBAGENT
+              // The steps of this subagent get the turn and the part of this call, whenever they come.
+              if (agentStarted) j3.threads.headOf(background.toolKey)?.let { (turn, part) -> agentSteps[event.id] = TranscriptReducer(turn, part) }
             }
           }
         }
@@ -3518,6 +3555,7 @@ class ThreadSession(
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
       ownSignals = scope.launch { fresh.ownTurnSignals.collect { ownTurnOpened() } }
+      agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(it) } }
       handedOver = true
       return fresh
     }
@@ -3666,22 +3704,83 @@ class ThreadSession(
   private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null) {
     // How the count of the thread is told after this end. Null when the end changes no count.
     var agents: j3.threads.BackgroundState? = null
+    var call: String? = null
     try {
-      backgroundEndedOf(taskId, state, exit, at, sweptKey) { agents = it }
+      backgroundEndedOf(taskId, state, exit, at, sweptKey, { call = it }) { agents = it }
     }
     finally {
       // After the task is not followed any more, and not under [transcriptOrder]. Also after a write that failed:
       // the task is not followed then, and the thread does not say Working for it.
-      agents?.let { agentsChanged(it) }
+      try {
+        // A later step of this subagent is work as each other: the connection opens an own turn for it.
+        call?.let { connection?.backgroundAgentEnded(it) }
+      }
+      finally {
+        agents?.let { agentsChanged(it) }
+      }
+    }
+  }
+
+  /**
+   * Writes [event] when it is a step of a running background subagent: a tool call, or an update of one, whose
+   * parent is the call that started such a subagent, or whose id is that of a known step. The reducer of the
+   * subagent writes it, so its key and the key of its parent have the head of the call that started the subagent.
+   * A row that the transcript has under that key is changed, not made new. Null for each other event: it is work
+   * of a turn. To be called under [transcriptOrder].
+   */
+  private fun agentStep(event: AgentEvent): TranscriptItem.ToolCall? {
+    val (id, parent) = when (event) {
+      is AgentEvent.ToolCallStarted -> event.id to event.parent
+      is AgentEvent.ToolCallUpdated -> event.id to event.parent
+      else -> return null
+    }
+    val launcher = parent?.takeIf { it in agentSteps } ?: agentStepOf[id] ?: return null
+    val reducer = agentSteps[launcher] ?: return null
+    if (agentStepOf.put(id, launcher) == null) {
+      // The first event of this step here. A row of it that another reducer wrote under this key is taken over.
+      val key = reducer.keyOf(id)
+      (store.transcript(threadId).lastOrNull { it.key == key } as? TranscriptItem.ToolCall)?.let { reducer.know(id, it) }
+    }
+    // A Stop of a turn does not stop a background subagent: a step that fails after it is not marked as interrupted.
+    val step = reducer.apply(event) as? TranscriptItem.ToolCall ?: return null
+    store.append(threadId, step)
+    requestChanged(step.key)
+    return step
+  }
+
+  /**
+   * An event of [AgentConnection.backgroundSteps]: it came with no prompt open, and it opens no own turn. A step is
+   * written under the row of its subagent. A step of a subagent that has its end is dropped. The report of a
+   * subagent that the agent took ends that subagent, as in a turn.
+   */
+  private fun lateStep(event: AgentEvent) {
+    try {
+      if (event is AgentEvent.BackgroundReported) {
+        if (event.taskId in followedTasks && followsSubagent(event.taskId)) {
+          backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
+        }
+        return
+      }
+      val step = synchronized(transcriptOrder) { agentStep(event) } ?: return
+      if (step.endedAt != null) store.flush(threadId)
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      // The thread was deleted, or the disk refused the row. The listener goes on. The kind of failure only.
+      LOG.warn("j3: a step of a background subagent was not written (${e.javaClass.simpleName})")
     }
   }
 
   /**
    * [backgroundEnded]. It calls [counted] when the count of the running background subagents can be another now:
    * with [state] for a subagent that got its end, and with [j3.threads.BackgroundState.GONE] for a task that the
-   * session followed and that has no running item.
+   * session followed and that has no running item. It calls [ofCall] with the agent's id of the call that started
+   * a subagent that got its end here.
    */
-  private fun backgroundEndedOf(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, counted: (j3.threads.BackgroundState) -> Unit) {
+  private fun backgroundEndedOf(
+    taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, ofCall: (String) -> Unit,
+    counted: (j3.threads.BackgroundState) -> Unit,
+  ) {
     synchronized(transcriptOrder) {
       val item = if (sweptKey != null) {
         if (startedKey(sweptKey) in startedHere) return
@@ -3700,6 +3799,15 @@ class ThreadSession(
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
       if (j3.threads.backgroundKind(item.kind) == j3.threads.BackgroundKind.SUBAGENT) counted(state)
       val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
+      // The subagent has its end: no step of it stays running. The reducer of its steps is let go.
+      // The sweep ends an item of a session that is over. It has no reducer here.
+      if (sweptKey == null) item.callId?.let { callId ->
+        ofCall(callId)
+        agentStepOf.values.removeAll { it == callId }
+        agentSteps.remove(callId)?.let { steps ->
+          if (store.get(threadId) != null) j3.threads.storeEach(steps.close()) { store.append(threadId, it) }
+        }
+      }
       try {
         // The notice first, and on the disk before the item has its end: an ended item never stands with no notice,
         // in memory or in the file. A notice with a running item is put right by the next end of that item.
@@ -3812,6 +3920,8 @@ class ThreadSession(
     announcements = null
     ownSignals?.cancel()
     ownSignals = null
+    agentStepsJob?.cancel()
+    agentStepsJob = null
     lastMismatch = null
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }

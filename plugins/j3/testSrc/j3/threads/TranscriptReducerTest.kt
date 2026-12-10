@@ -410,4 +410,38 @@ class TranscriptReducerTest {
     // A tool call whose id looks like a part is none.
     assertEquals(1, nextOwnPart(listOf(TranscriptItem.AgentMessage("t3-tool-o7-x", "a")), 3))
   }
+
+  @Test
+  fun `the head of a key of a tool call is its turn and its part`() {
+    assertEquals(1 to 0, headOf("t1-tool-x"))
+    assertEquals(3 to 2, headOf("t3-o2-tool-x"))
+    assertEquals(12 to 0, headOf("t12-tool-toolu_01-tool-x"))
+    assertNull(headOf("bg-t1-tool-x"))
+    assertNull(headOf("t1-m1"))
+    assertNull(headOf("t1-o2-m1"))
+    assertNull(headOf("t-tool-x"))
+    assertNull(headOf("perm-t1-tool-x"))
+  }
+
+  @Test
+  fun `a reducer gives the key of a call, and changes a stored call that it was told of`() {
+    val r = TranscriptReducer(1)
+    assertEquals("t1-tool-c1", r.keyOf("c1"))
+    assertEquals("t3-o2-tool-c1", TranscriptReducer(3, part = 2).keyOf("c1"))
+    val stored = TranscriptItem.ToolCall(
+      "t1-tool-c1", "sleep 12", "execute", ToolStatus.PENDING, startedAt = 5, parent = "t1-tool-agent", toolName = "Bash", answered = false, command = "sleep 12",
+    )
+    r.know("c1", stored)
+    val ended = r.apply(AgentEvent.ToolCallUpdated("c1", ToolStatus.DONE, null, "ok", null)) as TranscriptItem.ToolCall
+    assertEquals(stored.copy(status = ToolStatus.DONE, output = "ok", endedAt = ended.endedAt, outputAt = ended.outputAt), ended)
+    assertEquals(listOf("sleep 12", "execute", "sleep 12", "t1-tool-agent"), listOf(ended.title, ended.kind, ended.command, ended.parent))
+    // A call that the reducer has is not replaced.
+    r.know("c1", stored.copy(title = "another"))
+    assertEquals("sleep 12", (r.apply(AgentEvent.ToolCallUpdated("c1", null, null, null, null)) as TranscriptItem.ToolCall).title)
+    assertEquals(ToolStatus.DONE, (r.apply(AgentEvent.ToolCallUpdated("c1", null, null, null, null)) as TranscriptItem.ToolCall).status)
+    // A stored call that is open is closed with the calls of the reducer.
+    val other = TranscriptReducer(1)
+    other.know("c2", stored.copy(key = "t1-tool-c2"))
+    assertEquals(listOf("t1-tool-c2" to true), other.close().map { it.key to it.interrupted })
+  }
 }

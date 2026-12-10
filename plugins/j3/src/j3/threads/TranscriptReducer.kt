@@ -198,6 +198,29 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
   }
 
   private fun toolKey(id: String) = "$head-tool-$id"
+
+  /** The key of the tool call with the agent's id [id] in this reducer. */
+  fun keyOf(id: String): String = toolKey(id)
+
+  /**
+   * Puts the stored call [call] in as the call with the agent's id [id], when the reducer has none of that id. A
+   * later event of that id then changes that row. A call that the reducer has stays.
+   */
+  fun know(id: String, call: TranscriptItem.ToolCall) {
+    toolCalls.putIfAbsent(id, call)
+  }
+}
+
+private val TOOL_HEAD = Regex("^t(\\d+)(?:-o(\\d+))?-tool-")
+
+/**
+ * The turn and the part of the key [toolKey] of a tool call: `t<turn>-tool-…` or `t<turn>-o<part>-tool-…`. The part
+ * is 0 for a key with no part. Null for each other key.
+ */
+fun headOf(toolKey: String): Pair<Int, Int>? {
+  val found = TOOL_HEAD.find(toolKey) ?: return null
+  val turn = found.groupValues[1].toIntOrNull() ?: return null
+  return turn to (found.groupValues[2].toIntOrNull() ?: 0)
 }
 
 private val OWN_PART = Regex("^t(\\d+)-o(\\d+)-")

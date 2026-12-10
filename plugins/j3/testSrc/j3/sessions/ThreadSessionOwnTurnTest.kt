@@ -50,6 +50,16 @@ internal fun wakeEvents(id: String = "wake-1"): List<AgentEvent> = listOf(
   AgentEvent.MessageChunk("ended"),
 )
 
+/** The agent's id of the first step of the subagent in the trial of 2026-12-10 (`subagent.jsonl` line 28). */
+internal const val STEP_CALL = "toolu_01W2MqkYpUg36zRx53MuCigS"
+
+/** The step of the subagent in that trial, as the connection gives it: `subagent.jsonl` lines 28, 29 and 30. */
+internal fun stepEvents(id: String = STEP_CALL, parent: String = AGENT_CALL): List<AgentEvent> = listOf(
+  AgentEvent.ToolCallStarted(id, "sleep 12", "execute", toolName = "Bash", parent = parent, command = "sleep 12"),
+  AgentEvent.ToolCallUpdated(id, null, null, null, null, toolName = "Bash", parent = parent),
+  AgentEvent.ToolCallUpdated(id, ToolStatus.DONE, null, "```console\n(Bash completed with no output)\n```", null, toolName = "Bash", parent = parent),
+)
+
 /**
  * An agent that answers each message with the events that [turn] gives for it, and that can start a turn by itself
  * ([wake]). Its session is `s-1`. It keeps the rules of the real connection: a prompt ends each own turn that is
@@ -151,6 +161,16 @@ internal class WakingAgent(
   @Volatile var steerAnswer = SteerOutcome.INJECTED
 
   override val ownTurnSignals: Flow<Unit> = signals.receiveAsFlow()
+
+  /** The steps of background subagents that this agent sends with no prompt open. A test puts them in. */
+  val steps = Channel<AgentEvent>(Channel.UNLIMITED)
+  override val backgroundSteps: Flow<AgentEvent> = steps.receiveAsFlow()
+
+  /** The calls whose background subagent the session told the end of. */
+  val agentsEnded = CopyOnWriteArrayList<String>()
+  override fun backgroundAgentEnded(callId: String) {
+    agentsEnded += callId
+  }
   /** Changes each own turn as it is taken. A test gives a turn whose events come slowly. */
   @Volatile var taken: (OwnTurn) -> OwnTurn = { it }
 
@@ -259,6 +279,7 @@ internal class WakingAgent(
     cancelRequests()
     for (own in woken) own.cut()
     signals.close()
+    steps.close()
   }
 }
 
@@ -2015,6 +2036,220 @@ class ThreadSessionOwnTurnTest {
       g.session.close()
       assertEquals(0, g.thread().backgroundAgents)
       assertFalse(j3.ui.isUnread(g.thread(), inFront = false))
+    }
+  }
+
+  // --- the steps of a background subagent are written under its row (part 34, Task 19) ----------------------------------
+
+  private val launcherKey = "t1-tool-$AGENT_CALL"
+  private val stepKey = "t1-tool-$STEP_CALL"
+  private fun Fixture.step(key: String = stepKey) = items().firstOrNull { it.key == key } as? TranscriptItem.ToolCall
+  private fun Fixture.calls() = items().filterIsInstance<TranscriptItem.ToolCall>().map { it.key }
+
+  @Test
+  fun `a step that comes with no turn open is written under the row of its subagent, and opens no own turn`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = withAgent(background, home)
+      for (event in stepEvents()) f.agent().steps.trySend(event)
+      f.await("the end of the step") { f.step()?.status == ToolStatus.DONE }
+      val step = f.step()!!
+      assertEquals(launcherKey, step.parent)
+      assertEquals(listOf("sleep 12", "sleep 12", "Bash"), listOf(step.title, step.command, step.toolName))
+      assertEquals(false, step.interrupted)
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      // No turn ran for it.
+      delay(100)
+      assertEquals(ThreadState.IDLE, f.thread().state)
+      assertFalse(f.session.busy)
+      assertEquals(1, j3.threads.nextOwnPart(f.items(), 1))
+      assertEquals(1, f.thread().backgroundAgents)
+      assertEquals(emptyList<Any>(), told.all())
+      assertEquals(emptyList<Any>(), f.agent().woken.toList())
+    }
+  }
+
+  @Test
+  fun `a step that starts in the turn of the prompt and ends with no turn is one row, and the end of the turn does not interrupt it`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, _) = withAgent(background, home) {
+        subagentEvents(start = agentStart) + stepEvents().first() + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+      }
+      val open = f.step()!!
+      assertEquals(ToolStatus.PENDING, open.status)
+      assertEquals(false, open.interrupted)
+      assertNull(open.endedAt)
+      assertEquals(launcherKey, open.parent)
+      f.agent().steps.trySend(stepEvents().last())
+      f.await("the end of the step") { f.step()?.status == ToolStatus.DONE }
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      val step = f.step()!!
+      assertEquals(listOf("sleep 12", "sleep 12"), listOf(step.title, step.command))
+      assertEquals(open.startedAt, step.startedAt)
+      assertEquals(false, step.interrupted)
+    }
+  }
+
+  @Test
+  fun `a step that comes in the next turn of the user has the key of the turn that started its subagent`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, _) = withAgent(background, home) { text ->
+        if (text == "go") startedTurn else stepEvents() + AgentEvent.MessageChunk("ok") + AgentEvent.TurnEnded("end_turn")
+      }
+      f.session.send("more")
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      assertEquals(launcherKey, f.step()!!.parent)
+      assertEquals(ToolStatus.DONE, f.step()!!.status)
+      assertEquals(listOf("t1-u", launcherKey, "bg-$launcherKey", "t1-m1", "t2-u", stepKey, "t2-m1"), f.keys())
+    }
+  }
+
+  @Test
+  fun `a step that comes in an own turn has the key of the turn that started its subagent, and the words have the key of the own turn`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, _) = withAgent(background, home)
+      val own = f.agent().wake()
+      own.send(*stepEvents().toTypedArray(), AgentEvent.MessageChunk("ended"))
+      own.finish()
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      assertEquals(ToolStatus.DONE, f.step()!!.status)
+      assertEquals(listOf("t1-u", launcherKey, "bg-$launcherKey", "t1-m1", stepKey, "t1-o1-m1"), f.keys())
+    }
+  }
+
+  @Test
+  fun `a late step of a subagent that an own turn started has the key of that own turn`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config = config)
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(*subagentEvents(start = agentStart).toTypedArray())
+      own.finish()
+      f.await("the count") { f.thread().backgroundAgents == 1 }
+      f.awaitIdle()
+      for (event in stepEvents()) f.agent().steps.trySend(event)
+      f.await("the end of the step") { f.step("t1-o1-tool-$STEP_CALL")?.status == ToolStatus.DONE }
+      assertEquals("t1-o1-tool-$AGENT_CALL", f.step("t1-o1-tool-$STEP_CALL")!!.parent)
+      assertEquals(listOf("t1-o1-tool-$AGENT_CALL", "t1-o1-tool-$STEP_CALL"), f.calls())
+    }
+  }
+
+  @Test
+  fun `a step of a subagent that does not run in the background is a call of its turn, as before`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background) { text ->
+        if (text == "go") listOf(AgentEvent.MessageChunk("started"), AgentEvent.TurnEnded("end_turn"))
+        else listOf(
+          AgentEvent.ToolCallStarted("fg-1", "Task", "think", toolName = "Agent"),
+          AgentEvent.ToolCallStarted("fg-step", "sleep 1", "execute", toolName = "Bash", parent = "fg-1", command = "sleep 1"),
+          AgentEvent.TurnEnded("end_turn"),
+        )
+      }
+      f.session.send("go")
+      f.session.send("more")
+      val step = f.step("t2-tool-fg-step")!!
+      assertEquals("t2-tool-fg-1", step.parent)
+      // The turn closed its open calls.
+      assertEquals(ToolStatus.FAILED to true, step.status to step.interrupted)
+      // A step on the channel of the connection whose subagent the session does not follow writes nothing.
+      f.agent().steps.trySend(stepEvents().first())
+      delay(150)
+      assertEquals(listOf("t2-tool-fg-1", "t2-tool-fg-step"), f.calls())
+    }
+  }
+
+  @Test
+  fun `the end of a subagent closes its open step as interrupted, tells the connection, and a later event of that step writes nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, _) = withAgent(background, home)
+      f.agent().steps.trySend(stepEvents().first())
+      f.await("the step") { f.step() != null }
+      add(record, agentEnd)
+      f.await("the end of the subagent") { f.items().filterIsInstance<TranscriptItem.Background>().single().state == "finished" }
+      f.await("the end of the step") { f.step()?.status == ToolStatus.FAILED }
+      assertEquals(true, f.step()!!.interrupted)
+      f.await("the word to the connection") { f.agent().agentsEnded.toList() == listOf(AGENT_CALL) }
+      val closed = f.step()
+      f.agent().steps.trySend(stepEvents().last())
+      delay(150)
+      assertEquals(closed, f.step())
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+    }
+  }
+
+  @Test
+  fun `the report of a subagent that comes with no turn open ends the subagent`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = withAgent(background, home)
+      // A report for a task that the session does not follow ends nothing.
+      f.agent().steps.trySend(AgentEvent.BackgroundReported("unknown"))
+      f.agent().steps.trySend(AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT))
+      f.await("the end of the subagent") { f.items().filterIsInstance<TranscriptItem.Background>().single().state == "finished" }
+      f.await("no count") { f.thread().backgroundAgents == 0 }
+      assertEquals(1, f.items().count { it is TranscriptItem.CommandEnded })
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+      assertTrue(j3.ui.threadStatus(f.thread()) != j3.ui.ThreadStatus.WORKING)
+    }
+  }
+
+  @Test
+  fun `a close of the session ends the listener for steps, and a new connection gets a new one`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, _) = withAgent(background, home)
+      val listener = f.session.agentStepsListener()!!
+      assertTrue(listener.isActive)
+      f.session.close()
+      assertFalse(listener.isActive)
+      assertNull(f.session.agentStepsListener())
+      // The steps of the subagent that ended with its session are closed, and the connection was told before it closed.
+      assertEquals("gone", f.items().filterIsInstance<TranscriptItem.Background>().single().state)
+      f.session.send("more")
+      assertTrue(f.session.agentStepsListener()!!.isActive)
+    }
+  }
+
+  @Test
+  fun `a request of a step in an own turn names the row of the step`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, _) = withAgent(background, home)
+      f.agent().steps.trySend(stepEvents().first())
+      f.await("the step") { f.step() != null }
+      val own = f.agent().wake()
+      own.send(AgentEvent.PermissionAsked("r1", STEP_CALL, "sleep 12", listOf(PermissionChoice("allow", "Allow", allows = true, once = true)), toolKind = "execute", command = "sleep 12"))
+      f.await("the request") { f.items().any { it is TranscriptItem.Permission } }
+      val request = f.items().filterIsInstance<TranscriptItem.Permission>().single()
+      assertEquals(stepKey, request.toolCallKey)
+      own.finish()
+      f.awaitIdle()
+    }
+  }
+
+  @Test
+  fun `a step that comes first in a turn of the user does not show that the agent has the message`() = withTempHome { home ->
+    agentTest { background ->
+      var before: List<String>? = null
+      lateinit var f: Fixture
+      val made = withAgent(background, home) { text ->
+        if (text == "go") startedTurn else listOf(stepEvents().first(), AgentEvent.TurnEnded("end_turn"))
+      }
+      f = made.first
+      // The thread continues another one. j3 says so in the thread when the agent shows that it has the message.
+      val other = f.store.create("/tmp", "scripted", null, "Other").id
+      f.store.append(other, TranscriptItem.UserMessage("t1-u", "before"))
+      f.store.append(other, TranscriptItem.AgentMessage("t1-m1", "an answer"))
+      f.store.flush(other)
+      f.store.update(f.id) { it.copy(continues = other, continuesTitle = "Other") }
+      f.agent().beforeLast = { before = f.notices().map { it.text } }
+      f.session.send("more")
+      assertTrue(f.step() != null)
+      val said = continuedNotice("Other")
+      assertFalse(said in before!!, "$before")
+      // The end of the turn shows it.
+      assertTrue(said in f.notices().map { it.text }, "${f.notices()}")
     }
   }
 }
