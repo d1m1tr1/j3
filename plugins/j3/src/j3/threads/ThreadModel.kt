@@ -376,19 +376,28 @@ sealed interface TranscriptItem {
    * the task and [outputPath] the file that gets its output: text of the agent's, checked before each read.
    * [command] is one line. [startedAt] is when the call ended. [state] is a word of [BackgroundState]. [exit] and
    * [endedAt] are null when they are not known. [sessionId] is the agent session that started the task.
+   *
+   * [kind] is a word of [BackgroundKind]: `command`, or `subagent` for a subagent that runs in the background. A
+   * line with no kind is a command, and so is a word that this build does not know. For a subagent, [command] is
+   * its description, [outputPath] can be empty, and [callId] is the agent's id of the tool call that started it.
+   * [callId] is null for a command.
    */
   @Serializable @SerialName("Background")
   data class Background(
     override val key: String, val taskId: String, val toolKey: String, val command: String, val outputPath: String, val startedAt: Long,
     val state: String = "running", val exit: Int? = null, val endedAt: Long? = null, val sessionId: String? = null,
+    val kind: String = "command", val callId: String? = null,
   ) : TranscriptItem
 
   /**
    * The line that says how a background command ended, at the place in the conversation where it ended. [state] is
    * a word of [BackgroundState]. [seconds] is how long the command ran. It is null when the end time is not known.
+   * [kind] is the kind of the item that ended, a word of [BackgroundKind]. A line with no kind is of a command.
    */
   @Serializable @SerialName("CommandEnded")
-  data class CommandEnded(override val key: String, val command: String, val state: String, val exit: Int? = null, val seconds: Long? = null) : TranscriptItem
+  data class CommandEnded(
+    override val key: String, val command: String, val state: String, val exit: Int? = null, val seconds: Long? = null, val kind: String = "command",
+  ) : TranscriptItem
 
   /**
    * Marks where the conversation was cut back: every item from the one with [fromKey] up to this marker is hidden.

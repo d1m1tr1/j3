@@ -599,6 +599,65 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a background subagent and the notice of its end are kept`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val agent = TranscriptItem.Background(
+      "bg-t1-tool-a", TRIAL_AGENT, "t1-tool-a", "Wait and say ok", TRIAL_AGENT_PATH, startedAt = 5_000, sessionId = "s-1", kind = "subagent", callId = "toolu_017W",
+    )
+    val ended = TranscriptItem.CommandEnded("bg-end-t1-tool-a", "Wait and say ok", "finished", null, 35, kind = "subagent")
+    val items = listOf(TranscriptItem.UserMessage("u1", "go"), agent, ended)
+    for (item in items) store.append(id, item)
+    store.flush(id)
+    assertEquals(items, ThreadStore().transcript(id))
+  }
+
+  @Test
+  fun `a background line with no kind is a command, and a transcript of part 28 is not written at load`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    // The lines as part 28 wrote them: they have no kind and no id of a call.
+    Files.writeString(file,
+      """{"type":"UserMessage","key":"u1","text":"go"}""" + "\n" +
+      """{"type":"Background","key":"bg-t1-tool-x","taskId":"b1","toolKey":"t1-tool-x","command":"npm test","outputPath":"/p","startedAt":1}""" + "\n" +
+      """{"type":"Background","key":"bg-t1-tool-y","taskId":"b2","toolKey":"t1-tool-y","command":"npm run dev","outputPath":"/q","startedAt":2,"state":"finished","exit":0,"endedAt":9,"sessionId":"s-1"}""" + "\n" +
+      """{"type":"CommandEnded","key":"bg-end-t1-tool-y","command":"npm run dev","state":"finished","exit":0,"seconds":7}""" + "\n")
+    val before = Files.readAllBytes(file)
+    val items = ThreadStore().also { other ->
+      assertEquals(4, other.transcript(id).size)
+      other.flush(id)
+      other.flushAll()
+    }.transcript(id)
+    val first = items[1] as TranscriptItem.Background
+    assertEquals("command", first.kind)
+    assertNull(first.callId)
+    assertEquals(BackgroundKind.COMMAND, backgroundKind(first.kind))
+    assertEquals("command", (items[2] as TranscriptItem.Background).kind)
+    assertEquals("command", (items[3] as TranscriptItem.CommandEnded).kind)
+    assertTrue(before.contentEquals(Files.readAllBytes(file)))
+    // A command that this build writes has no kind in its line: an older build reads the same line as before.
+    val line = kotlinx.serialization.json.Json.encodeToString(TranscriptItem.serializer(), first)
+    assertFalse("kind" in line, line)
+    assertFalse("callId" in line, line)
+  }
+
+  @Test
+  fun `a background line with a kind that this build does not know loads, and reads as a command`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    Files.writeString(file,
+      """{"type":"Background","key":"bg-t1-tool-1","taskId":"m1","toolKey":"t1-tool-1","command":"watch","outputPath":"/p","startedAt":5000,"kind":"monitor"}""" + "\n" +
+      """{"type":"CommandEnded","key":"bg-end-t1-tool-1","command":"watch","state":"finished","kind":"monitor"}""" + "\n")
+    val items = store.transcript(id)
+    val item = items.first() as TranscriptItem.Background
+    assertEquals("monitor", item.kind)
+    assertEquals(BackgroundKind.COMMAND, backgroundKind(item.kind))
+    assertEquals(BackgroundKind.COMMAND, backgroundKind((items.last() as TranscriptItem.CommandEnded).kind))
+  }
+
+  @Test
   fun `a background line with a state word that this build does not know loads, and reads as gone`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "First").id

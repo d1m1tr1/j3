@@ -213,6 +213,34 @@ class BackgroundWorkTest {
   }
 
   @Test
+  fun `the item of a subagent has the description of the call, the kind and the id of the call`() {
+    val agent = TranscriptItem.ToolCall("t1-tool-toolu_017W", "Wait and say ok", "think", ToolStatus.DONE, startedAt = 1_000, endedAt = 5_000, toolName = "Agent")
+    val item = backgroundItem(agent, BackgroundStart(TRIAL_AGENT, TRIAL_AGENT_PATH, BackgroundKind.SUBAGENT), "s-1", now = 9_000, callId = "toolu_017W")
+    assertEquals(
+      TranscriptItem.Background("bg-t1-tool-toolu_017W", TRIAL_AGENT, "t1-tool-toolu_017W", "Wait and say ok", TRIAL_AGENT_PATH, startedAt = 5_000, sessionId = "s-1",
+                                kind = "subagent", callId = "toolu_017W"),
+      item,
+    )
+    // A command keeps no id of its call, also when the caller gives one.
+    val command = backgroundItem(call(), start, "s-1", now = 9_000, callId = "toolu_1")
+    assertEquals("command", command.kind)
+    assertNull(command.callId)
+    assertEquals(backgroundItem(call(), start, "s-1", now = 9_000), command)
+  }
+
+  @Test
+  fun `the notice of the end of a subagent has the kind, and no exit code`() {
+    val item = TranscriptItem.Background("bg-t1-tool-a", TRIAL_AGENT, "t1-tool-a", "Wait and say ok", TRIAL_AGENT_PATH, startedAt = 5_000, kind = "subagent", callId = "a")
+    val (ended, notice) = backgroundEnd(item, BackgroundState.FINISHED, null, at = 2_105_000)
+    assertEquals(item.copy(state = "finished", endedAt = 2_105_000), ended)
+    assertEquals(TranscriptItem.CommandEnded("bg-end-t1-tool-a", "Wait and say ok", "finished", null, 2_100, kind = "subagent"), notice)
+    // The notice of a command has the kind of a command.
+    assertEquals("command", backgroundEnd(item.copy(kind = "command"), BackgroundState.FINISHED, 0, at = 6_000).second.kind)
+    // A kind that this build does not know is kept as it is.
+    assertEquals("monitor", backgroundEnd(item.copy(kind = "monitor"), BackgroundState.FINISHED, 0, at = 6_000).second.kind)
+  }
+
+  @Test
   fun `the end of a task gives the item its state and a notice`() {
     val item = backgroundItem(call(), start, "s-1", now = 9_000)
     val (ended, notice) = backgroundEnd(item, BackgroundState.FAILED, 1, at = 46_000)

@@ -128,21 +128,26 @@ class BackgroundStarts {
 /** The key of the item of the background command that the tool call [toolKey] started. */
 fun backgroundKey(toolKey: String): String = "bg-$toolKey"
 
-/** The item of the background command that [call] started. It started when the call ended. A call with no end time started at [now]. */
-fun backgroundItem(call: TranscriptItem.ToolCall, start: BackgroundStart, sessionId: String?, now: Long): TranscriptItem.Background =
+/**
+ * The item of the background work that [call] started. It started when the call ended. A call with no end time
+ * started at [now]. The item has the kind of [start]. [callId] is the agent's id of the call. It is kept for a
+ * subagent only: the steps of the subagent name it as their parent.
+ */
+fun backgroundItem(call: TranscriptItem.ToolCall, start: BackgroundStart, sessionId: String?, now: Long, callId: String? = null): TranscriptItem.Background =
   TranscriptItem.Background(
     backgroundKey(call.key), start.taskId, call.key, shownCommand(call.command, call.title), start.outputPath,
-    startedAt = call.endedAt ?: now, sessionId = sessionId,
+    startedAt = call.endedAt ?: now, sessionId = sessionId, kind = start.kind.word, callId = callId.takeIf { start.kind == BackgroundKind.SUBAGENT },
   )
 
 /**
  * [item] with its end, and the notice of that end for the conversation. [at] is when the command ended, in epoch
- * milliseconds. A null [at] means that the time is not known: the notice then has no seconds.
+ * milliseconds. A null [at] means that the time is not known: the notice then has no seconds. The notice has the
+ * kind of the item.
  */
 fun backgroundEnd(item: TranscriptItem.Background, state: BackgroundState, exit: Int?, at: Long?): Pair<TranscriptItem.Background, TranscriptItem.CommandEnded> {
   val seconds = at?.let { ((it - item.startedAt) / 1000).coerceAtLeast(0) }
   return item.copy(state = state.word, exit = exit, endedAt = at) to
-    TranscriptItem.CommandEnded("bg-end-${item.toolKey}", item.command, state.word, exit, seconds)
+    TranscriptItem.CommandEnded("bg-end-${item.toolKey}", item.command, state.word, exit, seconds, kind = item.kind)
 }
 
 /** The background commands of [items] that are in the state `running`, in order. */
