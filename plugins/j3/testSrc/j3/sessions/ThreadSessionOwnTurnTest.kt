@@ -5,10 +5,14 @@ import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
 import j3.agents.Message
 import j3.agents.OwnTurn
+import j3.agents.PermissionChoice
+import j3.agents.QuestionField
+import j3.agents.QuestionOption
 import j3.agents.SessionInfo
 import j3.agents.SteerOutcome
 import j3.agents.ToolStatus
 import j3.agents.agentTest
+import j3.permissions.PermissionMode
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
@@ -29,6 +33,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
@@ -412,6 +417,187 @@ class ThreadSessionOwnTurnTest {
       f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
       f.awaitIdle()
       assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+
+  private val choices = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))
+
+  /** A project folder under [home], with [rules] as its j3.json when they are given. */
+  private fun project(home: Path, rules: String? = null): Path {
+    val project = Files.createDirectories(home.toRealPath().resolve("project-${System.nanoTime()}"))
+    if (rules != null) Files.writeString(project.resolve("j3.json"), rules)
+    return project
+  }
+
+  private fun Fixture.permissions() = items().filterIsInstance<TranscriptItem.Permission>()
+  private fun Fixture.questions() = items().filterIsInstance<TranscriptItem.Question>()
+
+  /** The call and the request for the command of the trial, as `wake-default.jsonl` has them. */
+  private fun commandAsk(id: String = "wake-1", request: String = "r1", command: String = WAKE_COMMAND): List<AgentEvent> = listOf(
+    AgentEvent.ToolCallStarted(id, "Terminal", "execute", toolName = "Bash", command = command),
+    AgentEvent.PermissionAsked(request, id, command, choices, toolKind = "execute", command = command),
+  )
+
+  private fun editAsk(file: String): List<AgentEvent> = listOf(
+    AgentEvent.ToolCallStarted("edit-1", "Edit", "edit", paths = listOf(file)),
+    AgentEvent.PermissionAsked("r-edit", "edit-1", "Edit a file", choices, toolKind = "edit", paths = listOf(file)),
+  )
+
+  @Test
+  fun `a request in an own turn of a Supervised thread shows the card, and the answer of the user reaches the agent`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, folder = project(home).toString())
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(*commandAsk().toTypedArray())
+      f.await("the open request") { f.permissions().any { !it.resolved } }
+      f.await("the thread waits") { f.thread().state == ThreadState.WAITING }
+      val card = f.permissions().single()
+      assertEquals("perm-r1", card.key)
+      assertEquals("t1-o1-tool-wake-1", card.toolCallKey)
+      assertEquals(WAKE_COMMAND, card.command)
+      assertFalse(card.automatic)
+      assertNull(card.chosenId)
+      assertEquals(card.key, f.thread().waitingOn)
+      // Nothing was answered for the user.
+      assertEquals(emptyList<Pair<String, String?>>(), f.agent().permissionAnswers.toList())
+      f.session.answer(card.key, "allow", card.revision)
+      assertEquals(listOf("r1" to "allow"), f.agent().permissionAnswers.toList())
+      assertEquals(ThreadState.WORKING, f.thread().state)
+      assertNull(f.thread().waitingOn)
+      val answered = f.permissions().single()
+      assertTrue(answered.resolved && !answered.automatic)
+      assertEquals("allow", answered.chosenId)
+      own.send(AgentEvent.ToolCallUpdated("wake-1", ToolStatus.DONE, null, null, null), AgentEvent.MessageChunk("ended"))
+      own.finish()
+      f.awaitIdle()
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+      assertEquals(listOf("r1" to "allow"), f.agent().permissionAnswers.toList())
+    }
+  }
+
+  /** What the session did with each request: the fields of the card, and what the agent was answered. */
+  private data class Decided(val cards: List<List<Any?>>, val answers: List<Pair<String, String?>>)
+
+  private fun Fixture.decided() = Decided(
+    permissions().map { listOf(it.key, it.chosenId, it.resolved, it.automatic, it.mode, it.kind, it.command, it.rule?.kind, it.rule?.pattern) },
+    agent().permissionAnswers.toList(),
+  )
+
+  @Test
+  fun `in each mode a request in an own turn gets the answer that it gets in a turn of a prompt`() = withTempHome { home ->
+    agentTest { background ->
+      val rules = """{"never": ["git stash*"]}"""
+      for (mode in listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)) {
+        // The same three requests: a command, an edit in the folder, and a command that a rule of the project refuses.
+        fun asks(folder: Path) = commandAsk() + editAsk(folder.resolve("a.txt").toString()) + commandAsk("stash-1", "r-stash", "git stash list")
+        // In a turn of a prompt. The turn ends with the requests that nobody answered.
+        val inPrompt = project(home, rules)
+        val p = fixture(background, folder = inPrompt.toString()) { asks(inPrompt) + AgentEvent.TurnEnded("end_turn") }
+        p.store.update(p.id) { it.copy(permissionMode = mode) }
+        p.session.send("go")
+        // In an own turn.
+        val inOwn = project(home, rules)
+        val o = fixture(background, folder = inOwn.toString())
+        o.store.update(o.id) { it.copy(permissionMode = mode) }
+        o.session.send("go")
+        val own = o.agent().wake()
+        own.send(*asks(inOwn).toTypedArray())
+        own.finish()
+        o.await("the three requests in $mode") { o.permissions().size == 3 }
+        o.awaitIdle()
+        assertEquals(p.decided(), o.decided(), "mode $mode")
+        // And what that is, said in full. j3 gives no approval that the mode does not give.
+        val allowed = o.agent().permissionAnswers.filter { it.second == "allow" }.map { it.first }
+        val expected = when (mode) {
+          PermissionMode.FULL_ACCESS -> listOf("r1", "r-edit")
+          PermissionMode.AUTO_ACCEPT_EDITS -> listOf("r-edit")
+          else -> emptyList()
+        }
+        assertEquals(expected, allowed, "mode $mode")
+        // The rule of the project refuses its command in each mode.
+        assertEquals(listOf("r-stash" to "reject"), o.agent().permissionAnswers.filter { it.first == "r-stash" }, "mode $mode")
+        // A request that no mode answered and that was open at the end of the turn is shown as dismissed.
+        for (card in o.permissions().filter { it.chosenId == null }) assertTrue(card.resolved && !card.automatic, "mode $mode: ${card.key}")
+      }
+    }
+  }
+
+  @Test
+  fun `a never rule of the project refuses a request in an own turn, with the notice of the rule`() = withTempHome { home ->
+    agentTest { background ->
+      val project = project(home, """{"never": ["git stash*"]}""")
+      val f = fixture(background, folder = project.toString())
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(*commandAsk("stash-1", "r-stash", "git stash list").toTypedArray())
+      f.await("the refusal") { f.permissions().any { it.resolved } }
+      own.finish()
+      f.awaitIdle()
+      val refused = f.permissions().single()
+      assertEquals("reject", refused.chosenId)
+      assertTrue(refused.resolved && refused.automatic)
+      assertEquals(j3.permissions.rules.RuleKind.NEVER, refused.rule?.kind)
+      val notice = f.notices().single { it.text.startsWith("Refused") }
+      assertEquals("Refused by this project's rule `git stash*` (j3.json). The agent was told no.", notice.text)
+      assertTrue(notice.isError)
+      assertEquals(listOf("r-stash" to "reject"), f.agent().permissionAnswers.toList())
+    }
+  }
+
+  @Test
+  fun `a question in an own turn is shown, its answer reaches the agent, and a Stop dismisses an open one`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val own = f.agent().wake()
+      val field = QuestionField("which", "Which one?", options = listOf(QuestionOption("a", "A"), QuestionOption("b", "B")))
+      own.send(AgentEvent.QuestionAsked("q1", null, "Pick one.", listOf(field)))
+      f.await("the open question") { f.questions().any { !it.resolved } }
+      val first = f.questions().single()
+      assertEquals("Pick one.", first.message)
+      f.await("the thread waits") { f.thread().state == ThreadState.WAITING }
+      assertTrue(f.session.answerQuestion(first.key, mapOf("which" to listOf("b"))))
+      assertEquals(listOf<Pair<String, Map<String, List<String>>?>>("q1" to mapOf("which" to listOf("b"))), f.agent().questionAnswers.toList())
+      assertEquals(mapOf("which" to listOf("b")), f.questions().single().answers)
+      // A second question is open when the user stops the turn.
+      own.send(AgentEvent.QuestionAsked("q2", null, "And now?", listOf(field)))
+      f.await("the second question") { f.questions().size == 2 && f.questions().any { !it.resolved } }
+      f.agent().onCancel = { own.finish(AgentEvent.TurnEnded("cancelled"), by = "stop") }
+      f.session.stop()
+      f.awaitIdle()
+      val second = f.questions().last()
+      assertTrue(second.resolved && second.dismissed)
+      assertNull(second.answers)
+      assertEquals("q2" to null, f.agent().questionAnswers.last())
+      assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
+    }
+  }
+
+  @Test
+  fun `a request that is open when the own turn ends is shown as dismissed`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, folder = project(home).toString())
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(*commandAsk().toTypedArray())
+      f.await("the open request") { f.permissions().any { !it.resolved } }
+      own.finish()
+      f.awaitIdle()
+      val card = f.permissions().single()
+      assertTrue(card.resolved && !card.automatic)
+      assertNull(card.chosenId)
+      assertNull(f.thread().waitingOn)
+      assertEquals(ThreadState.IDLE, f.thread().state)
+      // No answer went to the agent in the name of the user.
+      assertEquals(emptyList<Pair<String, String?>>(), f.agent().permissionAnswers.toList())
+      // An answer that comes now is too late: it changes nothing and reaches nobody.
+      f.session.answer(card.key, "allow", card.revision)
+      assertEquals(emptyList<Pair<String, String?>>(), f.agent().permissionAnswers.toList())
+      assertNull(f.permissions().single().chosenId)
     }
   }
 }
