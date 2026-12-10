@@ -53,7 +53,8 @@ fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, 
   val finishedAt = after.finishedAt
   if (after.state != ThreadState.IDLE || finishedAt == null || finishedAt == before.finishedAt) return emptyList()
   // Only the last background subagent ended: the failure or the limit of the turn before it was told at the end of that turn.
-  val toldBefore = before.state == ThreadState.IDLE && before.backgroundAgents > 0 && after.backgroundAgents == 0 && before.outcome == after.outcome
+  // A time that a turn wrote is of a new failure or a new limit, also when the changes between were not seen.
+  val toldBefore = before.state == ThreadState.IDLE && before.finishedAt != null && before.outcome == after.outcome && finishedAt == after.backgroundFinishedAt
   if (toldBefore && (after.outcome == TurnOutcome.FAILED || after.outcome == TurnOutcome.LIMITED)) return emptyList()
   return when (after.outcome) {
     // A background subagent of the thread still runs: the thread is not finished. The end of the last one writes a

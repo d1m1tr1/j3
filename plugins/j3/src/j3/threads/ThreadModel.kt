@@ -158,6 +158,11 @@ data class J3Thread(
    * turn: [state] does not change with it. The store sets it to 0 at load, because no session lives then.
    */
   val backgroundAgents: Int = 0,
+  /**
+   * The [finishedAt] that the end of the last background subagent wrote, with no turn after it. Null when a turn
+   * wrote every time of the end. So a failure or a limit of the turn before it is not told again.
+   */
+  val backgroundFinishedAt: Long? = null,
 ) {
   /** A read-only review thread: of a thread's changes ([reviewOf]) or of a pull request ([reviewOfPull]). Held to the same rules either way. */
   val isReview: Boolean get() = reviewOf != null || reviewOfPull != null

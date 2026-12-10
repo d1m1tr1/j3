@@ -3960,7 +3960,9 @@ class ThreadSession(
           // A turn took the count, or a subagent runs again.
           thread.backgroundAgents == 0 || runningAgents() > 0 -> thread
           // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
-          thread.state == ThreadState.IDLE -> thread.copy(backgroundAgents = 0, finishedAt = maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1))
+          thread.state == ThreadState.IDLE -> maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
+            thread.copy(backgroundAgents = 0, finishedAt = it, backgroundFinishedAt = it)
+          }
           else -> thread.copy(backgroundAgents = 0)
         }
       }
