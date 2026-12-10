@@ -113,4 +113,13 @@ class RowMenuTest {
     assertEquals(LinkAct.Thread("0b1c"), linkAct("j3://thread/0b1c"))
     for (other in listOf("j3://thread/0b1c?do=delete", "j3://settings/x", "file:///etc/hosts", "javascript:alert(1)", "")) assertEquals(LinkAct.Nothing, linkAct(other), other)
   }
+
+  @Test
+  fun `a thread whose background subagent runs is not unread by the end of a turn, and the user's own mark stays`() {
+    val done = thread().copy(finishedAt = 50, readAt = 10)
+    assertEquals(true, isUnread(done, inFront = false))
+    assertEquals(false, isUnread(done.copy(backgroundAgents = 1), inFront = false))
+    assertEquals(true, isUnread(done.copy(backgroundAgents = 1, unreadWhenLeft = true), inFront = true))
+    assertEquals(true, isUnread(done.copy(backgroundAgents = 1, unreadWhenLeft = true), inFront = false))
+  }
 }

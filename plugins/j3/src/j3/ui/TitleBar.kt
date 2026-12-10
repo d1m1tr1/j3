@@ -104,8 +104,10 @@ data class RunRow(val threadId: String, val title: String, val status: String, v
 fun runMenu(threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis()): List<RunRow> {
   // No thread counts as seen here: the list is about all of them, the one in front too.
   val waiting = needsYou(threads, null, nowMs)
-  val working = threads.filter { it.state == ThreadState.WORKING }
+  // A thread whose background subagent runs works too, with no turn open.
+  val working = threads.filter { threadStatus(it, nowMs = nowMs) == ThreadStatus.WORKING }
+  val workingIds = working.mapTo(HashSet()) { it.id }
   return (waiting + working).distinctBy { it.id }.mapNotNull { thread ->
-    runWidget(thread, nowMs)?.let { RunRow(thread.id, thread.title, it.status, if (thread.state == ThreadState.WORKING) it.tone else Tone.AMBER) }
+    runWidget(thread, nowMs)?.let { RunRow(thread.id, thread.title, it.status, if (thread.id in workingIds) it.tone else Tone.AMBER) }
   }
 }

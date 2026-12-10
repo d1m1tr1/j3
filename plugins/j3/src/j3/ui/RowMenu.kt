@@ -83,11 +83,12 @@ fun copyValue(thread: J3Thread, act: RowAct): String? = when (act) {
 /**
  * Whether the row of [thread] is drawn unread: a turn of it ended since it was last looked at and it is not
  * [inFront], or the user marked it unread while it is in front (it stays so until its tab is left, and after). A
- * settled thread and one that finished no turn are never unread.
+ * settled thread and one that finished no turn are never unread. While a background subagent of the thread runs, the
+ * end of a turn does not make it unread: the thread still works. The user's own mark stays.
  */
 fun isUnread(thread: J3Thread, inFront: Boolean): Boolean {
   val finished = thread.finishedAt ?: return false
-  return thread.state == ThreadState.IDLE && (thread.unreadWhenLeft || (!inFront && finished > thread.readAt))
+  return thread.state == ThreadState.IDLE && (thread.unreadWhenLeft || (thread.backgroundAgents == 0 && !inFront && finished > thread.readAt))
 }
 
 /** What a click on a link in a message does. */

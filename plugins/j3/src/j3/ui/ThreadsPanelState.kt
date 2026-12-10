@@ -187,10 +187,18 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
     thread.outcome == TurnOutcome.FAILED -> ThreadStatus.FAILED
     // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
     isLimited(thread, nowMs / 1000) -> ThreadStatus.LIMITED
+    // A background subagent of the thread runs: the thread works, with no turn open. A failure and a limit win.
+    thread.backgroundAgents > 0 -> ThreadStatus.WORKING
     thread.outcome == TurnOutcome.DONE && !selected && (thread.finishedAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
     else -> ThreadStatus.IDLE
   }
 }
+
+/**
+ * Whether [thread] is shown as working ([status]) with no turn open: a background subagent of it runs. The stored
+ * state of such a thread is idle. The composer and the Stop of a turn read the stored state.
+ */
+fun worksBehind(thread: J3Thread, status: ThreadStatus): Boolean = thread.state == ThreadState.IDLE && status == ThreadStatus.WORKING
 
 data class ThreadRow(
   val threadId: String, val title: String, val subtitle: String,
@@ -911,6 +919,8 @@ fun threadsPanelState(
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // How long the turn that waits has run.
         thread.state == ThreadState.WAITING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
+        // The thread does not know when its background work started: no time is said.
+        worksBehind(thread, status) -> ""
         else -> since(thread.finishedAt)
       },
     )
@@ -923,11 +933,13 @@ fun threadsPanelState(
   val drafts = threads.filter { isDraft(it) && it.id !in needingIds }
   if (drafts.isNotEmpty()) groups += ThreadGroup("", drafts.map { row(it, RowKind.DRAFT, inPinned = true) }, DRAFT_ID)
   val draftIds = drafts.mapTo(HashSet()) { it.id }
-  val idle = threads.filter { it.state == ThreadState.IDLE && it.id !in needingIds && it.id !in draftIds }
+  // A thread whose background subagent runs is in Working: not in Pinned, not in Done, and in no project's section.
+  val behindIds = threads.filter { worksBehind(it, status(it)) }.mapTo(HashSet()) { it.id }
+  val idle = threads.filter { it.state == ThreadState.IDLE && it.id !in needingIds && it.id !in draftIds && it.id !in behindIds }
   val pinned = idle.filter { it.pinned }
   if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, RowKind.DONE, inPinned = true) }, PINNED_ID)
   if (needing.isNotEmpty()) groups += ThreadGroup("Needs you", needing.map { row(it, RowKind.NEEDS_YOU) }, NEEDS_YOU_ID)
-  val working = threads.filter { it.state == ThreadState.WORKING }
+  val working = threads.filter { it.state == ThreadState.WORKING || it.id in behindIds }
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, RowKind.WORKING) }, WORKING_ID)
   val done = idle.filter { !it.pinned }
   if (!byProject) {

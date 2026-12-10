@@ -568,4 +568,11 @@ class PaletteSearchTest {
     // Anything that is not exactly a link is words, as before.
     assertEquals(listOf("thread:C"), searchPalette(PaletteAsk("j3://thread/B said", allProjects = true), here, from, 0) { "p" }.threads.map { it.key })
   }
+
+  @Test
+  fun `a thread whose background subagent runs says working in the palette`() {
+    val behind = thread("B", "Build the parser").copy(outcome = TurnOutcome.DONE, finishedAt = 5, readAt = 0, backgroundAgents = 1)
+    assertEquals(PaletteItem.ThreadItem("B", "Build the parser", "postplan · working", j3.ui.ThreadStatus.WORKING), searchThreads(listOf(behind), "build", nowMs = now).single())
+    assertEquals("postplan", searchThreads(listOf(behind.copy(backgroundAgents = 0, readAt = 9)), "build", nowMs = now).single().detail)
+  }
 }

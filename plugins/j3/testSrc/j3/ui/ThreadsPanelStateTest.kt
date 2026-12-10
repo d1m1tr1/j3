@@ -85,6 +85,77 @@ class ThreadsPanelStateTest {
     assertEquals(setOf(SETTLED_ID), INITIALLY_COLLAPSED)
   }
 
+  // --- a thread whose background subagent runs (part 34) -----------------------------------------------------------------
+
+  /** An idle thread whose last turn ended well, with [agents] background subagents that run. */
+  private fun behind(agents: Int = 1, id: String = "A") = thread(id, "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 60_000, readAt = 0, backgroundAgents = agents)
+
+  @Test
+  fun `an idle thread with a running background subagent is shown as working, and is not done or unread`() {
+    val thread = behind()
+    assertEquals(ThreadStatus.WORKING, threadStatus(thread, nowMs = now))
+    assertTrue(worksBehind(thread, threadStatus(thread, nowMs = now)))
+    val state = threadsPanelState(listOf(thread), now)
+    assertEquals(listOf("Working"), state.groups.map { it.title })
+    val row = state.groups.single().rows.single()
+    assertEquals(RowKind.WORKING, row.kind)
+    assertEquals(RowState("Working", StateTone.GREEN), rowState(row))
+    // The turn ended after the last look. The thread is not unread while the subagent runs.
+    assertEquals(false, row.unread)
+    assertEquals("", row.time)
+    assertEquals("1 working", state.summary)
+    assertEquals(1, state.workingCount)
+  }
+
+  @Test
+  fun `a thread with a background command only is done, and a thread whose last subagent ended is done and unread`() {
+    val command = behind(agents = 0)
+    val state = threadsPanelState(listOf(command), now)
+    assertEquals(listOf("Done"), state.groups.map { it.title })
+    assertEquals(ThreadStatus.DONE_UNREAD, threadStatus(command, nowMs = now))
+    assertEquals(false, worksBehind(command, threadStatus(command, nowMs = now)))
+    // After the end: no count, and a new time of the end.
+    val ended = behind(agents = 0).copy(finishedAt = now - 1_000, readAt = now - 30_000)
+    val after = threadsPanelState(listOf(ended), now)
+    assertEquals(listOf("Done"), after.groups.map { it.title })
+    assertEquals(true, after.groups.single().rows.single().unread)
+    assertEquals("", after.summary)
+  }
+
+  @Test
+  fun `a pinned thread with a running background subagent is in Working, not in Pinned`() {
+    val state = threadsPanelState(listOf(behind().copy(pinned = true), thread("B", "/x/alpha", ThreadState.IDLE)), now)
+    assertEquals(listOf("Working" to listOf("A"), "Done" to listOf("B")), state.groups.map { group -> group.title to group.rows.map { it.threadId } })
+  }
+
+  @Test
+  fun `a failure, a limit, a wait and a settled thread win over a running background subagent`() {
+    val failed = failed().copy(backgroundAgents = 1)
+    assertEquals(ThreadStatus.FAILED, threadStatus(failed, nowMs = now))
+    assertEquals(listOf("Needs you"), threadsPanelState(listOf(failed), now).groups.map { it.title })
+    val limited = limited().copy(backgroundAgents = 1)
+    assertEquals(ThreadStatus.LIMITED, threadStatus(limited, nowMs = now))
+    assertEquals(listOf("Needs you"), threadsPanelState(listOf(limited), now).groups.map { it.title })
+    val waiting = thread("A", "/x/alpha", ThreadState.WAITING).copy(backgroundAgents = 1)
+    assertEquals(ThreadStatus.APPROVAL, threadStatus(waiting, nowMs = now))
+    assertEquals(listOf("Needs you"), threadsPanelState(listOf(waiting), now).groups.map { it.title })
+    val settled = thread("A", "/x/alpha", ThreadState.SETTLED).copy(backgroundAgents = 1)
+    assertEquals(ThreadStatus.SETTLED, threadStatus(settled, nowMs = now))
+    assertEquals(listOf("Settled"), threadsPanelState(listOf(settled), now).groups.map { it.title })
+    // A turn that the user stopped, and a thread with no outcome, are shown as working.
+    assertEquals(ThreadStatus.WORKING, threadStatus(behind().copy(outcome = TurnOutcome.STOPPED), nowMs = now))
+    assertEquals(ThreadStatus.WORKING, threadStatus(behind().copy(outcome = null), nowMs = now))
+    // The thread in front is shown as working too.
+    assertEquals(ThreadStatus.WORKING, threadStatus(behind(), selected = true, nowMs = now))
+  }
+
+  @Test
+  fun `with the list by project, a thread with a running background subagent is in Working, not in the section of its project`() {
+    val state = threadsPanelState(listOf(behind(), thread("B", "/x/alpha", ThreadState.IDLE), thread("W", "/x/beta", ThreadState.WORKING)), now, byProject = true)
+    assertEquals(listOf("Working" to listOf("A", "W"), "alpha" to listOf("B")), state.groups.map { group -> group.title to group.rows.map { it.threadId } })
+    assertEquals("2 working", state.summary)
+  }
+
   @Test
   fun `a thread whose branch has a pull request carries its chip`() {
     val merged = thread("A", "/x/alpha", ThreadState.SETTLED).copy(branch = "j3/a", pull = j3.pulls.PullRef(41, j3.pulls.PullState.MERGED, false, "https://github.com/o/n/pull/41", 1))
