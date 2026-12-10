@@ -32,7 +32,14 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,10 +70,10 @@ enum class RowFact { QUIET, LIVE, ASK, FAILED }
 fun quietRowSaid(name: String, tail: String, fact: String): String = listOf(name, tail, fact).filter { it.isNotEmpty() }.joinToString(", ")
 
 /**
- * One row of the Artifacts window and of Details (board `Panels`): one line of [QuietRowLook.HEIGHT], a 16 px line
- * [icon] in the quiet colour, the [name], a dim [tail] after it, and one [fact] at the right edge. The name gives way
- * first, then the tail. The fact, [actions] and [trailing] never give way. [strong] false draws the name dim. [live]
- * gives the row the ground of a row that runs. [tip] is the tooltip.
+ * One row of the Artifacts window and of Details (board `Panels`), one line of [QuietRowLook.HEIGHT]. It holds a 16 px
+ * line [icon] in the quiet colour, the [name] and a dim [tail] after it. One [fact] stands at the right edge. The widths come
+ * from [quietRowWidths]: the tail gives way first, then the name. The fact, [actions] and [trailing] give way only
+ * to the icon. [strong] false draws the name dim. [live] gives the row the ground of a row that runs. [tip] is the tooltip.
  */
 @Composable
 fun QuietRow(
@@ -128,6 +135,8 @@ fun QuietRow(
     row = row
       .onPreviewKeyEvent { event ->
         byPointer = false
+        // Only the row's own focus: a button inside the row that has the focus gets its keys.
+        if (!focused) return@onPreviewKeyEvent false
         val press = event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar
         if (press && event.type == KeyEventType.KeyUp) onClick()
         press
@@ -140,8 +149,8 @@ fun QuietRow(
       Text(name, color = if (strong) shadeColor(J3Palette.text) else shadeColor(J3Palette.dim), fontSize = QuietRowLook.NAME.sp, maxLines = 1, softWrap = false,
            overflow = TextOverflow.Ellipsis)
       Text(tail, color = quiet, fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-      Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (actions != null && (over || inside)) actions()
+      Row(Modifier.clipToBounds(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (actions != null && (over || inside || shown?.focused == true)) actions()
         else if (fact.isNotEmpty()) {
           Text(fact, color = factColor(factTone), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false,
                style = JewelTheme.defaultTextStyle.copy(fontFeatureSettings = "tnum"))
@@ -161,45 +170,80 @@ private fun factColor(tone: RowFact): Color = when (tone) {
   RowFact.FAILED -> shadeColor(J3Palette.stateRed)
 }
 
+/** The widths a quiet row gives its parts, in pixels. [row] is the width of the whole row. */
+data class QuietWidths(val row: Int, val name: Int, val tail: Int, val end: Int)
+
 /**
- * The line of a [QuietRow]: the icon, the name, the tail and the end, in this order. The end gets its whole width.
- * The name gives way first, down to half of the room that is left; then the tail gives way.
+ * The widths of the parts of a [QuietRow], as board `Panels` shares them. [room] is the width inside the paddings, or
+ * null when it is unbounded. A part that is absent wants 0. A gap stands only between two parts that are drawn. The
+ * end keeps its width, but it never takes the room of the icon. The name then has its width, up to all the room that
+ * is left. The tail has what the name leaves, and it is not drawn when that is less than [tailMin].
  */
+fun quietRowWidths(room: Int?, icon: Int, gap: Int, name: Int, tail: Int, end: Int, tailMin: Int): QuietWidths {
+  if (room == null) {
+    val parts = listOf(icon, name, tail, end).filter { it > 0 }
+    return QuietWidths(parts.sum() + gap * maxOf(parts.size - 1, 0), name, tail, end)
+  }
+  val iconRoom = if (icon > 0) icon + gap else 0
+  val endWidth = end.coerceAtMost(room - iconRoom).coerceAtLeast(0)
+  val left = (room - iconRoom - if (endWidth > 0) endWidth + gap else 0).coerceAtLeast(0)
+  val nameWidth = name.coerceAtMost(left)
+  val tailRoom = (left - if (nameWidth > 0) nameWidth + gap else 0).coerceAtLeast(0)
+  val tailWidth = tail.coerceAtMost(tailRoom).takeIf { it >= tailMin || it == tail } ?: 0
+  return QuietWidths(maxOf(room, 0), nameWidth, tailWidth, endWidth)
+}
+
+/** The line of a [QuietRow]: the icon, the name, the tail and the end, in this order, at the widths of [quietRowWidths]. */
 @Composable
 private fun QuietLine(modifier: Modifier, icon: List<String>?, ink: Color, parts: @Composable () -> Unit) {
+  val policy = remember {
+    object : MeasurePolicy {
+      fun widths(room: Int?, measurables: List<IntrinsicMeasurable>, height: Int, gap: Int, tailMin: Int): QuietWidths {
+        val (mark, name, tail, end) = measurables
+        return quietRowWidths(room, mark.maxIntrinsicWidth(height), gap, name.maxIntrinsicWidth(height), tail.maxIntrinsicWidth(height), end.maxIntrinsicWidth(height), tailMin)
+      }
+
+      override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else QuietRowLook.HEIGHT.dp.roundToPx()
+        val gap = QuietRowLook.GAP.dp.roundToPx()
+        val room = if (constraints.hasBoundedWidth) constraints.maxWidth else null
+        val shared = widths(room, measurables, height, gap, 16.dp.roundToPx())
+        val (mark, name, tail, end) = measurables
+        fun fixed(width: Int) = Constraints(maxWidth = width, maxHeight = height)
+        val markPlaced = mark.measure(Constraints(maxHeight = height))
+        val namePlaced = name.measure(fixed(shared.name))
+        val tailPlaced = tail.measure(fixed(shared.tail))
+        val endPlaced = end.measure(fixed(shared.end))
+        val width = shared.row.coerceIn(constraints.minWidth, constraints.maxWidth)
+        return layout(width, height) {
+          fun middle(h: Int) = (height - h) / 2
+          var x = 0
+          markPlaced.place(x, middle(markPlaced.height))
+          if (markPlaced.width > 0) x += markPlaced.width + gap
+          if (shared.name > 0) {
+            namePlaced.place(x, middle(namePlaced.height))
+            x += shared.name + gap
+          }
+          if (shared.tail > 0) tailPlaced.place(x, middle(tailPlaced.height))
+          if (shared.end > 0) endPlaced.place(width - shared.end, middle(endPlaced.height))
+        }
+      }
+
+      override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int =
+        widths(null, measurables, height, QuietRowLook.GAP.dp.roundToPx(), 16.dp.roundToPx()).row
+
+      override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int {
+        val (mark, _, _, end) = measurables
+        return quietRowWidths(null, mark.maxIntrinsicWidth(height), QuietRowLook.GAP.dp.roundToPx(), 0, 0, end.maxIntrinsicWidth(height), 0).row
+      }
+
+      override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = QuietRowLook.HEIGHT.dp.roundToPx()
+
+      override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = QuietRowLook.HEIGHT.dp.roundToPx()
+    }
+  }
   Layout(content = {
     if (icon != null) j3.ui.chat.LineIcon(icon, ink, size = QuietRowLook.ICON.toFloat()) else androidx.compose.foundation.layout.Spacer(Modifier)
     parts()
-  }, modifier = modifier) { measurables, constraints ->
-    val gap = QuietRowLook.GAP.dp.roundToPx()
-    val (mark, name, tail, end) = measurables
-    val width = constraints.maxWidth
-    val height = constraints.maxHeight.takeIf { it != Constraints.Infinity } ?: QuietRowLook.HEIGHT.dp.roundToPx()
-    val loose = Constraints(maxHeight = height)
-    val markPlaced = mark.measure(loose)
-    val endPlaced = end.measure(loose)
-    val markRoom = if (markPlaced.width > 0) markPlaced.width + gap else 0
-    val endRoom = if (endPlaced.width > 0) endPlaced.width + gap else 0
-    val room = (width - markRoom - endRoom).coerceAtLeast(0)
-    val nameWants = name.maxIntrinsicWidth(height)
-    val tailWants = tail.maxIntrinsicWidth(height)
-    val tailGap = if (tailWants > 0) gap else 0
-    val nameWidth = when {
-      nameWants + tailGap + tailWants <= room -> nameWants
-      else -> maxOf(room - tailGap - tailWants, minOf(nameWants, room / 2)).coerceAtLeast(0)
-    }
-    val tailWidth = (room - nameWidth - tailGap).coerceIn(0, tailWants)
-    val namePlaced = name.measure(Constraints(maxWidth = nameWidth, maxHeight = height))
-    val tailPlaced = tail.measure(Constraints(maxWidth = tailWidth, maxHeight = height))
-    layout(width, height) {
-      fun middle(h: Int) = (height - h) / 2
-      var x = 0
-      markPlaced.place(x, middle(markPlaced.height))
-      x += markRoom
-      namePlaced.place(x, middle(namePlaced.height))
-      x += namePlaced.width + tailGap
-      if (tailWidth > 0) tailPlaced.place(x, middle(tailPlaced.height))
-      endPlaced.place(width - endPlaced.width, middle(endPlaced.height))
-    }
-  }
+  }, modifier = modifier, measurePolicy = policy)
 }

@@ -8421,9 +8421,10 @@ internal class DevCommands : ProjectActivity {
   /**
    * `panels-artifacts` (part 36, board `Panels`, section 1): the Artifacts window drawn off screen in J3 Light and
    * J3 Dark, as `dev-frame-panels-artifacts-<light|dark>.png`. Each picture has the window 320 wide with the run of
-   * checks folded, and 480 wide with the run open. The rows are made up here: two documents with titles (one
-   * pinned), two pictures in folders, a check with 2 findings, a check counted with no findings, three turns with
-   * only checks that were not counted, and notes. No thread is made and no file is read. Then three rows 320 wide,
+   * checks folded, and 480 wide with the run open. The rows are made up here. There are two documents with titles,
+   * one of them pinned, and two pictures in folders. There is a check with 2 findings and a check counted with no
+   * findings. Three turns hold only checks that were not counted. The notes have a row too. No thread is made and no
+   * file is read. Then three rows 320 wide,
    * the middle one under the pointer, as `dev-frame-panels-artifacts-hover-<light|dark>.png`. The line says the tabs
    * and the lines. The theme is put back.
    */
