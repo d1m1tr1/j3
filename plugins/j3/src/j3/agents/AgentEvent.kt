@@ -384,6 +384,17 @@ interface AgentConnection {
    */
   fun takeOwnTurn(): OwnTurn? = null
 
+  /**
+   * The steps of the running background subagents that came with no prompt open, in the order of the wire: the tool
+   * calls whose parent is the call that started such a subagent. A step opens no own turn. The report of a
+   * background task that came with no prompt and no own turn open is given here too
+   * ([AgentEvent.BackgroundReported]). One collector at a time. It completes after [close].
+   */
+  val backgroundSteps: Flow<AgentEvent> get() = kotlinx.coroutines.flow.emptyFlow()
+
+  /** The background subagent that the tool call [callId] started has its end. A later step of it is work as each other. */
+  fun backgroundAgentEnded(callId: String) {}
+
   suspend fun cancel()
   fun close()
 }

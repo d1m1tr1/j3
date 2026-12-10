@@ -716,6 +716,54 @@ $then
     }
   }
 
+  /**
+   * A program that answers the first two requests of the agent protocol and one prompt. In the prompt a call starts a
+   * background subagent. After the result of the prompt the program sends a step of that subagent, then [then].
+   */
+  private fun launchingAgent(folder: java.nio.file.Path, then: String): String {
+    val file = folder.resolve("launching-agent.sh")
+    val id = """id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')"""
+    fun update(body: String) = """echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":$body}}'"""
+    java.nio.file.Files.writeString(file, """#!/bin/sh
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"sessionId":"s1"}}'
+read line; $id
+${update("""{"sessionUpdate":"tool_call","toolCallId":"agent-1","title":"Task","kind":"think","status":"pending","_meta":{"claudeCode":{"toolName":"Agent"}}}""")}
+${update("""{"sessionUpdate":"tool_call_update","toolCallId":"agent-1","_meta":{"claudeCode":{"toolResponse":{"isAsync":true,"agentId":"a2c56e17aeb4150b0"},"toolName":"Agent"}}}""")}
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"stopReason":"end_turn"}}'
+sleep 0.5
+${update("""{"sessionUpdate":"tool_call","toolCallId":"step-1","title":"sleep 12","kind":"execute","status":"pending","_meta":{"claudeCode":{"toolName":"Bash","parentToolUseId":"agent-1"}}}""")}
+$then
+""")
+    file.toFile().setExecutable(true)
+    return file.toString()
+  }
+
+  @Test
+  fun `a step of a background subagent that a program sends after the result of its prompt comes through as a step`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = launchingAgent(folder, "sleep 60")
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
+    try {
+      connection.start(folder)
+      val events = withTimeout(10_000) { connection.prompt("go").toList() }
+      assertEquals(
+        j3.threads.BackgroundStart("a2c56e17aeb4150b0", "", j3.threads.BackgroundKind.SUBAGENT),
+        events.filterIsInstance<AgentEvent.ToolCallUpdated>().single().background,
+      )
+      assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
+      val step = withTimeout(10_000) { connection.backgroundSteps.first() } as AgentEvent.ToolCallStarted
+      assertEquals("step-1" to "agent-1", step.id to step.parent)
+      assertNull(connection.takeOwnTurn())
+      // The session tells the end of the subagent through the wrapper. It fails nothing.
+      connection.backgroundAgentEnded("agent-1")
+    }
+    finally {
+      connection.close()
+    }
+  }
+
   @Test
   fun `a process that ends in an own turn ends the turn with a failure`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
     val program = wakingAgent(folder, "sleep 2\nexit 3")

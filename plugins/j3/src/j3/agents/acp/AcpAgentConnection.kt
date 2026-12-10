@@ -414,7 +414,7 @@ class AcpAgentConnection(
   /** Set when the agent offers reasoning effort as a config option. */
   private var effortConfigId: SessionConfigId? = null
 
-  /** Guards the writes of [turn], and [own], [ownWaiting], [settledCalls] and [closed]. */
+  /** Guards the writes of [turn], and [own], [ownWaiting], [settledCalls], [backgroundCalls] and [closed]. */
   private val turnLock = Any()
 
   /** Where permission requests go while a turn is running; null between turns. */
@@ -529,6 +529,25 @@ class AcpAgentConnection(
 
   /** The ids of the tool calls of the turns that ended. An update of such a call opens no own turn. */
   private val settledCalls = LinkedHashSet<String>()
+
+  /**
+   * The ids of the tool calls that started a background subagent that still runs, the oldest first. A tool call
+   * whose parent is one of them is a step of that subagent. At most [BACKGROUND_CALLS_MAX] ids are kept.
+   */
+  private val backgroundCalls = LinkedHashSet<String>()
+
+  /**
+   * The steps of the running background subagents that came with no prompt open. A step that nobody collects is
+   * dropped when the buffer is full, the oldest first. Nothing waits to put a step in.
+   */
+  private val backgroundStepsChannel =
+    kotlinx.coroutines.channels.Channel<AgentEvent>(BACKGROUND_STEPS_MAX, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+
+  override val backgroundSteps: Flow<AgentEvent> = backgroundStepsChannel.receiveAsFlow()
+
+  override fun backgroundAgentEnded(callId: String) {
+    synchronized(turnLock) { backgroundCalls -= callId }
+  }
 
   /** Set by [close]. No own turn opens after that. A turn that no caller took before can still be taken. */
   private var closed = false
@@ -768,6 +787,14 @@ class AcpAgentConnection(
     if (event is AgentEvent.ToolCallUpdated) announcedToolCalls.update { it + event.id }
     if (event is AgentEvent.ToolCallStarted && event.kind == "switch_mode") planReviews += event.id
     if (event is AgentEvent.ToolCallUpdated && event.kind == "switch_mode") planReviews += event.id
+    // The call started a background subagent: the steps of that subagent name this call as their parent.
+    if (event is AgentEvent.ToolCallUpdated && event.background?.kind == j3.threads.BackgroundKind.SUBAGENT) {
+      synchronized(turnLock) {
+        backgroundCalls += event.id
+        val over = backgroundCalls.size - BACKGROUND_CALLS_MAX
+        if (over > 0) backgroundCalls.iterator().let { ids -> repeat(over) { ids.next(); ids.remove() } }
+      }
+    }
   }
 
   /**
@@ -803,7 +830,27 @@ class AcpAgentConnection(
         }
         return null
       }
+      // A step of a background subagent that runs. It opens no own turn, and it is no event of an open one: the
+      // calls and the time of quiet of that turn stay as they are. The end of a step that started in the turn of a
+      // prompt is such a step too, so it is not dropped below.
+      val parent = when (update) {
+        is SessionUpdate.ToolCall -> claudeMeta(update._meta, "parentToolUseId")
+        is SessionUpdate.ToolCallUpdate -> claudeMeta(update._meta, "parentToolUseId")
+        else -> null
+      }
+      if (parent != null && parent in backgroundCalls) {
+        for (event in map(update)) {
+          // The call is shown: a request for it does not wait for it.
+          if (backgroundStepsChannel.trySend(event).isSuccess) noteToolCall(event)
+        }
+        return null
+      }
       val open = own
+      // The agent took the report of a background task, and no turn is open that can say so. The usage of such an
+      // update is dropped, as before. Nothing of the mark but the id of the task is read.
+      if (open == null && update is SessionUpdate.UsageUpdate) {
+        handBackOf(update._meta)?.let { backgroundStepsChannel.trySend(AgentEvent.BackgroundReported(it)) }
+      }
       // Each update is a sign of life of the agent, also one that gives no event.
       open?.lastUpdate = System.nanoTime()
       if (open == null) {
@@ -1213,8 +1260,10 @@ class AcpAgentConnection(
       // the agent. A turn that waited for the end of a prompt is newer than each turn of the list.
       while (true) ownWaiting.addLast(heldTurns.removeFirstOrNull() ?: break)
       while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
+      backgroundCalls.clear()
     }
     ownOpened.close()
+    backgroundStepsChannel.close()
     try {
       dismissPendingPermissions()
       cancelPendingQuestions()
@@ -1379,6 +1428,12 @@ class AcpAgentConnection(
     const val STEERING = "_session/steering"
     val PROMPT_METHOD: MethodName = com.agentclientprotocol.model.AcpMethod.AgentMethods.V1.SessionPrompt.methodName
     const val ANNOUNCE_WAIT_MS = 2_000L
+
+    /** How many tool calls that started a background subagent the connection keeps. */
+    const val BACKGROUND_CALLS_MAX = 200
+
+    /** How many steps of background subagents the connection keeps for a collector that is slow or not there. */
+    const val BACKGROUND_STEPS_MAX = 10_000
     const val MODE_CONFIRM_MS = 3_000L
     const val URL_DECLINED = "The agent asked to open a web page for an answer. j3 does not do that, so the request was declined."
     val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("j3.agents.acp")

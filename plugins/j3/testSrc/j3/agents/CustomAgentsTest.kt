@@ -305,6 +305,24 @@ class CustomAgentsTest {
   }
 
   @Test
+  fun `a start limit passes on the steps of background subagents of its connection, and the end of one`() = agentTest {
+    val step = AgentEvent.ToolCallStarted("step-1", "sleep 12", "execute", parent = "agent-1")
+    val ended = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val behind = object : AgentConnection by Timed(CompletableDeferred(), 0, 0) {
+      override val backgroundSteps: Flow<AgentEvent> = flow { emit(step) }
+      override fun backgroundAgentEnded(callId: String) { ended += callId }
+    }
+    val limited = StartLimit(behind, 300, "too long")
+    assertEquals(listOf<AgentEvent>(step), limited.backgroundSteps.toList())
+    limited.backgroundAgentEnded("agent-1")
+    assertEquals(listOf("agent-1"), ended.toList())
+    // A connection that has no such steps gives none.
+    val plain = StartLimit(Timed(CompletableDeferred(), 0, 0), 300, "too long")
+    assertEquals(emptyList<AgentEvent>(), plain.backgroundSteps.toList())
+    plain.backgroundAgentEnded("agent-1")
+  }
+
+  @Test
   fun `a start of Codex in which npx fetches the adapter gets the time of a download too`() {
     assertEquals(BUILT_IN_START_LIMIT_MS, codexStartLimitMs(fetching = false))
     assertEquals(DOWNLOAD_LIMIT_MINUTES * 60_000 + BUILT_IN_START_LIMIT_MS, codexStartLimitMs(fetching = true))

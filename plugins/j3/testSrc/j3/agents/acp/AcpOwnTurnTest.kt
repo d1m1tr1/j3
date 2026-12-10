@@ -1052,4 +1052,211 @@ class AcpOwnTurnTest {
     assertFalse(c.deliverPermission(asked.requestId, "allow"))
     assertEquals("mark", turn.endedBy)
   }
+
+  // --- a step of a running background subagent (part 34, Task 18) -------------------------------------------------------
+
+  private val launcher = ToolCallId("toolu_017WRH73WQT9h7ivi3wHfMwq")
+  private val child = ToolCallId("toolu_01W2MqkYpUg36zRx53MuCigS")
+  private val handback = ToolCallId("toolu_01EMa3Qsy1KJLKmi7uQppcb1")
+
+  private fun agentTool() = buildJsonObject { put("claudeCode", buildJsonObject { put("toolName", "Agent") }) }
+
+  /** The meta of a step of the subagent that the call [launcher] started, as `subagent.jsonl` line 28 has it. */
+  private fun under(tool: String = "Bash", parent: String = launcher.value, response: Boolean = false) = Json.parseToJsonElement(
+    """{"claudeCode":{${if (response) "\"toolResponse\":{\"stdout\":\"\",\"success\":true}," else ""}"toolName":"$tool","parentToolUseId":"$parent"}}""",
+  )
+
+  /** `subagent.jsonl` lines 15, 17, 19, 22 and 23: the call that starts the background subagent. The prompt and the receipt are of the test. */
+  private fun launch(): List<SessionUpdate> = listOf(
+    SessionUpdate.ToolCall(launcher, "Task", ToolKind.THINK, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = agentTool()),
+    SessionUpdate.ToolCallUpdate(launcher, title = "Wait and say ok", rawInput = buildJsonObject { put("description", "Wait and say ok") }, _meta = agentTool()),
+    SessionUpdate.ToolCallUpdate(
+      launcher, rawInput = buildJsonObject { put("description", "Wait and say ok"); put("prompt", "x"); put("run_in_background", true) },
+      content = listOf(ToolCallContent.Content(ContentBlock.Text("x"))), _meta = agentTool(),
+    ),
+    SessionUpdate.ToolCallUpdate(launcher, _meta = Json.parseToJsonElement(
+      """{"claudeCode":{"toolResponse":{"isAsync":true,"status":"async_launched","agentId":"a2c56e17aeb4150b0","outputFile":"/private/tmp/claude-501/p/s/tasks/a2c56e17aeb4150b0.output"},"toolName":"Agent"}}""",
+    )),
+    SessionUpdate.ToolCallUpdate(
+      launcher, status = ToolCallStatus.COMPLETED,
+      content = listOf(ToolCallContent.Content(ContentBlock.Text("Async agent launched successfully.\nagentId: a2c56e17aeb4150b0 (internal ID)"))), _meta = agentTool(),
+    ),
+  )
+
+  /** `subagent.jsonl` lines 28, 29, 30, 31, 33 and 34: the steps of the subagent. */
+  private fun steps(): List<SessionUpdate> = listOf(
+    SessionUpdate.ToolCall(child, "sleep 12", ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("command", "sleep 12") }, _meta = under()),
+    SessionUpdate.ToolCallUpdate(child, _meta = under(response = true)),
+    SessionUpdate.ToolCallUpdate(child, status = ToolCallStatus.COMPLETED, rawOutput = JsonPrimitive("(Bash completed with no output)"), _meta = under()),
+    SessionUpdate.ToolCall(handback, "SubagentHandback", ToolKind.OTHER, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = under("SubagentHandback")),
+    SessionUpdate.ToolCallUpdate(handback, _meta = under("SubagentHandback", response = true)),
+    SessionUpdate.ToolCallUpdate(handback, status = ToolCallStatus.COMPLETED, _meta = under("SubagentHandback")),
+  )
+
+  /** The agent starts the background subagent in an own turn, and that turn ends. The connection then knows the call. */
+  private suspend fun launched(c: AcpAgentConnection) {
+    for (update in launch()) c.notified(update)
+    c.notified(SessionUpdate.UsageUpdate(1, 2, _meta = marked("human")))
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    assertEquals("mark", turn.endedBy)
+    withTimeout(10_000) { turn.events.toList() }
+  }
+
+  private suspend fun stepsOf(c: AcpAgentConnection, count: Int): List<AgentEvent> = withTimeout(10_000) { c.backgroundSteps.take(count).toList() }
+
+  @Test
+  fun `a step of a running background subagent that comes with no prompt opens no own turn, and is given as a step`() = connected { c ->
+    launched(c)
+    c.notified(steps().first())
+    assertNull(withTimeoutOrNull(200) { c.ownTurnSignals.first() })
+    assertNull(c.takeOwnTurn())
+    val started = stepsOf(c, 1).single() as AgentEvent.ToolCallStarted
+    assertEquals(child.value, started.id)
+    assertEquals(launcher.value, started.parent)
+    assertEquals("sleep 12", started.command)
+  }
+
+  @Test
+  fun `the steps of the trial come out in the order of the wire`() = connected { c ->
+    launched(c)
+    for (update in steps()) c.notified(update)
+    assertEquals(
+      listOf(
+        "call ${child.value} sleep 12", "update ${child.value} -", "update ${child.value} DONE",
+        "call ${handback.value} SubagentHandback", "update ${handback.value} -", "update ${handback.value} DONE",
+      ),
+      stepsOf(c, 6).map(::word),
+    )
+    assertNull(c.takeOwnTurn())
+    assertEquals(0, c.openCallCount)
+  }
+
+  @Test
+  fun `the end of a step that started in the turn of a prompt still comes out after that prompt`() = connected { c ->
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = async { c.prompt("question").collect { events += it; gate.await() } }
+    delay(300)
+    assertFalse(c.promptResulted)
+    // With a prompt open and no result: the start and the first step are events of the prompt.
+    for (update in launch()) c.notified(update)
+    c.notified(steps().first())
+    assertNull(withTimeoutOrNull(200) { c.backgroundSteps.first() })
+    gate.complete(Unit)
+    val question = await(events, AgentEvent.QuestionAsked::class.java)
+    c.answerQuestion(question.requestId, null)
+    prompt.await()
+    assertEquals(listOf(child.value), events.filterIsInstance<AgentEvent.ToolCallStarted>().filter { it.parent == launcher.value }.map { it.id })
+    // The call of the step is one of an ended turn. Its end is not dropped.
+    c.notified(steps()[2])
+    assertEquals(listOf("update ${child.value} DONE"), stepsOf(c, 1).map(::word))
+    assertNull(c.takeOwnTurn())
+  }
+
+  @Test
+  fun `work that is no step of a running background subagent opens an own turn, as before`() = connected { c ->
+    launched(c)
+    val opening = listOf(
+      SessionUpdate.ToolCall(ToolCallId("plain-1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING),
+      SessionUpdate.ToolCall(ToolCallId("other-1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING, _meta = under(parent = "toolu_other")),
+      chunk("ended"),
+      SessionUpdate.AgentThoughtChunk(ContentBlock.Text("hm")),
+      SessionUpdate.PlanUpdate(listOf(PlanEntry("One", PlanEntryPriority.MEDIUM, PlanEntryStatus.PENDING))),
+    )
+    for (update in opening) {
+      c.notified(update)
+      withTimeout(10_000) { c.ownTurnSignals.first() }
+      val turn = taken(c)
+      assertEquals(1, first(turn, 1).size, "$update")
+      turn.end("record")
+    }
+    assertNull(withTimeoutOrNull(200) { c.backgroundSteps.first() })
+  }
+
+  @Test
+  fun `a step of a background subagent is no event of an open own turn, keeps it not open, and does not restart its quiet time`() = connected { c ->
+    launched(c)
+    c.ownQuietMs = 150
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    val from = System.nanoTime()
+    // A step each 50 ms, for longer than the quiet time. The first is a call with no end.
+    c.notified(steps().first())
+    assertEquals(0, c.openCallCount)
+    repeat(8) {
+      delay(50)
+      c.notified(steps()[1])
+    }
+    val took = ended(turn, 2_000) + 0
+    assertEquals("quiet", turn.endedBy)
+    assertTrue((System.nanoTime() - from) / 1_000_000 < 400 + 150, "the own turn ended ${(System.nanoTime() - from) / 1_000_000} ms after its last event, $took")
+    assertEquals(listOf("says a", "TurnEnded"), withTimeout(10_000) { turn.events.toList() }.map(::word))
+    assertEquals(9, stepsOf(c, 9).size)
+  }
+
+  @Test
+  fun `after the end of the subagent a step of it opens an own turn`() = connected { c ->
+    launched(c)
+    c.backgroundAgentEnded(launcher.value)
+    c.notified(steps().first())
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    assertEquals(listOf("call ${child.value} sleep 12"), first(taken(c), 1).map(::word))
+    assertNull(withTimeoutOrNull(200) { c.backgroundSteps.first() })
+  }
+
+  @Test
+  fun `a request for permission of a step with no prompt opens an own turn and is asked`() = connected { c ->
+    launched(c)
+    c.notified(steps().first())
+    assertNull(c.takeOwnTurn())
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(child, title = "sleep 12", _meta = under()), options) }
+    // The call of the step was shown, so the request does not wait for it.
+    withTimeout(1_500) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    val asked = withTimeout(10_000) { turn.events.first { it is AgentEvent.PermissionAsked } } as AgentEvent.PermissionAsked
+    assertEquals(child.value, asked.toolCallId)
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+  }
+
+  @Test
+  fun `a usage update with the hand-back mark that comes with no prompt and no own turn gives the report of the task`() = connected { c ->
+    launched(c)
+    // `subagent.jsonl` line 37, with a body of the test in place of the report.
+    c.notified(SessionUpdate.UsageUpdate(
+      36_871, 1_000_000, Cost(0.68, "USD"),
+      Json.parseToJsonElement("""{"_claude/origin":{"kind":"peer","from":"a2c56e17aeb4150b0","body":"x","handback":true},"_claude/model":"a-model"}"""),
+    ))
+    assertEquals(listOf<AgentEvent>(AgentEvent.BackgroundReported("a2c56e17aeb4150b0")), stepsOf(c, 1))
+    assertNull(c.takeOwnTurn())
+    // A marked update with no hand-back gives nothing.
+    c.notified(SessionUpdate.UsageUpdate(1, 2, _meta = marked("task-notification")))
+    assertNull(withTimeoutOrNull(200) { c.backgroundSteps.first() })
+  }
+
+  @Test
+  fun `the connection keeps the calls of 200 background subagents, and forgets the oldest`() = connected { c ->
+    fun started(id: String) = SessionUpdate.ToolCallUpdate(ToolCallId(id), _meta = Json.parseToJsonElement(
+      """{"claudeCode":{"toolResponse":{"isAsync":true,"agentId":"a$id"},"toolName":"Agent"}}""",
+    ))
+    for (i in 0..200) c.notified(started("call$i"))
+    c.notified(SessionUpdate.UsageUpdate(1, 2, _meta = marked("human")))
+    assertEquals("mark", taken(c).endedBy)
+    c.notified(SessionUpdate.ToolCall(ToolCallId("s-new"), "Run", ToolKind.EXECUTE, ToolCallStatus.PENDING, _meta = under(parent = "call200")))
+    assertEquals(listOf("call s-new Run"), stepsOf(c, 1).map(::word))
+    // The oldest call is forgotten: its step opens an own turn.
+    c.notified(SessionUpdate.ToolCall(ToolCallId("s-old"), "Run", ToolKind.EXECUTE, ToolCallStatus.PENDING, _meta = under(parent = "call0")))
+    assertEquals(listOf("call s-old Run"), first(taken(c), 1).map(::word))
+  }
+
+  @Test
+  fun `a close completes the steps of the background subagents`() = connected { c ->
+    launched(c)
+    c.notified(steps().first())
+    c.close()
+    assertEquals(listOf("call ${child.value} sleep 12"), withTimeout(10_000) { c.backgroundSteps.toList() }.map(::word))
+    // No step is taken after the close.
+    c.notified(steps()[1])
+  }
 }
