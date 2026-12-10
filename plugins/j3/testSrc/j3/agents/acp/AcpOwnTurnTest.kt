@@ -547,25 +547,65 @@ class AcpOwnTurnTest {
   }
 
   @Test
-  fun `a request of work that came after the result of a prompt is not cancelled by the end of that prompt`() = connected { c ->
+  fun `work and a request that come after the result of a prompt wait in an own turn until the prompt is read to its end`() = connected { c ->
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
     val events = CopyOnWriteArrayList<AgentEvent>()
-    val prompt = async { c.prompt("showcase").collect { events += it } }
-    // The prompt gave events, so the agent has it. Its own request keeps it open.
-    val inPrompt = await(events, AgentEvent.PermissionAsked::class.java)
-    // The library hands this update over outside the prompt: it is work after the result.
+    // The reader stops at the first event, as a session that writes a slow item.
+    val prompt = async { c.prompt("count").collect { events += it; gate.await() } }
+    withTimeout(10_000) { while (!c.promptResulted) delay(5) }
+    c.notified(chunk("late"))
     c.notified(SessionUpdate.ToolCall(ToolCallId("late-1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
-    assertNull(c.takeOwnTurn())
     val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("late-1"), title = "Run make"), options) }
-    delay(200)
-    c.answerPermission(inPrompt.requestId, "allow")
+    // A reader that takes own turns before each event of the prompt, as the session does, finds none.
+    assertNull(withTimeoutOrNull(300) { c.ownTurnSignals.first() })
+    assertNull(c.takeOwnTurn())
+    gate.complete(Unit)
     prompt.await()
-    assertEquals(emptyList<AgentEvent>(), events.filter { it is AgentEvent.PermissionAsked && it !== inPrompt || it is AgentEvent.ToolCallStarted && it.id == "late-1" })
+    assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
+    assertEquals(emptyList<AgentEvent>(), events.filter { it is AgentEvent.PermissionAsked || it is AgentEvent.ToolCallStarted || it == AgentEvent.MessageChunk("late") })
     withTimeout(10_000) { c.ownTurnSignals.first() }
-    val own = first(taken(c), 2)
-    assertEquals(listOf("call late-1 Run make", "PermissionAsked"), own.map(::word))
+    val turn = taken(c)
+    val own = first(turn, 3)
+    assertEquals(listOf("says late", "call late-1 Run make", "PermissionAsked"), own.map(::word))
+    assertNull(turn.endedBy)
     assertFalse(response.isCompleted)
     assertTrue(c.deliverPermission((own.last() as AgentEvent.PermissionAsked).requestId, "allow"))
     assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+  }
+
+  @Test
+  fun `a request that waits for its tool call when a prompt takes its own turn over is shown in the prompt`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("never-announced"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = async { c.prompt("question").collect { events += it } }
+    val question = await(events, AgentEvent.QuestionAsked::class.java)
+    assertEquals("prompt", turn.endedBy)
+    // The wait for the tool call ends after 2 s. Then the request goes where the user can see it.
+    val asked = await(events, AgentEvent.PermissionAsked::class.java)
+    assertEquals(listOf("TurnEnded"), withTimeout(10_000) { turn.events.toList() }.map(::word))
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+    c.answerQuestion(question.requestId, null)
+    prompt.await()
+  }
+
+  @Test
+  fun `two hundred updates that the library hands over before the result of a prompt all reach the prompt, in order`() = connected { c ->
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = async { c.prompt("question").collect { events += it; gate.await() } }
+    delay(300)
+    assertFalse(c.promptResulted)
+    for (i in 0 until 200) c.notified(chunk("early-$i"))
+    assertNull(c.takeOwnTurn())
+    gate.complete(Unit)
+    val question = await(events, AgentEvent.QuestionAsked::class.java)
+    c.answerQuestion(question.requestId, null)
+    prompt.await()
+    assertEquals((0 until 200).map { "early-$it" }, events.filterIsInstance<AgentEvent.MessageChunk>().map { it.text }.filter { it.startsWith("early-") })
+    assertNull(c.takeOwnTurn())
   }
 
   /** Waits until [turn] has ended, and gives the time that took in milliseconds. */
