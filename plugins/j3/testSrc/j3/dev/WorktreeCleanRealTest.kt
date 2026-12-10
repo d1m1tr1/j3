@@ -18,6 +18,12 @@ class WorktreeCleanRealTest {
       assertNotNull(devOnlyProblem(command, null, "/Users/u", same), command)
       assertNotNull(devOnlyProblem(command, "/Users/u/elsewhere", "/Users/u", same), command)
     }
+    // The commands of the background work make threads and pictures, and one of them sends a prompt to a real agent.
+    for (command in listOf("background", "background-shots", "background-real")) {
+      assertNull(devOnlyProblem(command, "/Users/u/.j3-dev", "/Users/u", same), command)
+      assertEquals("the j3 home is the user's .j3", devOnlyProblem(command, "/Users/u/.j3", "/Users/u", same), command)
+      assertNotNull(devOnlyProblem(command, null, "/Users/u", same), command)
+    }
     // Codex on 45bcd8a335: the Copy pictures make a thread and draw every Copy button another way.
     assertEquals("the j3 home is the user's .j3", devOnlyProblem("m6-copy", "/Users/u/.j3", "/Users/u", same))
     assertNotNull(devOnlyProblem("m6-copy", null, "/Users/u", same))

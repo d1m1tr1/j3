@@ -89,7 +89,7 @@ internal class DevCommands : ProjectActivity {
       val command = file.readText().trim()
       Files.delete(file)
       // `net-watch` sits before it answers: it has its seconds and a minute more.
-      watched(this, command, netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: 60_000, { message, error -> LOG.warn(message, error) }) {
+      watched(this, command, devLimitMs(command), { message, error -> LOG.warn(message, error) }) {
         // What makes threads and pictures of its own runs in the dev home only: asked here, before anything of it runs.
         devOnlyProblem(command, System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
           LOG.info("j3 dev ${command.substringBefore(' ')}: not run: $it")
@@ -216,6 +216,8 @@ internal class DevCommands : ProjectActivity {
           "junk" -> junk(project)
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
+          "background" -> LOG.info("j3 dev background: " + background(project))
+          "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
           "p11-talk" -> LOG.info("j3 dev p11-talk: " + p11Talk(project))
           "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
@@ -2901,6 +2903,9 @@ internal class DevCommands : ProjectActivity {
       return
     }
     restorePriors(project)
+    // The output files that the dev command `background` made. Only that command makes this folder, in the dev home.
+    withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.NioFiles.deleteRecursively(backgroundFixtures()) } }
+    backgroundThread = null
     val sessions = ThreadSessions.getInstance()
     val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
     // In the dev home, also the new-thread tabs the app itself opened for a dev folder (the chooser does, for a
@@ -6270,6 +6275,146 @@ internal class DevCommands : ProjectActivity {
     frame(project, "p8d-evidence-stopped", quiet = true)
     withContext(Dispatchers.IO) { Files.deleteIfExists(java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME)) }
     LOG.info("j3 dev p8d evidence: board[$board] running: cards=${whileRunning.first} now=${whileRunning.second} | stopped: cards=${afterStop.first} now=${afterStop.second}")
+  }
+
+  /** The thread of the dev command `background`. `background-shots` draws it. */
+  @Volatile private var backgroundThread: String? = null
+
+  /** Where the dev command `background` keeps the output files of its commands: a folder of its own in the dev home. */
+  private fun backgroundFixtures(): java.nio.file.Path = J3Paths.run().resolve("background")
+
+  /** The output of the board `Background`, frame 4. */
+  private val backgroundOutput = listOf(
+    "Results: 4499 tests, 4475 passed, 24 failed, 3 skipped", "", "Failed tests:",
+    "  j3.J3PathsTest#with the home taken away a test fails…", "  j3.sessions.PlanFileTest#a plan is saved into docs-plans…",
+  )
+
+  private suspend fun showThread(project: Project, id: String) {
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true) }
+    delay(1200)
+  }
+
+  /**
+   * Makes a Replay thread named [title], plays [scenario] in it, and waits for [count] running background commands
+   * and for the end of the turn. Each command then gets an output file of its own in the dev home, with the lines of
+   * the board, and a start 12 m 04 s back. The session of the thread stays live: it follows the commands.
+   */
+  private suspend fun backgroundReplay(project: Project, scenario: String, count: Int, title: String): String {
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, title)
+    rememberDevThread(thread.id)
+    showThread(project, thread.id)
+    sessions.get(thread.id).start(scenario).join()
+    withTimeoutOrNull(20_000) { while (j3.threads.runningBackground(store.transcript(thread.id)).size < count) delay(20) }
+    val session = store.get(thread.id)?.sessionId?.takeIf { j3.sessions.singleName(it) } ?: "replay"
+    for (item in j3.threads.runningBackground(store.transcript(thread.id))) {
+      val file = withContext(Dispatchers.IO) {
+        val folder = Files.createDirectories(backgroundFixtures().resolve("-dev-workspace").resolve(session).resolve("tasks"))
+        folder.resolve("${item.taskId}.output").also { Files.writeString(it, backgroundOutput.joinToString("\n", postfix = "\n")) }
+      }
+      store.append(thread.id, item.copy(outputPath = file.toString(), sessionId = session, startedAt = System.currentTimeMillis() - 724_000))
+    }
+    store.flush(thread.id)
+    delay(1500)
+    return thread.id
+  }
+
+  /** The words of the line of the background work of the thread [id], and how many tasks its session follows. */
+  private fun backgroundLineOf(id: String): Pair<String?, Int> {
+    val sessions = ThreadSessions.getInstance()
+    val followed = sessions.get(id).followedTasks
+    val line = j3.ui.chat.backgroundLine(j3.ui.chat.backgroundRunning(j3.ui.chat.backgroundRows(sessions.store.transcript(id)), followed))
+    return line?.words to followed.size
+  }
+
+  /**
+   * `background`: a Replay thread whose agent started a command in the background and ended its turn. The command
+   * has an output file in the dev home and a start 12 m 04 s back, as the board `Background` draws frame 1. The
+   * line says the words of the line in the chat and the number of followed tasks. It has no output in it.
+   */
+  private suspend fun background(project: Project): String {
+    val id = backgroundReplay(project, "background", 1, "Run the suite")
+    backgroundThread = id
+    val (words, followed) = backgroundLineOf(id)
+    return "line=$words followed=$followed thread=$id"
+  }
+
+  /**
+   * `background-shots`: after `background`. The pictures of the board `Background` in J3 Light and J3 Dark, as
+   * `dev-frame-background-<name>-<light|dark>.png`: `line` (one command), `two` (a second thread with two
+   * commands), `details` (the dialog of the first thread), `ended` (a third thread with the three notices of frame
+   * 5) and `narrow` (the first thread in a tab of 520). The theme and the width are put back. At the end the session
+   * of the first thread is closed: the line says the state of its command then, and that it has no line any more.
+   */
+  private suspend fun backgroundShots(project: Project): String {
+    val first = backgroundThread ?: return "not run: run `background` first"
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val two = backgroundReplay(project, "background-two", 2, "Two commands")
+    val ended = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Three ends")
+    rememberDevThread(ended.id)
+    val suite = (j3.threads.runningBackground(store.transcript(first)).firstOrNull()?.command).orEmpty()
+    for (item in listOf(
+      TranscriptItem.UserMessage("t1-u", "Run the suite, the build and the dev server."),
+      TranscriptItem.AgentMessage("t1-m1", "The three commands are running in the background."),
+      TranscriptItem.CommandEnded("bg-end-t1-tool-1", suite, "finished", 0, 1_000),
+      TranscriptItem.CommandEnded("bg-end-t1-tool-2", "npm run build", "failed", 1, 41),
+      TranscriptItem.CommandEnded("bg-end-t1-tool-3", "npm run dev", "stopped", null, 7_500),
+    )) store.append(ended.id, item)
+    store.flush(ended.id)
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val threads = ToolWindowManager.getInstance(project).getToolWindow("Threads") as? com.intellij.openapi.wm.ex.ToolWindowEx
+    var widthBefore: Int? = null
+    val pictures = ArrayList<String>()
+    suspend fun shot(name: String, theme: String) {
+      frame(project, "background-$name-$theme", quiet = true, logs = false)
+      pictures += "dev-frame-background-$name-$theme.png"
+    }
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        showThread(project, first)
+        shot("line", name)
+        showThread(project, two)
+        shot("two", name)
+        showThread(project, first)
+        j3.ui.chat.BackgroundDev.open.value = first
+        delay(2000)
+        shot("details", name)
+        j3.ui.chat.BackgroundDev.open.value = null
+        showThread(project, ended.id)
+        shot("ended", name)
+        showThread(project, first)
+        withContext(Dispatchers.EDT) {
+          val tab = frontTab(project) ?: return@withContext
+          widthBefore = widthBefore ?: tab.width
+          threads?.show()
+          threads?.stretchWidth(tab.width - 520)
+        }
+        delay(1500)
+        shot("narrow", name)
+        withContext(Dispatchers.EDT) { frontTab(project)?.let { tab -> widthBefore?.let { threads?.stretchWidth(tab.width - it) } } }
+        delay(500)
+      }
+    }
+    finally {
+      j3.ui.chat.BackgroundDev.open.value = null
+      withContext(Dispatchers.EDT) {
+        frontTab(project)?.let { tab -> widthBefore?.let { threads?.stretchWidth(tab.width - it) } }
+        if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
+      }
+    }
+    // The session ends: its command is gone, and the thread has no line any more (no line that never goes).
+    sessions.close(first)
+    delay(1000)
+    val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
+    val notices = store.transcript(first).filterIsInstance<TranscriptItem.CommandEnded>().map { it.state }
+    return "pictures=$pictures afterClose[state=$state notices=$notices line=${backgroundLineOf(first).first != null}] theme=${before?.id}"
   }
 
   /**

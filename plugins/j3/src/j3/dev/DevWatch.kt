@@ -34,3 +34,14 @@ internal suspend fun watched(scope: CoroutineScope, name: String, limitMs: Long,
     report("j3 dev $name: still running after ${limitMs / 1000} s; the next command is read", null)
   }
 }
+
+/**
+ * How long the dev [command] may run before the next command is read, in milliseconds. A command has a minute.
+ * `net-watch` has its seconds and a minute more. The pictures of the background work take longer than a minute, and
+ * the real run of a background command waits for the command to end.
+ */
+internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: when (command) {
+  "background-shots" -> 180_000L
+  "background-real" -> 240_000L
+  else -> 60_000L
+}

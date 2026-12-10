@@ -43,4 +43,14 @@ class DevWatchTest {
       scope.cancelAndJoin()
     }
   }
+
+  @Test
+  fun `a dev command has a minute, and the commands that take longer have their own time`() {
+    assertEquals(60_000L, devLimitMs("frame"))
+    assertEquals(60_000L, devLimitMs("background"))
+    assertEquals(180_000L, devLimitMs("background-shots"))
+    assertEquals(240_000L, devLimitMs("background-real"))
+    // `net-watch` has its seconds and a minute more.
+    assertEquals(90_000L, devLimitMs("net-watch 30"))
+  }
 }
