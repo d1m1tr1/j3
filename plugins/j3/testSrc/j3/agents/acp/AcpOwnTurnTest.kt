@@ -238,6 +238,13 @@ class AcpOwnTurnTest {
   }
 
   @Test
+  fun `an own turn that no caller takes keeps the ids of a limited number of tool calls`() = connected { c ->
+    for (i in 0 until OWN_KEPT_MAX + 50) c.notified(SessionUpdate.ToolCall(ToolCallId("call-$i"), "Read"))
+    assertEquals(OWN_KEPT_MAX, c.announcedCallCount)
+    assertEquals(OWN_KEPT_MAX, c.openCallCount)
+  }
+
+  @Test
   fun `the close of the connection closes an own turn that no caller took`() = connected { c ->
     c.notified(chunk("a"))
     c.close()

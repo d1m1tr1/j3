@@ -395,22 +395,32 @@ class AcpAgentConnection(
 
     override fun end(reason: String) {}
 
-    /** Puts [event] in the turn. To be called with [turnLock] held. */
-    fun put(event: AgentEvent) {
+    /**
+     * Puts [event] in the turn. False when the turn dropped the event: then nothing is kept of it. To be called
+     * with [turnLock] held.
+     */
+    fun put(event: AgentEvent): Boolean {
       lastUpdate = System.nanoTime()
-      if (event is AgentEvent.ToolCallStarted) openCalls += event.id
-      if (event is AgentEvent.ToolCallUpdated && (event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)) openCalls -= event.id
       if (!taken) {
         if (kept == OWN_KEPT_MAX) {
           if (!overLimit) LOG.info("j3 agent own turn: no caller took the turn, and it drops the events over the limit")
           overLimit = true
-          return
+          return false
         }
         kept++
       }
+      if (event is AgentEvent.ToolCallStarted) openCalls += event.id
+      if (event is AgentEvent.ToolCallUpdated && (event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)) openCalls -= event.id
       channel.trySend(event)
+      return true
     }
   }
+
+  /** For tests: the number of tool call ids that the connection keeps for the turn that is open or ended last. */
+  internal val announcedCallCount: Int get() = announcedToolCalls.value.size
+
+  /** For tests: the number of tool calls with no end in the open own turn. */
+  internal val openCallCount: Int get() = synchronized(turnLock) { own?.openCalls?.size ?: 0 }
 
   override fun takeOwnTurn(): j3.agents.OwnTurn? = synchronized(turnLock) { ownWaiting.removeFirstOrNull()?.also { it.taken = true } }
 
@@ -463,8 +473,7 @@ class AcpAgentConnection(
       if (events.isEmpty()) return
       val into = open ?: openOwnTurn()
       for (event in events) {
-        into.put(event)
-        noteToolCall(event)
+        if (into.put(event)) noteToolCall(event)
       }
     }
   }
