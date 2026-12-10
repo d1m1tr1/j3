@@ -889,4 +889,59 @@ class AcpOwnTurnTest {
     assertEquals(RequestPermissionOutcome.Cancelled, withTimeout(10_000) { response.await() }.outcome)
     assertFalse(c.deliverPermission(asked.requestId, "allow"))
   }
+  /** The `_meta` of the last message of a turn in `wake-auto.jsonl`: line 38 (an own turn) and line 27 (a turn of a prompt). */
+  private fun marked(kind: String) = Json.parseToJsonElement("""{"_claude/origin":{"kind":"$kind","producer":"session-task","runId":"r1"},"_claude/model":"a-model"}""")
+
+  @Test
+  fun `the mark of the end of a turn is an object under the name of its origin`() {
+    assertTrue(turnEndMark(marked("task-notification")))
+    assertTrue(turnEndMark(Json.parseToJsonElement("""{"_claude/origin":{"kind":"human"},"_claude/model":"a-model"}""")))
+    // Line 36 of the trial: a usage update inside the turn.
+    assertFalse(turnEndMark(model()))
+    assertFalse(turnEndMark(null))
+    assertFalse(turnEndMark(Json.parseToJsonElement("""{"_claude/origin":"x"}""")))
+    assertFalse(turnEndMark(JsonPrimitive("_claude/origin")))
+  }
+
+  @Test
+  fun `the marked usage update ends the own turn of the trial, after its usage`() = connected { c ->
+    for (update in trial()) c.notified(update)
+    val turn = taken(c)
+    val events = withTimeout(10_000) { turn.events.toList() }
+    assertEquals("mark", turn.endedBy)
+    assertEquals(listOf("says ended", "usage 36668", "TurnEnded"), events.takeLast(3).map(::word))
+    assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
+    assertEquals(10, events.size)
+    assertNull(c.ownTurnTimer())
+  }
+
+  @Test
+  fun `a marked usage update with no own turn opens none`() = connected { c ->
+    c.notified(trial().last())
+    assertNull(c.takeOwnTurn())
+    assertNull(withTimeoutOrNull(200) { c.ownTurnSignals.first() })
+  }
+
+  @Test
+  fun `an update after the mark opens the next own turn`() = connected { c ->
+    for (update in trial()) c.notified(update)
+    val first = taken(c)
+    c.notified(chunk("more"))
+    val second = taken(c)
+    assertEquals("mark", first.endedBy)
+    assertNull(second.endedBy)
+    assertEquals(listOf("says more"), first(second, 1).map(::word))
+  }
+
+  @Test
+  fun `a request that waits when the mark comes is cancelled, as at each end of an own turn`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    val asked = first(turn, 1).single() as AgentEvent.PermissionAsked
+    c.notified(trial().last())
+    assertEquals(RequestPermissionOutcome.Cancelled, withTimeout(10_000) { response.await() }.outcome)
+    assertFalse(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals("mark", turn.endedBy)
+  }
 }

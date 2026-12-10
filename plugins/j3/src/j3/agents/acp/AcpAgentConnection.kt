@@ -147,6 +147,13 @@ internal fun opensOwnTurn(update: SessionUpdate): Boolean = when (update) {
   else -> false
 }
 
+/**
+ * Whether [meta] of a usage update has the mark of the end of a turn: an object under the name `_claude/origin`.
+ * Claude sends such an update as the last message of each turn. The spec knows no message that tells the end: this
+ * mark is a rule of the plan (Call 1), read from the trials of 2026-12-10.
+ */
+internal fun turnEndMark(meta: JsonElement?): Boolean = (meta as? JsonObject)?.get("_claude/origin") is JsonObject
+
 /** The events that an own turn keeps while no caller took it. The turn drops each event over this number. */
 internal const val OWN_KEPT_MAX = 10_000
 
@@ -701,8 +708,19 @@ class AcpAgentConnection(
       synchronized(turnLock) { own?.lastUpdate = System.nanoTime() }
       return
     }
+    val marked = ownTurnEvents(update) ?: return
+    // The end of an own turn cancels its requests, as [Own.end] does.
+    dismissPendingPermissions(setOf(marked.channel))
+    cancelPendingQuestions(setOf(marked.channel))
+  }
+
+  /**
+   * [ownTurnUpdate] for an update that can be an event. The answer is the own turn that [update] ended with the mark
+   * of the end of a turn ([turnEndMark]). Null when it ended none.
+   */
+  private fun ownTurnEvents(update: SessionUpdate): Own? {
     synchronized(turnLock) {
-      if (closed) return
+      if (closed) return null
       val prompt = turn
       if (prompt != null && promptOnWire != PromptOnWire.RESULTED) {
         // The agent sent this update before the result of the prompt. It is work of the turn of the prompt.
@@ -710,22 +728,24 @@ class AcpAgentConnection(
         for (event in map(update)) {
           if (prompt.trySend(event).isSuccess) noteToolCall(event)
         }
-        return
+        return null
       }
       val open = own
       // Each update is a sign of life of the agent, also one that gives no event.
       open?.lastUpdate = System.nanoTime()
       if (open == null) {
-        if (!opensOwnTurn(update)) return
+        if (!opensOwnTurn(update)) return null
         // The call belongs to a turn that ended. Its update is dropped.
-        if (update is SessionUpdate.ToolCallUpdate && update.toolCallId.value.let { it in settledCalls || it in announcedToolCalls.value }) return
+        if (update is SessionUpdate.ToolCallUpdate && update.toolCallId.value.let { it in settledCalls || it in announcedToolCalls.value }) return null
       }
       val events = map(update)
-      if (events.isEmpty()) return
+      if (events.isEmpty()) return null
       val into = open ?: openOwnTurn()
       for (event in events) {
         if (into.put(event)) noteToolCall(event)
       }
+      // The last message of a turn of Claude. Its usage went in before the end.
+      return into.takeIf { update is SessionUpdate.UsageUpdate && turnEndMark(update._meta) && endOwnTurn(it, "mark", AgentEvent.TurnEnded("end_turn")) }
     }
   }
   /**
