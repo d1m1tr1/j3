@@ -25,6 +25,42 @@ class BackgroundNoticeTest {
     assertFalse(gone.failed)
   }
 
+  private fun agentEnded(description: String, state: String, exit: Int? = null, seconds: Long? = null) =
+    TranscriptItem.CommandEnded("bg-end-t1-tool-a", description, state, exit, seconds, kind = "subagent")
+
+  @Test
+  fun `the four lines of a subagent`() {
+    val finished = commandEndedWords(agentEnded("Wait and say ok", "finished", null, 2_100))
+    assertEquals("Subagent Wait and say ok finished · 35m 00s", finished.text)
+    assertEquals(NoticeWords("Subagent ", "Wait and say ok", " finished · 35m 00s", failed = false, code = false), finished)
+    val failed = commandEndedWords(agentEnded("Build the parser", "failed", null, 120))
+    assertEquals("Subagent Build the parser failed · 2m 00s", failed.text)
+    assertTrue(failed.failed)
+    val stopped = commandEndedWords(agentEnded("Build the parser", "stopped", null, 3_900))
+    assertEquals("Subagent Build the parser was stopped · 1h 05m", stopped.text)
+    assertFalse(stopped.failed)
+    val gone = commandEndedWords(agentEnded("Build the parser", "gone", null, 180))
+    assertEquals("Subagent Build the parser ended with its session · 3m 00s", gone.text)
+    assertFalse(gone.failed)
+    assertEquals("Subagent Build the parser ended with its session", commandEndedWords(agentEnded("Build the parser", "gone")).text)
+  }
+
+  @Test
+  fun `the notice of a subagent says no exit code, and its description is no code`() {
+    assertEquals("Subagent x failed · 41s", commandEndedWords(agentEnded("x", "failed", 1, 41)).text)
+    assertEquals("Subagent x finished", commandEndedWords(agentEnded("x", "finished", 0)).text)
+    assertFalse(commandEndedWords(agentEnded("x", "finished")).code)
+    assertTrue(commandEndedWords(ended("x", "finished")).code)
+    // A kind that this build does not know is a command.
+    assertEquals("Command x finished (exit 0)", commandEndedWords(agentEnded("x", "finished", 0).copy(kind = "monitor")).text)
+    assertTrue(commandEndedWords(agentEnded("x", "finished", 0).copy(kind = "monitor")).code)
+    // The description is one line of at most 80 characters.
+    val long = commandEndedWords(agentEnded("d".repeat(100), "finished"))
+    assertEquals(80, long.command.length)
+    assertTrue(long.command.endsWith("…"))
+    assertEquals("Subagent first line finished", commandEndedWords(agentEnded("\nfirst line\nsecond line", "finished")).text)
+  }
+
   @Test
   fun `a time and an exit code that are not known are left out`() {
     assertEquals("Command x ended with its session", commandEndedWords(ended("x", "gone")).text)

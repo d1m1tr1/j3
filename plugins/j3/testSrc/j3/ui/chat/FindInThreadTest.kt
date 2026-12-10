@@ -101,4 +101,12 @@ class FindInThreadTest {
     assertEquals(listOf(FindMatch("bg-end-t1-tool-1", 1)), findInThread(items + background + notice, "npm run build"))
     assertEquals(listOf(FindMatch("bg-end-t1-tool-1", 1)), findInThread(items + background + notice, "failed (exit 1)"))
   }
+
+  @Test
+  fun `the notice that a background subagent ended is searched by its words`() {
+    val notice = TranscriptItem.CommandEnded("bg-end-t1-tool-a", "Wait and say ok", "finished", null, 2_100, kind = "subagent")
+    assertEquals(listOf(FindMatch("bg-end-t1-tool-a", 1)), findInThread(items + notice, "Wait and say ok"))
+    assertEquals(listOf(FindMatch("bg-end-t1-tool-a", 1)), findInThread(items + notice, "Subagent Wait and say ok finished"))
+    assertEquals(emptyList<FindMatch>(), findInThread(items + notice, "Command Wait"))
+  }
 }
