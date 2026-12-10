@@ -718,7 +718,7 @@ $then
 
   @Test
   fun `a process that ends in an own turn ends the turn with a failure`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
-    val program = wakingAgent(folder, "sleep 1\nexit 3")
+    val program = wakingAgent(folder, "sleep 2\nexit 3")
     val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
     try {
       connection.start(folder)

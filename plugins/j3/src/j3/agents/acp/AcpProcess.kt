@@ -346,8 +346,9 @@ class ProcessAgentConnection(
         var ended = false
         val reading = launch {
           turn.events.collect {
-            if (it is AgentEvent.TurnEnded || it is AgentEvent.Failed) ended = true
             send(it)
+            // After the send: an end that the exit of the process cut off on its way was not given.
+            if (it is AgentEvent.TurnEnded || it is AgentEvent.Failed) ended = true
           }
         }
         val died = launch {
