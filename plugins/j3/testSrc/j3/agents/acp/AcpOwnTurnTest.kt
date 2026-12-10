@@ -1148,6 +1148,10 @@ class AcpOwnTurnTest {
     c.answerQuestion(question.requestId, null)
     prompt.await()
     assertEquals(listOf(child.value), events.filterIsInstance<AgentEvent.ToolCallStarted>().filter { it.parent == launcher.value }.map { it.id })
+    // Codex on 7d4493385cb6: the end does not name its parent. The prompt announced the step with its parent.
+    c.notified(SessionUpdate.ToolCallUpdate(child, status = ToolCallStatus.IN_PROGRESS))
+    val unnamed = stepsOf(c, 1).single() as AgentEvent.ToolCallUpdated
+    assertEquals(child.value to launcher.value, unnamed.id to unnamed.parent)
     // The call of the step is one of an ended turn. Its end is not dropped.
     c.notified(steps()[2])
     assertEquals(listOf("update ${child.value} DONE"), stepsOf(c, 1).map(::word))

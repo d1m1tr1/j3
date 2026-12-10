@@ -839,6 +839,12 @@ class AcpAgentConnection(
     if (event is AgentEvent.ToolCallUpdated) announcedToolCalls.update { it + event.id }
     if (event is AgentEvent.ToolCallStarted && event.kind == "switch_mode") planReviews += event.id
     if (event is AgentEvent.ToolCallUpdated && event.kind == "switch_mode") planReviews += event.id
+    // A step of a background subagent in the events of a turn: a later update of it can name no parent.
+    when (event) {
+      is AgentEvent.ToolCallStarted -> event.parent?.let { synchronized(turnLock) { launcherOf(event.id, it) } }
+      is AgentEvent.ToolCallUpdated -> event.parent?.let { synchronized(turnLock) { launcherOf(event.id, it) } }
+      else -> {}
+    }
     // The call started a background subagent: the steps of that subagent name this call as their parent.
     if (event is AgentEvent.ToolCallUpdated && event.background?.kind == j3.threads.BackgroundKind.SUBAGENT) {
       synchronized(turnLock) {

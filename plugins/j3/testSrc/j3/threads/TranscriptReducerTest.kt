@@ -445,24 +445,48 @@ class TranscriptReducerTest {
     assertEquals(listOf("t1-tool-c2" to true), other.close().map { it.key to it.interrupted })
   }
 
+  private fun started(wire: Long) =
+    AgentEvent.ToolCallStarted("c1", "sleep 12", "execute", listOf("/p/a"), toolName = "Bash", parent = "agent", command = "sleep 12").also { it.wire = wire }
+
+  private fun updated(wire: Long, status: ToolStatus? = null, output: String? = null, title: String? = null) =
+    AgentEvent.ToolCallUpdated("c1", status, title, output, null).also { it.wire = wire }
+
   @Test
-  fun `an event that is older than the last one of its call gives only what the call does not have`() {
+  fun `an event that is older than the last one of its call gives only what no later event said`() {
     val r = TranscriptReducer(1)
-    val ended = r.apply(AgentEvent.ToolCallUpdated("c1", ToolStatus.DONE, null, "all", null)) as TranscriptItem.ToolCall
+    val ended = r.applyInOrder(updated(9, ToolStatus.DONE, "all"))!!
     assertEquals("Tool", ended.title)
-    val named = r.applyOlder(AgentEvent.ToolCallStarted("c1", "sleep 12", "execute", listOf("/p/a"), toolName = "Bash", parent = "agent", command = "sleep 12"))!!
+    val named = r.applyInOrder(started(1))!!
     assertEquals(
       ended.copy(title = "sleep 12", kind = "execute", paths = listOf("/p/a"), toolName = "Bash", parent = "t1-tool-agent", command = "sleep 12"), named,
     )
-    // The status, the output and the title of a later event stay.
-    assertEquals(named, r.applyOlder(AgentEvent.ToolCallUpdated("c1", ToolStatus.RUNNING, "sleep", "part", null)))
-    // A call of which the later event said no end gets the end of the older one.
-    r.apply(AgentEvent.ToolCallUpdated("c2", null, "ls", "more", null))
-    val late = r.applyOlder(AgentEvent.ToolCallUpdated("c2", ToolStatus.DONE, null, "less", null))!!
-    assertEquals(listOf(ToolStatus.DONE, "more", "ls"), listOf(late.status, late.output, late.title))
-    assertEquals(true, late.endedAt != null)
-    // Nothing is known of the call: the event is taken as each other. An event of no call gives nothing.
-    assertEquals("ls", r.applyOlder(AgentEvent.ToolCallStarted("c3", "ls", "execute"))!!.title)
-    assertNull(r.applyOlder(AgentEvent.MessageChunk("a")))
+    // The status and the output of a later event stay. An event of no call gives nothing.
+    assertEquals(named, r.applyInOrder(updated(2, ToolStatus.RUNNING, "part")))
+    assertNull(r.applyInOrder(AgentEvent.MessageChunk("a")))
+  }
+
+  @Test
+  fun `Codex on 7d4493385cb6 - of the older events the newest that says a thing counts, in each order of reading`() {
+    val wire = listOf(started(1), updated(2, ToolStatus.RUNNING, "part"), updated(3, output = "full"), updated(4, ToolStatus.DONE), updated(5, title = "slept"))
+    fun orders(of: List<AgentEvent>): List<List<AgentEvent>> = if (of.isEmpty()) listOf(emptyList()) else of.flatMap { first -> orders(of - first).map { listOf(first) + it } }
+    for (order in orders(wire)) {
+      val r = TranscriptReducer(1)
+      val last = order.map { r.applyInOrder(it)!! }.last()
+      val said = listOf(last.status, last.output, last.title, last.kind, last.interrupted, last.endedAt != null, last.command, last.parent)
+      assertEquals(listOf(ToolStatus.DONE, "full", "slept", "execute", false, true, "sleep 12", "t1-tool-agent"), said, "$order")
+      assertEquals(emptyList<TranscriptItem.ToolCall>(), r.close())
+    }
+  }
+
+  @Test
+  fun `Codex on 7d4493385cb6 - a call that was closed takes the end that is read later, and no event opens it again`() {
+    val r = TranscriptReducer(1)
+    r.applyInOrder(started(1))
+    val closed = r.close().single()
+    assertEquals(ToolStatus.FAILED to true, closed.status to closed.interrupted)
+    val still = r.applyInOrder(updated(2, ToolStatus.RUNNING, "part"))!!
+    assertEquals(listOf(ToolStatus.FAILED, true, closed.endedAt, "part"), listOf(still.status, still.interrupted, still.endedAt, still.output))
+    val done = r.applyInOrder(updated(3, ToolStatus.DONE, "full"))!!
+    assertEquals(listOf(ToolStatus.DONE, false, "full"), listOf(done.status, done.interrupted, done.output))
   }
 }

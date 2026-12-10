@@ -216,10 +216,11 @@ class ThreadSession(
   private val agentStepOf = HashMap<String, String>()
 
   /**
-   * Per step of [agentStepOf], the place on the wire of the newest event of it that was written. A step comes by two
-   * ways, so an older event can be read after a newer one. Read and written under [transcriptOrder] only.
+   * As [agentSteps], for the subagents that got their end while a turn could still have events of their steps to
+   * read. Such an event is older than the end, and it changes the row of its step. Let go at the end of each turn
+   * ([closeOpenCalls]). Read and written under [transcriptOrder] only.
    */
-  private val agentStepWire = HashMap<String, Long>()
+  private val agentStepsOver = HashMap<String, TranscriptReducer>()
 
   /**
    * The steps that the connection gave with no prompt open before the session read the start of their subagent, the
@@ -1527,7 +1528,7 @@ class ThreadSession(
     suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
       // A step of a running background subagent is no work of this turn. Its own reducer writes it, under the row
       // of its subagent. It does not show that the agent has the message, and it repeats no Stop.
-      if (synchronized(transcriptOrder) { agentStep(event) } != null) {
+      if (synchronized(transcriptOrder) { agentStep(event, ofTurn = true) } != null) {
         subagentsSeen = true
         noteSubagents()
         return
@@ -1557,7 +1558,7 @@ class ThreadSession(
         reducer.apply(event, stopped = stopRequested).let { applied ->
           // A request of a step of a background subagent names the row of that step, which has the key head of its subagent.
           if (applied is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
-            agentStepOf[event.toolCallId]?.let { agentSteps[it] }?.let { applied.copy(toolCallKey = it.keyOf(event.toolCallId)) } ?: applied
+            agentStepOf[event.toolCallId]?.let { agentSteps[it] ?: agentStepsOver[it] }?.let { applied.copy(toolCallKey = it.keyOf(event.toolCallId)) } ?: applied
           }
           else applied
         }.also { made ->
@@ -1640,6 +1641,9 @@ class ThreadSession(
   private fun closeOpenCalls(reducer: TranscriptReducer) {
     // One call that cannot be written does not keep the others open, nor the rest of the turn's end from happening.
     synchronized(transcriptOrder) {
+      // Each event of the turn was read: no older event of a step of an ended subagent comes any more.
+      agentStepsOver.clear()
+      agentStepOf.values.retainAll(agentSteps.keys)
       if (store.get(threadId) == null) return
       // A step of a background subagent that runs is no call of the turn, also when this reducer wrote its first
       // row: its own reducer has it. A row that another writer gave an end is not written over with an older copy.
@@ -3783,26 +3787,24 @@ class ThreadSession(
    * parent is the call that started such a subagent, or whose id is that of a known step. The reducer of the
    * subagent writes it, so its key and the key of its parent have the head of the call that started the subagent.
    * A row that the transcript has under that key is changed, not made new. Null for each other event: it is work
-   * of a turn. To be called under [transcriptOrder].
+   * of a turn. With [ofTurn] the event is of a turn: a known step of a subagent that got its end a moment ago is
+   * taken too ([agentStepsOver]). To be called under [transcriptOrder].
    */
-  private fun agentStep(event: AgentEvent): TranscriptItem.ToolCall? {
+  private fun agentStep(event: AgentEvent, ofTurn: Boolean = false): TranscriptItem.ToolCall? {
     val (id, parent) = when (event) {
       is AgentEvent.ToolCallStarted -> event.id to event.parent
       is AgentEvent.ToolCallUpdated -> event.id to event.parent
       else -> return null
     }
     val launcher = parent?.takeIf { it in agentSteps } ?: agentStepOf[id] ?: return null
-    val reducer = agentSteps[launcher] ?: return null
+    val reducer = agentSteps[launcher] ?: (if (ofTurn) agentStepsOver[launcher] else null) ?: return null
     if (agentStepOf.put(id, launcher) == null) {
       // The first event of this step here. A row of it that another reducer wrote under this key is taken over.
       val key = reducer.keyOf(id)
       (store.transcript(threadId).lastOrNull { it.key == key } as? TranscriptItem.ToolCall)?.let { reducer.know(id, it) }
     }
-    val wire = (event as? AgentEvent.ToolCallStarted)?.wire ?: (event as? AgentEvent.ToolCallUpdated)?.wire ?: 0
-    val newest = agentStepWire[id] ?: 0
-    if (wire > newest) agentStepWire[id] = wire
     // A Stop of a turn does not stop a background subagent: a step that fails after it is not marked as interrupted.
-    val step = (if (wire in 1 until newest) reducer.applyOlder(event) else reducer.apply(event) as? TranscriptItem.ToolCall) ?: return null
+    val step = reducer.applyInOrder(event) ?: return null
     store.append(threadId, step)
     requestChanged(step.key)
     return step
@@ -3883,9 +3885,8 @@ class ThreadSession(
         ofCall(callId)
         agentStepsEnded += callId
         while (agentStepsEnded.size > ENDED_AGENTS_MAX) agentStepsEnded.iterator().let { ids -> ids.next(); ids.remove() }
-        agentStepOf.values.removeAll { it == callId }
-        agentStepWire.keys.retainAll(agentStepOf.keys)
         agentSteps.remove(callId)?.let { steps ->
+          agentStepsOver[callId] = steps
           if (store.get(threadId) != null) j3.threads.storeEach(steps.close()) { store.append(threadId, it) }
         }
       }

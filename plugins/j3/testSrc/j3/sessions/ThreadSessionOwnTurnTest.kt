@@ -166,6 +166,20 @@ internal class WakingAgent(
   val steps = Channel<AgentEvent>(Channel.UNLIMITED)
   override val backgroundSteps: Flow<AgentEvent> = steps.receiveAsFlow()
 
+  /**
+   * Puts [events] in [steps] and waits until the session has read them. The words after them are no step: the
+   * reader takes one event at a time, so it took the words only after it was done with the last of [events].
+   */
+  fun stepsRead(vararg events: AgentEvent) {
+    for (event in events) steps.trySend(event)
+    steps.trySend(AgentEvent.MessageChunk("after the steps"))
+    val limit = System.nanoTime() + 10_000_000_000
+    while (!steps.isEmpty) {
+      check(System.nanoTime() < limit) { "the steps were not read" }
+      Thread.sleep(2)
+    }
+  }
+
   /** The calls whose background subagent the session told the end of. */
   val agentsEnded = CopyOnWriteArrayList<String>()
   override fun backgroundAgentEnded(callId: String) {
@@ -2311,8 +2325,7 @@ class ThreadSessionOwnTurnTest {
       f = fixture(background, config = config) { text ->
         if (text == "go") {
           // The connection has the start of the subagent, and gives its steps, while the session has not read the start yet.
-          for (event in stepEvents()) f.agent().steps.trySend(event)
-          Thread.sleep(200)
+          f.agent().stepsRead(*stepEvents().toTypedArray())
           startedTurn
         }
         else listOf(AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
@@ -2357,8 +2370,7 @@ class ThreadSessionOwnTurnTest {
       lateinit var f: Fixture
       val (config, _) = config(home)
       f = fixture(background, config = config) {
-        f.agent().steps.trySend(AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT))
-        Thread.sleep(200)
+        f.agent().stepsRead(AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT))
         startedTurn
       }
       f.session.agentsDoneWaitMs = 100
@@ -2385,8 +2397,7 @@ class ThreadSessionOwnTurnTest {
       val middle = AgentEvent.ToolCallUpdated(STEP_CALL, ToolStatus.RUNNING, null, "part", null, parent = AGENT_CALL).apply { wire = 12 }
       f = fixture(background, config = config) {
         // The end of the step came after the result of the prompt. The session still reads the events of the prompt.
-        f.agent().steps.trySend(end)
-        Thread.sleep(200)
+        f.agent().stepsRead(end)
         subagentEvents(start = agentStart) + start + middle + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
       }
       f.session.recordPollMs = 20
@@ -2399,6 +2410,51 @@ class ThreadSessionOwnTurnTest {
       f.await("the end of the subagent") { f.items().filterIsInstance<TranscriptItem.Background>().single().state == "finished" }
       assertEquals(step, f.step())
       assertEquals(listOf(launcherKey, stepKey), f.calls())
+    }
+  }
+
+  @Test
+  fun `Codex on 7d4493385cb6 - the end of a step and the report of its subagent that are read before the turn leave the step done`() = withTempHome { home ->
+    agentTest { background ->
+      lateinit var f: Fixture
+      val (config, _) = config(home)
+      val (start, _, end) = stepEvents()
+      (start as AgentEvent.ToolCallStarted).wire = 11
+      (end as AgentEvent.ToolCallUpdated).wire = 13
+      val middle = AgentEvent.ToolCallUpdated(STEP_CALL, ToolStatus.RUNNING, null, "part", null, parent = AGENT_CALL).apply { wire = 12 }
+      f = fixture(background, config = config) { text ->
+        if (text == "go") {
+          f.agent().stepsRead(end, AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT))
+          subagentEvents(start = agentStart) + start + middle + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+        }
+        else listOf(AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("go")
+      fun said() = f.step()!!.let { listOf(it.status, it.interrupted, it.title) } + f.step()!!.output!!.contains("Bash completed")
+      assertEquals(listOf(ToolStatus.DONE, false, "sleep 12", true), said())
+      assertEquals(listOf("finished"), f.items().filterIsInstance<TranscriptItem.Background>().map { it.state })
+      assertEquals(0, f.thread().backgroundAgents)
+      f.session.send("more")
+      assertEquals(listOf(ToolStatus.DONE, false, "sleep 12", true), said())
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+    }
+  }
+
+  @Test
+  fun `Codex on 7d4493385cb6 - a step whose subagent ended while the turn still had its end to read gets that end`() = withTempHome { home ->
+    agentTest { background ->
+      lateinit var f: Fixture
+      val (config, _) = config(home)
+      val (start, _, end) = stepEvents()
+      f = fixture(background, config = config) {
+        subagentEvents(start = agentStart) + start + AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT) + end +
+        AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+      }
+      f.session.send("go")
+      val step = f.step()!!
+      assertEquals(listOf(ToolStatus.DONE, false, "sleep 12", launcherKey), listOf(step.status, step.interrupted, step.title, step.parent))
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      assertEquals(0, f.thread().backgroundAgents)
     }
   }
 }

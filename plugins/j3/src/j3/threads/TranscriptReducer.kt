@@ -172,7 +172,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
     val at = now()
     val open = toolCalls.filterValues { (it.status == ToolStatus.PENDING || it.status == ToolStatus.RUNNING) && !isPlanReview(it.kind) }
     return open.map { (id, call) ->
-      call.copy(status = ToolStatus.FAILED, endedAt = call.endedAt ?: at, interrupted = true).also { toolCalls[id] = it }
+      call.copy(status = ToolStatus.FAILED, endedAt = call.endedAt ?: at, interrupted = true).also { toolCalls[id] = it; closed += id }
     }
   }
 
@@ -210,35 +210,64 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
     toolCalls.putIfAbsent(id, call)
   }
 
+  /** Per thing that a call says, the place on the wire of the newest event that said it. 0 when no event with a place did. */
+  private class SaidAt(var title: Long = 0, var kind: Long = 0, var status: Long = 0, var output: Long = 0, var diff: Long = 0, var exitCode: Long = 0, var newest: Long = 0)
+
+  /** By the agent's id of a call that [applyInOrder] took. */
+  private val saidAt = HashMap<String, SaidAt>()
+
+  /** The calls that [close] closed and whose end did not come yet, by the agent's id. */
+  private val closed = HashSet<String>()
+
   /**
-   * Takes [event] of a tool call when an event of the same call that the agent sent later was taken before it. Only
-   * what the call does not have yet is taken from [event]: the end, the output and the title that came later stay.
-   * Null for an event that is of no tool call.
+   * Takes [event] of a tool call by its place on the wire ([AgentEvent.ToolCallStarted.wire]): two readers can give
+   * the events of one call out of order. Of each thing that the events say, the word of the newest one counts. A
+   * call that [close] closed stays closed until its end comes, and then it has that end. Null for an event of no tool call.
    */
-  fun applyOlder(event: AgentEvent): TranscriptItem.ToolCall? {
-    val (id, older) = when (event) {
-      is AgentEvent.ToolCallStarted -> event.id to AgentEvent.ToolCallUpdated(
+  fun applyInOrder(event: AgentEvent): TranscriptItem.ToolCall? {
+    val (id, wire, update) = when (event) {
+      is AgentEvent.ToolCallStarted -> Triple(event.id, event.wire, AgentEvent.ToolCallUpdated(
         event.id, null, event.title, null, null, event.paths, event.kind, event.toolName, event.parent, subject = event.subject, command = event.command,
-      )
-      is AgentEvent.ToolCallUpdated -> event.id to event
+      ))
+      is AgentEvent.ToolCallUpdated -> Triple(event.id, event.wire, event)
       else -> return null
     }
-    val before = toolCalls[id] ?: return apply(event) as? TranscriptItem.ToolCall
-    // A call that was first known by an update has the title and the kind that stand for "not said".
-    val unnamed = before.title == UNNAMED_CALL
+    val said = saidAt.getOrPut(id) { SaidAt() }
+    val shut = toolCalls[id]?.takeIf { id in closed }
+    val taken = (if (wire in 1 until said.newest) older(id, update, wire, said) else apply(event) as? TranscriptItem.ToolCall) ?: return null
+    if (wire > 0) {
+      said.newest = maxOf(said.newest, wire)
+      if (update.title != null) said.title = maxOf(said.title, wire)
+      if (update.kind != null) said.kind = maxOf(said.kind, wire)
+      if (update.status != null) said.status = maxOf(said.status, wire)
+      if (update.output != null) said.output = maxOf(said.output, wire)
+      if (update.diff != null) said.diff = maxOf(said.diff, wire)
+      if (update.exitCode != null) said.exitCode = maxOf(said.exitCode, wire)
+    }
+    if (shut == null) return taken
+    val ended = update.status == ToolStatus.DONE || update.status == ToolStatus.FAILED
+    if (ended) closed -= id
+    return (if (ended) taken.copy(interrupted = false) else taken.copy(status = shut.status, interrupted = true, endedAt = shut.endedAt)).also { toolCalls[id] = it }
+  }
+
+  /** [applyInOrder] for an [update] of the call [id] whose place [wire] is before that of an event that was taken. */
+  private fun older(id: String, update: AgentEvent.ToolCallUpdated, wire: Long, said: SaidAt): TranscriptItem.ToolCall? {
+    val before = toolCalls[id] ?: return null
+    val status = update.status?.takeIf { wire > said.status } ?: before.status
+    val ended = status == ToolStatus.DONE || status == ToolStatus.FAILED
     return before.copy(
-      title = if (unnamed) older.title ?: before.title else before.title,
-      kind = if (before.kind == "other") older.kind ?: before.kind else before.kind,
-      status = if (before.status == ToolStatus.PENDING) older.status ?: before.status else before.status,
-      endedAt = before.endedAt ?: if (older.status == ToolStatus.DONE || older.status == ToolStatus.FAILED) now() else null,
-      output = before.output ?: older.output?.let(::capOutput),
-      diff = before.diff ?: older.diff?.let(::capped),
-      paths = (older.paths + before.paths).distinct(),
-      parent = before.parent ?: parentKey(id, older.parent),
-      toolName = before.toolName ?: older.toolName,
-      subject = before.subject ?: named(before.toolName ?: older.toolName, older.subject),
-      exitCode = before.exitCode ?: older.exitCode,
-      command = laterCommand(older.command, before.command),
+      title = update.title?.takeIf { wire > said.title } ?: before.title,
+      kind = if (isPlanReview(before.kind)) before.kind else update.kind?.takeIf { wire > said.kind } ?: before.kind,
+      status = status,
+      endedAt = before.endedAt ?: if (ended) now() else null,
+      output = update.output?.takeIf { wire > said.output }?.let(::capOutput) ?: before.output,
+      diff = update.diff?.takeIf { wire > said.diff }?.let(::capped) ?: before.diff,
+      paths = (update.paths + before.paths).distinct(),
+      parent = before.parent ?: parentKey(id, update.parent),
+      toolName = before.toolName ?: update.toolName,
+      subject = before.subject ?: named(before.toolName ?: update.toolName, update.subject),
+      exitCode = update.exitCode?.takeIf { wire > said.exitCode } ?: before.exitCode,
+      command = laterCommand(update.command, before.command),
     ).also { toolCalls[id] = it }
   }
 }
