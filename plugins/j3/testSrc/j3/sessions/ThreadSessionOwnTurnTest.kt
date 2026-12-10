@@ -951,4 +951,111 @@ class ThreadSessionOwnTurnTest {
       assertNull(later.endedBy)
     }
   }
+
+  @Test
+  fun `the outcome of an own turn reads only the notices of its own part`() = withTempHome { home ->
+    agentTest { background ->
+      // The turn of the prompt has an error notice: a rule of the project refused its command. It ends well.
+      val folder = project(home, """{"never": ["git stash*"]}""")
+      val f = fixture(background, folder = folder.toString()) { commandAsk("stash-1", "r-stash", "git stash list") + AgentEvent.TurnEnded("end_turn") }
+      f.session.send("go")
+      assertTrue(f.notices().any { it.isError })
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+      // An own turn that ends well is done.
+      val first = f.agent().wake()
+      first.send(AgentEvent.MessageChunk("ended"))
+      first.finish()
+      f.await("the first own turn") { "t1-o1-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+      assertNull(f.thread().problem)
+      // An own turn that ends for a reason of the agent, with no error of its own, has not failed.
+      val second = f.agent().wake()
+      second.send(AgentEvent.MessageChunk("cut"))
+      second.finish(AgentEvent.TurnEnded("max_tokens"))
+      f.await("the second own turn") { "t1-o2-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+      assertNull(f.thread().problem)
+    }
+  }
+
+  @Test
+  fun `an own turn that fails makes the thread failed with its problem, and the connection is dropped`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      val own = agent.wake()
+      own.send(AgentEvent.MessageChunk("at work"))
+      own.finish(AgentEvent.Failed("x"), by = "closed")
+      f.await("the notice of the failure") { "t1-o1-n1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(TranscriptItem.Notice("t1-o1-n1", "x", isError = true), f.items().last())
+      assertEquals(TurnOutcome.FAILED, f.thread().outcome)
+      assertEquals("x", f.thread().problem)
+      assertFalse(f.session.connected)
+      assertTrue(agent.closed)
+    }
+  }
+
+  @Test
+  fun `an own turn whose events stop with no end makes the thread failed, and says that the agent stopped`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      val own = agent.wake()
+      own.send(wakeEvents().first())
+      f.await("the call of the own turn") { "t1-o1-tool-wake-1" in f.keys() }
+      own.cut()
+      f.awaitIdle()
+      assertEquals(TurnOutcome.FAILED, f.thread().outcome)
+      assertEquals("The agent stopped.", f.thread().problem)
+      // No notice is written for it. The call that was open is closed.
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-tool-wake-1"), f.keys())
+      assertEquals(ToolStatus.FAILED, (f.items().last() as TranscriptItem.ToolCall).status)
+      assertFalse(f.session.connected)
+      assertTrue(agent.closed)
+    }
+  }
+
+  @Test
+  fun `the time of an own turn is added to the time of its turn`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      // The turn of the prompt took 7 seconds.
+      f.store.append(f.id, f.users().single().copy(seconds = 7))
+      val own = f.agent().wake(startedAt = System.currentTimeMillis() - 5_000)
+      own.send(AgentEvent.MessageChunk("ended"))
+      own.finish()
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
+      f.awaitIdle()
+      val seconds = f.users().single().seconds!!
+      assertTrue(seconds in 12..13, "seconds $seconds")
+      // The message keeps its place.
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1"), f.keys())
+    }
+  }
+
+  @Test
+  fun `a settled thread stays settled through an own turn, and the items are kept`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
+      val own = f.agent().wake()
+      own.send(wakeEvents().first())
+      f.await("the call of the own turn") { "t1-o1-tool-wake-1" in f.keys() }
+      assertEquals(ThreadState.SETTLED, f.thread().state)
+      own.send(*wakeEvents().drop(1).toTypedArray())
+      own.finish()
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(ThreadState.SETTLED, f.thread().state)
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-tool-wake-1", "t1-o1-m1"), f.keys())
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
 }

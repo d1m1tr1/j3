@@ -227,4 +227,38 @@ class ThreadSessionSnapshotsTest {
       assertEquals(1, f.notices().count { it.text == note })
     }
   }
+
+  @Test
+  fun `an own turn takes no snapshot before it, and one more after it`() = checkpointTest { home ->
+    agentTest { background ->
+      val project = gitRepo(home.toRealPath().resolve("src").resolve("own"))
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = project.toString())
+      val snapshots = j3.checkpoints.Checkpoints(f.id, project)
+      f.session.send("go")
+      // The folder did not change in the turn of the prompt: the snapshot before it is also the one after it.
+      f.awaitIdle()
+      delay(300)
+      val before = snapshots.list()
+      assertEquals(listOf("before turn 1"), before.map { it.label })
+      val message = f.items().first() as TranscriptItem.UserMessage
+      assertEquals(before.single().index, message.checkpoint)
+      // The agent edits a file in a turn of its own.
+      val own = f.agent().wake()
+      own.send(wakeEvents().first())
+      f.await("the call of the own turn") { "t1-o1-tool-wake-1" in f.keys() }
+      Files.writeString(project.resolve("woke.txt"), "woke\n")
+      // The turn runs: no snapshot was taken at its start.
+      assertEquals(before, snapshots.list())
+      own.send(*wakeEvents().drop(1).toTypedArray())
+      own.finish()
+      f.awaitIdle()
+      kotlinx.coroutines.withTimeout(10_000) { while (snapshots.list().size < 2) delay(20) }
+      val after = snapshots.list()
+      assertEquals(listOf("before turn 1", "after turn 1"), after.map { it.label })
+      assertEquals(before.single(), after.first())
+      assertEquals(SnapshotText.Text("woke\n"), snapshots.text(after.last(), "woke.txt"))
+      // The message of the turn keeps its snapshot.
+      assertEquals(message.checkpoint, (f.items().first() as TranscriptItem.UserMessage).checkpoint)
+    }
+  }
 }

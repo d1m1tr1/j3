@@ -1267,6 +1267,11 @@ class ThreadSession(
       val events = TurnEvents(connection, reducer, number) {}
       taken = events
       own.events.collect { events.take(it) }
+      // The events stopped with no end: the agent is gone. A Stop explains it as well.
+      if (!events.sawEnd && !stopRequested) {
+        broken = "The agent stopped."
+        dropConnection()
+      }
     }
     catch (e: Throwable) {
       broken = if (e is CancellationException) "The turn was interrupted." else (e.message ?: e.javaClass.simpleName)
@@ -1285,7 +1290,8 @@ class ThreadSession(
       }
       finally {
         running.set(false)
-        finishTurn(turn, taken?.endedNormally == true && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshot = false)
+        // No answer is offered to another thread: no message of this turn asked for one.
+        finishTurn(turn, taken?.endedNormally == true && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshot = true, part = part)
       }
     }
     return taken?.endedNormally == true && !stopRequested
@@ -1434,10 +1440,15 @@ class ThreadSession(
     catch (_: Exception) {}
   }
 
-  /** Back to idle, with how the turn ended for the thread list to show. */
-  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean) {
+  /**
+   * Back to idle, with how the turn ended for the thread list to show. With a [part] above 0 the turn is one that
+   * the agent started by itself: only the notices of that part say whether it failed, and its time is added to the
+   * time of the turn [turn]. The snapshot after the turn [turn] is taken again.
+   */
+  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0) {
     val items = store.transcript(threadId)
-    val error = items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1).filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
+    val error = (if (part > 0) items.filter { it.key.startsWith("t$turn-o$part-") } else items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1))
+      .filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
     val outcome = when {
       // The user's Stop explains an interruption that follows it.
       stopRequested -> TurnOutcome.STOPPED
@@ -1457,7 +1468,8 @@ class ThreadSession(
     if (started != null && user != null) {
       // A nicety: if it cannot be written, the thread still has to be put back to idle below.
       try {
-        store.append(threadId, user.copy(seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)))
+        val took = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)
+        store.append(threadId, user.copy(seconds = if (part > 0) (user.seconds ?: 0) + took else took))
         store.flush(threadId)
       }
       catch (e: Exception) {
