@@ -1446,8 +1446,8 @@ class ThreadSessionOwnTurnTest {
       f.await("the follower of the own turn") { f.session.followerJob()?.isActive == true }
       val job = f.session.followerJob()!!
       f.session.close()
+      // The follower is over. The close cancels it, or it ends by itself when the own turn is closed first.
       withTimeout(10_000) { job.join() }
-      assertTrue(job.isCancelled)
       f.awaitIdle()
       assertEquals("closed", own.endedBy)
       assertNull(f.session.followerJob())

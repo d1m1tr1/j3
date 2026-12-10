@@ -380,6 +380,21 @@ class ThreadSessionBackgroundTest {
   }
 
   @Test
+  fun `Codex on 8c046a64e155 - for an agent that is not Claude no record is searched for`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      // The trial's path names another session. Claude's folder has a record with the name of this session.
+      val f = fixture(background, config) { trialEvents() + ended }
+      f.session.send("go")
+      withTimeout(10_000) { while (f.session.followerJob() == null) delay(5) }
+      add(record, "$RECORDED_END\n")
+      delay(300)
+      assertEquals("running", f.background().single().state)
+      assertEquals(emptyList<String>(), f.notices().map { it.state })
+    }
+  }
+
+  @Test
   fun `the record line and the close in the same moment give one end state and one notice`() = withTempHome { home ->
     agentTest { background ->
       repeat(50) { round ->

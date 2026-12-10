@@ -3489,8 +3489,8 @@ class ThreadSession(
 
   /**
    * Claude's record of the agent session of the thread. Null when it is not found. The project folder comes from
-   * the output path of a background task of this agent session. With no such task, [recordProject] looks for it,
-   * and the name is kept for the session. A search that found nothing is done again after ten reads. The file
+   * the output path of a background task of this agent session. With no such task, [recordProject] looks for it
+   * when the agent is Claude, and the name is kept for the session. A search that found nothing is done again after ten reads. The file
    * itself is proven by [recordFile] at each call. Reads the file system: not for the UI thread.
    */
   private fun recordOfSession(): Path? {
@@ -3500,6 +3500,8 @@ class ThreadSession(
       (item as? TranscriptItem.Background)?.takeIf { it.sessionId == sessionId }?.let { taskPlace(it.outputPath, it.taskId, it.sessionId)?.project }
     }
     val project = named ?: recordFound?.takeIf { it.first == sessionId }?.second ?: run {
+      // Only Claude has such a record. For each other agent no folder is searched.
+      if (agent.id != j3.agents.AgentDefinitions.claude.id) return null
       val now = System.nanoTime()
       val last = recordSearched
       if (last != null && last.first == sessionId && now - last.second < recordPollMs * 10 * 1_000_000) return null
@@ -3529,8 +3531,8 @@ class ThreadSession(
           onEnd = { backgroundEnded(it.taskId, it.state, it.exit, System.currentTimeMillis()) },
           // The process of the agent ended between turns. The connection stays: the next turn finds it broken, as before.
           onExit = { backgroundGone() },
-          ownTurn = { ownOpen?.startedAt },
-          onTurnEnd = { start -> ownOpen?.takeIf { it.startedAt == start }?.end("record") },
+          ownTurn = { ownOpen },
+          onTurnEnd = { it.end("record") },
           over = { synchronized(followLock) { (followedTasks.isEmpty() && ownOpen == null).also { if (it) follower = null } } },
         )
       }

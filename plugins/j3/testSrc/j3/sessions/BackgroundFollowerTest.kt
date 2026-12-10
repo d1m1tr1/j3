@@ -198,6 +198,13 @@ class BackgroundFollowerTest {
   /** The line of Claude's record that tells the end of a turn at the time [at]. Only the fields that j3 reads. */
   private fun summary(at: Long) = """{"type":"system","subtype":"stop_hook_summary","timestamp":"${java.time.Instant.ofEpochMilli(at)}"}"""
 
+  /** An own turn that started at [startedAt]. It has no events. */
+  private class Own(override val startedAt: Long) : j3.agents.OwnTurn {
+    override val events = kotlinx.coroutines.flow.emptyFlow<j3.agents.AgentEvent>()
+    override val endedBy: String? = null
+    override fun end(reason: String) {}
+  }
+
   @Test
   fun `with no task and an own turn open, a summary line that is not before its start reaches the caller once`() = agentTest { background ->
     val file = recordPath()
@@ -205,9 +212,10 @@ class BackgroundFollowerTest {
     // The summary of the turn of the prompt is in the look back. It is before the start of the own turn.
     add(file, summary(start - 1) + "\n")
     val ends = CopyOnWriteArrayList<Long>()
+    val own = Own(start)
     val follower = BackgroundFollower(
       background, pollMs = 20, file = { file }, sizeAtStart = Files.size(file), running = { emptySet() }, exited = null, onEnd = {}, onExit = {},
-      ownTurn = { start }, onTurnEnd = { ends += it },
+      ownTurn = { own }, onTurnEnd = { ends += it.startedAt },
     )
     delay(150)
     assertEquals(emptyList<Long>(), ends.toList())
@@ -222,7 +230,7 @@ class BackgroundFollowerTest {
   fun `the job ends when the own turn is closed and no task runs`() = agentTest { background ->
     val file = recordPath()
     add(file, "")
-    val open = java.util.concurrent.atomic.AtomicReference<Long?>(5L)
+    val open = java.util.concurrent.atomic.AtomicReference<j3.agents.OwnTurn?>(Own(5L))
     val asked = java.util.concurrent.atomic.AtomicInteger()
     val follower = BackgroundFollower(
       background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { emptySet() }, exited = null, onEnd = {}, onExit = {},
@@ -260,18 +268,74 @@ class BackgroundFollowerTest {
   }
 
   @Test
-  fun `with a task and an own turn, one read finds the end of both`() = agentTest { background ->
+  fun `with a task and an own turn, one read finds the end of both, and the follower stays for the own turn`() = agentTest { background ->
     val file = recordPath()
-    add(file, "")
+    // Both lines are there before the first read. The next read is a minute away.
+    add(file, "$RECORDED_END\n" + summary(1_765_000_000_000) + "\n")
     val seen = Seen()
     val ends = CopyOnWriteArrayList<Long>()
-    BackgroundFollower(
-      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = { seen.ends += it }, onExit = {},
-      ownTurn = { 7L }, onTurnEnd = { ends += it },
+    val running = java.util.concurrent.atomic.AtomicReference(setOf(task))
+    val own = Own(7L)
+    val follower = BackgroundFollower(
+      background, pollMs = 60_000, file = { file }, sizeAtStart = 0, running = { running.get() }, exited = null,
+      onEnd = { seen.ends += it; running.set(emptySet()) }, onExit = {},
+      ownTurn = { own }, onTurnEnd = { ends += it.startedAt },
     )
-    add(file, "$RECORDED_END\n" + summary(1_765_000_000_000) + "\n")
     until("both ends are told") { seen.ends.size == 1 && ends.size == 1 }
     assertEquals(listOf(7L), ends.toList())
+    // The task ended, and the own turn is open: the follower reads on.
+    delay(100)
+    assertTrue(follower.job.isActive)
+  }
+
+  @Test
+  fun `Codex on 8c046a64e155 - a summary that was read before the own turn was open ends that turn`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val ends = CopyOnWriteArrayList<Long>()
+    val open = java.util.concurrent.atomic.AtomicReference<j3.agents.OwnTurn?>(null)
+    // A task runs, so the follower reads while the session has no own turn yet.
+    BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = {}, onExit = {},
+      ownTurn = { open.get() }, onTurnEnd = { ends += it.startedAt },
+    )
+    val time = 1_765_000_000_000
+    add(file, summary(time) + "\n")
+    delay(200)
+    // The session takes the own turn late. The turn started before the summary.
+    open.set(Own(time - 10))
+    until("the end of the turn is told") { ends.isNotEmpty() }
+    assertEquals(listOf(time - 10), ends.toList())
+    // One summary ends one turn. A turn that started after the summary is not ended by it.
+    open.set(Own(time - 5))
+    delay(150)
+    open.set(Own(time + 10))
+    delay(150)
+    assertEquals(listOf(time - 10), ends.toList())
+  }
+
+  @Test
+  fun `Codex on 8c046a64e155 - two own turns that started at the same time each get their own end`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val ends = CopyOnWriteArrayList<j3.agents.OwnTurn>()
+    val start = 1_765_000_000_000
+    val first = Own(start)
+    val second = Own(start)
+    val open = java.util.concurrent.atomic.AtomicReference<j3.agents.OwnTurn?>(first)
+    // A task runs, so one follower sees both turns.
+    BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = {}, onExit = {},
+      ownTurn = { open.get() }, onTurnEnd = { ends += it },
+    )
+    add(file, summary(start + 1) + "\n")
+    until("the end of the first turn is told") { ends.size == 1 }
+    open.set(second)
+    delay(150)
+    assertEquals(1, ends.size)
+    add(file, summary(start + 2) + "\n")
+    until("the end of the second turn is told") { ends.size == 2 }
+    assertTrue(ends[0] === first && ends[1] === second)
   }
 
   @Test
@@ -281,7 +345,7 @@ class BackgroundFollowerTest {
     val ends = CopyOnWriteArrayList<Long>()
     BackgroundFollower(
       background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = {}, onExit = {},
-      onTurnEnd = { ends += it },
+      onTurnEnd = { ends += it.startedAt },
     )
     add(file, summary(1_765_000_000_000) + "\n")
     delay(150)
