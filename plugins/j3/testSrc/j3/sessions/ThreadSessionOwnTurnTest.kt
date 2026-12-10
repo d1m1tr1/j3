@@ -343,4 +343,75 @@ class ThreadSessionOwnTurnTest {
       assertFalse(f.session.busy)
     }
   }
+
+  @Test
+  fun `Stop cancels an own turn, and the thread says that it was stopped`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(wakeEvents().first())
+      f.await("the call of the own turn") { "t1-o1-tool-wake-1" in f.keys() }
+      // The agent ends its turn as cancelled when it is told to stop.
+      f.agent().onCancel = { own.finish(AgentEvent.TurnEnded("cancelled"), by = "stop") }
+      f.session.stop()
+      f.awaitIdle()
+      assertEquals(1, f.agent().cancels.get())
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-tool-wake-1", "t1-o1-n1"), f.keys())
+      assertEquals(TranscriptItem.Notice("t1-o1-n1", "Stopped.", isError = false), f.items().last())
+      // The call that was open is closed as interrupted.
+      val call = f.items()[2] as TranscriptItem.ToolCall
+      assertEquals(ToolStatus.FAILED, call.status)
+      assertTrue(call.interrupted)
+      assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
+      assertEquals(ThreadState.IDLE, f.thread().state)
+      assertTrue(f.session.connected)
+      // The agent can start the next turn by itself.
+      val next = f.agent().wake()
+      next.send(AgentEvent.MessageChunk("ended"))
+      next.finish()
+      f.await("the answer of the next own turn") { "t1-o2-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+
+  @Test
+  fun `an agent that does not stop loses its session, and the thread says so`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      val own = agent.wake()
+      own.send(AgentEvent.MessageChunk("still at work"))
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      agent.onCancel = { own.finish(AgentEvent.Failed(j3.agents.acp.OWN_NOT_STOPPED), by = "stop") }
+      f.session.stop()
+      f.awaitIdle()
+      assertEquals(TranscriptItem.Notice("t1-o1-n1", j3.agents.acp.OWN_NOT_STOPPED, isError = true), f.items().last())
+      assertFalse(f.session.connected)
+      assertTrue(agent.closed)
+      assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
+      assertEquals(ThreadState.IDLE, f.thread().state)
+    }
+  }
+
+  @Test
+  fun `a Stop with no turn does nothing, and the next own turn runs`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val before = f.thread()
+      f.session.stop()
+      assertEquals(0, f.agent().cancels.get())
+      assertEquals(before, f.thread())
+      assertEquals(listOf("t1-u", "t1-m1"), f.keys())
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("ended"))
+      own.finish()
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
 }
