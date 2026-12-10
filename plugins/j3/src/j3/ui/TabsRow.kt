@@ -206,7 +206,6 @@ private fun MoreTabs(hidden: List<Pair<Int, TabWord>>, onPick: (Int) -> Unit) {
   val ink = argb(tabLook(selected = false, enabled = true, dark = dark).text)
   val ring = argb(if (dark) J3Palette.link.dark else J3Palette.link.light)
   val host = LocalHostPanel.current
-  val density = androidx.compose.ui.platform.LocalDensity.current.density
   var bounds by remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
   val source = remember { MutableInteractionSource() }
   val focused by source.collectIsFocusedAsState()
@@ -237,7 +236,7 @@ private fun MoreTabs(hidden: List<Pair<Int, TabWord>>, onPick: (Int) -> Unit) {
         .semantics { contentDescription = "More tabs" }
         .clickable(role = Role.Button, interactionSource = source, indication = null) {
           val anchor = host()?.takeIf { it.isShowing } ?: return@clickable
-          val at = bounds?.let { java.awt.Point((it.left / density).toInt(), (it.bottom / density).toInt()) } ?: java.awt.Point(0, 0)
+          val at = bounds?.let { com.intellij.ui.scale.JBUIScale.sysScale(anchor).let { scale -> java.awt.Point(hostCoordinate(it.left, scale), hostCoordinate(it.bottom, scale)) } } ?: java.awt.Point(0, 0)
           val group = DefaultActionGroup()
           for ((place, word) in hidden) group.add(object : DumbAwareToggleAction(word.label + (word.countShown()?.let { " $it" } ?: "")) {
             override fun getActionUpdateThread() = ActionUpdateThread.EDT

@@ -19,3 +19,10 @@ fun tabsThatFit(widths: List<Int>, gap: Int, room: Int, more: Int, picked: Int):
   while (kept.size > 1 && !fits(kept + picked, gap + more)) kept = kept.dropLast(1)
   return kept + picked
 }
+
+/**
+ * The coordinate in a Swing host panel of a Compose root coordinate of [pixels]. Swing counts pixels divided by the screen
+ * scale [screenScale] only. The Compose density also holds the zoom of the IDE, so it gives a wrong point at any zoom but 100 %.
+ * A scale of 0 or less counts as 1.
+ */
+fun hostCoordinate(pixels: Float, screenScale: Float): Int = Math.round(pixels / if (screenScale > 0f) screenScale else 1f)

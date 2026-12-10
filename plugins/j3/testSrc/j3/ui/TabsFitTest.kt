@@ -35,4 +35,10 @@ class TabsFitTest {
     assertEquals(listOf(0, 3), tabsThatFit(widths, gap = 10, room = 0, more = 24, picked = 3))
     assertEquals(listOf(0), tabsThatFit(widths, gap = 10, room = 0, more = 24, picked = -1))
   }
+
+  @Test fun `P3 - a host coordinate is the pixels over the screen scale, rounded`() {
+    assertEquals(100, hostCoordinate(200f, 2f))
+    assertEquals(200, hostCoordinate(250f, 1.25f))
+    assertEquals(100, hostCoordinate(100f, 0f))
+  }
 }
