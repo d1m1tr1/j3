@@ -8423,11 +8423,11 @@ internal class DevCommands : ProjectActivity {
    * `panels-artifacts` (part 36, board `Panels`, section 1): the Artifacts window drawn off screen in J3 Light and
    * J3 Dark, as `dev-frame-panels-artifacts-<light|dark>.png`. Each picture has the window 320 wide with the run of
    * checks folded, and 480 wide with the run open. The rows are made up here. There are two documents with titles,
-   * one of them pinned, and two pictures in folders. There is a check with 2 findings and a check counted with no
-   * findings. Three turns hold only checks that were not counted. The notes have a row too. No thread is made and no
-   * file is read. Then three rows 320 wide,
-   * the middle one under the pointer, as `dev-frame-panels-artifacts-hover-<light|dark>.png`. The line says the tabs
-   * and the lines. The theme is put back.
+   * one of them pinned, and two pictures in folders. A titled document and a picture were removed since. There is a check
+   * with 2 findings and a check counted with no findings. Three turns hold only checks that were not counted. The notes
+   * have a row too. No thread is made and no file is read. Then three rows 320 wide, the middle one under the pointer,
+   * as `dev-frame-panels-artifacts-hover-<light|dark>.png`, and the empty window 320 wide, with its tab `All 0`, as
+   * `dev-frame-panels-artifacts-empty-<light|dark>.png`. The line says the tabs and the lines. The theme is put back.
    */
   private suspend fun panelsArtifacts(): String {
     val thread = "panels"
@@ -8436,9 +8436,12 @@ internal class DevCommands : ProjectActivity {
       documents = listOf(
         j3.artifacts.FileFacts("docs/superpowers/plans/2026-12-10-j3-agent-own-turn.md", "j3 Agent's Own Turn Implementation Plan", 24),
         j3.artifacts.FileFacts("docs/superpowers/specs/2026-12-10-j3-mermaid-design.md", "j3 Mermaid: flowcharts and sequence diagrams, drawn by j3", 30),
+        // Removed since: `removed` stands at the right edge, also at 320.
+        j3.artifacts.FileFacts("docs/superpowers/specs/2026-12-10-j3-drafts-design.md", "j3 Drafts: how a thread keeps what was typed", 29, removed = true),
       ),
       pictures = listOf(
         j3.artifacts.FileFacts("docs/design/2026-12-10-message-pictures/Pictures.png", "", 33), j3.artifacts.FileFacts("docs/design/2026-12-10-mermaid/Mermaid.png", "", 28),
+        j3.artifacts.FileFacts("docs/design/2026-12-10-panels-clear/Old panels.png", "", 34, removed = true),
       ),
       checks = listOf(
         // As in a real thread: the findings of these three were not counted.
@@ -8487,7 +8490,7 @@ internal class DevCommands : ProjectActivity {
         withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(file).toFile()) }
         pictures += file
         // Three rows of the window, the middle one under the pointer: LocalShown forces the hover of the rows inside it only.
-        val shown = lines.filterIsInstance<j3.artifacts.ArtifactLine.Item>().map { it.row }.filter { !it.check }.take(3)
+        val shown = lines.filterIsInstance<j3.artifacts.ArtifactLine.Item>().map { it.row }.filter { !it.check && !it.dim }.take(3)
         val hover = withContext(Dispatchers.EDT) {
           StatesSheet.compose(320, 3 * j3.ui.QuietRowLook.HEIGHT + 8, whole = true) {
             androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(4.dp)) {
@@ -8502,6 +8505,10 @@ internal class DevCommands : ProjectActivity {
         val hoverFile = "dev-frame-panels-artifacts-hover-$name.png"
         withContext(Dispatchers.IO) { ImageIO.write(hover, "png", J3Paths.home().resolve(hoverFile).toFile()) }
         pictures += hoverFile
+        val empty = withContext(Dispatchers.EDT) { StatesSheet.compose(320, 160, whole = true) { j3.ui.windows.ArtifactsContent(place, emptyList(), null, {}, {}, {}) } }
+        val emptyFile = "dev-frame-panels-artifacts-empty-$name.png"
+        withContext(Dispatchers.IO) { ImageIO.write(empty, "png", J3Paths.home().resolve(emptyFile).toFile()) }
+        pictures += emptyFile
       }
     }
     finally {
@@ -8515,10 +8522,11 @@ internal class DevCommands : ProjectActivity {
    * `panels-details` (part 36, board `Panels`, sections 2 and 3): Details drawn off screen in J3 Light and J3 Dark, 320
    * and 480 wide side by side. Now is made by [j3.ui.details.now] from a made-up conversation with the board's names.
    * `dev-frame-panels-details-<light|dark>.png` is turn 38 with nothing running, 63 ended subagents and checks, the
-   * notes, nine documents (the fifth removed) and three artifacts. `dev-frame-panels-details-running-<light|dark>.png` is turn 39 with a
+   * notes, nine documents (the fifth removed) and three artifacts, one of them a picture removed since. `dev-frame-panels-details-running-<light|dark>.png` is turn 39 with a
    * subagent and a check running and a test result; the check with findings is under the pointer.
-   * `dev-frame-panels-details-document-<light|dark>.png` has the second document under the pointer. No thread is made
-   * and no file is read. The line says the rows of Now. The theme is put back.
+   * `dev-frame-panels-details-document-<light|dark>.png` has the second document under the pointer.
+   * `dev-frame-panels-details-button-<light|dark>.png` has an icon button, then the same one with the ring of the
+   * keyboard focus. No thread is made and no file is read. The line says the rows of Now. The theme is put back.
    */
   private suspend fun panelsDetails(): String {
     val minute = 60_000L
@@ -8565,7 +8573,7 @@ internal class DevCommands : ProjectActivity {
       j3.ui.details.DocumentRow(title, "docs/superpowers/${if (at % 3 == 2) "specs" else "plans"}/2026-12-10-doc-$at.md", turn, if (at == 4) j3.threads.DocState.REMOVED else j3.threads.DocState.THERE)
     }
     val artifacts = j3.ui.details.detailsArtifacts(j3.artifacts.artifactsOf(listOf(j3.artifacts.ArtifactFacts(
-      "panels", "Panels board", pictures = listOf(j3.artifacts.FileFacts("docs/design/2026-12-10-mermaid/Mermaid.png", "", 28)),
+      "panels", "Panels board", pictures = listOf(j3.artifacts.FileFacts("docs/design/2026-12-10-mermaid/Mermaid.png", "", 31, removed = true)),
       documents = listOf(j3.artifacts.FileFacts("docs/superpowers/plans/2026-12-10-j3-mermaid.md", "j3 Mermaid Implementation Plan", 30)),
       checks = listOf(j3.artifacts.CheckFacts("Codex", 2, 33)), folder = "/dev/null/j3",
     ))))
@@ -8605,6 +8613,19 @@ internal class DevCommands : ProjectActivity {
           withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(saved).toFile()) }
           pictures += saved
         }
+        // An icon button of Details as it is, then with the ring of the keyboard focus.
+        val buttons = withContext(Dispatchers.EDT) {
+          StatesSheet.compose(80, 40, whole = true) {
+            androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) {
+              for (focused in listOf(false, true)) androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalShown provides j3.ui.Shown(focused = focused)) {
+                j3.ui.details.GlyphButton("Copy path", j3.ui.details.copyGlyph) {}
+              }
+            }
+          }
+        }
+        val buttonsFile = "dev-frame-panels-details-button-$name.png"
+        withContext(Dispatchers.IO) { ImageIO.write(buttons, "png", J3Paths.home().resolve(buttonsFile).toFile()) }
+        pictures += buttonsFile
       }
     }
     finally {
