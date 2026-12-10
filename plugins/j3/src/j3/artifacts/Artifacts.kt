@@ -158,13 +158,14 @@ fun picturesOf(items: List<TranscriptItem>, folder: String): List<FileFacts> {
 }
 
 /**
- * The rows the window shows: of the tab [filter] (null: all) and whose titles hold [query] (case aside); the
+ * The rows the window shows: of the tab [filter] (null: all) and whose title, path, detail or fact holds [query] (case aside); the
  * [pinned] ones first, in the order they were pinned, then the rest newest first — the newest thread first, and in
  * a thread the latest turn first.
  */
 fun artifactRows(rows: List<ArtifactRow>, filter: ArtifactKind?, query: String, pinned: List<String>): List<ArtifactRow> {
   val words = query.trim()
-  val kept = rows.filter { (filter == null || it.kind == filter) && (words.isEmpty() || (it.title.contains(words, ignoreCase = true) || it.path?.contains(words, ignoreCase = true) == true)) }
+  fun holds(row: ArtifactRow) = listOfNotNull(row.title, row.path, row.detail, row.fact).any { it.contains(words, ignoreCase = true) }
+  val kept = rows.filter { (filter == null || it.kind == filter) && (words.isEmpty() || holds(it)) }
   val byId = kept.associateBy { it.id }
   val first = pinned.distinct().mapNotNull { byId[it] }
   val firstIds = first.mapTo(HashSet()) { it.id }

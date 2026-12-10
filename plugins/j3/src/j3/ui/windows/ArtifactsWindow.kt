@@ -70,6 +70,8 @@ import j3.artifacts.artifactsEmpty
 import j3.artifacts.namesThreads
 import j3.artifacts.placeChoices
 import j3.artifacts.placeShown
+import j3.artifacts.quiet
+import j3.artifacts.turnFact
 import j3.artifacts.shownArtifacts
 import j3.ui.J3Palette
 import j3.ui.QuietRow
@@ -392,8 +394,8 @@ internal fun ArtifactsContent(
           is ArtifactLine.Item -> {
             val row = item.row
             QuietRow(
-              artifactIcon(row.kind), row.title, tail = row.detail, fact = if (item.pinned) row.tail else row.fact,
-              strong = !(row.check && row.findings == 0) && !row.dim, tip = row.path,
+              artifactIcon(row.kind), row.title, tail = row.detail, fact = if (item.pinned) row.turnFact() else row.fact,
+              strong = !row.quiet(), tip = row.path,
               trailing = if (item.pinned) ({ j3.ui.chat.LineIcon(PIN_ICON, quiet) }) else null,
               onMenu = { menu(row) }, onClick = { open(row) },
             )

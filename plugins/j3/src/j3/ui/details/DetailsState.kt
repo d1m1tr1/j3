@@ -592,15 +592,18 @@ fun documentMenuEntries(canOpen: Boolean): List<Pair<String, Boolean>> =
 fun documentStillShown(shownThread: String?, shownPaths: List<String>, thread: String, path: String): Boolean =
   shownThread != null && shownThread == thread && path in shownPaths
 
-/** The name of a document's row: its [title], else the last part of its [path]. */
-fun documentTitle(title: String, path: String): String = title.ifBlank { path.substringAfterLast('/') }
+/** The name of a document's row: its [title], else the name of its [path] ([j3.artifacts.shownFileName]). */
+fun documentTitle(title: String, path: String): String = title.ifBlank { j3.artifacts.shownFileName(path) }
 
-/** What a document says of its state after its path: nothing when it can be opened, `removed`, or `not checked`. */
-fun documentTail(state: DocState): String = when (state) {
-  DocState.THERE -> ""
+/** The fact of a document's row, which is never cut: its turn when it can be opened, else `removed` or `not checked`. */
+fun documentFact(row: DocumentRow): String = when (row.state) {
+  DocState.THERE -> "turn ${row.turn}"
   DocState.REMOVED -> "removed"
   DocState.UNKNOWN -> "not checked"
 }
+
+/** The tooltip of a document's row: its path, and after it the state of one that cannot be opened. */
+fun documentTip(row: DocumentRow): String = if (row.state == DocState.THERE) row.path else "${row.path} · ${documentFact(row)}"
 
 /** Whether a group of the setup is closed before the user has touched it: the commands, which the `/` menu lists. */
 fun groupClosedAtFirst(group: SetupGroup): Boolean = group == SetupGroup.COMMANDS

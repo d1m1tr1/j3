@@ -34,7 +34,11 @@ class ArtifactsReaderTest {
 
     val rows = reader.rows(ArtifactPlace.Thread(a, project.toString()))!!
     assertEquals(
-      listOf("Notes|Notes of this thread||false", "Doc|Paste images: design||false", "Doc|Gone|removed|true"),
+      listOf("Doc|Paste images: design|||false", "Doc|Gone||removed|true"),
+      rows.filter { it.mark == "Doc" }.map { "${it.mark}|${it.title}|${it.detail}|${it.fact}|${it.dim}" },
+    )
+    assertEquals(
+      listOf("Notes|Notes of this thread||false", "Doc|Paste images: design||false", "Doc|Gone||true"),
       rows.map { "${it.mark}|${it.title}|${it.detail}|${it.dim}" },
     )
     assertEquals(setOf<String?>(project.toString()), rows.map { it.folder }.toSet())

@@ -72,8 +72,12 @@ class DetailsBoardTest {
     assertEquals("plan.md", documentTitle("", "docs/superpowers/plan.md"))
     assertEquals("plan.md", documentTitle("  ", "plan.md"))
     assertEquals("The plan", documentTitle("The plan", "docs/plan.md"))
-    // A document that can be opened has no tail; one that cannot says why.
-    assertEquals(listOf("", "removed", "not checked"), listOf(j3.threads.DocState.THERE, j3.threads.DocState.REMOVED, j3.threads.DocState.UNKNOWN).map { documentTail(it) })
+    // Final review 3: a path with no file name still gives a name.
+    assertEquals("plan.md", documentTitle("", "docs/plan.md/"))
+    assertEquals("/", documentTitle("", "/"))
+    assertEquals("Untitled", documentTitle("", ""))
+    // A document that can be opened says its turn; one that cannot says why, in its place.
+    assertEquals(listOf("turn 2", "removed", "not checked"), listOf(j3.threads.DocState.THERE, j3.threads.DocState.REMOVED, j3.threads.DocState.UNKNOWN).map { documentFact(DocumentRow("P", "p.md", 2, it)) })
   }
 
   private val work = Space("work", "Work", listOf("/x/j3", "/x/sintick"), null)

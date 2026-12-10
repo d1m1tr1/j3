@@ -65,6 +65,17 @@ class ArtifactsTest {
   }
 
   @Test
+  fun `final review 8 - the filter finds the words of the detail and of the fact too`() {
+    val rows = artifactsOf(listOf(ArtifactFacts("t1", "T", checks = listOf(CheckFacts("Codex", 2, 2), CheckFacts("Claude", 0, 1)),
+                                                tests = listOf(TestFacts(1, 0, "./gradlew test", 1, null)),
+                                                pictures = listOf(FileFacts("shots/gone.png", "", 1, removed = true), FileFacts("shots/here.png", "", 1)))))
+    assertEquals(listOf("Codex check"), artifactRows(rows, null, "2 findings", emptyList()).map { it.title })
+    assertEquals(listOf("gone.png"), artifactRows(rows, null, "REMOVED", emptyList()).map { it.title })
+    assertEquals(listOf("1 passing · 0 failing"), artifactRows(rows, null, "gradlew", emptyList()).map { it.title })
+    assertEquals(listOf("gone.png", "here.png"), artifactRows(rows, null, "shots", emptyList()).map { it.title })
+  }
+
+  @Test
   fun `a page row says its host, a picture row its path, the tabs are all there, each row has the board's menu`() {
     val rows = artifactsOf(listOf(ArtifactFacts("t1", "Fix paste", pages = listOf(PageFacts("https://claude.ai/artifact/r1", "Release checklist", 4), PageFacts("https://claude.ai/artifact/x", null, 2)),
       pictures = listOf(FileFacts("screens/a.png", "", 5), FileFacts("screens/gone.png", "", 1, removed = true)))))
@@ -74,7 +85,7 @@ class ArtifactsTest {
     assertEquals("claude.ai/artifact/x", rows.first { it.link == "https://claude.ai/artifact/x" }.title, "a link with no words goes by its address")
     val picture = rows.first { it.kind == ArtifactKind.PICTURE && !it.dim }
     assertEquals(Triple("a.png", "screens", "screens/a.png"), Triple(picture.title, picture.detail, picture.path))
-    assertEquals("gone.png" to "screens · removed", rows.first { it.dim }.let { it.title to it.detail })
+    assertEquals(Triple("gone.png", "screens", "removed"), rows.first { it.dim }.let { Triple(it.title, it.detail, it.fact) })
     assertEquals(listOf("All", "Pages", "Pictures"), artifactChips(rows).map { it.label })
     assertEquals(listOf("Open", "Open the thread", "Pin", "Copy link"), artifactActions(page, pinned = false))
     assertEquals(listOf("Open", "Open the thread", "Unpin", "Copy link"), artifactActions(page, pinned = true))
@@ -137,9 +148,9 @@ class ArtifactsTest {
   }
 
   @Test
-  fun `a document with no title goes by its path once, as the board draws it, a removed one says so in its title, and a titled one keeps its title`() {
+  fun `a document with no title goes by its path once, as the board draws it, a removed one says so in its fact, and a titled one keeps its title`() {
     val rows = artifactsOf(listOf(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/paste-flow.md", "", 3), FileFacts("docs/old-notes.md", "docs/old-notes.md", 2, removed = true), FileFacts("docs/a.md", "A heading", 1)))))
-    assertEquals(listOf("paste-flow.md|docs", "old-notes.md|docs · removed", "A heading|"), rows.map { "${it.title}|${it.detail}" })
+    assertEquals(listOf("paste-flow.md|docs|", "old-notes.md|docs|removed", "A heading||"), rows.map { "${it.title}|${it.detail}|${it.fact}" })
   }
 
   @Test

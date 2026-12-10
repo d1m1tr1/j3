@@ -44,7 +44,8 @@ class ArtifactRowsTest {
   fun `a removed file stays as a dim row, and what a thread did not make gives no row`() {
     val rows = artifactsOf(listOf(ArtifactFacts("t2", "Other", documents = listOf(FileFacts("a.md", "A", 3, removed = true), FileFacts("b.md", "", 3)), plans = listOf(FileFacts("p.md", "P", 1, approved = false, removed = true)))))
     // b.md has no title: it goes by its file name.
-    assertEquals(listOf("removed" to true, "removed" to true, "" to false), rows.map { it.detail to it.dim })
+    assertEquals(listOf("removed" to true, "removed" to true, "" to false), rows.map { it.fact to it.dim })
+    assertEquals(listOf("", "", ""), rows.map { it.detail })
     assertEquals(listOf("turn 1", "turn 3", "turn 3"), rows.map { it.tail })
     assertEquals("b.md", rows[2].title, "a document without a title goes by its file's name")
     assertEquals(listOf("Show in Thread", "Pin", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[0]), "what is gone is not opened")
@@ -95,7 +96,8 @@ class ArtifactRowsTest {
     assertEquals(Triple("Pictures.png", "2026-12-10-message-pictures", ""), Triple(row.title, row.detail, row.fact))
     assertEquals("t:picture:$base", row.id)
     val gone = one(ArtifactFacts("t", "T", pictures = listOf(FileFacts(base, "", 1, removed = true)))).single()
-    assertEquals(Triple("Pictures.png", "2026-12-10-message-pictures · removed", true), Triple(gone.title, gone.detail, gone.dim))
+    assertEquals(Triple("Pictures.png", "2026-12-10-message-pictures", true), Triple(gone.title, gone.detail, gone.dim))
+    assertEquals("removed", gone.fact)
     assertEquals("", one(ArtifactFacts("t", "T", pictures = listOf(FileFacts("Pictures.png", "", 1)))).single().detail)
   }
 
@@ -104,7 +106,7 @@ class ArtifactRowsTest {
     val titled = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/a.md", "j3 Mermaid Implementation Plan", 1)))).single()
     assertEquals("j3 Mermaid Implementation Plan" to "", titled.title to titled.detail)
     val gone = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/a.md", "j3 Mermaid Implementation Plan", 1, removed = true)))).single()
-    assertEquals("removed", gone.detail)
+    assertEquals("" to "removed", gone.detail to gone.fact)
     val plain = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/old-notes.md", "", 1)))).single()
     assertEquals("old-notes.md" to "docs", plain.title to plain.detail)
   }
@@ -147,5 +149,41 @@ class ArtifactRowsTest {
     val document = one(ArtifactFacts("t", "T", documents = listOf(FileFacts(deep + "notes.md", "", 1)))).single()
     assertEquals("notes.md" to "2026-12-10-message-pictures", document.title to document.detail)
     assertEquals(deep + "notes.md", document.path)
+  }
+
+  @Test
+  fun `final review 3 - a path with no file name still names the row, and actions keep the path as given`() {
+    assertEquals("Pictures.png", shownFileName("docs/Pictures.png/"))
+    assertEquals("/", shownFileName("/"))
+    assertEquals("Untitled", shownFileName(""))
+    assertEquals("Untitled", shownFileName("  "))
+    val slash = one(ArtifactFacts("t", "T", pictures = listOf(FileFacts("docs/Pictures.png/", "", 1)))).single()
+    assertEquals(Triple("Pictures.png", "docs", "docs/Pictures.png/"), Triple(slash.title, slash.detail, slash.path))
+    val empty = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("", "", 1)))).single()
+    assertEquals(Triple("Untitled", "", ""), Triple(empty.title, empty.detail, empty.path))
+    assertEquals("/", one(ArtifactFacts("t", "T", documents = listOf(FileFacts("/", "", 1)))).single().title)
+  }
+
+  @Test
+  fun `final review 1 - a removed file says removed as its fact, and its detail is its folder alone`() {
+    val picture = one(ArtifactFacts("t", "T", pictures = listOf(FileFacts("screens/gone.png", "", 3, removed = true)))).single()
+    assertEquals(listOf("gone.png", "screens", "removed", "turn 3"), listOf(picture.title, picture.detail, picture.fact, picture.tail))
+    val plain = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/old.md", "", 2, removed = true)))).single()
+    assertEquals(listOf("old.md", "docs", "removed"), listOf(plain.title, plain.detail, plain.fact))
+    val titled = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/a.md", "A plan", 2, removed = true)))).single()
+    assertEquals(listOf("A plan", "", "removed"), listOf(titled.title, titled.detail, titled.fact))
+    // What goes to another thread is where the file was, as before.
+    assertEquals(j3.sessions.documentPiece("A plan", "docs/a.md"), artifactPiece(titled))
+    assertEquals("", one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/a.md", "A plan", 2)))).single().fact)
+    // Where a row says its turn as the fact (a pinned row, Details › Artifacts), a removed one says `removed`.
+    assertEquals("removed", titled.turnFact())
+    assertEquals("turn 2 · approved", one(ArtifactFacts("t", "T", plans = listOf(FileFacts("p.md", "P", 2, approved = true)))).single().turnFact())
+  }
+
+  @Test
+  fun `final review 7 - a removed row and a check with no findings are quiet, the others are not`() {
+    val rows = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("a.md", "A", 1, removed = true), FileFacts("b.md", "B", 1)),
+                                 checks = listOf(CheckFacts("Codex", 0, 1), CheckFacts("Codex", 2, 1), CheckFacts("Codex", null, 1))))
+    assertEquals(listOf(true, false, true, false, false), rows.map { it.quiet() })
   }
 }

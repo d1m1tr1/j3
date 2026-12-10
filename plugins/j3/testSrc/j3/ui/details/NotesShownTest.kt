@@ -37,8 +37,10 @@ class NotesShownTest {
   }
 
   @Test
-  fun `P6 - a removed document and one not checked say so in the tail`() {
-    assertEquals(listOf("", "removed", "not checked"), listOf(j3.threads.DocState.THERE, j3.threads.DocState.REMOVED, j3.threads.DocState.UNKNOWN).map { documentTail(it) })
+  fun `final review 1 - a removed document and one not checked say so as the fact, in place of the turn`() {
+    val rows = listOf(j3.threads.DocState.THERE, j3.threads.DocState.REMOVED, j3.threads.DocState.UNKNOWN).map { DocumentRow("Plan", "docs/plan.md", 7, it) }
+    assertEquals(listOf("turn 7", "removed", "not checked"), rows.map { documentFact(it) })
+    assertEquals(listOf("docs/plan.md", "docs/plan.md · removed", "docs/plan.md · not checked"), rows.map { documentTip(it) })
   }
 
   @Test

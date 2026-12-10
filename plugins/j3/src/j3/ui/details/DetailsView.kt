@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import j3.setup.SetupFile
 import j3.setup.SetupGroup
 import j3.setup.SetupGroupView
+import j3.artifacts.quiet
+import j3.artifacts.turnFact
 import j3.threads.DocState
 import j3.ui.J3Palette
 import j3.ui.QuietRow
@@ -424,8 +426,9 @@ internal fun NotesRowView(row: NotesRow, onOpen: () -> Unit) {
 
 /**
  * Details › Documents as board `Panels` draws it: the notes, then five documents and `Show N more`. Once [expanded],
- * all are listed, and [onExpand] asks for that. A document says its turn. Under the pointer and with the keyboard
- * focus, its two actions stand in place of the turn. The right button of the mouse opens its menu.
+ * all are listed, and [onExpand] asks for that. A document says its turn, or `removed` or `not checked` in its place
+ * ([documentFact]). Under the pointer and with the keyboard focus, its two actions stand in place of the fact. The
+ * right button of the mouse opens its menu.
  */
 @Composable
 internal fun DocumentsBody(rows: List<DocumentRow>, notes: NotesRow?, actions: DetailsActions, expanded: Boolean = false, onExpand: () -> Unit = {}) {
@@ -449,18 +452,21 @@ private fun DocumentRowView(row: DocumentRow, actions: DetailsActions) = Pointed
   val menu = actions.documentMenu?.let { open -> { open(row) } }
   // A document that cannot be opened is still one stop of the keys: a press opens its menu, with Open not enabled.
   QuietRow(
-    j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.DOCUMENT), row.title, tail = documentTail(row.state), fact = "turn ${row.turn}", strong = there, tip = row.path,
+    j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.DOCUMENT), row.title, fact = documentFact(row), strong = there, tip = documentTip(row),
     actions = buttons, onMenu = menu, onClick = if (there) ({ actions.openDocument(row.path) }) else menu,
   )
 }
 
-/** Details › Artifacts with the quiet row of board `Panels`: the three newest, then `All artifacts…`. Each row has its icon, its detail and its turn. */
+/**
+ * Details › Artifacts with the quiet row of board `Panels`: the three newest, then `All artifacts…`. Each row has its
+ * icon, its detail and its turn, or `removed` in its place ([j3.artifacts.turnFact]). A quiet row ([j3.artifacts.quiet]) is dim.
+ */
 @Composable
 internal fun ArtifactsBody(artifacts: DetailsArtifacts, actions: DetailsActions) {
   Column {
     for (row in artifacts.newest) {
       QuietRow(
-        j3.ui.windows.artifactIcon(row.kind), row.title, tail = row.detail, fact = row.tail, strong = !row.dim, tip = row.path,
+        j3.ui.windows.artifactIcon(row.kind), row.title, tail = row.detail, fact = row.turnFact(), strong = !row.quiet(), tip = row.path,
         onClick = if (row.dim) null else ({ actions.openArtifact(row) }),
       )
     }

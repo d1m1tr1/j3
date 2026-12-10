@@ -41,7 +41,7 @@ data class ArtifactFacts(
 
 /**
  * One row: its [mark] (`Notes`, `Plan`, `Doc`, `Test`, `Check`), [title], the dim [detail] under it and the [tail]
- * at its right (`turn 2 · approved`); the [fact] at its right edge (`no findings`, `1m 12s`); for a check its [findings]
+ * at its right (`turn 2 · approved`); the [fact] at its right edge (`no findings`, `1m 12s`, `removed`); for a check its [findings]
  * and [check]; the thread it is of (named on the row where the window shows more than one);
  * the file's [path] where it is a file; [dim] for a file that was removed.
  */
@@ -50,7 +50,7 @@ data class ArtifactRow(
   val folder: String? = null,
   /** The address of a page; null for any other row. */
   val link: String? = null,
-  /** The one word at the right edge: what a check found, how long a test took, what the notes hold. */
+  /** The one word at the right edge: what a check found, how long a test took, what the notes hold, `removed` for a file that is gone. */
   val fact: String = "",
   /** What a check found; null when it was not counted, or when the row is no check. */
   val findings: Int? = null,
@@ -78,17 +78,29 @@ private fun took(seconds: Long?): String? {
   return if (s < 60) "${s}s" else if (s < 3_600) "${s / 60}m ${s % 60}s" else "${s / 3_600}h ${s % 3_600 / 60}m"
 }
 
-/** The tail of a file row: the name of the folder the file is in, then [more] (`removed`). */
-private fun tailOf(path: String, more: String?): String = listOfNotNull(line(path.substringBeforeLast('/', "").substringAfterLast('/')).ifEmpty { null }, more).joinToString(" · ")
+/** The tail of a file row: the name of the folder the file is in. Slashes at the end of [path] are dropped first, as [shownFileName] drops them. */
+private fun tailOf(path: String): String = line(path.trimEnd('/').substringBeforeLast('/', "").substringAfterLast('/'))
 
-/** The file name of a [path], taken from the whole path and then cut to one line. */
-private fun nameOf(path: String): String = line(path.substringAfterLast('/'))
+/** The file name of a [path] ([shownFileName]), cut to one line. */
+private fun nameOf(path: String): String = line(shownFileName(path))
+
+/**
+ * The name a file goes by where it has no title: the last part of [path] that is not empty, after the slashes at
+ * its end are dropped. With no such part it is the path, trimmed. An empty path is `Untitled`. Actions keep the path as given.
+ */
+fun shownFileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifBlank { path.trim() }.ifEmpty { "Untitled" }
+
+/** Whether the row is drawn quiet: a file that was removed, and a check with no findings. */
+fun ArtifactRow.quiet(): Boolean = dim || (check && findings == 0)
+
+/** The fact of a row where it says its turn (a pinned row, Details › Artifacts): the [ArtifactRow.tail], or `removed` for a file that was removed. */
+fun ArtifactRow.turnFact(): String = if (dim) fact else tail
 
 private fun plural(count: Int, one: String): String = "${grouped(count)} $one${if (count == 1) "" else "s"}"
 
 /**
  * The rows of [threads], thread by thread in the order given, and in a thread: its notes, its plans, its documents,
- * its test and build results, its checks. A file that was removed stays as a dim row that says `· removed`. Notes
+ * its test and build results, its checks. A file that was removed stays as a dim row whose fact is `removed`. Notes
  * that hold nothing give no row. At most 500 documents, plans, test results and checks each for a thread, and 5,000 rows in all.
  */
 fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
@@ -105,13 +117,14 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
       add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "", turn(it.turn), it.turn, null, false, fact = "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open")
     }
     fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
-      val removed = if (file.removed) "removed" else null
+      // A file that was removed says so as its fact: the fact is never cut.
+      val removed = if (file.removed) "removed" else ""
       // A file with a title goes by it, with no tail; one with none goes by its file name, its folder as the tail.
       if (file.title.isBlank() || file.title.trim() == file.path.trim()) {
-        add("$key:${file.path}", kind, mark, nameOf(file.path), tailOf(file.path, removed), turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
+        add("$key:${file.path}", kind, mark, nameOf(file.path), tailOf(file.path), turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed, fact = removed)
         return
       }
-      add("$key:${file.path}", kind, mark, line(file.title), removed ?: "", turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
+      add("$key:${file.path}", kind, mark, line(file.title), "", turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed, fact = removed)
     }
     // A file written in several turns is one row, with its latest turn, where it first stood.
     fun once(files: List<FileFacts>): Collection<FileFacts> {
@@ -129,9 +142,9 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
       val host = page.url.substringAfter("://").substringBefore('/')
       add("page:${page.url}", ArtifactKind.PAGE, "Page", line(page.title ?: "").ifEmpty { line(page.url.substringAfter("://")) }, host, turn(page.turn), page.turn, null, false, page.url)
     }
-    // A picture goes by its path; one that is gone says so, dim.
+    // A picture goes by its path; one that is gone says so as its fact, dim.
     for (picture in once(thread.pictures)) {
-      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", nameOf(picture.path), tailOf(picture.path, "removed".takeIf { picture.removed }), turn(picture.turn), picture.turn, picture.path, picture.removed)
+      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", nameOf(picture.path), tailOf(picture.path), turn(picture.turn), picture.turn, picture.path, picture.removed, fact = if (picture.removed) "removed" else "")
     }
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
       val words = test.words?.let { line(it, 120) }?.takeIf { it.isNotEmpty() } ?: "${grouped(test.passing)} passing · ${grouped(test.failing)} failing"
