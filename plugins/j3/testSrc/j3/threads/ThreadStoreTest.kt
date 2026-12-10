@@ -672,7 +672,62 @@ class ThreadStoreTest {
     assertEquals(BackgroundState.GONE, backgroundState((items.last() as TranscriptItem.CommandEnded).state))
   }
 
-  private fun fileOf(dir: java.nio.file.Path) = parsed(Files.readString(dir.resolve("thread.json"))).jsonObject
+  @Test
+  fun `a count of background subagents is not loaded, and the times of the thread stay`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "Counted").id
+    store.update(id) { it.copy(backgroundAgents = 2, state = ThreadState.IDLE, outcome = TurnOutcome.DONE, finishedAt = 100, readAt = 50) }
+    val dir = home.resolve("threads").resolve(id)
+    assertEquals(parsed("2"), fileOf(dir)["backgroundAgents"])
+    val loaded = ThreadStore().get(id)!!
+    assertEquals(0, loaded.backgroundAgents)
+    assertEquals(100L, loaded.finishedAt)
+    assertEquals(50L, loaded.readAt)
+    assertEquals(ThreadState.IDLE, loaded.state)
+    assertEquals(TurnOutcome.DONE, loaded.outcome)
+    assertEquals(parsed("0"), fileOf(dir)["backgroundAgents"] ?: parsed("0"))
+    assertEquals(0, ThreadStore().get(id)!!.backgroundAgents)
+  }
+
+  @Test
+  fun `a thread file with no count of background subagents loads with none, and is not written at load`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000034"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    // The order of the fields is not the order of this build. A write at load changes the bytes.
+    val text = """{"title":"Old","id":"$id","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2}"""
+    Files.writeString(dir.resolve("thread.json"), text)
+    assertEquals(0, ThreadStore().get(id)!!.backgroundAgents)
+    assertEquals(text, Files.readString(dir.resolve("thread.json")))
+  }
+
+  @Test
+  fun `a thread found working with a count of background subagents loads as interrupted, with no count`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "New thread").id
+    store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 5, outcome = null, backgroundAgents = 1) }
+    val loaded = ThreadStore().get(id)!!
+    assertEquals(ThreadState.IDLE, loaded.state)
+    assertEquals(TurnOutcome.FAILED, loaded.outcome)
+    assertEquals("j3 was closed while this turn was running.", loaded.problem)
+    assertEquals(0, loaded.backgroundAgents)
+  }
+
+  @Test
+  fun `a field of another build outlives the write that takes the count of background subagents out`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000035"
+    val dir = home.resolve("threads").resolve(id)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$id","title":"New","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2,"backgroundAgents":3,"later":[1,2]}""")
+    assertEquals(0, ThreadStore().get(id)!!.backgroundAgents)
+    val written = fileOf(dir)
+    assertEquals(parsed("[1,2]"), written["later"])
+    assertEquals(parsed("0"), written["backgroundAgents"] ?: parsed("0"))
+    assertEquals(2L, ThreadStore().get(id)!!.updatedAt)
+  }
+
+  private fun fileOf(dir: java.nio.file.Path) =parsed(Files.readString(dir.resolve("thread.json"))).jsonObject
 
   private fun parsed(text: String) = kotlinx.serialization.json.Json.parseToJsonElement(text)
 

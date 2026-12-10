@@ -128,7 +128,9 @@ open class ThreadStore(
         ) else thread
         // Marked unread while it was in front, and the app closed before its tab was left: no thread is in front
         // when a store starts, so it is unread now.
-        val loaded = if (settled.unreadWhenLeft) settled.copy(readAt = 0, unreadWhenLeft = false) else settled
+        val read = if (settled.unreadWhenLeft) settled.copy(readAt = 0, unreadWhenLeft = false) else settled
+        // No session lives when a store starts, so no background subagent is followed. The count says nothing else.
+        val loaded = if (read.backgroundAgents != 0) read.copy(backgroundAgents = 0) else read
         if (loaded !== thread) {
           // The thread is shown as settled whatever the disk does: one folder that cannot be written must not stop the store.
           try {

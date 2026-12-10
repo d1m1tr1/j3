@@ -153,6 +153,11 @@ data class J3Thread(
    * and the link mark of the row say. Ids, titles and counts only, never what was said.
    */
   val talked: List<Talked> = emptyList(),
+  /**
+   * How many background subagents of the thread run now and are followed by its live session. It is no state of a
+   * turn: [state] does not change with it. The store sets it to 0 at load, because no session lives then.
+   */
+  val backgroundAgents: Int = 0,
 ) {
   /** A read-only review thread: of a thread's changes ([reviewOf]) or of a pull request ([reviewOfPull]). Held to the same rules either way. */
   val isReview: Boolean get() = reviewOf != null || reviewOfPull != null
