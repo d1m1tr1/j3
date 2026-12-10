@@ -42,6 +42,26 @@ class PinchZoomTest {
   }
 
   @Test
+  fun `a picture that Fit shows below the smallest step is never made larger by a pinch that zooms out`() {
+    // Fit can show a large picture at 5 %. The smallest step is 10 %.
+    assertEquals(5, pinchPercent(5, 0.9, pictureZoomMin(5), ZOOM_MAX))
+    assertEquals(6, pinchPercent(5, 1.2, pictureZoomMin(5), ZOOM_MAX))
+    assertEquals(10, pictureZoomMin(40))
+    assertEquals(10, pinchPercent(12, 0.5, pictureZoomMin(12), ZOOM_MAX))
+  }
+
+  @Test
+  fun `a point of a page stays the same point of that page, however many pages and gaps are above it`() {
+    // Page 101 of a PDF: at 100 % its box begins at 80 800 and is 800 high. At 200 % it begins at 160 590 and is 1600 high.
+    assertEquals(160_590 + 800, boxPoint(80_800 + 400, 80_800, 800, 160_590, 1600))
+    // A page in the middle of a wide pane, then against the pad.
+    assertEquals(10 + 300, boxPoint(200 + 150, 200, 600, 10, 1200))
+    // A point in the gap above a page stays above it.
+    assertEquals(100 - 10, boxPoint(45, 50, 400, 100, 800))
+    assertEquals(7, boxPoint(7, 0, 0, 30, 60))
+  }
+
+  @Test
   fun `a turn of the wheel zooms by a tenth for each notch, and away from the user is in`() {
     assertEquals(1.1, wheelScale(-1.0), 1e-9)
     assertEquals(1 / 1.1, wheelScale(1.0), 1e-9)

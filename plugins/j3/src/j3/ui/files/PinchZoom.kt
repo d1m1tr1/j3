@@ -28,6 +28,14 @@ fun pinchPercent(percent: Int, scale: Double, min: Int, max: Int): Int {
 fun pinchPoint(at: Int, originBefore: Int, originAfter: Int, before: Int, after: Int): Int =
   if (before <= 0) at else originAfter + ((at - originBefore) * (after.toDouble() / before)).roundToInt()
 
+/**
+ * Where a point stands after a zoom when its box moved and grew, on one axis: the box began at [startBefore] and
+ * was [sizeBefore] long, and begins at [startAfter] and is [sizeAfter] long. For a page of a PDF: the pads between
+ * pages do not grow with the zoom, so a point is followed through the box of its own page.
+ */
+fun boxPoint(at: Int, startBefore: Int, sizeBefore: Int, startAfter: Int, sizeAfter: Int): Int =
+  if (sizeBefore <= 0) at else startAfter + ((at - startBefore) * (sizeAfter.toDouble() / sizeBefore)).roundToInt()
+
 /** Where a picture [drawn] wide begins in a pane [pane] wide: in the middle, and not before [pad]. */
 fun pictureOrigin(pane: Int, drawn: Int, pad: Int): Int = ((pane - drawn) / 2).coerceAtLeast(pad)
 
@@ -55,7 +63,11 @@ internal fun installZoom(pane: JComponent, zoomAt: (scale: Double, at: Point) ->
   pane.addMouseWheelListener { turn ->
     val viewport = pane.parent as? JViewport
     if (viewport == null || !wheelZooms(turn.isControlDown, turn.isMetaDown, com.intellij.openapi.util.SystemInfo.isMac)) {
-      pane.parent?.let { it.dispatchEvent(SwingUtilities.convertMouseEvent(pane, turn, it)) }
+      val parent = pane.parent ?: return@addMouseWheelListener
+      val passed = SwingUtilities.convertMouseEvent(pane, turn, parent)
+      parent.dispatchEvent(passed)
+      // As when the event goes up by itself: what the scroll pane took is taken here too.
+      if (passed.isConsumed) turn.consume()
       return@addMouseWheelListener
     }
     turn.consume()

@@ -494,11 +494,14 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
   val pageCount: Int get() = shown
 
   /** The box of [page] in this pane. */
-  fun pageBox(page: Int): Rectangle {
+  fun pageBox(page: Int): Rectangle = pageBox(page, width)
+
+  /** The box of the page [page] in a pane [paneWidth] wide, at the zoom of now. */
+  fun pageBox(page: Int, paneWidth: Int): Rectangle {
     var y = JBUI.scale(PDF_PANE_PAD)
     for (i in 0 until page) y += shownHeight(i) + JBUI.scale(PDF_PANE_PAD)
     val w = shownWidth(page)
-    return Rectangle(((width - w) / 2).coerceAtLeast(JBUI.scale(PDF_PANE_PAD)), y, w, shownHeight(page))
+    return Rectangle(((paneWidth - w) / 2).coerceAtLeast(JBUI.scale(PDF_PANE_PAD)), y, w, shownHeight(page))
   }
 
   /** The page at the height [y] of this pane, or the one above the gap there. */
@@ -926,16 +929,21 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
 
   /**
    * Zooms by [scale] about the point [at] of the pages, and gives where that point stands afterwards. The zoom
-   * leaves Fit width. The pads between the pages do not grow with the zoom: the point is right to a few pixels.
+   * leaves Fit width. The point is followed through the box of its own page: the pads between the pages do not
+   * grow with the zoom, and a page stands in the middle of the pane.
    */
   fun zoomAt(scale: Double, at: java.awt.Point): java.awt.Point {
     val before = pages.percent
     val after = pinchPercent(before, scale, PDF_MIN_PERCENT, PDF_MAX_PERCENT)
-    if (after == before) return at
+    val page = pages.pageAt(at.y)
+    if (after == before || page == null) return at
+    val old = pages.pageBox(page)
     fit = false
     pages.percent = after
     said()
-    return java.awt.Point(pinchPoint(at.x, 0, 0, before, after), pinchPoint(at.y, 0, 0, before, after))
+    // The pane is as wide as its widest page with the pads, and as its viewport at least.
+    val now = pages.pageBox(page, maxOf(scroll.viewport.width, pages.preferredSize.width))
+    return java.awt.Point(boxPoint(at.x, old.x, old.width, now.x, now.width), boxPoint(at.y, old.y, old.height, now.y, now.height))
   }
 
   private fun said() {

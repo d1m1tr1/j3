@@ -69,6 +69,9 @@ private val ZOOM_STEPS = listOf(10, 25, 33, 50, 67, 75, 100, 125, 150, 200, 300,
 internal const val ZOOM_MIN = 10
 internal const val ZOOM_MAX = 800
 
+/** The least zoom of a pinch from [percent]: [ZOOM_MIN], and not above a Fit that shows the picture smaller. */
+fun pictureZoomMin(percent: Int): Int = minOf(ZOOM_MIN, percent.coerceAtLeast(1))
+
 /** The next zoom step above or below [percent]: from wherever it stands, a Fit of 42 % too. Stays at the ends. */
 fun zoomStep(percent: Int, up: Boolean): Int =
   if (up) ZOOM_STEPS.firstOrNull { it > percent } ?: ZOOM_STEPS.last() else ZOOM_STEPS.lastOrNull { it < percent } ?: ZOOM_STEPS.first()
@@ -135,7 +138,7 @@ internal class PicturePane(private val image: BufferedImage?, private val missin
   fun zoomAt(scale: Double, at: java.awt.Point): java.awt.Point {
     val image = image ?: return at
     val before = shownPercent()
-    val after = pinchPercent(before, scale, ZOOM_MIN, ZOOM_MAX)
+    val after = pinchPercent(before, scale, pictureZoomMin(before), ZOOM_MAX)
     fun drawn(side: Int, percent: Int) = (side * percent / 100.0).toInt().coerceAtLeast(1)
     val box = parent?.size ?: size
     // The pane is as large as its picture with the pad round it, and as its viewport at least.
