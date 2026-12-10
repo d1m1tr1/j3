@@ -6677,12 +6677,29 @@ internal class DevCommands : ProjectActivity {
     fun look() { finished.addAndGet(tracker.changed(store.list(), { emptyList() }).count { it.threadId == thread.id && it.kind == j3.attention.AttentionKind.FINISHED }) }
     val watch = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.changes.collect { look() } }
     fun items() = store.transcript(thread.id)
-    fun item() = items().filterIsInstance<TranscriptItem.Background>().lastOrNull()
-    fun said(word: String) = items().filterIsInstance<TranscriptItem.AgentMessage>().any { it.text.trim().trimEnd('.').equals(word, ignoreCase = true) }
+    // The subagent of the message, the first one. A later background task is not measured.
+    fun item() = items().filterIsInstance<TranscriptItem.Background>().firstOrNull { j3.threads.backgroundKind(it.kind) == j3.threads.BackgroundKind.SUBAGENT }
+    fun notice() = items().filterIsInstance<TranscriptItem.CommandEnded>().firstOrNull { it.kind == "subagent" }
+    fun saidAt(word: String) = items().indexOfFirst { it is TranscriptItem.AgentMessage && it.text.trim().trimEnd('.').equals(word, ignoreCase = true) }
+    fun said(word: String) = saidAt(word) >= 0
+    fun over() = said("ended") && store.get(thread.id)?.let { it.state == ThreadState.IDLE && it.backgroundAgents == 0 } == true
     suspend fun await(limitMs: Long, done: () -> Boolean): Boolean = withTimeoutOrNull(limitMs) { while (!done()) delay(50); true } == true
-    // Each thing that the thread showed, in the order in which it came, with the state of the thread list at that moment.
-    val order = ArrayList<String>()
-    fun note(what: String) { order += "$what:${shownStatus(thread.id)}" }
+    fun states() = "${shownStatus(thread.id)}/${store.get(thread.id)?.state?.name?.lowercase()}"
+    // Each thing that the thread showed, at the look that found it first, with the shown and the stored state of that
+    // look. Two things of one look stand in one entry. A thing that did not come is in no entry.
+    val order = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val notes = launch {
+      val open = linkedMapOf<String, () -> Boolean>(
+        "line" to { lineWordsOf(thread.id) != null }, "started" to { said("started") }, "step" to { subagentStep(thread.id) != null },
+        "notice" to { notice() != null }, "ended" to { said("ended") }, "over" to { over() },
+      )
+      while (open.isNotEmpty()) {
+        val seen = open.filterValues { it() }.keys.toList()
+        if (seen.isNotEmpty()) order += "${seen.joinToString("+")}:${states()}"
+        open -= seen.toSet()
+        delay(20)
+      }
+    }
     try {
       sessions.get(thread.id).start(
         "Use the Agent tool with run_in_background set to true to start one subagent. Its description: Wait and say ok. " +
@@ -6692,40 +6709,39 @@ internal class DevCommands : ProjectActivity {
       if (!await(90_000) { item() != null }) {
         return@coroutineScope "line=false thread=${store.get(thread.id)?.state}/${store.get(thread.id)?.outcome} items=${items().map { it::class.simpleName }}"
       }
-      val line = lineWordsOf(thread.id) != null
-      note("line")
+      val line = await(2_000) { lineWordsOf(thread.id) != null }
       delay(400)
       frame(project, "subagents-real-line", quiet = true, logs = false)
       val started = await(30_000) { said("started") }
-      // The state after the turn of the answer, or after two seconds when the agent holds the turn open.
-      await(2_000) { store.get(thread.id)?.state == ThreadState.IDLE }
-      val statusAfter = shownStatus(thread.id)
-      val storedAfter = store.get(thread.id)?.state?.name?.lowercase()
-      note("started")
+      // Two seconds for the end of the turn: an agent that holds its turn open is still at work then.
+      delay(2_000)
+      val (statusAfter, storedAfter) = states().split('/')
+      val runsThen = item()?.state == "running"
       val child = await(60_000) { subagentStep(thread.id) != null }
       val step = subagentStep(thread.id)
-      note("step")
       if (step != null) openWorkAt(thread.id, step.key)
       frame(project, "subagents-real-step", quiet = true, logs = false)
-      val running = item()?.state == "running"
+      val runsAtStep = item()?.state == "running"
       await(90_000) { item()?.state != "running" }
-      note("notice")
-      val over = await(60_000) { said("ended") && store.get(thread.id)?.let { it.state == ThreadState.IDLE && it.backgroundAgents == 0 } == true }
-      note("ended")
+      val over = await(60_000) { over() }
       // A second notification would come in the wait after the last end of a subagent.
       delay(7_000)
       look()
       frame(project, "subagents-real-ended", quiet = true, logs = false)
-      val notice = items().filterIsInstance<TranscriptItem.CommandEnded>().map { item -> j3.ui.chat.commandEndedWords(item).let { it.before + it.command + it.after } }
+      // The description is text of the agent: only the one that was asked for is said.
+      val words = notice()?.let { j3.ui.chat.commandEndedWords(it) }
+      val notice = words?.let { it.before + (if (it.command == "Wait and say ok") it.command else "<other>") + it.after } ?: "none"
+      val noticeFirst = notice()?.let { n -> items().indexOfFirst { it.key == n.key } < saidAt("ended") }
       // The row of the step stands in the work that the chat draws for the turn of its subagent.
       val under = step != null && step.parent == item()?.toolKey &&
                   j3.ui.chat.chatBlocks(items(), turnRunning = false).filterIsInstance<j3.ui.chat.ChatBlock.Activity>().any { block -> block.steps.any { it.key == step.key } && block.steps.any { it.key == step.parent } }
       val ownTurns = j3.threads.nextOwnPart(items(), 1) - 1
-      "line=$line started=$started statusAfterStarted=$statusAfter storedAfterStarted=$storedAfter child=$child childUnderRow=$under runningAtStep=$running state=${item()?.state} " +
-      "notice=$notice answer=${if (said("ended")) "ended" else "other"} over=$over ownTurns=$ownTurns finished=${finished.get()} order=$order " +
-      "thread=${store.get(thread.id)?.state}/${store.get(thread.id)?.outcome}/${store.get(thread.id)?.backgroundAgents} id=${thread.id}"
+      "line=$line started=$started statusAfterStarted=$statusAfter storedAfterStarted=$storedAfter runningThen=$runsThen child=$child childUnderRow=$under runningAtStep=$runsAtStep " +
+      "state=${item()?.state} notice='$notice' noticeBeforeAnswer=$noticeFirst answer=${if (said("ended")) "ended" else "other"} over=$over ownTurns=$ownTurns finished=${finished.get()} " +
+      "order=$order last=${states()} outcome=${store.get(thread.id)?.outcome} count=${store.get(thread.id)?.backgroundAgents}"
     }
     finally {
+      notes.cancel()
       watch.cancel()
     }
   }
