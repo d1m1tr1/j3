@@ -84,6 +84,22 @@ class DevWatchTest {
   }
 
   @Test
+  fun `final review - the summary of an own turn says no word of the agent, only fixed words of j3`() {
+    val user = j3.threads.TranscriptItem.UserMessage("t1-u", "go")
+    val notice = j3.threads.TranscriptItem.CommandEnded("bg-end-t1-tool-b", "sleep 15; echo x", "finished", 0, 15)
+    fun answer(text: String) = ownTurnSeen(listOf(user, j3.threads.TranscriptItem.AgentMessage("t1-o1-m1", text)), "x").answer
+    assertEquals("ended", answer("ended"))
+    assertEquals("ended", answer(" ended\n"))
+    // A short word of letters can be a name of the account. It is not said.
+    for (word in listOf("Dmitri", "acme", "Ended", "started", "ok")) assertEquals("other", answer(word), word)
+    assertEquals("none", answer(""))
+    // The state of a notice is said only when it is a word of j3.
+    fun state(word: String) = ownTurnSeen(listOf(user, notice.copy(state = word)), "x").notice
+    for (word in listOf("finished", "failed", "stopped", "gone")) assertEquals(word, state(word))
+    for (word in listOf("Dmitri", "acme", "a b", "")) assertEquals("other", state(word), word)
+  }
+
+  @Test
   fun `Codex on ee0018c7179e - the command of a call counts and not its title, and work of a prompt is no own turn`() {
     val user = j3.threads.TranscriptItem.UserMessage("t1-u", "go")
     val asked = "echo woke > woke.txt"

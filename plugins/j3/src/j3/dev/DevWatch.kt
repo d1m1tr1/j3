@@ -52,15 +52,20 @@ internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let {
 
 /**
  * What a thread shows of the own turns of its agent, in words of j3 only. [notice] is the state of the last notice
- * of a background command, null with none. [noticeFirst] says that a notice stands before the first row of an own
- * turn. [continued] says that the chat draws work of an own turn under `Turn N, continued`. [command] says that an own turn ran the
- * command that was asked for. [answer] is the answer of the own turns when it is one short word of letters, `other`
- * for each other answer, and `none` with no answer. [card] says that an own turn asked the user for a permission.
+ * of a background command: one of the state words of j3, `other` for each other word, and null with no notice.
+ * [noticeFirst] says that a notice stands before the first row of an own turn. [continued] says that the chat draws
+ * work of an own turn under `Turn N, continued`. [command] says that an own turn ran the command that was asked for.
+ * [answer] is `ended` when the answer of the own turns is that word, `other` for each other answer, and `none` with
+ * no answer. A short word of the agent can be a name of the account, so no word of the agent is said.
+ * [card] says that an own turn asked the user for a permission.
  */
 internal data class OwnTurnSeen(val notice: String?, val noticeFirst: Boolean, val continued: Boolean, val command: Boolean, val answer: String, val card: Boolean) {
-  /** The part of the line of a dev command. It holds no text of the agent but the one word of [answer]. */
+  /** The part of the line of a dev command. It holds no text of the agent. */
   fun words(): String = "notice=${notice ?: "none"} noticeFirst=$noticeFirst continued=$continued command=$command answer=$answer card=$card"
 }
+
+/** The one word that the dev runs of an own turn ask the agent to answer. */
+internal const val OWN_TURN_ANSWER = "ended"
 
 /** Reads [OwnTurnSeen] from the [items] of a thread. [command] is the command that the own turn was asked to run. */
 internal fun ownTurnSeen(items: List<j3.threads.TranscriptItem>, command: String): OwnTurnSeen {
@@ -71,12 +76,12 @@ internal fun ownTurnSeen(items: List<j3.threads.TranscriptItem>, command: String
   val notices = items.withIndex().filter { it.value is j3.threads.TranscriptItem.CommandEnded }
   val said = own.filterIsInstance<j3.threads.TranscriptItem.AgentMessage>().joinToString("") { it.text }.trim()
   return OwnTurnSeen(
-    notice = (notices.lastOrNull()?.value as? j3.threads.TranscriptItem.CommandEnded)?.state?.takeIf { word -> word.length <= 12 && word.all { it.isLetter() } },
+    notice = (notices.lastOrNull()?.value as? j3.threads.TranscriptItem.CommandEnded)?.state?.let { word -> j3.threads.BackgroundState.entries.firstOrNull { it.word == word }?.word ?: "other" },
     noticeFirst = first >= 0 && notices.any { it.index < first },
     continued = j3.ui.chat.chatBlocks(items, turnRunning = false).any { it is j3.ui.chat.ChatBlock.Activity && it.continued && it.steps.any(::ofOwn) },
     // The command that the call kept counts. The title counts only for a call that kept none.
     command = own.any { it is j3.threads.TranscriptItem.ToolCall && (it.command ?: it.title).trim() == command },
-    answer = if (said.isEmpty()) "none" else if (said.length <= 12 && said.all { it in 'a'..'z' || it in 'A'..'Z' }) said else "other",
+    answer = if (said.isEmpty()) "none" else if (said == OWN_TURN_ANSWER) OWN_TURN_ANSWER else "other",
     card = own.any { it is j3.threads.TranscriptItem.Permission && !it.automatic },
   )
 }
