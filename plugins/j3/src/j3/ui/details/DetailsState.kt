@@ -8,6 +8,8 @@ import j3.permissions.label
 import j3.setup.SetupGroup
 import j3.setup.SetupGroupView
 import j3.setup.SetupRow
+import j3.threads.BackgroundKind
+import j3.threads.BackgroundState
 import j3.threads.CallEnd
 import j3.threads.DocState
 import j3.threads.J3Thread
@@ -15,6 +17,8 @@ import j3.threads.SUBAGENT_TOOLS
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
 import j3.threads.TurnOutcome
+import j3.threads.backgroundKind
+import j3.threads.backgroundState
 import j3.threads.callEnd
 import j3.threads.checkOf
 import j3.threads.pluginOf
@@ -442,12 +446,17 @@ fun evidenceShown(rows: List<j3.actions.EvidenceRow>): List<j3.actions.EvidenceR
  * first, then the newest. A row that ended in an earlier turn says its turn; one that ended in the last turn says
  * nothing of its state, which is no news. [live] is whether a turn of the thread runs: a call left open by a turn that is over
  * does not run.
+ *
+ * The call of a subagent that runs in the background is over when the subagent starts. The [TranscriptItem.Background]
+ * of the call says what the subagent does. One that runs is a running row in each turn, and also with no turn.
  */
 fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<AgentRow> {
   val answered = HashMap<String, TranscriptItem.Permission>()
   val asking = HashSet<String>()
   val calls = HashMap<String, TranscriptItem.ToolCall>()
   val parents = HashSet<String>()
+  // The background subagents by the call that started each. A call has one item: a later state takes its place.
+  val behind = HashMap<String, TranscriptItem.Background>()
   for (item in items) {
     when (item) {
       is TranscriptItem.Permission -> if (item.resolved) answered[item.toolCallKey] = item else asking += item.toolCallKey
@@ -455,6 +464,7 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
         calls[item.key] = item
         item.parent?.let { parents += it }
       }
+      is TranscriptItem.Background -> if (backgroundKind(item.kind) == BackgroundKind.SUBAGENT) behind[item.toolKey] = item
       else -> {}
     }
   }
@@ -464,6 +474,7 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
     var at: String? = key
     while (at != null && waiting.add(at)) at = calls[at]?.parent
   }
+  fun elapsed(since: Long): String = shortElapsed(((nowMs - since) / 1000).coerceAtLeast(0))
   val turns = j3.ui.chat.turnOf(items)
   val rows = ArrayList<Pair<Int, AgentRow>>()
   var turn = 0
@@ -484,10 +495,13 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
     val end = callEnd(item, answered[item.key])
     // The receipt of a subagent that runs in the background is a note for the agent: it is no result.
     val result = item.output?.takeIf { end == CallEnd.DONE && item.answered == true && it.isNotBlank() && !j3.threads.isLaunchReceipt(it) }
+    val work = behind[item.key]
+    val workState = work?.let { backgroundState(it.state) }
     val (fact, tone, order) = when {
       item.key in waiting && live -> Triple("needs you", Tone.ASK, 0)
-      end == CallEnd.OPEN && live && turn == turns ->
-        Triple(item.startedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }.orEmpty(), Tone.RUNNING, 0)
+      workState == BackgroundState.RUNNING -> Triple(elapsed(work.startedAt), Tone.RUNNING, 0)
+      workState == BackgroundState.FAILED -> Triple("failed", Tone.FAILED, 1)
+      end == CallEnd.OPEN && live && turn == turns -> Triple(item.startedAt?.let { elapsed(it) }.orEmpty(), Tone.RUNNING, 0)
       end == CallEnd.OPEN || end == CallEnd.INTERRUPTED -> Triple("interrupted", Tone.QUIET, 1)
       end == CallEnd.FAILED -> Triple("failed", Tone.FAILED, 1)
       end == CallEnd.REJECTED -> Triple("rejected", Tone.QUIET, 1)

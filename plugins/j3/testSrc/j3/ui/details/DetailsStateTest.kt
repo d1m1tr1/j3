@@ -396,6 +396,107 @@ class DetailsStateTest {
     assertEquals("## Findings\n\n1. one\n", rows.getValue("t1-b").copy)
   }
 
+  /** A call that started a subagent in the background: it is over, and its output is the receipt. */
+  private fun launched(key: String, kind: String?, title: String = "the paste handler") =
+    call(key, kind, ToolStatus.DONE, 0, 1_000, j3.threads.TRIAL_RECEIPT, false, title)
+
+  /** The item of the background work that [call] started, in [state]. */
+  private fun behind(call: TranscriptItem.ToolCall, state: j3.threads.BackgroundState, kind: j3.threads.BackgroundKind = j3.threads.BackgroundKind.SUBAGENT) =
+    j3.threads.backgroundItem(call, j3.threads.BackgroundStart("task-${call.key}", "", kind), "s-1", now = 1_000, callId = call.key).copy(state = state.word)
+
+  @Test
+  fun `P8 - a subagent that runs in the background runs in Now, also with no turn`() {
+    val agent = launched("t1-a", "Explore", "Read the docs")
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), agent, behind(agent, j3.threads.BackgroundState.RUNNING), call("t1-b", "Explore", ToolStatus.DONE, 0, 2_000, "ok", true))
+    for (live in listOf(false, true)) {
+      val rows = agentRows(items, 121_000, live)
+      assertEquals(listOf("t1-a", "t1-b"), rows.map { it.key })
+      // The time is from the start of the background work, not from the start of the call.
+      assertEquals(AgentRow("t1-a", "Read the docs", "", "2m", Tone.RUNNING, null), rows[0])
+    }
+    assertEquals("1 subagent running", now(thread(), items, 121_000)!!.summary)
+  }
+
+  @Test
+  fun `P8 - a background subagent of an earlier turn still runs`() {
+    val agent = launched("t1-a", null)
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"), agent, behind(agent, j3.threads.BackgroundState.RUNNING),
+      TranscriptItem.UserMessage("t2-u", "and then"), call("t2-a", null, ToolStatus.DONE, 0, 2_000, "ok", true),
+    )
+    for (live in listOf(false, true)) {
+      assertEquals(listOf(Triple("t1-a", "2m", Tone.RUNNING), Triple("t2-a", "", Tone.QUIET)), agentRows(items, 121_000, live).map { Triple(it.key, it.fact, it.tone) })
+    }
+  }
+
+  @Test
+  fun `P8 - a check that runs in the background says its task and has nothing to copy`() {
+    val check = launched("t1-a", "codex:codex-rescue", "Codex review of 1cd3e8c7af")
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), check, behind(check, j3.threads.BackgroundState.RUNNING))
+    assertEquals(AgentRow("t1-a", "Codex check", "Codex review of 1cd3e8c7af", "11s", Tone.RUNNING, null, check = true), agentRows(items, 12_000, live = false).single())
+    assertEquals("1 check running", now(thread(), items, 12_000)!!.summary)
+  }
+
+  @Test
+  fun `P8 - a background subagent that waits for the user says so first`() {
+    val agent = launched("t1-a", "Explore")
+    val step = call("t1-s", null, ToolStatus.RUNNING, 2_000).copy(toolName = "Bash", parent = "t1-a")
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), agent, behind(agent, j3.threads.BackgroundState.RUNNING), step, TranscriptItem.Permission("t1-p", "t1-s", "May it?", choices))
+    assertEquals("needs you" to Tone.ASK, agentRows(items, 12_000, live = true).single().let { it.fact to it.tone })
+    assertEquals("11s" to Tone.RUNNING, agentRows(items, 12_000, live = false).single().let { it.fact to it.tone })
+  }
+
+  @Test
+  fun `P8 - a background subagent that failed says so among the ended`() {
+    val check = launched("t1-a", "codex:codex-rescue")
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"), check, behind(check, j3.threads.BackgroundState.FAILED),
+      TranscriptItem.UserMessage("t2-u", "and then"), call("t2-a", null, ToolStatus.RUNNING, 0),
+    )
+    val rows = agentRows(items, 12_000, live = true)
+    assertEquals(listOf("t2-a", "t1-a"), rows.map { it.key })
+    assertEquals(AgentRow("t1-a", "Codex check", "", "failed", Tone.FAILED, null, check = true), rows[1])
+  }
+
+  /** The row of a call with a receipt, when the work behind it is [item]. */
+  private fun endedBehind(call: TranscriptItem.ToolCall, item: TranscriptItem.Background?): AgentRow =
+    agentRows(listOf(TranscriptItem.UserMessage("t1-u", "go"), call) + listOfNotNull(item) + TranscriptItem.UserMessage("t2-u", "and then"), 12_000, live = true).single()
+
+  @Test
+  fun `P8 - a background subagent that finished or was stopped is an ended row`() {
+    val check = launched("t1-a", "codex:codex-rescue")
+    val ended = AgentRow("t1-a", "Codex check", "", "turn 1", Tone.QUIET, null, check = true)
+    assertEquals(ended, endedBehind(check, behind(check, j3.threads.BackgroundState.FINISHED)))
+    assertEquals(ended, endedBehind(check, behind(check, j3.threads.BackgroundState.STOPPED)))
+  }
+
+  @Test
+  fun `P8 - a background subagent whose session is gone does not run`() {
+    val check = launched("t1-a", "codex:codex-rescue")
+    val ended = AgentRow("t1-a", "Codex check", "", "turn 1", Tone.QUIET, null, check = true)
+    assertEquals(ended, endedBehind(check, behind(check, j3.threads.BackgroundState.GONE)))
+    // A state that this build does not know is read as gone.
+    assertEquals(ended, endedBehind(check, behind(check, j3.threads.BackgroundState.RUNNING).copy(state = "paused")))
+  }
+
+  @Test
+  fun `P8 - a background command behind the same call changes nothing`() {
+    val agent = launched("t1-a", "Explore")
+    for (state in j3.threads.BackgroundState.entries) {
+      assertEquals(endedBehind(agent, null), endedBehind(agent, behind(agent, state, j3.threads.BackgroundKind.COMMAND)))
+    }
+  }
+
+  @Test
+  fun `P8 - the three ended rows of Now do not count a background subagent that runs`() {
+    val agent = launched("t1-a", "Explore", "runs behind")
+    val ended = (1..5).map { call("t1-e$it", "Explore", ToolStatus.DONE, 0, 1_000, title = "ended $it") }
+    val shown = now(thread(), listOf(TranscriptItem.UserMessage("t1-u", "go"), agent, behind(agent, j3.threads.BackgroundState.RUNNING)) + ended, 12_000)!!
+    assertEquals(listOf("runs behind", "ended 5", "ended 4", "ended 3"), shown.rows.map { it.title })
+    assertEquals(2, shown.more)
+    assertEquals("1 subagent running", shown.summary)
+  }
+
   @Test
   fun `a subagent that waits for the user says so, and odd names are shown clipped`() {
     val items = listOf(
