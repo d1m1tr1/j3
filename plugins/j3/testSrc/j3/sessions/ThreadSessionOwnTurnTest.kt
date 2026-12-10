@@ -1454,4 +1454,63 @@ class ThreadSessionOwnTurnTest {
     }
   }
 
+
+  @Test
+  fun `the record is not looked for when the agent is not Claude, and the own turn ends by the end of the agent`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, agentId = "scripted", config = config)
+      f.session.recordPollMs = 20
+      f.session.send("go")
+      val start = System.currentTimeMillis()
+      val own = f.agent().wake(startedAt = start)
+      own.send(AgentEvent.MessageChunk("at work"))
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      add(record, summary(start + 50))
+      delay(250)
+      assertNull(f.session.followerJob())
+      assertNull(own.endedBy)
+      assertEquals(ThreadState.WORKING, f.thread().state)
+      own.finish(by = "quiet")
+      f.awaitIdle()
+      assertEquals("quiet", own.endedBy)
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+  @Test
+  fun `after a restart of j3 a new session leaves the rows of an own turn as they are, and its first turn is turn 2`() = withTempHome {
+    agentTest { background ->
+      // j3 closed while the thread worked in an own turn. j3 stops the agents when it closes.
+      val first = ThreadStore()
+      val id = first.create("/tmp", "scripted", null, "New thread").id
+      val call = TranscriptItem.ToolCall("t1-o1-tool-x", "Terminal", "execute", ToolStatus.RUNNING, command = WAKE_COMMAND)
+      val words = TranscriptItem.AgentMessage("t1-o1-m1", "ended")
+      for (item in listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.AgentMessage("t1-m1", "started"), call, words)) first.append(id, item)
+      first.flush(id)
+      first.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 5, outcome = null) }
+      val store = ThreadStore()
+      assertEquals(ThreadState.IDLE, store.get(id)!!.state)
+      assertEquals(TurnOutcome.FAILED, store.get(id)!!.outcome)
+      val made = CopyOnWriteArrayList<WakingAgent>()
+      val session = ThreadSession(id, store, AgentDefinition("scripted", "Scripted") { WakingAgent().also { made += it } }, background, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+      session.swept.join()
+      delay(100)
+      // No worker starts by itself, and nothing is written.
+      assertFalse(session.busy)
+      assertEquals(ThreadState.IDLE, store.get(id)!!.state)
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-tool-x", "t1-o1-m1"), store.transcript(id).map { it.key })
+      session.send("again")
+      // `t2-n1` says that the agent started anew, as after each restart.
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-tool-x", "t1-o1-m1", "t2-u", "t2-n1", "t2-m1"), store.transcript(id).map { it.key })
+      assertEquals(call, store.transcript(id)[2])
+      assertEquals(words, store.transcript(id)[3])
+      assertEquals(2, turnOf(store.transcript(id)))
+      assertEquals(TurnOutcome.DONE, store.get(id)!!.outcome)
+      // An own turn of the new session is a part of turn 2.
+      val own = made.single().wake()
+      own.send(AgentEvent.MessageChunk("woke"))
+      own.finish()
+      withTimeout(10_000) { while ("t2-o1-m1" !in store.transcript(id).map { it.key } || session.busy) delay(5) }
+    }
+  }
 }

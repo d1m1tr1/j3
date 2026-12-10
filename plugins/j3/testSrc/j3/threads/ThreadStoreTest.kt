@@ -668,6 +668,26 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a thread found working in an own turn of the agent was interrupted, and the rows of that turn load as they are`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "New thread").id
+    val call = TranscriptItem.ToolCall("t1-o1-tool-x", "Terminal", "execute", j3.agents.ToolStatus.RUNNING, command = "echo woke > woke.txt")
+    val words = TranscriptItem.AgentMessage("t1-o1-m1", "ended")
+    for (item in listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.AgentMessage("t1-m1", "started"), call, words)) store.append(id, item)
+    store.flush(id)
+    store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 5, outcome = null) }
+    val second = ThreadStore()
+    val loaded = second.get(id)!!
+    assertEquals(ThreadState.IDLE, loaded.state)
+    assertNull(loaded.turnStartedAt)
+    assertEquals(TurnOutcome.FAILED, loaded.outcome)
+    assertEquals("j3 was closed while this turn was running.", loaded.problem)
+    assertEquals(listOf("t1-u", "t1-m1", "t1-o1-tool-x", "t1-o1-m1"), second.transcript(id).map { it.key })
+    assertEquals(call, second.transcript(id)[2])
+    assertEquals(words, second.transcript(id)[3])
+  }
+
+  @Test
   fun `an update that cannot be saved still shows in the running app`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/x", "replay", null, "New thread").id
