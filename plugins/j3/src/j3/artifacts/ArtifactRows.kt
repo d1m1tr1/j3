@@ -41,7 +41,8 @@ data class ArtifactFacts(
 
 /**
  * One row: its [mark] (`Notes`, `Plan`, `Doc`, `Test`, `Check`), [title], the dim [detail] under it and the [tail]
- * at its right (`turn 2 · approved`); the thread it is of (named on the row where the window shows more than one);
+ * at its right (`turn 2 · approved`); the [fact] at its right edge (`no findings`, `1m 12s`); for a check its [findings]
+ * and [check]; the thread it is of (named on the row where the window shows more than one);
  * the file's [path] where it is a file; [dim] for a file that was removed.
  */
 data class ArtifactRow(
@@ -49,6 +50,12 @@ data class ArtifactRow(
   val folder: String? = null,
   /** The address of a page; null for any other row. */
   val link: String? = null,
+  /** The one word at the right edge: what a check found, how long a test took, what the notes hold. */
+  val fact: String = "",
+  /** What a check found; null when it was not counted, or when the row is no check. */
+  val findings: Int? = null,
+  /** Whether the row is a check. */
+  val check: Boolean = false,
 )
 
 /** A filter chip: `All 9`, `Documents 3`. [kind] null is all. */
@@ -71,6 +78,9 @@ private fun took(seconds: Long?): String? {
   return if (s < 60) "${s}s" else if (s < 3_600) "${s / 60}m ${s % 60}s" else "${s / 3_600}h ${s % 3_600 / 60}m"
 }
 
+/** The tail of a file row: the name of the folder the file is in, then [more] (`removed`). */
+private fun tailOf(path: String, more: String?): String = listOfNotNull(path.substringBeforeLast('/', "").substringAfterLast('/').ifEmpty { null }, more).joinToString(" · ")
+
 private fun plural(count: Int, one: String): String = "${grouped(count)} $one${if (count == 1) "" else "s"}"
 
 /**
@@ -85,21 +95,21 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     // The thread's id and a file's path are kept as they are: actions go by them. What is shown is on one line.
     val id = thread.threadId
     val name = line(thread.threadTitle, 120)
-    fun add(key: String, kind: ArtifactKind, mark: String, title: String, detail: String, tail: String, turn: Int, path: String?, dim: Boolean, link: String? = null) {
-      if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim, thread.folder, link)
+    fun add(key: String, kind: ArtifactKind, mark: String, title: String, detail: String, tail: String, turn: Int, path: String?, dim: Boolean, link: String? = null, fact: String = "", findings: Int? = null, check: Boolean = false) {
+      if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim, thread.folder, link, fact, findings, check)
     }
     thread.notes?.takeIf { it.decisions > 0 || it.open > 0 }?.let {
-      add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open", turn(it.turn), it.turn, null, false)
+      add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "", turn(it.turn), it.turn, null, false, fact = "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open")
     }
     fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
       val path = line(file.path)
-      // A document with no title of its own goes by its path, once (board `ArtifactsMore`); one with a title by it, its path under it.
-      if (kind == ArtifactKind.DOCUMENT && (file.title.isBlank() || file.title.trim() == file.path.trim())) {
-        add("$key:${file.path}", kind, mark, if (file.removed) "$path · removed" else path, "", turn(file.turn), file.turn, file.path, file.removed)
+      val removed = if (file.removed) "removed" else null
+      // A file with a title goes by it, with no tail; one with none goes by its file name, its folder as the tail.
+      if (file.title.isBlank() || file.title.trim() == file.path.trim()) {
+        add("$key:${file.path}", kind, mark, path.substringAfterLast('/'), tailOf(path, removed), turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
         return
       }
-      val title = line(file.title).ifEmpty { path.substringAfterLast('/') }
-      add("$key:${file.path}", kind, mark, title, if (file.removed) "$path · removed" else path, turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
+      add("$key:${file.path}", kind, mark, line(file.title), removed ?: "", turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
     }
     // A file written in several turns is one row, with its latest turn, where it first stood.
     fun once(files: List<FileFacts>): Collection<FileFacts> {
@@ -120,29 +130,30 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     // A picture goes by its path; one that is gone says so, dim.
     for (picture in once(thread.pictures)) {
       val path = line(picture.path)
-      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", if (picture.removed) "$path · removed" else path, "", turn(picture.turn), picture.turn, picture.path, picture.removed)
+      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", path.substringAfterLast('/'), tailOf(path, "removed".takeIf { picture.removed }), turn(picture.turn), picture.turn, picture.path, picture.removed)
     }
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
       val words = test.words?.let { line(it, 120) }?.takeIf { it.isNotEmpty() } ?: "${grouped(test.passing)} passing · ${grouped(test.failing)} failing"
-      add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, line(test.mark, 12).ifEmpty { "Test" }, words, line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false)
+      add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, line(test.mark, 12).ifEmpty { "Test" }, words, line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false, fact = took(test.seconds) ?: "")
     }
     for ((k, check) in thread.checks.take(PER_THREAD).withIndex()) {
-      val by = line(check.by, 60).let { if (it.isEmpty()) "Checked" else "Checked by $it" }
-      add("check:${maxOf(check.turn, 0)}:$k", ArtifactKind.RESULT, "Check", when (val count = check.findings) {
-        // Not counted is not none: the row says who checked, and nothing of how much was found.
-        null -> by
-        else -> by + " · " + if (count > 0) plural(count, "finding") else "no findings"
-      }, "", turn(check.turn), check.turn, null, false)
+      val by = line(check.by, 60).let { if (it.isEmpty()) "Check" else "$it check" }
+      // Not counted is not none: the row says who checked, and nothing of how much was found.
+      val fact = when (val count = check.findings) {
+        null -> ""
+        else -> if (count > 0) plural(count, "finding") else "no findings"
+      }
+      add("check:${maxOf(check.turn, 0)}:$k", ArtifactKind.RESULT, "Check", by, "", turn(check.turn), check.turn, null, false, fact = fact, findings = check.findings, check = true)
     }
   }
   return out
 }
 
-/** The chips over the rows (board `ArtifactsMore`): `All 9`, then every kind with its count, also `Notes 0`. */
+/** The chips over the rows: `All 9`, then every kind that has a row, with its count. A kind with no row has no chip. */
 fun artifactChips(rows: List<ArtifactRow>): List<ArtifactChip> {
   val counts = IntArray(ArtifactKind.entries.size)
   for (row in rows) counts[row.kind.ordinal]++
-  return listOf(ArtifactChip(null, "All", rows.size)) + ArtifactKind.entries.map { ArtifactChip(it, it.chip, counts[it.ordinal]) }
+  return listOf(ArtifactChip(null, "All", rows.size)) + ArtifactKind.entries.filter { counts[it.ordinal] > 0 }.map { ArtifactChip(it, it.chip, counts[it.ordinal]) }
 }
 
 /** The [chips] as the tabs over the rows: each word with its count beside it. */

@@ -102,7 +102,7 @@ class ArtifactFactsTest {
     val rows = artifactsOf(listOf(facts()))
     assertEquals("The document “Paste images: design” is at docs/specs/paste.md in the thread's folder.", artifactPiece(rows.first { it.mark == "Doc" }))
     assertEquals("Test of “Fix paste”, turn 4: 2,639 passing · 0 failing (./bazel.cmd test //x)", artifactPiece(rows.first { it.mark == "Test" }))
-    assertEquals("Check of “Fix paste”, turn 5: Checked by Codex · 2 findings", artifactPiece(rows.first { it.mark == "Check" }))
+    assertEquals("Check of “Fix paste”, turn 5: Codex check · 2 findings", artifactPiece(rows.first { it.mark == "Check" }))
     assertEquals("Notes of “Fix paste”: 4 decisions · 2 open", artifactPiece(rows.first { it.mark == "Notes" }))
   }
 
@@ -147,9 +147,9 @@ class ArtifactFactsTest {
     val uncounted = items.map { if (it.key == "t5-a") check("t5-a", "Critical: one thing is wrong.") else it }
     val facts = artifactFacts("t1", "Fix paste", uncounted, scripts, null, null, { false }, nowMs = 0)
     assertEquals(listOf(CheckFacts("Codex", null, 5)), facts.checks)
-    assertEquals(listOf("Checked by Codex"), artifactsOf(listOf(facts)).filter { it.mark == "Check" }.map { it.title })
+    assertEquals(listOf("Codex check" to ""), artifactsOf(listOf(facts)).filter { it.mark == "Check" }.map { it.title to it.fact })
     // Counted, and none: said.
-    assertEquals(listOf("Checked by Codex · no findings"), artifactsOf(listOf(facts.copy(checks = listOf(CheckFacts("Codex", 0, 5))))).filter { it.mark == "Check" }.map { it.title })
+    assertEquals(listOf("Codex check" to "no findings"), artifactsOf(listOf(facts.copy(checks = listOf(CheckFacts("Codex", 0, 5))))).filter { it.mark == "Check" }.map { it.title to it.fact })
   }
 
   @Test

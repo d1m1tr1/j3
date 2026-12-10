@@ -164,7 +164,7 @@ fun picturesOf(items: List<TranscriptItem>, folder: String): List<FileFacts> {
  */
 fun artifactRows(rows: List<ArtifactRow>, filter: ArtifactKind?, query: String, pinned: List<String>): List<ArtifactRow> {
   val words = query.trim()
-  val kept = rows.filter { (filter == null || it.kind == filter) && (words.isEmpty() || it.title.contains(words, ignoreCase = true)) }
+  val kept = rows.filter { (filter == null || it.kind == filter) && (words.isEmpty() || (it.title.contains(words, ignoreCase = true) || it.path?.contains(words, ignoreCase = true) == true)) }
   val byId = kept.associateBy { it.id }
   val first = pinned.distinct().mapNotNull { byId[it] }
   val firstIds = first.mapTo(HashSet()) { it.id }

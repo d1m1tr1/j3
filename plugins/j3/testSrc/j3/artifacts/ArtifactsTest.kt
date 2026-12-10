@@ -46,14 +46,22 @@ class ArtifactsTest {
     )))
     val pins = listOf("t1:doc:docs/paste-flow.md", "t1:page:https://claude.ai/artifact/r1")
     assertEquals(
-      listOf("Paste flow", "Release checklist", "Paste flow diagram", "screens/paste-after.png", "screens/paste-before.png"),
+      listOf("Paste flow", "Release checklist", "Paste flow diagram", "paste-after.png", "paste-before.png"),
       artifactRows(rows, null, "", pins).map { it.title },
     )
     assertEquals(listOf("Release checklist", "Paste flow diagram"), artifactRows(rows, ArtifactKind.PAGE, "", pins).map { it.title })
-    assertEquals(listOf("Paste flow diagram", "screens/paste-after.png", "screens/paste-before.png", "Paste flow"), artifactRows(rows, null, "PASTE", emptyList()).map { it.title })
+    assertEquals(listOf("Paste flow diagram", "paste-after.png", "paste-before.png", "Paste flow"), artifactRows(rows, null, "PASTE", emptyList()).map { it.title })
     assertEquals(listOf("Paste flow diagram"), artifactRows(rows, null, "diagram", emptyList()).map { it.title })
     // A pin of a row that is not there any more pins nothing.
     assertEquals(5, artifactRows(rows, null, "", listOf("gone:page:x")).size)
+  }
+
+  @Test
+  fun `P1 - the filter finds a row by its name and by its path`() {
+    val rows = artifactsOf(listOf(ArtifactFacts("t1", "T", documents = listOf(FileFacts("docs/superpowers/specs/design.md", "Message design", 1)))))
+    assertEquals(listOf("Message design"), artifactRows(rows, null, "superpowers", emptyList()).map { it.title })
+    assertEquals(listOf("Message design"), artifactRows(rows, null, "MESSAGE", emptyList()).map { it.title })
+    assertEquals(emptyList<String>(), artifactRows(rows, null, "nothing", emptyList()).map { it.title })
   }
 
   @Test
@@ -65,9 +73,9 @@ class ArtifactsTest {
     assertEquals("https://claude.ai/artifact/r1", page.link)
     assertEquals("claude.ai/artifact/x", rows.first { it.link == "https://claude.ai/artifact/x" }.title, "a link with no words goes by its address")
     val picture = rows.first { it.kind == ArtifactKind.PICTURE && !it.dim }
-    assertEquals(Triple("screens/a.png", "", "screens/a.png"), Triple(picture.title, picture.detail, picture.path))
-    assertEquals("screens/gone.png · removed", rows.first { it.dim }.title)
-    assertEquals(listOf("All", "Pages", "Documents", "Pictures", "Plans", "Results", "Notes"), artifactChips(rows).map { it.label })
+    assertEquals(Triple("a.png", "screens", "screens/a.png"), Triple(picture.title, picture.detail, picture.path))
+    assertEquals("gone.png" to "screens · removed", rows.first { it.dim }.let { it.title to it.detail })
+    assertEquals(listOf("All", "Pages", "Pictures"), artifactChips(rows).map { it.label })
     assertEquals(listOf("Open", "Open the thread", "Pin", "Copy link"), artifactActions(page, pinned = false))
     assertEquals(listOf("Open", "Open the thread", "Unpin", "Copy link"), artifactActions(page, pinned = true))
     assertEquals(listOf("Open the thread", "Pin", "Copy Path"), artifactActions(rows.first { it.dim }, pinned = false), "what is gone is not opened")
@@ -131,7 +139,7 @@ class ArtifactsTest {
   @Test
   fun `a document with no title goes by its path once, as the board draws it, a removed one says so in its title, and a titled one keeps its title`() {
     val rows = artifactsOf(listOf(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/paste-flow.md", "", 3), FileFacts("docs/old-notes.md", "docs/old-notes.md", 2, removed = true), FileFacts("docs/a.md", "A heading", 1)))))
-    assertEquals(listOf("docs/paste-flow.md|", "docs/old-notes.md · removed|", "A heading|docs/a.md"), rows.map { "${it.title}|${it.detail}" })
+    assertEquals(listOf("paste-flow.md|docs", "old-notes.md|docs · removed", "A heading|"), rows.map { "${it.title}|${it.detail}" })
   }
 
   @Test

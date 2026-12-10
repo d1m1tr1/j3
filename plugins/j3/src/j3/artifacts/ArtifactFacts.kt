@@ -86,8 +86,8 @@ fun artifactPiece(row: ArtifactRow): String {
   val thread = lineOf(row.threadTitle.take(480), 120).ifEmpty { "thread" }
   val turn = if (row.turn > 0) ", turn ${row.turn}" else ""
   return when (row.kind) {
-    ArtifactKind.NOTES -> "Notes of “$thread”: ${row.detail}"
-    else -> "${row.mark} of “$thread”$turn: ${row.title}" + if (row.detail.isEmpty()) "" else " (${row.detail})"
+    ArtifactKind.NOTES -> "Notes of “$thread”: ${row.fact}"
+    else -> "${row.mark} of “$thread”$turn: ${row.title}" + (if (row.check && row.fact.isNotEmpty()) " · ${row.fact}" else "") + if (row.detail.isEmpty()) "" else " (${row.detail})"
   }
 }
 

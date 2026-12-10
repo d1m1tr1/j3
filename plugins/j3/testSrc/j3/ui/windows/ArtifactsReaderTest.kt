@@ -34,7 +34,7 @@ class ArtifactsReaderTest {
 
     val rows = reader.rows(ArtifactPlace.Thread(a, project.toString()))!!
     assertEquals(
-      listOf("Notes|Notes of this thread|2 decisions · 1 open|false", "Doc|Paste images: design|docs/design.md|false", "Doc|Gone|docs/gone.md · removed|true"),
+      listOf("Notes|Notes of this thread||false", "Doc|Paste images: design||false", "Doc|Gone|removed|true"),
       rows.map { "${it.mark}|${it.title}|${it.detail}|${it.dim}" },
     )
     assertEquals(setOf<String?>(project.toString()), rows.map { it.folder }.toSet())
@@ -105,7 +105,7 @@ class ArtifactsReaderTest {
     val pages = read.rows.filter { it.kind == j3.artifacts.ArtifactKind.PAGE }
     assertEquals(50, pages.size)
     assertEquals("Release checklist", pages.first().title)
-    assertEquals(listOf("screens/before.png|false", "screens/gone.png · removed|true"), read.rows.filter { it.kind == j3.artifacts.ArtifactKind.PICTURE }.map { "${it.title}|${it.dim}" })
+    assertEquals(listOf("before.png|false", "gone.png|true"), read.rows.filter { it.kind == j3.artifacts.ArtifactKind.PICTURE }.map { "${it.title}|${it.dim}" })
     assertEquals(listOf(a to "and 11 more links in «Fix paste»"), read.more)
     // Another host asked: read again at once, not kept from before.
     hosts = listOf("other.example")

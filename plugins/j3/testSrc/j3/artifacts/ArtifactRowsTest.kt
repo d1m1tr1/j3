@@ -19,39 +19,40 @@ class ArtifactRowsTest {
     val rows = artifactsOf(listOf(thread))
     assertEquals(
       listOf(
-        ArtifactRow("t1:notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "4 decisions · 2 open", "turn 6", "t1", "Fix paste", 6, null, false),
-        ArtifactRow("t1:plan:docs/plans/2026-11-29-paste.md", ArtifactKind.PLAN, "Plan", "Paste images from the clipboard: plan", "docs/plans/2026-11-29-paste.md", "turn 2 · approved", "t1", "Fix paste", 2, "docs/plans/2026-11-29-paste.md", false),
-        ArtifactRow("t1:doc:docs/specs/2026-11-29-paste.md", ArtifactKind.DOCUMENT, "Doc", "Paste images: design", "docs/specs/2026-11-29-paste.md", "turn 1", "t1", "Fix paste", 1, "docs/specs/2026-11-29-paste.md", false),
-        ArtifactRow("t1:test:4:0", ArtifactKind.RESULT, "Test", "2,639 passing · 0 failing", "./bazel.cmd test //plugins/j3:j3-tests_test", "turn 4 · 9m 41s", "t1", "Fix paste", 4, null, false),
-        ArtifactRow("t1:check:5:0", ArtifactKind.RESULT, "Check", "Checked by Codex · 2 findings", "", "turn 5", "t1", "Fix paste", 5, null, false),
+        ArtifactRow("t1:notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "", "turn 6", "t1", "Fix paste", 6, null, false, fact = "4 decisions · 2 open"),
+        ArtifactRow("t1:plan:docs/plans/2026-11-29-paste.md", ArtifactKind.PLAN, "Plan", "Paste images from the clipboard: plan", "", "turn 2 · approved", "t1", "Fix paste", 2, "docs/plans/2026-11-29-paste.md", false),
+        ArtifactRow("t1:doc:docs/specs/2026-11-29-paste.md", ArtifactKind.DOCUMENT, "Doc", "Paste images: design", "", "turn 1", "t1", "Fix paste", 1, "docs/specs/2026-11-29-paste.md", false),
+        ArtifactRow("t1:test:4:0", ArtifactKind.RESULT, "Test", "2,639 passing · 0 failing", "./bazel.cmd test //plugins/j3:j3-tests_test", "turn 4 · 9m 41s", "t1", "Fix paste", 4, null, false, fact = "9m 41s"),
+        ArtifactRow("t1:check:5:0", ArtifactKind.RESULT, "Check", "Codex check", "", "turn 5", "t1", "Fix paste", 5, null, false, fact = "2 findings", findings = 2, check = true),
       ),
       rows,
     )
-    // Board `ArtifactsMore`: every tab, also one with no row.
-    assertEquals(listOf("All 5", "Pages 0", "Documents 1", "Pictures 0", "Plans 1", "Results 2", "Notes 1"), artifactChips(rows).map { "${it.label} ${it.count}" })
+    // A kind with no row has no tab.
+    assertEquals(listOf("All 5", "Documents 1", "Plans 1", "Results 2", "Notes 1"), artifactChips(rows).map { "${it.label} ${it.count}" })
     assertEquals(rows.filter { it.kind == ArtifactKind.RESULT }, shownArtifacts(rows, ArtifactKind.RESULT))
     assertEquals(rows, shownArtifacts(rows, null))
     assertEquals(listOf("Open", "Open Source", "Show in Thread", "Pin", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[1]))
     assertEquals(listOf("Open", "Show in Thread", "Unpin", "Send to thread…", "Ask another thread…"), artifactActions(rows[0], pinned = true))
     assertEquals("Nothing yet. Documents, plans, test and build results and checks of this thread appear here.", ARTIFACTS_EMPTY)
     assertEquals(emptyList<ArtifactRow>(), artifactsOf(emptyList()))
-    assertEquals(listOf("All 0", "Pages 0", "Documents 0", "Pictures 0", "Plans 0", "Results 0", "Notes 0"), artifactChips(emptyList()).map { "${it.label} ${it.count}" })
+    assertEquals(listOf("All 0"), artifactChips(emptyList()).map { "${it.label} ${it.count}" })
     // As tabs: the count beside its word.
-    assertEquals(listOf(j3.ui.TabWord("All", 5), j3.ui.TabWord("Pages", 0), j3.ui.TabWord("Documents", 1)), artifactTabs(artifactChips(rows)).take(3))
+    assertEquals(listOf(j3.ui.TabWord("All", 5), j3.ui.TabWord("Documents", 1), j3.ui.TabWord("Plans", 1)), artifactTabs(artifactChips(rows)).take(3))
   }
 
   @Test
   fun `a removed file stays as a dim row, and what a thread did not make gives no row`() {
     val rows = artifactsOf(listOf(ArtifactFacts("t2", "Other", documents = listOf(FileFacts("a.md", "A", 3, removed = true), FileFacts("b.md", "", 3)), plans = listOf(FileFacts("p.md", "P", 1, approved = false, removed = true)))))
-    // b.md has no title: it goes by its path, said once.
-    assertEquals(listOf("p.md · removed" to true, "a.md · removed" to true, "" to false), rows.map { it.detail to it.dim })
+    // b.md has no title: it goes by its file name.
+    assertEquals(listOf("removed" to true, "removed" to true, "" to false), rows.map { it.detail to it.dim })
     assertEquals(listOf("turn 1", "turn 3", "turn 3"), rows.map { it.tail })
     assertEquals("b.md", rows[2].title, "a document without a title goes by its file's name")
     assertEquals(listOf("Show in Thread", "Pin", "Send to thread…", "Ask another thread…", "Copy Path"), artifactActions(rows[0]), "what is gone is not opened")
     val counted = artifactsOf(listOf(ArtifactFacts("t3", "T", notes = NotesFacts(1, 0, 0), tests = listOf(TestFacts(1, 1, "t", 2, null), TestFacts(0, 3, "t", 2, 59)), checks = listOf(CheckFacts("Claude", 1, 2), CheckFacts("", 0, 2)))))
-    assertEquals(listOf("1 decision · 0 open", "", "", "", ""), counted.map { if (it.kind == ArtifactKind.NOTES) it.detail else "" })
-    assertEquals(listOf("Notes of this thread", "1 passing · 1 failing", "0 passing · 3 failing", "Checked by Claude · 1 finding", "Checked · no findings"), counted.map { it.title })
+    assertEquals(listOf("", "", "", "", ""), counted.map { if (it.kind == ArtifactKind.NOTES) it.detail else "" })
+    assertEquals(listOf("Notes of this thread", "1 passing · 1 failing", "0 passing · 3 failing", "Claude check", "Check"), counted.map { it.title })
     assertEquals(listOf("", "turn 2", "turn 2 · 59s", "turn 2", "turn 2"), counted.map { it.tail }, "a turn that is not known is not said")
+    assertEquals(listOf("1 decision · 0 open", "", "59s", "1 finding", "no findings"), counted.map { it.fact })
     assertEquals(4, counted.map { it.id }.distinct().size - 1, "every row has an id of its own")
     assertEquals(emptyList<ArtifactRow>(), artifactsOf(listOf(ArtifactFacts("t4", "Empty"), ArtifactFacts("t5", "Zero notes", notes = NotesFacts(0, 0, 3)))))
   }
@@ -80,7 +81,58 @@ class ArtifactRowsTest {
     assertEquals(listOf("t  1"), rows.map { it.threadId }.distinct())
     assertEquals(rows.size, rows.map { it.id }.distinct().size)
     assertEquals("R again" to "turn 2", rows[2].title to rows[2].tail, "the latest turn's")
-    assertEquals("a b.md", rows[0].detail, "what is shown is on one line")
-    assertTrue(rows[1].detail.length <= 300)
+    val bare = artifactsOf(listOf(ArtifactFacts("t", "T", documents = listOf(FileFacts("d/a  b.md", "", 1), FileFacts(long, "", 1))))).map { it.title }
+    assertEquals("a b.md", bare[0], "what is shown is on one line")
+    assertTrue(bare[1].length <= 300)
+  }
+
+  private fun one(vararg facts: ArtifactFacts) = artifactsOf(facts.toList())
+
+  @Test
+  fun `P1 - a picture is its file name, its folder is the tail`() {
+    val base = "docs/design/2026-12-10-message-pictures/Pictures.png"
+    val row = one(ArtifactFacts("t", "T", pictures = listOf(FileFacts(base, "", 1)))).single()
+    assertEquals(Triple("Pictures.png", "2026-12-10-message-pictures", ""), Triple(row.title, row.detail, row.fact))
+    assertEquals("t:picture:$base", row.id)
+    val gone = one(ArtifactFacts("t", "T", pictures = listOf(FileFacts(base, "", 1, removed = true)))).single()
+    assertEquals(Triple("Pictures.png", "2026-12-10-message-pictures · removed", true), Triple(gone.title, gone.detail, gone.dim))
+    assertEquals("", one(ArtifactFacts("t", "T", pictures = listOf(FileFacts("Pictures.png", "", 1)))).single().detail)
+  }
+
+  @Test
+  fun `P1 - a document with a title is its title with no tail, one without is its file name and folder`() {
+    val titled = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/a.md", "j3 Mermaid Implementation Plan", 1)))).single()
+    assertEquals("j3 Mermaid Implementation Plan" to "", titled.title to titled.detail)
+    val gone = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/a.md", "j3 Mermaid Implementation Plan", 1, removed = true)))).single()
+    assertEquals("removed", gone.detail)
+    val plain = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("docs/old-notes.md", "", 1)))).single()
+    assertEquals("old-notes.md" to "docs", plain.title to plain.detail)
+  }
+
+  @Test
+  fun `P1 - a check says who and what it found`() {
+    fun check(by: String, findings: Int?) = one(ArtifactFacts("t", "T", checks = listOf(CheckFacts(by, findings, 1)))).single()
+    val none = check("Codex", 0)
+    assertEquals(listOf("Codex check", "no findings", "true", "0"), listOf(none.title, none.fact, none.check.toString(), none.findings.toString()))
+    assertEquals("1 finding", check("Codex", 1).fact)
+    assertEquals("2 findings", check("Codex", 2).fact)
+    assertEquals("", check("Codex", null).fact)
+    assertEquals("Check", check("", 0).title)
+  }
+
+  @Test
+  fun `P1 - a test result has its time as the fact, notes their counts, a page its host as the tail`() {
+    val rows = one(ArtifactFacts("t", "T", notes = NotesFacts(1, 30, 2), tests = listOf(TestFacts(1, 0, "cmd", 1, 72)), pages = listOf(PageFacts("https://claude.ai/artifact/r1", "R", 1))))
+    assertEquals("1m 12s", rows.first { it.kind == ArtifactKind.RESULT }.fact)
+    val notes = rows.first { it.kind == ArtifactKind.NOTES }
+    assertEquals(Triple("Notes of this thread", "", "1 decision · 30 open"), Triple(notes.title, notes.detail, notes.fact))
+    assertEquals("claude.ai", rows.first { it.kind == ArtifactKind.PAGE }.detail)
+  }
+
+  @Test
+  fun `P1 - a kind with no row has no chip, All always has one`() {
+    val rows = one(ArtifactFacts("t", "T", documents = listOf(FileFacts("a.md", "A", 1)), tests = listOf(TestFacts(1, 0, "c", 1, null))))
+    assertEquals(listOf("All", "Documents", "Results"), artifactChips(rows).map { it.label })
+    assertEquals(listOf("All"), artifactChips(emptyList()).map { it.label })
   }
 }
