@@ -79,6 +79,11 @@ sealed interface AgentEvent {
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
   /** The agent's own report of context use, cost and limits. Not part of the transcript. */
   data class Usage(val usage: j3.usage.ThreadUsage) : AgentEvent
+  /**
+   * The agent took the report of the background task [taskId]: the task is over. Not part of the transcript. Only
+   * the id is kept of what the agent sent. The report itself is not read.
+   */
+  data class BackgroundReported(val taskId: String) : AgentEvent
   /** The commands the agent offers from now on, replacing any list sent before. Not part of the transcript. */
   data class CommandsAvailable(val commands: List<AgentCommand>) : AgentEvent
   data class TurnEnded(val reason: String) : AgentEvent

@@ -139,6 +139,20 @@ internal fun backgroundStart(rawOutput: JsonElement?, contentText: String?): j3.
   return j3.threads.parseBackgroundStart(if (raw != null) raw.content else contentText)
 }
 
+/**
+ * The id of the background subagent whose report the agent took, when [meta] of a usage update has the hand-back
+ * mark: an object under `_claude/origin` with the kind `peer`, `handback` the boolean `true`, and `from` a text of
+ * an id. The answer is `from`. No other field is read: the mark holds the report of the subagent, which is never
+ * kept and never logged.
+ */
+internal fun handBackOf(meta: JsonElement?): String? {
+  val origin = (meta as? JsonObject)?.get("_claude/origin") as? JsonObject ?: return null
+  if ((origin["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "peer") return null
+  val flag = origin["handback"] as? JsonPrimitive
+  if (flag == null || flag.isString || flag.content != "true") return null
+  return (origin["from"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { AGENT_ID.matches(it) }
+}
+
 /** The answer of Claude's tool under `_meta.claudeCode.toolResponse`, when it says that the tool started a subagent in the background. */
 private fun asyncResponse(meta: JsonElement?): JsonObject? {
   val response = ((meta as? JsonObject)?.get("claudeCode") as? JsonObject)?.get("toolResponse") as? JsonObject
@@ -1308,10 +1322,14 @@ class AcpAgentConnection(
     is SessionUpdate.AgentMessageChunk -> text(update.content)?.let { listOf(AgentEvent.MessageChunk(it)) } ?: emptyList()
     is SessionUpdate.UsageUpdate -> {
       val limits = j3.usage.limitsFromMeta(update._meta?.toString())
-      listOf(AgentEvent.Usage(j3.usage.ThreadUsage(
-        update.used, update.size, update.cost?.amount, update.cost?.currency, limits,
-        limitsAt = if (limits.isEmpty()) null else System.currentTimeMillis() / 1000,
-      )))
+      // The usage first, as before. Then the report of a background subagent, when the update has the mark of it.
+      listOfNotNull(
+        AgentEvent.Usage(j3.usage.ThreadUsage(
+          update.used, update.size, update.cost?.amount, update.cost?.currency, limits,
+          limitsAt = if (limits.isEmpty()) null else System.currentTimeMillis() / 1000,
+        )),
+        handBackOf(update._meta)?.let { AgentEvent.BackgroundReported(it) },
+      )
     }
     is SessionUpdate.AgentThoughtChunk -> text(update.content)?.let { listOf(AgentEvent.ThoughtChunk(it)) } ?: emptyList()
     is SessionUpdate.PlanUpdate -> listOf(AgentEvent.PlanUpdated(update.entries.map { PlanEntry(it.content, it.status == PlanEntryStatus.COMPLETED) }))

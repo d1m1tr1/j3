@@ -505,6 +505,58 @@ class ThreadSessionBackgroundTest {
     }
   }
 
+  @Test
+  fun `the report of a subagent that the agent took ends the subagent as finished, with one notice`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home, session = AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { text ->
+        if (text == "go") subagentEvents() + AgentEvent.MessageChunk("started") + AgentEvent.BackgroundReported(TRIAL_AGENT) + AgentEvent.TurnEnded("end_turn")
+        // The agent says it again in a later turn.
+        else listOf(AgentEvent.BackgroundReported(TRIAL_AGENT), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("go")
+      val item = f.background().single()
+      assertEquals("finished", item.state)
+      assertEquals(null, item.exit)
+      assertEquals(listOf(TranscriptItem.CommandEnded("bg-end-${item.toolKey}", "Wait and say ok", "finished", null, (item.endedAt!! - item.startedAt) / 1000, kind = "subagent")), f.notices())
+      f.awaitUnfollowed()
+      // The record tells the same end later, and the agent says it again: no second notice.
+      add(record, agentEnd("failed") + "\n")
+      delay(200)
+      f.session.send("more")
+      assertEquals("finished", f.background().single().state)
+      assertEquals(1, f.notices().size)
+    }
+  }
+
+  @Test
+  fun `the report after the end that the record told adds no notice, and a report for a command ends nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home, session = AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { text ->
+        if (text == "go") subagentEvents() + started
+        else listOf(AgentEvent.BackgroundReported(TRIAL_AGENT), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("go")
+      add(record, agentEnd("failed") + "\n")
+      f.awaitState("failed")
+      f.awaitUnfollowed()
+      f.session.send("more")
+      assertEquals("failed", f.background().single().state)
+      assertEquals(1, f.notices().size)
+      // The mark is for a subagent. A command with the same id in the mark stays as it is: the record tells its end.
+      val g = fixture(background) { trialEvents() + AgentEvent.BackgroundReported(TASK) + ended }
+      g.session.send("go")
+      assertEquals("running", g.background().single().state)
+      assertEquals(emptyList<TranscriptItem.CommandEnded>(), g.notices())
+      assertEquals(setOf(TASK), g.session.followedTasks)
+      // A report for a task that the session does not know does nothing.
+      val h = fixture(background) { listOf(AgentEvent.BackgroundReported("unknown"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn")) }
+      h.session.send("go")
+      assertEquals(listOf("UserMessage", "AgentMessage"), h.items().map { it::class.simpleName })
+    }
+  }
+
   private suspend fun Fixture.awaitFollowerOver() = withTimeout(10_000) { while (session.followerJob()?.isActive == true) delay(10) }
 
   @Test

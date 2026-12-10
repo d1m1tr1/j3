@@ -139,6 +139,31 @@ class AcpToolMetaTest {
   }
 
   @Test
+  fun `the hand-back mark names the subagent whose report the agent took`() {
+    // The meta of `subagent.jsonl` line 37, with a body of the test in place of the report.
+    val mark = json("""{"_claude/origin":{"kind":"peer","from":"$TRIAL_AGENT","senderTaskId":"$TRIAL_AGENT","name":"general-purpose","body":"x","handback":true,"handbackReportText":"x"},"_claude/model":"a-model"}""")
+    assertEquals(TRIAL_AGENT, handBackOf(mark))
+    assertEquals("x".repeat(64), handBackOf(json("""{"_claude/origin":{"kind":"peer","from":"${"x".repeat(64)}","handback":true}}""")))
+  }
+
+  @Test
+  fun `a mark of any other shape names no subagent`() {
+    for (origin in listOf(
+      // Lines 27 and 39 of the record: the end of a turn of the user, and of a turn after a notification.
+      """{"kind":"human"}""", """{"kind":"task-notification","producer":"session-task","runId":"r1"}""",
+      """{"kind":"peer","from":"a1","handback":"true"}""", """{"kind":"peer","from":"a1","handback":false}""", """{"kind":"peer","from":"a1"}""",
+      """{"kind":"peer","handback":true}""", """{"kind":"peer","from":7,"handback":true}""", """{"kind":"peer","from":"a b","handback":true}""",
+      """{"kind":"peer","from":"${"x".repeat(65)}","handback":true}""", """{"kind":"human","from":"a1","handback":true}""", """{"from":"a1","handback":true}""",
+      "\"peer\"", "[]", "null",
+    )) {
+      assertNull(handBackOf(json("""{"_claude/origin":$origin}""")), origin)
+    }
+    assertNull(handBackOf(null))
+    assertNull(handBackOf(json("{}")))
+    assertNull(handBackOf(json("[]")))
+  }
+
+  @Test
   fun `a raw output longer than 4000 characters is not read, and the content text is`() {
     val long = JsonPrimitive(TRIAL_OUTPUT + " ".repeat(4_000))
     assertNull(backgroundStart(long, null))

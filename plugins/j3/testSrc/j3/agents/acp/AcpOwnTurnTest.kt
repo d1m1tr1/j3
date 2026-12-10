@@ -250,6 +250,26 @@ class AcpOwnTurnTest {
   }
 
   @Test
+  fun `a usage update with the hand-back mark gives the usage, then the report of the task, then the end of the own turn`() = connected { c ->
+    c.notified(chunk("ended"))
+    val turn = taken(c)
+    // `subagent.jsonl` line 37, with a body of the test in place of the report.
+    c.notified(SessionUpdate.UsageUpdate(
+      36_871, 1_000_000, Cost(0.68, "USD"),
+      Json.parseToJsonElement("""{"_claude/origin":{"kind":"peer","from":"a2c56e17aeb4150b0","body":"x","handback":true},"_claude/model":"a-model"}"""),
+    ))
+    val events = withTimeout(10_000) { turn.events.toList() }
+    assertEquals(listOf("says ended", "usage 36871", "BackgroundReported", "TurnEnded"), events.map(::word))
+    assertEquals(AgentEvent.BackgroundReported("a2c56e17aeb4150b0"), events[2])
+    assertEquals("mark", turn.endedBy)
+    // A usage update with no such mark gives no report.
+    c.notified(chunk("more"))
+    val next = taken(c)
+    c.notified(SessionUpdate.UsageUpdate(36_900, 1_000_000, _meta = Json.parseToJsonElement("""{"_claude/origin":{"kind":"human"}}""")))
+    assertEquals(listOf("says more", "usage 36900", "TurnEnded"), withTimeout(10_000) { next.events.toList() }.map(::word))
+  }
+
+  @Test
   fun `two hundred chunks come out in order`() = connected { c ->
     for (i in 0 until 200) c.notified(chunk(i.toString()))
     val turn = taken(c)

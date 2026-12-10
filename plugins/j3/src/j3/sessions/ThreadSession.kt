@@ -1533,6 +1533,11 @@ class ThreadSession(
           if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
         }
         is AgentEvent.CommandsAvailable -> _commands.value = event.commands
+        // The agent took the report of a subagent: the subagent is over. The record tells the same end, and it
+        // alone knows a failure and a stop. The first of the two counts. A command ends by the record only.
+        is AgentEvent.BackgroundReported -> if (event.taskId in followedTasks && followsSubagent(event.taskId)) {
+          backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
+        }
         is AgentEvent.Failed -> {
           sawEnd = true
           if (own) dropIfCurrent(connection) else dropConnection()
@@ -3675,6 +3680,11 @@ class ThreadSession(
       }
     }
   }
+
+  /** Whether the last background item of the task [taskId] is of a subagent. */
+  private fun followsSubagent(taskId: String): Boolean =
+    (store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background)
+      ?.let { j3.threads.backgroundKind(it.kind) } == j3.threads.BackgroundKind.SUBAGENT
 
   /** Closes the socket of [tools] (only that session's), and forgets them when they are the connection's. */
   private fun releaseTools(tools: j3.agents.AgentTools?) {
