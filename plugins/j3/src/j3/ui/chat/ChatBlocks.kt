@@ -239,7 +239,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   }
   // The part of the last row of a turn that was read: 0 for a row of a prompt, else the number of the own turn.
   var part = 0
-  for (item in items) {
+  // A late step of a background subagent is read at the row of its subagent. The turns, the documents and the plan read [items].
+  for (item in underTheirRows(items)) {
     // The state of a background command: the line over the message box shows it, and the conversation does not.
     if (item is TranscriptItem.Background) continue
     if (fromAnotherThread(item)) {
@@ -305,6 +306,82 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     }
   }
   return blocks
+}
+
+/** How many calls the way up from a step to the call that started its subagent can have. */
+private const val LAUNCHER_DEPTH = 8
+
+/**
+ * [items] with each late step of a background subagent under the row of that subagent. The store keeps the order
+ * of arrival: a step of a subagent that runs for hours comes after the answer of its turn, in a later turn, in a
+ * turn of the agent's own, or with no turn. Such a step is work of the turn that started its subagent.
+ *
+ * The launchers are the calls that started a background subagent: the tool keys of the background items of the
+ * kind subagent. A step of a launcher is a tool call whose way up by its parent reaches the launcher in at most
+ * [LAUNCHER_DEPTH] calls, and a request of such a call. The steps that stand directly after the row of their
+ * launcher are in their place. A step is late when another item stands between: a message of the agent or of the
+ * user, a row of another turn or of another part, a call that is no step of that launcher. A late step is put after
+ * the row of its launcher and after the steps that are in their place there, in the order of the transcript. No
+ * other item moves. With no late step the answer is [items] itself.
+ */
+fun underTheirRows(items: List<TranscriptItem>): List<TranscriptItem> {
+  val launchers = HashSet<String>()
+  for (item in items) {
+    if (item is TranscriptItem.Background && j3.threads.backgroundKind(item.kind) == j3.threads.BackgroundKind.SUBAGENT) launchers += item.toolKey
+  }
+  if (launchers.isEmpty()) return items
+  val parents = HashMap<String, String?>()
+  for (item in items) if (item is TranscriptItem.ToolCall) parents[item.key] = item.parent
+  // The launcher of the call [key]; null for a call that is no step of a launcher, and for a launcher itself.
+  fun launcherOf(key: String): String? {
+    var at = parents[key]
+    repeat(LAUNCHER_DEPTH) {
+      val up = at ?: return null
+      if (up in launchers) return up
+      at = parents[up]
+    }
+    return null
+  }
+  // Per launcher whose row was read: the index of the last item that is its row or a step in its place.
+  val last = HashMap<String, Int>()
+  // The launcher whose row and steps were the last items read; null after each other item.
+  var open: String? = null
+  val late = LinkedHashMap<String, MutableList<TranscriptItem>>()
+  val moved = BooleanArray(items.size)
+  for ((index, item) in items.withIndex()) {
+    // The item of background work is drawn in no place: it stands between no two rows.
+    if (item is TranscriptItem.Background) continue
+    if (item is TranscriptItem.ToolCall && item.key in launchers) {
+      open = item.key
+      last[item.key] = index
+      continue
+    }
+    val launcher = when (item) {
+      is TranscriptItem.ToolCall -> launcherOf(item.key)
+      is TranscriptItem.Permission -> if (item.toolCallKey in launchers) null else launcherOf(item.toolCallKey)
+      else -> null
+    }
+    when {
+      launcher == null -> open = null
+      launcher == open -> last[launcher] = index
+      // A launcher whose row is not above, as after a cut, has no place for its steps.
+      launcher in last -> {
+        late.getOrPut(launcher) { ArrayList() } += item
+        moved[index] = true
+      }
+      else -> open = null
+    }
+  }
+  if (late.isEmpty()) return items
+  val after = HashMap<Int, String>()
+  for (launcher in late.keys) after[last.getValue(launcher)] = launcher
+  val out = ArrayList<TranscriptItem>(items.size)
+  for ((index, item) in items.withIndex()) {
+    if (moved[index]) continue
+    out += item
+    after[index]?.let { out += late.getValue(it) }
+  }
+  return out
 }
 
 private val TURN_ROW = Regex("^t\\d+-")

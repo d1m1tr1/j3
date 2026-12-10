@@ -294,6 +294,19 @@ fun workLog(
   }
   val spent = HashMap<String, Long>()
 
+  // Whether the way up from [tool] by its parent reaches a call that started a background subagent that still runs.
+  fun underRunning(tool: TranscriptItem.ToolCall): Boolean {
+    if (behind.isEmpty()) return false
+    var at = tool.parent
+    var depth = 0
+    while (at != null && depth < MAX_DEPTH) {
+      behind[at]?.let { return it.state == j3.threads.BackgroundState.RUNNING }
+      at = tools[at]?.parent
+      depth++
+    }
+    return false
+  }
+
   fun line(tool: TranscriptItem.ToolCall): StepLine {
     val review = isPlanReview(tool.kind)
     val permission = answered[tool.key]
@@ -313,7 +326,8 @@ fun workLog(
       j3.threads.CallEnd.FAILED -> StepEnd.FAILED
       j3.threads.CallEnd.DONE -> StepEnd.DONE
       j3.threads.CallEnd.INTERRUPTED -> StepEnd.INTERRUPTED
-      j3.threads.CallEnd.OPEN -> if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
+      // A step of a background subagent that still runs is at work also when no turn runs.
+      j3.threads.CallEnd.OPEN -> if (running || underRunning(tool)) StepEnd.RUNNING else StepEnd.INTERRUPTED
     }
     val waiting = open && end == StepEnd.RUNNING
     // A character that is not drawn is shown by its number, as the card shows it. Cut before: the cost stays small.
@@ -530,6 +544,17 @@ private fun needsOpen(row: WorkRow): Boolean = when (row) {
   is WorkRow.Group -> row.forcedOpen
   is WorkRow.Agent -> row.forcedOpen || row.line.end == StepEnd.RUNNING
   else -> false
+}
+
+/** Whether one of [rows] has a clock that runs: a step at work, at each depth. A step that waits for the user has none. */
+fun hasClock(rows: List<WorkRow>): Boolean = rows.any { row ->
+  when (row) {
+    is WorkRow.Step -> row.line.end == StepEnd.RUNNING
+    is WorkRow.Group -> row.steps.any { it.end == StepEnd.RUNNING }
+    is WorkRow.Agent -> row.line.end == StepEnd.RUNNING || hasClock(row.children)
+    is WorkRow.Agents -> hasClock(row.agents)
+    else -> false
+  }
 }
 
 private fun failedIn(row: WorkRow): Int = when (row) {

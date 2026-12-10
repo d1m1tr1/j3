@@ -482,4 +482,42 @@ class WorkLogTest {
     // 120 files, and one for each of the two calls that name a path that is not worked on.
     assertEquals(listOf(StepKind.READ to 122, StepKind.EDIT to 1), head.said)
   }
+
+  // --- a step of a background subagent that still runs (part 34, Task 20) -----------------------------------------------
+
+  private fun behindRow(state: j3.threads.BackgroundState) = mapOf(
+    "t1-tool-a" to BackgroundRow("agent-1", "Wait and say ok", 1_000, state, null, null, "", "s", j3.threads.BackgroundKind.SUBAGENT, "t1-tool-a"),
+  )
+
+  @Test
+  fun `an open step under a background subagent that runs reads as running when no turn runs, and its subagent is open`() {
+    val launcher = tool("a", "Wait and say ok", "think", toolName = "Agent")
+    val step = tool("c1", "sleep 12", "execute", status = ToolStatus.PENDING, parent = "a")
+    val deeper = tool("c2", "ls", "execute", status = ToolStatus.PENDING, parent = "c1")
+    fun agentRow(behind: Map<String, BackgroundRow>, vararg items: TranscriptItem) =
+      workLog(items.toList(), dir, home, 43_000, running = false, behind = behind).second.single() as WorkRow.Agent
+    val running = agentRow(behindRow(j3.threads.BackgroundState.RUNNING), launcher, step)
+    val line = (running.children.single() as WorkRow.Step).line
+    assertEquals(StepEnd.RUNNING, line.end)
+    assertEquals("Running", line.verb)
+    // The step has its clock: 42 s since its start.
+    assertEquals("0:42", line.meta)
+    assertTrue(running.forcedOpen)
+    // The chat counts the seconds of that step.
+    assertTrue(hasClock(listOf(running)))
+    // A step of a step is under the same subagent.
+    val nested = agentRow(behindRow(j3.threads.BackgroundState.RUNNING), launcher, step, deeper)
+    assertTrue(nested.forcedOpen)
+    // The subagent has its end, or the thread has no such background work: interrupted, as before.
+    for (behind in listOf(behindRow(j3.threads.BackgroundState.FINISHED), behindRow(j3.threads.BackgroundState.GONE), emptyMap())) {
+      val ended = agentRow(behind, launcher, step)
+      assertEquals(StepEnd.INTERRUPTED, (ended.children.single() as WorkRow.Step).line.end, "$behind")
+      assertFalse(ended.forcedOpen)
+      assertFalse(hasClock(listOf(ended)))
+    }
+    // A step that ended is as before.
+    val done = agentRow(behindRow(j3.threads.BackgroundState.RUNNING), launcher, step.copy(status = ToolStatus.DONE, endedAt = 1_300))
+    assertEquals(StepEnd.DONE, (done.children.single() as WorkRow.Step).line.end)
+    assertFalse(done.forcedOpen)
+  }
 }

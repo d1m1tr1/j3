@@ -183,8 +183,17 @@ internal fun WorkLogView(
   item: @Composable (TranscriptItem) -> Unit,
 ) {
   val counts = remember { LineCounts() }
-  val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir, declared, behind) {
+  // The seconds of a step of a background subagent that is at work when no turn runs: [elapsed] does not count then.
+  val ticks = remember { androidx.compose.runtime.mutableLongStateOf(0) }
+  val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir, declared, behind, ticks.longValue) {
     workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of, declared, behind)
+  }
+  val ticking = open && !block.running && hasClock(log.second)
+  androidx.compose.runtime.LaunchedEffect(ticking) {
+    while (ticking) {
+      kotlinx.coroutines.delay(1_000)
+      ticks.longValue++
+    }
   }
   val dim = JewelTheme.globalColors.text.info
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)

@@ -589,4 +589,88 @@ class ChatBlocksTest {
     assertEquals(listOf("t1-u", "Activity(t1-tool-1,perm-a,t1-tool-2)"), shape(running))
     assertTrue(activities(running).single().running)
   }
+
+  // --- a late step of a background subagent is drawn under its row (part 34, Task 20) -----------------------------------
+
+  /** The call that started a background subagent in turn 1, its item, and a step of that subagent with the key head of turn 1. */
+  private val launcher = TranscriptItem.ToolCall("t1-tool-a", "Wait and say ok", "think", ToolStatus.DONE, toolName = "Agent")
+  private fun child(id: String, parent: String = "t1-tool-a") = TranscriptItem.ToolCall("t1-tool-$id", "sleep 12", "execute", ToolStatus.DONE, parent = parent)
+
+  @Test
+  fun `a late step of a background subagent stands in the work of the turn that started it, before the answer of that turn`() {
+    val items = listOf(user(1), launcher, agent("a"), message("t1-m1"), child("c1"))
+    assertEquals(listOf(user(1), launcher, child("c1"), agent("a"), message("t1-m1")), underTheirRows(items))
+    assertEquals(listOf("t1-u", "Activity(t1-tool-a,t1-tool-c1)", "t1-m1"), shape(chatBlocks(items, turnRunning = false)))
+  }
+
+  @Test
+  fun `a step that came in a later turn of the user is in the work of the turn of its subagent, and the later turn has its own blocks only`() {
+    val second = TranscriptItem.ToolCall("t2-tool-x", "Tool x", "execute", ToolStatus.DONE)
+    val items = listOf(user(1), launcher, agent("a"), message("t1-m1"), user(2), second, child("c1"), message("t2-m1"))
+    val blocks = chatBlocks(items, turnRunning = false)
+    assertEquals(listOf("t1-u", "Activity(t1-tool-a,t1-tool-c1)", "t1-m1", "t2-u", "Activity(t2-tool-x)", "t2-m1"), shape(blocks))
+    assertEquals(listOf(1 to false, 2 to false), turns(blocks))
+  }
+
+  @Test
+  fun `a step that came in an own turn is in the first work, and the continued work has the rows of the own turn only`() {
+    val items = listOf(user(1), launcher, agent("a"), message("t1-m1"), ownTool(1, "w"), child("c1"), message("t1-o1-m1"))
+    val blocks = chatBlocks(items, turnRunning = false)
+    assertEquals(listOf("t1-u", "Activity(t1-tool-a,t1-tool-c1)", "t1-m1", "Activity(t1-o1-tool-w)", "t1-o1-m1"), shape(blocks))
+    assertEquals(listOf(1 to false, 1 to true), turns(blocks))
+    // The step comes first in the own turn, before a row of that turn: the own turn is still one work.
+    val first = listOf(user(1), launcher, agent("a"), message("t1-m1"), child("c1"), ownTool(1, "w"), message("t1-o1-m1"))
+    assertEquals(shape(blocks), shape(chatBlocks(first, turnRunning = false)))
+  }
+
+  @Test
+  fun `two late steps and a request of the second keep their order under the row of their subagent, after the steps that stand there`() {
+    val early = child("c0")
+    val ask = TranscriptItem.Permission("perm-1", "t1-tool-c2", "Run?", listOf(PermissionChoice("allow", "Allow", true)), "allow", true)
+    val nested = child("c3", parent = "t1-tool-c2")
+    val items = listOf(user(1), launcher, agent("a"), early, tool("z"), message("t1-m1"), user(2), child("c1"), message("t2-m1"), child("c2"), ask, nested)
+    assertEquals(
+      listOf(user(1), launcher, agent("a"), early, child("c1"), child("c2"), ask, nested, tool("z"), message("t1-m1"), user(2), message("t2-m1")),
+      underTheirRows(items),
+    )
+  }
+
+  @Test
+  fun `a step of a subagent with no background item, and a step whose subagent started after a border, do not move`() {
+    // No item of a background subagent: the very list.
+    val plain = listOf(user(1), launcher, message("t1-m1"), user(2), child("c1"))
+    assertTrue(underTheirRows(plain) === plain)
+    // A background command is no subagent.
+    val command = listOf(user(1), tool("1"), background("1"), message("t1-m1"), user(2), child("c1", parent = "t1-tool-1"))
+    assertTrue(underTheirRows(command) === command)
+    // Nothing is late: the very list.
+    val inTurn = listOf(user(1), launcher, agent("a"), child("c1"), message("t1-m1"))
+    assertTrue(underTheirRows(inTurn) === inTurn)
+    // The row of the subagent is not in the list, as after a cut: its step stays where it is.
+    val cut = listOf(user(1), agent("a"), message("t1-m1"), user(2), child("c1"))
+    assertTrue(underTheirRows(cut) === cut)
+    // A way up that is longer than 8 calls is not followed.
+    val chain = (1..10).map { TranscriptItem.ToolCall("t1-tool-n$it", "n", "execute", ToolStatus.DONE, parent = if (it == 1) "t1-tool-a" else "t1-tool-n${it - 1}") }
+    val deep = listOf(user(1), launcher, agent("a"), message("t1-m1"), user(2)) + chain
+    assertEquals(listOf("t1-tool-n9", "t1-tool-n10"), underTheirRows(deep).takeLast(2).map { it.key })
+  }
+
+  @Test
+  fun `a transcript with no background subagent is read as it is, and gives the blocks that it gave`() {
+    val lists = listOf(
+      listOf(user(1), tool("1"), message("t1-m1"), user(2), TranscriptItem.ToolCall("t2-tool-1", "Tool", "edit", ToolStatus.DONE, null, null)),
+      listOf(user(1), tool("1"), TranscriptItem.Notice("t1-n1", "Mode changed.", false), tool("2"), TranscriptItem.Question("t1-q1", "Which one?", emptyList(), resolved = true), tool("3"), user(2), tool("4")),
+      listOf(user(1), tool("1"), user(9).copy(steer = true), tool("2"), user(2), tool("3")),
+    )
+    for (list in lists) assertTrue(underTheirRows(list) === list)
+    assertEquals(listOf(1 to false, 2 to false), turns(chatBlocks(lists[0], turnRunning = true)))
+    assertEquals(listOf(1 to false, 1 to true, 1 to true, 2 to false), turns(chatBlocks(lists[1], turnRunning = false)))
+    assertEquals(listOf(1 to false, 1 to true, 2 to false), turns(chatBlocks(lists[2], turnRunning = false)))
+  }
+
+  @Test
+  fun `the notice of the end of a subagent that stands after a late step stays after the work of its turn`() {
+    val items = listOf(user(1), launcher, agent("a", state = "finished"), message("t1-m1"), child("c1"), agentEnded("a"))
+    assertEquals(listOf("t1-u", "Activity(t1-tool-a,t1-tool-c1)", "t1-m1", "bg-end-t1-tool-a"), shape(chatBlocks(items, turnRunning = false)))
+  }
 }
