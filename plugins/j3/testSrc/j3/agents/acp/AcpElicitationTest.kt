@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -107,11 +108,14 @@ class AcpElicitationTest {
   }
 
   @Test
-  fun `a question asked when no turn runs is cancelled at once`() = agentTest { background ->
+  fun `a question asked when no turn runs waits in an own turn, and the close cancels it`() = agentTest { background ->
     val c = ReplayAgent.connect(background) as AcpAgentConnection
     c.start(Path.of("/tmp"))
-    assertEquals(ElicitationAction.Cancel, c.elicit(request(form)).action)
+    val response = async { c.elicit(request(form)) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    assertEquals(false, response.isCompleted)
     c.close()
+    assertEquals(ElicitationAction.Cancel, withTimeout(10_000) { response.await() }.action)
   }
 
   @Test

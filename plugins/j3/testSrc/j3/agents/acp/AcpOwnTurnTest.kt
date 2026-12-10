@@ -4,6 +4,19 @@ import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.model.AvailableCommand
 import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.Cost
+import com.agentclientprotocol.model.CreateElicitationRequest
+import com.agentclientprotocol.model.ElicitationAction
+import com.agentclientprotocol.model.ElicitationContentValue
+import com.agentclientprotocol.model.ElicitationMode
+import com.agentclientprotocol.model.ElicitationPropertySchema
+import com.agentclientprotocol.model.ElicitationSchema
+import com.agentclientprotocol.model.ElicitationScope
+import com.agentclientprotocol.model.EnumOption
+import com.agentclientprotocol.model.PermissionOption
+import com.agentclientprotocol.model.PermissionOptionId
+import com.agentclientprotocol.model.PermissionOptionKind
+import com.agentclientprotocol.model.RequestPermissionOutcome
+import com.agentclientprotocol.model.SessionId
 import com.agentclientprotocol.model.PlanEntry
 import com.agentclientprotocol.model.PlanEntryPriority
 import com.agentclientprotocol.model.PlanEntryStatus
@@ -24,6 +37,9 @@ import j3.agents.OwnTurn
 import j3.agents.ToolStatus
 import j3.agents.agentTest
 import j3.agents.replay.ReplayAgent
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -41,6 +57,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The turn that the connection opens when the agent works with no prompt. */
 @OptIn(UnstableApi::class)
@@ -253,5 +270,122 @@ class AcpOwnTurnTest {
     assertNull(c.takeOwnTurn())
     // The signal that came before the close is the last one.
     assertEquals(listOf(Unit), withTimeout(10_000) { c.ownTurnSignals.toList() })
+  }
+
+  private val options = listOf(
+    PermissionOption(PermissionOptionId("allow"), "Allow", PermissionOptionKind.ALLOW_ONCE),
+    PermissionOption(PermissionOptionId("reject"), "Reject", PermissionOptionKind.REJECT_ONCE),
+  )
+
+  /** Takes each own turn of [c] as it opens and puts its events in one list, in the order in which they come. */
+  private fun kotlinx.coroutines.CoroutineScope.ownEvents(c: AcpAgentConnection): CopyOnWriteArrayList<AgentEvent> {
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    launch {
+      c.ownTurnSignals.collect {
+        while (true) {
+          val turn = c.takeOwnTurn() ?: break
+          launch { turn.events.collect { events += it } }
+        }
+      }
+    }
+    return events
+  }
+
+  private suspend fun <T : AgentEvent> await(events: List<AgentEvent>, sort: Class<T>, wanted: (T) -> Boolean = { true }): T = withTimeout(10_000) {
+    var found: T?
+    do {
+      found = events.filterIsInstance(sort).firstOrNull(wanted)
+      if (found == null) delay(10)
+    } while (found == null)
+    found
+  }
+
+  @Test
+  fun `a request for permission that comes with no prompt opens an own turn and is asked`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val asked = first(taken(c), 1).single() as AgentEvent.PermissionAsked
+    assertEquals("Run make", asked.title)
+    assertEquals("x1", asked.toolCallId)
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+  }
+
+  @Test
+  fun `the request of the trial stands after its tool call, with the title and the command`() = connected { c ->
+    for (update in trial().subList(1, 4)) c.notified(update)
+    val turn = taken(c)
+    val request = SessionUpdate.ToolCallUpdate(
+      wake, title = "echo woke > woke.txt", kind = ToolKind.EXECUTE, status = ToolCallStatus.PENDING,
+      rawInput = buildJsonObject { put("command", "echo woke > woke.txt"); put("description", "Write a marker file") },
+    )
+    val response = async { c.askPermission(request, options) }
+    val events = first(turn, 4)
+    assertEquals(listOf("call toolu_wake Terminal", "update toolu_wake echo woke > woke.txt", "update toolu_wake Write a marker file", "PermissionAsked"), events.map(::word))
+    val asked = events.last() as AgentEvent.PermissionAsked
+    assertEquals(listOf("echo woke > woke.txt", "echo woke > woke.txt", "execute"), listOf(asked.title, asked.command, asked.toolKind))
+    assertNull(c.takeOwnTurn())
+    assertTrue(c.deliverPermission(asked.requestId, "reject"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("reject")), withTimeout(10_000) { response.await() }.outcome)
+  }
+
+  @Test
+  fun `a request that comes before its tool call opens the own turn, and is shown after the call`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x2"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    delay(200)
+    c.notified(SessionUpdate.ToolCall(ToolCallId("x2"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
+    val events = first(turn, 2)
+    assertEquals(listOf("call x2 Run make", "PermissionAsked"), events.map(::word))
+    assertNull(c.takeOwnTurn())
+    c.deliverPermission((events.last() as AgentEvent.PermissionAsked).requestId, null)
+    assertEquals(RequestPermissionOutcome.Cancelled, withTimeout(10_000) { response.await() }.outcome)
+  }
+
+  @Test
+  fun `a question that comes with no prompt opens an own turn, and the answer reaches the agent`() = connected { c ->
+    val form = ElicitationMode.Form(ElicitationSchema(
+      properties = mapOf("colour" to ElicitationPropertySchema.StringProperty(title = "Colour", oneOf = listOf(EnumOption("red", "Red"), EnumOption("blue", "Blue")))),
+    ))
+    val response = async { c.elicit(CreateElicitationRequest(ElicitationScope.Session(SessionId("s")), form, "Which colour?")) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val asked = first(taken(c), 1).single() as AgentEvent.QuestionAsked
+    assertEquals("Which colour?", asked.message)
+    assertTrue(c.deliverQuestion(asked.requestId, mapOf("colour" to listOf("blue"))))
+    assertEquals(ElicitationAction.Accept(mapOf("colour" to ElicitationContentValue.StringValue("blue"))), withTimeout(10_000) { response.await() }.action)
+  }
+
+  @Test
+  fun `the Replay agent asks with no prompt - allowed, the call ends well`() = connected { c ->
+    val own = ownEvents(c)
+    assertEquals(AgentEvent.TurnEnded("end_turn"), c.prompt("wake-ask").toList().last())
+    val asked = await(own, AgentEvent.PermissionAsked::class.java)
+    assertEquals(listOf("wake-1", "echo woke > woke.txt", "echo woke > woke.txt"), listOf(asked.toolCallId, asked.title, asked.command))
+    assertTrue(own.indexOfFirst { it is AgentEvent.ToolCallStarted } in 0 until own.indexOf(asked))
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    await(own, AgentEvent.MessageChunk::class.java) { it.text == "ended" }
+    assertEquals(ToolStatus.DONE, own.filterIsInstance<AgentEvent.ToolCallUpdated>().last().status)
+  }
+
+  @Test
+  fun `the Replay agent asks with no prompt - refused, the call fails and the agent says so`() = connected { c ->
+    val own = ownEvents(c)
+    c.prompt("wake-ask").toList()
+    val asked = await(own, AgentEvent.PermissionAsked::class.java)
+    assertTrue(c.deliverPermission(asked.requestId, "reject"))
+    await(own, AgentEvent.MessageChunk::class.java) { it.text == "not run" }
+    assertEquals(ToolStatus.FAILED, own.filterIsInstance<AgentEvent.ToolCallUpdated>().last().status)
+  }
+
+  @Test
+  fun `a request that comes after the close is cancelled, and opens no own turn`() = connected { c ->
+    c.close()
+    val response = withTimeout(10_000) { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x3"), title = "Run make"), options) }
+    assertEquals(RequestPermissionOutcome.Cancelled, response.outcome)
+    val form = ElicitationMode.Form(ElicitationSchema(properties = mapOf("colour" to ElicitationPropertySchema.StringProperty(title = "Colour"))))
+    val answer = withTimeout(10_000) { c.elicit(CreateElicitationRequest(ElicitationScope.Session(SessionId("s")), form, "Which colour?")) }
+    assertEquals(ElicitationAction.Cancel, answer.action)
+    assertNull(c.takeOwnTurn())
   }
 }

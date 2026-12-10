@@ -446,6 +446,23 @@ class AcpAgentConnection(
     return opened
   }
 
+  /**
+   * Where a request of the agent goes: the sink of the prompt, else the channel of the open own turn. With [opens]
+   * and neither, a new own turn opens. Null only after [close].
+   */
+  private fun sink(opens: Boolean): SendChannel<AgentEvent>? = synchronized(turnLock) {
+    turn ?: own?.channel ?: if (opens && !closed) openOwnTurn().channel else null
+  }
+
+  /** Sends [event] to [sink]. False when the sink closed: its turn ended, or the connection closed. */
+  private suspend fun sent(sink: SendChannel<AgentEvent>, event: AgentEvent): Boolean = try {
+    sink.send(event)
+    true
+  }
+  catch (_: kotlinx.coroutines.channels.ClosedSendChannelException) {
+    false
+  }
+
   /** Keeps the id of the tool call of [event], as the turn of a prompt does. */
   private fun noteToolCall(event: AgentEvent) {
     if (event is AgentEvent.ToolCallStarted) announcedToolCalls.update { it + event.id }
@@ -876,10 +893,10 @@ class AcpAgentConnection(
    */
   @OptIn(UnstableApi::class)
   internal suspend fun elicit(request: CreateElicitationRequest): CreateElicitationResponse {
-    val sink = turn ?: return CreateElicitationResponse(ElicitationAction.Cancel)
+    val sink = sink(opens = true) ?: return CreateElicitationResponse(ElicitationAction.Cancel)
     val form = request.mode as? ElicitationMode.Form
     if (form == null) {
-      sink.send(AgentEvent.Notice(URL_DECLINED))
+      sent(sink, AgentEvent.Notice(URL_DECLINED))
       return CreateElicitationResponse(ElicitationAction.Decline)
     }
     val fields = questionFields(form.requestedSchema)
@@ -891,9 +908,14 @@ class AcpAgentConnection(
       return CreateElicitationResponse(ElicitationAction.Cancel)
     }
     try {
-      sink.send(AgentEvent.QuestionAsked(
+      val shown = sent(sink, AgentEvent.QuestionAsked(
         requestId, (request.scope as? ElicitationScope.Session)?.toolCallId?.value, request.message, fields, autoAnswerSeconds(request._meta),
       ))
+      // Nobody can see the question: its turn ended. The agent is told that nobody answered.
+      if (!shown) {
+        pendingQuestions.remove(requestId)
+        return CreateElicitationResponse(ElicitationAction.Cancel)
+      }
       val given = pending.take()
       return CreateElicitationResponse(
         if (given == null) ElicitationAction.Cancel else ElicitationAction.Accept(questionAnswer(fields, given, form.requestedSchema))
@@ -994,7 +1016,7 @@ class AcpAgentConnection(
   internal suspend fun askPermission(
     toolCall: SessionUpdate.ToolCallUpdate, permissions: List<PermissionOption>, meta: JsonElement? = null,
   ): RequestPermissionResponse {
-    val sink = turn ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
+    val sink = sink(opens = true) ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
     // A permission request is a separate message from the updates of the turn, and can overtake the tool call it is
     // about. Hold it until that tool call has been shown, so the chat never asks about something not yet on screen.
     // The wait is bounded: an agent may ask about a tool call it never announced.
@@ -1004,17 +1026,17 @@ class AcpAgentConnection(
       // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
       // here when the agent never announced it (Codex does not).
       if (toolCallId !in announcedToolCalls.value) {
-        sink.send(AgentEvent.ToolCallStarted(toolCallId, toolCall.title ?: "Plan", "switch_mode"))
+        sent(sink, AgentEvent.ToolCallStarted(toolCallId, toolCall.title ?: "Plan", "switch_mode"))
         announcedToolCalls.update { it + toolCallId }
       }
-      (output(toolCall.content) ?: planText(toolCall.rawInput))?.let { sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, it, null)) }
+      (output(toolCall.content) ?: planText(toolCall.rawInput))?.let { sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, it, null)) }
     }
     // A subagent's request says whose it is. That goes on the tool call, which is where the chat looks for it. A call
     // nobody announced gets no row from this: its request stands alone, as before.
     val parent = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId")
     val toolName = claudeMeta(toolCall._meta, "toolName") ?: claudeMeta(meta, "toolName")
     if ((parent != null || toolName != null) && toolCallId in announcedToolCalls.value) {
-      sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent))
+      sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent))
     }
     val requestId = UUID.randomUUID().toString()
     val pending = Pending<String>()
@@ -1033,12 +1055,14 @@ class AcpAgentConnection(
       )
     }
     try {
-      sink.send(AgentEvent.PermissionAsked(
+      val shown = sent(sink, AgentEvent.PermissionAsked(
         requestId, toolCallId, toolCall.title ?: j3.agents.PERMISSION_UNTITLED, choices,
         toolKind = toolCall.kind?.name?.lowercase(),
         paths = paths(toolCall.locations, toolCall.content),
         command = toolCommand(toolCall.rawInput),
       ))
+      // Nobody can see the request: its turn ended.
+      if (!shown) return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
       val chosen = pending.take()
       return RequestPermissionResponse(
         if (chosen == null) RequestPermissionOutcome.Cancelled else RequestPermissionOutcome.Selected(PermissionOptionId(chosen))
