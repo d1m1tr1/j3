@@ -52,12 +52,19 @@ fun readTail(outputPath: String, taskId: String, sessionId: String?): TailRead {
     val bytes = openRecord(folder.resolve(named.fileName)).use { channel ->
       val size = channel.size()
       val start = maxOf(0L, size - TAIL_MAX_BYTES)
-      val buffer = ByteBuffer.allocate((size - start).toInt())
-      channel.position(start)
+      // One byte earlier, when there is one: a line break there says that the first line of the read is whole.
+      val from = maxOf(0L, start - 1)
+      val buffer = ByteBuffer.allocate((size - from).toInt())
+      channel.position(from)
       while (buffer.hasRemaining() && channel.read(buffer) >= 0) {
         // Reads until the buffer is full or the file ends.
       }
-      wholeLines(buffer.array().copyOf(buffer.position()), fromStart = start == 0L)
+      val read = buffer.array().copyOf(buffer.position())
+      when {
+        start == 0L -> read
+        read.isNotEmpty() && read[0] == LINE_BREAK -> read.copyOfRange(1, read.size)
+        else -> wholeLines(read.copyOfRange(minOf(1, read.size), read.size))
+      }
     }
     val lines = cleanOutput(String(bytes, Charsets.UTF_8)).split('\n').dropLastWhile { it.isEmpty() }
     if (lines.all { it.isEmpty() }) TailRead.Empty else TailRead.Text(lines.takeLast(TAIL_MAX_LINES).joinToString("\n"))
@@ -74,11 +81,10 @@ fun readTail(outputPath: String, taskId: String, sessionId: String?): TailRead {
 }
 
 /**
- * [bytes] without the part line at their start, when the read did not begin at the start of the file. Bytes with no
- * line break are one long line: they are kept, without the part of a character at their start.
+ * [bytes] without the part line at their start. Bytes with no line break are one long line: they are kept, without
+ * the part of a character at their start.
  */
-private fun wholeLines(bytes: ByteArray, fromStart: Boolean): ByteArray {
-  if (fromStart) return bytes
+private fun wholeLines(bytes: ByteArray): ByteArray {
   val firstBreak = bytes.indexOf(LINE_BREAK)
   if (firstBreak >= 0) return bytes.copyOfRange(firstBreak + 1, bytes.size)
   // The bytes 10xxxxxx continue a character of UTF-8 that started before the read.
@@ -88,7 +94,7 @@ private fun wholeLines(bytes: ByteArray, fromStart: Boolean): ByteArray {
 }
 
 /** A colour or cursor sequence of a terminal: ESC, `[`, parameters, and one final character. */
-private val TERMINAL_SEQUENCE = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
+private val TERMINAL_SEQUENCE = Regex("\u001B\\[[0-?]*[ -/]*[@-~]")
 
 /**
  * [text] for the screen: without the colour and cursor sequences of a terminal, and without each character below

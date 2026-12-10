@@ -54,10 +54,19 @@ class OutputTailTest {
 
   @Test
   fun `a long end with no line break is given, cut at 64 KB`() {
-    val file = output("é".repeat(60_000))
+    // Characters of three bytes: the 64 KB start at the last byte of a character.
+    val file = output("€".repeat(30_000))
     val got = text(read(file))
-    assertTrue(got.isNotEmpty() && got.all { it == 'é' }, got.take(5))
-    assertTrue(got.toByteArray().size <= TAIL_MAX_BYTES)
+    assertTrue(got.isNotEmpty() && got.all { it == '€' }, got.take(5))
+    assertEquals(TAIL_MAX_BYTES - 1, got.toByteArray().size)
+  }
+
+  @Test
+  fun `Codex on 0c0f53057f58 - a first line that starts exactly at the 64 KB is whole, and is given`() {
+    val line = "a".repeat(TAIL_MAX_BYTES - 1)
+    assertEquals(TailRead.Text(line), read(output("x\n$line\n")))
+    // One byte longer, and the line starts before the 64 KB: it is a part line with no line after it.
+    assertEquals(TailRead.Empty, read(output("x\na$line\n")))
   }
 
   @Test
@@ -125,6 +134,8 @@ class OutputTailTest {
     assertEquals("red\n\tx", cleanOutput("\u001B[31mred\u001B[0m\r\n\tx\u0007"))
     assertEquals("ab", cleanOutput("a\u001B[1;32;40mb\u001B[K"))
     assertEquals("plain text", cleanOutput("plain text"))
+    // A colour with colons between its numbers.
+    assertEquals("red", cleanOutput("\u001B[38:2::255:0:0mred\u001B[0m"))
     assertEquals(TailRead.Text("ok\tdone"), read(output("\u001B[32mok\u001B[0m\tdone\r\n")))
   }
 }
