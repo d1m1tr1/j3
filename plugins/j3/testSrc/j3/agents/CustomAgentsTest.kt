@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -280,6 +281,27 @@ class CustomAgentsTest {
     val error = runCatching { StartLimit(silent, 300, "too long", fetched).start(Path.of("/tmp")) }.exceptionOrNull()
     assertEquals("too long", error?.message)
     assertEquals(1, silent.closes.get())
+  }
+
+  @Test
+  fun `a start limit passes on the own turns of its connection`() = agentTest {
+    val turn = object : OwnTurn {
+      override val startedAt = 7L
+      override val events: Flow<AgentEvent> = flow { emit(AgentEvent.MessageChunk("ended")) }
+      override val endedBy: String? = null
+      override fun end(reason: String) {}
+    }
+    val waking = object : AgentConnection by Timed(CompletableDeferred(), 0, 0) {
+      override val ownTurnSignals: Flow<Unit> = flow { emit(Unit) }
+      override fun takeOwnTurn(): OwnTurn = turn
+    }
+    val limited = StartLimit(waking, 300, "too long")
+    assertEquals(listOf(Unit), limited.ownTurnSignals.toList())
+    assertSame(turn, limited.takeOwnTurn())
+    // A connection that has no own turns gives none.
+    val plain = StartLimit(Timed(CompletableDeferred(), 0, 0), 300, "too long")
+    assertEquals(emptyList<Unit>(), plain.ownTurnSignals.toList())
+    assertNull(plain.takeOwnTurn())
   }
 
   @Test

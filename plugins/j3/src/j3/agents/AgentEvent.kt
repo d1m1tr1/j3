@@ -250,6 +250,27 @@ class AgentTools(
   override fun toString(): String = "AgentTools($command, env ${env.keys})"
 }
 
+/**
+ * A turn that the agent starts by itself, with no prompt. The connection opens it at the first content update or
+ * request that comes while no prompt is open.
+ */
+interface OwnTurn {
+  /** The time at which the turn opened, in epoch milliseconds. */
+  val startedAt: Long
+
+  /**
+   * The events of the turn, in the order of the wire. One collector. The flow completes after
+   * [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It completes with neither when the connection ended.
+   */
+  val events: Flow<AgentEvent>
+
+  /** Null while the turn is open. Then one of `mark`, `record`, `quiet`, `stop`, `prompt`, `closed`. */
+  val endedBy: String?
+
+  /** Ends this turn only, with [reason] as [endedBy]. It does nothing for a turn that ended. */
+  fun end(reason: String = "record")
+}
+
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
   /**
@@ -334,6 +355,19 @@ interface AgentConnection {
    * [prompt]. One collector at a time.
    */
   val modeAnnouncements: Flow<AgentEvent.ModeChanged> get() = kotlinx.coroutines.flow.emptyFlow()
+
+  /**
+   * One value each time an own turn opens: a turn that the agent starts with no prompt. The turn is then ready for
+   * [takeOwnTurn]. One collector at a time.
+   */
+  val ownTurnSignals: Flow<Unit> get() = kotlinx.coroutines.flow.emptyFlow()
+
+  /**
+   * The oldest own turn that no caller took, or null when there is none. One caller gets each turn. This function
+   * does not suspend, and it takes no lock of a caller.
+   */
+  fun takeOwnTurn(): OwnTurn? = null
+
   suspend fun cancel()
   fun close()
 }
