@@ -190,6 +190,9 @@ internal fun subagentStart(meta: JsonElement?, contentText: String?): j3.threads
   return if (claudeMeta(meta, "toolName") in j3.threads.SUBAGENT_TOOLS) j3.threads.parseSubagentStart(contentText) else null
 }
 
+/** How many steps of background subagents a connection knows by their ids. */
+internal const val BACKGROUND_STEP_CALLS_MAX = 2_000
+
 /**
  * Whether [update] is work of the agent: a message, a thought, a tool call or its update, or a plan. Such an update
  * opens an own turn when it comes with no prompt open.
@@ -545,8 +548,42 @@ class AcpAgentConnection(
 
   override val backgroundSteps: Flow<AgentEvent> = backgroundStepsChannel.receiveAsFlow()
 
+  /** For tests: the number of steps that the connection knows by their ids. */
+  internal val backgroundStepCount: Int get() = synchronized(turnLock) { backgroundStepCalls.size }
+
+  /**
+   * The ids of the steps of the running background subagents, each with the id of the call that started its
+   * subagent, the oldest first. An update of a step does not always name its parent. At most
+   * [BACKGROUND_STEP_CALLS_MAX] are kept.
+   */
+  private val backgroundStepCalls = LinkedHashMap<String, String>()
+
   override fun backgroundAgentEnded(callId: String) {
-    synchronized(turnLock) { backgroundCalls -= callId }
+    synchronized(turnLock) {
+      backgroundCalls -= callId
+      backgroundStepCalls.values.removeAll { it == callId }
+    }
+  }
+
+  /**
+   * The id of the call that started the background subagent of which the tool call [id] is a step. [parent] is the
+   * parent that the update names, or null. A step is known by its id from its first update with a parent. Null for a
+   * call that is no step of a subagent that runs. To be called with [turnLock] held.
+   */
+  private fun launcherOf(id: String, parent: String?): String? {
+    val launcher = parent?.takeIf { it in backgroundCalls } ?: backgroundStepCalls[id]?.takeIf { it in backgroundCalls } ?: return null
+    if (backgroundStepCalls.put(id, launcher) == null) {
+      val over = backgroundStepCalls.size - BACKGROUND_STEP_CALLS_MAX
+      if (over > 0) backgroundStepCalls.keys.iterator().let { ids -> repeat(over) { ids.next(); ids.remove() } }
+    }
+    return launcher
+  }
+
+  /** [event] with [launcher] as its parent, when it names none. The session finds the subagent of a step by that parent. */
+  private fun underLauncher(event: AgentEvent, launcher: String): AgentEvent = when {
+    event is AgentEvent.ToolCallStarted && event.parent == null -> event.copy(parent = launcher)
+    event is AgentEvent.ToolCallUpdated && event.parent == null -> event.copy(parent = launcher)
+    else -> event
   }
 
   /** Set by [close]. No own turn opens after that. A turn that no caller took before can still be taken. */
@@ -833,16 +870,14 @@ class AcpAgentConnection(
       // A step of a background subagent that runs. It opens no own turn, and it is no event of an open one: the
       // calls and the time of quiet of that turn stay as they are. The end of a step that started in the turn of a
       // prompt is such a step too, so it is not dropped below.
-      val parent = when (update) {
-        is SessionUpdate.ToolCall -> claudeMeta(update._meta, "parentToolUseId")
-        is SessionUpdate.ToolCallUpdate -> claudeMeta(update._meta, "parentToolUseId")
+      val launcher = when (update) {
+        is SessionUpdate.ToolCall -> launcherOf(update.toolCallId.value, claudeMeta(update._meta, "parentToolUseId"))
+        is SessionUpdate.ToolCallUpdate -> launcherOf(update.toolCallId.value, claudeMeta(update._meta, "parentToolUseId"))
         else -> null
       }
-      if (parent != null && parent in backgroundCalls) {
-        for (event in map(update)) {
-          // The call is shown: a request for it does not wait for it.
-          if (backgroundStepsChannel.trySend(event).isSuccess) noteToolCall(event)
-        }
+      if (launcher != null) {
+        // The id of a step is not kept with the calls that a turn announced: no turn ends that would let it go.
+        for (event in map(update)) backgroundStepsChannel.trySend(underLauncher(event, launcher))
         return null
       }
       val open = own
@@ -1261,6 +1296,7 @@ class AcpAgentConnection(
       while (true) ownWaiting.addLast(heldTurns.removeFirstOrNull() ?: break)
       while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
       backgroundCalls.clear()
+      backgroundStepCalls.clear()
     }
     ownOpened.close()
     backgroundStepsChannel.close()
@@ -1485,7 +1521,9 @@ class AcpAgentConnection(
     // about. Hold it until that tool call has been shown, so the chat never asks about something not yet on screen.
     // The wait is bounded: an agent may ask about a tool call it never announced.
     val toolCallId = toolCall.toolCallId.value
-    withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
+    // A step of a background subagent that came with no prompt was shown by another way. It is never announced here.
+    val shownAsStep = synchronized(turnLock) { backgroundStepCalls[toolCallId]?.let { it in backgroundCalls } == true }
+    if (!shownAsStep) withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
     if (toolCall.kind == ToolKind.SWITCH_MODE || toolCallId in planReviews) {
       // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
       // here when the agent never announced it (Codex does not).

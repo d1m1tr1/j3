@@ -1211,8 +1211,7 @@ class AcpOwnTurnTest {
     c.notified(steps().first())
     assertNull(c.takeOwnTurn())
     val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(child, title = "sleep 12", _meta = under()), options) }
-    // The call of the step was shown, so the request does not wait for it.
-    withTimeout(1_500) { c.ownTurnSignals.first() }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
     val turn = taken(c)
     val asked = withTimeout(10_000) { turn.events.first { it is AgentEvent.PermissionAsked } } as AgentEvent.PermissionAsked
     assertEquals(child.value, asked.toolCallId)
@@ -1258,5 +1257,56 @@ class AcpOwnTurnTest {
     assertEquals(listOf("call ${child.value} sleep 12"), withTimeout(10_000) { c.backgroundSteps.toList() }.map(::word))
     // No step is taken after the close.
     c.notified(steps()[1])
+  }
+
+  @Test
+  fun `Codex on 45b450ea3672 - an update of a step that does not name its parent is a step still, with the parent that the first update named`() = connected { c ->
+    launched(c)
+    c.notified(steps().first())
+    // The end of the step, with no parent in its meta.
+    c.notified(SessionUpdate.ToolCallUpdate(child, status = ToolCallStatus.COMPLETED, _meta = bash()))
+    val events = stepsOf(c, 2)
+    assertEquals(listOf("call ${child.value} sleep 12", "update ${child.value} DONE"), events.map(::word))
+    assertEquals(launcher.value, (events[1] as AgentEvent.ToolCallUpdated).parent)
+    assertNull(c.takeOwnTurn())
+    // With an own turn open, such an update is no event of that turn.
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    c.notified(SessionUpdate.ToolCallUpdate(child, status = ToolCallStatus.COMPLETED))
+    assertEquals(listOf("update ${child.value} DONE"), stepsOf(c, 1).map(::word))
+    turn.end("record")
+    assertEquals(listOf("says a", "TurnEnded"), withTimeout(10_000) { turn.events.toList() }.map(::word))
+    // After the end of the subagent the step is a call of an ended turn no more: its update is work as each other.
+    c.backgroundAgentEnded(launcher.value)
+    c.notified(SessionUpdate.ToolCallUpdate(child, status = ToolCallStatus.COMPLETED))
+    assertEquals(listOf("update ${child.value} DONE"), first(taken(c), 1).map(::word))
+  }
+
+  @Test
+  fun `Codex on 45b450ea3672 - a request of a step is asked at once, and the steps leave no ids of calls that were announced`() = connected { c ->
+    launched(c)
+    val before = c.announcedCallCount
+    for (i in 0 until 50) c.notified(SessionUpdate.ToolCall(ToolCallId("step-$i"), "Run", ToolKind.EXECUTE, ToolCallStatus.PENDING, _meta = under()))
+    assertEquals(before, c.announcedCallCount)
+    val from = System.nanoTime()
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("step-7"), title = "Run", _meta = under()), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val asked = withTimeout(10_000) { taken(c).events.first { it is AgentEvent.PermissionAsked } } as AgentEvent.PermissionAsked
+    val took = (System.nanoTime() - from) / 1_000_000
+    assertTrue(took < 1_500, "the request was shown after $took ms")
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    withTimeout(10_000) { response.await() }
+  }
+
+  @Test
+  fun `Codex on 45b450ea3672 - the connection keeps the ids of a limited number of steps`() = connected { c ->
+    launched(c)
+    for (i in 0..BACKGROUND_STEP_CALLS_MAX) c.notified(SessionUpdate.ToolCall(ToolCallId("step-$i"), "Run", ToolKind.EXECUTE, ToolCallStatus.PENDING, _meta = under()))
+    assertEquals(BACKGROUND_STEP_CALLS_MAX, c.backgroundStepCount)
+    // The newest step is known by its id. The oldest is forgotten: its update with no parent is work as each other.
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("step-$BACKGROUND_STEP_CALLS_MAX"), status = ToolCallStatus.COMPLETED))
+    assertNull(c.takeOwnTurn())
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("step-0"), status = ToolCallStatus.COMPLETED))
+    assertEquals(listOf("update step-0 DONE"), first(taken(c), 1).map(::word))
   }
 }
