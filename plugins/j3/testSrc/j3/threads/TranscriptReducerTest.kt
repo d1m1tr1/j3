@@ -253,6 +253,29 @@ class TranscriptReducerTest {
   }
 
   @Test
+  fun `the receipt of a subagent that runs in the background is kept as the text of the call, and is not its answer`() {
+    // The events of the trial of 2026-12-10, `subagent.jsonl` lines 15 to 23.
+    val r = TranscriptReducer(1)
+    val call = j3.sessions.subagentEvents().mapNotNull { r.apply(it) }.last() as TranscriptItem.ToolCall
+    assertEquals(ToolStatus.DONE, call.status)
+    assertEquals(TRIAL_RECEIPT, call.output)
+    assertEquals(false, call.answered)
+    // The call gets a text of its own later, with a second final update: that is its answer.
+    val later = r.apply(AgentEvent.ToolCallUpdated(j3.sessions.AGENT_CALL, ToolStatus.DONE, null, "ok", null, toolName = "Agent")) as TranscriptItem.ToolCall
+    assertEquals("ok", later.output)
+    assertEquals(true, later.answered)
+    // A receipt that comes as the first text of the call, with the end.
+    val first = TranscriptReducer(1)
+    first.apply(AgentEvent.ToolCallStarted("2", "Check", "think", toolName = "Agent"))
+    assertEquals(false, (first.apply(AgentEvent.ToolCallUpdated("2", ToolStatus.DONE, null, "```\n$TRIAL_RECEIPT\n```", null)) as TranscriptItem.ToolCall).answered)
+    // A subagent that ends with a text of its own is answered, as before.
+    val plain = TranscriptReducer(1)
+    plain.apply(AgentEvent.ToolCallStarted("3", "Check", "think", toolName = "Agent"))
+    plain.apply(AgentEvent.ToolCallUpdated("3", null, null, "Review the commit.", null))
+    assertEquals(true, (plain.apply(AgentEvent.ToolCallUpdated("3", ToolStatus.DONE, null, "No findings.", null)) as TranscriptItem.ToolCall).answered)
+  }
+
+  @Test
   fun `the text of a subagent's call is its answer only once it has changed, or came with its end`() {
     val r = TranscriptReducer(1) { 5L }
     r.apply(AgentEvent.ToolCallStarted("1", "Check", "think", toolName = "Agent"))
