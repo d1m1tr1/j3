@@ -64,6 +64,23 @@ class BackgroundWorkTest {
   }
 
   @Test
+  fun `Codex on 9a632865e41a - an id or a path that the limit of 4 000 characters cuts is not read`() {
+    val head = "$LAUNCH_RECEIPT.\n"
+    // The id has 65 characters. The limit cuts it after 64.
+    val beforeId = head + "x".repeat(4_000 - head.length - "\nagentId: ".length - 64) + "\nagentId: "
+    assertEquals(4_000 - 64, beforeId.length)
+    assertNull(parseSubagentStart(beforeId + "a".repeat(65) + "\n"))
+    // An id that ends at the limit is whole.
+    assertEquals("a".repeat(64), parseSubagentStart(beforeId + "a".repeat(64))?.taskId)
+    assertEquals("a".repeat(64), parseSubagentStart(beforeId + "a".repeat(64) + "\nmore")?.taskId)
+    // The path goes on after the limit. It is not kept.
+    val beforePath = head + "agentId: a1\n" + "x".repeat(4_000 - head.length - "agentId: a1\n".length - "\noutput_file: ".length - 10) + "\noutput_file: "
+    assertEquals(BackgroundStart("a1", "", BackgroundKind.SUBAGENT), parseSubagentStart(beforePath + "/tmp/a/b/c/d/e/f.output"))
+    assertEquals(BackgroundStart("a1", "/tmp/a.out", BackgroundKind.SUBAGENT), parseSubagentStart(beforePath + "/tmp/a.out"))
+    assertEquals(BackgroundStart("a1", "/tmp/a.out", BackgroundKind.SUBAGENT), parseSubagentStart(beforePath + "/tmp/a.out\nmore"))
+  }
+
+  @Test
   fun `a launch receipt is a text that begins with the words of the tool`() {
     assertEquals(true, isLaunchReceipt(TRIAL_RECEIPT))
     assertEquals(true, isLaunchReceipt("\n\n$TRIAL_RECEIPT"))

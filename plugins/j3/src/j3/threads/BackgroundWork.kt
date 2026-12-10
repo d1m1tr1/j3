@@ -46,13 +46,18 @@ fun isLaunchReceipt(text: String?): Boolean {
 /**
  * The background subagent that [text] names, when [text] is a launch receipt with a line `agentId: <id>`. The id has
  * at most 64 characters. The path is the rest of the line `output_file: <path>`, when it is absolute and has at
- * most 1024 characters. With no such path, the path is empty. Only the first 4 000 characters are read.
+ * most 1024 characters. With no such path, the path is empty. Only the first 4 000 characters are read. An id that
+ * goes on after them gives null, and such a path is empty.
  */
 fun parseSubagentStart(text: String?): BackgroundStart? {
   if (text == null || !isLaunchReceipt(text)) return null
   val read = text.take(RECEIPT_READ_MAX)
-  val id = RECEIPT_AGENT.find(read)?.groupValues?.get(1) ?: return null
-  val path = RECEIPT_OUTPUT.find(read)?.groupValues?.get(1)?.takeIf { it.startsWith("/") && it.length <= OUTPUT_PATH_MAX }.orEmpty()
+  // The character after the part that is read. A field that it continues was cut by the limit, and is not whole.
+  val next = text.getOrNull(RECEIPT_READ_MAX)
+  val id = RECEIPT_AGENT.find(read)?.takeUnless { it.range.last == read.lastIndex && next != null && (next.isLetterOrDigit() || next == '_' || next == '-') }
+             ?.groupValues?.get(1) ?: return null
+  val path = RECEIPT_OUTPUT.find(read)?.takeUnless { it.range.last == read.lastIndex && next != null && next != '\r' && next != '\n' }
+    ?.groupValues?.get(1)?.takeIf { it.startsWith("/") && it.length <= OUTPUT_PATH_MAX }.orEmpty()
   return BackgroundStart(id, path, BackgroundKind.SUBAGENT)
 }
 
