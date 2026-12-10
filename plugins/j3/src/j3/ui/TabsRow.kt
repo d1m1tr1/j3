@@ -7,7 +7,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Alignment
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.actionSystem.DataContext
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.ui.awt.RelativePoint
@@ -60,8 +64,10 @@ internal object TabsSeen {
  * words, a line under the one at [picked], a count dim beside its word; no ground and no outline. The row is one
  * stop of the Tab key, and the arrows, Home and End ask for the tab beside ([tabMove]); with [keys] false it takes
  * no keyboard at all, for a row whose keys are another part's (the palette's field). A row too long for its place
- * goes on in a second line. With [oneLine] the row keeps to one line instead: the tabs that have no room ([tabsThatFit])
- * go under a `•••` button whose menu lists them with their counts. The picked tab always stays in the row.
+ * goes on in a second line. With [oneLine] the row keeps to one line instead.
+ * The tabs that have no room ([tabsThatFit]) go under a `•••` button in its own slot at the right edge.
+ * Its menu lists them with their counts. The picked tab always stays in the row.
+ * A row too narrow for the first tab, the picked tab and the button is clipped at its right edge. It never wraps.
  * [name] is what a dev run knows the row by.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -108,8 +114,7 @@ fun TabsRow(words: List<TabWord>, picked: Int, onPick: (Int) -> Unit, modifier: 
       }
     }
     .focusable(interactionSource = source)
-  val flow = @Composable { shown: List<Int>, flowModifier: Modifier ->
-    FlowRow(flowModifier.selectableGroup().then(held), horizontalArrangement = Arrangement.spacedBy(look.gap.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+  val tabs = @Composable { shown: List<Int> ->
       for (index in shown) {
         val word = words[index]
         val on = index == picked
@@ -147,11 +152,10 @@ fun TabsRow(words: List<TabWord>, picked: Int, onPick: (Int) -> Unit, modifier: 
         val tip = word.tip
         if (tip != null) Tooltip(tooltip = { Text(tip) }) { body() } else body()
       }
-    }
   }
   if (!oneLine) {
     said(0)
-    flow(words.indices.toList(), modifier)
+    FlowRow(modifier.selectableGroup().then(held), horizontalArrangement = Arrangement.spacedBy(look.gap.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { tabs(words.indices.toList()) }
   } else {
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val base = JewelTheme.defaultTextStyle
@@ -166,11 +170,24 @@ fun TabsRow(words: List<TabWord>, picked: Int, onPick: (Int) -> Unit, modifier: 
         }
       }
       val gap = with(density) { look.gap.dp.roundToPx() }
-      val shown = tabsThatFit(widths, gap, constraints.maxWidth, with(density) { MORE_WIDTH.dp.roundToPx() }, picked)
+      val bounded = constraints.hasBoundedWidth
+      // Without a bound every tab is drawn and no button is needed.
+      val shown = if (bounded) tabsThatFit(widths, gap, constraints.maxWidth, with(density) { MORE_WIDTH.dp.roundToPx() }, picked) else words.indices.toList()
       val hidden = words.indices.filter { it !in shown }
       said(hidden.size)
-      flow(shown, Modifier)
-      if (hidden.isNotEmpty()) MoreTabs(hidden.map { it to words[it] }, onPick, Modifier.align(Alignment.CenterEnd))
+      val needed = shown.sumOf { widths[it] } + gap * (shown.size - 1).coerceAtLeast(0)
+      val slot = if (hidden.isEmpty()) 0 else with(density) { MORE_WIDTH.dp.roundToPx() }
+      // The ring of a tab stands outside it: only a row too wide for its place is clipped.
+      val clip = bounded && needed > constraints.maxWidth - slot
+      Row(if (bounded) Modifier.fillMaxWidth() else Modifier, verticalAlignment = Alignment.Top) {
+        Box(Modifier.weight(1f, fill = bounded).then(if (clip) Modifier.clipToBounds() else Modifier)) {
+          Row(
+            Modifier.wrapContentWidth(Alignment.Start, unbounded = true).selectableGroup().then(held),
+            horizontalArrangement = Arrangement.spacedBy(look.gap.dp),
+          ) { tabs(shown) }
+        }
+        if (hidden.isNotEmpty()) MoreTabs(hidden.map { it to words[it] }, onPick)
+      }
     }
   }
 }
@@ -178,17 +195,49 @@ fun TabsRow(words: List<TabWord>, picked: Int, onPick: (Int) -> Unit, modifier: 
 /** The width of the `•••` button of a row that keeps to one line. */
 private const val MORE_WIDTH = 24
 
-/** The `•••` button: a press opens a menu of the tabs [hidden] (their place with their word), and a pick asks for that tab. */
+/**
+ * The `•••` button, [MORE_WIDTH] wide: a press, Enter or Space opens a menu of the tabs [hidden] (their place with their word)
+ * under it, and a pick asks for that tab. It has a ring when the keyboard reached it.
+ */
 @Composable
-private fun MoreTabs(hidden: List<Pair<Int, TabWord>>, onPick: (Int) -> Unit, modifier: Modifier) {
+private fun MoreTabs(hidden: List<Pair<Int, TabWord>>, onPick: (Int) -> Unit) {
   val look = TABS_LOOK
   val dark = JewelTheme.isDark
   val ink = argb(tabLook(selected = false, enabled = true, dark = dark).text)
-  Tooltip(tooltip = { Text("More tabs") }, modifier = modifier) {
+  val ring = argb(if (dark) J3Palette.link.dark else J3Palette.link.light)
+  val host = LocalHostPanel.current
+  val density = androidx.compose.ui.platform.LocalDensity.current.density
+  var bounds by remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  val source = remember { MutableInteractionSource() }
+  val focused by source.collectIsFocusedAsState()
+  var byPointer by remember { androidx.compose.runtime.mutableStateOf(false) }
+  androidx.compose.runtime.LaunchedEffect(focused) { if (!focused) byPointer = false }
+  Tooltip(tooltip = { Text("More tabs") }) {
     Box(
-      Modifier.width(MORE_WIDTH.dp).padding(top = look.padY.dp, bottom = (look.padY + look.line).dp)
+      Modifier.width(MORE_WIDTH.dp)
+        .onGloballyPositioned { bounds = it.boundsInRoot() }
+        .pointerInput(Unit) {
+          awaitPointerEventScope {
+            while (true) {
+              val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+              if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) byPointer = true
+            }
+          }
+        }
+        .onPreviewKeyEvent { byPointer = false; false }
+        .drawBehind {
+          if (tabRing(focused, byPointer)) {
+            val away = TAB_RING.offset.dp.toPx()
+            drawRoundRect(
+              ring, topLeft = Offset(-away, -away), size = Size(size.width + 2 * away, size.height + 2 * away),
+              cornerRadius = androidx.compose.ui.geometry.CornerRadius(TAB_RING.corner.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(TAB_RING.width.dp.toPx()),
+            )
+          }
+        }
         .semantics { contentDescription = "More tabs" }
-        .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+        .clickable(role = Role.Button, interactionSource = source, indication = null) {
+          val anchor = host()?.takeIf { it.isShowing } ?: return@clickable
+          val at = bounds?.let { java.awt.Point((it.left / density).toInt(), (it.bottom / density).toInt()) } ?: java.awt.Point(0, 0)
           val group = DefaultActionGroup()
           for ((place, word) in hidden) group.add(object : DumbAwareToggleAction(word.label + (word.countShown()?.let { " $it" } ?: "")) {
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
@@ -199,9 +248,9 @@ private fun MoreTabs(hidden: List<Pair<Int, TabWord>>, onPick: (Int) -> Unit, mo
             override fun isSelected(e: AnActionEvent) = false
             override fun setSelected(e: AnActionEvent, state: Boolean) = onPick(place)
           })
-          val popup = selectPopup(null, group, DataContext.EMPTY_CONTEXT, showDisabled = true)
-          java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(RelativePoint(it)) }
-        },
+          selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(anchor), showDisabled = true).show(RelativePoint(anchor, at))
+        }
+        .padding(top = look.padY.dp, bottom = (look.padY + look.line).dp),
       contentAlignment = Alignment.Center,
     ) {
       Text("•••", color = ink, fontSize = look.textSize.sp, lineHeight = 18.sp, maxLines = 1, softWrap = false)

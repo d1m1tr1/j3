@@ -26,4 +26,13 @@ class TabsFitTest {
     assertEquals(emptyList<Int>(), tabsThatFit(emptyList(), gap = 10, room = 100, more = 24, picked = 0))
     assertEquals(listOf(0), tabsThatFit(listOf(36), gap = 10, room = 10, more = 24, picked = 0))
   }
+
+  @Test fun `P3 - a picked of -1 or of 99 is no pick`() {
+    for (picked in listOf(-1, 99)) assertEquals(listOf(0, 1, 2, 3), tabsThatFit(widths, gap = 10, room = 300, more = 24, picked = picked))
+  }
+
+  @Test fun `P3 - room 0 keeps tab 0, and the picked tab with it`() {
+    assertEquals(listOf(0, 3), tabsThatFit(widths, gap = 10, room = 0, more = 24, picked = 3))
+    assertEquals(listOf(0), tabsThatFit(widths, gap = 10, room = 0, more = 24, picked = -1))
+  }
 }
