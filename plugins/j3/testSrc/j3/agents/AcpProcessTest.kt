@@ -734,9 +734,9 @@ $then
 
   @Test
   fun `the events that an own turn has when the process ends are given before the failure`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
-    // 200 words more, then the exit. The reader starts after the exit, and is slower than the events.
+    // 200 words more, then the exit 3 s later: the connection has each word by then. The reader starts after the exit, and is slower than the events.
     val chunk = """echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c'${'$'}i'"}}}}'"""
-    val program = wakingAgent(folder, "i=0\nwhile [ ${'$'}i -lt 200 ]; do\n$chunk\ni=${'$'}((i+1))\ndone\nsleep 1\nexit 3")
+    val program = wakingAgent(folder, "i=0\nwhile [ ${'$'}i -lt 200 ]; do\n$chunk\ni=${'$'}((i+1))\ndone\nsleep 3\nexit 3")
     val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
     try {
       connection.start(folder)
