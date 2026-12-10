@@ -284,14 +284,91 @@ class DetailsStateTest {
     )
     val rows = agentRows(items, nowMs = 500_000, live = true)
     assertEquals(listOf("t3-a", "t3-b", "t2-a", "t1-a"), rows.map { it.key })
-    assertEquals(AgentRow("t3-a", "Cx", "Codex check", "the paste handler", "running 2m", Tone.RUNNING, null, check = true), rows[0])
-    assertEquals(Triple("Subagent", "failed", Tone.FAILED), rows[1].let { Triple(it.title, it.state, it.tone) })
-    // A finished check of an earlier turn says its turn and its findings, and they can be copied.
-    assertEquals(AgentRow("t2-a", "Cx", "Codex check", "turn 2", "3 findings", Tone.QUIET, findings, check = true), rows[2])
+    assertEquals(AgentRow("t3-a", "Codex check", "the paste handler", "2m", Tone.RUNNING, null, check = true), rows[0])
+    assertEquals(Triple("the paste handler", "failed", Tone.FAILED), rows[1].let { Triple(it.title, it.fact, it.tone) })
+    // A finished check of an earlier turn says its findings and its turn, and they can be copied.
+    assertEquals(AgentRow("t2-a", "Codex check", "3 findings", "turn 2", Tone.QUIET, findings, check = true), rows[2])
     // A subagent that is no check has nothing to copy.
-    assertEquals(AgentRow("t1-a", "Sp", "Superpowers", "code reviewer", "done 4m", Tone.QUIET, null), rows[3])
+    assertEquals(AgentRow("t1-a", "Superpowers", "code reviewer", "turn 1", Tone.QUIET, null), rows[3])
     // A turn that j3 did not see end leaves nothing that still runs.
-    assertEquals("interrupted", agentRows(items, 500_000, live = false).first { it.key == "t3-a" }.state)
+    assertEquals("interrupted", agentRows(items, 500_000, live = false).first { it.key == "t3-a" }.fact)
+  }
+
+  @Test
+  fun `P5 - a subagent is named by its task, by its kind when it has none`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      call("t1-a", "general-purpose", ToolStatus.RUNNING, 0, title = "Plan the background subagents"),
+      call("t1-b", "general-purpose", ToolStatus.RUNNING, 0, title = ""),
+      call("t1-c", null, ToolStatus.RUNNING, 0, title = ""),
+      call("t1-d", "general-purpose", ToolStatus.RUNNING, 0, title = List(3) { "w".repeat(1_666) }.joinToString("\n")),
+    )
+    val rows = agentRows(items, 1_000, live = true)
+    assertEquals(listOf("Plan the background subagents" to "", "general-purpose" to "", "Subagent" to ""), rows.take(3).map { it.title to it.tail })
+    val long = rows[3].title
+    assertFalse('\n' in long, long)
+    assertEquals(60, long.length, long)
+    assertTrue(long.endsWith("…"), long)
+  }
+
+  @Test
+  fun `P5 - a check is named Codex check, its tail is what it checks while it runs and what it found after`() {
+    val findings = "## Findings\n\n1. one\n2. two\n"
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      call("t1-a", "codex:codex-rescue", ToolStatus.RUNNING, 1_000, title = "Codex review of 1cd3e8c7af"),
+      call("t1-b", "codex:codex-rescue", ToolStatus.DONE, 0, 9_000, findings, true, title = "Codex review of 5fa690f"),
+      call("t1-c", "codex:codex-rescue", ToolStatus.DONE, 0, 9_000, "Looks fine.", true),
+    )
+    val rows = agentRows(items, 12_000, live = true)
+    assertEquals(listOf("t1-a", "t1-c", "t1-b"), rows.map { it.key })
+    assertEquals(AgentRow("t1-a", "Codex check", "Codex review of 1cd3e8c7af", "11s", Tone.RUNNING, null, check = true), rows[0])
+    assertEquals(AgentRow("t1-b", "Codex check", "2 findings", "", Tone.QUIET, findings, check = true), rows[2])
+    // A result with no count says nothing; one finding is not "1 findings"; a counted zero says so.
+    assertEquals("", rows[1].tail)
+    assertEquals("1 finding", agentRows(items.take(1) + call("t1-d", "codex:codex-rescue", ToolStatus.DONE, 0, 1, "## Findings\n\n1. one\n", true), 12_000, live = true).first { it.key == "t1-d" }.tail)
+    assertEquals(listOf("", "no findings", "1 finding", "2 findings"), listOf(null, 0, 1, 2).map { findingsTail(it) })
+  }
+
+  @Test
+  fun `P5 - done is not said`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "one"),
+      call("t1-a", null, ToolStatus.DONE, 0, 1_000, "ok", true),
+      TranscriptItem.UserMessage("t2-u", "two"),
+      call("t2-a", null, ToolStatus.DONE, 0, 1_000, "ok", true),
+    )
+    assertEquals(listOf("" to Tone.QUIET, "turn 1" to Tone.QUIET), agentRows(items, 5_000, live = false).map { it.fact to it.tone })
+    // Thirty-six turns on, the earlier one is turn 36.
+    val late = (1..38).flatMap { n -> listOf(TranscriptItem.UserMessage("t$n-u", "go")) + if (n == 36) listOf(call("t36-a", null, ToolStatus.DONE, 0, 1_000, "ok", true)) else emptyList() }
+    assertEquals("turn 36", agentRows(late, 5_000, live = false).single().fact)
+    fun one(status: ToolStatus, started: Long? = 0, live: Boolean = true, permission: TranscriptItem.Permission? = null) =
+      agentRows(listOf(TranscriptItem.UserMessage("u", "go"), call("a", null, status, started)) + listOfNotNull(permission), 5_000, live).single().let { it.fact to it.tone }
+    assertEquals("failed" to Tone.FAILED, one(ToolStatus.FAILED))
+    assertEquals("interrupted" to Tone.QUIET, one(ToolStatus.RUNNING, live = false))
+    assertEquals("rejected" to Tone.QUIET, one(ToolStatus.DONE, permission = TranscriptItem.Permission("p", "a", "May it?", choices, chosenId = "reject", resolved = true)))
+    assertEquals("needs you" to Tone.ASK, one(ToolStatus.RUNNING, permission = TranscriptItem.Permission("p", "a", "May it?", choices)))
+    assertEquals("" to Tone.RUNNING, one(ToolStatus.RUNNING, started = null))
+    assertEquals("5s" to Tone.RUNNING, one(ToolStatus.RUNNING))
+  }
+
+  @Test
+  fun `P5 - Now lists all that run and the three newest that ended`() {
+    val ended = (1..63).map { call("t1-e$it", "Explore", ToolStatus.DONE, 0, 1_000, title = "ended $it") }
+    val running = (1..2).map { call("t1-r$it", "Explore", ToolStatus.RUNNING, 0, title = "runs $it") }
+    val some = now(thread(ThreadState.WORKING).copy(turnStartedAt = 0), listOf(TranscriptItem.UserMessage("t1-u", "go")) + ended.take(10) + running + ended.drop(10), 5_000)!!
+    assertEquals(5 to 60, some.rows.size to some.more)
+    assertEquals(listOf("runs 1", "runs 2", "ended 63", "ended 62", "ended 61"), some.rows.map { it.title })
+    val few = now(thread(), listOf(TranscriptItem.UserMessage("t1-u", "go")) + ended.take(2), 5_000)!!
+    assertEquals(2 to 0, few.rows.size to few.more)
+  }
+
+  @Test
+  fun `P5 - a kind of command that did not run has no line`() {
+    val build = j3.actions.EvidenceRow(j3.actions.CommandKind.BUILD, null, 0)
+    val rows = listOf(build.copy(kind = j3.actions.CommandKind.TEST), build, build.copy(kind = j3.actions.CommandKind.LINT))
+    assertEquals(emptyList<j3.actions.EvidenceRow>(), evidenceShown(rows))
+    assertEquals(emptyList<j3.actions.EvidenceRow>(), evidenceShown(emptyList()))
   }
 
   @Test
@@ -305,9 +382,9 @@ class DetailsStateTest {
     )
     val rows = agentRows(items, nowMs = 500_000, live = true).associateBy { it.key }
     assertEquals(null, rows.getValue("t1-a").copy)
-    assertEquals("done 1m", rows.getValue("t1-a").state)
+    assertEquals("" to "", rows.getValue("t1-a").tail to rows.getValue("t1-a").fact)
     // A check that answered is as before.
-    assertEquals("1 finding", rows.getValue("t1-b").state)
+    assertEquals("1 finding", rows.getValue("t1-b").tail)
     assertEquals("## Findings\n\n1. one\n", rows.getValue("t1-b").copy)
   }
 
@@ -319,11 +396,10 @@ class DetailsStateTest {
       TranscriptItem.Permission("t1-p", "t1-a", "May it?", choices),
     )
     val row = agentRows(items, 1_000, live = true).single()
-    assertEquals("needs you", row.state)
+    assertEquals("needs you", row.fact)
     assertEquals(Tone.ASK, row.tone)
     assertTrue(row.title.length <= 60, row.title)
-    assertFalse('‮' in row.title + row.detail)
-    assertNull(row.mark)
+    assertFalse('‮' in row.title + row.tail)
   }
 
   @Test
@@ -334,10 +410,10 @@ class DetailsStateTest {
     val running = now(thread(ThreadState.WORKING).copy(turnStartedAt = 1_000), idle, 361_000)!!
     assertEquals("turn 1 · 6m", running.head)
     assertEquals("turn 1 · 6m", running.summary)
-    // Many subagents: eight rows, and the rest counted.
+    // Many subagents: the three newest that ended, and the rest counted.
     val many = listOf(TranscriptItem.UserMessage("t1-u", "go")) + (1..30).map { call("t1-a$it", "Explore", ToolStatus.DONE, 0, 1_000) }
     val shown = now(thread(), many, 5_000)!!
-    assertEquals(8 to 22, shown.rows.size to shown.more)
+    assertEquals(3 to 27, shown.rows.size to shown.more)
     // A task list and a running check, folded: one line.
     val busy = listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Plan("t1-plan", listOf(PlanEntry("a", true), PlanEntry("b", false))),
                       call("t1-a", "codex:codex-rescue", ToolStatus.RUNNING, 0), call("t1-s", "superpowers:brainstorming", ToolStatus.DONE).copy(toolName = "Skill"))

@@ -60,9 +60,9 @@ internal fun detailsSamples(): List<DetailsSample> {
       "/w", listOf(CommandRow("dev", "npm run dev · :5173", 1), CommandRow("test", "./gradlew test", null)), summary = "worktree · j3/paste-fix",
     ),
     now = Now("turn 3 · 6m", TaskProgress("Task 3 of 7 · Write the failing test", "Task 3 of 7", 36), listOf(
-      AgentRow("a", "Cx", "Codex check", "the paste handler", "running 2m", Tone.RUNNING, null, check = true),
-      AgentRow("b", "Sp", "Superpowers", "code reviewer", "done 4m", Tone.QUIET, null),
-      AgentRow("c", "Cx", "Codex check", "turn 2", "3 findings", Tone.QUIET, "findings", check = true),
+      AgentRow("a", "Codex check", "the paste handler", "2m", Tone.RUNNING, null, check = true),
+      AgentRow("b", "Superpowers", "code reviewer", "", Tone.QUIET, null),
+      AgentRow("c", "Codex check", "3 findings", "turn 2", Tone.QUIET, "findings", check = true),
     ), 0, listOf("brainstorming", "test-driven-development"), "Task 3 of 7 · 1 check running"),
     documents = listOf(DocumentRow("Paste images from the clipboard: plan", "docs/plans/2026-11-29-paste.md", 2, DocState.THERE),
                        DocumentRow("Paste images: design", "docs/specs/2026-11-29-paste.md", 1, DocState.THERE)),
@@ -97,8 +97,8 @@ internal fun detailsSamples(): List<DetailsSample> {
     ),
     now = main.now!!.copy(
       progress = TaskProgress("Task 3 of 70 · $longWords", "Task 3 of 70", 4),
-      rows = listOf(AgentRow("a", null, longWords, longWords, "needs you", Tone.ASK, null), AgentRow("b", "Cx", "Codex check", longWords, "12 findings", Tone.QUIET, "f", check = true),
-                    AgentRow("c", null, "Explore", "", "failed", Tone.FAILED, null)),
+      rows = listOf(AgentRow("a", longWords, longWords, "needs you", Tone.ASK, null), AgentRow("b", "Codex check", "12 findings", "turn 2", Tone.QUIET, "f", check = true),
+                    AgentRow("c", "Explore", "", "failed", Tone.FAILED, null)),
       more = 22, skills = listOf(longWords, "tdd", "brainstorming", "writing-plans", "verification-before-completion"),
     ),
     documents = listOf(DocumentRow(longWords, "docs/$longWords/$longWords.md", 12, DocState.REMOVED), DocumentRow("Plan", "docs/plan.md", 1, DocState.UNKNOWN)),

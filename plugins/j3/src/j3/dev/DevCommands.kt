@@ -5021,7 +5021,7 @@ internal class DevCommands : ProjectActivity {
     j3.ui.windows.DetailsDev.folded.value = null
     val now = main.now
     LOG.info("j3 dev details-boards: sizes=$sizes main=[${said(main, j3.ui.details.DEFAULT_FOLDED)}] card='${card?.lead} ${card?.code} ${card?.tail}' allow=${card?.allowId != null} deny=${card?.denyId != null} " +
-             "answeredInThread=${row?.resolved} chosen=${row?.chosenId} now='${now?.head}' task='${now?.progress?.line}' rows=${now?.rows?.map { "${it.mark}|${it.title}|${it.detail}|${it.state}|copy=${it.copy != null}" }} " +
+             "answeredInThread=${row?.resolved} chosen=${row?.chosenId} now='${now?.head}' task='${now?.progress?.line}' rows=${now?.rows?.map { "${it.title}|${it.tail}|${it.fact}|copy=${it.copy != null}" }} " +
              "skills=${now?.skills} documents=${main.documents.map { "${it.title}|${it.path}|turn ${it.turn}|${it.state}" }} missing=${main.setup?.missing} setup='${main.setup?.summary}' usage='${main.usage?.summary}' " +
              "snapshots=${main.snapshots?.rows?.map { "${it.turn}|${it.what}" }} thread=${main.thread.map { "${it.name}=${it.value} ${it.dim}".trim() }} " +
              "space='${main.workspace?.rows?.firstOrNull()?.let { "${it.name}=${it.value} ${it.dim}".trim() }}' nowWaiting=${main.now?.waiting != null} setupAgent='${main.setup?.agent}' note=${main.workspace?.note} " +

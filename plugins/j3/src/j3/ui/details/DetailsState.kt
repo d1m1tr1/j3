@@ -96,12 +96,13 @@ data class TaskProgress(val line: String, val short: String, val percent: Int)
 enum class Tone { RUNNING, ASK, FAILED, QUIET }
 
 /**
- * A subagent or a check as a row: j3's [mark] of a plugin it knows, what it is ([title]) and what it was given or
- * which turn it was in ([detail]), and how it stands. [copy] is what a finished check answered, for `Copy findings`.
+ * A subagent or a check as a row: what it is ([title]), what it was given or what it found ([tail]), and what is
+ * news about it ([fact]): the time it runs, `needs you`, `failed`, or the turn of an earlier one. [tone] is the
+ * colour of the [fact]. [copy] is what a finished check answered, for `Copy findings`.
  * [check] says that it is a check by another agent, and no other subagent.
  * [key] is the key of its line in the conversation.
  */
-data class AgentRow(val key: String, val mark: String?, val title: String, val detail: String, val state: String, val tone: Tone, val copy: String?, val check: Boolean = false)
+data class AgentRow(val key: String, val title: String, val tail: String, val fact: String, val tone: Tone, val copy: String?, val check: Boolean = false)
 
 /** What the agent is doing: the turn and its time, the task list, the subagents ([more] are not listed), the skills of the turn. */
 data class Now(
@@ -419,13 +420,24 @@ private const val ROW_DETAIL = 80
 /** How many skills of a turn the block shows as chips. */
 private const val SKILL_CHIPS = 12
 
-/** How many subagents the block lists; the rest are counted. */
-const val AGENT_ROWS = 8
+/** How many ended subagents the block lists after those that run or ask; the rest are counted. */
+const val ENDED_ROWS = 3
+
+/** What a check found, for its row: `2 findings`; `no findings` for a count of 0; nothing for [count] null, which is not counted. */
+internal fun findingsTail(count: Int?): String = when (count) {
+  null -> ""
+  0 -> "no findings"
+  1 -> "1 finding"
+  else -> "$count findings"
+}
+
+/** The rows of the commands that ran: a kind of command that did not run has no row. */
+fun evidenceShown(rows: List<j3.actions.EvidenceRow>): List<j3.actions.EvidenceRow> = rows.filter { it.evidence != null }
 
 /**
  * Every subagent and check of the thread whose transcript as shown is [items], as rows: those that run or wait
- * first, then the newest. A row of the turn that is the last one says what the subagent was given, one of an
- * earlier turn says its turn. [live] is whether a turn of the thread runs: a call left open by a turn that is over
+ * first, then the newest. A row that ended in an earlier turn says its turn; one that ended in the last turn says
+ * nothing of its state, which is no news. [live] is whether a turn of the thread runs: a call left open by a turn that is over
  * does not run.
  */
 fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<AgentRow> {
@@ -459,35 +471,32 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
     val ref = kind?.let { pluginOf(it.trim()) }
     val check = kind != null && checkOf(j3.threads.SubagentInfo(item.key, "", kind)) != null
     val named = subagentTitle(kind)
-    // `Superpowers · code reviewer` is two parts here: who, and as what.
-    val title = when {
-      named == null -> "Subagent"
-      check || ref == null -> named
-      else -> ref.name
-    }
+    // `Superpowers · code reviewer` is two parts here: who, and as what. Another subagent is named by its task.
     val task = plain(plainLine(item.title), ROW_DETAIL, oneLine = true)
-    val detail = when {
-      ref != null && !check -> plain(ref.roleWords, ROW_DETAIL, oneLine = true)
-      turn != turns -> "turn $turn"
-      else -> task
+    val title = when {
+      check -> named ?: "Subagent"
+      ref != null -> ref.name
+      else -> plain(plainLine(item.title), ROW_TITLE, oneLine = true).ifEmpty { named ?: "Subagent" }
     }
     val end = callEnd(item, answered[item.key])
-    val took = if (item.startedAt != null && item.endedAt != null && item.endedAt >= item.startedAt) shortElapsed((item.endedAt - item.startedAt) / 1000) else null
     // The receipt of a subagent that runs in the background is a note for the agent: it is no result.
     val result = item.output?.takeIf { end == CallEnd.DONE && item.answered == true && it.isNotBlank() && !j3.threads.isLaunchReceipt(it) }
-    val (state, tone, order) = when {
+    val (fact, tone, order) = when {
       item.key in waiting && live -> Triple("needs you", Tone.ASK, 0)
       end == CallEnd.OPEN && live && turn == turns ->
-        Triple(listOfNotNull("running", item.startedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }).joinToString(" "), Tone.RUNNING, 0)
+        Triple(item.startedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }.orEmpty(), Tone.RUNNING, 0)
       end == CallEnd.OPEN || end == CallEnd.INTERRUPTED -> Triple("interrupted", Tone.QUIET, 1)
       end == CallEnd.FAILED -> Triple("failed", Tone.FAILED, 1)
       end == CallEnd.REJECTED -> Triple("rejected", Tone.QUIET, 1)
-      else -> {
-        val findings = result?.let { j3.threads.findingsCount(it) }?.let { if (it == 1) "1 finding" else "$it findings" }
-        Triple(findings ?: listOfNotNull("done", took).joinToString(" "), Tone.QUIET, 1)
-      }
+      else -> Triple(if (turn != turns) "turn $turn" else "", Tone.QUIET, 1)
     }
-    val row = AgentRow(item.key, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, plain(title, ROW_TITLE, oneLine = true), detail, state, tone, result?.takeIf { check }, check)
+    val tail = when {
+      ref != null && !check -> plain(ref.roleWords, ROW_DETAIL, oneLine = true)
+      !check -> ""
+      order == 0 -> task
+      else -> findingsTail(result?.let { j3.threads.findingsCount(it) })
+    }
+    val row = AgentRow(item.key, plain(title, ROW_TITLE, oneLine = true), tail, fact, tone, result?.takeIf { check }, check)
     rows += order to row
   }
   // Those that run first, in the order they started; then the others, the newest first.
@@ -521,7 +530,8 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   )
   val summary = (listOfNotNull(progress?.short) + busy).joinToString(" · ").ifEmpty { head }
   val doing = j3.ui.threadNow(thread, items)
-  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs), talked)
+  val ended = all.filter { it.tone != Tone.RUNNING && it.tone != Tone.ASK }
+  return Now(head, progress, running + ended.take(ENDED_ROWS), (ended.size - ENDED_ROWS).coerceAtLeast(0), skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs), talked)
 }
 
 /** `3 instructions · 12 skills · 2 plugins · 2 MCP`: what the setup holds, for the head of the folded block. Kinds with nothing are left out. */

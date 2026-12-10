@@ -316,14 +316,10 @@ private fun NowBody(now: Now, actions: DetailsActions) {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (live) shadeColor(J3Palette.rowGround) else Color.Transparent)
               .clickable { actions.showInThread(row.key) }.padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-          row.mark?.let {
-            Text(it, color = soft(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp, maxLines = 1, softWrap = false,
-                 modifier = Modifier.border(1.dp, shadeColor(J3Palette.strongLine), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
-          }
           val dimmed = dim()
           Text(buildAnnotatedString {
             append(row.title)
-            if (row.detail.isNotEmpty()) withStyle(SpanStyle(color = dimmed)) { append(" · " + row.detail) }
+            if (row.tail.isNotEmpty()) withStyle(SpanStyle(color = dimmed)) { append(" · " + row.tail) }
           }, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
           val state = when (row.tone) {
             Tone.RUNNING -> shadeColor(J3Palette.live)
@@ -331,7 +327,7 @@ private fun NowBody(now: Now, actions: DetailsActions) {
             Tone.FAILED -> shadeColor(J3Palette.red)
             Tone.QUIET -> dimmed
           }
-          Text(row.state, color = state, fontSize = 12.sp, maxLines = 1, softWrap = false)
+          Text(row.fact, color = state, fontSize = 12.sp, maxLines = 1, softWrap = false)
           row.copy?.let { text -> GlyphButton("Copy findings", copyGlyph, box = 20.dp, picture = 14.dp) { actions.copyText(text) } }
         }
       }
