@@ -1051,13 +1051,16 @@ class ThreadSessionOwnTurnTest {
       f.session.send("go")
       // The turn of the prompt took 7 seconds.
       f.store.append(f.id, f.users().single().copy(seconds = 7))
-      val own = f.agent().wake(startedAt = System.currentTimeMillis() - 5_000)
+      val woke = System.currentTimeMillis()
+      val own = f.agent().wake(startedAt = woke - 5_000)
       own.send(AgentEvent.MessageChunk("ended"))
       own.finish()
       f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
       f.awaitIdle()
+      // 7 seconds, and the time from the start of the own turn to its end. The end is not after this moment.
       val seconds = f.users().single().seconds!!
-      assertTrue(seconds in 12..13, "seconds $seconds")
+      val most = 7 + (System.currentTimeMillis() - (woke - 5_000)) / 1000
+      assertTrue(seconds in 12..most, "seconds $seconds, at most $most")
       // The message keeps its place.
       assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1"), f.keys())
     }

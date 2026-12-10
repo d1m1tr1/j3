@@ -1463,8 +1463,8 @@ class ThreadSession(
   }
 
   /**
-   * Back to idle, with how the turn ended for the thread list to show. With a [part] above 0 the turn is one that
-   * the agent started by itself: only the notices of that part say whether it failed, and its time is added to the
+   * Back to idle, with how the turn ended for the thread list to show. With a [part] above 0, the turn is one that
+   * the agent started by itself. Then only the notices of that part say whether it failed. Its time is added to the
    * time of the turn [turn]. The snapshot after the turn [turn] is taken again.
    */
   private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0) {
