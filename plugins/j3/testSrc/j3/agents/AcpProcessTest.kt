@@ -681,6 +681,57 @@ sleep 60
     }
   }
 
+  /** A program that answers the first two requests of the agent protocol, then says one word with no prompt, then does [then]. */
+  private fun wakingAgent(folder: java.nio.file.Path, then: String): String {
+    val file = folder.resolve("waking-agent.sh")
+    val id = """id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')"""
+    java.nio.file.Files.writeString(file, """#!/bin/sh
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"sessionId":"s1"}}'
+sleep 0.5
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ended"}}}}'
+$then
+""")
+    file.toFile().setExecutable(true)
+    return file.toString()
+  }
+
+  @Test
+  fun `work that a program does with no prompt comes through as an own turn`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = wakingAgent(folder, "sleep 60")
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
+    try {
+      assertNull(connection.takeOwnTurn())
+      connection.start(folder)
+      withTimeout(10_000) { connection.ownTurnSignals.first() }
+      val turn = connection.takeOwnTurn() ?: error("no own turn")
+      assertEquals(AgentEvent.MessageChunk("ended"), withTimeout(10_000) { turn.events.first() })
+      assertNull(turn.endedBy)
+      assertNull(connection.takeOwnTurn())
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun `a process that ends in an own turn ends the turn with a failure`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = wakingAgent(folder, "sleep 1\nexit 3")
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
+    try {
+      connection.start(folder)
+      withTimeout(10_000) { connection.ownTurnSignals.first() }
+      val turn = connection.takeOwnTurn() ?: error("no own turn")
+      val events = withTimeout(15_000) { turn.events.toList() }
+      assertEquals(listOf(AgentEvent.MessageChunk("ended"), AgentEvent.Failed("Agent process exited (code 3)")), events)
+    }
+    finally {
+      connection.close()
+    }
+  }
+
   @Test
   fun `a line of the agent longer than the limit ends the connection with a failure`() = agentTest { background ->
     val folder = java.nio.file.Files.createTempDirectory("j3-long-line")

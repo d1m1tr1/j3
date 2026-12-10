@@ -332,6 +332,38 @@ class ProcessAgentConnection(
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = kotlinx.coroutines.flow.flow { delegate?.modeAnnouncements?.let { emitAll(it) } }
 
+  /** Of the started agent. Empty for a connection that was not started when this is collected. */
+  override val ownTurnSignals: Flow<Unit> = kotlinx.coroutines.flow.flow { delegate?.ownTurnSignals?.let { emitAll(it) } }
+
+  /**
+   * The own turn of the started agent. Its events end with a failure when the process of the agent ends before
+   * the turn has its end.
+   */
+  override fun takeOwnTurn(): j3.agents.OwnTurn? {
+    val turn = delegate?.takeOwnTurn() ?: return null
+    return object : j3.agents.OwnTurn by turn {
+      override val events: Flow<AgentEvent> = channelFlow {
+        var ended = false
+        val reading = launch {
+          turn.events.collect {
+            if (it is AgentEvent.TurnEnded || it is AgentEvent.Failed) ended = true
+            send(it)
+          }
+        }
+        val died = launch {
+          val code = exit.await()
+          reading.cancelAndJoin()
+          // A turn that had its end before the process ended did not fail.
+          if (!ended) send(AgentEvent.Failed(exitMessage(code)))
+        }
+        reading.join()
+        // A turn without an end: the conversation closed, and the exit of the process may be a moment behind it.
+        if (!ended) withTimeoutOrNull(EXIT_NOTICED_MS) { died.join() }
+        if (!exit.isCompleted) died.cancel()
+      }
+    }
+  }
+
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
