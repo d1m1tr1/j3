@@ -147,6 +147,13 @@ internal fun opensOwnTurn(update: SessionUpdate): Boolean = when (update) {
   else -> false
 }
 
+/** Whether [update] is a message chunk or a thought chunk whose text is empty. */
+internal fun emptyChunk(update: SessionUpdate): Boolean = when (update) {
+  is SessionUpdate.AgentMessageChunk -> (update.content as? ContentBlock.Text)?.text?.isEmpty() == true
+  is SessionUpdate.AgentThoughtChunk -> (update.content as? ContentBlock.Text)?.text?.isEmpty() == true
+  else -> false
+}
+
 /**
  * Whether [meta] of a usage update has the mark of the end of a turn: an object under the name `_claude/origin`.
  * Claude sends such an update as the last message of each turn. The spec knows no message that tells the end.
@@ -748,6 +755,8 @@ class AcpAgentConnection(
       open?.lastUpdate = System.nanoTime()
       if (open == null) {
         if (!opensOwnTurn(update)) return null
+        // A chunk with an empty text is no work. It opens no turn, and the thread does not say Working for it.
+        if (emptyChunk(update)) return null
         // The call belongs to a turn that ended. Its update is dropped.
         if (update is SessionUpdate.ToolCallUpdate && update.toolCallId.value.let { it in settledCalls || it in announcedToolCalls.value }) return null
       }

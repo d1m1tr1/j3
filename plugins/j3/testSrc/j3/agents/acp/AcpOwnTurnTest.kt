@@ -209,6 +209,20 @@ class AcpOwnTurnTest {
   }
 
   @Test
+  fun `final review - a chunk with an empty text opens no own turn, and an open turn still takes it`() = connected { c ->
+    c.notified(chunk(""))
+    c.notified(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("")))
+    assertNull(c.takeOwnTurn())
+    assertNull(withTimeoutOrNull(200) { c.ownTurnSignals.first() })
+    // White space is text: it can be a part of an answer.
+    c.notified(chunk(" "))
+    val turn = taken(c)
+    c.notified(chunk(""))
+    c.notified(chunk("a"))
+    assertEquals(listOf("says  ", "says ", "says a"), first(turn, 3).map(::word))
+  }
+
+  @Test
   fun `two hundred chunks come out in order`() = connected { c ->
     for (i in 0 until 200) c.notified(chunk(i.toString()))
     val turn = taken(c)
