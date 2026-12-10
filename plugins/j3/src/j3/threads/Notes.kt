@@ -242,10 +242,12 @@ fun notesSummary(text: String): NotesSummary {
 fun notesLine(summary: NotesSummary?, changedIn: Int?, told: Boolean): String {
   if (summary == null) return "not read"
   if (summary.empty) return if (told) "empty · the agent was told where they are" else "empty"
-  return listOfNotNull(
-    if (summary.decisions == 1) "1 decision" else "${summary.decisions} decisions", "${summary.open} open", changedIn?.let { "changed in turn $it" },
-  ).joinToString(" · ")
+  return listOfNotNull(notesCounts(summary), changedIn?.let { "changed in turn $it" }).joinToString(" · ")
 }
+
+/** The counts of [summary], the notes of a thread that are not empty: `1 decision · 30 open`. */
+fun notesCounts(summary: NotesSummary): String =
+  "${if (summary.decisions == 1) "1 decision" else "${summary.decisions} decisions"} · ${summary.open} open"
 
 /**
  * The last turn of [items] in which a call of the agent wrote the file at [notes]: an edit that names it, by its

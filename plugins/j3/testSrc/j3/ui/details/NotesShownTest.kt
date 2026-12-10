@@ -10,14 +10,40 @@ class NotesShownTest {
   @Test
   fun `the row of the notes says what is in them, and has its mark once something is`() {
     val text = "## Decisions\n- a\n- b\n- c\n- d\n## Open\n- x\n- y\n"
-    assertEquals(NotesRow("4 decisions · 2 open · changed in turn 6", kept = true), notesRow(text, 6, told = true))
-    assertEquals(NotesRow("empty · the agent was told where they are", kept = false), notesRow(j3.threads.notesTemplate(), null, told = true))
-    assertEquals(NotesRow("not read", kept = false), notesRow(null, null, told = true))
+    assertEquals(NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true), notesRow(text, 6, told = true))
+    assertEquals(NotesRow("empty · the agent was told where they are", "empty · the agent was told where they are", kept = false), notesRow(j3.threads.notesTemplate(), null, told = true))
+    assertEquals(NotesRow("not read", "not read", kept = false), notesRow(null, null, told = true))
+  }
+
+  @Test
+  fun `P6 - the notes row has the counts as its fact and the rest in its tooltip`() {
+    val text = "## Decisions\n- a\n## Open\n" + (1..30).joinToString("") { "- o$it\n" }
+    assertEquals(NotesRow("1 decision · 30 open", "1 decision · 30 open · changed in turn 7 · kept by the agent", kept = true), notesRow(text, 7, told = true))
+    // Without a turn there is nothing more to say than the counts.
+    assertEquals(NotesRow("1 decision · 30 open", "1 decision · 30 open · kept by the agent", kept = true), notesRow(text, null, told = true))
+    // Empty or unread notes keep the whole line of today as the fact, and have no mark.
+    assertEquals(NotesRow("empty", "empty", kept = false), notesRow(j3.threads.notesTemplate(), null, told = false))
+    assertEquals(NotesRow("not read", "not read", kept = false), notesRow(null, 3, told = true))
+  }
+
+  @Test
+  fun `P6 - five documents are listed, then how many more`() {
+    val rows = (1..9).map { DocumentRow("D$it", "docs/$it.md", 1, j3.threads.DocState.THERE) }
+    assertEquals(5 to 4, shownDocuments(rows, expanded = false).let { it.first.size to it.second })
+    assertEquals(listOf("D1", "D2", "D3", "D4", "D5"), shownDocuments(rows, expanded = false).first.map { it.title })
+    assertEquals(5 to 0, shownDocuments(rows.take(5), expanded = false).let { it.first.size to it.second })
+    assertEquals(9 to 0, shownDocuments(rows, expanded = true).let { it.first.size to it.second })
+    assertEquals(0 to 0, shownDocuments(emptyList(), expanded = false).let { it.first.size to it.second })
+  }
+
+  @Test
+  fun `P6 - a removed document and one not checked say so in the tail`() {
+    assertEquals(listOf("", "removed", "not checked"), listOf(j3.threads.DocState.THERE, j3.threads.DocState.REMOVED, j3.threads.DocState.UNKNOWN).map { documentTail(it) })
   }
 
   @Test
   fun `the notes are the first of the documents, and are counted with them`() {
-    val notes = NotesRow("empty", kept = false)
+    val notes = NotesRow("empty", "empty", kept = false)
     val document = DocumentRow("Plan", "docs/plans/p.md", 2, j3.threads.DocState.THERE)
     assertEquals(3, documentCount(DetailsFacts(title = "t", threadId = "t", notes = notes, documents = listOf(document, document.copy(path = "docs/q.md")))))
     assertEquals(listOf(Block(BlockId.DOCUMENTS, folded = false, summary = "1")), detailsBlocks(DetailsFacts(title = "t", threadId = "t", notes = notes), emptySet()))

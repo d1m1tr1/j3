@@ -7102,11 +7102,11 @@ internal class DevCommands : ProjectActivity {
     val board = p8dSheet("notes-board", 720) {
       p8dHead("1 · Details › Documents: the thread's notes are always the first row")
       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 6.dp)) {
-        j3.ui.details.DocumentsBody(documents, j3.ui.details.NotesRow("4 decisions · 2 open · changed in turn 6", kept = true), j3.ui.details.DetailsActions())
+        j3.ui.details.DocumentsBody(documents, j3.ui.details.NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true), j3.ui.details.DetailsActions())
       }
       p8dHead("3 · Empty, and after a summary or a resume")
       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 4.dp)) {
-        j3.ui.details.NotesRowView(j3.ui.details.NotesRow("empty · the agent was told where they are", kept = false)) {}
+        j3.ui.details.NotesRowView(j3.ui.details.NotesRow("empty · the agent was told where they are", "empty · the agent was told where they are", kept = false)) {}
       }
       org.jetbrains.jewel.ui.component.Text(j3.threads.NOTES_AFTER_SUMMARY, color = j3.ui.shadeColor(j3.ui.J3Palette.dim))
     }
@@ -7161,7 +7161,7 @@ internal class DevCommands : ProjectActivity {
     val row = withContext(Dispatchers.IO) { j3.ui.details.notesRow(j3.threads.readNotes(notes), j3.threads.notesChangedIn(items, notes.toString()), sessions.store.get(thread.id)?.notesTold == true) }
     val word = listOf("thumbnail", "chip").joinToString(" ")
     LOG.info("j3 dev p8d notes: board[$board] before=$before madeWithHeadings=$made told=${sessions.store.get(thread.id)?.notesTold} messages=${sent.size} withPath=${sent.count { notes.toString() in it }} " +
-             "withNotesText=${sent.count { word in it }} row[decisions/open counted=${row.line.substringBefore(" · changed")} kept=${row.kept}] tab[$tab] savedOnLeave=$saved " +
+             "withNotesText=${sent.count { word in it }} row[decisions/open counted=${row.fact} kept=${row.kept}] tab[$tab] savedOnLeave=$saved " +
              "saidAfterSummary=${items.count { it is TranscriptItem.Notice && it.text == j3.threads.NOTES_AFTER_SUMMARY }} notesWordInLog=${linesInLog(word)}")
   }
 

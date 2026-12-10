@@ -120,15 +120,18 @@ data class Now(
 data class DocumentRow(val title: String, val path: String, val turn: Int, val state: DocState)
 
 /**
- * The notes of the thread, the first row of Documents: the [line] under `Notes of this thread`, and whether the
- * mark `kept by the agent` stands beside it, which it does once there is something in them.
+ * The notes of the thread, the first row of Documents: the [fact] beside `Notes of this thread`, which is the
+ * counts of notes with something in them and the whole line of any other notes. [tip] is the whole line, with
+ * `kept by the agent` after it when the agent [kept] them, which it did once there is something in them.
  */
-data class NotesRow(val line: String, val kept: Boolean)
+data class NotesRow(val fact: String, val tip: String, val kept: Boolean)
 
 /** The row of the notes whose text is [text] (null when they could not be read): see [j3.threads.notesLine]. */
 fun notesRow(text: String?, changedIn: Int?, told: Boolean): NotesRow {
   val summary = text?.let { j3.threads.notesSummary(it) }
-  return NotesRow(j3.threads.notesLine(summary, changedIn, told), kept = summary != null && !summary.empty)
+  val line = j3.threads.notesLine(summary, changedIn, told)
+  val kept = summary != null && !summary.empty
+  return NotesRow(if (summary != null && kept) j3.threads.notesCounts(summary) else line, if (kept) "$line · kept by the agent" else line, kept)
 }
 
 /**
@@ -567,6 +570,20 @@ const val GROUP_ROWS = 5
 /** The rows of a group that are drawn, and how many more there are: all of them once the group is [expanded]. */
 fun shownRows(rows: List<SetupRow>, expanded: Boolean): Pair<List<SetupRow>, Int> =
   if (expanded || rows.size <= GROUP_ROWS) rows to 0 else rows.take(GROUP_ROWS) to rows.size - GROUP_ROWS
+
+/** How many documents Documents lists before `Show N more`. */
+const val DOCUMENT_ROWS = 5
+
+/** The documents that are listed, and how many more there are: all of them once the list is [expanded]. */
+fun shownDocuments(rows: List<DocumentRow>, expanded: Boolean): Pair<List<DocumentRow>, Int> =
+  if (expanded || rows.size <= DOCUMENT_ROWS) rows to 0 else rows.take(DOCUMENT_ROWS) to rows.size - DOCUMENT_ROWS
+
+/** What a document says of its state after its path: nothing when it can be opened, `removed`, or `not checked`. */
+fun documentTail(state: DocState): String = when (state) {
+  DocState.THERE -> ""
+  DocState.REMOVED -> "removed"
+  DocState.UNKNOWN -> "not checked"
+}
 
 /** Whether a group of the setup is closed before the user has touched it: the commands, which the `/` menu lists. */
 fun groupClosedAtFirst(group: SetupGroup): Boolean = group == SetupGroup.COMMANDS

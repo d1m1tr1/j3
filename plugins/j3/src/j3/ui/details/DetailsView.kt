@@ -389,7 +389,7 @@ internal fun NotesRowView(row: NotesRow, onOpen: () -> Unit) {
       if (row.kept) Text("kept by the agent", color = dim(), fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, softWrap = false,
                          modifier = Modifier.border(1.dp, shadeColor(J3Palette.strongLine), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp))
     }
-    Text(row.line, color = dim(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(row.fact, color = dim(), maxLines = 1, overflow = TextOverflow.Ellipsis)
   }
 }
 
