@@ -1,5 +1,6 @@
 name: Release
 # Builds j3 for macOS (Apple Silicon, on a Mac), Linux (x64) and Windows (x64) and puts the images on a draft release.
+# The text of the release is .github/release-notes/<version>.md. The run fails at its start when that file is not there.
 # It runs only for a pushed version tag (v1.2.3) or when started by hand, because one build takes hours.
 on:
   push:
@@ -17,6 +18,8 @@ permissions: {}
 jobs:
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -31,6 +34,20 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then version="$input"; else version="${ref#v}"; fi
           if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then echo "not a version: $version"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Each release has notes: .github/release-notes/<version>.md at the commit that is built.
+      # Checked here, before the builds, because one build takes hours.
+      - name: The notes of this release are there
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          version: ${{ steps.version.outputs.version }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          path=".github/release-notes/$version.md"
+          if ! gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" > notes.md; then
+            echo "no release notes: add $path and tag again"; exit 1
+          fi
+          if ! grep -q '[^[:space:]]' notes.md; then echo "$path is empty"; exit 1; fi
 
   # Linux and Windows are built on Linux, inside the repository's Docker image. macOS is built on a Mac (below).
   distributions:
@@ -242,6 +259,9 @@ jobs:
             assets+=("$f" "$f.sha256")
             if [ -f "$f.spdx.json" ]; then assets+=("$f.spdx.json"); fi
           done
+          # The notes of the release, then the line about the images.
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/.github/release-notes/$version.md?ref=$GITHUB_SHA" > ../notes.md
+          printf '\n## Downloads\n\nmacOS: Apple Silicon, signed and notarized when the release was built with the signing secrets. Linux and Windows: x64, unsigned, not yet tried on those systems.\n' >> ../notes.md
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "j3 $version" \
-            --notes "macOS: Apple Silicon, signed and notarized when the release was built with the signing secrets. Linux and Windows: x64, unsigned, not yet tried on those systems." \
+            --notes-file ../notes.md \
             "${assets[@]}"
