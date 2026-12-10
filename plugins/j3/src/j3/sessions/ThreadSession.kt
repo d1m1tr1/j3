@@ -244,6 +244,9 @@ class ThreadSession(
   /** How the last own turn that this session read ended ([OwnTurn.endedBy]). Null before the first one. */
   @Volatile internal var ownEndedBy: String? = null
 
+  /** The last start of a follower ([startFollower]). When it is complete, [follower] is set if a follower runs. */
+  @Volatile private var followerStart: kotlinx.coroutines.Job? = null
+
   /** Guards [follower]. Nothing else is locked while it is held. */
   private val followLock = Any()
 
@@ -1370,7 +1373,11 @@ class ThreadSession(
       }
       // The end of a background command wakes the agent. One more read of the record finds the notice of that end,
       // so it stands before the work. The events wait in the channel of the own turn. The wait has a limit.
-      if (followedTasks.isNotEmpty()) withTimeoutOrNull(ownNoticeWaitMs) { synchronized(followLock) { follower }?.round() }
+      // A follower that still starts is waited for in the same limit.
+      if (followedTasks.isNotEmpty()) withTimeoutOrNull(ownNoticeWaitMs) {
+        followerStart?.join()
+        synchronized(followLock) { follower }?.round()
+      }
       own.events.collect { events.take(it) }
       // The events stopped with no end: the agent is gone. A Stop explains it as well.
       if (!events.sawEnd && !stopRequested) {
@@ -3538,7 +3545,7 @@ class ThreadSession(
    */
   private fun startFollower(agent: AgentConnection) {
     val round = synchronized(followLock) { followRound }
-    scope.launch(Dispatchers.IO) {
+    followerStart = scope.launch(Dispatchers.IO) {
       // The size now: what the record holds from before is not read, but for the look back.
       val size = try { recordOfSession()?.let { java.nio.file.Files.size(it) } ?: 0L } catch (_: java.io.IOException) { 0L }
       synchronized(followLock) {

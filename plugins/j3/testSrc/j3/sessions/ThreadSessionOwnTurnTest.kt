@@ -1633,4 +1633,34 @@ class ThreadSessionOwnTurnTest {
       assertEquals(j3.threads.TurnOutcome.DONE, f.thread().outcome)
     }
   }
+
+  @Test
+  fun `Codex on 994c6a44e631 - an own turn waits also for a follower that still starts`() = withTempHome { home ->
+    agentTest { background ->
+      val (folder, record) = config(home)
+      val slow = java.util.concurrent.atomic.AtomicBoolean(true)
+      val store = ThreadStore()
+      val id = store.create("/tmp", "claude", null, "New thread").id
+      val made = CopyOnWriteArrayList<WakingAgent>()
+      val agent = AgentDefinition("claude", "Scripted") { WakingAgent(false) { taskTurn() }.also { made += it } }
+      // The folder of Claude's files answers after 400 ms: the start of the follower takes that long.
+      val session = ThreadSession(id, store, agent, background, claudeConfig = { if (slow.get()) Thread.sleep(400); folder })
+      val f = Fixture(store, id, session, made)
+      session.recordPollMs = 60_000
+      session.send("go")
+      assertEquals(setOf(task), session.followedTasks)
+      // The follower is not there yet. The command ends, and the agent wakes at once.
+      assertNull(session.followerJob())
+      add(record, "$RECORDED_END\n")
+      val own = f.agent().wake()
+      slow.set(false)
+      own.send(*wakeEvents().toTypedArray())
+      own.finish()
+      f.awaitIdle()
+      val keys = f.keys()
+      val notice = f.items().indexOfFirst { it is TranscriptItem.CommandEnded }
+      assertTrue(notice >= 0, "$keys")
+      assertTrue(notice < keys.indexOf("t1-o1-tool-wake-1"), "$keys")
+    }
+  }
 }
