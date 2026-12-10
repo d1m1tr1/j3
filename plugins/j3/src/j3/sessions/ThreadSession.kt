@@ -899,20 +899,15 @@ class ThreadSession(
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
     running.set(true)
-    var endedNormally = false
-    // Whether the agent's events had an end: a turn end or a failure.
-    var sawEnd = false
+    // What takes the events of this turn. Null until the message is on its way to the agent.
+    var taken: TurnEvents? = null
     var broken: String? = null
-    // What the agent said about the account's limits during this turn, by window; the last word on each counts.
-    val turnLimits = HashMap<String?, j3.usage.UsageLimit>()
     // Counted by the messages that started a turn: a steered one went into a turn that was already there.
     val before = store.transcript(threadId)
     val turn = nextTurn(before)
     /** The thread's first message, as far as the transcript goes: one that was refused is not in it. */
     val first = before.none { (it is TranscriptItem.UserMessage && !it.steer) || it is TranscriptItem.FromThread }
     val reducer = TranscriptReducer(turn)
-    // What the calls of this turn say about a run in the background. Used under [transcriptOrder] only.
-    val backgroundStarts = j3.threads.BackgroundStarts()
     steered = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
     var turnConnection: AgentConnection? = null
@@ -1115,92 +1110,12 @@ class ThreadSession(
         if (continued != null) store.append(threadId, reducer.notice(continuedNotice(other.title), isError = false))
       }
       val number = synchronized(gate) { turnNumber }
-      var stopRepeated = false
       sentToAgent?.invoke(outgoing.text)
-      connection.prompt(outgoing).collect { event ->
-        // Only what shows that the agent works on this message: what it lists and counts can come before the message is sent.
-        if (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
-            event is AgentEvent.QuestionAsked || event is AgentEvent.TurnEnded) handedOver()
-        // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
-        // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
-        // is sent once more, for this turn only.
-        if (stopRequested && !stopRepeated && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk ||
-                                                event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
-                                                event is AgentEvent.QuestionAsked)) {
-          stopRepeated = true
-          scope.launch { cancelTurn(number) }
-        }
-        // One step with the writing of a steered message: an event is either wholly before that message, in the row
-        // it was already growing, or wholly after it, in a new row under it.
-        val item = synchronized(transcriptOrder) {
-          if (steered) {
-            steered = false
-            reducer.split()
-          }
-          reducer.apply(event, stopped = stopRequested).also { made ->
-            // A request or a question is written where it is taken in ([asked], [questionAsked]): shown before, it
-            // could be answered while nothing is there yet to take the answer, and the answer would be lost.
-            if (made != null && made !is TranscriptItem.Permission && !(made is TranscriptItem.Question && event is AgentEvent.QuestionAsked)) store.append(threadId, made)
-            // In the same step as the writing of the tool call: no answer is taken between the new text of the
-            // call and the new revision of its request.
-            if (made is TranscriptItem.ToolCall) requestChanged(made.key)
-            // A call that now runs in the background gets its item after the call, once.
-            if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
-              backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
-                val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
-                // Followed before the item is there: a reader of the item finds its task followed. Noted as started
-                // in this run of the app also: the sweep of no session ends it.
-                followedTasks = followedTasks + start.taskId
-                startedHere += startedKey(background.key)
-                store.append(threadId, background)
-                followBackground(background, connection)
-              }
-            }
-          }
-        }
-        if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
-          asked(connection, item, event, number)
-          noteSubagents()
-          return@collect
-        }
-        if (item is TranscriptItem.ToolCall) {
-          if (item.parent != null || item.toolName in j3.threads.SUBAGENT_TOOLS) subagentsSeen = true
-          noteSubagents()
-        }
-        if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
-          questionAsked(connection, item, event)
-          return@collect
-        }
-        when (event) {
-          is AgentEvent.QuestionWithdrawn -> questionWithdrawn(event.requestId)
-          is AgentEvent.ModeChanged -> modeChanged(connection, event.modeId, reducer, number)
-          // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
-          is AgentEvent.Usage -> {
-            for (limit in event.usage.limits) turnLimits[limit.kind] = limit
-            val usedBefore = store.get(threadId)?.usage?.used
-            val merged = event.usage.after(store.get(threadId)?.usage)
-            // A context that fell to under half was summarised: the agent is pointed to its notes with the next message.
-            if (j3.threads.summarised(usedBefore, merged.used)) store.update(threadId) { if (it.notesTold && it.notesDue == null) it.copy(notesDue = NOTES_DUE_SUMMARY) else it }
-            // Agents repeat themselves; an update that changes nothing is not written to disk again.
-            if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
-          }
-          is AgentEvent.CommandsAvailable -> _commands.value = event.commands
-          is AgentEvent.Failed -> {
-            sawEnd = true
-            dropConnection()
-          }
-          is AgentEvent.TurnEnded -> {
-            sawEnd = true
-            if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
-            else if (event.reason == "end_turn") endedNormally = true
-            // Ended for a reason of the agent's own in a turn in which it reported a limit as reached: said in words.
-            else if (turnLimits.values.any { it.status == REJECTED }) store.append(threadId, reducer.notice("Usage limit reached.", isError = true))
-          }
-          else -> {}
-        }
-      }
+      val events = TurnEvents(connection, reducer, number) { handedOver() }
+      taken = events
+      connection.prompt(outgoing).collect { events.take(it) }
       // The events stopped with no end: the agent is gone, and an answer will not come. A Stop explains it as well.
-      if (!sawEnd && !stopRequested) {
+      if (!events.sawEnd && !stopRequested) {
         broken = "The agent stopped without an answer."
         dropConnection()
       }
@@ -1222,12 +1137,116 @@ class ThreadSession(
       finally {
         running.set(false)
         // No turn started: nothing of a turn is finished, and what the thread says of its last turn stays.
-        if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED }, snapshots)
+        val endedNormally = taken?.endedNormally == true
+        if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshots)
         // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
         if (!noTurn && !settled && !notStarted && endedNormally && !stopRequested) offerAnswers(turn)
       }
     }
-    return endedNormally && !stopRequested
+    return taken?.endedNormally == true && !stopRequested
+  }
+
+  /**
+   * Takes the events of one turn, one after the other: each is written to the transcript and acted on. The events
+   * come from [connection]. The rows get their keys from [reducer]. [number] is the turn's number in the session,
+   * for a Stop and for an answer. [onWork] is called at each event that shows that the agent works on the turn.
+   */
+  private inner class TurnEvents(val connection: AgentConnection, val reducer: TranscriptReducer, val number: Long, val onWork: () -> Unit) {
+    /** Whether the events had an end: a turn end or a failure. */
+    var sawEnd = false
+
+    /** Whether the agent ended the turn by itself, with no Stop asked. */
+    var endedNormally = false
+
+    /** What the agent said about the limits of the account during this turn, by window. The last word on each counts. */
+    val limits = HashMap<String?, j3.usage.UsageLimit>()
+
+    /** What the calls of this turn say about a run in the background. Used under [transcriptOrder] only. */
+    private val backgroundStarts = j3.threads.BackgroundStarts()
+    private var stopRepeated = false
+
+    suspend fun take(event: AgentEvent) {
+      // Only what shows that the agent works on this message: what it lists and counts can come before the message is sent.
+      if (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
+          event is AgentEvent.QuestionAsked || event is AgentEvent.TurnEnded) onWork()
+      // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
+      // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
+      // is sent once more, for this turn only.
+      if (stopRequested && !stopRepeated && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk ||
+                                              event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
+                                              event is AgentEvent.QuestionAsked)) {
+        stopRepeated = true
+        scope.launch { cancelTurn(number) }
+      }
+      // One step with the writing of a steered message: an event is either wholly before that message, in the row
+      // it was already growing, or wholly after it, in a new row under it.
+      val item = synchronized(transcriptOrder) {
+        if (steered) {
+          steered = false
+          reducer.split()
+        }
+        reducer.apply(event, stopped = stopRequested).also { made ->
+          // A request or a question is written where it is taken in ([asked], [questionAsked]): shown before, it
+          // could be answered while nothing is there yet to take the answer, and the answer would be lost.
+          if (made != null && made !is TranscriptItem.Permission && !(made is TranscriptItem.Question && event is AgentEvent.QuestionAsked)) store.append(threadId, made)
+          // In the same step as the writing of the tool call: no answer is taken between the new text of the
+          // call and the new revision of its request.
+          if (made is TranscriptItem.ToolCall) requestChanged(made.key)
+          // A call that now runs in the background gets its item after the call, once.
+          if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
+            backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
+              val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
+              // Followed before the item is there: a reader of the item finds its task followed. Noted as started
+              // in this run of the app also: the sweep of no session ends it.
+              followedTasks = followedTasks + start.taskId
+              startedHere += startedKey(background.key)
+              store.append(threadId, background)
+              followBackground(background, connection)
+            }
+          }
+        }
+      }
+      if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
+        asked(connection, item, event, number)
+        noteSubagents()
+        return
+      }
+      if (item is TranscriptItem.ToolCall) {
+        if (item.parent != null || item.toolName in j3.threads.SUBAGENT_TOOLS) subagentsSeen = true
+        noteSubagents()
+      }
+      if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
+        questionAsked(connection, item, event)
+        return
+      }
+      when (event) {
+        is AgentEvent.QuestionWithdrawn -> questionWithdrawn(event.requestId)
+        is AgentEvent.ModeChanged -> modeChanged(connection, event.modeId, reducer, number)
+        // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
+        is AgentEvent.Usage -> {
+          for (limit in event.usage.limits) limits[limit.kind] = limit
+          val usedBefore = store.get(threadId)?.usage?.used
+          val merged = event.usage.after(store.get(threadId)?.usage)
+          // A context that fell to under half was summarised: the agent is pointed to its notes with the next message.
+          if (j3.threads.summarised(usedBefore, merged.used)) store.update(threadId) { if (it.notesTold && it.notesDue == null) it.copy(notesDue = NOTES_DUE_SUMMARY) else it }
+          // Agents repeat themselves; an update that changes nothing is not written to disk again.
+          if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
+        }
+        is AgentEvent.CommandsAvailable -> _commands.value = event.commands
+        is AgentEvent.Failed -> {
+          sawEnd = true
+          dropConnection()
+        }
+        is AgentEvent.TurnEnded -> {
+          sawEnd = true
+          if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
+          else if (event.reason == "end_turn") endedNormally = true
+          // Ended for a reason of the agent's own in a turn in which it reported a limit as reached: said in words.
+          else if (limits.values.any { it.status == REJECTED }) store.append(threadId, reducer.notice("Usage limit reached.", isError = true))
+        }
+        else -> {}
+      }
+    }
   }
 
   /** No call of the turn stays "running" after it: a clock on it would count for ever. */
