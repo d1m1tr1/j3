@@ -221,6 +221,7 @@ internal class DevCommands : ProjectActivity {
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "subagents" -> LOG.info("j3 dev subagents: " + subagentsBehindDev(project))
           "subagents-shots" -> LOG.info("j3 dev subagents-shots: " + subagentsShots(project))
+          "subagents-real" -> LOG.info("j3 dev subagents-real: " + subagentsReal(project))
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
           "pictures" -> LOG.info("j3 dev pictures: " + pictures(project))
@@ -6608,6 +6609,9 @@ internal class DevCommands : ProjectActivity {
     val laf = com.intellij.ide.ui.LafManager.getInstance()
     val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
     val pictures = ArrayList<String>()
+    val windows = ToolWindowManager.getInstance(project)
+    // The window at the left before the pictures: the list of threads stands in its place for `line`.
+    val leftBefore = withContext(Dispatchers.EDT) { windows.toolWindowIds.filter { windows.getToolWindow(it)?.let { w -> w.isVisible && w.anchor == com.intellij.openapi.wm.ToolWindowAnchor.LEFT } == true } }
     suspend fun shot(name: String, theme: String) {
       frame(project, "subagents-$name-$theme", quiet = true, logs = false)
       pictures += "dev-frame-subagents-$name-$theme.png"
@@ -6620,6 +6624,8 @@ internal class DevCommands : ProjectActivity {
         delay(3500)
         showThread(project, first)
         subagentStep(first)?.let { openWorkAt(first, it.key) }
+        withContext(Dispatchers.EDT) { windows.getToolWindow("Threads")?.show() }
+        delay(1200)
         shot("line", name)
         showThread(project, mix)
         shot("mix", name)
@@ -6637,13 +6643,91 @@ internal class DevCommands : ProjectActivity {
     finally {
       j3.ui.chat.BackgroundDev.open.value = null
       // Also for a command that was cancelled: the theme of the user of the dev home is put back.
-      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) {
+        if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
+        for (id in leftBefore) windows.getToolWindow(id)?.show()
+      }
     }
     // The session ends: its subagent is gone, and the thread does not say Working any more.
     sessions.close(first)
     delay(1000)
     val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
     return "pictures=$pictures afterClose[state=$state count=${store.get(first)?.backgroundAgents} status=${shownStatus(first)} line=${lineWordsOf(first) != null}] theme=${before?.id}"
+  }
+
+  /**
+   * `subagents-real`: the one real run of a background subagent. In the dev home only. It makes a thread of the real
+   * Claude agent in full access and sends ONE message: start a subagent in the background that runs `sleep 20`,
+   * answer `started`, and answer `ended` when it ended. It waits for the running subagent (90 s) and draws the line
+   * (`dev-frame-subagents-real-line.png`), for the answer, for the first step under the row of the subagent (60 s,
+   * `-real-step`), for the end of the subagent (90 s) and for the last answer (60 s, `-real-ended`). The line says
+   * what the thread showed, in words of j3 only. The words of the notice are said, because the message gives the
+   * description. No output, no report, no path and nothing of the account is in it.
+   */
+  private suspend fun subagentsReal(project: Project): String = coroutineScope {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return@coroutineScope "not run: $it" }
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.claude.id, null, "Background subagent, real")
+    rememberDevThread(thread.id)
+    store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    showThread(project, thread.id)
+    val tracker = j3.attention.AttentionTracker(store.list())
+    val finished = java.util.concurrent.atomic.AtomicInteger()
+    fun look() { finished.addAndGet(tracker.changed(store.list(), { emptyList() }).count { it.threadId == thread.id && it.kind == j3.attention.AttentionKind.FINISHED }) }
+    val watch = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.changes.collect { look() } }
+    fun items() = store.transcript(thread.id)
+    fun item() = items().filterIsInstance<TranscriptItem.Background>().lastOrNull()
+    fun said(word: String) = items().filterIsInstance<TranscriptItem.AgentMessage>().any { it.text.trim().trimEnd('.').equals(word, ignoreCase = true) }
+    suspend fun await(limitMs: Long, done: () -> Boolean): Boolean = withTimeoutOrNull(limitMs) { while (!done()) delay(50); true } == true
+    // Each thing that the thread showed, in the order in which it came, with the state of the thread list at that moment.
+    val order = ArrayList<String>()
+    fun note(what: String) { order += "$what:${shownStatus(thread.id)}" }
+    try {
+      sessions.get(thread.id).start(
+        "Use the Agent tool with run_in_background set to true to start one subagent. Its description: Wait and say ok. " +
+        "Its prompt: Run the Bash command `sleep 20` and then reply with the one word ok.\n" +
+        "Then answer with the one word: started. End your turn, do not wait and do not poll. When you are told later that the agent ended, answer with the one word: ended."
+      )
+      if (!await(90_000) { item() != null }) {
+        return@coroutineScope "line=false thread=${store.get(thread.id)?.state}/${store.get(thread.id)?.outcome} items=${items().map { it::class.simpleName }}"
+      }
+      val line = lineWordsOf(thread.id) != null
+      note("line")
+      delay(400)
+      frame(project, "subagents-real-line", quiet = true, logs = false)
+      val started = await(30_000) { said("started") }
+      // The state after the turn of the answer, or after two seconds when the agent holds the turn open.
+      await(2_000) { store.get(thread.id)?.state == ThreadState.IDLE }
+      val statusAfter = shownStatus(thread.id)
+      val storedAfter = store.get(thread.id)?.state?.name?.lowercase()
+      note("started")
+      val child = await(60_000) { subagentStep(thread.id) != null }
+      val step = subagentStep(thread.id)
+      note("step")
+      if (step != null) openWorkAt(thread.id, step.key)
+      frame(project, "subagents-real-step", quiet = true, logs = false)
+      val running = item()?.state == "running"
+      await(90_000) { item()?.state != "running" }
+      note("notice")
+      val over = await(60_000) { said("ended") && store.get(thread.id)?.let { it.state == ThreadState.IDLE && it.backgroundAgents == 0 } == true }
+      note("ended")
+      // A second notification would come in the wait after the last end of a subagent.
+      delay(7_000)
+      look()
+      frame(project, "subagents-real-ended", quiet = true, logs = false)
+      val notice = items().filterIsInstance<TranscriptItem.CommandEnded>().map { item -> j3.ui.chat.commandEndedWords(item).let { it.before + it.command + it.after } }
+      // The row of the step stands in the work that the chat draws for the turn of its subagent.
+      val under = step != null && step.parent == item()?.toolKey &&
+                  j3.ui.chat.chatBlocks(items(), turnRunning = false).filterIsInstance<j3.ui.chat.ChatBlock.Activity>().any { block -> block.steps.any { it.key == step.key } && block.steps.any { it.key == step.parent } }
+      val ownTurns = j3.threads.nextOwnPart(items(), 1) - 1
+      "line=$line started=$started statusAfterStarted=$statusAfter storedAfterStarted=$storedAfter child=$child childUnderRow=$under runningAtStep=$running state=${item()?.state} " +
+      "notice=$notice answer=${if (said("ended")) "ended" else "other"} over=$over ownTurns=$ownTurns finished=${finished.get()} order=$order " +
+      "thread=${store.get(thread.id)?.state}/${store.get(thread.id)?.outcome}/${store.get(thread.id)?.backgroundAgents} id=${thread.id}"
+    }
+    finally {
+      watch.cancel()
+    }
   }
 
   /**
