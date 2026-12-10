@@ -92,7 +92,7 @@ class ArtifactLinesTest {
     val b3 = check("b3", 3, thread = "b", title = "B")
     val b3b = check("b3b", 3, thread = "b", title = "B")
     assertEquals(
-      listOf(Fold("a:2-3", "Turns 2 to 3 · 2 checks, no findings", false), Fold("b:3-3", "Turn 3 · 2 checks, no findings", false)),
+      listOf(Fold("a:2-3", "A · Turns 2 to 3 · 2 checks, no findings", false), Fold("b:3-3", "B · Turn 3 · 2 checks, no findings", false)),
       lines(listOf(a3, a2, b3, b3b), named = true),
     )
     val c27 = check("c27", 27)
@@ -101,6 +101,15 @@ class ArtifactLinesTest {
     assertEquals(
       listOf(Head("TURN 27"), Item(c27, false), Head("TURN 26"), Item(d26, false), Head("TURN 25"), Item(c25, false)),
       lines(listOf(c27, d26, c25)),
+    )
+  }
+
+  @Test
+  fun `P2 - with threads named a folded run says its thread`() {
+    val shown = listOf(check("a1", 5, thread = "a", title = "Fix paste"), check("a2", 5, thread = "a", title = "Fix paste"), check("b1", 4, thread = "b", title = "Other"), check("b2", 3, thread = "b", title = "Other"))
+    assertEquals(
+      listOf(Fold("a:5-5", "Fix paste · Turn 5 · 2 checks, no findings", false), Fold("b:3-4", "Other · Turns 3 to 4 · 2 checks, no findings", false)),
+      lines(shown, named = true),
     )
   }
 

@@ -20,7 +20,7 @@ private fun TurnRows.cleanOnly(): Boolean = turn > 0 && rows.all { it.cleanCheck
 
 /**
  * The lines of [shown], the list [artifactRows] returns. A [pinned] row stands first, under no head. Every other
- * row stands under the head of its turn; a row of turn 0 has none. [named] puts the thread in the head.
+ * row stands under the head of its turn; a row of turn 0 has none. [named] puts the thread in the head and in the fold line.
  * With [fold], two or more clean checks in turns of one thread that follow each other, with no other row between,
  * are one [ArtifactLine.Fold]. Its id in [open] shows its rows after it.
  */
@@ -58,7 +58,8 @@ fun artifactLines(shown: List<ArtifactRow>, pinned: Set<String>, named: Boolean,
     val newest = run.first().turn
     val oldest = run.last().turn
     val id = "${run.first().threadId}:$oldest-$newest"
-    val words = (if (oldest == newest) "Turn $newest" else "Turns $oldest to $newest") + " · $checks checks, no findings"
+    val thread = if (named) "${run.first().rows.first().threadTitle} · " else ""
+    val words = thread + (if (oldest == newest) "Turn $newest" else "Turns $oldest to $newest") + " · $checks checks, no findings"
     val isOpen = id in open
     out += ArtifactLine.Fold(id, words, isOpen)
     if (isOpen) run.forEach(::show)
