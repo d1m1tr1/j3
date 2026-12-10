@@ -823,7 +823,8 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
       // What went with the message: a picture as the picture, any other file by its name. The files stay where they are on disk.
       // A message without text has the keyboard here, so its actions can be reached without a pointer.
       val held = if (focus == UserRowFocus.ATTACHMENTS) Modifier.border(1.dp, ring, RoundedCornerShape(10.dp)).focusable().padding(2.dp) else Modifier
-      SentAttachments(item.attachments, held)
+      // 8 under the bubble, as the board has it: the rows of this column stand 4 apart.
+      SentAttachments(item.attachments, Modifier.padding(top = 4.dp).then(held))
     }
     Row(Modifier.heightIn(min = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       // Given to the agent in the middle of its turn, not at the start of one.
