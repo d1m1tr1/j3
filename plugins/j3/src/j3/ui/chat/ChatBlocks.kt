@@ -334,17 +334,23 @@ fun fromAnotherThread(item: TranscriptItem): Boolean = item is TranscriptItem.An
 fun standsAside(item: TranscriptItem): Boolean = fromAnotherThread(item) || item is TranscriptItem.CommandEnded
 
 /**
- * A background command of the thread, as the chat needs it. [exit] and [endedAt] are null when they are not known.
- * [outputPath] is text of the agent: it is checked at each read. [sessionId] is the agent session that started it.
+ * Background work of the thread, as the chat needs it: a command, or a subagent ([kind]). [exit] and [endedAt] are
+ * null when they are not known. [outputPath] is text of the agent: it is checked at each read. [sessionId] is the
+ * agent session that started it. [toolKey] is the key of the tool call that started it. For a subagent, [command]
+ * is its description.
  */
 data class BackgroundRow(
   val taskId: String, val command: String, val startedAt: Long, val state: j3.threads.BackgroundState, val exit: Int?, val endedAt: Long?,
   val outputPath: String, val sessionId: String?,
+  val kind: j3.threads.BackgroundKind = j3.threads.BackgroundKind.COMMAND, val toolKey: String = "",
 )
 
-/** The background commands of [items], in order. */
+/** The background work of [items], in order. */
 fun backgroundRows(items: List<TranscriptItem>): List<BackgroundRow> = items.filterIsInstance<TranscriptItem.Background>().map {
-  BackgroundRow(it.taskId, it.command, it.startedAt, j3.threads.backgroundState(it.state), it.exit, it.endedAt, it.outputPath, it.sessionId)
+  BackgroundRow(
+    it.taskId, it.command, it.startedAt, j3.threads.backgroundState(it.state), it.exit, it.endedAt, it.outputPath, it.sessionId,
+    j3.threads.backgroundKind(it.kind), it.toolKey,
+  )
 }
 
 /**

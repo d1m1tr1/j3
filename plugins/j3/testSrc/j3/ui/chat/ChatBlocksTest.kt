@@ -487,7 +487,7 @@ class ChatBlocksTest {
     val rows = backgroundRows(items)
     assertEquals(listOf("task-1", "task-2", "task-3", "task-4"), rows.map { it.taskId })
     assertEquals(
-      BackgroundRow("task-1", "npm run dev", 5_000, j3.threads.BackgroundState.RUNNING, null, null, "/tmp/p/s/tasks/task-1.output", "s"),
+      BackgroundRow("task-1", "npm run dev", 5_000, j3.threads.BackgroundState.RUNNING, null, null, "/tmp/p/s/tasks/task-1.output", "s", toolKey = "t1-tool-1"),
       rows.first(),
     )
     assertEquals(j3.threads.BackgroundState.GONE, rows.last().state)

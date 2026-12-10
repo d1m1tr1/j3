@@ -195,7 +195,7 @@ private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, o
     Text("Command", fontSize = 14.sp, maxLines = 1, softWrap = false)
     Spacer(Modifier.weight(1f))
     Text(block.state, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
-    if (block.running) WordButton(stop.text, stopName(1), onStop, enabled = stop.enabled, tip = stop.tip)
+    if (block.running) WordButton(stop.text, stopName(1, 0), onStop, enabled = stop.enabled, tip = stop.tip)
   }
   Box(Modifier.fillMaxWidth().background(shadeColor(J3Palette.inlineCode), small).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp)) {
     SelectionContainer { Text(block.command, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false) }

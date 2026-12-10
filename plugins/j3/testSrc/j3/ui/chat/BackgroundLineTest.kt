@@ -30,6 +30,51 @@ class BackgroundLineTest {
     assertEquals(LineWords("Running 3 commands", null, null), backgroundLine(listOf(suite, server, row("x", "sleep 9"))))
   }
 
+  private fun agent(id: String, description: String, startedAt: Long = 7_000) =
+    BackgroundRow(id, description, startedAt, BackgroundState.RUNNING, null, null, "/tmp/p/s/tasks/$id.output", "s", j3.threads.BackgroundKind.SUBAGENT, "t1-tool-$id")
+
+  private val waiter = agent("a2c56e17aeb4150b0", "Wait and say ok")
+  private val builder = agent("b1", "Build the parser", startedAt = 8_000)
+
+  @Test
+  fun `one running subagent gives the word, the description and the start, with the dashed circle and no code font`() {
+    assertEquals(LineWords("Running", "Wait and say ok", 7_000, dashed = true, code = false), backgroundLine(listOf(waiter)))
+    // One command is as it was: the terminal, and the command as code.
+    assertEquals(LineWords("Running", "./gradlew test --tests 'app.*'", 5_000, dashed = false, code = true), backgroundLine(listOf(suite)))
+  }
+
+  @Test
+  fun `more than one gives the count of each kind, and the dashed circle when a subagent runs`() {
+    assertEquals(LineWords("Running 2 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, builder)))
+    assertEquals(LineWords("Running 3 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, builder, agent("c1", "Read the logs"))))
+    assertEquals(LineWords("Running 1 command and 1 subagent", null, null, dashed = true), backgroundLine(listOf(suite, waiter)))
+    assertEquals(LineWords("Running 2 commands and 1 subagent", null, null, dashed = true), backgroundLine(listOf(suite, waiter, server)))
+    assertEquals(LineWords("Running 1 command and 2 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, suite, builder)))
+    assertEquals(LineWords("Running 2 commands and 2 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, suite, builder, server)))
+    // Commands only: the terminal, as before.
+    assertEquals(LineWords("Running 2 commands", null, null, dashed = false), backgroundLine(listOf(suite, server)))
+  }
+
+  @Test
+  fun `a screen reader says the description of one subagent, and the counts of a mix`() {
+    assertEquals("Running, Wait and say ok", backgroundSpoken(backgroundLine(listOf(waiter))!!))
+    assertEquals("Running 1 command and 1 subagent", backgroundSpoken(backgroundLine(listOf(suite, waiter))!!))
+    assertEquals("Running 2 subagents", backgroundSpoken(backgroundLine(listOf(waiter, builder))!!))
+  }
+
+  @Test
+  fun `the rows have the kind and the key of the call of each item`() {
+    val items = listOf(
+      j3.threads.TranscriptItem.Background("bg-t1-tool-1", "b1", "t1-tool-1", "npm test", "/p", startedAt = 1),
+      j3.threads.TranscriptItem.Background("bg-t1-tool-a", "a1", "t1-tool-a", "Wait and say ok", "", startedAt = 2, kind = "subagent", callId = "a"),
+      j3.threads.TranscriptItem.Background("bg-t1-tool-m", "m1", "t1-tool-m", "watch", "/q", startedAt = 3, kind = "monitor"),
+    )
+    assertEquals(
+      listOf(j3.threads.BackgroundKind.COMMAND to "t1-tool-1", j3.threads.BackgroundKind.SUBAGENT to "t1-tool-a", j3.threads.BackgroundKind.COMMAND to "t1-tool-m"),
+      backgroundRows(items).map { it.kind to it.toolKey },
+    )
+  }
+
   @Test
   fun `a screen reader says the word and the command, and never the time`() {
     assertEquals("Running, ./gradlew test --tests 'app.*'", backgroundSpoken(backgroundLine(listOf(suite))!!))
@@ -39,8 +84,12 @@ class BackgroundLineTest {
   @Test
   fun `the two buttons have names, and Stop names one command or more`() {
     assertEquals("Details of the background work", DETAILS_NAME)
-    assertEquals("Stop the background command", stopName(1))
-    assertEquals("Stop the background commands", stopName(2))
+    assertEquals("Stop the background command", stopName(1, 0))
+    assertEquals("Stop the background commands", stopName(2, 0))
+    assertEquals("Stop the background agent", stopName(0, 1))
+    assertEquals("Stop the background agents", stopName(0, 2))
+    assertEquals("Stop the background work", stopName(1, 1))
+    assertEquals("Stop the background work", stopName(2, 3))
   }
 
   @Test

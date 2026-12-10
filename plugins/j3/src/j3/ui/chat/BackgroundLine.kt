@@ -59,16 +59,31 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 
 /**
- * What the line of the background work says. [command] and [since] are null for more than one command: the line then
- * has no command and no time. [since] is the start of the command, in epoch milliseconds.
+ * What the line of the background work says. [command] and [since] are null for more than one task: the line then
+ * has no command and no time. [since] is the start of the task, in epoch milliseconds. With [dashed] the line has
+ * the dashed circle of the board in place of the terminal: a subagent runs. With [code] the middle text is a
+ * command and is drawn as code. It is false for the description of a subagent.
  */
-data class LineWords(val words: String, val command: String?, val since: Long?)
+data class LineWords(val words: String, val command: String?, val since: Long?, val dashed: Boolean = false, val code: Boolean = true)
 
-/** The line for the commands that run now ([backgroundRunning]). Null for none: there is no line then. */
-fun backgroundLine(running: List<BackgroundRow>): LineWords? = when (running.size) {
-  0 -> null
-  1 -> LineWords("Running", running[0].command, running[0].startedAt)
-  else -> LineWords("Running ${running.size} commands", null, null)
+/** `1 command`, `2 commands`: [count] with [one] or [many]. */
+private fun counted(count: Int, one: String, many: String): String = "$count ${if (count == 1) one else many}"
+
+/**
+ * The line for the work that runs now ([backgroundRunning]). Null for none: there is no line then. One command:
+ * `Running`, the command and its start. One subagent: `Running`, its description and its start. More: the count of
+ * each kind, as `Running 2 commands`, `Running 2 subagents`, `Running 1 command and 1 subagent`.
+ */
+fun backgroundLine(running: List<BackgroundRow>): LineWords? {
+  val agents = running.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
+  val commands = running.size - agents
+  return when {
+    running.isEmpty() -> null
+    running.size == 1 -> LineWords("Running", running[0].command, running[0].startedAt, dashed = agents == 1, code = agents == 0)
+    agents == 0 -> LineWords("Running ${counted(commands, "command", "commands")}", null, null)
+    commands == 0 -> LineWords("Running ${counted(agents, "subagent", "subagents")}", null, null, dashed = true)
+    else -> LineWords("Running ${counted(commands, "command", "commands")} and ${counted(agents, "subagent", "subagents")}", null, null, dashed = true)
+  }
 }
 
 /** What a screen reader says when the line appears. It does not have the time: the time changes each second. */
@@ -77,8 +92,12 @@ fun backgroundSpoken(line: LineWords): String = if (line.command == null) line.w
 /** The name of the button `Details` for a screen reader. */
 const val DETAILS_NAME = "Details of the background work"
 
-/** The name of the button `Stop` for a screen reader, for [count] commands. */
-fun stopName(count: Int): String = if (count == 1) "Stop the background command" else "Stop the background commands"
+/** The name of the button `Stop` for a screen reader: what it stops, for [commands] commands and [subagents] subagents. */
+fun stopName(commands: Int, subagents: Int): String = when {
+  subagents == 0 -> if (commands == 1) "Stop the background command" else "Stop the background commands"
+  commands == 0 -> if (subagents == 1) "Stop the background agent" else "Stop the background agents"
+  else -> "Stop the background work"
+}
 
 /** The least width of the row, in dp, at which the line shows the command. */
 const val COMMAND_MIN_DP = 360
@@ -133,13 +152,15 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
 
 /**
  * The line of the background work, between the conversation and the message box, as the board `Background` draws
- * it: `[terminal] Running · <command> · 12m 04s`, and at the right `Details` and `Stop`. The time counts each second
+ * it: `[terminal] Running · <command> · 12m 04s`, and at the right `Details` and `Stop`. With a subagent the
+ * picture is the dashed circle, and the description of one subagent is drawn in the text font. [stopName] is the
+ * name of `Stop` for a screen reader. The time counts each second
  * while the row is drawn. The picture, the word and the command are one live region: a screen reader says
  * [backgroundSpoken] when the line appears, and says nothing for the time. In a row narrower than [COMMAND_MIN_DP]
  * the command is left out. [detailsFocus] is the focus of `Details`: the dialog gives the focus back to it.
  */
 @Composable
-internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopCount: Int, onDetails: () -> Unit, onStop: () -> Unit, detailsFocus: FocusRequester) {
+internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopName: String, onDetails: () -> Unit, onStop: () -> Unit, detailsFocus: FocusRequester) {
   val dim = JewelTheme.globalColors.text.info
   var now by remember { mutableStateOf(System.currentTimeMillis()) }
   LaunchedEffect(line.since) {
@@ -161,11 +182,13 @@ internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopCount: Int, 
             },
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
           ) {
-            Canvas(Modifier.size(14.dp)) { terminalGlyph(dim) }
+            Canvas(Modifier.size(14.dp)) { if (line.dashed) dashedCircleGlyph(dim) else terminalGlyph(dim) }
             Text(line.words, color = dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
             if (command != null) {
               Text("·", color = dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
-              Text(command, color = dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+              // A command is code. The description of a subagent is text.
+              if (line.code) Text(command, color = dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+              else Text(command, color = dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             }
           }
           line.since?.let { since ->
@@ -176,7 +199,7 @@ internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopCount: Int, 
           }
         }
         WordButton("Details", DETAILS_NAME, onDetails, Modifier.focusRequester(detailsFocus))
-        WordButton(stop.text, stopName(stopCount), onStop, enabled = stop.enabled, tip = stop.tip)
+        WordButton(stop.text, stopName, onStop, enabled = stop.enabled, tip = stop.tip)
       }
     }
   }

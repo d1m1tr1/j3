@@ -432,7 +432,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       // The line's `Stop` is for all the commands that run. It says `Stopping…` when each of them was asked to stop.
       val pressed = backgroundNow.map { state.stopping[it.taskId] }.takeIf { all -> all.none { it == null } }?.minOfOrNull { it!! }
       val stop = stopLook(state.running, state.queued.isNotEmpty(), pressed, System.currentTimeMillis())
-      BackgroundLineRow(line, stop, backgroundNow.size, onDetails = { detailsOpen = true }, onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
+      val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
+      BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = { detailsOpen = true }, onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
     }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },

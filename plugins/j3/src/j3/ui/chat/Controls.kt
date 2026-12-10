@@ -262,6 +262,17 @@ internal fun DrawScope.terminalGlyph(ink: Color) {
   stroke24(ink, 13f, 15f, 17f, 15f, 1.7f)
 }
 
+/** A dashed circle: a subagent that runs in the background, as the board `Background` draws it in frame 2. */
+internal fun DrawScope.dashedCircleGlyph(ink: Color) {
+  val unit = size.width / 24f
+  drawCircle(
+    ink, radius = 9 * unit, center = Offset(12 * unit, 12 * unit),
+    style = androidx.compose.ui.graphics.drawscope.Stroke(
+      1.7f * unit, cap = StrokeCap.Round, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3f * unit, 3.5f * unit)),
+    ),
+  )
+}
+
 /** The pictures of this file by name, for a caller outside the package. */
 internal object ControlGlyphs {
   fun DrawScope.plus(ink: Color) = plusGlyph(ink)
