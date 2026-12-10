@@ -2904,8 +2904,15 @@ internal class DevCommands : ProjectActivity {
       return
     }
     restorePriors(project)
-    // The output files that the dev command `background` made. Only that command makes this folder, in the dev home.
-    withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.NioFiles.deleteRecursively(backgroundFixtures()) } }
+    // The output files that the dev command `background` made: only its own folder in this home, and only with its mark.
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (backgroundFixturesAreOurs(backgroundFixtures(), J3Paths.home(), Files.exists(backgroundMarker()))) {
+          com.intellij.openapi.util.io.NioFiles.deleteRecursively(backgroundFixtures())
+        }
+        Files.deleteIfExists(backgroundMarker())
+      }
+    }
     backgroundThread = null
     val sessions = ThreadSessions.getInstance()
     val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
@@ -6284,6 +6291,22 @@ internal class DevCommands : ProjectActivity {
   /** Where the dev command `background` keeps the output files of its commands: a folder of its own in the dev home. */
   private fun backgroundFixtures(): java.nio.file.Path = J3Paths.run().resolve("background")
 
+  /** The mark that the dev command `background` made [backgroundFixtures] in this home. */
+  private fun backgroundMarker(): java.nio.file.Path = J3Paths.home().resolve("dev-background.marker")
+
+  /**
+   * Whether the dev command may write its output files: the folder is its own ([backgroundFixturesAreOurs]). The
+   * mark is made here, and only when the folder is not there yet: a folder that somebody else made stays theirs.
+   */
+  private fun backgroundFixturesReady(): Boolean {
+    if (!Files.exists(backgroundMarker())) {
+      if (Files.exists(backgroundFixtures(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
+      Files.createDirectories(J3Paths.home())
+      Files.writeString(backgroundMarker(), "made by the dev command background\n")
+    }
+    return backgroundFixturesAreOurs(backgroundFixtures(), J3Paths.home(), marked = true)
+  }
+
   /** The output of the board `Background`, frame 4. */
   private val backgroundOutput = listOf(
     "Results: 4499 tests, 4475 passed, 24 failed, 3 skipped", "", "Failed tests:",
@@ -6309,7 +6332,9 @@ internal class DevCommands : ProjectActivity {
     sessions.get(thread.id).start(scenario).join()
     withTimeoutOrNull(20_000) { while (j3.threads.runningBackground(store.transcript(thread.id)).size < count) delay(20) }
     val session = store.get(thread.id)?.sessionId?.takeIf { j3.sessions.singleName(it) } ?: "replay"
-    for (item in j3.threads.runningBackground(store.transcript(thread.id))) {
+    // Without a folder of its own the command writes no output file: the dialog then says that the output cannot be read.
+    val ready = withContext(Dispatchers.IO) { backgroundFixturesReady() }
+    for (item in if (ready) j3.threads.runningBackground(store.transcript(thread.id)) else emptyList()) {
       val file = withContext(Dispatchers.IO) {
         val folder = Files.createDirectories(backgroundFixtures().resolve("-dev-workspace").resolve(session).resolve("tasks"))
         folder.resolve("${item.taskId}.output").also { Files.writeString(it, backgroundOutput.joinToString("\n", postfix = "\n")) }
@@ -6454,7 +6479,7 @@ internal class DevCommands : ProjectActivity {
    * the turn. It waits for the running command, draws the line (`dev-frame-background-real-line.png`), opens the
    * dialog, waits at most 60 s for the end of the command, reads the end of the output once, and draws the dialog
    * and the thread after it (`-real-details`, `-real-ended`). The line says what was seen, in words of j3 only: no
-   * output, no path and nothing of the account is in it. `tailEndsWithDone` says that `done` is the last line of the
+   * output, no path, no command of the agent and nothing of the account is in it. `tailEndsWithDone` says that `done` is the last line of the
    * output before the line that Claude adds for the exit code.
    */
   private suspend fun backgroundReal(project: Project): String {
@@ -6499,7 +6524,9 @@ internal class DevCommands : ProjectActivity {
     val record = withContext(Dispatchers.IO) {
       place?.let { j3.sessions.recordFile(j3.sessions.claudeConfigDir(j3.agents.agentEnv(), java.nio.file.Path.of(System.getProperty("user.home"))), it) } != null
     }
-    return "line=$line tailEndsWithDone=$done state=${ended?.state} exit=${ended?.exit} notice=${notice?.let { with(j3.ui.chat.commandEndedWords(it)) { before + command + after } } ?: "none"} " +
+    // The command is text of the agent: the line says only whether it is the command that was asked for, and how the notice ends.
+    val words = notice?.let { j3.ui.chat.commandEndedWords(it) }
+    return "line=$line tailEndsWithDone=$done state=${ended?.state} exit=${ended?.exit} noticeCommandAsAsked=${words?.command == "sleep 20; echo done"} noticeEnd='${words?.after.orEmpty()}' " +
            "tail=${tail::class.simpleName} place=${place != null} record=$record afterNotice=$afterNotice thread=${store.get(thread.id)?.state}"
   }
 

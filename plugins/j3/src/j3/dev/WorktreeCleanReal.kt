@@ -279,3 +279,27 @@ internal suspend fun worktreeCleanReal(repository: () -> String, madeByDev: () -
 }
 
 private fun yesNo(value: Boolean) = if (value) "yes" else "no"
+
+/**
+ * Whether [folder] is the folder of output files that the dev command `background` made in the j3 home [home], so
+ * that the command may write there and the clean-up may remove it. [marked] says that the command left its mark in
+ * this home: without the mark the folder is somebody else's. The real path of the folder must be
+ * `<real home>/run/background`: a link at `run`, or at the folder, leads into another home and is refused. A folder
+ * that is not there yet is taken by the real path of what is there of it. A path that cannot be read is refused.
+ */
+internal fun backgroundFixturesAreOurs(folder: java.nio.file.Path, home: java.nio.file.Path, marked: Boolean): Boolean {
+  if (!marked) return false
+  return try {
+    val wanted = home.toRealPath().resolve("run").resolve("background")
+    var there = folder
+    val missing = ArrayDeque<java.nio.file.Path>()
+    while (!java.nio.file.Files.exists(there, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      missing.addFirst(there.fileName ?: return false)
+      there = there.parent ?: return false
+    }
+    missing.fold(there.toRealPath()) { real, name -> real.resolve(name) } == wanted
+  }
+  catch (_: java.io.IOException) {
+    false
+  }
+}

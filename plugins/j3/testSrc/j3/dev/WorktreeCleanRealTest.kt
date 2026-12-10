@@ -182,4 +182,28 @@ class WorktreeCleanRealTest {
     val line = paletteDevLine("showing=true size=720x200", results, listOf("made-1", "made-2", "made-3"), results.threads[0])
     assertEquals("showing=true size=720x200 threads=2+1msg files=0 text=0 actions=1+0settings found=[made-1, made-2] selected=thread", line)
   }
+
+  @Test
+  fun `the output files of the dev command background go only from their own folder in the dev home, and only when the command made it`(@org.junit.jupiter.api.io.TempDir temp: Path) {
+    val home = Files.createDirectories(temp.resolve("dev-home"))
+    val folder = Files.createDirectories(home.resolve("run").resolve("background"))
+    assertEquals(true, backgroundFixturesAreOurs(folder, home, marked = true))
+    // No mark: the command did not make the folder in this home.
+    assertEquals(false, backgroundFixturesAreOurs(folder, home, marked = false))
+    // A folder that is not there is not ours to write or to remove... but one that is not made yet can be made.
+    val fresh = Files.createDirectories(temp.resolve("fresh-home"))
+    assertEquals(true, backgroundFixturesAreOurs(fresh.resolve("run").resolve("background"), fresh, marked = true))
+    // `run` is a link to the folder of another home: what lies behind it is not of this home.
+    val other = Files.createDirectories(temp.resolve("live-home").resolve("run").resolve("background"))
+    val linked = Files.createDirectories(temp.resolve("linked-home"))
+    Files.createSymbolicLink(linked.resolve("run"), other.parent)
+    assertEquals(false, backgroundFixturesAreOurs(linked.resolve("run").resolve("background"), linked, marked = true))
+    // The folder itself is a link.
+    val direct = Files.createDirectories(temp.resolve("direct-home").resolve("run")).parent
+    Files.createSymbolicLink(direct.resolve("run").resolve("background"), other)
+    assertEquals(false, backgroundFixturesAreOurs(direct.resolve("run").resolve("background"), direct, marked = true))
+    // Another folder of the home is not the folder of the command.
+    assertEquals(false, backgroundFixturesAreOurs(home.resolve("run"), home, marked = true))
+    assertEquals(false, backgroundFixturesAreOurs(home.resolve("threads"), home, marked = true))
+  }
 }
