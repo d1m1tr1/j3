@@ -313,8 +313,8 @@ internal object ReplayScenarios {
   private const val WAKE_COMMAND = "echo woke > woke.txt"
 
   /**
-   * The work of the agent after it was told that its background command ended, as Claude's adapter sent it in the
-   * trial of 2026-12-10: the call, its input, its end, and the answer. With [ask] the agent asks before it runs the command.
+   * The work of the agent after its background command ended. The steps repeat the updates of the trial of
+   * 2026-12-10: the call, its input, its end, and the answer. With [ask] the agent asks before it runs the command.
    */
   @OptIn(UnstableApi::class)
   private fun wakeWork(ask: Boolean): List<ReplayStep> {

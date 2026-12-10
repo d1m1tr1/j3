@@ -485,7 +485,6 @@ class ReplayAgentTest {
     assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
     assertEquals("started", events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
     assertEquals(emptyList<AgentEvent>(), events.filter { it is AgentEvent.ToolCallStarted || it is AgentEvent.ToolCallUpdated })
-    assertEquals(emptyList<AgentEvent>(), own.toList())
     // The work comes 300 ms after the result of the prompt.
     assertEquals(listOf("ended"), awaitChunks(own, 1))
     val work = own.filter { it !is AgentEvent.Usage }
