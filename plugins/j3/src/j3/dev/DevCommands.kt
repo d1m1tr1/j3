@@ -220,6 +220,7 @@ internal class DevCommands : ProjectActivity {
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
+          "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
           "own-turn-shots" -> LOG.info("j3 dev own-turn-shots: " + ownTurnShots(project))
           "own-turn-real" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = false))
           "own-turn-real-supervised" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = true))
@@ -6532,6 +6533,22 @@ internal class DevCommands : ProjectActivity {
     val words = notice?.let { j3.ui.chat.commandEndedWords(it) }
     return "line=$line tailEndsWithDone=$done state=${ended?.state} exit=${ended?.exit} noticeCommandAsAsked=${words?.command == "sleep 20; echo done"} noticeEnd='${words?.after.orEmpty()}' " +
            "tail=${tail::class.simpleName} place=${place != null} record=$record afterNotice=$afterNotice thread=${store.get(thread.id)?.state}"
+  }
+
+  /**
+   * `tab-line`: a Replay thread with the colour label Pink, its tab open. A tool window at the left then opens,
+   * closes and changes its width. Each line says where the colour line must stand and where the real screen has it.
+   */
+  private suspend fun tabLineThread(project: Project): List<String> {
+    val store = ThreadSessions.getInstance().store
+    val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Tab line")
+    rememberDevThread(thread.id)
+    showThread(project, thread.id)
+    project.service<j3.ui.ThreadsController>().setLabel(thread.id, "Pink")
+    delay(1500)
+    val rgb = withContext(Dispatchers.EDT) { j3.ui.labelArgb("Pink", j3.ui.darkTheme())!!.toInt() and 0xFFFFFF }
+    val controller = project.service<j3.ui.ThreadsController>()
+    return tabLine(project, rgb) { on -> controller.setLabel(thread.id, if (on) "Pink" else null) }
   }
 
   /** The command that the agent of an own-turn scenario runs when it wakes. */
