@@ -149,8 +149,8 @@ internal fun opensOwnTurn(update: SessionUpdate): Boolean = when (update) {
 
 /**
  * Whether [meta] of a usage update has the mark of the end of a turn: an object under the name `_claude/origin`.
- * Claude sends such an update as the last message of each turn. The spec knows no message that tells the end: this
- * mark is a rule of the plan (Call 1), read from the trials of 2026-12-10.
+ * Claude sends such an update as the last message of each turn. The spec knows no message that tells the end.
+ * This mark is a rule of the plan (Call 1). It was read from the trials of 2026-12-10.
  */
 internal fun turnEndMark(meta: JsonElement?): Boolean = (meta as? JsonObject)?.get("_claude/origin") is JsonObject
 
@@ -715,8 +715,8 @@ class AcpAgentConnection(
   }
 
   /**
-   * [ownTurnUpdate] for an update that can be an event. The answer is the own turn that [update] ended with the mark
-   * of the end of a turn ([turnEndMark]). Null when it ended none.
+   * [ownTurnUpdate] for an update that can be an event. The answer is the own turn that [update] ended.
+   * An update ends a turn when it has the mark of [turnEndMark]. Null when it ended none.
    */
   private fun ownTurnEvents(update: SessionUpdate): Own? {
     synchronized(turnLock) {

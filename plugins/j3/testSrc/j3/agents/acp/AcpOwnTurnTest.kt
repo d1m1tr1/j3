@@ -905,10 +905,14 @@ class AcpOwnTurnTest {
 
   @Test
   fun `the marked usage update ends the own turn of the trial, after its usage`() = connected { c ->
-    for (update in trial()) c.notified(update)
+    for (update in trial().dropLast(1)) c.notified(update)
+    val timer = c.ownTurnTimer() ?: fail("no timer")
+    c.notified(trial().last())
     val turn = taken(c)
     val events = withTimeout(10_000) { turn.events.toList() }
     assertEquals("mark", turn.endedBy)
+    // The timer of the turn ended with it.
+    withTimeout(10_000) { timer.join() }
     assertEquals(listOf("says ended", "usage 36668", "TurnEnded"), events.takeLast(3).map(::word))
     assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
     assertEquals(10, events.size)
