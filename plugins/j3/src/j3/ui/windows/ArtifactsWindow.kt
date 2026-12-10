@@ -386,7 +386,7 @@ internal fun ArtifactsContent(
           Column(Modifier.weight(1f)) {
             Text(row.title, color = words, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // Under it: its host or what else it says, its thread where the window shows more than one, its turn.
-            val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.threadTitle.takeIf { named && it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
+            val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.fact.takeIf { it.isNotEmpty() }, row.threadTitle.takeIf { named && it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
             if (under.isNotEmpty()) Text(under.joinToString(" · "), color = dim, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
           if (row.id in pins) j3.ui.chat.LineIcon(PIN_ICON, dim)

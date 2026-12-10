@@ -79,7 +79,10 @@ private fun took(seconds: Long?): String? {
 }
 
 /** The tail of a file row: the name of the folder the file is in, then [more] (`removed`). */
-private fun tailOf(path: String, more: String?): String = listOfNotNull(path.substringBeforeLast('/', "").substringAfterLast('/').ifEmpty { null }, more).joinToString(" · ")
+private fun tailOf(path: String, more: String?): String = listOfNotNull(line(path.substringBeforeLast('/', "").substringAfterLast('/')).ifEmpty { null }, more).joinToString(" · ")
+
+/** The file name of a [path], taken from the whole path and then cut to one line. */
+private fun nameOf(path: String): String = line(path.substringAfterLast('/'))
 
 private fun plural(count: Int, one: String): String = "${grouped(count)} $one${if (count == 1) "" else "s"}"
 
@@ -102,11 +105,10 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
       add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "", turn(it.turn), it.turn, null, false, fact = "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open")
     }
     fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
-      val path = line(file.path)
       val removed = if (file.removed) "removed" else null
       // A file with a title goes by it, with no tail; one with none goes by its file name, its folder as the tail.
       if (file.title.isBlank() || file.title.trim() == file.path.trim()) {
-        add("$key:${file.path}", kind, mark, path.substringAfterLast('/'), tailOf(path, removed), turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
+        add("$key:${file.path}", kind, mark, nameOf(file.path), tailOf(file.path, removed), turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
         return
       }
       add("$key:${file.path}", kind, mark, line(file.title), removed ?: "", turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed)
@@ -129,8 +131,7 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     }
     // A picture goes by its path; one that is gone says so, dim.
     for (picture in once(thread.pictures)) {
-      val path = line(picture.path)
-      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", path.substringAfterLast('/'), tailOf(path, "removed".takeIf { picture.removed }), turn(picture.turn), picture.turn, picture.path, picture.removed)
+      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", nameOf(picture.path), tailOf(picture.path, "removed".takeIf { picture.removed }), turn(picture.turn), picture.turn, picture.path, picture.removed)
     }
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
       val words = test.words?.let { line(it, 120) }?.takeIf { it.isNotEmpty() } ?: "${grouped(test.passing)} passing · ${grouped(test.failing)} failing"

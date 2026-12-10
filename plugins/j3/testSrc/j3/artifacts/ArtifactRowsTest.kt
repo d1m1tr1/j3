@@ -135,4 +135,16 @@ class ArtifactRowsTest {
     assertEquals(listOf("All", "Documents", "Results"), artifactChips(rows).map { it.label })
     assertEquals(listOf("All"), artifactChips(emptyList()).map { it.label })
   }
+
+  @Test
+  fun `P1 - a path of long folders still gives its file name and its parent folder`() {
+    val deep = "d".repeat(150) + "/" + "e".repeat(150) + "/" + "f".repeat(100) + "/2026-12-10-message-pictures/"
+    val picture = one(ArtifactFacts("t", "T", pictures = listOf(FileFacts(deep + "Pictures.png", "", 1)))).single()
+    assertEquals("Pictures.png" to "2026-12-10-message-pictures", picture.title to picture.detail)
+    assertEquals(deep + "Pictures.png", picture.path)
+    assertEquals("t:picture:" + deep + "Pictures.png", picture.id)
+    val document = one(ArtifactFacts("t", "T", documents = listOf(FileFacts(deep + "notes.md", "", 1)))).single()
+    assertEquals("notes.md" to "2026-12-10-message-pictures", document.title to document.detail)
+    assertEquals(deep + "notes.md", document.path)
+  }
 }

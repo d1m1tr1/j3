@@ -439,7 +439,7 @@ internal fun ArtifactsBody(artifacts: DetailsArtifacts, actions: DetailsActions)
         j3.ui.chat.LineIcon(j3.ui.windows.artifactIcon(row.kind), dim())
         Column(Modifier.weight(1f)) {
           Text(row.title, color = if (row.dim) dim() else j3.ui.shadeColor(j3.ui.J3Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-          val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
+          val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.fact.takeIf { it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
           if (under.isNotEmpty()) Text(under.joinToString(" · "), color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
       }
