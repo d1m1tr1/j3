@@ -45,6 +45,7 @@ internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let {
   "background-shots" -> 180_000L
   "background-real" -> 240_000L
   "own-turn-shots" -> 180_000L
+  "pictures" -> 180_000L
   "own-turn-real", "own-turn-real-supervised" -> 300_000L
   else -> 60_000L
 }

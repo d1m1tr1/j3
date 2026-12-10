@@ -61,12 +61,16 @@ internal sealed interface ReplayStep {
   data class Question(val message: String, val schema: ElicitationSchema, val unanswered: List<ReplayStep>) : ReplayStep
 }
 
+/** The messages of the dev command `pictures`, in the words of board `Pictures`. Each gets one short answer. */
+internal val PICTURE_PROMPTS: List<String> = listOf("but you are working on it, right?", "compare these two, and see the log", "this is what I see")
+
 /** Recorded turns. A scenario is picked by the text of the prompt; anything unknown plays [showcase]. */
 internal object ReplayScenarios {
   fun byPrompt(prompt: String): List<ReplayStep> =
     if (prompt.trim().startsWith("run: ")) runCommand("run-1", prompt.trim().removePrefix("run: "), message("Done.", 1))
     // The first message of a review thread: findings in the asked form, made up, and nothing changed.
     else if (prompt.trim().startsWith("Review ") && "This is a review only." in prompt) message(REVIEW_FINDINGS, 3)
+    else if (PICTURE_PROMPTS.any { prompt.trim().startsWith(it) }) message("I see it.", 1)
     else when (prompt.trim().lowercase()) {
     "long" -> long
     "edit-outside" -> editOutside

@@ -221,6 +221,7 @@ internal class DevCommands : ProjectActivity {
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
+          "pictures" -> LOG.info("j3 dev pictures: " + pictures(project))
           "own-turn-shots" -> LOG.info("j3 dev own-turn-shots: " + ownTurnShots(project))
           "own-turn-real" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = false))
           "own-turn-real-supervised" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = true))
@@ -6549,6 +6550,88 @@ internal class DevCommands : ProjectActivity {
     val rgb = withContext(Dispatchers.EDT) { j3.ui.labelArgb("Pink", j3.ui.darkTheme())!!.toInt() and 0xFFFFFF }
     val controller = project.service<j3.ui.ThreadsController>()
     return tabLine(project, rgb) { on -> controller.setLabel(thread.id, if (on) "Pink" else null) }
+  }
+
+  /** A stand-in for a screenshot, as the board draws it for the theme: bars as lines of text. Written as a PNG to [file]. */
+  private fun standInPicture(file: java.nio.file.Path, width: Int, height: Int, dark: Boolean) {
+    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    val g = image.createGraphics()
+    // The colours of the board's stand-in, `shot`, `a` and `b`, for the theme.
+    g.color = java.awt.Color(if (dark) 0x232427 else 0xF6F6F7)
+    g.fillRect(0, 0, width, height)
+    val unit = width / 240.0
+    val bars = listOf(0.5, 0.9, 0.75, 0.4, 0.85, 0.6, 0.3)
+    var y = 14 * unit
+    var n = 0
+    while (y + 6 * unit < height - 8 * unit) {
+      g.color = java.awt.Color(if (n % 3 == 0) (if (dark) 0x4A4E57 else 0xC3C8D2) else (if (dark) 0x3A3D44 else 0xD9DCE3))
+      g.fill(java.awt.geom.RoundRectangle2D.Double(12 * unit, y, (width - 24 * unit) * bars[n % bars.size], 6 * unit, 6 * unit, 6 * unit))
+      y += 14 * unit
+      n++
+    }
+    g.dispose()
+    ImageIO.write(image, "png", file.toFile())
+  }
+
+  /**
+   * `pictures`: the frames of board `Pictures` in J3 Light and J3 Dark (`dev-frame-pictures-<light|dark>.png`). For
+   * each theme a Replay thread gets three messages: one with one picture, one with two pictures and a text file,
+   * and one with a picture whose file is then removed. The files lie in the thread's own folder. The line says
+   * what stands under each message: the shown size of a picture, or the name. The theme is put back.
+   */
+  private suspend fun pictures(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val said = ArrayList<String>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Pictures")
+        rememberDevThread(thread.id)
+        val folder = J3Paths.threads().resolve(thread.id).resolve("attachments")
+        fun picture(file: String) = j3.agents.Attachment(folder.resolve(file).toString(), file, j3.agents.AttachmentKind.IMAGE, "image/png")
+        withContext(Dispatchers.IO) {
+          Files.createDirectories(folder)
+          standInPicture(folder.resolve("pasted-1796898485137-8.png"), 1920, 496, dark = name == "dark")
+          standInPicture(folder.resolve("before.png"), 600, 480, dark = name == "dark")
+          standInPicture(folder.resolve("after.png"), 760, 480, dark = name == "dark")
+          standInPicture(folder.resolve("screenshot.png"), 800, 600, dark = name == "dark")
+          Files.writeString(folder.resolve("build.log"), "BUILD FAILED in 41s\n")
+        }
+        val prompts = j3.agents.replay.PICTURE_PROMPTS
+        val messages = listOf(
+          j3.agents.Message(prompts[0] + "\nbecause thread not showing working status", listOf(picture("pasted-1796898485137-8.png"))),
+          j3.agents.Message(prompts[1], listOf(picture("before.png"), picture("after.png"), j3.agents.Attachment(folder.resolve("build.log").toString(), "build.log", j3.agents.AttachmentKind.FILE))),
+          j3.agents.Message(prompts[2], listOf(picture("screenshot.png"))),
+        )
+        val session = sessions.get(thread.id)
+        val sent = messages.count { message -> withTimeoutOrNull(20_000) { session.send(message); true } == true }
+        // The file of the last message goes before the thread is drawn for the first time.
+        withContext(Dispatchers.IO) { Files.deleteIfExists(folder.resolve("screenshot.png")) }
+        showThread(project, thread.id)
+        delay(2500)
+        frame(project, "pictures-$name", quiet = true, logs = false)
+        val items = store.transcript(thread.id)
+        val rows = withContext(Dispatchers.IO) {
+          items.filterIsInstance<TranscriptItem.UserMessage>().map { message ->
+            val parts = j3.ui.chat.messageAttachments(message.attachments)
+            val drawn = parts.pictures.map { a -> j3.ui.chat.loadMessagePicture(a.path, parts.pictures.size, 2f)?.shown?.let { "${it.width}x${it.height}" } ?: "name:${a.name}" }
+            (drawn + parts.others.map { "name:${it.name}" }).toString()
+          }
+        }
+        said += "$name[sent=$sent answers=${items.count { it is TranscriptItem.AgentMessage }} state=${store.get(thread.id)?.state} rows=$rows kept=${j3.ui.chat.MessagePictureStore.size} picture=dev-frame-pictures-$name.png]"
+      }
+    }
+    finally {
+      // Also for a command that was cancelled: the theme of the user of the dev home is put back.
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    return said.joinToString(" ") + " theme=${before?.id}"
   }
 
   /** The command that the agent of an own-turn scenario runs when it wakes. */

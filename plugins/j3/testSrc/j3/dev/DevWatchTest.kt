@@ -53,6 +53,7 @@ class DevWatchTest {
     // The pictures of an own turn are of two themes. A real run waits for the command of the agent and for its own turn.
     assertEquals(60_000L, devLimitMs("own-turn"))
     assertEquals(180_000L, devLimitMs("own-turn-shots"))
+    assertEquals(180_000L, devLimitMs("pictures"))
     assertEquals(300_000L, devLimitMs("own-turn-real"))
     assertEquals(300_000L, devLimitMs("own-turn-real-supervised"))
     // `net-watch` has its seconds and a minute more.
