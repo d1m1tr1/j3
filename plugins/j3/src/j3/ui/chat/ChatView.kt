@@ -428,7 +428,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     // leaves the composition when the user scrolls up, and its live region and its place in the Tab order go with it.
     val backgroundNow = backgroundRunning(state.background, state.followed)
     backgroundLine(backgroundNow)?.let { line ->
-      BackgroundLineRow(line, StopLook("Stop", enabled = true, tip = null), backgroundNow.size, onDetails = { detailsOpen = true }, onStop = {}, detailsFocus = detailsFocus)
+      // The line's `Stop` is for all the commands that run. It says `Stopping…` when each of them was asked to stop.
+      val pressed = backgroundNow.map { state.stopping[it.taskId] }.takeIf { all -> all.none { it == null } }?.minOfOrNull { it!! }
+      val stop = stopLook(state.running, state.queued.isNotEmpty(), pressed, System.currentTimeMillis())
+      BackgroundLineRow(line, stop, backgroundNow.size, onDetails = { detailsOpen = true }, onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
     }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
@@ -456,7 +459,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   }
   if (detailsOpen || detailsDev == model.threadId) {
     val scope = rememberCoroutineScope()
-    BackgroundDetails(state, model, paneSize, stopOf = { StopLook("Stop", enabled = true, tip = null) }, onStop = {}) {
+    val stopOf = { taskId: String -> stopLook(state.running, state.queued.isNotEmpty(), state.stopping[taskId], System.currentTimeMillis()) }
+    BackgroundDetails(state, model, paneSize, stopOf, onStop = { model.stopBackground(listOf(it)) }) {
       detailsOpen = false
       BackgroundDev.open.compareAndSet(model.threadId, null)
       // The focus goes back to `Details`. The line can be gone by now: then there is no button to take it.

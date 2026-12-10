@@ -1805,4 +1805,121 @@ class ChatViewModelTest {
       assertEquals(listOf("bii5195wh"), cut.background.map { it.taskId })
     }
   }
+
+  private class StopFixture(
+    val store: ThreadStore, val id: String, val model: ChatViewModel, val comments: j3.review.ReviewComments,
+    /** Lets the turn of the message `slow` go on. */
+    val gate: kotlinx.coroutines.CompletableDeferred<Unit>,
+    /** Claude's record of the session `s-1`. */
+    val record: java.nio.file.Path,
+  )
+
+  private val stopLine = "Stop the background command bii5195wh: ./gradlew test --tests 'app.*'"
+
+  /**
+   * A thread whose agent starts the trial's background command at `go`, waits at `slow`, and only answers each other
+   * message. Its record is in [home], so a line of the record ends the task.
+   */
+  private fun stopFixture(background: CoroutineScope, home: java.nio.file.Path): StopFixture {
+    val config = home.resolve("claude-config")
+    val record = java.nio.file.Files.createDirectories(config.resolve("projects").resolve("p")).resolve("s-1.jsonl")
+    java.nio.file.Files.writeString(record, "{\"type\":\"user\"}\n")
+    val start = j3.threads.BackgroundStart("bii5195wh", "/private/tmp/claude-501/p/s-1/tasks/bii5195wh.output")
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val store = ThreadStore()
+    val id = store.create("/tmp", "scripted", null, "New thread").id
+    val agent = AgentDefinition("scripted", "Scripted") {
+      object : j3.agents.AgentConnection by j3.sessions.ScriptedAgent({ emptyList() }) {
+        override fun prompt(message: j3.agents.Message): kotlinx.coroutines.flow.Flow<j3.agents.AgentEvent> = prompt(message.text)
+        // A stopped turn ends: the agent goes on to the end of its turn.
+        override suspend fun cancel() { gate.complete(Unit) }
+        override fun prompt(text: String): kotlinx.coroutines.flow.Flow<j3.agents.AgentEvent> = kotlinx.coroutines.flow.flow {
+          if (text == "go") for (event in j3.sessions.trialEvents(start = start)) emit(event)
+          emit(j3.agents.AgentEvent.MessageChunk("Heard. "))
+          if (text == "slow") gate.await()
+          emit(j3.agents.AgentEvent.TurnEnded("end_turn"))
+        }
+      }
+    }
+    val session = ThreadSession(id, store, agent, background, claudeConfig = { config })
+    session.recordPollMs = 20
+    val comments = j3.review.ReviewComments()
+    return StopFixture(store, id, ChatViewModel(id, store, session, "Scripted", emptyList(), background, comments).loaded(), comments, gate, record)
+  }
+
+  private suspend fun StopFixture.started() {
+    model.send("go")
+    model.await { s -> !s.running && backgroundRunning(s.background, s.followed).size == 1 }
+  }
+
+  /** Presses `Stop` for the task until the press is taken: the session lets go of a turn a moment after the thread is idle. */
+  private suspend fun StopFixture.pressStop() = withTimeout(10_000) { while (!model.stopBackground(listOf("bii5195wh"))) delay(10) }
+
+  private fun StopFixture.userMessages() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
+
+  @Test
+  fun `Stop in an idle thread sends the stop message as the user's, once, and the state says that the stop is under way`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stopFixture(background, home)
+      f.started()
+      // What waits in the box and in the review stays there: the stop message takes nothing with it.
+      f.model.saveDraft("my words")
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "a comment that waits")
+      f.model.await { it.comments.isNotEmpty() }
+      f.pressStop()
+      // A second press at once sends nothing.
+      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      val state = f.model.await { s -> s.stopping.isNotEmpty() && !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 }
+      assertEquals(setOf("bii5195wh"), state.stopping.keys)
+      assertEquals(listOf("go", stopLine), f.userMessages())
+      assertEquals(emptyList<j3.sessions.QueuedMessage>(), state.queued)
+      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      assertEquals(listOf("go", stopLine), f.userMessages())
+      assertEquals("my words", f.model.draftNow().second?.text)
+      assertEquals(1, f.comments.pending(f.id).size)
+      // A task that the thread does not have, and no task, send nothing.
+      assertFalse(f.model.stopBackground(listOf("zzz")))
+      assertFalse(f.model.stopBackground(emptyList()))
+    }
+  }
+
+  @Test
+  fun `Stop sends nothing while a turn runs, and nothing while a message waits in the queue`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stopFixture(background, home)
+      f.started()
+      f.model.send("slow")
+      f.model.await { s -> s.running && s.items.count { it is TranscriptItem.AgentMessage } == 2 }
+      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      assertEquals(emptyList<j3.sessions.QueuedMessage>(), f.model.state.value.queued)
+      assertEquals(emptyMap<String, Long>(), f.model.state.value.stopping)
+      // A message waits, and the turn is stopped: no turn runs, and the message still waits.
+      f.model.send("later")
+      f.model.await { it.queued.size == 1 }
+      f.model.stop()
+      val idle = f.model.await { !it.running }
+      assertEquals(listOf("later"), idle.queued.map { it.text })
+      assertEquals(1, backgroundRunning(idle.background, idle.followed).size)
+      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      assertEquals(listOf("later"), f.model.state.value.queued.map { it.text })
+      assertEquals(emptyMap<String, Long>(), f.model.state.value.stopping)
+      assertEquals(listOf("go", "slow"), f.userMessages())
+    }
+  }
+
+  @Test
+  fun `a task that was stopped is not said to be stopping any more`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stopFixture(background, home)
+      f.started()
+      f.pressStop()
+      f.model.await { it.stopping.isNotEmpty() }
+      val killed = j3.sessions.RECORDED_END.replace("<status>completed", "<status>killed").replace(" (exit code 0)", "")
+      java.nio.file.Files.writeString(f.record, killed + "\n", java.nio.file.StandardOpenOption.APPEND)
+      val state = f.model.await { s -> s.background.single().state == j3.threads.BackgroundState.STOPPED && s.stopping.isEmpty() }
+      assertEquals(emptyList<BackgroundRow>(), backgroundRunning(state.background, state.followed))
+      // The notice is written after the item.
+      f.model.await { s -> s.items.any { it is TranscriptItem.CommandEnded && it.state == "stopped" } }
+    }
+  }
 }

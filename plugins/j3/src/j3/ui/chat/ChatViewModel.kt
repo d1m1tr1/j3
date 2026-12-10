@@ -169,6 +169,8 @@ data class ChatState(
   val background: List<BackgroundRow> = emptyList(),
   /** The ids of the background tasks that the live session follows. Only these are shown as running: see [backgroundRunning]. */
   val followed: Set<String> = emptySet(),
+  /** Per background task, when `Stop` was pressed for it, in epoch milliseconds. Only tasks that still run, and presses of the last [STOP_WAIT_MS]. */
+  val stopping: Map<String, Long> = emptyMap(),
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -477,6 +479,9 @@ class ChatViewModel(
   // step, so an older reading can never be published over a newer one and leave the view behind for good.
   // Declared before the listeners below are started: they use it straight away.
   private val refreshLock = Any()
+
+  /** Per background task, when `Stop` was pressed for it, in epoch milliseconds. Guarded by itself. */
+  private val stopPressed = HashMap<String, Long>()
 
   // The draft: what was typed last and is not on disk yet, numbered so that writes can be told apart by age.
   private val draftLock = Any()
@@ -1550,6 +1555,30 @@ class ChatViewModel(
     return withContext(Dispatchers.IO) { readOutput(row.outputPath, row.taskId, row.sessionId) }
   }
 
+  /**
+   * `Stop` was pressed for the background tasks [taskIds]. Sends the stop message ([stopMessage]) for those of them
+   * that run and that were not asked to stop in the last [STOP_WAIT_MS]. The message goes as if the user typed it,
+   * and only when no turn runs and no message waits: nothing of the message box goes with it. True when it was sent.
+   */
+  fun stopBackground(taskIds: List<String>): Boolean {
+    val seen = _state.value
+    synchronized(stopPressed) {
+      val at = System.currentTimeMillis()
+      val tasks = backgroundRunning(seen.background, seen.followed).filter { task ->
+        task.taskId in taskIds && stopPressed[task.taskId].let { it == null || at - it >= STOP_WAIT_MS }
+      }
+      if (tasks.isEmpty() || !session.submitIfIdle(stopMessage(tasks))) return false
+      for (task in tasks) stopPressed[task.taskId] = at
+    }
+    scope.launch(Dispatchers.IO) {
+      refresh()
+      // `Stopping…` ends by itself when the task did not end.
+      delay(STOP_WAIT_MS)
+      refresh()
+    }
+    return true
+  }
+
   fun stop() {
     scope.launch { session.stop() }
   }
@@ -1901,10 +1930,20 @@ class ChatViewModel(
     val source = if (thread == null || facts == null || row?.locked != false || first != null) null
                  else if (thread.continues != null) store.get(thread.continues)
                  else continueCandidate(look.threads, thread, ::hasBegun, scratch = facts.scratch)
+    val background = backgroundRows(all)
+    val followed = session.followedTasks
+    val stopping = synchronized(stopPressed) {
+      // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
+      val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
+      val at = System.currentTimeMillis()
+      stopPressed.entries.removeIf { it.key !in runs || at - it.value >= STOP_WAIT_MS }
+      stopPressed.toMap()
+    }
     return ChatState(
       // Of the whole transcript: a command that a cut hides still runs.
-      background = backgroundRows(all),
-      followed = session.followedTasks,
+      background = background,
+      followed = followed,
+      stopping = stopping,
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
       reviewOfPull = thread?.reviewOfPull,
