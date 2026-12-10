@@ -8421,10 +8421,11 @@ internal class DevCommands : ProjectActivity {
   /**
    * `panels-artifacts` (part 36, board `Panels`, section 1): the Artifacts window drawn off screen in J3 Light and
    * J3 Dark, as `dev-frame-panels-artifacts-<light|dark>.png`. Each picture has the window 320 wide with the run of
-   * clean checks folded, and 480 wide with the run open. The rows are made up here: two documents with titles (one
-   * pinned), two pictures in folders, a check with 2 findings, a clean check, three turns with only clean checks, and
-   * notes. A transcript cannot give a clean check: [j3.threads.findingsCount] says null for no findings. So no thread
-   * is made and no file is read. The line says the tabs and the lines. The theme is put back.
+   * checks folded, and 480 wide with the run open. The rows are made up here: two documents with titles (one
+   * pinned), two pictures in folders, a check with 2 findings, a check counted with no findings, three turns with
+   * only checks that were not counted, and notes. No thread is made and no file is read. Then three rows 320 wide,
+   * the middle one under the pointer, as `dev-frame-panels-artifacts-hover-<light|dark>.png`. The line says the tabs
+   * and the lines. The theme is put back.
    */
   private suspend fun panelsArtifacts(): String {
     val thread = "panels"
@@ -8438,7 +8439,8 @@ internal class DevCommands : ProjectActivity {
         j3.artifacts.FileFacts("docs/design/2026-12-10-message-pictures/Pictures.png", "", 33), j3.artifacts.FileFacts("docs/design/2026-12-10-mermaid/Mermaid.png", "", 28),
       ),
       checks = listOf(
-        j3.artifacts.CheckFacts("Codex", 0, 25), j3.artifacts.CheckFacts("Codex", 0, 26), j3.artifacts.CheckFacts("Codex", 0, 27),
+        // As in a real thread: the findings of these three were not counted.
+        j3.artifacts.CheckFacts("Codex", null, 25), j3.artifacts.CheckFacts("Codex", null, 26), j3.artifacts.CheckFacts("Codex", null, 27),
         j3.artifacts.CheckFacts("Codex", 2, 33), j3.artifacts.CheckFacts("Codex", 0, 36),
       ),
       folder = J3Paths.workspace().toString(),
@@ -8482,6 +8484,22 @@ internal class DevCommands : ProjectActivity {
         val file = "dev-frame-panels-artifacts-$name.png"
         withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(file).toFile()) }
         pictures += file
+        // Three rows of the window, the middle one under the pointer: LocalShown forces the hover of the rows inside it only.
+        val shown = lines.filterIsInstance<j3.artifacts.ArtifactLine.Item>().map { it.row }.filter { !it.check }.take(3)
+        val hover = withContext(Dispatchers.EDT) {
+          StatesSheet.compose(320, 3 * j3.ui.QuietRowLook.HEIGHT + 8, whole = true) {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(4.dp)) {
+              shown.forEachIndexed { at, row ->
+                androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalShown provides (if (at == 1) j3.ui.Shown(hovered = true) else j3.ui.LocalShown.current)) {
+                  j3.ui.QuietRow(j3.ui.windows.artifactIcon(row.kind), row.title, tail = row.detail, fact = row.fact, tip = row.path, onClick = {})
+                }
+              }
+            }
+          }
+        }
+        val hoverFile = "dev-frame-panels-artifacts-hover-$name.png"
+        withContext(Dispatchers.IO) { ImageIO.write(hover, "png", J3Paths.home().resolve(hoverFile).toFile()) }
+        pictures += hoverFile
       }
     }
     finally {

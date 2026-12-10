@@ -55,15 +55,38 @@ class ArtifactLinesTest {
   }
 
   @Test
-  fun `P2 - a run of one check, a check with findings and a check that was not counted are not folded`() {
+  fun `P2 - a run of one check and a check with findings are not folded`() {
     val one = check("one", 9)
     assertEquals(listOf(Head("TURN 9"), Item(one, false)), lines(listOf(one)))
+    val alone = check("alone", 9, findings = null)
+    assertEquals(listOf(Head("TURN 9"), Item(alone, false)), lines(listOf(alone)))
     val found = check("found", 8, findings = 2)
-    val unknown = check("unknown", 7, findings = null)
     val clean = check("clean", 6)
+    assertEquals(listOf(Head("TURN 8"), Item(found, false), Head("TURN 6"), Item(clean, false)), lines(listOf(found, clean)))
+  }
+
+  @Test
+  fun `P2 - checks that were not counted fold too, and the line does not say no findings`() {
+    val unknown = listOf(check("u27", 27, findings = null), check("u26", 26, findings = null), check("u25", 25, findings = null))
+    assertEquals(listOf(Fold("t:25-27", "Turns 25 to 27 · 3 checks", false)), lines(unknown))
+    val mixed = listOf(check("m27", 27), check("m26", 26, findings = null), check("m25", 25))
+    assertEquals(listOf(Fold("t:25-27", "Turns 25 to 27 · 3 checks", false)), lines(mixed))
+    val counted = listOf(check("c27", 27), check("c26", 26), check("c25", 25))
+    assertEquals(listOf(Fold("t:25-27", "Turns 25 to 27 · 3 checks, no findings", false)), lines(counted))
+    val one = listOf(check("x", 27, findings = null), check("y", 27))
+    assertEquals(listOf(Fold("t:27-27", "Turn 27 · 2 checks", false)), lines(one))
+  }
+
+  @Test
+  fun `P2 - a check with findings in the run's middle splits it`() {
+    val c29 = check("c29", 29, findings = null)
+    val c28 = check("c28", 28, findings = null)
+    val found = check("found", 27, findings = 1)
+    val c26 = check("c26", 26)
+    val c25 = check("c25", 25, findings = null)
     assertEquals(
-      listOf(Head("TURN 8"), Item(found, false), Head("TURN 7"), Item(unknown, false), Head("TURN 6"), Item(clean, false)),
-      lines(listOf(found, unknown, clean)),
+      listOf(Fold("t:28-29", "Turns 28 to 29 · 2 checks", false), Head("TURN 27"), Item(found, false), Fold("t:25-26", "Turns 25 to 26 · 2 checks", false)),
+      lines(listOf(c29, c28, found, c26, c25)),
     )
   }
 

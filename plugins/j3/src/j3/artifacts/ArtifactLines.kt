@@ -14,15 +14,17 @@ sealed interface ArtifactLine {
 /** The rows of one thread in one turn, next to each other in the list. */
 private class TurnRows(val threadId: String, val turn: Int, val rows: MutableList<ArtifactRow> = ArrayList())
 
-private fun ArtifactRow.cleanCheck(): Boolean = check && findings == 0
+/** A check that can fold: one that found nothing, or whose findings were not counted. One with a finding never folds. */
+private fun ArtifactRow.cleanCheck(): Boolean = check && (findings == null || findings == 0)
 
 private fun TurnRows.cleanOnly(): Boolean = turn > 0 && rows.all { it.cleanCheck() }
 
 /**
  * The lines of [shown], the list [artifactRows] returns. A [pinned] row stands first, under no head. Every other
  * row stands under the head of its turn; a row of turn 0 has none. [named] puts the thread in the head and in the fold line.
- * With [fold], two or more clean checks in turns of one thread that follow each other, with no other row between,
- * are one [ArtifactLine.Fold]. Its id in [open] shows its rows after it.
+ * With [fold], two or more checks with no findings in turns of one thread that follow each other, with no other row
+ * between, are one [ArtifactLine.Fold]. A check whose findings were not counted folds too. The line says
+ * `no findings` only when every check of the run was counted. Its id in [open] shows its rows after it.
  */
 fun artifactLines(shown: List<ArtifactRow>, pinned: Set<String>, named: Boolean, fold: Boolean, open: Set<String>): List<ArtifactLine> {
   val out = ArrayList<ArtifactLine>()
@@ -59,7 +61,7 @@ fun artifactLines(shown: List<ArtifactRow>, pinned: Set<String>, named: Boolean,
     val oldest = run.last().turn
     val id = "${run.first().threadId}:$oldest-$newest"
     val thread = if (named) "${run.first().rows.first().threadTitle} · " else ""
-    val words = thread + (if (oldest == newest) "Turn $newest" else "Turns $oldest to $newest") + " · $checks checks, no findings"
+    val words = thread + (if (oldest == newest) "Turn $newest" else "Turns $oldest to $newest") + " · $checks checks" + if (run.all { turn -> turn.rows.all { it.findings == 0 } }) ", no findings" else ""
     val isOpen = id in open
     out += ArtifactLine.Fold(id, words, isOpen)
     if (isOpen) run.forEach(::show)
