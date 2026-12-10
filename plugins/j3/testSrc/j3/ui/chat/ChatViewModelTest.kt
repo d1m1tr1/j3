@@ -1829,7 +1829,7 @@ class ChatViewModelTest {
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
     val agent = AgentDefinition("scripted", "Scripted") {
-      object : j3.agents.AgentConnection by j3.sessions.ScriptedAgent({ emptyList() }) {
+      object : j3.agents.AgentConnection by j3.sessions.ScriptedAgent(turn = { emptyList() }) {
         override fun prompt(message: j3.agents.Message): kotlinx.coroutines.flow.Flow<j3.agents.AgentEvent> = prompt(message.text)
         // A stopped turn ends: the agent goes on to the end of its turn.
         override suspend fun cancel() { gate.complete(Unit) }

@@ -6,7 +6,11 @@ import j3.agents.AgentEvent
 import j3.agents.SessionInfo
 import j3.agents.ToolStatus
 import j3.agents.agentTest
+import j3.threads.BackgroundKind
 import j3.threads.BackgroundStart
+import j3.threads.TRIAL_AGENT
+import j3.threads.TRIAL_AGENT_PATH
+import j3.threads.TRIAL_RECEIPT
 import j3.threads.TRIAL_OUTPUT
 import j3.threads.TRIAL_PATH
 import j3.threads.ThreadStore
@@ -38,13 +42,35 @@ internal fun trialEvents(id: String = "bg-1", asked: Boolean = true, start: Back
   AgentEvent.ToolCallUpdated(id, ToolStatus.DONE, null, "```console\n$output\n```", null, background = start),
 )
 
-/** An agent that answers each message with the events that [turn] gives for it, and then ends the turn. Its session is `s-1`. */
-internal class ScriptedAgent(private val turn: (String) -> List<AgentEvent>) : AgentConnection {
+/** The agent's id of the tool call that started the subagent in the trial of 2026-12-10 (`subagent.jsonl`). */
+internal const val AGENT_CALL = "toolu_017WRH73WQT9h7ivi3wHfMwq"
+
+/** The agent session of that trial. */
+internal const val AGENT_SESSION = "7fe19570-f72a-4562-a388-35e6101bec79"
+
+/** The start of the subagent of that trial. */
+internal val AGENT_START = BackgroundStart(TRIAL_AGENT, TRIAL_AGENT_PATH, BackgroundKind.SUBAGENT)
+
+/**
+ * The updates of that trial for the call that started the subagent, as the connection gives them: `subagent.jsonl`
+ * lines 15, 17, 18, 19, 22 and 23. The prompt of the subagent is a text of the test.
+ */
+internal fun subagentEvents(id: String = AGENT_CALL, start: BackgroundStart = AGENT_START, title: String = "Wait and say ok"): List<AgentEvent> = listOf(
+  AgentEvent.ToolCallStarted(id, "Task", "think", toolName = "Agent"),
+  AgentEvent.ToolCallUpdated(id, null, title, null, null, toolName = "Agent"),
+  AgentEvent.ToolCallUpdated(id, null, null, null, null, toolName = "Agent"),
+  AgentEvent.ToolCallUpdated(id, null, null, "Do the work.", null, toolName = "Agent", backgroundAsked = true),
+  AgentEvent.ToolCallUpdated(id, null, null, null, null, toolName = "Agent", backgroundAsked = true, background = start),
+  AgentEvent.ToolCallUpdated(id, ToolStatus.DONE, null, TRIAL_RECEIPT, null, toolName = "Agent", background = start),
+)
+
+/** An agent that answers each message with the events that [turn] gives for it, and then ends the turn. Its session is [session]. */
+internal class ScriptedAgent(private val session: String = "s-1", private val turn: (String) -> List<AgentEvent>) : AgentConnection {
   /** Completed by a test when the process of the agent ends. */
   val exit = kotlinx.coroutines.CompletableDeferred<Int>()
   override val exited: kotlinx.coroutines.Deferred<Int> get() = exit
   @Volatile var closed = false
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s-1", emptyList(), null)
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo(session, emptyList(), null)
   override fun prompt(text: String): Flow<AgentEvent> = flow { for (event in turn(text)) emit(event) }
   override suspend fun answerPermission(requestId: String, choiceId: String?) {}
   override suspend fun selectModel(modelId: String) {}
@@ -63,11 +89,11 @@ class ThreadSessionBackgroundTest {
     fun background() = items().filterIsInstance<TranscriptItem.Background>()
   }
 
-  private fun fixture(scope: CoroutineScope, config: Path? = null, turn: (String) -> List<AgentEvent>): Fixture {
+  private fun fixture(scope: CoroutineScope, config: Path? = null, agentSession: String = "s-1", turn: (String) -> List<AgentEvent>): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
     val made = java.util.concurrent.CopyOnWriteArrayList<ScriptedAgent>()
-    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(turn).also { made += it } }
+    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(agentSession, turn).also { made += it } }
     // Without a config folder of the test, the record is looked for where there is none.
     val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") })
     session.recordPollMs = 20
@@ -206,7 +232,7 @@ class ThreadSessionBackgroundTest {
       val store = ThreadStore()
       val id = store.create("/tmp", "scripted", null, "New thread").id
       val agent = AgentDefinition("scripted", "Scripted") {
-        object : AgentConnection by ScriptedAgent({ emptyList() }) {
+        object : AgentConnection by ScriptedAgent(turn = { emptyList() }) {
           override fun prompt(message: j3.agents.Message): Flow<AgentEvent> = prompt(message.text)
           override fun prompt(text: String): Flow<AgentEvent> = flow {
             for (event in trialEvents(start = followed)) emit(event)
@@ -299,6 +325,86 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf(TASK, "c7k2m9xqa", "third"), f.background().map { it.taskId })
       assertEquals(setOf(TASK, "c7k2m9xqa", "third"), f.session.followedTasks)
       assertEquals(3, f.background().map { it.key }.distinct().size)
+    }
+  }
+
+  // --- a subagent that runs in the background (part 34) ----------------------------------------------------------------
+
+  private val started = listOf(AgentEvent.MessageChunk("started"), AgentEvent.TurnEnded("end_turn"))
+
+  @Test
+  fun `the subagent of the trial leaves one running item of the kind subagent, and the session follows it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, agentSession = AGENT_SESSION) { subagentEvents() + started }
+      f.session.send("go")
+      val call = f.items().filterIsInstance<TranscriptItem.ToolCall>().single()
+      assertEquals("t1-tool-$AGENT_CALL", call.key)
+      assertEquals(
+        listOf(TranscriptItem.Background(
+          "bg-${call.key}", TRIAL_AGENT, call.key, "Wait and say ok", TRIAL_AGENT_PATH, startedAt = f.background().single().startedAt, sessionId = AGENT_SESSION,
+          kind = "subagent", callId = AGENT_CALL,
+        )),
+        f.background(),
+      )
+      assertEquals("running", f.background().single().state)
+      assertEquals(setOf(TRIAL_AGENT), f.session.followedTasks)
+      assertEquals(listOf("UserMessage", "ToolCall", "Background", "AgentMessage"), f.items().map { it::class.simpleName })
+    }
+  }
+
+  @Test
+  fun `the item of a subagent is written when the answer of the tool names it, and the receipt writes no second item`() = withTempHome {
+    agentTest { background ->
+      // The turn ends before the receipt comes: the item is there.
+      val early = fixture(background, agentSession = AGENT_SESSION) { subagentEvents().dropLast(1) + started }
+      early.session.send("go")
+      assertEquals(listOf(TRIAL_AGENT), early.background().map { it.taskId })
+      // The receipt before the answer of the tool: one item.
+      val swapped = fixture(background, agentSession = AGENT_SESSION) { subagentEvents().let { it.take(4) + it[5] + it[4] } + started }
+      swapped.session.send("go")
+      assertEquals(listOf(TRIAL_AGENT), swapped.background().map { it.taskId })
+      assertEquals("subagent", swapped.background().single().kind)
+      assertEquals(AGENT_CALL, swapped.background().single().callId)
+      // The final update again: no second item.
+      val twice = fixture(background, agentSession = AGENT_SESSION) { subagentEvents() + subagentEvents().takeLast(2) + started }
+      twice.session.send("go")
+      assertEquals(1, twice.background().size)
+    }
+  }
+
+  @Test
+  fun `a receipt with no ask before it writes no item`() = withTempHome {
+    agentTest { background ->
+      // The call never says that it runs in the background: lines 19 and 22 are left out.
+      val f = fixture(background, agentSession = AGENT_SESSION) { subagentEvents().let { it.take(3) + it[5] } + started }
+      f.session.send("go")
+      assertEquals(emptyList<TranscriptItem.Background>(), f.background())
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+    }
+  }
+
+  @Test
+  fun `the tool call item of a background subagent is the one that the reducer makes`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, agentSession = AGENT_SESSION) { subagentEvents() + started }
+      f.session.send("go")
+      val reducer = TranscriptReducer(1)
+      val plain = subagentEvents().mapNotNull { reducer.apply(it) }.last() as TranscriptItem.ToolCall
+      fun untimed(call: TranscriptItem.ToolCall) = call.copy(startedAt = null, endedAt = null, outputAt = null)
+      assertEquals(untimed(plain), untimed(f.items().filterIsInstance<TranscriptItem.ToolCall>().single()))
+      assertEquals(ToolStatus.DONE, plain.status)
+      assertEquals("Agent", plain.toolName)
+    }
+  }
+
+  @Test
+  fun `a turn with a background command and a background subagent has two items, one of each kind`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, agentSession = AGENT_SESSION) { trialEvents() + subagentEvents() + started }
+      f.session.send("go")
+      assertEquals(listOf("command" to TASK, "subagent" to TRIAL_AGENT), f.background().map { it.kind to it.taskId })
+      assertEquals(listOf(null, AGENT_CALL), f.background().map { it.callId })
+      assertEquals(setOf(TASK, TRIAL_AGENT), f.session.followedTasks)
     }
   }
 

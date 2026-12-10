@@ -1495,7 +1495,7 @@ class ThreadSession(
           // A call that now runs in the background gets its item after the call, once.
           if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
             backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
-              val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
+              val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis(), callId = event.id)
               // Followed before the item is there: a reader of the item finds its task followed. Noted as started
               // in this run of the app also: the sweep of no session ends it.
               followedTasks = followedTasks + start.taskId
