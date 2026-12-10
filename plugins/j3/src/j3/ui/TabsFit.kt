@@ -1,0 +1,21 @@
+package j3.ui
+
+/**
+ * The tabs of a row that is [room] wide, as their indexes in order. [widths] holds the width of each tab and [gap] the
+ * space between two. All tabs are drawn when they fit without the button of width [more]. Else the longest prefix that
+ * fits with the button stays. A [picked] tab that is not in it takes the place of the last one, and more tabs leave from
+ * the end until it fits. The tab 0 always stays. A [picked] outside the list means no tab is picked.
+ */
+fun tabsThatFit(widths: List<Int>, gap: Int, room: Int, more: Int, picked: Int): List<Int> {
+  if (widths.isEmpty()) return emptyList()
+  fun fits(indexes: List<Int>, extra: Int) = indexes.sumOf { widths[it] } + gap * (indexes.size - 1) + extra <= room
+  val all = widths.indices.toList()
+  if (fits(all, 0)) return all
+  var count = 1
+  while (count < widths.size && fits(all.take(count + 1), gap + more)) count++
+  val prefix = all.take(count)
+  if (picked <= 0 || picked !in widths.indices || picked in prefix) return prefix
+  var kept = prefix.dropLast(1).ifEmpty { listOf(0) }
+  while (kept.size > 1 && !fits(kept + picked, gap + more)) kept = kept.dropLast(1)
+  return kept + picked
+}
