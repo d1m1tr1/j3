@@ -24,7 +24,7 @@ import java.nio.file.Path
  * 3. It asks [file] for the record, and reads what was added. It calls [onEnd] for each end of a task of [running].
  *    It calls [onTurnEnd] for a line that tells the end of a turn ([turnEndAt]) at a time that is not before
  *    the start of [ownTurn], once for each own turn. One line ends one own turn. A line that was read before the
- *    own turn was open counts also: only its time is kept.
+ *    own turn was open counts also: only its time is kept. An own turn that ended already takes no end.
  *
  * [ownTurn] is the own turn that is open now. Null when none is open. [over]
  * lets the owner refuse the end, in one step with its own record of the follower.
@@ -71,9 +71,10 @@ class BackgroundFollower(
     // The time of the last end of a turn that the record told, and that ended no own turn yet.
     var lastEnd: Long? = null
     // Tells the end of [own] when the record told an end that is not before its start. One line ends one turn.
+    // A turn that ended already takes no end: the end stays for the next own turn.
     fun tell(own: OwnTurn?) {
       val end = lastEnd
-      if (own == null || own === told || end == null || end < own.startedAt) return
+      if (own == null || own === told || end == null || end < own.startedAt || own.endedBy != null) return
       told = own
       lastEnd = null
       onTurnEnd(own)

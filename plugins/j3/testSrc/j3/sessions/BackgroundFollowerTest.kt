@@ -199,9 +199,8 @@ class BackgroundFollowerTest {
   private fun summary(at: Long) = """{"type":"system","subtype":"stop_hook_summary","timestamp":"${java.time.Instant.ofEpochMilli(at)}"}"""
 
   /** An own turn that started at [startedAt]. It has no events. */
-  private class Own(override val startedAt: Long) : j3.agents.OwnTurn {
+  private class Own(override val startedAt: Long, override val endedBy: String? = null) : j3.agents.OwnTurn {
     override val events = kotlinx.coroutines.flow.emptyFlow<j3.agents.AgentEvent>()
-    override val endedBy: String? = null
     override fun end(reason: String) {}
   }
 
@@ -388,5 +387,34 @@ class BackgroundFollowerTest {
       background, pollMs = 20, file = { Thread.sleep(150); running.set(emptySet()); file }, sizeAtStart = 0, running = { running.get() }, exited = null, onEnd = {}, onExit = {},
     )
     withTimeout(5_000) { slow.round() }
+  }
+
+  @Test
+  fun `Codex on 5d628263e819 - an own turn that ended already does not take the end of the next own turn`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val ends = CopyOnWriteArrayList<Long>()
+    val open = java.util.concurrent.atomic.AtomicReference<j3.agents.OwnTurn?>(null)
+    val reads = java.util.concurrent.atomic.AtomicInteger()
+    BackgroundFollower(
+      background, pollMs = 20, file = { reads.incrementAndGet(); file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = {}, onExit = {},
+      ownTurn = { open.get() }, onTurnEnd = { ends += it.startedAt },
+    )
+    suspend fun twoReads() {
+      val before = reads.get()
+      until("two more reads") { reads.get() >= before + 2 }
+    }
+    val time = 1_765_000_000_000
+    // The record tells an end while the session reads no own turn.
+    add(file, summary(time) + "\n")
+    twoReads()
+    // The session still reads a turn that the mark on the wire ended. The end of the record is not for it.
+    open.set(Own(time - 10, endedBy = "mark"))
+    twoReads()
+    assertEquals(emptyList<Long>(), ends.toList())
+    // The next own turn is open at the connection. It gets the end.
+    open.set(Own(time - 5))
+    until("the end of the open turn is told") { ends.isNotEmpty() }
+    assertEquals(listOf(time - 5), ends.toList())
   }
 }
