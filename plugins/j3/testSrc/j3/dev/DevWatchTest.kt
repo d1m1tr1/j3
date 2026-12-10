@@ -50,7 +50,35 @@ class DevWatchTest {
     assertEquals(60_000L, devLimitMs("background"))
     assertEquals(180_000L, devLimitMs("background-shots"))
     assertEquals(240_000L, devLimitMs("background-real"))
+    // The pictures of an own turn are of two themes. A real run waits for the command of the agent and for its own turn.
+    assertEquals(60_000L, devLimitMs("own-turn"))
+    assertEquals(180_000L, devLimitMs("own-turn-shots"))
+    assertEquals(300_000L, devLimitMs("own-turn-real"))
+    assertEquals(300_000L, devLimitMs("own-turn-real-supervised"))
     // `net-watch` has its seconds and a minute more.
     assertEquals(90_000L, devLimitMs("net-watch 30"))
+  }
+
+  @Test
+  fun `what a thread shows of an own turn is said in words of j3 only`() {
+    val user = j3.threads.TranscriptItem.UserMessage("t1-u", "go")
+    val started = j3.threads.TranscriptItem.AgentMessage("t1-m1", "started")
+    val notice = j3.threads.TranscriptItem.CommandEnded("bg-end-t1-tool-b", "sleep 15; echo x", "finished", 0, 15)
+    val call = j3.threads.TranscriptItem.ToolCall("t1-o1-tool-w", "echo woke > woke.txt", "execute", j3.agents.ToolStatus.DONE)
+    val ended = j3.threads.TranscriptItem.AgentMessage("t1-o1-m1", "ended")
+    val seen = ownTurnSeen(listOf(user, started, notice, call, ended), "echo woke > woke.txt")
+    assertEquals(OwnTurnSeen(notice = "finished", noticeFirst = true, continued = true, command = true, answer = "ended", card = false), seen)
+    assertEquals("notice=finished noticeFirst=true continued=true command=true answer=ended card=false", seen.words())
+    // The notice after the work, another command, and an answer of many words: the answer is not said.
+    val other = call.copy(title = "rm -rf x")
+    val late = ownTurnSeen(listOf(user, started, other, ended.copy(text = "I ran it. All good."), notice), "echo woke > woke.txt")
+    assertEquals(OwnTurnSeen("finished", noticeFirst = false, continued = true, command = false, answer = "other", card = false), late)
+    // No own turn, and no notice.
+    assertEquals(OwnTurnSeen(null, noticeFirst = false, continued = false, command = false, answer = "none", card = false), ownTurnSeen(listOf(user, started), "x"))
+    // A request of the own turn that the user answered is a card. One that the mode answered is none.
+    val asked = j3.threads.TranscriptItem.Permission("perm-r2", "t1-o1-tool-w", "echo woke > woke.txt", emptyList(), chosenId = "allow", resolved = true)
+    assertEquals(true, ownTurnSeen(listOf(user, started, notice, call, asked, ended), "echo woke > woke.txt").card)
+    assertEquals(false, ownTurnSeen(listOf(user, started, notice, call, asked.copy(automatic = true), ended), "echo woke > woke.txt").card)
+    assertEquals(false, ownTurnSeen(listOf(user, started, notice, asked.copy(key = "perm-r1", toolCallKey = "t1-tool-w"), call, ended), "echo woke > woke.txt").card)
   }
 }

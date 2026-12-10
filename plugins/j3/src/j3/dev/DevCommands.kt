@@ -219,6 +219,8 @@ internal class DevCommands : ProjectActivity {
           "background" -> LOG.info("j3 dev background: " + background(project))
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
+          "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
+          "own-turn-shots" -> LOG.info("j3 dev own-turn-shots: " + ownTurnShots(project))
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
           "p11-talk" -> LOG.info("j3 dev p11-talk: " + p11Talk(project))
           "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
@@ -6528,6 +6530,124 @@ internal class DevCommands : ProjectActivity {
     val words = notice?.let { j3.ui.chat.commandEndedWords(it) }
     return "line=$line tailEndsWithDone=$done state=${ended?.state} exit=${ended?.exit} noticeCommandAsAsked=${words?.command == "sleep 20; echo done"} noticeEnd='${words?.after.orEmpty()}' " +
            "tail=${tail::class.simpleName} place=${place != null} record=$record afterNotice=$afterNotice thread=${store.get(thread.id)?.state}"
+  }
+
+  /** The command that the agent of an own-turn scenario runs when it wakes. */
+  private val ownTurnCommand = "echo woke > woke.txt"
+
+  /** The quiet time that the dev commands give an own turn of Replay, in milliseconds. Replay has no other end. */
+  private val ownTurnQuietMs = 2_000L
+
+  /**
+   * Notes in [seen] each change of the state of the thread [id], from the first time it says Working: `working`,
+   * `waiting`, and at an end `done`, `failed` or `stopped`. It runs until it is cancelled.
+   */
+  private suspend fun ownTurnStates(id: String, seen: MutableList<String>) {
+    val store = ThreadSessions.getInstance().store
+    while (true) {
+      val thread = store.get(id)
+      val word = when (thread?.state) {
+        ThreadState.WORKING -> "working"
+        ThreadState.WAITING -> "waiting"
+        else -> thread?.outcome?.name?.lowercase() ?: "idle"
+      }
+      if (seen.lastOrNull() != word && (seen.isNotEmpty() || word == "working")) seen += word
+      delay(20)
+    }
+  }
+
+  /** Waits at most [limitMs] until the turn of the prompt of [id] ended: the thread has an answer and does not work. */
+  private suspend fun ownTurnPromptEnded(id: String, limitMs: Long): Boolean {
+    val store = ThreadSessions.getInstance().store
+    return withTimeoutOrNull(limitMs) {
+      while (store.get(id)?.state != ThreadState.IDLE || store.transcript(id).none { it is TranscriptItem.AgentMessage }) delay(20)
+      true
+    } == true
+  }
+
+  /** Waits at most [limitMs] until the session of [id] read an own turn to its end and the thread works no more. */
+  private suspend fun ownTurnEnded(id: String, limitMs: Long): Boolean {
+    val sessions = ThreadSessions.getInstance()
+    return withTimeoutOrNull(limitMs) {
+      while (sessions.get(id).ownEndedBy == null || sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+      true
+    } == true
+  }
+
+  /**
+   * `own-turn`: a Replay thread whose agent ends its turn with `started`, and then runs a command and answers
+   * `ended` with no message of the user. The line says what the thread showed of that own turn: the head
+   * `Turn 1, continued`, the command, the answer, the states, and how the turn ended. Replay sends no mark and has
+   * no record, so the quiet rule ends the turn: the command sets the quiet time of this session to 2 s, and says so.
+   */
+  private suspend fun ownTurn(project: Project): String = coroutineScope {
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Own turn")
+    rememberDevThread(thread.id)
+    showThread(project, thread.id)
+    val session = sessions.get(thread.id)
+    session.ownQuietMs = ownTurnQuietMs
+    session.start("wake")
+    val prompt = ownTurnPromptEnded(thread.id, 20_000)
+    val states = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val watch = launch { ownTurnStates(thread.id, states) }
+    withTimeoutOrNull(20_000) { while (store.transcript(thread.id).none { j3.threads.ownPart(it.key) != null }) delay(20) }
+    val ended = ownTurnEnded(thread.id, 30_000)
+    delay(300)
+    watch.cancel()
+    val seen = ownTurnSeen(store.transcript(thread.id), ownTurnCommand)
+    val after = store.get(thread.id)
+    "continued=${seen.continued} command=${seen.command} answer=${seen.answer} states=${states.joinToString(",")} endedBy=${session.ownEndedBy} quietMs=$ownTurnQuietMs " +
+    "promptEnded=$prompt ended=$ended unread=${after?.finishedAt?.let { it > after.readAt }} thread=${thread.id}"
+  }
+
+  /**
+   * `own-turn-shots`: the pictures of an own turn in J3 Light and J3 Dark. For each theme a Replay thread in
+   * Supervised whose agent asks before it runs its command, with no message of the user. `card` is drawn while the
+   * request waits (`dev-frame-own-turn-card-<light|dark>.png`). The command then answers `Allow`. `done` is drawn
+   * after the end (`dev-frame-own-turn-done-<light|dark>.png`). The theme is put back.
+   */
+  private suspend fun ownTurnShots(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    val said = ArrayList<String>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Own turn, asked")
+        rememberDevThread(thread.id)
+        store.update(thread.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+        showThread(project, thread.id)
+        val session = sessions.get(thread.id)
+        session.ownQuietMs = ownTurnQuietMs
+        session.start("wake-ask")
+        fun open() = store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+        withTimeoutOrNull(20_000) { while (open() == null) delay(20) }
+        delay(1500)
+        val card = open()
+        val state = store.get(thread.id)?.state
+        frame(project, "own-turn-card-$name", quiet = true, logs = false)
+        pictures += "dev-frame-own-turn-card-$name.png"
+        if (card != null) session.answer(card.key, "allow", card.revision)
+        val ended = ownTurnEnded(thread.id, 30_000)
+        delay(1500)
+        frame(project, "own-turn-done-$name", quiet = true, logs = false)
+        pictures += "dev-frame-own-turn-done-$name.png"
+        val seen = ownTurnSeen(store.transcript(thread.id), ownTurnCommand)
+        said += "$name[atCard=$state ${seen.words()} ended=$ended endedBy=${session.ownEndedBy} after=${store.get(thread.id)?.outcome}]"
+      }
+    }
+    finally {
+      withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    return "pictures=$pictures ${said.joinToString(" ")} theme=${before?.id}"
   }
 
   /**

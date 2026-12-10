@@ -38,10 +38,43 @@ internal suspend fun watched(scope: CoroutineScope, name: String, limitMs: Long,
 /**
  * How long the dev [command] may run before the next command is read, in milliseconds. A command has a minute.
  * `net-watch` has its seconds and a minute more. The pictures of the background work take longer than a minute, and
- * the real run of a background command waits for the command to end.
+ * the real run of a background command waits for the command to end. The pictures of an own turn are of two themes,
+ * and a real run of an own turn waits for the command of the agent and for the turn that its end causes.
  */
 internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: when (command) {
   "background-shots" -> 180_000L
   "background-real" -> 240_000L
+  "own-turn-shots" -> 180_000L
+  "own-turn-real", "own-turn-real-supervised" -> 300_000L
   else -> 60_000L
+}
+
+/**
+ * What a thread shows of the own turns of its agent, in words of j3 only. [notice] is the state of the last notice
+ * of a background command, null with none. [noticeFirst] says that a notice stands before the first row of an own
+ * turn. [continued] says that the chat draws work under `Turn N, continued`. [command] says that an own turn ran the
+ * command that was asked for. [answer] is the answer of the own turns when it is one short word of letters, `other`
+ * for each other answer, and `none` with no answer. [card] says that an own turn asked the user for a permission.
+ */
+internal data class OwnTurnSeen(val notice: String?, val noticeFirst: Boolean, val continued: Boolean, val command: Boolean, val answer: String, val card: Boolean) {
+  /** The part of the line of a dev command. It holds no text of the agent but the one word of [answer]. */
+  fun words(): String = "notice=${notice ?: "none"} noticeFirst=$noticeFirst continued=$continued command=$command answer=$answer card=$card"
+}
+
+/** Reads [OwnTurnSeen] from the [items] of a thread. [command] is the command that the own turn was asked to run. */
+internal fun ownTurnSeen(items: List<j3.threads.TranscriptItem>, command: String): OwnTurnSeen {
+  // A request has the key of its tool call for this.
+  fun ofOwn(item: j3.threads.TranscriptItem) = j3.threads.ownPart(if (item is j3.threads.TranscriptItem.Permission) item.toolCallKey else item.key) != null
+  val own = items.filter(::ofOwn)
+  val first = items.indexOfFirst(::ofOwn)
+  val notices = items.withIndex().filter { it.value is j3.threads.TranscriptItem.CommandEnded }
+  val said = own.filterIsInstance<j3.threads.TranscriptItem.AgentMessage>().joinToString("") { it.text }.trim()
+  return OwnTurnSeen(
+    notice = (notices.lastOrNull()?.value as? j3.threads.TranscriptItem.CommandEnded)?.state?.takeIf { word -> word.length <= 12 && word.all { it.isLetter() } },
+    noticeFirst = first >= 0 && notices.any { it.index < first },
+    continued = j3.ui.chat.chatBlocks(items, turnRunning = false).any { it is j3.ui.chat.ChatBlock.Activity && it.continued },
+    command = own.any { it is j3.threads.TranscriptItem.ToolCall && it.title.trim() == command },
+    answer = if (said.isEmpty()) "none" else if (said.length <= 12 && said.all { it in 'a'..'z' || it in 'A'..'Z' }) said else "other",
+    card = own.any { it is j3.threads.TranscriptItem.Permission && !it.automatic },
+  )
 }
