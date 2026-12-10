@@ -1963,4 +1963,80 @@ class ChatViewModelTest {
       assertEquals(listOf("go", stopLine, stopLine), f.userMessages())
     }
   }
+
+  @Test
+  fun `while the agent works in a turn of its own, the chat says that a turn runs, a message waits, and Stop reaches the agent`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "New thread").id
+      val made = java.util.concurrent.CopyOnWriteArrayList<j3.sessions.WakingAgent>()
+      val agent = AgentDefinition("scripted", "Scripted") {
+        j3.sessions.WakingAgent(false) {
+          listOf(
+            j3.agents.AgentEvent.ToolCallStarted("p1", "Read", "read"), j3.agents.AgentEvent.ToolCallUpdated("p1", j3.agents.ToolStatus.DONE, null, null, null),
+            j3.agents.AgentEvent.MessageChunk("started"), j3.agents.AgentEvent.TurnEnded("end_turn"),
+          )
+        }.also { made += it }
+      }
+      val session = ThreadSession(id, store, agent, background, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+      val model = ChatViewModel(id, store, session, "Scripted", emptyList(), background).loaded()
+      model.send("go")
+      val idle = model.await { s -> !s.running && s.finishedAt != null && s.items.any { it.key == "t1-m1" } }
+      assertTrue(idle.canSend)
+      assertEquals(listOf(false), idle.blocks.filterIsInstance<ChatBlock.Activity>().map { it.continued })
+      // The agent starts a turn by itself.
+      val own = made.single().wake()
+      own.send(*j3.sessions.wakeEvents().take(2).toTypedArray())
+      val working = model.await { s -> s.running && s.blocks.any { it is ChatBlock.Activity && it.continued && it.running } }
+      assertFalse(working.canSend)
+      assertNull(working.finishedAt)
+      val activities = working.blocks.filterIsInstance<ChatBlock.Activity>()
+      assertEquals(listOf(1 to false, 1 to true), activities.map { it.turn to it.continued })
+      assertEquals(listOf(false, true), activities.map { it.running })
+      assertEquals("activity:t1-o1-tool-wake-1", activities.last().key)
+      // A message that is sent now waits behind the own turn.
+      model.send("next")
+      assertEquals("next", model.await { it.queued.isNotEmpty() }.queued.single().text)
+      // Stop reaches the agent, and the turn ends as stopped.
+      made.single().onCancel = { own.finish(j3.agents.AgentEvent.TurnEnded("cancelled"), by = "stop") }
+      model.stop()
+      val stopped = model.await { s -> !s.running && s.finishedAt != null }
+      assertEquals(1, made.single().cancels.get())
+      assertTrue(stopped.canSend)
+      assertEquals(listOf("next"), stopped.queued.map { it.text })
+      assertEquals(listOf("go"), made.single().prompts.toList())
+      // The thread is unread for a view that is not in front: its turn ended after it was last read.
+      val thread = store.get(id)!!
+      assertEquals(ThreadState.IDLE, thread.state)
+      assertEquals(j3.threads.TurnOutcome.STOPPED, thread.outcome)
+      assertTrue(thread.finishedAt!! > thread.readAt, "finished ${thread.finishedAt}, read ${thread.readAt}")
+    }
+  }
+
+  @Test
+  fun `an own turn that ends by itself leaves the chat done and unread`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "New thread").id
+      val made = java.util.concurrent.CopyOnWriteArrayList<j3.sessions.WakingAgent>()
+      val session = ThreadSession(id, store, AgentDefinition("scripted", "Scripted") { j3.sessions.WakingAgent().also { made += it } }, background,
+                                  claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+      val model = ChatViewModel(id, store, session, "Scripted", emptyList(), background).loaded()
+      model.send("go")
+      val first = model.await { s -> !s.running && s.finishedAt != null }.finishedAt!!
+      store.update(id) { it.copy(readAt = System.currentTimeMillis()) }
+      delay(5)
+      val own = made.single().wake()
+      own.send(*j3.sessions.wakeEvents().toTypedArray())
+      model.await { it.running }
+      own.finish()
+      val done = model.await { s -> !s.running && s.finishedAt != null && s.items.any { it.key == "t1-o1-m1" } }
+      assertTrue(done.finishedAt!! >= first)
+      assertTrue(done.canSend)
+      assertEquals(listOf(false), done.blocks.filterIsInstance<ChatBlock.Activity>().map { it.running })
+      val thread = store.get(id)!!
+      assertEquals(j3.threads.TurnOutcome.DONE, thread.outcome)
+      assertTrue(thread.finishedAt!! > thread.readAt)
+    }
+  }
 }
