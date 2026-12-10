@@ -80,7 +80,9 @@ internal fun currentMessagePicture(key: String, path: String, count: Int, scale:
   if (kept != null && keptPictureGood(kept.stamp, now)) return kept
   MessagePictureStore.remove(key)
   if (now == null) return null
-  return loadMessagePicture(path, count, scale)?.let { ShownPicture(it.image.toComposeImageBitmap(), it.shown, now) }?.also { MessagePictureStore.put(key, it) }
+  // The stamp that is kept is of the bytes that were read: a file that changed during the read is read again.
+  val (read, stamp) = steadyRead({ messagePictureStamp(path) }) { loadMessagePicture(path, count, scale) } ?: return null
+  return ShownPicture(read.image.toComposeImageBitmap(), read.shown, stamp).also { MessagePictureStore.put(key, it) }
 }
 
 /** Opens the pictures of sent messages in the picture tab of its project. Its work ends with the project. Used on the UI thread. */

@@ -31,11 +31,14 @@ fun messageAttachments(attachments: List<Attachment>): MessageAttachments = atta
  * 240 wide and 160 high. More than one: each at most 240 wide and 120 high. Never larger than the picture, and the
  * shape is kept. Null for a picture with no size.
  */
-fun messagePictureSize(width: Int, height: Int, count: Int): PictureBox? {
-  if (width <= 0 || height <= 0) return null
+fun messagePictureSize(width: Int, height: Int, count: Int): PictureBox? = messagePictureSize(width.toDouble(), height.toDouble(), count)
+
+/** [messagePictureSize] for a picture whose sides are no whole numbers, as a drawing can say them. */
+fun messagePictureSize(width: Double, height: Double, count: Int): PictureBox? {
+  if (!width.isFinite() || !height.isFinite() || width <= 0.0 || height <= 0.0) return null
   val high = if (count > 1) MESSAGE_PICTURE_HIGH_MANY else MESSAGE_PICTURE_HIGH_ONE
   // The smaller of the two ratios holds the picture in the box. A ratio above one would make it larger than it is.
-  val ratio = minOf(1.0, MESSAGE_PICTURE_WIDE.toDouble() / width, high.toDouble() / height)
+  val ratio = minOf(1.0, MESSAGE_PICTURE_WIDE / width, high / height)
   return PictureBox(Math.round(width * ratio).toInt().coerceIn(1, MESSAGE_PICTURE_WIDE), Math.round(height * ratio).toInt().coerceIn(1, high))
 }
 
@@ -119,6 +122,8 @@ catch (_: Exception) {
   null
 }
 
+private const val SVG_SCALE_MAX = 4f
+
 /**
  * The SVG in [bytes] drawn at the pixels it is shown at, and at no larger size: its shape is the shape it says. A
  * drawing has no points of its own, so the scale of the screen counts in full. Nothing it refers to is read, as in [svgPicture].
@@ -130,8 +135,9 @@ private fun svgFitted(bytes: ByteArray, count: Int, scale: Float): MessagePictur
   // 300 by 150 when it says no size, as [svgPicture] has it.
   val width = size.width.takeIf { it.isFinite() && it > 0f } ?: 300f
   val height = size.height.takeIf { it.isFinite() && it > 0f } ?: 150f
-  val shown = messagePictureSize(Math.ceil(width.toDouble()).toInt().coerceAtLeast(1), Math.ceil(height.toDouble()).toInt().coerceAtLeast(1), count) ?: return null
-  val pixels = messagePicturePixels(shown, scale, Int.MAX_VALUE, Int.MAX_VALUE)
+  val shown = messagePictureSize(width.toDouble(), height.toDouble(), count) ?: return null
+  // No screen has more than a few pixels a unit: a scale above [SVG_SCALE_MAX] makes no larger picture.
+  val pixels = messagePicturePixels(shown, scale.coerceAtMost(SVG_SCALE_MAX), Int.MAX_VALUE, Int.MAX_VALUE)
   val image = java.awt.image.BufferedImage(pixels.width, pixels.height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
   val graphics = image.createGraphics()
   try {
@@ -197,8 +203,8 @@ fun loadMessagePicture(
   return decodeMessagePicture(bytes, count, scale)
 }
 
-/** What a file was when its picture was read: its size in [bytes] and the time it was last [changed]. */
-data class PictureStamp(val bytes: Long, val changed: Long)
+/** What a file was when its picture was read: its size in [bytes], the time it was last [changed] in nanoseconds, and which [file] of the disk it is, when the system says so. */
+data class PictureStamp(val bytes: Long, val changed: Long, val file: String?)
 
 /** The stamp of the file [path] as the disk has it now; null for a file that is gone, a link, a folder, or no path. Off the UI thread. */
 fun messagePictureStamp(path: String): PictureStamp? = try {
@@ -206,7 +212,7 @@ fun messagePictureStamp(path: String): PictureStamp? = try {
   else {
     // The file itself is looked at, not what a link leads to.
     val facts = java.nio.file.Files.readAttributes(java.nio.file.Path.of(path), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-    if (facts.isRegularFile) PictureStamp(facts.size(), facts.lastModifiedTime().toMillis()) else null
+    if (facts.isRegularFile) PictureStamp(facts.size(), facts.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS), facts.fileKey()?.toString()) else null
   }
 }
 catch (_: java.io.IOException) {
@@ -219,3 +225,19 @@ catch (_: RuntimeException) {
 
 /** Whether the picture that was read at [kept] is still the picture of a file that is [now]. */
 fun keptPictureGood(kept: PictureStamp?, now: PictureStamp?): Boolean = kept != null && kept == now
+
+/**
+ * A read of a file with the stamp the file had before it and after it: [read] is kept only when [stamp] says the
+ * same both times. A file that changed while it was read is read once more. Null for a file with no stamp, a read
+ * that gives nothing, and a file that keeps changing.
+ */
+fun <T : Any> steadyRead(stamp: () -> PictureStamp?, read: () -> T?): Pair<T, PictureStamp>? {
+  var before = stamp() ?: return null
+  repeat(2) {
+    val value = read()
+    val after = stamp() ?: return null
+    if (after == before) return value?.let { it to after }
+    before = after
+  }
+  return null
+}

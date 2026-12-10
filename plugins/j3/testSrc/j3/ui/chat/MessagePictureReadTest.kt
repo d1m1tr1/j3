@@ -138,12 +138,71 @@ class MessagePictureReadTest {
 
   @Test
   fun `a kept picture is good while the stamp of its file is the one it was read with`() {
-    val stamp = PictureStamp(100, 5)
-    assertEquals(true, keptPictureGood(stamp, PictureStamp(100, 5)))
-    assertEquals(false, keptPictureGood(stamp, PictureStamp(100, 6)))
-    assertEquals(false, keptPictureGood(stamp, PictureStamp(101, 5)))
+    val stamp = PictureStamp(100, 5, "f1")
+    assertEquals(true, keptPictureGood(stamp, PictureStamp(100, 5, "f1")))
+    assertEquals(false, keptPictureGood(stamp, PictureStamp(100, 6, "f1")))
+    assertEquals(false, keptPictureGood(stamp, PictureStamp(101, 5, "f1")))
+    // Another file of the same size and time under the same name.
+    assertEquals(false, keptPictureGood(stamp, PictureStamp(100, 5, "f2")))
     // The file is gone, or cannot be looked at: the kept picture is not shown for it.
     assertEquals(false, keptPictureGood(stamp, null))
     assertEquals(false, keptPictureGood(null, stamp))
+  }
+
+  @Test
+  fun `the stamp of a file has its time in full and says which file it is`() {
+    val file = dir.resolve("shot.png").also { Files.write(it, picture(40, 40)) }
+    Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2026-12-10T10:00:00.000001Z")))
+    val first = messagePictureStamp(file.toString())
+    // Less than a millisecond later, and the same size.
+    Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2026-12-10T10:00:00.000002Z")))
+    assertEquals(false, first == messagePictureStamp(file.toString()))
+    // Another file takes the name, with the same size and the same time.
+    val second = messagePictureStamp(file.toString())
+    val other = dir.resolve("other.png").also { Files.write(it, picture(40, 40)) }
+    Files.setLastModifiedTime(other, java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2026-12-10T10:00:00.000002Z")))
+    Files.move(other, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    assertEquals(false, second == messagePictureStamp(file.toString()))
+  }
+
+  @Test
+  fun `a read is kept only when the file was the same before it and after it`() {
+    val a = PictureStamp(1, 1, "f")
+    val b = PictureStamp(2, 2, "f")
+    // The file did not change: one read.
+    var reads = 0
+    assertEquals("p1" to a, steadyRead({ a }) { reads++; "p$reads" })
+    assertEquals(1, reads)
+    // The file changed while it was read: the read is thrown away, and the next one is of the new file.
+    val stamps = ArrayDeque(listOf(a, b, b, b))
+    reads = 0
+    assertEquals("p2" to b, steadyRead({ stamps.removeFirst() }) { reads++; "p$reads" })
+    assertEquals(2, reads)
+    // The file changes all the time: nothing is kept, and the reads end.
+    var n = 0L
+    reads = 0
+    assertNull(steadyRead({ PictureStamp(n++, 0, "f") }) { reads++; "p" })
+    assertEquals(2, reads)
+    // The file is gone at the start: no read. It goes while it is read: nothing.
+    reads = 0
+    assertNull(steadyRead({ null }) { reads++; "p" })
+    assertEquals(0, reads)
+    val going = ArrayDeque<PictureStamp?>(listOf(a, null))
+    assertNull(steadyRead({ going.removeFirst() }) { "p" })
+    // The file cannot be read as a picture: nothing, after one read.
+    reads = 0
+    assertNull(steadyRead<String>({ a }) { reads++; null })
+    assertEquals(1, reads)
+  }
+
+  @Test
+  fun `an SVG with sizes that are no whole numbers, or huge, keeps its shape, and a huge scale makes no huge picture`() {
+    fun svg(width: String, height: String) = """<svg xmlns="http://www.w3.org/2000/svg" width="$width" height="$height"><rect width="100%" height="100%" fill="#2060C0"/></svg>""".toByteArray()
+    assertEquals(PictureBox(240, 24), decodeMessagePicture(svg("10000000000", "1000000000"), 1, 1f)?.shown)
+    // 0.5 by 0.25: two to one, and at least one point.
+    assertEquals(PictureBox(1, 1), decodeMessagePicture(svg("0.5", "0.25"), 1, 1f)?.shown)
+    assertEquals(PictureBox(240, 96), decodeMessagePicture(svg("600.5", "240.2"), 1, 1f)?.shown)
+    val huge = decodeMessagePicture(svg("480", "200"), 1, 1_000_000f)
+    assertEquals(PictureBox(960, 400), box(huge))
   }
 }
