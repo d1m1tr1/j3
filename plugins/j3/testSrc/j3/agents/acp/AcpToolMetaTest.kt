@@ -147,6 +147,21 @@ class AcpToolMetaTest {
   }
 
   @Test
+  fun `Codex on 2e2ed1683275 - the limits are read from their own part of the meta, and the report is not made a text`() {
+    val limit = """{"status":"allowed_warning","rateLimitType":"five_hour","resetsAt":1800000500,"utilization":0.91}"""
+    val meta = json("""{"_claude/origin":{"kind":"peer","from":"a1","body":"THE-REPORT","handback":true,"handbackReportText":"THE-REPORT"},"_claude/rateLimit":$limit,"_claude/model":"a-model"}""")
+    val text = limitsMeta(meta)!!
+    assertFalse("THE-REPORT" in text, text)
+    assertFalse("origin" in text, text)
+    assertEquals(j3.usage.limitsFromMeta(meta.toString()), j3.usage.limitsFromMeta(text))
+    assertEquals(1, j3.usage.limitsFromMeta(text).size)
+    // A meta with no limits, and one that is no object, give nothing to read.
+    assertNull(limitsMeta(json("""{"_claude/origin":{"kind":"human"}}""")))
+    assertNull(limitsMeta(json("[]")))
+    assertNull(limitsMeta(null))
+  }
+
+  @Test
   fun `a mark of any other shape names no subagent`() {
     for (origin in listOf(
       // Lines 27 and 39 of the record: the end of a turn of the user, and of a turn after a notification.

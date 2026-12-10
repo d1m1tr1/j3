@@ -153,6 +153,14 @@ internal fun handBackOf(meta: JsonElement?): String? {
   return (origin["from"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { AGENT_ID.matches(it) }
 }
 
+/**
+ * The part of [meta] of a usage update that [j3.usage.limitsFromMeta] reads, as JSON text: the limits of the account
+ * under `_claude/rateLimit`, and nothing else. Null when [meta] has none. The meta can hold the report of a
+ * subagent: that part is not made a text.
+ */
+internal fun limitsMeta(meta: JsonElement?): String? =
+  (meta as? JsonObject)?.get("_claude/rateLimit")?.let { JsonObject(mapOf("_claude/rateLimit" to it)).toString() }
+
 /** The answer of Claude's tool under `_meta.claudeCode.toolResponse`, when it says that the tool started a subagent in the background. */
 private fun asyncResponse(meta: JsonElement?): JsonObject? {
   val response = ((meta as? JsonObject)?.get("claudeCode") as? JsonObject)?.get("toolResponse") as? JsonObject
@@ -1321,7 +1329,7 @@ class AcpAgentConnection(
   private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
     is SessionUpdate.AgentMessageChunk -> text(update.content)?.let { listOf(AgentEvent.MessageChunk(it)) } ?: emptyList()
     is SessionUpdate.UsageUpdate -> {
-      val limits = j3.usage.limitsFromMeta(update._meta?.toString())
+      val limits = j3.usage.limitsFromMeta(limitsMeta(update._meta))
       // The usage first, as before. Then the report of a background subagent, when the update has the mark of it.
       listOfNotNull(
         AgentEvent.Usage(j3.usage.ThreadUsage(
