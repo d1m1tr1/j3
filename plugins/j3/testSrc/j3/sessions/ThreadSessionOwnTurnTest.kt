@@ -1148,4 +1148,57 @@ class ThreadSessionOwnTurnTest {
       assertEquals("The agent stopped without an answer.", f.thread().problem)
     }
   }
+
+  @Test
+  fun `Codex on 073590839bb9 - an own turn that was put aside is kept when the prompt then fails`() = withTempHome {
+    agentTest { background ->
+      lateinit var f: Fixture
+      // The connection gives an own turn that has ended while the session still reads the prompt. Then the prompt fails.
+      f = fixture(background) { text ->
+        if (text == "second") {
+          f.agent().wakeNow().also { it.send(AgentEvent.MessageChunk("woke")); it.finish() }
+          listOf(AgentEvent.MessageChunk("answer to second"), AgentEvent.Failed("The agent broke."))
+        }
+        else listOf(AgentEvent.MessageChunk("answer to $text"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("first")
+      val agent = f.agent()
+      f.session.send("second")
+      f.awaitIdle()
+      // The failure let the connection go. The work of the own turn is still written, after the rows of the prompt.
+      assertTrue(agent.closed)
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-n1", "t2-o1-m1"), f.keys())
+      assertEquals("woke", (f.items().last() as TranscriptItem.AgentMessage).text)
+      assertFalse(f.session.busy)
+    }
+  }
+
+  @Test
+  fun `Codex on 073590839bb9 - an own turn that waits when its worker is cut off is run by a new worker`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = CompletableDeferred()
+      val turn = launch { f.session.send("second") }
+      withTimeout(10_000) { agent.promptEntered.await() }
+      // The agent opens a turn by itself while the worker is busy. Then the caller of the turn goes away.
+      val own = agent.wake()
+      own.send(AgentEvent.MessageChunk("woke"))
+      delay(50)
+      agent.promptGate = null
+      turn.cancel()
+      turn.join()
+      // No prompt started, so the own turn is still open. A new worker reads it.
+      f.await("the words of the own turn") { "t2-o1-m1" in f.keys() }
+      assertNull(own.endedBy)
+      assertEquals(ThreadState.WORKING, f.thread().state)
+      own.finish()
+      f.awaitIdle()
+      assertEquals(listOf("go"), agent.prompts.toList())
+      assertEquals("woke", (f.items().last() as TranscriptItem.AgentMessage).text)
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
 }

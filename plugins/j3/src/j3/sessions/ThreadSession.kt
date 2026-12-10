@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -428,8 +429,8 @@ class ThreadSession(
   /** Names the worker that holds [workerActive], so a late release cannot take the claim away from a newer worker. */
   private var workerToken = 0L
   /**
-   * The own turns that a turn of a prompt took from the connection and did not read, each with its connection: they
-   * are open, or they started after the prompt. The worker runs them first. Guarded by [gate].
+   * The own turns that a turn of a prompt took from the connection and did not read. Each has its connection.
+   * Such a turn is open, or it started after the prompt. The worker runs them first. Guarded by [gate].
    */
   private val ownAside = ArrayDeque<Pair<AgentConnection, OwnTurn>>()
 
@@ -571,13 +572,20 @@ class ThreadSession(
     return ++workerToken
   }
 
+  /**
+   * Gives back the claim of the worker [token] when the worker still has it. A worker that ends the ordinary way gave
+   * its claim back before. One that was cut off, or that failed, did not. An own turn that it did not take is then
+   * run by a new worker, which sends no message that waits.
+   */
   private fun release(token: Long) {
-    synchronized(gate) {
-      if (workerActive && workerToken == token) {
-        workerActive = false
-        preempt = false
-      }
+    val next = synchronized(gate) {
+      if (!workerActive || workerToken != token) return
+      workerActive = false
+      preempt = false
+      if (retired || !scope.isActive || (!ownDue && ownAside.isEmpty())) return
+      claim()
     }
+    launchWorker(next, held = true)
   }
 
   /**
@@ -852,8 +860,7 @@ class ThreadSession(
         var ownAgent: AgentConnection? = null
         val next = transition.withLock { synchronized(gate) {
           // A thread that is being deleted takes no own turn.
-          // An own turn of a connection that the session let go is not run: its agent is closed.
-          ownAside.removeAll { it.first !== connection }
+          // An own turn that was put aside is read also when its connection is gone: its events have an end then.
           val aside = if (retired) null else ownAside.removeFirstOrNull()
           val agent = aside?.first ?: connection
           own = aside?.second ?: if (retired) null else agent?.takeOwnTurn()
@@ -1287,12 +1294,13 @@ class ThreadSession(
       subagentTurn = "t$turn-o$part-"
       val number = synchronized(gate) { turnNumber }
       val events = TurnEvents(connection, reducer, number) {}
+      events.own = true
       taken = events
       own.events.collect { events.take(it) }
       // The events stopped with no end: the agent is gone. A Stop explains it as well.
       if (!events.sawEnd && !stopRequested) {
         broken = "The agent stopped."
-        dropConnection()
+        dropIfCurrent(connection)
       }
     }
     catch (e: Throwable) {
@@ -1338,6 +1346,9 @@ class ThreadSession(
     /** What the calls of this turn say about a run in the background. Used under [transcriptOrder] only. */
     private val backgroundStarts = j3.threads.BackgroundStarts()
     private var stopRepeated = false
+
+    /** Set for a turn that the agent started by itself. Its failure lets go only the connection that it came from. */
+    var own = false
 
     /**
      * Takes [event]. With [ofPrompt] false, the event is of an own turn that the prompt of this turn took over.
@@ -1413,7 +1424,7 @@ class ThreadSession(
         is AgentEvent.CommandsAvailable -> _commands.value = event.commands
         is AgentEvent.Failed -> {
           sawEnd = true
-          dropConnection()
+          if (own) dropIfCurrent(connection) else dropConnection()
         }
         is AgentEvent.TurnEnded -> {
           sawEnd = true
@@ -3518,6 +3529,11 @@ class ThreadSession(
     if (tools == null) return
     if (talkTools === tools) talkTools = null
     try { tools.release() } catch (_: Exception) {}
+  }
+
+  /** [dropConnection], when [agent] is still the connection of the session. A newer connection stays. */
+  private fun dropIfCurrent(agent: AgentConnection) {
+    if (synchronized(gate) { connection === agent }) dropConnection()
   }
 
   private fun dropConnection() {
