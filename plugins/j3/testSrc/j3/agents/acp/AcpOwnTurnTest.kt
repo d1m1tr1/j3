@@ -1291,7 +1291,11 @@ class AcpOwnTurnTest {
     val from = System.nanoTime()
     val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("step-7"), title = "Run", _meta = under()), options) }
     withTimeout(10_000) { c.ownTurnSignals.first() }
-    val asked = withTimeout(10_000) { taken(c).events.first { it is AgentEvent.PermissionAsked } } as AgentEvent.PermissionAsked
+    // Before the request, the connection says whose step the call is: the session may not have the step yet.
+    val events = first(taken(c), 2)
+    val whose = events[0] as AgentEvent.ToolCallUpdated
+    assertEquals(listOf("step-7", launcher.value, "Bash"), listOf(whose.id, whose.parent, whose.toolName))
+    val asked = events[1] as AgentEvent.PermissionAsked
     val took = (System.nanoTime() - from) / 1_000_000
     assertTrue(took < 1_500, "the request was shown after $took ms")
     assertTrue(c.deliverPermission(asked.requestId, "allow"))

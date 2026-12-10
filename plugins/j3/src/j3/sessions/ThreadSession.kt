@@ -215,6 +215,19 @@ class ThreadSession(
    */
   private val agentStepOf = HashMap<String, String>()
 
+  /**
+   * The steps that the connection gave with no prompt open before the session read the start of their subagent, the
+   * oldest first. The connection knows the start when it puts it in the events of a turn, and the session reads
+   * those events later. At most [EARLY_STEPS_MAX] are kept. Read and written under [transcriptOrder] only.
+   */
+  private val agentStepsEarly = ArrayDeque<AgentEvent>()
+
+  /**
+   * The calls whose background subagent got its end here, the oldest first. A step of such a subagent that still
+   * comes is dropped, not kept for later. At most [ENDED_AGENTS_MAX]. Read and written under [transcriptOrder] only.
+   */
+  private val agentStepsEnded = LinkedHashSet<String>()
+
   /** Per followed background task, when the user asked the agent to stop it, in epoch milliseconds. Guarded by itself. */
   private val stopAsked = HashMap<String, Long>()
 
@@ -1552,7 +1565,7 @@ class ThreadSession(
               followBackground(connection)
               agentStarted = start.kind == j3.threads.BackgroundKind.SUBAGENT
               // The steps of this subagent get the turn and the part of this call, whenever they come.
-              if (agentStarted) j3.threads.headOf(background.toolKey)?.let { (turn, part) -> agentSteps[event.id] = TranscriptReducer(turn, part) }
+              if (agentStarted) j3.threads.headOf(background.toolKey)?.let { (turn, part) -> followSteps(event.id, background.toolKey, TranscriptReducer(turn, part)) }
             }
           }
         }
@@ -1611,7 +1624,14 @@ class ThreadSession(
   private fun closeOpenCalls(reducer: TranscriptReducer) {
     // One call that cannot be written does not keep the others open, nor the rest of the turn's end from happening.
     synchronized(transcriptOrder) {
-      if (store.get(threadId) != null) j3.threads.storeEach(reducer.close()) { store.append(threadId, it) }
+      if (store.get(threadId) == null) return
+      // A step of a background subagent that runs is no call of the turn, also when this reducer wrote its first
+      // row: its own reducer has it. A row that another writer gave an end is not written over with an older copy.
+      val steps = agentStepOf.mapNotNullTo(HashSet()) { (id, launcher) -> agentSteps[launcher]?.keyOf(id) }
+      val open = reducer.close().filter { it.key !in steps }
+      if (open.isEmpty()) return
+      val stored = store.transcript(threadId).associateBy { it.key }
+      j3.threads.storeEach(open.filter { (stored[it.key] as? TranscriptItem.ToolCall)?.endedAt == null }) { store.append(threadId, it) }
     }
   }
 
@@ -3722,6 +3742,27 @@ class ThreadSession(
   }
 
   /**
+   * The background subagent that the call [callId] started runs: [steps] writes its steps from now. The row of that
+   * call has the key [toolKey]. A step that the reducer of a turn wrote before this moment is taken over: its row
+   * is under [toolKey] in the transcript. A step that the connection gave too early is written now. To be called
+   * under [transcriptOrder].
+   */
+  private fun followSteps(callId: String, toolKey: String, steps: TranscriptReducer) {
+    agentSteps[callId] = steps
+    agentStepsEnded -= callId
+    val head = steps.keyOf("")
+    for (item in store.transcript(threadId)) {
+      if (item !is TranscriptItem.ToolCall || item.parent != toolKey || !item.key.startsWith(head)) continue
+      val id = item.key.removePrefix(head)
+      steps.know(id, item)
+      agentStepOf[id] = callId
+    }
+    val early = agentStepsEarly.filter { (it as? AgentEvent.ToolCallStarted)?.parent == callId || (it as? AgentEvent.ToolCallUpdated)?.parent == callId }
+    agentStepsEarly.removeAll(early)
+    for (event in early) agentStep(event)
+  }
+
+  /**
    * Writes [event] when it is a step of a running background subagent: a tool call, or an update of one, whose
    * parent is the call that started such a subagent, or whose id is that of a known step. The reducer of the
    * subagent writes it, so its key and the key of its parent have the head of the call that started the subagent.
@@ -3761,7 +3802,18 @@ class ThreadSession(
         }
         return
       }
-      val step = synchronized(transcriptOrder) { agentStep(event) } ?: return
+      val step = synchronized(transcriptOrder) {
+        agentStep(event) ?: run {
+          // The session has not read the start of the subagent of this step yet: the step is kept until then. A
+          // step of a subagent that has its end is dropped.
+          val parent = (event as? AgentEvent.ToolCallStarted)?.parent ?: (event as? AgentEvent.ToolCallUpdated)?.parent
+          if (parent != null && parent !in agentStepsEnded && parent !in agentSteps) {
+            agentStepsEarly.addLast(event)
+            while (agentStepsEarly.size > EARLY_STEPS_MAX) agentStepsEarly.removeFirst()
+          }
+          null
+        }
+      } ?: return
       if (step.endedAt != null) store.flush(threadId)
     }
     catch (e: Exception) {
@@ -3803,6 +3855,8 @@ class ThreadSession(
       // The sweep ends an item of a session that is over. It has no reducer here.
       if (sweptKey == null) item.callId?.let { callId ->
         ofCall(callId)
+        agentStepsEnded += callId
+        while (agentStepsEnded.size > ENDED_AGENTS_MAX) agentStepsEnded.iterator().let { ids -> ids.next(); ids.remove() }
         agentStepOf.values.removeAll { it == callId }
         agentSteps.remove(callId)?.let { steps ->
           if (store.get(threadId) != null) j3.threads.storeEach(steps.close()) { store.append(threadId, it) }
@@ -3922,6 +3976,8 @@ class ThreadSession(
     ownSignals = null
     agentStepsJob?.cancel()
     agentStepsJob = null
+    // A step that waited for the start of its subagent waits for nothing now.
+    synchronized(transcriptOrder) { agentStepsEarly.clear() }
     lastMismatch = null
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }
@@ -4057,6 +4113,12 @@ class ThreadSession(
      */
     val startedHere: MutableSet<String> = ConcurrentHashMap.newKeySet()
     const val RETIRE_WAIT_MS = 15_000L
+
+    /** How many steps of background subagents the session keeps for a subagent whose start it has not read yet. */
+    const val EARLY_STEPS_MAX = 2_000
+
+    /** How many calls of ended background subagents the session keeps, to drop their late steps. */
+    const val ENDED_AGENTS_MAX = 200
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */
     private const val SKIPPED_NAMED = 5

@@ -1522,8 +1522,8 @@ class AcpAgentConnection(
     // The wait is bounded: an agent may ask about a tool call it never announced.
     val toolCallId = toolCall.toolCallId.value
     // A step of a background subagent that came with no prompt was shown by another way. It is never announced here.
-    val shownAsStep = synchronized(turnLock) { backgroundStepCalls[toolCallId]?.let { it in backgroundCalls } == true }
-    if (!shownAsStep) withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
+    val launcher = synchronized(turnLock) { backgroundStepCalls[toolCallId]?.takeIf { it in backgroundCalls } }
+    if (launcher == null) withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
     if (toolCall.kind == ToolKind.SWITCH_MODE || toolCallId in planReviews) {
       // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
       // here when the agent never announced it (Codex does not).
@@ -1535,9 +1535,11 @@ class AcpAgentConnection(
     }
     // A subagent's request says whose it is. That goes on the tool call, which is where the chat looks for it. A call
     // nobody announced gets no row from this: its request stands alone, as before.
-    val parent = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId")
+    // For a step of a background subagent the update goes in each case: the step went another way, and its reader
+    // can be behind. The update says whose step the call is, so the request is put at the row of that step.
+    val parent = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId") ?: launcher
     val toolName = claudeMeta(toolCall._meta, "toolName") ?: claudeMeta(meta, "toolName")
-    if ((parent != null || toolName != null) && toolCallId in announcedToolCalls.value) {
+    if ((parent != null || toolName != null) && (launcher != null || toolCallId in announcedToolCalls.value)) {
       sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent))
     }
     val requestId = UUID.randomUUID().toString()

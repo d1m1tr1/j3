@@ -2252,4 +2252,85 @@ class ThreadSessionOwnTurnTest {
       assertTrue(said in f.notices().map { it.text }, "${f.notices()}")
     }
   }
+
+  @Test
+  fun `Codex on 842d39080fd5 - a step that the turn wrote before its subagent was known is not closed by the end of that turn`() = withTempHome { home ->
+    agentTest { background ->
+      // The step comes before the call says that it runs in the background: the reducer of the turn writes its row.
+      val launch = subagentEvents(start = agentStart)
+      val (f, _, _) = withAgent(background, home) { text ->
+        if (text == "go") listOf(launch.first(), stepEvents().first()) + launch.drop(1) + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+        else listOf(AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      }
+      // The subagent runs: its step is open after the turn.
+      assertEquals(ToolStatus.PENDING to false, f.step()!!.let { it.status to it.interrupted })
+      f.agent().steps.trySend(stepEvents().last())
+      f.await("the end of the step") { f.step()?.status == ToolStatus.DONE }
+      f.session.send("more")
+      assertEquals(ToolStatus.DONE to false, f.step()!!.let { it.status to it.interrupted })
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+    }
+  }
+
+  @Test
+  fun `Codex on 842d39080fd5 - a step that ended in the turn that wrote its start before the subagent was known keeps its end`() = withTempHome { home ->
+    agentTest { background ->
+      val launch = subagentEvents(start = agentStart)
+      val (f, _, _) = withAgent(background, home) {
+        listOf(launch.first(), stepEvents().first()) + launch.drop(1) + stepEvents().drop(1) + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+      }
+      val step = f.step()!!
+      assertEquals(ToolStatus.DONE to false, step.status to step.interrupted)
+      assertTrue(step.output!!.contains("Bash completed"), step.output)
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+    }
+  }
+
+  @Test
+  fun `Codex on 842d39080fd5 - a step that the listener reads before the turn has read the start of its subagent is kept, and written then`() = withTempHome { home ->
+    agentTest { background ->
+      lateinit var f: Fixture
+      val (config, _) = config(home)
+      f = fixture(background, config = config) { text ->
+        if (text == "go") {
+          // The connection has the start of the subagent, and gives its steps, while the session has not read the start yet.
+          for (event in stepEvents()) f.agent().steps.trySend(event)
+          Thread.sleep(200)
+          startedTurn
+        }
+        else listOf(AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("go")
+      f.await("the end of the step") { f.step()?.status == ToolStatus.DONE }
+      assertEquals(launcherKey, f.step()!!.parent)
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      // A step of a subagent that has its end is not kept for later.
+      f.session.close()
+      f.session.send("more")
+      f.agent().steps.trySend(stepEvents("late-1").first())
+      delay(150)
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+    }
+  }
+
+  @Test
+  fun `Codex on 842d39080fd5 - a request of a step that the turn reads before the listener has written the step names the row of the step`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, _) = withAgent(background, home)
+      val own = f.agent().wake()
+      // The connection says whose step the call is, then asks. The start of the step is still on its way.
+      own.send(
+        AgentEvent.ToolCallUpdated(STEP_CALL, null, null, null, null, toolName = "Bash", parent = AGENT_CALL),
+        AgentEvent.PermissionAsked("r1", STEP_CALL, "sleep 12", listOf(PermissionChoice("allow", "Allow", allows = true, once = true)), toolKind = "execute", command = "sleep 12"),
+      )
+      f.await("the request") { f.items().any { it is TranscriptItem.Permission } }
+      assertEquals(stepKey, f.items().filterIsInstance<TranscriptItem.Permission>().single().toolCallKey)
+      f.agent().steps.trySend(stepEvents().first())
+      f.await("the title of the step") { f.step()?.title == "sleep 12" }
+      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      assertEquals(launcherKey, f.step()!!.parent)
+      own.finish()
+      f.awaitIdle()
+    }
+  }
 }
