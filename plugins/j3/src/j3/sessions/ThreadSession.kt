@@ -1223,31 +1223,30 @@ class ThreadSession(
       // of this turn. A turn that is open, or that started after the prompt, is not read here: it comes after the
       // prompt on the wire, and a turn that is open has no end to wait for. The worker runs it after this turn.
       suspend fun takeOver() {
-        var took = false
-        // A turn that was open when it was put aside, and that the prompt then ended. That turn, and each turn of
-        // this connection that was put aside before it, came before the prompt on the wire.
-        val ended = synchronized(gate) {
-          val last = ownAside.indexOfLast { it.first === connection && it.second.endedBy == "prompt" }
-          val older = ownAside.take(last + 1).filter { it.first === connection }
-          ownAside.removeAll(older)
-          older.map { it.second }
+        // Each own turn of this connection that waits, the oldest first: the turns that were put aside, then the
+        // turns that the connection has.
+        val waiting = ArrayDeque<OwnTurn>()
+        synchronized(gate) {
+          val mine = ownAside.filter { it.first === connection }
+          ownAside.removeAll(mine)
+          mine.mapTo(waiting) { it.second }
         }
-        for (own in ended) {
-          took = true
-          own.events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
-        }
-        while (true) {
-          val own = connection.takeOwnTurn() ?: break
-          val by = own.endedBy
-          if (by == null || (by != "prompt" && own.startedAt >= promptAt)) {
-            synchronized(gate) { ownAside += connection to own }
-            continue
+        while (true) waiting += connection.takeOwnTurn() ?: break
+        // The last turn that came before the prompt on the wire: the prompt ended it, or it ended before the prompt.
+        // Each turn before it is older, so it came before the prompt also.
+        val last = waiting.indexOfLast { own -> own.endedBy.let { it == "prompt" || (it != null && own.startedAt < promptAt) } }
+        try {
+          repeat(last + 1) {
+            waiting.first().events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
+            waiting.removeFirst()
           }
-          took = true
-          own.events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
+          // What the agent says to the message starts a new row, under the rows of its own turn.
+          if (last >= 0) synchronized(transcriptOrder) { reducer.split() }
         }
-        // What the agent says to the message starts a new row, under the rows of its own turn.
-        if (took) synchronized(transcriptOrder) { reducer.split() }
+        finally {
+          // The turns that this turn does not read, and a turn whose read was cut off: the worker runs them.
+          if (waiting.isNotEmpty()) synchronized(gate) { for (own in waiting.reversed()) ownAside.addFirst(connection to own) }
+        }
       }
       // One reader at a time: the watch and the collect of the prompt take events only with this lock.
       val reading = Mutex()

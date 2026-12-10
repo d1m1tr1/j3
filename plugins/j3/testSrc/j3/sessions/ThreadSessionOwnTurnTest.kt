@@ -148,7 +148,10 @@ internal class WakingAgent(
   @Volatile var steerAnswer = SteerOutcome.INJECTED
 
   override val ownTurnSignals: Flow<Unit> = signals.receiveAsFlow()
-  override fun takeOwnTurn(): OwnTurn? = waiting.poll()
+  /** Changes each own turn as it is taken. A test gives a turn whose events come slowly. */
+  @Volatile var taken: (OwnTurn) -> OwnTurn = { it }
+
+  override fun takeOwnTurn(): OwnTurn? = waiting.poll()?.let { taken(it) }
 
   /** Opens an own turn that starts at [startedAt]. It is given at once, or after the prompt that is read now. */
   fun wake(startedAt: Long = System.currentTimeMillis()): Woken {
@@ -966,6 +969,85 @@ class ThreadSessionOwnTurnTest {
       // No worker runs the own turn a second time.
       delay(100)
       assertEquals(6, f.items().size)
+      assertFalse(f.session.busy)
+    }
+  }
+
+  @Test
+  fun `Codex on 3722759ce5c2 - an own turn that ended before the one that the prompt took over is written before it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.ownTakeOverMs = 200
+      f.session.send("go")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      val turn = launch { f.session.send("second") }
+      withTimeout(10_000) { agent.promptEntered.await() }
+      // The session finds the first own turn while it is open, and puts it aside.
+      val first = agent.wake()
+      first.send(AgentEvent.MessageChunk("A"))
+      delay(300)
+      // The first turn ends. A second one opens, and the prompt takes it over before the session looks again.
+      first.finish()
+      val second = agent.wake()
+      second.send(AgentEvent.MessageChunk("B"))
+      agent.promptGate = null
+      gate.complete(Unit)
+      turn.join()
+      f.awaitIdle()
+      assertEquals("mark", first.endedBy)
+      assertEquals("prompt", second.endedBy)
+      // Both are rows of turn 2, in the order of the wire, before the answer to the message.
+      assertEquals(listOf("started", "AB", "started"), f.answers())
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-m2"), f.keys())
+    }
+  }
+
+  @Test
+  fun `Codex on 3722759ce5c2 - an own turn whose read was cut off in a turn of a prompt is read to its end by a new worker`() = withTempHome {
+    agentTest { background ->
+      // The prompt `second` gives no event until the test lets it.
+      val f = fixture(background) { text ->
+        if (text == "second") listOf(AgentEvent.TurnEnded("end_turn")) else listOf(AgentEvent.MessageChunk("started"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.ownTakeOverMs = 10
+      f.session.send("go")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      agent.beforeLast = { CompletableDeferred<Unit>().await() }
+      // The events of the own turn stop after the first one, until the reader is cut off.
+      val reading = CompletableDeferred<Unit>()
+      agent.taken = { own ->
+        object : OwnTurn by own {
+          override val events: Flow<AgentEvent> = flow {
+            own.events.collect {
+              emit(it)
+              if (reading.complete(Unit)) CompletableDeferred<Unit>().await()
+            }
+          }
+        }
+      }
+      val turn = launch { f.session.send("second") }
+      withTimeout(10_000) { agent.promptEntered.await() }
+      val own = agent.wake()
+      own.send(AgentEvent.MessageChunk("a"), AgentEvent.ToolCallStarted("x", "Read", "read"), AgentEvent.MessageChunk("b"))
+      agent.promptGate = null
+      gate.complete(Unit)
+      withTimeout(10_000) { reading.await() }
+      assertEquals("prompt", own.endedBy)
+      // The caller of the turn goes away while the session reads the own turn.
+      turn.cancel()
+      turn.join()
+      f.await("the rest of the own turn") { f.answers().contains("b") }
+      f.awaitIdle()
+      // Nothing of the own turn is lost, and nothing is there twice.
+      assertEquals(listOf("started", "a", "b"), f.answers())
+      assertEquals(1, f.items().count { it is TranscriptItem.ToolCall })
+      assertEquals(f.keys().size, f.keys().toSet().size)
       assertFalse(f.session.busy)
     }
   }
