@@ -235,6 +235,7 @@ internal class DevCommands : ProjectActivity {
           "p11-ship" -> LOG.info("j3 dev p11-ship: " + p11Ship(project))
           "p11-review" -> LOG.info("j3 dev p11-review: " + p11Review(project))
           "p11-artifacts" -> LOG.info("j3 dev p11-artifacts: " + p11Artifacts(project))
+          "panels-artifacts" -> LOG.info("j3 dev panels-artifacts: " + panelsArtifacts())
           "readme-shot" -> LOG.info("j3 dev readme-shot: " + readmeShot(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
@@ -8415,6 +8416,79 @@ internal class DevCommands : ProjectActivity {
     controller.filterLabel("Purple", false)
     val off = rows(controller.filterUnread(false))
     return "rows[all=$all label=$label labelAndUnread=$both unreadOnly=$unread otherLabelAndUnread=$none saysNoneWhenEmpty=$saidEmpty afterTakenOff=$off] pictures=$picture,dev-frame-p9c-filter-empty.png"
+  }
+
+  /**
+   * `panels-artifacts` (part 36, board `Panels`, section 1): the Artifacts window drawn off screen in J3 Light and
+   * J3 Dark, as `dev-frame-panels-artifacts-<light|dark>.png`. Each picture has the window 320 wide with the run of
+   * clean checks folded, and 480 wide with the run open. The rows are made up here: two documents with titles (one
+   * pinned), two pictures in folders, a check with 2 findings, a clean check, three turns with only clean checks, and
+   * notes. A transcript cannot give a clean check: [j3.threads.findingsCount] says null for no findings. So no thread
+   * is made and no file is read. The line says the tabs and the lines. The theme is put back.
+   */
+  private suspend fun panelsArtifacts(): String {
+    val thread = "panels"
+    val facts = j3.artifacts.ArtifactFacts(
+      thread, "Panels board", notes = j3.artifacts.NotesFacts(1, 30, 8),
+      documents = listOf(
+        j3.artifacts.FileFacts("docs/superpowers/plans/2026-12-10-j3-agent-own-turn.md", "j3 Agent's Own Turn Implementation Plan", 24),
+        j3.artifacts.FileFacts("docs/superpowers/specs/2026-12-10-j3-mermaid-design.md", "j3 Mermaid: flowcharts and sequence diagrams, drawn by j3", 30),
+      ),
+      pictures = listOf(
+        j3.artifacts.FileFacts("docs/design/2026-12-10-message-pictures/Pictures.png", "", 33), j3.artifacts.FileFacts("docs/design/2026-12-10-mermaid/Mermaid.png", "", 28),
+      ),
+      checks = listOf(
+        j3.artifacts.CheckFacts("Codex", 0, 25), j3.artifacts.CheckFacts("Codex", 0, 26), j3.artifacts.CheckFacts("Codex", 0, 27),
+        j3.artifacts.CheckFacts("Codex", 2, 33), j3.artifacts.CheckFacts("Codex", 0, 36),
+      ),
+      folder = J3Paths.workspace().toString(),
+    )
+    val rows = j3.artifacts.artifactsOf(listOf(facts))
+    val pins = listOf("$thread:doc:docs/superpowers/specs/2026-12-10-j3-mermaid-design.md")
+    val place = j3.artifacts.ArtifactPlace.Thread(thread, null)
+    val run = "$thread:25-27"
+    val lines = j3.artifacts.artifactLines(j3.artifacts.artifactRows(rows, null, "", pins), pins.toSet(), named = false, fold = true, open = emptySet())
+    val said = lines.joinToString(" | ") { line ->
+      when (line) {
+        is j3.artifacts.ArtifactLine.Head -> line.words
+        is j3.artifacts.ArtifactLine.Item -> line.row.title + (if (line.pinned) " (pinned)" else "")
+        is j3.artifacts.ArtifactLine.Fold -> "> ${line.words}"
+      }
+    }
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        val (narrow, wide) = withContext(Dispatchers.EDT) {
+          fun window(width: Int, open: Set<String>) = StatesSheet.compose(width, 620, whole = true) {
+            j3.ui.windows.ArtifactsContent(place, rows, null, {}, {}, {}, pinned = pins, openAtFirst = open)
+          }
+          window(320, emptySet()) to window(480, setOf(run))
+        }
+        // The two side by side on the ground of the window, 24 apart.
+        val gap = 24
+        val image = BufferedImage(narrow.width + gap + wide.width, maxOf(narrow.height, wide.height), BufferedImage.TYPE_INT_RGB)
+        val g = image.createGraphics()
+        g.color = java.awt.Color(if (name == "dark") 0x131416 else 0xF2F3F5)
+        g.fillRect(0, 0, image.width, image.height)
+        g.drawImage(narrow, 0, 0, null)
+        g.drawImage(wide, narrow.width + gap, 0, null)
+        g.dispose()
+        val file = "dev-frame-panels-artifacts-$name.png"
+        withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(file).toFile()) }
+        pictures += file
+      }
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    val tabs = j3.artifacts.artifactChips(rows).joinToString(",") { "${it.label} ${it.count}" }
+    return "pictures=$pictures tabs=[$tabs] lines=[$said] theme=${before?.id}"
   }
 
   /** A picture of part 9d in the dev home: `p9d-<name>.png`. */

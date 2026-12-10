@@ -3,14 +3,17 @@ package j3.ui.windows
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -18,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -29,18 +31,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -56,11 +58,13 @@ import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import j3.artifacts.ArtifactChip
 import j3.artifacts.ArtifactKind
+import j3.artifacts.ArtifactLine
 import j3.artifacts.ArtifactPlace
 import j3.artifacts.ArtifactRow
 import j3.artifacts.PlacePick
 import j3.artifacts.artifactActions
 import j3.artifacts.artifactChips
+import j3.artifacts.artifactLines
 import j3.artifacts.artifactPiece
 import j3.artifacts.artifactsEmpty
 import j3.artifacts.namesThreads
@@ -68,6 +72,8 @@ import j3.artifacts.placeChoices
 import j3.artifacts.placeShown
 import j3.artifacts.shownArtifacts
 import j3.ui.J3Palette
+import j3.ui.QuietRow
+import j3.ui.QuietRowLook
 import j3.ui.addJ3ComposeTab
 import j3.ui.panel.ThreadPanelController
 import j3.ui.shadeColor
@@ -78,6 +84,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.withContext
+import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 import javax.swing.JComponent
 
@@ -300,20 +307,26 @@ internal class PlaceAction(
   }
 }
 
-private val MONO = FontFamily.Monospace
-
-/** The outline of a chip that is not chosen, and of the empty window's box (board `Artifacts`: #43454A). */
+/** The outline of the empty window's box (board `Artifacts`: #43454A). */
 private val CHIP_LINE = j3.ui.Shade(0xC9CCD6, 0x43454A)
 
-/** The line icons of the rows (board `ArtifactsMore`), 16 px, stroked as j3's icons are. */
+/** The line icons of the rows, 16 px, stroked as j3's icons are: those of board `Panels` where it draws them, else board `ArtifactsMore`. */
 private val PAGE_ICON = listOf("M3.5 2.5h9A1.5 1.5 0 0 1 14 4v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4a1.5 1.5 0 0 1 1.5-1.5Z", "M2 5.5h12")
-private val DOCUMENT_ICON = listOf("M4 2h5.5L12 4.5V14H4z", "M6 7.5h4M6 10h4")
-private val PICTURE_ICON = listOf("M3.5 3h9A1.5 1.5 0 0 1 14 4.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7A1.5 1.5 0 0 1 3.5 3Z", "M4.8 6.5a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0Z", "M3 12l3.5-3.5 2.5 2.5 2-2 2.5 2.5")
+private val DOCUMENT_ICON = listOf(
+  "M9.33 2H4.67a1.33 1.33 0 0 0-1.33 1.33v9.33a1.33 1.33 0 0 0 1.33 1.33h6.67a1.33 1.33 0 0 0 1.33-1.33V5.33z", "M9.33 2v3.33h3.33M6 8.67h4M6 11.33h2.67",
+)
+private val PICTURE_ICON = listOf(
+  "M3.33 3h9.33a1.33 1.33 0 0 1 1.33 1.33v7.33a1.33 1.33 0 0 1-1.33 1.33H3.33A1.33 1.33 0 0 1 2 11.67V4.33A1.33 1.33 0 0 1 3.33 3Z",
+  "M4.93 6.67a1.07 1.07 0 1 0 2.14 0a1.07 1.07 0 1 0-2.14 0Z", "M3 12l3.33-3.33 2.33 2.33 2-2 2.67 2.67",
+)
 private val PIN_ICON = listOf("M6 2h4l-.5 4 2 2H4.5l2-2z", "M8 8v6")
 // Not drawn on the board: in the same hand.
 private val PLAN_ICON = listOf("M3 3.5h1.5M6 3.5h7M3 8h1.5M6 8h7M3 12.5h1.5M6 12.5h7")
-private val RESULT_ICON = listOf("M13.5 8a5.5 5.5 0 1 1-11 0a5.5 5.5 0 1 1 11 0Z", "M5.5 8.2l1.8 1.8 3.3-3.6")
-private val NOTES_ICON = listOf("M3 2.5h7.5L13 5v8.5H3z", "M5.5 7h5M5.5 9.5h5M5.5 12h3")
+private val RESULT_ICON = listOf("M13.67 8a5.67 5.67 0 1 1-11.33 0a5.67 5.67 0 1 1 11.33 0Z", "M5.53 8.2l1.73 1.73 3.2-3.53")
+private val NOTES_ICON = listOf("M3.33 2.67h6.67l2.67 2.67v8H3.33z", "M6 7.33h4M6 9.67h4M6 12h2")
+private val SEARCH_ICON = listOf("M11.33 7.33a4 4 0 1 1-8 0a4 4 0 1 1 8 0Z", "M13.33 13.33l-3-3")
+private val CHEVRON_RIGHT = listOf("M6 4l4 4-4 4")
+private val CHEVRON_DOWN = listOf("M4 6l4 4 4-4")
 
 internal fun artifactIcon(kind: ArtifactKind): List<String> = when (kind) {
   ArtifactKind.PAGE -> PAGE_ICON
@@ -325,17 +338,22 @@ internal fun artifactIcon(kind: ArtifactKind): List<String> = when (kind) {
 }
 
 /**
- * The window's content as board `ArtifactsMore` draws it: the tabs, the filter, the pinned rows with their pin and
- * a rule under them, the rest newest first, the line of each thread whose links were more than it takes, or the
- * dashed box of an empty window. [rows] is null until they were first made.
+ * The window's content as board `Panels`, section 1, draws it: the tabs on one line, the filter, then the lines of
+ * [artifactLines]. The pinned rows stand first with their pin and a rule under them. The other rows stand under the
+ * heads of their turns, and a run of clean checks is one line that opens in place. Under them is the line of each
+ * thread whose links were more than the window takes. An empty window has a dashed box. [rows] is null until they
+ * were first made. [openAtFirst] holds the runs that are open when the place is first shown.
  */
-@OptIn(ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun ArtifactsContent(
   place: ArtifactPlace, rows: List<ArtifactRow>?, kind: ArtifactKind?, onKind: (ArtifactKind?) -> Unit, open: (ArtifactRow) -> Unit, menu: (ArtifactRow) -> Unit,
   pinned: List<String> = emptyList(), query: String = "", onQuery: (String) -> Unit = {}, more: List<Pair<String, String>> = emptyList(), openThread: (String) -> Unit = {},
+  openAtFirst: Set<String> = emptySet(),
 ) {
   val dim = shadeColor(J3Palette.dim)
+  val quiet = shadeColor(J3Palette.quiet)
+  // The runs of clean checks the user opened, for this place.
+  var opened by remember(place) { mutableStateOf(openAtFirst) }
   Column(Modifier.fillMaxSize().background(shadeColor(J3Palette.panel))) {
     if (rows == null) return@Column
     if (rows.isEmpty()) {
@@ -349,55 +367,96 @@ internal fun ArtifactsContent(
     }
     val chips = artifactChips(rows)
     val chosen = kind?.takeIf { wanted -> chips.any { it.kind == wanted } }
-    // As the board `Filters` draws a switch: underlined tabs, 6 by 10 around the row, a line under it.
+    // Underlined tabs on one line, a line under them; those with no room are under `•••`.
     val line = shadeColor(J3Palette.line)
     j3.ui.TabsRow(
       j3.artifacts.artifactTabs(chips), chips.indexOfFirst { it.kind == chosen }, { at -> chips.getOrNull(at)?.let { onKind(it.kind) } },
       Modifier.fillMaxWidth().drawBehind { drawRect(line, topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - 1.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx())) }
         .padding(horizontal = 10.dp, vertical = 6.dp),
-      name = "artifacts",
+      name = "artifacts", oneLine = true,
     )
-    val named = namesThreads(place)
+    // The filter stays over the list when the list scrolls.
+    FilterField(query, onQuery)
     val shown = j3.artifacts.artifactRows(rows, chosen, query, pinned)
     val pins = pinned.toHashSet()
-    val lastPinned = shown.indexOfLast { it.id in pins }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(4.dp)) {
-      val field = androidx.compose.foundation.text.input.rememberTextFieldState(query)
-      androidx.compose.runtime.LaunchedEffect(field) { androidx.compose.runtime.snapshotFlow { field.text.toString() }.collect { onQuery(it) } }
-      org.jetbrains.jewel.ui.component.TextField(state = field, placeholder = { Text("Filter artifacts", color = dim) }, modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp))
-      shown.forEachIndexed { at, row ->
-        val words = if (row.dim) dim else shadeColor(J3Palette.text)
-        Row(
-          Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-            // The right button opens the row's menu; a click, and Enter on the row, opens what the row points at.
-            .pointerInput(row.id) {
-              awaitPointerEventScope {
-                while (true) {
-                  val event = awaitPointerEvent()
-                  if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) menu(row)
-                }
-              }
-            }
-            .clickable(onClickLabel = if (row.dim) "Open the thread" else "Open") { open(row) }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-          horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-          j3.ui.chat.LineIcon(artifactIcon(row.kind), dim)
-          Column(Modifier.weight(1f)) {
-            Text(row.title, color = words, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            // Under it: its host or what else it says, its thread where the window shows more than one, its turn.
-            val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.fact.takeIf { it.isNotEmpty() }, row.threadTitle.takeIf { named && it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
-            if (under.isNotEmpty()) Text(under.joinToString(" · "), color = dim, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val lines = artifactLines(shown, pins, named = namesThreads(place), fold = chosen == null && query.isBlank(), open = opened)
+    val lastPinned = lines.indexOfLast { it is ArtifactLine.Item && it.pinned }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) {
+      lines.forEachIndexed { at, item ->
+        when (item) {
+          is ArtifactLine.Head -> Text(
+            item.words, color = quiet, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.04.em, maxLines = 1, softWrap = false,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 3.dp),
+          )
+          is ArtifactLine.Fold -> FoldLine(item) { opened = if (item.open) opened - item.id else opened + item.id }
+          is ArtifactLine.Item -> {
+            val row = item.row
+            QuietRow(
+              artifactIcon(row.kind), row.title, tail = row.detail, fact = if (item.pinned) row.tail else row.fact,
+              strong = !(row.check && row.findings == 0) && !row.dim, tip = row.path,
+              trailing = if (item.pinned) ({ j3.ui.chat.LineIcon(PIN_ICON, quiet) }) else null,
+              onMenu = { menu(row) }, onClick = { open(row) },
+            )
           }
-          if (row.id in pins) j3.ui.chat.LineIcon(PIN_ICON, dim)
         }
         // A rule under the pinned rows.
-        if (at == lastPinned && at < shown.lastIndex) Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).height(1.dp).background(line))
+        if (at == lastPinned && at < lines.lastIndex) Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).height(1.dp).background(line))
       }
-      for ((threadId, words) in more) Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      for ((threadId, words) in more) Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("$words ·", color = dim, fontSize = 12.sp)
         Text("Open the thread", color = shadeColor(J3Palette.link), fontSize = 12.sp, modifier = Modifier.clickable { openThread(threadId) })
       }
     }
+  }
+}
+
+/** The filter over the list: 28 high on the hover ground, a search icon, no outline; a ring only while it has the keyboard. */
+@Composable
+private fun FilterField(query: String, onQuery: (String) -> Unit) {
+  val field = androidx.compose.foundation.text.input.rememberTextFieldState(query)
+  androidx.compose.runtime.LaunchedEffect(field) { androidx.compose.runtime.snapshotFlow { field.text.toString() }.collect { onQuery(it) } }
+  val source = remember { MutableInteractionSource() }
+  val focused by source.collectIsFocusedAsState()
+  val quiet = shadeColor(J3Palette.quiet)
+  val text = shadeColor(J3Palette.text)
+  val shape = RoundedCornerShape(QuietRowLook.CORNER.dp)
+  val ring = if (focused) Modifier.border(1.dp, shadeColor(J3Palette.focus), shape) else Modifier
+  androidx.compose.foundation.text.BasicTextField(
+    state = field, interactionSource = source, lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+    textStyle = JewelTheme.defaultTextStyle.copy(color = text, fontSize = QuietRowLook.NAME.sp), cursorBrush = SolidColor(text),
+    modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp).fillMaxWidth().height(QuietRowLook.HEIGHT.dp).clip(shape)
+      .background(shadeColor(J3Palette.hover), shape).then(ring).semantics { contentDescription = "Filter artifacts" },
+    decorator = { inner ->
+      Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        j3.ui.chat.LineIcon(SEARCH_ICON, quiet, size = 14f)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+          if (field.text.isEmpty()) Text("Filter artifacts", color = quiet, fontSize = QuietRowLook.NAME.sp, maxLines = 1, softWrap = false)
+          inner()
+        }
+      }
+    },
+  )
+}
+
+/** The line of a run of clean checks: a chevron of 11 and its words, quiet; a press opens it in place, a second closes it. */
+@Composable
+private fun FoldLine(fold: ArtifactLine.Fold, onToggle: () -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val focused by source.collectIsFocusedAsState()
+  val over = j3.ui.LocalShown.current?.hovered ?: hovered
+  val quiet = shadeColor(J3Palette.quiet)
+  val shape = RoundedCornerShape(QuietRowLook.CORNER.dp)
+  Row(
+    Modifier.padding(top = 6.dp).fillMaxWidth().height(QuietRowLook.HEIGHT.dp).clip(shape)
+      .background(if (over || focused) shadeColor(J3Palette.hover) else Color.Transparent, shape)
+      .then(if (focused) Modifier.border(1.dp, shadeColor(J3Palette.focus), shape) else Modifier)
+      .hoverable(source).clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
+      .semantics { contentDescription = "${fold.words}, ${if (fold.open) "open" else "folded"}" }
+      .padding(horizontal = QuietRowLook.PAD.dp),
+    horizontalArrangement = Arrangement.spacedBy(QuietRowLook.GAP.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.width(QuietRowLook.ICON.dp), contentAlignment = Alignment.Center) { j3.ui.chat.LineIcon(if (fold.open) CHEVRON_DOWN else CHEVRON_RIGHT, quiet, size = 11f) }
+    Text(fold.words, color = quiet, fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
   }
 }
