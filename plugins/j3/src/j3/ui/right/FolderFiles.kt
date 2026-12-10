@@ -108,6 +108,23 @@ sealed interface FileText {
 const val MAX_SHOWN_BYTES = 1_000_000L
 
 /**
+ * Why the Files window opens no tab for the file at [path] of [folder]: the file is binary, or too large to show as
+ * text. Null for a file that it opens. Null also for a picture and a PDF: their tab reads the file itself, and the
+ * file is not read as text here. The name that counts is the name of the file that the path leads to, links
+ * followed: the tab opens that file. A path that is not inside the folder gives null, and is refused where the tab
+ * opens. Reads the disk: not for the UI thread.
+ */
+fun notShownReason(folder: Path, path: String, maxBytes: Long = MAX_SHOWN_BYTES): String? {
+  val inside = insideFolder(folder, path) ?: return null
+  if (opensInOwnTab(inside.file.fileName?.toString().orEmpty())) return null
+  return when (readText(folder, inside, maxBytes)) {
+    FileText.TooLarge -> previewMessage(PreviewKind.TOO_LARGE)
+    FileText.Binary -> previewMessage(PreviewKind.BINARY)
+    else -> null
+  }
+}
+
+/**
  * [file] of [folder] as text, when it is a plain file of [maxBytes] at most with no NUL in its first bytes. [file]
  * is what [insideFolder] gave for [folder]: no part of its path was a link then. The file is opened from the folder
  * down with no link followed, and within a time limit ([j3.changes.readInside]). A file or a folder on the way that

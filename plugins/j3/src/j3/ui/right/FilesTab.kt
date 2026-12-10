@@ -914,20 +914,8 @@ internal class FilesTab(
     }
   }
 
-  /**
-   * Why the file at [path] of [folder] is not opened as text: it is binary, or too large. Null for a file that is.
-   * Null also for a picture and a PDF: their tab reads the file itself, and the file is not read as text here.
-   * Off the UI thread.
-   */
-  private fun notShown(folder: String, path: String): String? {
-    if (opensInOwnTab(path.substringAfterLast('/'))) return null
-    val inside = insideFolder(Path.of(folder), path) ?: return null
-    return when (readText(Path.of(folder), inside)) {
-      FileText.TooLarge -> previewMessage(PreviewKind.TOO_LARGE)
-      FileText.Binary -> previewMessage(PreviewKind.BINARY)
-      else -> null
-    }
-  }
+  /** [notShownReason] for the file at [path] of [folder]. Off the UI thread. */
+  private fun notShown(folder: String, path: String): String? = notShownReason(Path.of(folder), path)
 
   /** Whom a tab opened from this window belongs to: the thread of the folder, or its project when no thread is in front. */
   private fun owner(now: FilesRoot) = j3.ui.files.Owner(now.threadId, now.project, now.folder)

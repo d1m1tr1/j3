@@ -10,6 +10,36 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 class FolderFilesTest {
+  @Test
+  fun `Codex on f7fdb39d4117 - a picture is not read as text, and a link with a picture name is judged by the file it leads to`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.toRealPath().resolve("work"))
+    val binary = ByteArray(64) { if (it % 2 == 0) 0 else 7 }
+    Files.write(folder.resolve("shot.png"), binary)
+    Files.write(folder.resolve("doc.pdf"), binary)
+    Files.write(folder.resolve("data.bin"), binary)
+    Files.writeString(folder.resolve("large.txt"), "x".repeat(200))
+    Files.writeString(folder.resolve("a.kt"), "val a = 1")
+    Files.createDirectories(folder.resolve("img"))
+    Files.write(folder.resolve("img/b.JPG"), binary)
+    // A picture and a PDF are opened by their own tab. Each other file keeps the rule for text.
+    assertNull(notShownReason(folder, "shot.png", maxBytes = 100))
+    assertNull(notShownReason(folder, "doc.pdf", maxBytes = 100))
+    assertNull(notShownReason(folder, "img/b.JPG", maxBytes = 100))
+    assertNull(notShownReason(folder, "a.kt", maxBytes = 100))
+    assertEquals("Binary file", notShownReason(folder, "data.bin", maxBytes = 100))
+    assertEquals("Too large to preview", notShownReason(folder, "large.txt", maxBytes = 100))
+    // The tab opens the file that a link leads to. A picture name on the link does not let a text file or a binary file past the rule.
+    Files.createSymbolicLink(folder.resolve("x.png"), folder.resolve("large.txt"))
+    Files.createSymbolicLink(folder.resolve("y.png"), folder.resolve("data.bin"))
+    assertEquals("Too large to preview", notShownReason(folder, "x.png", maxBytes = 100))
+    assertEquals("Binary file", notShownReason(folder, "y.png", maxBytes = 100))
+    // A link to a picture opens the picture, whatever the name of the link is.
+    Files.createSymbolicLink(folder.resolve("picture.txt"), folder.resolve("shot.png"))
+    assertNull(notShownReason(folder, "picture.txt", maxBytes = 100))
+    // A path that is not in the folder is refused later, where the tab opens. It is not read here.
+    assertNull(notShownReason(folder, "../outside.png", maxBytes = 100))
+  }
+
   @org.junit.jupiter.api.Test
   fun `a look that fails is told from a path that is not inside the folder`() {
     val root = java.nio.file.Files.createTempDirectory("j3-inside").toRealPath()
