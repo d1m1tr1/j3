@@ -34,7 +34,8 @@ val NoticeWords.text: String get() = before + command + after
  * build does not know reads as ended with its session.
  */
 fun commandEndedWords(item: TranscriptItem.CommandEnded): NoticeWords {
-  val line = shownCommand(item.command, "")
+  // A character that breaks a line or controls a terminal is a space: the notice is one line of plain text.
+  val line = shownCommand(item.command, "").map { if (it < ' ' || it == '\u007F' || it == '\u0085' || it == '\u2028' || it == '\u2029') ' ' else it }.joinToString("").trim()
   val command = if (line.length > NOTICE_COMMAND_MAX) line.take(NOTICE_COMMAND_MAX - 1) + "…" else line
   val state = backgroundState(item.state)
   val exit = item.exit?.let { " (exit $it)" }.orEmpty()

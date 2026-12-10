@@ -54,4 +54,11 @@ class BackgroundNoticeTest {
     // A notice is never written for a running command. Its word reads as running would be wrong: it reads as gone.
     assertEquals("Command x ended with its session", commandEndedWords(ended("x", "running")).text)
   }
+
+  @Test
+  fun `Codex on abfee0c9121d - a character that breaks a line or controls a terminal is a space in the notice`() {
+    assertEquals("Command echo a b c d finished", commandEndedWords(ended("echo a\u2028b\u2029c\u0085d", "finished")).text)
+    assertEquals("Command echo a b finished", commandEndedWords(ended("echo a\u001Bb\u007F", "finished")).text)
+    assertEquals("Command a b finished", commandEndedWords(ended("a\tb", "finished")).text)
+  }
 }
