@@ -252,8 +252,6 @@ internal class WakingAgent(
     closed = true
     cancelRequests()
     for (own in woken) own.cut()
-    // As the real connection: a turn that no caller took is not given after the close.
-    waiting.clear()
     signals.close()
   }
 }

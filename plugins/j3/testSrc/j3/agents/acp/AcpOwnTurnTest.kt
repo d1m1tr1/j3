@@ -263,11 +263,15 @@ class AcpOwnTurnTest {
   }
 
   @Test
-  fun `the close of the connection closes an own turn that no caller took`() = connected { c ->
+  fun `Codex on 6e697482b846 - an own turn that no caller took before the close is given after it, with what it has`() = connected { c ->
     c.notified(chunk("a"))
     c.close()
-    assertNull(c.takeOwnTurn())
+    // No turn opens after the close.
     c.notified(chunk("b"))
+    val turn = taken(c)
+    assertEquals("closed", turn.endedBy)
+    // The events complete with no end event.
+    assertEquals(listOf("says a"), withTimeout(10_000) { turn.events.toList() }.map(::word))
     assertNull(c.takeOwnTurn())
     // The signal that came before the close is the last one.
     assertEquals(listOf(Unit), withTimeout(10_000) { c.ownTurnSignals.toList() })
@@ -798,6 +802,20 @@ class AcpOwnTurnTest {
     assertEquals("quiet", turn.endedBy)
     assertEquals(listOf("says late", "TurnEnded"), withTimeout(10_000) { turn.events.toList() }.map(::word))
     assertNull(c.takeOwnTurn())
+  }
+
+  @Test
+  fun `Codex on 6e697482b846 - an own turn that waits for the end of a prompt is given after the close`() = connected { c ->
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val prompt = launch { c.prompt("count").collect { gate.await() } }
+    withTimeout(10_000) { while (!c.promptResulted) delay(5) }
+    c.notified(chunk("late"))
+    assertNull(c.takeOwnTurn())
+    c.close()
+    val turn = taken(c)
+    assertEquals(listOf("says late"), withTimeout(10_000) { turn.events.toList() }.map(::word))
+    assertNull(c.takeOwnTurn())
+    prompt.cancelAndJoin()
   }
 
   @Test

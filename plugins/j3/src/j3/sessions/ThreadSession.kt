@@ -3696,8 +3696,9 @@ class ThreadSession(
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }
     var kept = false
     for (agent in taken) {
-      // The close of a connection drops each own turn that no caller took. Such a turn is work that the agent did.
-      // The session takes it first. The close gives it an end, and a worker then reads what it has.
+      agent.close()
+      // An own turn that no caller took is work that the agent did. The close gave it an end, and no turn opens
+      // after the close. The session takes each such turn now, and a worker reads what it has.
       try {
         while (true) {
           val own = agent.takeOwnTurn() ?: break
@@ -3706,7 +3707,6 @@ class ThreadSession(
         }
       }
       catch (_: Exception) {}
-      agent.close()
     }
     if (kept) ownTurnOpened()
     if (taken.isNotEmpty()) backgroundGone()

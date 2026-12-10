@@ -369,6 +369,7 @@ interface AgentConnection {
   /**
    * The oldest own turn that no caller took, or null when there is none. One caller gets each turn. This function
    * does not suspend, and it takes no lock of a caller.
+   * After [close] it still gives the turns that no caller took before: each has its end then.
    */
   fun takeOwnTurn(): OwnTurn? = null
 

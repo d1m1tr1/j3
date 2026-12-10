@@ -462,7 +462,7 @@ class AcpAgentConnection(
   /** The ids of the tool calls of the turns that ended. An update of such a call opens no own turn. */
   private val settledCalls = LinkedHashSet<String>()
 
-  /** Set by [close]. No own turn opens after that. */
+  /** Set by [close]. No own turn opens after that. A turn that no caller took before can still be taken. */
   private var closed = false
 
   /** A turn that the agent started by itself. [turnLock] guards each member that changes. */
@@ -1132,8 +1132,10 @@ class AcpAgentConnection(
     synchronized(turnLock) {
       closed = true
       own?.let { endOwnTurn(it, "closed", null) }
-      ownWaiting.clear()
-      heldTurns.clear()
+      // The turns that no caller took stay for [takeOwnTurn]: each has its end now, and its events are work of
+      // the agent. A turn that waited for the end of a prompt is newer than each turn of the list.
+      while (true) ownWaiting.addLast(heldTurns.removeFirstOrNull() ?: break)
+      while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
     }
     ownOpened.close()
     try {
