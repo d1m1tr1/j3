@@ -14,6 +14,7 @@ import j3.agents.attachmentsProblem
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
+import j3.agents.OwnTurn
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
 import j3.permissions.PermissionRequest
@@ -291,6 +292,9 @@ class ThreadSession(
   /** Listens to what the current connection says about the agent's mode between turns. Ends with the connection. */
   @Volatile private var announcements: Job? = null
 
+  /** Listens for the turns that the agent of the current connection starts by itself. Ends with the connection. */
+  @Volatile private var ownSignals: Job? = null
+
   /** The mode of the agent's own that the last notice about an unpicked mode between turns was written for. */
   @Volatile private var lastMismatch: String? = null
 
@@ -423,6 +427,11 @@ class ThreadSession(
   private var turnNumber = 0L
   /** Names the worker that holds [workerActive], so a late release cannot take the claim away from a newer worker. */
   private var workerToken = 0L
+  /**
+   * Set when the agent opened a turn by itself while the session was claimed. Cleared when a worker asks the
+   * connection and finds no such turn. Guarded by [gate].
+   */
+  private var ownDue = false
 
   /**
    * Held while the next turn is picked and while a turn is being cancelled. A cancel decided for turn N therefore
@@ -553,11 +562,30 @@ class ThreadSession(
     }
   }
 
-  /** Runs a worker in the session's scope. If the scope is already over the worker never runs, and the claim is given back. */
-  private fun launchWorker(token: Long): Job {
-    val job = scope.launch { work(token) }
+  /**
+   * Runs a worker in the session's scope. If the scope is already over the worker never runs, and the claim is given back.
+   * With [held] the worker sends no message that waits: see [work].
+   */
+  private fun launchWorker(token: Long, held: Boolean = false): Job {
+    val job = scope.launch { work(token, held) }
     job.invokeOnCompletion { release(token) }
     return job
+  }
+
+  /**
+   * The agent opened a turn by itself. With no worker active, a worker starts and takes the turn. An active worker
+   * finds the turn when it picks its next work. A thread that is being deleted takes no such turn.
+   */
+  private fun ownTurnOpened() {
+    var held = false
+    val token = synchronized(gate) {
+      ownDue = true
+      if (retired || workerActive) return
+      // The messages that wait now were held for the user. This worker does not send them.
+      held = pending.isNotEmpty()
+      claim()
+    }
+    launchWorker(token, held)
   }
 
   /**
@@ -788,18 +816,42 @@ class ThreadSession(
   /**
    * The one loop that runs turns. Messages go out one per turn while turns end the ordinary way. After a stop or a
    * failure the rest wait: the user has to look first. A stop that arrives between two turns counts as well.
+   *
+   * A turn that the agent started by itself goes first: the agent works on it already. With [held] the messages
+   * that wait are not sent after it. They were held for the user before this worker started.
    */
-  private suspend fun work(token: Long) {
+  private suspend fun work(token: Long, held: Boolean = false) {
     var lastEndedNormally = true
     var first = true
+    // Whether the messages that wait stay in the queue when the own turns of this worker are over.
+    var holds = held
     try {
       while (true) {
         if (!first) betweenTurns?.invoke()
         first = false
         val nowWaiting = ArrayList<() -> Unit>()
+        var own: OwnTurn? = null
+        var ownAgent: AgentConnection? = null
         val next = transition.withLock { synchronized(gate) {
+          // A thread that is being deleted takes no own turn.
+          val agent = connection
+          own = if (retired) null else agent?.takeOwnTurn()
+          if (own != null) {
+            ownAgent = agent
+            // After a Stop or a failure the messages wait for the user. An own turn that ends well does not send them.
+            if (!preempt && pending.isNotEmpty() && !(lastEndedNormally && !stopRequested)) holds = true
+            // A message that was to start at once waits behind the own turn. It is shown as waiting.
+            if (pending.any { it.immediate }) {
+              pending.forEach { nowWaiting += it.nowWaiting() }
+              publishQueued()
+            }
+            stopRequested = false
+            turnNumber++
+            return@synchronized null
+          }
+          ownDue = false
           // A thread that is being deleted starts no turn: what waits stays waiting.
-          val goOn = if (retired) false else if (preempt) true else lastEndedNormally && !stopRequested
+          val goOn = if (retired) false else if (preempt) true else lastEndedNormally && !stopRequested && !holds
           val picked = if (goOn) pending.removeFirstOrNull() else null
           if (picked == null) {
             // Decided and released in one step, so a message arriving now either sees this worker or starts its own.
@@ -822,6 +874,12 @@ class ThreadSession(
         } }
         // Their senders are told outside the locks.
         for (tell in nowWaiting) try { tell() } catch (_: Exception) {}
+        val woke = own
+        val wokeAgent = ownAgent
+        if (woke != null && wokeAgent != null) {
+          lastEndedNormally = runOwnTurn(wokeAgent, woke)
+          continue
+        }
         if (next == null) return
         // An attachment can vanish or grow while its message waits. Such a message is not sent and not dropped: it
         // goes back to the head of the queue, where the user can edit or remove it, and the rest wait behind it.
@@ -1147,9 +1205,58 @@ class ThreadSession(
   }
 
   /**
-   * Takes the events of one turn, one after the other: each is written to the transcript and acted on. The events
-   * come from [connection]. The rows get their keys from [reducer]. [number] is the turn's number in the session,
-   * for a Stop and for an answer. [onWork] is called at each event that shows that the agent works on the turn.
+   * One turn that the agent started by itself, with no message of the user. Its rows are a part of the last turn
+   * of the thread: their keys start with `t<turn>-o<part>-`. It writes no message, takes no snapshot before it, and
+   * leaves the title and the limit fields of the thread. A settled thread stays settled. True when the turn ended
+   * the ordinary way.
+   */
+  private suspend fun runOwnTurn(connection: AgentConnection, own: OwnTurn): Boolean {
+    running.set(true)
+    var taken: TurnEvents? = null
+    var broken: String? = null
+    val before = store.transcript(threadId)
+    val turn = (nextTurn(before) - 1).coerceAtLeast(1)
+    val part = j3.threads.nextOwnPart(before, turn)
+    val reducer = TranscriptReducer(turn, part = part)
+    steered = false
+    try {
+      store.update(threadId) {
+        it.copy(
+          state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.WORKING,
+          turnStartedAt = own.startedAt, outcome = null, problem = null, question = false, subagents = emptyList(), subagentsRan = 0,
+        )
+      }
+      subagentTurn = "t$turn-o$part-"
+      val number = synchronized(gate) { turnNumber }
+      val events = TurnEvents(connection, reducer, number) {}
+      taken = events
+      own.events.collect { events.take(it) }
+    }
+    catch (e: Throwable) {
+      broken = if (e is CancellationException) "The turn was interrupted." else (e.message ?: e.javaClass.simpleName)
+      throw e
+    }
+    finally {
+      // Each step on its own, as at the end of a turn of a prompt.
+      closeOpenCalls(reducer)
+      try {
+        closeOpenPermissions()
+        withContext(NonCancellable) { answerGate.withLock { cancelQuestions(connection, closeOpenQuestions()) } }
+        store.flush(threadId)
+      }
+      finally {
+        running.set(false)
+        finishTurn(turn, taken?.endedNormally == true && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshot = false)
+      }
+    }
+    return taken?.endedNormally == true && !stopRequested
+  }
+
+  /**
+   * Takes the events of one turn, one after the other. [take] writes each event to the transcript and acts on it.
+   * The events come from [connection]. The rows get their keys from [reducer]. [number] is the number of the turn in
+   * the session, for a Stop and for an answer. [take] calls [onWork] at each event that shows that the agent works
+   * on the turn.
    */
   private inner class TurnEvents(val connection: AgentConnection, val reducer: TranscriptReducer, val number: Long, val onWork: () -> Unit) {
     /** Whether the events had an end: a turn end or a failure. */
@@ -1438,19 +1545,24 @@ class ThreadSession(
       return withContext(Dispatchers.IO + NonCancellable) { block() }
     }
     finally {
-      val goOn = synchronized(gate) {
-        if (!workerActive || workerToken != token) false
+      // Null: no worker starts. Else whether the worker holds the messages that wait.
+      val held = synchronized(gate) {
+        if (!workerActive || workerToken != token) null
         // What was sent meanwhile goes out now, as it would have without this. Not when messages waited before:
         // those are held until the user says so, and what arrived waits with them, where it is seen. Not after a Stop.
         // A "Send now" during this is not a Stop: it asked for the message to go out when this ends.
         else if (retired || pending.isEmpty() || (!preempt && (waited > 0 || stopRequested))) {
-          workerActive = false
-          preempt = false
-          false
+          // The agent opened a turn by itself meanwhile: a worker takes it, and sends no message that waits.
+          if (!retired && ownDue) pending.isNotEmpty()
+          else {
+            workerActive = false
+            preempt = false
+            null
+          }
         }
-        else true
+        else false
       }
-      if (goOn) launchWorker(token)
+      if (held != null) launchWorker(token, held)
     }
   }
 
@@ -3182,6 +3294,7 @@ class ThreadSession(
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
+      ownSignals = scope.launch { fresh.ownTurnSignals.collect { ownTurnOpened() } }
       handedOver = true
       return fresh
     }
@@ -3333,6 +3446,8 @@ class ThreadSession(
   private fun dropConnection() {
     announcements?.cancel()
     announcements = null
+    ownSignals?.cancel()
+    ownSignals = null
     lastMismatch = null
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }
