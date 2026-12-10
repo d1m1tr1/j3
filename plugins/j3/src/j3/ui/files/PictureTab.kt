@@ -65,6 +65,10 @@ fun fitPercent(width: Int, height: Int, boxWidth: Int, boxHeight: Int): Int {
 
 private val ZOOM_STEPS = listOf(10, 25, 33, 50, 67, 75, 100, 125, 150, 200, 300, 400, 800)
 
+/** The ends of the zoom of a picture, in percent: the first and the last of the steps. */
+internal const val ZOOM_MIN = 10
+internal const val ZOOM_MAX = 800
+
 /** The next zoom step above or below [percent]: from wherever it stands, a Fit of 42 % too. Stays at the ends. */
 fun zoomStep(percent: Int, up: Boolean): Int =
   if (up) ZOOM_STEPS.firstOrNull { it > percent } ?: ZOOM_STEPS.last() else ZOOM_STEPS.lastOrNull { it < percent } ?: ZOOM_STEPS.first()
@@ -123,6 +127,27 @@ internal class PicturePane(private val image: BufferedImage?, private val missin
 
   /** The zoom the picture is drawn at now. */
   fun shownPercent(): Int = if (fit && image != null) fitPercent(image.width, image.height, width - 2 * PAD, height - 2 * PAD) else percent
+
+  /**
+   * Zooms by [scale] about the point [at] of the pane, and gives where that point of the picture stands afterwards.
+   * The zoom leaves Fit. With no picture, nothing changes.
+   */
+  fun zoomAt(scale: Double, at: java.awt.Point): java.awt.Point {
+    val image = image ?: return at
+    val before = shownPercent()
+    val after = pinchPercent(before, scale, ZOOM_MIN, ZOOM_MAX)
+    fun drawn(side: Int, percent: Int) = (side * percent / 100.0).toInt().coerceAtLeast(1)
+    val box = parent?.size ?: size
+    // The pane is as large as its picture with the pad round it, and as its viewport at least.
+    fun origin(pane: Int, side: Int, percent: Int) = pictureOrigin(maxOf(pane, drawn(side, percent) + 2 * PAD), drawn(side, percent), PAD)
+    val moved = java.awt.Point(
+      pinchPoint(at.x, pictureOrigin(width, drawn(image.width, before), PAD), origin(box.width, image.width, after), before, after),
+      pinchPoint(at.y, pictureOrigin(height, drawn(image.height, before), PAD), origin(box.height, image.height, after), before, after),
+    )
+    fit = false
+    percent = after
+    return moved
+  }
 
   override fun getPreferredSize(): java.awt.Dimension {
     if (image == null || fit) return java.awt.Dimension(JBUI.scale(200), JBUI.scale(120))
@@ -203,6 +228,8 @@ internal class PictureTabPanel(private val read: Pair<BufferedImage, j3.ui.chat.
     add(com.intellij.ui.components.JBScrollPane(pane).apply { border = JBUI.Borders.empty() }, BorderLayout.CENTER)
     add(size, BorderLayout.SOUTH)
     pick(0)
+    // A pinch on the trackpad, and the wheel with the zoom key.
+    installZoom(pane) { scale, at -> pane.zoomAt(scale, at).also { said() } }
     pane.addComponentListener(object : java.awt.event.ComponentAdapter() {
       override fun componentResized(e: java.awt.event.ComponentEvent) = said()
     })

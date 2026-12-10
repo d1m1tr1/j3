@@ -780,6 +780,8 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
 
   init {
     background = shade(J3Palette.panel)
+    // A pinch on the trackpad, and the wheel with the zoom key.
+    installZoom(pages) { scale, at -> zoomAt(scale, at) }
     val gap = JBUI.scale(10)
     val arrows = JPanel(FlowLayout(FlowLayout.CENTER, JBUI.scale(6), 0)).apply {
       isOpaque = false
@@ -920,6 +922,20 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
     fit = false
     pages.percent = pdfZoomStep(pages.percent, up)
     said()
+  }
+
+  /**
+   * Zooms by [scale] about the point [at] of the pages, and gives where that point stands afterwards. The zoom
+   * leaves Fit width. The pads between the pages do not grow with the zoom: the point is right to a few pixels.
+   */
+  fun zoomAt(scale: Double, at: java.awt.Point): java.awt.Point {
+    val before = pages.percent
+    val after = pinchPercent(before, scale, PDF_MIN_PERCENT, PDF_MAX_PERCENT)
+    if (after == before) return at
+    fit = false
+    pages.percent = after
+    said()
+    return java.awt.Point(pinchPoint(at.x, 0, 0, before, after), pinchPoint(at.y, 0, 0, before, after))
   }
 
   private fun said() {
