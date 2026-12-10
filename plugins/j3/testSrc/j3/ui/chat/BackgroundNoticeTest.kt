@@ -1,0 +1,57 @@
+package j3.ui.chat
+
+import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class BackgroundNoticeTest {
+  private fun ended(command: String, state: String, exit: Int? = null, seconds: Long? = null) = TranscriptItem.CommandEnded("bg-end-t1-tool-1", command, state, exit, seconds)
+
+  @Test
+  fun `the four lines of the spec`() {
+    val finished = commandEndedWords(ended("./gradlew test --tests 'app.*'", "finished", 0, 1_000))
+    assertEquals("Command ./gradlew test --tests 'app.*' finished (exit 0) · 16m 40s", finished.text)
+    assertEquals(NoticeWords("Command ", "./gradlew test --tests 'app.*'", " finished (exit 0) · 16m 40s", failed = false), finished)
+    val failed = commandEndedWords(ended("npm run build", "failed", 1, 41))
+    assertEquals("Command npm run build failed (exit 1) · 41s", failed.text)
+    assertTrue(failed.failed)
+    val stopped = commandEndedWords(ended("npm run dev", "stopped", null, 7_500))
+    assertEquals("Command npm run dev was stopped · 2h 05m", stopped.text)
+    assertFalse(stopped.failed)
+    val gone = commandEndedWords(ended("x", "gone", null, 180))
+    assertEquals("Command x ended with its session · 3m 00s", gone.text)
+    assertFalse(gone.failed)
+  }
+
+  @Test
+  fun `a time and an exit code that are not known are left out`() {
+    assertEquals("Command x ended with its session", commandEndedWords(ended("x", "gone")).text)
+    assertEquals("Command x finished · 5s", commandEndedWords(ended("x", "finished", null, 5)).text)
+    assertEquals("Command x finished", commandEndedWords(ended("x", "finished")).text)
+    assertEquals("Command x failed · 41s", commandEndedWords(ended("x", "failed", null, 41)).text)
+    assertEquals("Command x failed (exit 137)", commandEndedWords(ended("x", "failed", 137)).text)
+    // A stop and a lost session have no exit code to show.
+    assertEquals("Command x was stopped", commandEndedWords(ended("x", "stopped", 143)).text)
+    assertEquals("Command x ended with its session", commandEndedWords(ended("x", "gone", 1)).text)
+  }
+
+  @Test
+  fun `a long command is cut at 80 characters`() {
+    val words = commandEndedWords(ended("y".repeat(100), "finished", 0, 5))
+    assertEquals(80, words.command.length)
+    assertEquals("y".repeat(79) + "…", words.command)
+    assertEquals("y".repeat(80), commandEndedWords(ended("y".repeat(80), "finished")).command)
+    // The notice is one line: only the first line of a command is in it.
+    assertEquals("npm run build", commandEndedWords(ended("npm run build\n&& echo done", "finished")).command)
+  }
+
+  @Test
+  fun `a state word that this build does not know reads as ended with its session`() {
+    assertEquals("Command x ended with its session · 5s", commandEndedWords(ended("x", "paused", 0, 5)).text)
+    assertFalse(commandEndedWords(ended("x", "paused")).failed)
+    // A notice is never written for a running command. Its word reads as running would be wrong: it reads as gone.
+    assertEquals("Command x ended with its session", commandEndedWords(ended("x", "running")).text)
+  }
+}

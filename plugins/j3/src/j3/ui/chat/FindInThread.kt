@@ -24,6 +24,7 @@ private fun searchable(item: TranscriptItem): String? = when (item) {
   is TranscriptItem.AnswerOffer -> j3.sessions.offerOutcome(item) ?: j3.sessions.offerWords(item).let { it.first + it.second }
   is TranscriptItem.FromThread -> item.text
   is TranscriptItem.TalkAsk -> item.text
+  is TranscriptItem.CommandEnded -> commandEndedWords(item).text
   else -> null
 }
 

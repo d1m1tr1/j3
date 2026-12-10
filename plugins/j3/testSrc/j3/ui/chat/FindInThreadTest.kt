@@ -93,4 +93,12 @@ class FindInThreadTest {
     assertEquals(listOf("t1-tool-agent-1", null), listOf(request?.itemKey, request?.query))
     assertEquals(null, FindRequests.takePending("T9", nowMs = 2_000))
   }
+
+  @Test
+  fun `the notice that a background command ended is searched by its words`() {
+    val notice = TranscriptItem.CommandEnded("bg-end-t1-tool-1", "npm run build", "failed", 1, 41)
+    val background = TranscriptItem.Background("bg-t1-tool-1", "task", "t1-tool-1", "npm run build", "/tmp/p/s/tasks/task.output", startedAt = 0, state = "failed")
+    assertEquals(listOf(FindMatch("bg-end-t1-tool-1", 1)), findInThread(items + background + notice, "npm run build"))
+    assertEquals(listOf(FindMatch("bg-end-t1-tool-1", 1)), findInThread(items + background + notice, "failed (exit 1)"))
+  }
 }
