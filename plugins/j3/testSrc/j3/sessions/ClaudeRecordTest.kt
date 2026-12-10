@@ -460,4 +460,32 @@ class ClaudeRecordTest {
     failing = false
     assertEquals(listOf("one", "two"), reader.read(file))
   }
+  @Test
+  fun `a summary line of the stop hooks tells the time at which a turn ended`() {
+    val time = "2026-12-09T22:29:25.347Z"
+    assertEquals(java.time.Instant.parse(time).toEpochMilli(), turnEndAt("""{"type":"system","subtype":"stop_hook_summary","timestamp":"$time"}"""))
+    // The order of the fields does not count.
+    assertEquals(java.time.Instant.parse(time).toEpochMilli(), turnEndAt("""{"timestamp":"$time","subtype":"stop_hook_summary","type":"system"}"""))
+  }
+
+  @Test
+  fun `each other line tells no end of a turn`() {
+    val time = "2026-12-09T22:29:25.347Z"
+    for (line in listOf(
+      """{"type":"user","subtype":"stop_hook_summary","timestamp":"$time"}""",
+      """{"type":"system","subtype":"compact_boundary","timestamp":"$time"}""",
+      """{"type":"system","subtype":"stop_hook_summary"}""",
+      """{"type":"system","subtype":"stop_hook_summary","timestamp":"x"}""",
+      """{"type":"system","subtype":"stop_hook_summary","timestamp":1765319365347}""",
+      // A time that milliseconds cannot say.
+      """{"type":"system","subtype":"stop_hook_summary","timestamp":"+999999999-12-31T23:59:59Z"}""",
+      """{"type":"system","subtype":"stop_hook_summary","timestamp":"$time"""",
+      """["system","stop_hook_summary","$time"]""",
+      "stop_hook_summary",
+      // The words of the agent can hold the name. Such a line is no summary.
+      """{"type":"assistant","text":"stop_hook_summary","timestamp":"$time"}""",
+      """{"type":"system","subtype":"other","text":"stop_hook_summary","timestamp":"$time"}""",
+      "",
+    )) assertNull(turnEndAt(line), line)
+  }
 }

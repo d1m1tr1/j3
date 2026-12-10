@@ -121,6 +121,23 @@ fun taskEnd(line: String, running: Set<String>): TaskEnd? {
   return TaskEnd(taskId, state, exit)
 }
 
+private const val TURN_END = "stop_hook_summary"
+
+/**
+ * The time at which a turn of the agent ended, in epoch milliseconds, when [line] of Claude's record tells one. The
+ * line counts when it is a JSON object with the type `system` and the subtype `stop_hook_summary`, and its
+ * `timestamp` is a text that [java.time.Instant.parse] reads. Null for each other line. Only these three fields are
+ * read.
+ */
+fun turnEndAt(line: String): Long? {
+  // Most lines of the record are no summary: they are not parsed.
+  if (TURN_END !in line) return null
+  val json = try { Json.parseToJsonElement(line) as? JsonObject } catch (_: SerializationException) { null } ?: return null
+  if (text(json, "type") != "system" || text(json, "subtype") != TURN_END) return null
+  val time = text(json, "timestamp") ?: return null
+  return try { java.time.Instant.parse(time).toEpochMilli() } catch (_: java.time.format.DateTimeParseException) { null } catch (_: ArithmeticException) { null }
+}
+
 /**
  * Opens the record [file] that [recordFile] gave, for a read. The folder two names above the file is opened first.
  * The folder of the file and the file are then opened from it, and no link is followed in the two names. A name that
