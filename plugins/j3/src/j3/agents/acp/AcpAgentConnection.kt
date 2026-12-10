@@ -1093,16 +1093,18 @@ class AcpAgentConnection(
 
   override suspend fun cancel() {
     // The flag first, the sweeps second. A request registers first and reads the flag second: one of the two sees the other.
-    turnCancelled = true
-    // An open own turn notes the time. Its timer ends it when the agent went quiet, or at the limit.
-    synchronized(turnLock) {
+    // In one step with the choice of the turns: a turn that opens after this step is not stopped, and keeps its requests.
+    val stopped = synchronized(turnLock) {
+      turnCancelled = true
+      // An open own turn notes the time. Its timer ends it when the agent went quiet, or at the limit.
       own?.let {
         if (it.stoppedAt == null) it.stoppedAt = System.nanoTime()
         it.look.trySend(Unit)
       }
+      (listOfNotNull(turn, own?.channel, adoptedFrom) + heldTurns.map { it.channel }).toSet()
     }
-    dismissPendingPermissions()
-    cancelPendingQuestions()
+    dismissPendingPermissions(stopped)
+    cancelPendingQuestions(stopped)
     session?.cancel()
   }
 

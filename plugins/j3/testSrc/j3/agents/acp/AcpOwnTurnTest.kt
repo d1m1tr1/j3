@@ -856,4 +856,37 @@ class AcpOwnTurnTest {
     gate.complete(Unit)
     prompt.await()
   }
+
+  @Test
+  fun `after a Stop a request of the next prompt and a request of the next own turn reach the user`() = connected { c ->
+    c.ownStopQuietMs = 100
+    c.notified(chunk("a"))
+    val stopped = taken(c)
+    c.cancel()
+    ended(stopped, 2_000)
+    // The next own turn.
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { while (c.ownTurnTimer() == null) delay(5) }
+    val asked = first(taken(c), 1).single() as AgentEvent.PermissionAsked
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+    // One more Stop, for the own turn that is open. The prompt that follows is not stopped.
+    c.cancel()
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = async { c.prompt("showcase").collect { events += it } }
+    val inPrompt = await(events, AgentEvent.PermissionAsked::class.java)
+    assertTrue(c.deliverPermission(inPrompt.requestId, "allow"))
+    prompt.await()
+    assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
+  }
+
+  @Test
+  fun `a Stop cancels the requests of the open own turn`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val asked = first(taken(c), 1).single() as AgentEvent.PermissionAsked
+    c.cancel()
+    assertEquals(RequestPermissionOutcome.Cancelled, withTimeout(10_000) { response.await() }.outcome)
+    assertFalse(c.deliverPermission(asked.requestId, "allow"))
+  }
 }
