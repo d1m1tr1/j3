@@ -62,14 +62,12 @@ internal suspend fun tabLine(project: Project, rgb: Int, relabel: (Boolean) -> U
   val artifacts = manager.getToolWindow("Artifacts") ?: return listOf("no Artifacts window")
   val splitters = withContext(Dispatchers.EDT) { FileEditorManagerEx.getInstanceEx(project).splitters }
   val size = frame.size
-  withContext(Dispatchers.EDT) {
-    frame.toFront()
-    service.watch = { drawn, clip ->
-      val at = SwingUtilities.convertPoint(splitters, 0, 0, frame)
-      fun Rectangle.inFrame() = Rectangle(x + at.x, y + at.y, width, height)
-      val outside = drawn.count { !Rectangle(0, 0, splitters.width, splitters.height).contains(it) }
-      paints += "clip=${clip?.inFrame()?.words()} drew=${drawn.map { it.inFrame().words() }} outside=$outside"
-    }
+  val watch = { drawn: List<Rectangle>, clip: Rectangle? ->
+    val at = SwingUtilities.convertPoint(splitters, 0, 0, frame)
+    fun Rectangle.inFrame() = Rectangle(x + at.x, y + at.y, width, height)
+    val outside = drawn.count { !Rectangle(0, 0, splitters.width, splitters.height).contains(it) }
+    paints += "clip=${clip?.inFrame()?.words()} drew=${drawn.map { it.inFrame().words() }} outside=$outside"
+    Unit
   }
   suspend fun look(step: String) {
     delay(1500)
@@ -113,6 +111,9 @@ internal suspend fun tabLine(project: Project, rgb: Int, relabel: (Boolean) -> U
     look(step)
   }
   try {
+    // Set inside the guarded part: a command that is cancelled at any point leaves no watch.
+    service.watch = watch
+    withContext(Dispatchers.EDT) { frame.toFront() }
     look("start")
     act("artifacts-shown") { artifacts.show() }
     act("artifacts-wider") { (artifacts as? ToolWindowEx)?.stretchWidth(90) }
