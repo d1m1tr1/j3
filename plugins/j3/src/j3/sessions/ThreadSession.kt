@@ -215,12 +215,6 @@ class ThreadSession(
   /** The job of the reader of Claude's record; null when none runs. For tests. */
   internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
 
-  /**
-   * When the session was made, in epoch milliseconds. Its sweep ends only a task that started before this time. A
-   * task that started later is of this session or of a session after it: the sweep does not know the tasks of that
-   * session.
-   */
-  private val madeAt = System.currentTimeMillis()
 
   /**
    * The sweep that the session does once at its start: [sweepBackground] on [Dispatchers.IO]. A sweep that fails,
@@ -1130,8 +1124,10 @@ class ThreadSession(
             if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
               backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
                 val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
-                // Followed before the item is there: a reader of the item finds its task followed.
+                // Followed before the item is there: a reader of the item finds its task followed. Noted as started
+                // in this run of the app also: the sweep of no session ends it.
                 followedTasks = followedTasks + start.taskId
+                startedHere += startedKey(background.key)
                 store.append(threadId, background)
                 followBackground(background, connection)
               }
@@ -3217,31 +3213,40 @@ class ThreadSession(
   }
 
   /**
-   * Ends as gone each background task that the thread keeps as running from before this session was made, and that
-   * the live session does not follow.
+   * Ends as gone each background task that the thread keeps as running and that no session started in this run of
+   * the app ([startedHere]).
    * Such a task is of a session that is over: nothing can tell its end, and j3 does not know when it ended. The
    * transcript is only peeked at, so a thread with no such task does not stay in memory. Reads a file: not for the
    * UI thread.
    */
   internal fun sweepBackground() {
     for (item in j3.threads.runningBackground(store.peekTranscript(threadId))) {
-      // Another session can have the thread by now, when this one was let go. Its tasks started after this session was made.
-      if (item.startedAt >= madeAt) continue
-      backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, unfollowedOnly = true)
+      backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, sweptKey = item.key)
     }
   }
+
+  /** The name of the background item [key] of this thread in [startedHere]. */
+  private fun startedKey(key: String): String = "$threadId/$key"
 
   /**
    * The background task [taskId] ended in [state] at the time [at]; a null [at] means that the time is not known.
    * The item of the task gets its end, and the notice of the end is added to the conversation. A task that is not
-   * running any more gets nothing: one task has one end and one notice. With [unfollowedOnly], a task that the live
-   * session follows gets nothing also. That is asked in the step that writes.
+   * running any more gets nothing: one task has one end and one notice.
+   *
+   * [sweptKey] is for the sweep: the key of the item that the sweep chose. Only that item gets the end, and only
+   * when no session started it in this run of the app. The tasks that this session follows stay as they are: a live
+   * task can have the same task id as the item.
    */
-  private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, unfollowedOnly: Boolean = false) {
+  private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null) {
     synchronized(transcriptOrder) {
-      if (unfollowedOnly && taskId in followedTasks) return
-      followedTasks = followedTasks - taskId
-      val item = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background ?: return
+      val item = if (sweptKey != null) {
+        if (startedKey(sweptKey) in startedHere) return
+        store.transcript(threadId).firstOrNull { it.key == sweptKey } as? TranscriptItem.Background ?: return
+      }
+      else {
+        followedTasks = followedTasks - taskId
+        store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background ?: return
+      }
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
       val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
       store.append(threadId, ended)
@@ -3249,6 +3254,7 @@ class ThreadSession(
       // What the agent says next stands after the notice, in a row of its own.
       steered = true
       store.flush(threadId)
+      startedHere -= startedKey(item.key)
     }
   }
 
@@ -3375,6 +3381,13 @@ class ThreadSession(
     const val TITLE_LENGTH = 60
     const val REJECTED = "rejected"
     const val CLOSE_WAIT_MS = 500L
+
+    /**
+     * The background items that a session started in this run of the app and that have no end yet, each as the id
+     * of its thread, `/`, and its key. It is one set for all sessions: a thread can get a second session while the
+     * sweep of its first session is late, and that sweep must not end a task of the second. No clock is asked.
+     */
+    val startedHere: MutableSet<String> = ConcurrentHashMap.newKeySet()
     const val RETIRE_WAIT_MS = 15_000L
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */

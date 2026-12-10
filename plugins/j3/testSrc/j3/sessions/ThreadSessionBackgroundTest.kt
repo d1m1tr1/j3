@@ -608,4 +608,22 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf("running"), store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
     }
   }
+
+  @Test
+  fun `Codex on 93834aae060a - the sweep ends the item that it chose, also when a live task has the same task id`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { followedTurn() }
+      f.session.swept.join()
+      // A task of an earlier run of the app, with the id that the live task gets. Its start is later than the session: the clock went back.
+      val old = left.copy(startedAt = System.currentTimeMillis() + 60_000)
+      f.store.append(f.id, old)
+      f.session.send("go")
+      assertEquals(listOf("running", "running"), f.background().map { it.state })
+      f.session.sweepBackground()
+      assertEquals(listOf("gone", "running"), f.background().map { it.state })
+      assertEquals(listOf(TranscriptItem.CommandEnded("bg-end-${old.toolKey}", COMMAND, "gone", null, null)), f.notices())
+      assertEquals(setOf(TASK), f.session.followedTasks)
+    }
+  }
 }
