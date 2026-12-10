@@ -135,7 +135,7 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     }
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
       val words = test.words?.let { line(it, 120) }?.takeIf { it.isNotEmpty() } ?: "${grouped(test.passing)} passing · ${grouped(test.failing)} failing"
-      add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, line(test.mark, 12).ifEmpty { "Test" }, words, line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false, fact = took(test.seconds) ?: "")
+      add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, line(test.mark, 12).ifEmpty { "Test" }, words, line(test.command), turn(test.turn), test.turn, null, false, fact = took(test.seconds) ?: "")
     }
     for ((k, check) in thread.checks.take(PER_THREAD).withIndex()) {
       val by = line(check.by, 60).let { if (it.isEmpty()) "Check" else "$it check" }

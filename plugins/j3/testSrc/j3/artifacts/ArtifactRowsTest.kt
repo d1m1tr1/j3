@@ -22,7 +22,7 @@ class ArtifactRowsTest {
         ArtifactRow("t1:notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "", "turn 6", "t1", "Fix paste", 6, null, false, fact = "4 decisions · 2 open"),
         ArtifactRow("t1:plan:docs/plans/2026-11-29-paste.md", ArtifactKind.PLAN, "Plan", "Paste images from the clipboard: plan", "", "turn 2 · approved", "t1", "Fix paste", 2, "docs/plans/2026-11-29-paste.md", false),
         ArtifactRow("t1:doc:docs/specs/2026-11-29-paste.md", ArtifactKind.DOCUMENT, "Doc", "Paste images: design", "", "turn 1", "t1", "Fix paste", 1, "docs/specs/2026-11-29-paste.md", false),
-        ArtifactRow("t1:test:4:0", ArtifactKind.RESULT, "Test", "2,639 passing · 0 failing", "./bazel.cmd test //plugins/j3:j3-tests_test", "turn 4 · 9m 41s", "t1", "Fix paste", 4, null, false, fact = "9m 41s"),
+        ArtifactRow("t1:test:4:0", ArtifactKind.RESULT, "Test", "2,639 passing · 0 failing", "./bazel.cmd test //plugins/j3:j3-tests_test", "turn 4", "t1", "Fix paste", 4, null, false, fact = "9m 41s"),
         ArtifactRow("t1:check:5:0", ArtifactKind.RESULT, "Check", "Codex check", "", "turn 5", "t1", "Fix paste", 5, null, false, fact = "2 findings", findings = 2, check = true),
       ),
       rows,
@@ -51,7 +51,7 @@ class ArtifactRowsTest {
     val counted = artifactsOf(listOf(ArtifactFacts("t3", "T", notes = NotesFacts(1, 0, 0), tests = listOf(TestFacts(1, 1, "t", 2, null), TestFacts(0, 3, "t", 2, 59)), checks = listOf(CheckFacts("Claude", 1, 2), CheckFacts("", 0, 2)))))
     assertEquals(listOf("", "", "", "", ""), counted.map { if (it.kind == ArtifactKind.NOTES) it.detail else "" })
     assertEquals(listOf("Notes of this thread", "1 passing · 1 failing", "0 passing · 3 failing", "Claude check", "Check"), counted.map { it.title })
-    assertEquals(listOf("", "turn 2", "turn 2 · 59s", "turn 2", "turn 2"), counted.map { it.tail }, "a turn that is not known is not said")
+    assertEquals(listOf("", "turn 2", "turn 2", "turn 2", "turn 2"), counted.map { it.tail }, "a turn that is not known is not said")
     assertEquals(listOf("1 decision · 0 open", "", "59s", "1 finding", "no findings"), counted.map { it.fact })
     assertEquals(4, counted.map { it.id }.distinct().size - 1, "every row has an id of its own")
     assertEquals(emptyList<ArtifactRow>(), artifactsOf(listOf(ArtifactFacts("t4", "Empty"), ArtifactFacts("t5", "Zero notes", notes = NotesFacts(0, 0, 3)))))
@@ -123,7 +123,8 @@ class ArtifactRowsTest {
   @Test
   fun `P1 - a test result has its time as the fact, notes their counts, a page its host as the tail`() {
     val rows = one(ArtifactFacts("t", "T", notes = NotesFacts(1, 30, 2), tests = listOf(TestFacts(1, 0, "cmd", 1, 72)), pages = listOf(PageFacts("https://claude.ai/artifact/r1", "R", 1))))
-    assertEquals("1m 12s", rows.first { it.kind == ArtifactKind.RESULT }.fact)
+    val result = rows.first { it.kind == ArtifactKind.RESULT }
+    assertEquals("turn 1" to "1m 12s", result.tail to result.fact, "the time is said once")
     val notes = rows.first { it.kind == ArtifactKind.NOTES }
     assertEquals(Triple("Notes of this thread", "", "1 decision · 30 open"), Triple(notes.title, notes.detail, notes.fact))
     assertEquals("claude.ai", rows.first { it.kind == ArtifactKind.PAGE }.detail)
