@@ -76,4 +76,16 @@ class PictureStoreTest {
     threads.forEach { it.join() }
     assertEquals(8, store.size)
   }
+
+  @Test
+  fun `a picture that is taken out is not there, and the others stay`() {
+    val store = PictureStore<Int>(3)
+    store.put("a", 1)
+    store.put("b", 2)
+    store.remove("a")
+    store.remove("never put")
+    assertNull(store.get("a"))
+    assertEquals(2, store.get("b"))
+    assertEquals(1, store.size)
+  }
 }

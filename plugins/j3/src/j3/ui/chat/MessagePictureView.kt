@@ -38,13 +38,15 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import j3.agents.Attachment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.foundation.theme.JewelTheme
@@ -59,22 +61,51 @@ import org.jetbrains.jewel.ui.component.Tooltip
 /** Opens the file of a picture that went with a message in the picture tab; null where no tab can open. */
 internal val LocalOpenPicture = androidx.compose.runtime.compositionLocalOf<((path: String) -> Unit)?> { null }
 
-/** A decoded picture as it is drawn, and the size it is shown at. */
-internal class ShownPicture(val bitmap: ImageBitmap, val shown: PictureBox)
+/** A decoded picture as it is drawn, the size it is shown at, and what its file was when it was read. */
+internal class ShownPicture(val bitmap: ImageBitmap, val shown: PictureBox, val stamp: PictureStamp)
 
 /** The decoded pictures of sent messages that are kept: see [PictureStore]. */
 internal val MessagePictureStore: PictureStore<ShownPicture> = PictureStore()
 
+/** Where the pictures of sent messages are read and decoded: two at a time, so that a thread with many large pictures does not fill the memory at once. */
+private val MESSAGE_PICTURE_READS = Dispatchers.IO.limitedParallelism(2)
+
 /**
- * Opens the file [path] in the picture tab of [project]. The file is found off the UI thread. A file that is gone,
- * or that the picture tab does not open, opens nothing. The tab reads the file by its own rules.
+ * The picture of the file [path] as the disk has it now, for the row that has [key]: the kept one while the file is
+ * the file it was read from, else a new read. A file that is gone or changed loses its kept picture. Off the UI thread.
  */
-internal fun openMessagePicture(project: Project, path: String) {
-  CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-    val file = runCatching { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(java.nio.file.Path.of(path)) }.getOrNull() ?: return@launch
-    if (file.isDirectory || !j3.ui.files.isPictureName(file.name)) return@launch
-    withContext(Dispatchers.EDT) { if (!project.isDisposed) FileEditorManager.getInstance(project).openFile(file, true) }
+internal fun currentMessagePicture(key: String, path: String, count: Int, scale: Float): ShownPicture? {
+  val now = messagePictureStamp(path)
+  val kept = MessagePictureStore.get(key)
+  if (kept != null && keptPictureGood(kept.stamp, now)) return kept
+  MessagePictureStore.remove(key)
+  if (now == null) return null
+  return loadMessagePicture(path, count, scale)?.let { ShownPicture(it.image.toComposeImageBitmap(), it.shown, now) }?.also { MessagePictureStore.put(key, it) }
+}
+
+/** Opens the pictures of sent messages in the picture tab of its project. Its work ends with the project. Used on the UI thread. */
+@Service(Service.Level.PROJECT)
+internal class MessagePictureOpener(private val project: Project, private val scope: CoroutineScope) {
+  private var pending: Job? = null
+
+  /**
+   * Opens the file [path] in the picture tab. The file is found off the UI thread. A file that is gone, or that the
+   * picture tab does not open, opens nothing. The tab reads the file by its own rules, through no link. A press
+   * that comes before the last one was done takes its place.
+   */
+  fun open(path: String) {
+    pending?.cancel()
+    pending = scope.launch(Dispatchers.IO) {
+      val file = try { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(java.nio.file.Path.of(path)) } catch (_: java.nio.file.InvalidPathException) { null } ?: return@launch
+      if (file.isDirectory || !j3.ui.files.isPictureName(file.name)) return@launch
+      withContext(Dispatchers.EDT) { if (!project.isDisposed) FileEditorManager.getInstance(project).openFile(file, true) }
+    }
   }
+}
+
+/** Opens the file [path] in the picture tab of [project]: see [MessagePictureOpener]. */
+internal fun openMessagePicture(project: Project, path: String) {
+  if (!project.isDisposed) project.service<MessagePictureOpener>().open(path)
 }
 
 /**
@@ -110,14 +141,14 @@ private fun AttachmentName(name: String) {
 private fun SentPicture(attachment: Attachment, count: Int) {
   val scale = LocalDensity.current.density
   val key = messagePictureKey(attachment.path, count, scale)
-  val picture by produceState(MessagePictureStore.get(key), key) {
-    if (value == null) {
-      value = withContext(Dispatchers.IO) {
-        loadMessagePicture(attachment.path, count, scale)?.let { ShownPicture(it.image.toComposeImageBitmap(), it.shown) }?.also { MessagePictureStore.put(key, it) }
-      }
+  // A row that is used again for another file starts with nothing of the file before.
+  val shown = androidx.compose.runtime.key(key) {
+    // A kept picture is drawn at once. The disk is then asked, off the UI thread, whether the file is still that file.
+    val picture by produceState(MessagePictureStore.get(key), key) {
+      value = withContext(MESSAGE_PICTURE_READS) { currentMessagePicture(key, attachment.path, count, scale) }
     }
+    picture
   }
-  val shown = picture
   if (shown == null) {
     AttachmentName(attachment.name)
     return

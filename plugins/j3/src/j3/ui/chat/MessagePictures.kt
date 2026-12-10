@@ -70,6 +70,11 @@ class PictureStore<V : Any>(max: Int = MESSAGE_PICTURES_KEPT) {
 
   fun get(key: String): V? = synchronized(kept) { kept[key] }
 
+  /** Takes the value of [key] out. */
+  fun remove(key: String) {
+    synchronized(kept) { kept.remove(key) }
+  }
+
   /** Keeps [value] for [key] as the youngest. A value that was there for [key] goes. */
   fun put(key: String, value: V) {
     synchronized(kept) {
@@ -97,8 +102,7 @@ fun messagePictureKey(path: String, count: Int, scale: Float): String = "${if (c
 fun decodeMessagePicture(bytes: ByteArray, count: Int, scale: Float): MessagePicture? = try {
   when (pictureType(bytes)) {
     null -> null
-    // A drawing has no points to leave out: it is drawn at its own size, and made small.
-    PictureType.SVG -> svgPicture(bytes)?.let { drawn -> fitted(drawn, drawn.width, drawn.height, count, scale) }
+    PictureType.SVG -> svgFitted(bytes, count, scale)
     else -> {
       // The size is read from the head first: a picture too large is not decoded at all.
       val size = pictureSize(bytes)
@@ -113,6 +117,32 @@ fun decodeMessagePicture(bytes: ByteArray, count: Int, scale: Float): MessagePic
 catch (_: Exception) {
   // Whatever the read fails with, the name of the file stays: a message never breaks on a picture.
   null
+}
+
+/**
+ * The SVG in [bytes] drawn at the pixels it is shown at, and at no larger size: its shape is the shape it says. A
+ * drawing has no points of its own, so the scale of the screen counts in full. Nothing it refers to is read, as in [svgPicture].
+ */
+private fun svgFitted(bytes: ByteArray, count: Int, scale: Float): MessagePicture? {
+  val context = com.github.weisj.jsvg.parser.LoaderContext.builder().externalResourcePolicy(com.github.weisj.jsvg.parser.resources.ResourcePolicy.DENY_ALL).build()
+  val document = com.github.weisj.jsvg.parser.SVGLoader().load(bytes.inputStream(), null, context) ?: return null
+  val size = document.size()
+  // 300 by 150 when it says no size, as [svgPicture] has it.
+  val width = size.width.takeIf { it.isFinite() && it > 0f } ?: 300f
+  val height = size.height.takeIf { it.isFinite() && it > 0f } ?: 150f
+  val shown = messagePictureSize(Math.ceil(width.toDouble()).toInt().coerceAtLeast(1), Math.ceil(height.toDouble()).toInt().coerceAtLeast(1), count) ?: return null
+  val pixels = messagePicturePixels(shown, scale, Int.MAX_VALUE, Int.MAX_VALUE)
+  val image = java.awt.image.BufferedImage(pixels.width, pixels.height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+  val graphics = image.createGraphics()
+  try {
+    graphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+    graphics.scale(pixels.width / width.toDouble(), pixels.height / height.toDouble())
+    document.render(null as java.awt.Component?, graphics, null)
+  }
+  finally {
+    graphics.dispose()
+  }
+  return MessagePicture(image, shown)
 }
 
 /** [read], the picture of [width] by [height] or a part of its points, at the pixels it is drawn at. */
@@ -166,3 +196,26 @@ fun loadMessagePicture(
   val bytes = j3.ui.files.readPictureFile(file, maxBytes, roots) ?: return null
   return decodeMessagePicture(bytes, count, scale)
 }
+
+/** What a file was when its picture was read: its size in [bytes] and the time it was last [changed]. */
+data class PictureStamp(val bytes: Long, val changed: Long)
+
+/** The stamp of the file [path] as the disk has it now; null for a file that is gone, a link, a folder, or no path. Off the UI thread. */
+fun messagePictureStamp(path: String): PictureStamp? = try {
+  if (path.isEmpty()) null
+  else {
+    // The file itself is looked at, not what a link leads to.
+    val facts = java.nio.file.Files.readAttributes(java.nio.file.Path.of(path), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    if (facts.isRegularFile) PictureStamp(facts.size(), facts.lastModifiedTime().toMillis()) else null
+  }
+}
+catch (_: java.io.IOException) {
+  null
+}
+catch (_: RuntimeException) {
+  // No path, or a look that is not allowed: j3 does not know the file, and shows its name.
+  null
+}
+
+/** Whether the picture that was read at [kept] is still the picture of a file that is [now]. */
+fun keptPictureGood(kept: PictureStamp?, now: PictureStamp?): Boolean = kept != null && kept == now

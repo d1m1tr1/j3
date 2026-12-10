@@ -104,4 +104,46 @@ class MessagePictureReadTest {
     assertEquals(false, messagePictureKey("/t/a.png", 1, 2f) == messagePictureKey("/t/a.png", 1, 1f))
     assertEquals(false, messagePictureKey("/t/a.png", 1, 2f) == messagePictureKey("/t/b.png", 1, 2f))
   }
+
+  @Test
+  fun `a wide SVG keeps its shape, and a small SVG is drawn sharp at the scale of the screen`() {
+    fun svg(width: Int, height: Int) = """<svg xmlns="http://www.w3.org/2000/svg" width="$width" height="$height"><rect width="$width" height="$height" fill="#2060C0"/></svg>""".toByteArray()
+    // 10000 by 1000 is over the largest side an SVG is drawn at. It is drawn at the shown size, not cut to a square.
+    val wide = decodeMessagePicture(svg(10_000, 1_000), count = 1, scale = 2f)
+    assertEquals(PictureBox(240, 24), wide?.shown)
+    assertEquals(PictureBox(480, 48), box(wide))
+    val small = decodeMessagePicture(svg(100, 40), count = 1, scale = 2f)
+    assertEquals(PictureBox(100, 40), small?.shown)
+    assertEquals(PictureBox(200, 80), box(small))
+    assertEquals(0x2060C0, small!!.image.getRGB(100, 40) and 0xFFFFFF)
+  }
+
+  @Test
+  fun `the stamp of a file changes when the file changes, and a file that is gone or a link has none`() {
+    val file = dir.resolve("shot.png").also { Files.write(it, picture(40, 40)) }
+    val first = messagePictureStamp(file.toString())
+    assertNotNull(first)
+    assertEquals(first, messagePictureStamp(file.toString()))
+    Files.write(file, picture(80, 40))
+    Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000))
+    assertEquals(false, first == messagePictureStamp(file.toString()))
+    assertNull(messagePictureStamp(dir.resolve("gone.png").toString()))
+    assertNull(messagePictureStamp(dir.toString()))
+    assertNull(messagePictureStamp(""))
+    assertNull(messagePictureStamp("\u0000"))
+    val link = dir.resolve("link.png")
+    Files.createSymbolicLink(link, file)
+    assertNull(messagePictureStamp(link.toString()))
+  }
+
+  @Test
+  fun `a kept picture is good while the stamp of its file is the one it was read with`() {
+    val stamp = PictureStamp(100, 5)
+    assertEquals(true, keptPictureGood(stamp, PictureStamp(100, 5)))
+    assertEquals(false, keptPictureGood(stamp, PictureStamp(100, 6)))
+    assertEquals(false, keptPictureGood(stamp, PictureStamp(101, 5)))
+    // The file is gone, or cannot be looked at: the kept picture is not shown for it.
+    assertEquals(false, keptPictureGood(stamp, null))
+    assertEquals(false, keptPictureGood(null, stamp))
+  }
 }
