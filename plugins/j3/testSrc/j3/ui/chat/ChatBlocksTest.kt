@@ -460,6 +460,27 @@ class ChatBlocksTest {
     assertEquals(listOf("t1-u", "t1-m1", "bg-end-t1-tool-1", "t1-m2"), bare.map { (it as ChatBlock.Single).item.key })
   }
 
+  private fun agent(id: String, state: String = "running") = background(id, state).copy(command = "Wait and say ok", kind = "subagent", callId = "toolu_$id")
+  private fun agentEnded(id: String) = TranscriptItem.CommandEnded("bg-end-t1-tool-$id", "Wait and say ok", "finished", null, 2_100, kind = "subagent")
+
+  @Test
+  fun `the notice of the end of a subagent stands where a notice of a command stands, and its item makes no block`() {
+    // After the answer `started` of a turn that ended.
+    val after = chatBlocks(listOf(user(1), tool("1"), agent("1"), message("t1-m1"), agentEnded("1")), turnRunning = false)
+    assertEquals(listOf("UserMessage", "Activity(1)", "AgentMessage", "CommandEnded"), kinds(after))
+    assertEquals("bg-end-t1-tool-1", (after.last() as ChatBlock.Single).item.key)
+    // Between two steps of a running turn: the work is not split, and the notice stands after it.
+    val between = chatBlocks(listOf(user(1), tool("1"), agent("1"), agentEnded("1"), tool("2")), turnRunning = true)
+    assertEquals(listOf("UserMessage", "Activity(2)", "CommandEnded"), kinds(between))
+    assertTrue(activities(between).single().running)
+    // The item of a subagent makes no block, as the item of a command.
+    val plain = listOf(user(1), tool("1"), tool("2"), message("t1-m1"))
+    val with = listOf(user(1), tool("1"), agent("1"), tool("2"), message("t1-m1"))
+    assertEquals(chatBlocks(plain, turnRunning = false), chatBlocks(with, turnRunning = false))
+    assertEquals(chatBlocks(plain, turnRunning = true), chatBlocks(with, turnRunning = true))
+    assertEquals(listOf("UserMessage"), kinds(chatBlocks(listOf(user(1), agent("1")), turnRunning = false)))
+  }
+
   @Test
   fun `the rows of the background commands are all those of the transcript, and only a followed running one is shown as running`() {
     val items = listOf(user(1), tool("1"), background("1"), background("2"), background("3", state = "finished"), background("4", state = "paused"))
