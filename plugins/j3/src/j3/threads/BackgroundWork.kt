@@ -101,6 +101,19 @@ fun shownCommand(command: String?, title: String): String {
 }
 
 /**
+ * [text] as plain text of one line: each character that breaks a line, controls a terminal, or changes the direction
+ * of the text is a space. The text is of the agent. Without this, a direction mark in it turns the words of j3
+ * that stand after it on the line.
+ */
+fun plainLine(text: String): String = buildString(text.length) {
+  for (c in text) {
+    val control = c < ' ' || c in '\u007F'..'\u009F' || c == '\u2028' || c == '\u2029'
+    val direction = c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' || c == '\u200E' || c == '\u200F' || c == '\u061C'
+    append(if (control || direction) ' ' else c)
+  }
+}
+
+/**
  * Collects what the updates of a turn say about each tool call. The ask and the start text can come in different
  * updates. Not thread-safe: the caller holds one lock for all calls.
  */

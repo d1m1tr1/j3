@@ -62,6 +62,19 @@ class BackgroundNoticeTest {
   }
 
   @Test
+  fun `Codex on 968d7598a3ed - a character that changes the direction of the text, or controls a terminal, is a space`() {
+    // U+202E turns the text after it. With it in the description, the state and the time would read backwards.
+    val turned = commandEndedWords(agentEnded("ok\u202Edehsinif", "failed", null, 41))
+    assertEquals("Subagent ok dehsinif failed · 41s", turned.text)
+    for (c in listOf('\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069', '\u200E', '\u200F', '\u061C', '\u0080', '\u009B', '\u009F')) {
+      assertEquals("a b", commandEndedWords(agentEnded("a${c}b", "finished")).command, "U+%04X".format(c.code))
+      assertEquals("a b", commandEndedWords(ended("a${c}b", "finished")).command, "U+%04X".format(c.code))
+    }
+    // Letters of each script stay.
+    assertEquals("Prüfe die Übersetzung שלום", commandEndedWords(agentEnded("Prüfe die Übersetzung שלום", "finished")).command)
+  }
+
+  @Test
   fun `a time and an exit code that are not known are left out`() {
     assertEquals("Command x ended with its session", commandEndedWords(ended("x", "gone")).text)
     assertEquals("Command x finished · 5s", commandEndedWords(ended("x", "finished", null, 5)).text)

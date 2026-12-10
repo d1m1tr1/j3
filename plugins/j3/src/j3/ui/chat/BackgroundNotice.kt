@@ -40,8 +40,8 @@ val NoticeWords.text: String get() = before + command + after
  * when the item has one.
  */
 fun commandEndedWords(item: TranscriptItem.CommandEnded): NoticeWords {
-  // A character that breaks a line or controls a terminal is a space: the notice is one line of plain text.
-  val line = shownCommand(item.command, "").map { if (it < ' ' || it == '\u007F' || it == '\u0085' || it == '\u2028' || it == '\u2029') ' ' else it }.joinToString("").trim()
+  // The notice is one line of plain text, and the words of j3 after the command read in their own direction.
+  val line = j3.threads.plainLine(shownCommand(item.command, "")).trim()
   val command = if (line.length > NOTICE_COMMAND_MAX) line.take(NOTICE_COMMAND_MAX - 1) + "…" else line
   val state = backgroundState(item.state)
   val subagent = backgroundKind(item.kind) == BackgroundKind.SUBAGENT
