@@ -47,6 +47,14 @@ class ArtifactFactsTest {
     artifactFacts("t1", "Fix paste", items, scripts, notes, notesTurn, removed, nowMs = 0)
 
   @Test
+  fun `a check whose text is the receipt of a background subagent has no result, and counts no findings`() {
+    val receipt = j3.threads.TRIAL_RECEIPT + "\n\n## Findings\n\n1. one\n2. two\n3. three\n"
+    val launched = listOf(user(1), check("t1-a", receipt), check("t1-b", "## Findings\n\n1. one\n"))
+    val facts = artifactFacts("t1", "Fix paste", launched, scripts, null, null, { false }, nowMs = 0)
+    assertEquals(listOf(CheckFacts("Codex", 1, 1)), facts.checks)
+  }
+
+  @Test
   fun `what a conversation holds becomes the facts of its thread`() {
     assertEquals(
       ArtifactFacts(

@@ -57,7 +57,9 @@ fun artifactFacts(
     if (item !is TranscriptItem.ToolCall || item.toolName !in SUBAGENT_TOOLS) return@mapNotNull null
     val check = item.subject?.takeIf { it.isNotBlank() }?.let { checkOf(SubagentInfo(item.key, "", it.trim())) } ?: return@mapNotNull null
     // Only a check that ended and gave its answer back: one that failed, was refused or was cut off checked nothing.
-    val result = item.output?.takeIf { callEnd(item, answered[item.key]) == CallEnd.DONE && item.answered == true && it.isNotBlank() } ?: return@mapNotNull null
+    // The receipt of a subagent that runs in the background is a note for the agent: the check gave no answer yet.
+    val result = item.output?.takeIf { callEnd(item, answered[item.key]) == CallEnd.DONE && item.answered == true && it.isNotBlank() && !j3.threads.isLaunchReceipt(it) }
+                 ?: return@mapNotNull null
     CheckFacts(check.agent, findingsCount(result), turnAt[item.key] ?: 0)
   }
   return ArtifactFacts(

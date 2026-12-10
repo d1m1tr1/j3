@@ -473,7 +473,8 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
     }
     val end = callEnd(item, answered[item.key])
     val took = if (item.startedAt != null && item.endedAt != null && item.endedAt >= item.startedAt) shortElapsed((item.endedAt - item.startedAt) / 1000) else null
-    val result = item.output?.takeIf { end == CallEnd.DONE && item.answered == true && it.isNotBlank() }
+    // The receipt of a subagent that runs in the background is a note for the agent: it is no result.
+    val result = item.output?.takeIf { end == CallEnd.DONE && item.answered == true && it.isNotBlank() && !j3.threads.isLaunchReceipt(it) }
     val (state, tone, order) = when {
       item.key in waiting && live -> Triple("needs you", Tone.ASK, 0)
       end == CallEnd.OPEN && live && turn == turns ->

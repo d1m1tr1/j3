@@ -360,6 +360,31 @@ fun backgroundRows(items: List<TranscriptItem>): List<BackgroundRow> = items.fil
 fun backgroundRunning(rows: List<BackgroundRow>, followed: Set<String>): List<BackgroundRow> =
   rows.filter { it.state == j3.threads.BackgroundState.RUNNING && it.taskId in followed }
 
+/**
+ * The subagent rows of [rows] by the key of the tool call that started each, for the cards of the work log. A row
+ * that is running and that the live session does not follow ([followed]) is given as gone: nothing can tell its end.
+ */
+fun subagentsBehind(rows: List<BackgroundRow>, followed: Set<String>): Map<String, BackgroundRow> =
+  rows.filter { it.kind == j3.threads.BackgroundKind.SUBAGENT }.associate { row ->
+    row.toolKey to if (row.state == j3.threads.BackgroundState.RUNNING && row.taskId !in followed) row.copy(state = j3.threads.BackgroundState.GONE) else row
+  }
+
+/**
+ * What the card of a subagent says of the background work [row] that its call started: `running in the background`,
+ * then `finished · 35m`, `failed · 2m`, `stopped · 1h 5m` or `ended with its session`. The time is how long the
+ * subagent ran. It is left out when the end time is not known.
+ */
+fun backgroundCardState(row: BackgroundRow): String {
+  val took = row.endedAt?.let { j3.ui.shortElapsed(((it - row.startedAt) / 1000).coerceAtLeast(0)) }
+  return when (row.state) {
+    j3.threads.BackgroundState.RUNNING -> "running in the background"
+    j3.threads.BackgroundState.FINISHED -> listOfNotNull("finished", took).joinToString(" · ")
+    j3.threads.BackgroundState.FAILED -> listOfNotNull("failed", took).joinToString(" · ")
+    j3.threads.BackgroundState.STOPPED -> listOfNotNull("stopped", took).joinToString(" · ")
+    j3.threads.BackgroundState.GONE -> "ended with its session"
+  }
+}
+
 /** The steps of a plan as the card of a step list draws them: numbered, the first line of each. */
 fun planStepsMarkdown(steps: List<j3.agents.PlanEntry>): String =
   steps.mapIndexed { index, step -> "${index + 1}. ${step.text.trim().lineSequence().firstOrNull().orEmpty().ifEmpty { "(nothing)" }}" }.joinToString("\n")

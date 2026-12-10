@@ -141,14 +141,20 @@ private const val FAILURE_SCANNED = 4_000
 /**
  * The card of the subagent that [tool] launched, of the [kind] the agent gave it, which ended as [end]. While it
  * runs, the text of the call is what it was asked: only a call that ended well has a result.
+ *
+ * [behind] is the background work that the call started, null when it started none. The card then says what that
+ * work does ([backgroundCardState]): the call itself ended when the subagent started. The receipt of the start is
+ * a note for the agent. It is never the result and never the reason of a failure, for a new call and for a call
+ * on the disk.
  */
-private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd, now: Long): AgentCard? {
+private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd, now: Long, behind: BackgroundRow? = null): AgentCard? {
   val title = j3.threads.subagentTitle(kind) ?: return null
   val ref = j3.threads.pluginOf(kind.trim())
   val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) j3.ui.shortElapsed((tool.endedAt - tool.startedAt) / 1000) else null
   // Only what the call gave back: before that its text is what the subagent was asked.
-  val result = tool.output?.takeIf { end == StepEnd.DONE && tool.answered != false && hasText(it) }
-  val state = when (end) {
+  val receipt = j3.threads.isLaunchReceipt(tool.output)
+  val result = tool.output?.takeIf { end == StepEnd.DONE && tool.answered != false && !receipt && hasText(it) }
+  val state = if (behind != null) backgroundCardState(behind) else when (end) {
     StepEnd.RUNNING -> listOfNotNull("running", tool.startedAt?.let { j3.ui.shortElapsed(((now - it) / 1000).coerceAtLeast(0)) }).joinToString(" ")
     StepEnd.DONE -> listOfNotNull(
       // Counted only in a text known to be the answer: one saved before that was known may be what was asked.
@@ -159,7 +165,7 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd,
     StepEnd.INTERRUPTED -> "interrupted"
   }
   val failure = if (end != StepEnd.FAILED) null
-                else tool.output?.takeIf { tool.answered != false }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
+                else tool.output?.takeIf { tool.answered != false && !receipt }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
   return AgentCard(title, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, state, failure, result)
 }
 
@@ -251,6 +257,8 @@ fun workLog(
   counts: (FileDiff) -> Pair<Int, Int>? = ::lineCounts,
   /** The commands the project declares: a step that ran one with a kind has a card of its result. */
   declared: List<j3.actions.ProjectScript> = emptyList(),
+  /** The background subagents of the thread, by the key of the call that started each ([subagentsBehind]). */
+  behind: Map<String, BackgroundRow> = emptyMap(),
 ): Pair<WorkHead, List<WorkRow>> {
   val tools = LinkedHashMap<String, TranscriptItem.ToolCall>()
   val answered = HashMap<String, TranscriptItem.Permission>()
@@ -403,7 +411,7 @@ fun workLog(
             val shown = if (failed > 0 && line.note == null && line.end != StepEnd.FAILED && line.end != StepEnd.REJECTED) line.copy(note = "$failed failed") else line
             // The kind is what the agent's own tool for subagents was given.
             val agentKind = item.subject?.takeIf { item.toolName in AGENT_TOOLS && it.isNotBlank() }
-            out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) }, card = agentKind?.let { agentCard(item, it, shown.end, now) })
+            out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) }, card = agentKind?.let { agentCard(item, it, shown.end, now, behind[item.key]) })
           }
           else out += WorkRow.Step(line)
         }

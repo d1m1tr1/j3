@@ -178,11 +178,13 @@ internal fun WorkLogView(
   declared: List<j3.actions.ProjectScript> = emptyList(),
   /** The end time at the right of the head: see [turnEndTime]. */
   endTime: String? = null,
+  /** The background subagents of the thread, by the key of the call that started each: see [subagentsBehind]. */
+  behind: Map<String, BackgroundRow> = emptyMap(),
   item: @Composable (TranscriptItem) -> Unit,
 ) {
   val counts = remember { LineCounts() }
-  val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir, declared) {
-    workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of, declared)
+  val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir, declared, behind) {
+    workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of, declared, behind)
   }
   val dim = JewelTheme.globalColors.text.info
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)

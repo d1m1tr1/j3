@@ -395,7 +395,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                   val open = toggled[block.key] ?: block.running
                   WorkLogView(block, open, { toggled[block.key] = !open }, if (block.running) elapsed else null, state.workDir, toggled, onOpenDiff, tab.openFile, state.quick.scripts,
                               turnEndTime(block, block === state.blocks.lastOrNull { it is ChatBlock.Activity }, state.turn, state.finishedAt,
-                                          state.items.filterIsInstance<TranscriptItem.Cut>().map { it.at }, java.time.ZoneId.systemDefault())) {
+                                          state.items.filterIsInstance<TranscriptItem.Cut>().map { it.at }, java.time.ZoneId.systemDefault()),
+                              behind = subagentsBehind(state.background, state.followed)) {
                     ItemView(it, model, onOpenDiff)
                   }
                 }

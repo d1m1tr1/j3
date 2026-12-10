@@ -295,6 +295,23 @@ class DetailsStateTest {
   }
 
   @Test
+  fun `the receipt of a background check is not its result, and no finding is counted in it`() {
+    // The receipt with a list in it: a count of that list would be a count of findings that are none.
+    val receipt = j3.threads.TRIAL_RECEIPT + "\n\n## Findings\n\n1. one\n2. two\n"
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "check it"),
+      call("t1-a", "codex:codex-rescue", ToolStatus.DONE, 0, 60_000, receipt, true),
+      call("t1-b", "codex:codex-rescue", ToolStatus.DONE, 0, 60_000, "## Findings\n\n1. one\n", true),
+    )
+    val rows = agentRows(items, nowMs = 500_000, live = true).associateBy { it.key }
+    assertEquals(null, rows.getValue("t1-a").copy)
+    assertEquals("done 1m", rows.getValue("t1-a").state)
+    // A check that answered is as before.
+    assertEquals("1 finding", rows.getValue("t1-b").state)
+    assertEquals("## Findings\n\n1. one\n", rows.getValue("t1-b").copy)
+  }
+
+  @Test
   fun `a subagent that waits for the user says so, and odd names are shown clipped`() {
     val items = listOf(
       TranscriptItem.UserMessage("t1-u", "go"),

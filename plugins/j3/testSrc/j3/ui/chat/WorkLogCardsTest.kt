@@ -21,9 +21,68 @@ class WorkLogCardsTest {
   private fun step(id: String, parent: String, status: ToolStatus = ToolStatus.DONE) =
     TranscriptItem.ToolCall("t1-tool-$id", "make test", "execute", status, startedAt = 1_000, endedAt = 1_300, parent = "t1-tool-$parent", toolName = "Bash")
 
-  private fun rows(vararg items: TranscriptItem, running: Boolean = false, now: Long = 121_000) = workLog(items.toList(), "/w", "/h", now, running).second
+  private fun rows(vararg items: TranscriptItem, running: Boolean = false, now: Long = 121_000, behind: Map<String, BackgroundRow> = emptyMap()) =
+    workLog(items.toList(), "/w", "/h", now, running, behind = behind).second
 
-  private fun card(vararg items: TranscriptItem, running: Boolean = false) = (rows(*items, running = running).single() as WorkRow.Agent).card
+  private fun card(vararg items: TranscriptItem, running: Boolean = false, behind: Map<String, BackgroundRow> = emptyMap()) =
+    (rows(*items, running = running, behind = behind).single() as WorkRow.Agent).card
+
+  private val receipt = j3.threads.TRIAL_RECEIPT
+
+  /** The background subagent that the call `t1-tool-a` started, in [state]. It ran for [seconds], when it has an end time. */
+  private fun behind(state: j3.threads.BackgroundState, seconds: Long? = null) = BackgroundRow(
+    "a2c56e17aeb4150b0", "Wait and say ok", 5_000, state, null, seconds?.let { 5_000 + it * 1000 }, "/p/s/tasks/a2c56e17aeb4150b0.output", "s",
+    j3.threads.BackgroundKind.SUBAGENT, "t1-tool-a",
+  )
+
+  @Test
+  fun `the receipt of a background subagent is never the result of its card`() {
+    // A call on the disk from before this part has the receipt as its answer. A new call does not. An old call does not say.
+    for (answered in listOf<Boolean?>(true, false, null)) {
+      val call = agent("a", "general-purpose", output = receipt).copy(answered = answered)
+      assertNull(card(call)!!.result, "answered = $answered")
+      assertNull(card(call, behind = mapOf("t1-tool-a" to behind(j3.threads.BackgroundState.RUNNING)))!!.result, "answered = $answered")
+      // With no background row, the state is the state of today, and no finding is counted in the receipt.
+      assertEquals("4m", card(call)!!.state, "answered = $answered")
+    }
+    assertNull(card(agent("a", "general-purpose", output = "```\n$receipt\n```"))!!.result)
+    // A call that failed with the receipt as its text does not show the receipt as the reason.
+    val failed = card(agent("a", "general-purpose", ToolStatus.FAILED, output = receipt))!!
+    assertEquals("It did not say why.", failed.failure)
+    // A subagent that answered is as before.
+    val answered = card(agent("a", "general-purpose", output = "No findings."))!!
+    assertEquals("4m" to "No findings.", answered.state to answered.result)
+  }
+
+  @Test
+  fun `the card of a background subagent says that it runs in the background, and then how it ended`() {
+    val call = agent("a", "general-purpose", output = receipt, answered = false)
+    fun state(row: BackgroundRow) = card(call, behind = mapOf("t1-tool-a" to row))!!.state
+    assertEquals("running in the background", state(behind(j3.threads.BackgroundState.RUNNING)))
+    assertEquals("finished · 35m", state(behind(j3.threads.BackgroundState.FINISHED, 2_100)))
+    assertEquals("failed · 35m", state(behind(j3.threads.BackgroundState.FAILED, 2_100)))
+    assertEquals("stopped · 35m", state(behind(j3.threads.BackgroundState.STOPPED, 2_100)))
+    assertEquals("ended with its session", state(behind(j3.threads.BackgroundState.GONE)))
+    assertEquals("ended with its session", state(behind(j3.threads.BackgroundState.GONE, 180)))
+    // An end with no time has no time.
+    assertEquals("finished", state(behind(j3.threads.BackgroundState.FINISHED)))
+    // The row of another call changes nothing.
+    assertEquals("4m", card(call, behind = mapOf("t1-tool-b" to behind(j3.threads.BackgroundState.RUNNING)))!!.state)
+  }
+
+  @Test
+  fun `the subagent rows behind the cards are by the key of their call, and a running one that is not followed reads as gone`() {
+    val running = behind(j3.threads.BackgroundState.RUNNING)
+    val command = BackgroundRow("b1", "npm test", 1, j3.threads.BackgroundState.RUNNING, null, null, "/p", "s", j3.threads.BackgroundKind.COMMAND, "t1-tool-c")
+    assertEquals(mapOf("t1-tool-a" to running), subagentsBehind(listOf(command, running), setOf("b1", "a2c56e17aeb4150b0")))
+    assertEquals(mapOf("t1-tool-a" to running.copy(state = j3.threads.BackgroundState.GONE)), subagentsBehind(listOf(command, running), setOf("b1")))
+    val finished = behind(j3.threads.BackgroundState.FINISHED, 60)
+    assertEquals(mapOf("t1-tool-a" to finished), subagentsBehind(listOf(finished), emptySet()))
+    assertEquals(emptyMap<String, BackgroundRow>(), subagentsBehind(listOf(command), setOf("b1")))
+    assertEquals("running in the background", backgroundCardState(running))
+    assertEquals("stopped · 1h 5m", backgroundCardState(behind(j3.threads.BackgroundState.STOPPED, 3_900)))
+  }
+
 
   private val findings = "Read the commit.\n\n## Findings\n\n1. First\n2. Second\n3. Third\n"
 
