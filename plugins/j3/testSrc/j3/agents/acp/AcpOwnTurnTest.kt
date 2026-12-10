@@ -819,6 +819,31 @@ class AcpOwnTurnTest {
   }
 
   @Test
+  fun `final review - an own turn says whether a prompt started after it opened`() = connected { c ->
+    c.notified(chunk("early"))
+    val early = taken(c)
+    assertFalse(early.beforePrompt)
+    // The turn ends by itself. No prompt took it over.
+    early.end("record")
+    assertFalse(early.beforePrompt)
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val prompt = launch { c.prompt("count").collect { gate.await() } }
+    withTimeout(10_000) { while (!c.promptResulted) delay(5) }
+    assertTrue(early.beforePrompt)
+    assertEquals("record", early.endedBy)
+    // A turn that opens after the result of the prompt stands after it.
+    c.notified(chunk("late"))
+    gate.complete(Unit)
+    prompt.join()
+    val late = taken(c)
+    assertFalse(late.beforePrompt)
+    // The next prompt starts after both.
+    c.prompt("count").toList()
+    assertTrue(late.beforePrompt)
+    assertTrue(early.beforePrompt)
+  }
+
+  @Test
   fun `the end of a tool call counts also when the turn drops its event`() = connected { c ->
     c.notified(SessionUpdate.ToolCall(ToolCallId("x1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
     for (i in 0 until OWN_KEPT_MAX) c.notified(chunk("a"))

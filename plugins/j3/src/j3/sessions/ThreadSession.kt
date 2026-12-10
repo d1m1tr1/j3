@@ -1274,8 +1274,10 @@ class ThreadSession(
         }
         while (true) waiting += connection.takeOwnTurn() ?: break
         // The last turn that came before the prompt on the wire: the prompt ended it, or it ended before the prompt.
-        // Each turn before it is older, so it came before the prompt also.
-        val last = waiting.indexOfLast { own -> own.endedBy.let { it == "prompt" || (it != null && own.startedAt < promptAt) } }
+        // Each turn before it is older, so it came before the prompt also. The connection knows the border: a turn
+        // that opened and ended after [promptAt] can still stand before the prompt. The time is for a connection
+        // that does not tell.
+        val last = waiting.indexOfLast { own -> own.endedBy.let { it == "prompt" || (it != null && (own.beforePrompt || own.startedAt < promptAt)) } }
         try {
           // Not cut short: each of these turns has ended, so the read is short. A cut in the middle would leave
           // the rest to another reader, which has no knowledge of the rows and the calls of this one.

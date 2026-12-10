@@ -271,6 +271,12 @@ interface OwnTurn {
    */
   val endedBy: String?
 
+  /**
+   * Whether a prompt of the connection started after this turn opened. Such a turn stands before that prompt on
+   * the wire, and it has its end. False for a connection that does not know.
+   */
+  val beforePrompt: Boolean get() = false
+
   /** Ends this turn only, with [reason] as [endedBy]. It does nothing for a turn that ended. */
   fun end(reason: String = "record")
 }

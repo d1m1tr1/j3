@@ -66,6 +66,9 @@ internal class WakingAgent(
       private set
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
 
+    /** Set when a prompt starts after this turn opened, as the real connection does. */
+    @Volatile override var beforePrompt = false
+
     fun send(vararg events: AgentEvent) {
       for (event in events) {
         asks(event, this)
@@ -184,7 +187,10 @@ internal class WakingAgent(
     promptEntered.complete(Unit)
     promptGate?.await()
     // The prompt starts: each own turn that is open ends, as the connection ends it.
-    synchronized(lock) { prompting = true }
+    synchronized(lock) {
+      prompting = true
+      for (own in woken) own.beforePrompt = true
+    }
     for (own in woken) if (own.endedBy == null) {
       own.end("prompt")
       adopted += own
@@ -1084,6 +1090,39 @@ class ThreadSessionOwnTurnTest {
       assertEquals("allow", answered.chosenId)
       assertEquals(TurnOutcome.DONE, f.thread().outcome)
       // No worker runs the own turn a second time.
+      delay(100)
+      assertEquals(6, f.items().size)
+      assertFalse(f.session.busy)
+    }
+  }
+
+  @Test
+  fun `final review - an own turn that opened and ended just before the prompt started is written before the answer`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      val turn = launch { f.session.send("second") }
+      // The session called the prompt, and the prompt has not started at the agent.
+      withTimeout(10_000) { agent.promptEntered.await() }
+      // An own turn opens after that call, and ends by itself before the prompt starts. No prompt took it over.
+      val own = agent.wake(startedAt = System.currentTimeMillis() + 60_000)
+      own.send(*wakeEvents().toTypedArray())
+      own.finish()
+      // The session looks for own turns while the prompt is quiet. It leaves this one: no prompt started after it.
+      delay(300)
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u"), f.keys())
+      agent.promptGate = null
+      gate.complete(Unit)
+      turn.join()
+      f.awaitIdle()
+      assertEquals("mark", own.endedBy)
+      // The rows of the own turn are rows of turn 2, before the answer to the message: the order of the wire.
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-tool-wake-1", "t2-m1", "t2-m2"), f.keys())
+      assertEquals(listOf("started", "ended", "started"), f.answers())
       delay(100)
       assertEquals(6, f.items().size)
       assertFalse(f.session.busy)

@@ -379,6 +379,14 @@ class AcpAgentConnection(
    */
   private val heldTurns = ArrayDeque<Own>()
 
+  /**
+   * The number of prompts that started: one more each time a prompt puts its sink in. An own turn keeps the number
+   * of the moment at which it opened. So the connection knows which turns stand before a prompt on the wire.
+   * Written with [turnLock] held.
+   */
+  @Volatile
+  private var promptsStarted = 0
+
   /** The id of the request of the open prompt on the wire. Null before it is sent. */
   private var promptRequest: com.agentclientprotocol.rpc.RequestId? = null
 
@@ -468,6 +476,11 @@ class AcpAgentConnection(
   /** A turn that the agent started by itself. [turnLock] guards each member that changes. */
   private inner class Own : j3.agents.OwnTurn {
     override val startedAt: Long = System.currentTimeMillis()
+
+    /** The value of [promptsStarted] when this turn opened. A turn is made with [turnLock] held. */
+    private val promptsBefore = promptsStarted
+
+    override val beforePrompt: Boolean get() = promptsStarted > promptsBefore
 
     /** Unlimited, so that an event goes in with no wait and the order of the wire is kept. */
     val channel = kotlinx.coroutines.channels.Channel<AgentEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
@@ -991,6 +1004,8 @@ class AcpAgentConnection(
       adoptedTo = this
       run.adopted = adopted
       run.sink = this
+      // Each own turn that opened up to here stands before this prompt.
+      promptsStarted++
       promptOpen = true
       promptRequest = null
       promptOnWire = PromptOnWire.NOT_SENT
