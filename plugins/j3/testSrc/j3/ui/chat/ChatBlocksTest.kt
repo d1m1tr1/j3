@@ -517,6 +517,15 @@ class ChatBlocksTest {
   }
 
   @Test
+  fun `Codex on fa7c915a3d1a - a request that comes before its call in an own turn starts the work of that turn`() {
+    val ask = TranscriptItem.Permission("perm-r1", "t1-o1-tool-b", "Run?", listOf(PermissionChoice("allow", "Allow", true)), null, false)
+    val blocks = chatBlocks(listOf(user(1), tool("1"), message("t1-m1"), ask, ownTool(1, "b")), turnRunning = true)
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "Activity(perm-r1,t1-o1-tool-b)"), shape(blocks))
+    assertEquals(listOf(false, true), activities(blocks).map { it.running })
+    assertEquals(listOf(1 to false, 1 to true), turns(blocks))
+  }
+
+  @Test
   fun `the notice of an end that is written after the work of an own turn stands after that work`() {
     val items = listOf(user(1), tool("1"), message("t1-m1"), ownTool(1, "w"), ended("1"), message("t1-o1-m1"))
     assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "Activity(t1-o1-tool-w)", "bg-end-t1-tool-1", "t1-o1-m1"), shape(chatBlocks(items, turnRunning = false)))

@@ -244,8 +244,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
       aside += item
       continue
     }
-    // A turn that the agent started by itself begins: the work before it is closed, and the answer before it
-    // stands on its own. A request and the notice of an end have no key of a turn, and change nothing here.
+    // A turn that the agent started by itself begins. The work before it is closed, and the answer before it
+    // stands on its own. The notice of an end has no key of a turn, and changes nothing here.
     partOf(item)?.let {
       if (it != part) closeRun()
       part = it
@@ -308,10 +308,14 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
 private val TURN_ROW = Regex("^t\\d+-")
 
 /**
- * The part of its turn that [item] belongs to: 0 for a row of the turn of a prompt, else the number of the own turn
- * ([j3.threads.ownPart]). Null for an item whose key is not the key of a row of a turn.
+ * The part of its turn that [item] belongs to. It is 0 for a row of the turn of a prompt. Else it is the number of
+ * the own turn ([j3.threads.ownPart]). A request has the part of its tool call. Null for an item with no key of a
+ * row of a turn.
  */
-private fun partOf(item: TranscriptItem): Int? = if (TURN_ROW.containsMatchIn(item.key)) j3.threads.ownPart(item.key) ?: 0 else null
+private fun partOf(item: TranscriptItem): Int? {
+  val key = if (item is TranscriptItem.Permission) item.toolCallKey else item.key
+  return if (TURN_ROW.containsMatchIn(key)) j3.threads.ownPart(key) ?: 0 else null
+}
 
 /**
  * Whether [item] was written into this thread by what another thread did, at whatever moment that was: the offer of
