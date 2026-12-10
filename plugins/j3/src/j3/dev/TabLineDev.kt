@@ -59,7 +59,9 @@ internal suspend fun tabLine(project: Project, rgb: Int, relabel: (Boolean) -> U
   val paints = java.util.concurrent.CopyOnWriteArrayList<String>()
   val manager = ToolWindowManager.getInstance(project)
   val frame = WindowManager.getInstance().getFrame(project) ?: return listOf("no window")
-  val splitters = FileEditorManagerEx.getInstanceEx(project).splitters
+  val artifacts = manager.getToolWindow("Artifacts") ?: return listOf("no Artifacts window")
+  val splitters = withContext(Dispatchers.EDT) { FileEditorManagerEx.getInstanceEx(project).splitters }
+  val size = frame.size
   withContext(Dispatchers.EDT) {
     frame.toFront()
     service.watch = { drawn, clip ->
@@ -110,7 +112,6 @@ internal suspend fun tabLine(project: Project, rgb: Int, relabel: (Boolean) -> U
     withContext(Dispatchers.EDT) { action() }
     look(step)
   }
-  val artifacts = manager.getToolWindow("Artifacts") ?: return listOf("no Artifacts window")
   try {
     look("start")
     act("artifacts-shown") { artifacts.show() }
@@ -141,6 +142,8 @@ internal suspend fun tabLine(project: Project, rgb: Int, relabel: (Boolean) -> U
   }
   finally {
     service.watch = null
+    // Also for a command that was cancelled: the window has its size again.
+    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (frame.size != size) frame.size = size }
   }
   return said
 }
