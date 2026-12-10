@@ -218,6 +218,7 @@ internal class DevCommands : ProjectActivity {
           "dev-clean" -> devClean(project)
           "background" -> LOG.info("j3 dev background: " + background(project))
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
+          "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
           "p11-talk" -> LOG.info("j3 dev p11-talk: " + p11Talk(project))
           "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
@@ -6329,6 +6330,20 @@ internal class DevCommands : ProjectActivity {
   }
 
   /**
+   * Presses each of [keys] on the component that has the keyboard focus, as the user does. True when a component of
+   * the app has the focus. False when none has it: then no key was pressed.
+   */
+  private suspend fun pressKeys(vararg keys: Pair<Int, Char>): Boolean = withContext(Dispatchers.EDT) {
+    val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner ?: return@withContext false
+    for ((code, char) in keys) {
+      val at = System.currentTimeMillis()
+      owner.dispatchEvent(java.awt.event.KeyEvent(owner, java.awt.event.KeyEvent.KEY_PRESSED, at, 0, code, char))
+      owner.dispatchEvent(java.awt.event.KeyEvent(owner, java.awt.event.KeyEvent.KEY_RELEASED, at, 0, code, char))
+    }
+    true
+  }
+
+  /**
    * `background`: a Replay thread whose agent started a command in the background and ended its turn. The command
    * has an output file in the dev home and a start 12 m 04 s back, as the board `Background` draws frame 1. The
    * line says the words of the line in the chat and the number of followed tasks. It has no output in it.
@@ -6368,6 +6383,7 @@ internal class DevCommands : ProjectActivity {
     val threads = ToolWindowManager.getInstance(project).getToolWindow("Threads") as? com.intellij.openapi.wm.ex.ToolWindowEx
     var widthBefore: Int? = null
     val pictures = ArrayList<String>()
+    var keys = "keys[not pressed]"
     suspend fun shot(name: String, theme: String) {
       frame(project, "background-$name-$theme", quiet = true, logs = false)
       pictures += "dev-frame-background-$name-$theme.png"
@@ -6386,6 +6402,21 @@ internal class DevCommands : ProjectActivity {
         j3.ui.chat.BackgroundDev.open.value = first
         delay(2000)
         shot("details", name)
+        if (name == "light") {
+          // The keys of the dialog, once: Tab, a picture, three more Tabs, a picture, then Escape, and a picture of
+          // where the focus is then.
+          val tab = java.awt.event.KeyEvent.VK_TAB to '\t'
+          val owner = pressKeys(tab)
+          delay(600)
+          shot("details-tab", name)
+          pressKeys(tab, tab, tab)
+          delay(600)
+          shot("details-tab4", name)
+          pressKeys(java.awt.event.KeyEvent.VK_ESCAPE to '\u001B')
+          delay(800)
+          keys = "keys[focusInWindow=$owner escapeClosed=${j3.ui.chat.BackgroundDev.open.value == null}]"
+          shot("details-closed", name)
+        }
         j3.ui.chat.BackgroundDev.open.value = null
         showThread(project, ended.id)
         shot("ended", name)
@@ -6414,7 +6445,62 @@ internal class DevCommands : ProjectActivity {
     delay(1000)
     val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
     val notices = store.transcript(first).filterIsInstance<TranscriptItem.CommandEnded>().map { it.state }
-    return "pictures=$pictures afterClose[state=$state notices=$notices line=${backgroundLineOf(first).first != null}] theme=${before?.id}"
+    return "pictures=$pictures $keys afterClose[state=$state notices=$notices line=${backgroundLineOf(first).first != null}] theme=${before?.id}"
+  }
+
+  /**
+   * `background-real`: the one real run of the background work. In the dev home only. It makes a thread of the real
+   * Claude agent in full access and sends ONE message: run `sleep 20; echo done` in the background, answer, and end
+   * the turn. It waits for the running command, draws the line (`dev-frame-background-real-line.png`), opens the
+   * dialog, waits at most 60 s for the end of the command, reads the end of the output once, and draws the dialog
+   * and the thread after it (`-real-details`, `-real-ended`). The line says what was seen, in words of j3 only: no
+   * output, no path and nothing of the account is in it. `tailEndsWithDone` says that `done` is the last line of the
+   * output before the line that Claude adds for the exit code.
+   */
+  private suspend fun backgroundReal(project: Project): String {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.claude.id, null, "Background, real")
+    rememberDevThread(thread.id)
+    store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    showThread(project, thread.id)
+    fun item() = store.transcript(thread.id).filterIsInstance<TranscriptItem.Background>().lastOrNull()
+    fun kinds(from: Int = 0) = store.transcript(thread.id).drop(from).map { it::class.simpleName }
+    val turn = sessions.get(thread.id).start(
+      "Use the Bash tool with run_in_background set to true to run exactly this command: sleep 20; echo done\n" +
+      "Then answer with the one word: started. End your turn, do not wait and do not poll."
+    )
+    // The agent starts, and its call comes: at most 90 s.
+    withTimeoutOrNull(90_000) { while (item() == null && turn.isActive) delay(100) }
+    val started = item() ?: return "line=false tailEndsWithDone=false state=none exit=null notice=none thread=${store.get(thread.id)?.state} items=${kinds()}"
+    withTimeoutOrNull(30_000) { turn.join() }
+    delay(1500)
+    val line = backgroundLineOf(thread.id).first != null
+    frame(project, "background-real-line", quiet = true, logs = false)
+    j3.ui.chat.BackgroundDev.open.value = thread.id
+    withTimeoutOrNull(60_000) { while (item()?.state == "running") delay(200) }
+    // The dialog reads the output of an ended command once more.
+    delay(2500)
+    val tail = withContext(Dispatchers.IO) { j3.sessions.readTail(started.outputPath, started.taskId, started.sessionId) }
+    // Claude writes a line of its own after the output of the command (`[exited with code 0]`): `done` is the last line before it.
+    val done = (tail as? j3.sessions.TailRead.Text)?.text?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() && !it.startsWith("[exited") }?.lastOrNull() == "done"
+    frame(project, "background-real-details", quiet = true, logs = false)
+    j3.ui.chat.BackgroundDev.open.value = null
+    // What the thread shows after the notice: the agent is woken by the end of its command.
+    delay(8000)
+    frame(project, "background-real-ended", quiet = true, logs = false)
+    val ended = item()
+    val items = store.transcript(thread.id)
+    val notice = items.filterIsInstance<TranscriptItem.CommandEnded>().lastOrNull()
+    val afterNotice = notice?.let { kinds(items.indexOf(it) + 1) }
+    // Which rule gave no record, when the command did not end for j3: yes or no only, and no path.
+    val place = j3.sessions.taskPlace(started.outputPath, started.taskId, started.sessionId)
+    val record = withContext(Dispatchers.IO) {
+      place?.let { j3.sessions.recordFile(j3.sessions.claudeConfigDir(j3.agents.agentEnv(), java.nio.file.Path.of(System.getProperty("user.home"))), it) } != null
+    }
+    return "line=$line tailEndsWithDone=$done state=${ended?.state} exit=${ended?.exit} notice=${notice?.let { with(j3.ui.chat.commandEndedWords(it)) { before + command + after } } ?: "none"} " +
+           "tail=${tail::class.simpleName} place=${place != null} record=$record afterNotice=$afterNotice thread=${store.get(thread.id)?.state}"
   }
 
   /**
