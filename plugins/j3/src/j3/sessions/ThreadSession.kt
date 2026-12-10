@@ -514,6 +514,9 @@ class ThreadSession(
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
 
+  /** A seam for tests: runs in the worker after it picked an own turn and before it reads that turn. */
+  internal var ownPicked: (suspend () -> Unit)? = null
+
   /** A seam for tests: runs under [gate] when a started agent passed its checks and is about to be published. */
   internal var publishing: (() -> Unit)? = null
 
@@ -944,6 +947,7 @@ class ThreadSession(
         if (woke != null && wokeAgent != null) {
           // Nobody asked for this turn, so nobody takes its failure. The kind of the failure only.
           lastEndedNormally = try {
+            ownPicked?.invoke()
             runOwnTurn(wokeAgent, woke)
           }
           catch (e: CancellationException) {
@@ -1366,6 +1370,12 @@ class ThreadSession(
       val events = TurnEvents(connection, reducer, number) {}
       events.own = true
       taken = events
+      // A Stop that came after the worker picked this turn found no turn to cancel. It is applied now, whatever
+      // the first event of the turn is. Read after [running] was set: this turn or that Stop sees the other.
+      if (stopRequested) {
+        events.stopRepeated = true
+        scope.launch { cancelTurn(number) }
+      }
       // Claude's record tells the end of a turn. No other agent has such a record.
       if (agent.id == j3.agents.AgentDefinitions.claude.id) {
         ownOpen = own
@@ -1430,7 +1440,9 @@ class ThreadSession(
 
     /** What the calls of this turn say about a run in the background. Used under [transcriptOrder] only. */
     private val backgroundStarts = j3.threads.BackgroundStarts()
-    private var stopRepeated = false
+
+    /** Set when the cancel was sent again for a Stop that came before the agent showed work on this turn. */
+    var stopRepeated = false
 
     /** Set for a turn that the agent started by itself. Its failure lets go only the connection that it came from. */
     var own = false

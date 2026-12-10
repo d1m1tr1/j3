@@ -480,6 +480,32 @@ class ThreadSessionOwnTurnTest {
   }
 
   @Test
+  fun `final review - a Stop between the pick of an own turn and its read stops that turn`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      // The user presses Stop when the worker picked the own turn and did not start to read it.
+      f.session.ownPicked = {
+        f.session.ownPicked = null
+        f.session.stop()
+      }
+      val own = agent.wake()
+      // The agent ends its turn as cancelled only when it is told to stop.
+      agent.onCancel = { own.finish(AgentEvent.TurnEnded("cancelled"), by = "stop") }
+      // The turn has an open call and no event that shows new work. Nothing but a Stop ends it.
+      own.send(AgentEvent.ToolCallUpdated("wake-1", ToolStatus.RUNNING, null, null, null))
+      f.awaitIdle()
+      f.await("the end of the own turn") { own.endedBy != null && f.thread().outcome != null }
+      assertEquals("stop", own.endedBy)
+      assertEquals(1, agent.cancels.get())
+      assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
+      assertEquals(ThreadState.IDLE, f.thread().state)
+      assertEquals(TranscriptItem.Notice("t1-o1-n1", "Stopped.", isError = false), f.items().last())
+    }
+  }
+
+  @Test
   fun `a Stop with no turn does nothing, and the next own turn runs`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
