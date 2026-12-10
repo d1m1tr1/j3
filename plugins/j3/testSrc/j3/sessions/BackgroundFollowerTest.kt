@@ -294,14 +294,17 @@ class BackgroundFollowerTest {
     add(file, "")
     val ends = CopyOnWriteArrayList<Long>()
     val open = java.util.concurrent.atomic.AtomicReference<j3.agents.OwnTurn?>(null)
+    val reads = java.util.concurrent.atomic.AtomicInteger()
     // A task runs, so the follower reads while the session has no own turn yet.
     BackgroundFollower(
-      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = {}, onExit = {},
+      background, pollMs = 20, file = { reads.incrementAndGet(); file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = {}, onExit = {},
       ownTurn = { open.get() }, onTurnEnd = { ends += it.startedAt },
     )
     val time = 1_765_000_000_000
     add(file, summary(time) + "\n")
-    delay(200)
+    // Two more reads started after the line was added: the first of them read the line, with no own turn open.
+    val before = reads.get()
+    until("the summary is read") { reads.get() >= before + 2 }
     // The session takes the own turn late. The turn started before the summary.
     open.set(Own(time - 10))
     until("the end of the turn is told") { ends.isNotEmpty() }
@@ -350,5 +353,40 @@ class BackgroundFollowerTest {
     add(file, summary(1_765_000_000_000) + "\n")
     delay(150)
     assertEquals(emptyList<Long>(), ends.toList())
+  }
+
+  @Test
+  fun `a round reads now, and returns when the read is done`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val seen = Seen()
+    val follower = BackgroundFollower(
+      background, pollMs = 60_000, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = { seen.ends += it }, onExit = {},
+    )
+    // The first read is over, and the next one is a minute away.
+    delay(150)
+    add(file, "$RECORDED_END\n")
+    withTimeout(5_000) { follower.round() }
+    assertEquals(1, seen.ends.size)
+    // A second round reads again.
+    add(file, RECORDED_END.replace("completed", "failed") + "\n")
+    withTimeout(5_000) { follower.round() }
+    assertEquals(2, seen.ends.size)
+    assertTrue(follower.job.isActive)
+  }
+
+  @Test
+  fun `a round of a follower that ended returns at once`() = agentTest { background ->
+    val file = recordPath()
+    add(file, "")
+    val follower = BackgroundFollower(background, pollMs = 60_000, file = { file }, sizeAtStart = 0, running = { emptySet() }, exited = null, onEnd = {}, onExit = {})
+    withTimeout(5_000) { follower.job.join() }
+    withTimeout(1_000) { follower.round() }
+    // A follower that ends while a round waits lets the round go.
+    val running = java.util.concurrent.atomic.AtomicReference(setOf(task))
+    val slow = BackgroundFollower(
+      background, pollMs = 20, file = { Thread.sleep(150); running.set(emptySet()); file }, sizeAtStart = 0, running = { running.get() }, exited = null, onEnd = {}, onExit = {},
+    )
+    withTimeout(5_000) { slow.round() }
   }
 }

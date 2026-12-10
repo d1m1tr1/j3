@@ -2,19 +2,22 @@ package j3.sessions
 
 import com.intellij.diagnostic.rethrowControlFlowException
 import j3.agents.OwnTurn
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import java.io.IOException
 import java.nio.file.Path
 
 /**
  * Follows Claude's record of one agent session. It tells how the background tasks of the session end, and when a
  * turn that the agent started by itself ended. One coroutine on [Dispatchers.IO] does all the work. Each [pollMs]
- * it does these steps:
+ * it does these steps. It does them also at once when [round] asks for a read.
  *
  * 1. When [exited] is complete, it calls [onExit] and ends.
  * 2. When [running] gives no task and [ownTurn] gives no turn, it asks [over]. With the answer true, it ends.
@@ -43,6 +46,24 @@ class BackgroundFollower(
   onTurnEnd: (OwnTurn) -> Unit = {},
   over: () -> Boolean = { true },
 ) {
+  /** The callers of [round] that wait for a read. */
+  private val asks = Channel<CompletableDeferred<Unit>>(Channel.UNLIMITED)
+
+  /**
+   * Asks for one read of the record now, and returns when a read that started after this call is done. It returns
+   * at once for a follower that ended, and when the follower ends first. The one coroutine of the follower does
+   * the read.
+   */
+  suspend fun round() {
+    if (!job.isActive) return
+    val done = CompletableDeferred<Unit>()
+    asks.trySend(done)
+    select {
+      done.onAwait {}
+      job.onJoin {}
+    }
+  }
+
   val job: Job = scope.launch(Dispatchers.IO) {
     val reader = RecordReader(sizeAtStart)
     // The own turn whose end was told.
@@ -57,7 +78,10 @@ class BackgroundFollower(
       lastEnd = null
       onTurnEnd(own)
     }
+    // The callers of [round] that the read of this round answers.
+    val asked = ArrayList<CompletableDeferred<Unit>>()
     while (true) {
+      while (true) asked += asks.tryReceive().getOrNull() ?: break
       if (exited != null && exited.isCompleted) {
         onExit()
         return@launch
@@ -94,7 +118,13 @@ class BackgroundFollower(
           rethrowControlFlowException(e)
         }
       }
-      delay(pollMs)
+      for (ask in asked) ask.complete(Unit)
+      asked.clear()
+      // The next read is after [pollMs], or at once when a caller of [round] asks for it.
+      select {
+        asks.onReceive { asked += it }
+        onTimeout(pollMs) {}
+      }
     }
   }
 }

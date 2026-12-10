@@ -229,6 +229,12 @@ class ThreadSession(
   /** How often Claude's record is read for the end of a background task, in milliseconds. */
   internal var recordPollMs = 2_000L
 
+  /**
+   * How long the start of an own turn waits for one more read of Claude's record, in milliseconds. The read finds
+   * the notice of the background command whose end woke the agent, so the notice stands before the work.
+   */
+  internal var ownNoticeWaitMs = 1_500L
+
   /** Guards [follower]. Nothing else is locked while it is held. */
   private val followLock = Any()
 
@@ -1353,6 +1359,9 @@ class ThreadSession(
         ownOpen = own
         followOwnTurn(connection)
       }
+      // The end of a background command wakes the agent. One more read of the record finds the notice of that end,
+      // so it stands before the work. The events wait in the channel of the own turn. The wait has a limit.
+      if (followedTasks.isNotEmpty()) withTimeoutOrNull(ownNoticeWaitMs) { synchronized(followLock) { follower }?.round() }
       own.events.collect { events.take(it) }
       // The events stopped with no end: the agent is gone. A Stop explains it as well.
       if (!events.sawEnd && !stopRequested) {

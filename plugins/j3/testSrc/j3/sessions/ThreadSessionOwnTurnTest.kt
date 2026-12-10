@@ -1513,4 +1513,105 @@ class ThreadSessionOwnTurnTest {
       withTimeout(10_000) { while ("t2-o1-m1" !in store.transcript(id).map { it.key } || session.busy) delay(5) }
     }
   }
+
+  // --- the notice of the command stands before the work of the own turn ------------------------------------------------
+
+  private val task = "bii5195wh"
+
+  /** A turn that starts the trial's task in the session `s-1`, with its output in the project folder of [config]. */
+  private fun taskTurn(): List<AgentEvent> {
+    val start = j3.threads.BackgroundStart(task, "/private/tmp/claude-501/-a-project/s-1/tasks/$task.output")
+    return trialEvents(start = start, output = j3.threads.TRIAL_OUTPUT.replace(j3.threads.TRIAL_PATH, start.outputPath)) + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+  }
+
+  @Test
+  fun `the notice of the command that ended stands before the first row of the own turn that it caused`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, agentId = "claude", config = config) { taskTurn() }
+      // The next read of the record by the clock is a minute away.
+      f.session.recordPollMs = 60_000
+      f.session.send("go")
+      assertEquals(setOf(task), f.session.followedTasks)
+      f.await("the follower") { f.session.followerJob()?.isActive == true }
+      delay(200)
+      // Claude writes the line of the end, and wakes the agent a moment later.
+      add(record, "$RECORDED_END\n")
+      val own = f.agent().wake()
+      own.send(*wakeEvents().toTypedArray())
+      own.finish()
+      f.awaitIdle()
+      val keys = f.keys()
+      val notice = f.items().indexOfFirst { it is TranscriptItem.CommandEnded }
+      assertTrue(notice >= 0, "$keys")
+      assertTrue(notice < keys.indexOf("t1-o1-tool-wake-1"), "$keys")
+      assertEquals(1, f.items().count { it is TranscriptItem.CommandEnded })
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+    }
+  }
+
+  @Test
+  fun `an own turn does not wait longer than its limit for a read of the record`() = withTempHome { home ->
+    agentTest { background ->
+      val (folder, _) = config(home)
+      val slow = java.util.concurrent.atomic.AtomicBoolean(false)
+      val store = ThreadStore()
+      val id = store.create("/tmp", "claude", null, "New thread").id
+      val made = CopyOnWriteArrayList<WakingAgent>()
+      val agent = AgentDefinition("claude", "Scripted") { WakingAgent(false) { taskTurn() }.also { made += it } }
+      // The folder of Claude's files answers after 3 s: a read of the record takes that long.
+      val session = ThreadSession(id, store, agent, background, claudeConfig = { if (slow.get()) Thread.sleep(3_000); folder })
+      val f = Fixture(store, id, session, made)
+      session.recordPollMs = 60_000
+      session.ownNoticeWaitMs = 100
+      session.send("go")
+      f.await("the follower") { session.followerJob()?.isActive == true }
+      delay(200)
+      slow.set(true)
+      val at = System.nanoTime()
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("woke"))
+      f.await("the words of the own turn") { "t1-o1-m1" in f.keys() }
+      val waited = (System.nanoTime() - at) / 1_000_000
+      assertTrue(waited < 2_000, "waited $waited ms")
+      own.finish()
+      f.awaitIdle()
+      slow.set(false)
+    }
+  }
+
+  @Test
+  fun `an own turn with no background task waits for no read of the record`() = withTempHome { home ->
+    agentTest { background ->
+      val (folder, _) = config(home)
+      val slow = java.util.concurrent.atomic.AtomicBoolean(false)
+      val store = ThreadStore()
+      val id = store.create("/tmp", "claude", null, "New thread").id
+      val made = CopyOnWriteArrayList<WakingAgent>()
+      val agent = AgentDefinition("claude", "Scripted") { WakingAgent().also { made += it } }
+      val session = ThreadSession(id, store, agent, background, claudeConfig = { if (slow.get()) Thread.sleep(3_000); folder })
+      val f = Fixture(store, id, session, made)
+      session.recordPollMs = 60_000
+      session.ownNoticeWaitMs = 60_000
+      session.send("go")
+      // The first own turn starts the follower. The follower then sleeps for a minute, and is still there.
+      val first = f.agent().wake()
+      first.send(AgentEvent.MessageChunk("one"))
+      f.await("the follower") { session.followerJob()?.isActive == true }
+      first.finish()
+      f.awaitIdle()
+      assertTrue(session.followerJob()?.isActive == true)
+      // A read of the record now takes 3 s. The second own turn does not ask for one.
+      slow.set(true)
+      val at = System.nanoTime()
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("woke"))
+      f.await("the words of the own turn") { "t1-o2-m1" in f.keys() }
+      val waited = (System.nanoTime() - at) / 1_000_000
+      assertTrue(waited < 2_000, "waited $waited ms")
+      own.finish()
+      f.awaitIdle()
+      slow.set(false)
+    }
+  }
 }
