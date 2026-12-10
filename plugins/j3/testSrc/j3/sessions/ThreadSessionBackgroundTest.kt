@@ -106,9 +106,9 @@ class ThreadSessionBackgroundTest {
   private fun followedTurn() = trialEvents(start = followed, output = TRIAL_OUTPUT.replace(TRIAL_PATH, followed.outputPath)) + ended
 
   /** A config folder with an empty record of the session `s-1`. Gives the folder and the record. */
-  private fun config(home: Path, record: Boolean = true): Pair<Path, Path> {
+  private fun config(home: Path, record: Boolean = true, session: String = "s-1"): Pair<Path, Path> {
     val config = home.resolve("claude-config")
-    val file = Files.createDirectories(config.resolve("projects").resolve(PROJECT)).resolve("s-1.jsonl")
+    val file = Files.createDirectories(config.resolve("projects").resolve(PROJECT)).resolve("$session.jsonl")
     if (record) Files.writeString(file, "{\"type\":\"user\"}\n")
     return config to file
   }
@@ -405,6 +405,103 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf("command" to TASK, "subagent" to TRIAL_AGENT), f.background().map { it.kind to it.taskId })
       assertEquals(listOf(null, AGENT_CALL), f.background().map { it.callId })
       assertEquals(setOf(TASK, TRIAL_AGENT), f.session.followedTasks)
+    }
+  }
+
+  /** The line of Claude's record that tells the end of the subagent of the trial, with only the fields that are read. */
+  private fun agentEnd(status: String = "completed") =
+    """{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-10T10:30:05.000Z","sessionId":"s","content":"<task-notification>\n<task-id>$TRIAL_AGENT</task-id>\n<tool-use-id>$AGENT_CALL</tool-use-id>\n<status>$status</status>\n<summary>Agent \"Wait and say ok\" finished</summary>\n<result>A result of the test.</result>\n</task-notification>"}"""
+
+  @Test
+  fun `the record ends a background subagent as finished, with one notice of its kind and no exit code`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home, session = AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { subagentEvents() + started }
+      f.session.send("go")
+      assertEquals("running", f.background().single().state)
+      // The same line two times: a subagent that is told about twice ends at the first notification.
+      add(record, agentEnd() + "\n" + agentEnd() + "\n")
+      f.awaitState("finished")
+      val item = f.background().single()
+      assertEquals(null, item.exit)
+      assertEquals("subagent", item.kind)
+      assertEquals(listOf(TranscriptItem.CommandEnded("bg-end-${item.toolKey}", "Wait and say ok", "finished", null, (item.endedAt!! - item.startedAt) / 1000, kind = "subagent")), f.notices())
+      f.awaitUnfollowed()
+      add(record, agentEnd("failed") + "\n")
+      delay(200)
+      assertEquals("finished", f.background().single().state)
+      assertEquals(1, f.notices().size)
+    }
+  }
+
+  @Test
+  fun `a failed line and a killed line end a subagent as failed and as stopped`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home, session = AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { subagentEvents() + started }
+      f.session.send("go")
+      add(record, agentEnd("failed") + "\n")
+      f.awaitState("failed")
+      val (other, otherRecord) = config(home.resolve("second"), session = AGENT_SESSION)
+      val g = fixture(background, other, AGENT_SESSION) { subagentEvents() + started }
+      g.session.send("go")
+      add(otherRecord, agentEnd("killed") + "\n")
+      g.awaitState("stopped")
+      assertEquals(listOf("subagent"), g.notices().map { it.kind })
+    }
+  }
+
+  @Test
+  fun `a close of the session makes a running subagent gone, with one notice, and a command with it gets its own`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, session = AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { subagentEvents() + started }
+      f.session.send("go")
+      assertEquals(setOf(TRIAL_AGENT), f.session.followedTasks)
+      f.session.close()
+      assertEquals(listOf("gone"), f.background().map { it.state })
+      assertEquals(listOf("subagent" to "gone"), f.notices().map { it.kind to it.state })
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      // A command and a subagent that run when the session closes: each has one notice of its own kind.
+      val both = fixture(background, config, AGENT_SESSION) { trialEvents() + subagentEvents() + started }
+      both.session.send("go")
+      both.session.close()
+      assertEquals(listOf("command" to "gone", "subagent" to "gone"), both.background().map { it.kind to it.state })
+      assertEquals(listOf("command" to COMMAND, "subagent" to "Wait and say ok"), both.notices().sortedBy { it.kind }.map { it.kind to it.command })
+      assertEquals(emptySet<String>(), both.session.followedTasks)
+    }
+  }
+
+  @Test
+  fun `the end of the agent's process between turns makes a running subagent gone`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, session = AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { subagentEvents() + started }
+      f.session.send("go")
+      assertEquals("running", f.background().single().state)
+      f.agent().exit.complete(1)
+      f.awaitNotice()
+      assertEquals("gone", f.background().single().state)
+      assertEquals(listOf("subagent" to "gone"), f.notices().map { it.kind to it.state })
+      f.awaitUnfollowed()
+    }
+  }
+
+  @Test
+  fun `a thread that is loaded with a running subagent says that the subagent is gone, with no time`() = withTempHome {
+    agentTest { background ->
+      val agent = TranscriptItem.Background(
+        "bg-t1-tool-$AGENT_CALL", TRIAL_AGENT, "t1-tool-$AGENT_CALL", "Wait and say ok", TRIAL_AGENT_PATH, startedAt = 5_000, sessionId = AGENT_SESSION,
+        kind = "subagent", callId = AGENT_CALL,
+      )
+      val (store, id) = leftStore(TranscriptItem.UserMessage("u1", "go"), agent, TranscriptItem.AgentMessage("a1", "started"))
+      val session = sessionOf(store, id, background)
+      session.swept.join()
+      session.sweepBackground()
+      val items = store.transcript(id)
+      assertEquals(agent.copy(state = "gone"), items[1])
+      assertEquals(TranscriptItem.CommandEnded("bg-end-t1-tool-$AGENT_CALL", "Wait and say ok", "gone", null, null, kind = "subagent"), items.last())
+      assertEquals(emptySet<String>(), session.followedTasks)
     }
   }
 

@@ -209,6 +209,35 @@ class ClaudeRecordTest {
     assertEquals(TaskEnd(TASK, BackgroundState.FINISHED, 0), taskEnd(endLine(), running))
   }
 
+  /**
+   * The line of Claude's record that tells the end of the subagent of the trial of 2026-12-10 (line 45 of the record),
+   * with only the fields that [taskEnd] reads. The note, the result and the usage are texts of the test.
+   */
+  private fun agentEnd(status: String = "completed") =
+    """{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-10T10:30:05.000Z","sessionId":"s","content":"<task-notification>\n<task-id>a2c56e17aeb4150b0</task-id>\n<tool-use-id>toolu_017W</tool-use-id>\n<output-file>/tmp/p/s/tasks/a2c56e17aeb4150b0.output</output-file>\n<status>$status</status>\n<summary>Agent \"Wait and say ok\" finished</summary>\n<note>A note of the test (exit code 3).</note>\n<result>A result of the test.</result>\n<usage><subagent_tokens>25181</subagent_tokens><tool_uses>1</tool_uses><duration_ms>14713</duration_ms></usage>\n</task-notification>"}"""
+
+  @Test
+  fun `the recorded end of a subagent says that it finished, with no exit code`() {
+    val agents = setOf("a2c56e17aeb4150b0")
+    assertEquals(TaskEnd("a2c56e17aeb4150b0", BackgroundState.FINISHED, null), taskEnd(agentEnd(), agents))
+    assertEquals(TaskEnd("a2c56e17aeb4150b0", BackgroundState.FAILED, null), taskEnd(agentEnd("failed"), agents))
+    assertEquals(TaskEnd("a2c56e17aeb4150b0", BackgroundState.STOPPED, null), taskEnd(agentEnd("killed"), agents))
+    // The line with the report of the subagent (line 43 of the record) is no notification of an end.
+    val handBack = """{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-10T10:30:04.000Z","sessionId":"s","content":"<agent-message from=\"a2c56e17aeb4150b0\">\nA report of the test.\n</agent-message>"}"""
+    assertNull(taskEnd(handBack, agents))
+    // The end of a subagent that is not followed gives nothing.
+    assertNull(taskEnd(agentEnd(), running))
+  }
+
+  @Test
+  fun `the output path of the subagent of the trial gives its project`() {
+    val path = "/private/tmp/claude-501/-private-tmp-j3-spike-work/7fe19570-f72a-4562-a388-35e6101bec79/tasks/a2c56e17aeb4150b0.output"
+    assertEquals(
+      TaskPlace("-private-tmp-j3-spike-work", "7fe19570-f72a-4562-a388-35e6101bec79", "a2c56e17aeb4150b0"),
+      taskPlace(path, "a2c56e17aeb4150b0", "7fe19570-f72a-4562-a388-35e6101bec79"),
+    )
+  }
+
   @Test
   fun `the status word gives the state`() {
     assertEquals(TaskEnd(TASK, BackgroundState.FAILED, 1), taskEnd(endLine(status = "failed", summary = "Background command \"x\" failed (exit code 1)"), running))
