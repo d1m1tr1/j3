@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -154,7 +155,7 @@ internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: Int
       val shape = RoundedCornerShape(14.dp)
       Column(
         Modifier.width(minOf(560.dp, (paneWidth - 32.dp).coerceAtLeast(0.dp))).heightIn(max = (paneHeight - 32.dp).coerceAtLeast(0.dp))
-          .background(JewelTheme.globalColors.panelBackground, shape).border(1.dp, shadeColor(J3Palette.strongLine), shape)
+          .shadow(24.dp, shape).background(JewelTheme.globalColors.panelBackground, shape).border(1.dp, shadeColor(J3Palette.strongLine), shape)
           // A press on the card is not a press on the veil.
           .pointerInput(Unit) { detectTapGestures { } }
           .semantics { paneTitle = DETAILS_TITLE }
