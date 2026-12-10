@@ -252,6 +252,8 @@ internal class WakingAgent(
     closed = true
     cancelRequests()
     for (own in woken) own.cut()
+    // As the real connection: a turn that no caller took is not given after the close.
+    waiting.clear()
     signals.close()
   }
 }
@@ -525,6 +527,37 @@ class ThreadSessionOwnTurnTest {
       f.awaitIdle()
       delay(100)
       assertEquals(0, agent.cancels.get())
+    }
+  }
+
+  @Test
+  fun `final review - an own turn that opened before its connection is closed for a failure keeps its work`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      val agent = f.agent()
+      val first = agent.wake()
+      first.send(AgentEvent.MessageChunk("still at work"))
+      f.await("the words of the first own turn") { "t1-o1-m1" in f.keys() }
+      // The first turn fails at the Stop limit. The agent has the next turn open before the session reads the failure.
+      agent.onCancel = {
+        val second = agent.wake()
+        second.send(*wakeEvents("wake-2").toTypedArray())
+        first.finish(AgentEvent.Failed(j3.agents.acp.OWN_NOT_STOPPED), by = "stop")
+      }
+      f.session.stop()
+      f.await("the work of the second own turn") { "t1-o2-m1" in f.keys() }
+      f.awaitIdle()
+      assertTrue(agent.closed)
+      assertFalse(f.session.connected)
+      // The failure of the first turn, then each row of the second turn.
+      val keys = f.keys()
+      assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1", "t1-o1-n1", "t1-o2-tool-wake-2", "t1-o2-m1"), keys.take(6), "$keys")
+      assertEquals(TranscriptItem.AgentMessage("t1-o2-m1", "ended"), f.items()[5])
+      assertEquals(ToolStatus.DONE, (f.items()[4] as TranscriptItem.ToolCall).status)
+      // The second turn has no end: its connection closed.
+      assertEquals("closed", agent.woken[1].endedBy)
+      assertEquals(ThreadState.IDLE, f.thread().state)
     }
   }
 

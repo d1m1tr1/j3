@@ -3682,7 +3682,21 @@ class ThreadSession(
     lastMismatch = null
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { takeOut(it) } }
-    for (agent in taken) agent.close()
+    var kept = false
+    for (agent in taken) {
+      // The close of a connection drops each own turn that no caller took. Such a turn is work that the agent did.
+      // The session takes it first. The close gives it an end, and a worker then reads what it has.
+      try {
+        while (true) {
+          val own = agent.takeOwnTurn() ?: break
+          synchronized(gate) { ownAside.addLast(agent to own) }
+          kept = true
+        }
+      }
+      catch (_: Exception) {}
+      agent.close()
+    }
+    if (kept) ownTurnOpened()
     if (taken.isNotEmpty()) backgroundGone()
     _reportedModes.value = null
     // The agent's tools go with its session: a call still waiting in them delivers nothing.
