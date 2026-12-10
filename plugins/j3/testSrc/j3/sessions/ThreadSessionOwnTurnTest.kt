@@ -917,6 +917,60 @@ class ThreadSessionOwnTurnTest {
   }
 
   @Test
+  fun `a request of an own turn that a prompt took over is shown while the prompt gives no event`() = withTempHome { home ->
+    agentTest { background ->
+      // The agent holds the prompt `second` behind the request: the only event of that prompt comes after the answer.
+      val f = fixture(background, folder = project(home).toString()) { text ->
+        if (text == "second") listOf(AgentEvent.TurnEnded("end_turn")) else listOf(AgentEvent.MessageChunk("started"), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      f.session.ownTakeOverMs = 10
+      f.session.send("go")
+      val agent = f.agent()
+      val gate = CompletableDeferred<Unit>()
+      agent.promptEntered = CompletableDeferred()
+      agent.promptGate = gate
+      agent.beforeLast = { withTimeout(10_000) { while (agent.permissionAnswers.isEmpty()) delay(5) } }
+      val turn = launch { f.session.send("second") }
+      withTimeout(10_000) { agent.promptEntered.await() }
+      val own = agent.wake()
+      own.send(AgentEvent.MessageChunk("woke"))
+      own.send(*commandAsk().toTypedArray())
+      // The session looks for the own turn several times while it is open. Nothing of it is written in that time.
+      delay(80)
+      assertNull(own.endedBy)
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u"), f.keys())
+      agent.promptGate = null
+      gate.complete(Unit)
+      // The prompt started and gives no event. The card shows all the same.
+      f.await("the open request") { f.permissions().any { !it.resolved } }
+      f.await("the thread waits") { f.thread().state == ThreadState.WAITING }
+      assertEquals("prompt", own.endedBy)
+      assertEquals(listOf("go", "second"), agent.prompts.toList())
+      val card = f.permissions().single()
+      assertEquals("t2-tool-wake-1", card.toolCallKey)
+      assertEquals(card.key, f.thread().waitingOn)
+      assertEquals(emptyList<Pair<String, String?>>(), agent.permissionAnswers.toList())
+      assertEquals(emptyList<String>(), agent.cancelledRequests.toList())
+      f.session.answer(card.key, "allow", card.revision)
+      turn.join()
+      f.awaitIdle()
+      assertEquals(listOf("r1" to "allow"), agent.permissionAnswers.toList())
+      // Each row is there once, with a key of turn 2, in the order of the wire.
+      assertEquals(listOf("t1-u", "t1-m1", "t2-u", "t2-m1", "t2-tool-wake-1", "perm-r1"), f.keys())
+      assertEquals("woke", (f.items()[3] as TranscriptItem.AgentMessage).text)
+      val answered = f.permissions().single()
+      assertTrue(answered.resolved && !answered.automatic)
+      assertEquals("allow", answered.chosenId)
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+      // No worker runs the own turn a second time.
+      delay(100)
+      assertEquals(6, f.items().size)
+      assertFalse(f.session.busy)
+    }
+  }
+
+  @Test
   fun `each own turn of 200 that open when the worker lets go is run once, and no message is lost`() = withTempHome {
     agentTest { background ->
       // A scratch folder: no turn takes a snapshot, so each round is short.

@@ -450,6 +450,12 @@ class ThreadSession(
   /** How long the agent may take to say what it did with a steered message. */
   internal var steerTimeoutMs = 15_000L
 
+  /**
+   * How often a turn of a prompt looks for an own turn that its prompt took over, in milliseconds. It looks only
+   * until the prompt gives its first event.
+   */
+  internal var ownTakeOverMs = 100L
+
   /** How long a cancel may take before the agent is given up on. */
   internal var cancelTimeoutMs = 5_000L
 
@@ -1218,6 +1224,18 @@ class ThreadSession(
       // prompt on the wire, and a turn that is open has no end to wait for. The worker runs it after this turn.
       suspend fun takeOver() {
         var took = false
+        // A turn that was open when it was put aside, and that the prompt then ended. That turn, and each turn of
+        // this connection that was put aside before it, came before the prompt on the wire.
+        val ended = synchronized(gate) {
+          val last = ownAside.indexOfLast { it.first === connection && it.second.endedBy == "prompt" }
+          val older = ownAside.take(last + 1).filter { it.first === connection }
+          ownAside.removeAll(older)
+          older.map { it.second }
+        }
+        for (own in ended) {
+          took = true
+          own.events.collect { if (it !is AgentEvent.TurnEnded) events.take(it, ofPrompt = false) }
+        }
         while (true) {
           val own = connection.takeOwnTurn() ?: break
           val by = own.endedBy
@@ -1231,12 +1249,31 @@ class ThreadSession(
         // What the agent says to the message starts a new row, under the rows of its own turn.
         if (took) synchronized(transcriptOrder) { reducer.split() }
       }
-      connection.prompt(outgoing).collect { event ->
-        takeOver()
-        events.take(event)
+      // One reader at a time: the watch and the collect of the prompt take events only with this lock.
+      val reading = Mutex()
+      val promptSpoke = AtomicBoolean(false)
+      kotlinx.coroutines.coroutineScope {
+        // An agent can hold the prompt behind a request of the own turn that the prompt took over. Then the prompt
+        // gives no event, and the request must reach the user all the same. So the session looks for that turn also
+        // while the prompt is quiet. From the first event of the prompt, the collect does this.
+        val watch = launch {
+          while (!promptSpoke.get()) {
+            reading.withLock { if (!promptSpoke.get()) takeOver() }
+            delay(ownTakeOverMs)
+          }
+        }
+        connection.prompt(outgoing).collect { event ->
+          promptSpoke.set(true)
+          reading.withLock {
+            takeOver()
+            events.take(event)
+          }
+        }
+        promptSpoke.set(true)
+        // A prompt that gave no event after it took an own turn over: the work of that turn is still kept.
+        reading.withLock { takeOver() }
+        watch.cancel()
       }
-      // A prompt that gave no event after it took an own turn over: the work of that turn is still kept.
-      takeOver()
       // The events stopped with no end: the agent is gone, and an answer will not come. A Stop explains it as well.
       if (!events.sawEnd && !stopRequested) {
         broken = "The agent stopped without an answer."
