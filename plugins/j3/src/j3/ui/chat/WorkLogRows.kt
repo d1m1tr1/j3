@@ -188,7 +188,7 @@ internal fun WorkLogView(
   val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir, declared, behind, ticks.longValue) {
     workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of, declared, behind)
   }
-  val ticking = open && !block.running && hasClock(log.second)
+  val ticking = !block.running && clockShown(log.second, open)
   androidx.compose.runtime.LaunchedEffect(ticking) {
     while (ticking) {
       kotlinx.coroutines.delay(1_000)

@@ -520,4 +520,21 @@ class WorkLogTest {
     assertEquals(StepEnd.DONE, (done.children.single() as WorkRow.Step).line.end)
     assertFalse(done.forcedOpen)
   }
+
+  @Test
+  fun `Codex on ca6c900031ad - a plan review of a subagent that runs reads as at work, and a folded row that stays on show keeps its clock`() {
+    val launcher = tool("a", "Wait and say ok", "think", toolName = "Agent")
+    val review = tool("c1", "Ready to code?", "switch_mode", status = ToolStatus.PENDING, parent = "a")
+    fun agentRow(behind: Map<String, BackgroundRow>, vararg items: TranscriptItem) =
+      workLog(items.toList(), dir, home, 43_000, running = false, behind = behind).second.single() as WorkRow.Agent
+    val runs = behindRow(j3.threads.BackgroundState.RUNNING)
+    assertEquals(StepEnd.RUNNING, (agentRow(runs, launcher, review).children.single() as WorkRow.Step).line.end)
+    assertEquals(StepEnd.INTERRUPTED, (agentRow(emptyMap(), launcher, review).children.single() as WorkRow.Step).line.end)
+    // Folded, the subagent stays on show for its failed step, and its open step counts its seconds there.
+    val failed = tool("c2", "ls", "execute", status = ToolStatus.FAILED, parent = "a")
+    val open = tool("c3", "sleep 12", "execute", status = ToolStatus.PENDING, parent = "a")
+    assertTrue(clockShown(listOf(agentRow(runs, launcher, failed, open)), open = false))
+    assertFalse(clockShown(listOf(agentRow(runs, launcher, open)), open = false))
+    assertTrue(clockShown(listOf(agentRow(runs, launcher, open)), open = true))
+  }
 }

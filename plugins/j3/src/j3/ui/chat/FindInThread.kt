@@ -28,11 +28,11 @@ private fun searchable(item: TranscriptItem): String? = when (item) {
   else -> null
 }
 
-/** Where [query] occurs in the conversation, in order. Case does not matter; the text is taken as typed, not as a pattern. */
+/** Where [query] occurs in the conversation, in the order in which the chat draws it ([underTheirRows]). Case does not matter; the text is taken as typed, not as a pattern. */
 fun findInThread(items: List<TranscriptItem>, query: String): List<FindMatch> {
   val wanted = query.trim()
   if (wanted.isEmpty()) return emptyList()
-  return items.mapNotNull { item ->
+  return underTheirRows(items).mapNotNull { item ->
     val text = searchable(item) ?: return@mapNotNull null
     var count = 0
     var from = text.indexOf(wanted, ignoreCase = true)

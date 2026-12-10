@@ -25,6 +25,19 @@ class FindInThreadTest {
   }
 
   @Test
+  fun `Codex on ca6c900031ad - a late step of a background subagent is found where the chat draws it, before the answer of its turn`() {
+    val late = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      TranscriptItem.ToolCall("t1-tool-a", "Wait", "think", ToolStatus.DONE, toolName = "Agent"),
+      TranscriptItem.Background("bg-t1-tool-a", "a1", "t1-tool-a", "Wait", "", startedAt = 1, kind = "subagent"),
+      TranscriptItem.AgentMessage("t1-m1", "the needle"),
+      TranscriptItem.UserMessage("t2-u", "more"),
+      TranscriptItem.ToolCall("t1-tool-c1", "find needle", "execute", ToolStatus.DONE, parent = "t1-tool-a"),
+    )
+    assertEquals(listOf("t1-tool-c1", "t1-m1"), findInThread(late, "needle").map { it.itemKey })
+  }
+
+  @Test
   fun `notices are searched and what a permission offers is not`() {
     assertEquals(listOf(FindMatch("t1-n1", 1)), findInThread(items, "stopped"))
     assertEquals(emptyList<FindMatch>(), findInThread(items, "allow share"))

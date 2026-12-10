@@ -319,7 +319,7 @@ fun workLog(
       else -> stepKind(tool.kind)
     }
     val end = if (review) {
-      if (permission != null && !open) StepEnd.DONE else if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
+      if (permission != null && !open) StepEnd.DONE else if (running || underRunning(tool)) StepEnd.RUNNING else StepEnd.INTERRUPTED
     }
     else when (j3.threads.callEnd(tool, permission)) {
       j3.threads.CallEnd.REJECTED -> StepEnd.REJECTED
@@ -556,6 +556,9 @@ fun hasClock(rows: List<WorkRow>): Boolean = rows.any { row ->
     else -> false
   }
 }
+
+/** Whether a clock that runs is on show in the work [rows]: in all rows when the work is [open], else in those of [outsideFold]. */
+fun clockShown(rows: List<WorkRow>, open: Boolean): Boolean = hasClock(if (open) rows else outsideFold(rows))
 
 private fun failedIn(row: WorkRow): Int = when (row) {
   is WorkRow.Step -> if (row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED) 1 else 0
