@@ -150,4 +150,13 @@ class ArtifactLinesTest {
       lines(listOf(pinned, c26), pinned = setOf("p")),
     )
   }
+
+  @Test
+  fun `final review 4 - a thread with no title is named as its tab names it, in a head and in a fold`() {
+    val a = doc("a", 6, title = " ")
+    assertEquals(listOf(Head("Thread · TURN 6"), Item(a, false)), lines(listOf(a), named = true))
+    val c3 = check("c3", 3, findings = null, title = "")
+    val c2 = check("c2", 2, findings = null, title = "")
+    assertEquals(listOf(Fold("t:2-3", "Thread · Turns 2 to 3 · 2 checks", false)), lines(listOf(c3, c2), named = true))
+  }
 }

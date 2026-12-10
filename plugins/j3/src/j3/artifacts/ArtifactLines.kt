@@ -19,6 +19,9 @@ private fun ArtifactRow.cleanCheck(): Boolean = check && (findings == null || fi
 
 private fun TurnRows.cleanOnly(): Boolean = turn > 0 && rows.all { it.cleanCheck() }
 
+/** The thread of a row as a head names it: its title, or `Thread` for one with none, as the thread's tab says. */
+private fun ArtifactRow.threadNamed(): String = threadTitle.ifBlank { "Thread" }
+
 /**
  * The lines of [shown], the list [artifactRows] returns. A [pinned] row stands first, under no head. Every other
  * row stands under the head of its turn; a row of turn 0 has none. [named] puts the thread in the head and in the fold line.
@@ -40,7 +43,7 @@ fun artifactLines(shown: List<ArtifactRow>, pinned: Set<String>, named: Boolean,
   }
   fun show(group: TurnRows) {
     val first = group.rows.first()
-    if (group.turn > 0) out += ArtifactLine.Head(if (named) "${first.threadTitle} · TURN ${group.turn}" else "TURN ${group.turn}")
+    if (group.turn > 0) out += ArtifactLine.Head(if (named) "${first.threadNamed()} · TURN ${group.turn}" else "TURN ${group.turn}")
     for (row in group.rows) out += ArtifactLine.Item(row, false)
   }
   var at = 0
@@ -60,7 +63,7 @@ fun artifactLines(shown: List<ArtifactRow>, pinned: Set<String>, named: Boolean,
     val newest = run.first().turn
     val oldest = run.last().turn
     val id = "${run.first().threadId}:$oldest-$newest"
-    val thread = if (named) "${run.first().rows.first().threadTitle} · " else ""
+    val thread = if (named) "${run.first().rows.first().threadNamed()} · " else ""
     val words = thread + (if (oldest == newest) "Turn $newest" else "Turns $oldest to $newest") + " · $checks checks" + if (run.all { turn -> turn.rows.all { it.findings == 0 } }) ", no findings" else ""
     val isOpen = id in open
     out += ArtifactLine.Fold(id, words, isOpen)
