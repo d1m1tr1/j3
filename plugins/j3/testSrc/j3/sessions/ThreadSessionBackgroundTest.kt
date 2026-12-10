@@ -806,11 +806,15 @@ class ThreadSessionBackgroundTest {
       assertEquals(j3.threads.TurnOutcome.LIMITED, before.outcome)
       assertEquals(1, before.backgroundAgents)
       assertEquals(listOf(j3.attention.AttentionKind.LIMITED), told.all())
+      delay(5)
+      f.store.markRead(f.id)
+      delay(5)
       add(record, agentEnd() + "\n")
       f.awaitCount(0)
       delay(300)
       assertEquals(listOf(j3.attention.AttentionKind.LIMITED), told.all())
-      assertEquals(before.finishedAt, f.thread().finishedAt)
+      // Codex on f1afd071ebcd: the user read the limit, and not the end of the subagent.
+      assertEquals(true, j3.ui.isUnread(f.thread(), inFront = false))
     }
   }
 

@@ -2457,4 +2457,19 @@ class ThreadSessionOwnTurnTest {
       assertEquals(0, f.thread().backgroundAgents)
     }
   }
+
+  @Test
+  fun `Codex on 856d1715ad5e - steps of a subagent of an earlier turn that are first read after its end stand under its row, and none stays open`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, _) = withAgent(background, home) { text ->
+        if (text == "go") startedTurn
+        else listOf(AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT)) + stepEvents("c1") + stepEvents("c2").first() + AgentEvent.MessageChunk("ok") + AgentEvent.TurnEnded("end_turn")
+      }
+      f.session.send("more")
+      assertEquals(listOf(launcherKey, "t1-tool-c1", "t1-tool-c2"), f.calls())
+      assertEquals(ToolStatus.DONE to false, f.step("t1-tool-c1")!!.let { it.status to it.interrupted })
+      assertEquals(ToolStatus.FAILED to true, f.step("t1-tool-c2")!!.let { it.status to it.interrupted })
+      assertEquals(launcherKey, f.step("t1-tool-c2")!!.parent)
+    }
+  }
 }
