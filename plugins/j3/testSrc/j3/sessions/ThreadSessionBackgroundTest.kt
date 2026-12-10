@@ -695,6 +695,9 @@ class ThreadSessionBackgroundTest {
       // A second store reads the disk at each change of the first: an ended item never stands there with no notice.
       val faults = java.util.concurrent.CopyOnWriteArrayList<String>()
       val f = fixture(background, config) { followedTurn() }
+      f.session.send("go")
+      // Started after the turn: a store that loads a thread that works writes the record of that thread as interrupted.
+      // Two stores then write one file at the same time, and the file is broken.
       val watch = launch(kotlinx.coroutines.Dispatchers.IO) {
         while (true) {
           val disk = ThreadStore().transcript(f.id)
@@ -703,7 +706,6 @@ class ThreadSessionBackgroundTest {
           delay(1)
         }
       }
-      f.session.send("go")
       add(record, "$RECORDED_END\n")
       f.awaitState("finished")
       withTimeout(10_000) { while (ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.Background>().none { it.state == "finished" }) delay(10) }
