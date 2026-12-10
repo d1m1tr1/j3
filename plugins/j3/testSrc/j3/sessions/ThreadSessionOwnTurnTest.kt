@@ -66,7 +66,10 @@ internal class WakingAgent(
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
 
     fun send(vararg events: AgentEvent) {
-      for (event in events) channel.trySend(event)
+      for (event in events) {
+        asks(event, this)
+        channel.trySend(event)
+      }
     }
 
     /** Ends the turn as the agent does: [last] is its last event. */
@@ -75,6 +78,8 @@ internal class WakingAgent(
         if (endedBy != null) return
         endedBy = by
       }
+      // The end of an own turn cancels its requests. A prompt that takes the turn over does not.
+      if (by != "prompt") cancelRequests(this)
       channel.trySend(last)
       channel.close()
     }
@@ -85,6 +90,7 @@ internal class WakingAgent(
         if (endedBy != null) return
         endedBy = "closed"
       }
+      cancelRequests(this)
       channel.close()
     }
 
@@ -96,6 +102,24 @@ internal class WakingAgent(
   private val lock = Any()
   private var prompting = false
   private val late = ArrayList<Woken>()
+
+  /** The requests of the agent that wait for an answer, each with the own turn that asked it. A request of a prompt has no own turn. */
+  private val waitingRequests = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+  /** The requests that the agent cancelled because their turn ended, a Stop came, or the connection closed. */
+  val cancelledRequests = CopyOnWriteArrayList<String>()
+
+  private fun asks(event: AgentEvent, owner: Any) {
+    if (event is AgentEvent.PermissionAsked) waitingRequests[event.requestId] = owner
+    if (event is AgentEvent.QuestionAsked) waitingRequests[event.requestId] = owner
+  }
+
+  /** Cancels the requests of [owner] that wait. With no owner, each request that waits. */
+  private fun cancelRequests(owner: Any? = null) {
+    for ((id, of) in waitingRequests.entries.toList()) {
+      if ((owner == null || of === owner) && waitingRequests.remove(id) != null) cancelledRequests += id
+    }
+  }
 
   /** Each own turn that this agent opened, in order. */
   val woken = CopyOnWriteArrayList<Woken>()
@@ -143,9 +167,14 @@ internal class WakingAgent(
     for (own in woken) own.end("prompt")
     prompts += text
     try {
-      for (event in turn(text)) emit(event)
+      for (event in turn(text)) {
+        asks(event, lock)
+        emit(event)
+      }
     }
     finally {
+      // The end of a prompt cancels its requests, and those of the own turns that it took over.
+      cancelRequests()
       synchronized(lock) {
         prompting = false
         for (own in late) give(own)
@@ -160,11 +189,24 @@ internal class WakingAgent(
   }
 
   override suspend fun answerPermission(requestId: String, choiceId: String?) {
-    permissionAnswers += requestId to choiceId
+    deliverPermission(requestId, choiceId)
   }
 
   override suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) {
+    deliverQuestion(requestId, answers)
+  }
+
+  /** As the real connection: only a request that still waits takes an answer. */
+  override suspend fun deliverPermission(requestId: String, choiceId: String?): Boolean {
+    if (waitingRequests.remove(requestId) == null) return false
+    permissionAnswers += requestId to choiceId
+    return true
+  }
+
+  override suspend fun deliverQuestion(requestId: String, answers: Map<String, List<String>>?): Boolean {
+    if (waitingRequests.remove(requestId) == null) return false
     questionAnswers += requestId to answers
+    return true
   }
 
   override suspend fun selectModel(modelId: String) {}
@@ -173,11 +215,14 @@ internal class WakingAgent(
 
   override suspend fun cancel() {
     cancels.incrementAndGet()
+    // A Stop cancels the requests of the turns that are open.
+    cancelRequests()
     onCancel()
   }
 
   override fun close() {
     closed = true
+    cancelRequests()
     for (own in woken) own.cut()
     signals.close()
   }
@@ -478,25 +523,33 @@ class ThreadSessionOwnTurnTest {
   }
 
   /** What the session did with each request: the fields of the card, and what the agent was answered. */
-  private data class Decided(val cards: List<List<Any?>>, val answers: List<Pair<String, String?>>)
+  private data class Decided(val cards: List<List<Any?>>, val answers: List<Pair<String, String?>>, val cancelled: List<String>)
 
   private fun Fixture.decided() = Decided(
-    permissions().map { listOf(it.key, it.chosenId, it.resolved, it.automatic, it.mode, it.kind, it.command, it.rule?.kind, it.rule?.pattern) },
+    permissions().map { listOf(it.key, it.chosenId, it.resolved, it.automatic, it.mode, it.kind, it.command, it.paths, it.rule?.kind, it.rule?.pattern) },
     agent().permissionAnswers.toList(),
+    agent().cancelledRequests.toList(),
   )
 
   @Test
   fun `in each mode a request in an own turn gets the answer that it gets in a turn of a prompt`() = withTempHome { home ->
     agentTest { background ->
       val rules = """{"never": ["git stash*"]}"""
-      for (mode in listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)) {
-        // The same three requests: a command, an edit in the folder, and a command that a rule of the project refuses.
-        fun asks(folder: Path) = commandAsk() + editAsk(folder.resolve("a.txt").toString()) + commandAsk("stash-1", "r-stash", "git stash list")
+      val outside = Files.createDirectories(home.toRealPath().resolve("outside")).resolve("b.txt").toString()
+      for (mode in PermissionMode.entries) {
+        // The same four requests: a command, an edit in the folder, an edit out of the folder, and a command that a
+        // rule of the project refuses.
+        fun asks(folder: Path) = commandAsk() + editAsk(folder.resolve("a.txt").toString()) +
+          listOf(
+            AgentEvent.ToolCallStarted("edit-2", "Edit", "edit", paths = listOf(outside)),
+            AgentEvent.PermissionAsked("r-out", "edit-2", "Edit a file", choices, toolKind = "edit", paths = listOf(outside)),
+          ) + commandAsk("stash-1", "r-stash", "git stash list")
         // In a turn of a prompt. The turn ends with the requests that nobody answered.
         val inPrompt = project(home, rules)
         val p = fixture(background, folder = inPrompt.toString()) { asks(inPrompt) + AgentEvent.TurnEnded("end_turn") }
         p.store.update(p.id) { it.copy(permissionMode = mode) }
         p.session.send("go")
+        assertEquals(4, p.permissions().size, "mode $mode: the turn of the prompt took the requests")
         // In an own turn.
         val inOwn = project(home, rules)
         val o = fixture(background, folder = inOwn.toString())
@@ -504,22 +557,29 @@ class ThreadSessionOwnTurnTest {
         o.session.send("go")
         val own = o.agent().wake()
         own.send(*asks(inOwn).toTypedArray())
+        // The turn ends after the session took each request, as the turn of the prompt does.
+        o.await("the four requests in $mode") { o.permissions().size == 4 }
         own.finish()
-        o.await("the three requests in $mode") { o.permissions().size == 3 }
         o.awaitIdle()
-        assertEquals(p.decided(), o.decided(), "mode $mode")
+        // The paths differ by the project folder. The rest is the same.
+        fun Decided.plain(folder: Path) = copy(cards = cards.map { card -> card.map { if (it is List<*>) it.map { path -> path.toString().replace(folder.toString(), "<project>") } else it } })
+        assertEquals(p.decided().plain(inPrompt), o.decided().plain(inOwn), "mode $mode")
         // And what that is, said in full. j3 gives no approval that the mode does not give.
-        val allowed = o.agent().permissionAnswers.filter { it.second == "allow" }.map { it.first }
-        val expected = when (mode) {
-          PermissionMode.FULL_ACCESS -> listOf("r1", "r-edit")
+        val allows = when (mode) {
+          PermissionMode.FULL_ACCESS -> listOf("r1", "r-edit", "r-out")
           PermissionMode.AUTO_ACCEPT_EDITS -> listOf("r-edit")
-          else -> emptyList()
+          PermissionMode.PLAN, PermissionMode.SUPERVISED, PermissionMode.AUTO -> emptyList()
         }
-        assertEquals(expected, allowed, "mode $mode")
-        // The rule of the project refuses its command in each mode.
-        assertEquals(listOf("r-stash" to "reject"), o.agent().permissionAnswers.filter { it.first == "r-stash" }, "mode $mode")
-        // A request that no mode answered and that was open at the end of the turn is shown as dismissed.
-        for (card in o.permissions().filter { it.chosenId == null }) assertTrue(card.resolved && !card.automatic, "mode $mode: ${card.key}")
+        // Per request: the answer on the card, whether j3 gave it, and the mode that gave it.
+        val cards = o.permissions().associate { it.key.removePrefix("perm-") to Triple(it.chosenId, it.automatic, it.mode) }
+        val expected = listOf("r1", "r-edit", "r-out").associateWith { if (it in allows) Triple("allow", true, mode) else Triple<String?, Boolean, PermissionMode?>(null, false, null) } +
+          ("r-stash" to Triple("reject", true, mode))
+        assertEquals(expected, cards, "mode $mode")
+        assertTrue(o.permissions().all { it.resolved }, "mode $mode")
+        // What the agent heard: the approvals of the mode, the refusal of the rule, and nothing else.
+        assertEquals((allows.map { it to "allow" } + ("r-stash" to "reject")).toSet(), o.agent().permissionAnswers.toSet(), "mode $mode")
+        // The end of the turn cancelled at the agent each request that no mode and no rule answered.
+        assertEquals((listOf("r1", "r-edit", "r-out") - allows.toSet()).toSet(), o.agent().cancelledRequests.toSet(), "mode $mode")
       }
     }
   }
@@ -592,8 +652,9 @@ class ThreadSessionOwnTurnTest {
       assertNull(card.chosenId)
       assertNull(f.thread().waitingOn)
       assertEquals(ThreadState.IDLE, f.thread().state)
-      // No answer went to the agent in the name of the user.
+      // No answer went to the agent in the name of the user. The end of the turn cancelled the request at the agent.
       assertEquals(emptyList<Pair<String, String?>>(), f.agent().permissionAnswers.toList())
+      assertEquals(listOf("r1"), f.agent().cancelledRequests.toList())
       // An answer that comes now is too late: it changes nothing and reaches nobody.
       f.session.answer(card.key, "allow", card.revision)
       assertEquals(emptyList<Pair<String, String?>>(), f.agent().permissionAnswers.toList())
