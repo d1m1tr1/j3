@@ -4,14 +4,16 @@ package j3.ui.chat
 private const val STOP_COMMAND_MAX = 200
 
 /**
- * The message that `Stop` sends for [tasks], as if the user typed it: one line for each task,
- * `Stop the background command <id>: <command>`. The command is its first line that is not blank, cut at 200
+ * The message that `Stop` sends for [tasks], as if the user typed it: one line for each task, in the order of the
+ * tasks. A command: `Stop the background command <id>: <command>`. A subagent:
+ * `Stop the background agent <id>: <description>`. The command is its first line that is not blank, cut at 200
  * characters with `…` at its end. The agent stops the task with its own tool: j3 has no request for it.
  */
 fun stopMessage(tasks: List<BackgroundRow>): String = tasks.joinToString("\n") { task ->
   val line = task.command.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
   val command = if (line.length > STOP_COMMAND_MAX) line.take(STOP_COMMAND_MAX - 1) + "…" else line
-  "Stop the background command ${task.taskId}: $command"
+  val what = if (task.kind == j3.threads.BackgroundKind.SUBAGENT) "agent" else "command"
+  "Stop the background $what ${task.taskId}: $command"
 }
 
 /** How the button `Stop` is drawn: its [text], whether a press does something, and the [tip] that says why not. */

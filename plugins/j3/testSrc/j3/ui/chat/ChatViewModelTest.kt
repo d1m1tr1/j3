@@ -1847,11 +1847,12 @@ class ChatViewModelTest {
    * A thread whose agent starts the trial's background command at `go`, waits at `slow`, and only answers each other
    * message. Its record is in [home], so a line of the record ends the task.
    */
-  private fun stopFixture(background: CoroutineScope, home: java.nio.file.Path): StopFixture {
+  private fun stopFixture(background: CoroutineScope, home: java.nio.file.Path, subagent: Boolean = false): StopFixture {
     val config = home.resolve("claude-config")
     val record = java.nio.file.Files.createDirectories(config.resolve("projects").resolve("p")).resolve("s-1.jsonl")
     java.nio.file.Files.writeString(record, "{\"type\":\"user\"}\n")
     val start = j3.threads.BackgroundStart("bii5195wh", "/private/tmp/claude-501/p/s-1/tasks/bii5195wh.output")
+    val agentStart = j3.threads.BackgroundStart(j3.threads.TRIAL_AGENT, "/private/tmp/claude-501/p/s-1/tasks/${j3.threads.TRIAL_AGENT}.output", j3.threads.BackgroundKind.SUBAGENT)
     val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
@@ -1861,7 +1862,7 @@ class ChatViewModelTest {
         // A stopped turn ends: the agent goes on to the end of its turn.
         override suspend fun cancel() { gate.complete(Unit) }
         override fun prompt(text: String): kotlinx.coroutines.flow.Flow<j3.agents.AgentEvent> = kotlinx.coroutines.flow.flow {
-          if (text == "go") for (event in j3.sessions.trialEvents(start = start)) emit(event)
+          if (text == "go") for (event in if (subagent) j3.sessions.subagentEvents(start = agentStart) else j3.sessions.trialEvents(start = start)) emit(event)
           emit(j3.agents.AgentEvent.MessageChunk("Heard. "))
           if (text == "slow") gate.await()
           emit(j3.agents.AgentEvent.TurnEnded("end_turn"))
@@ -1907,6 +1908,26 @@ class ChatViewModelTest {
       // A task that the thread does not have, and no task, send nothing.
       assertFalse(f.model.stopBackground(listOf("zzz")))
       assertFalse(f.model.stopBackground(emptyList()))
+    }
+  }
+
+  @Test
+  fun `Stop for a background subagent sends the message that names the agent, and sends nothing while a turn runs`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stopFixture(background, home, subagent = true)
+      f.started()
+      val id = j3.threads.TRIAL_AGENT
+      // While a turn runs the press is refused, and nothing waits in the queue.
+      f.model.send("slow")
+      f.model.await { s -> s.running && s.items.count { it is TranscriptItem.AgentMessage } == 2 }
+      assertFalse(f.model.stopBackground(listOf(id)))
+      assertEquals(emptyList<j3.sessions.QueuedMessage>(), f.model.state.value.queued)
+      f.gate.complete(Unit)
+      f.model.await { !it.running }
+      // In the idle thread the press is taken, and the next message of the user is the stop line.
+      withTimeout(10_000) { while (!f.model.stopBackground(listOf(id))) delay(10) }
+      f.model.await { s -> s.stopping.isNotEmpty() && !s.running && s.items.count { it is TranscriptItem.UserMessage } == 3 }
+      assertEquals(listOf("go", "slow", "Stop the background agent $id: Wait and say ok"), f.userMessages())
     }
   }
 

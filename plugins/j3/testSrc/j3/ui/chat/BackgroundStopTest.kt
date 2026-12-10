@@ -31,6 +31,24 @@ class BackgroundStopTest {
     assertEquals("Stop the background command a: " + "y".repeat(200), stopMessage(listOf(row("a", "y".repeat(200)))))
   }
 
+  private fun agent(id: String, description: String) = row(id, description).copy(kind = j3.threads.BackgroundKind.SUBAGENT, toolKey = "t1-tool-$id")
+
+  @Test
+  fun `the message for a subagent names the background agent, with its id and its description`() {
+    assertEquals("Stop the background agent a2c56e17aeb4150b0: Wait and say ok", stopMessage(listOf(agent("a2c56e17aeb4150b0", "Wait and say ok"))))
+    // A command and a subagent: one line for each, in the order of the tasks, each with its word.
+    assertEquals(
+      "Stop the background command a: npm run dev\nStop the background agent w: Wait and say ok",
+      stopMessage(listOf(row("a", "npm run dev"), agent("w", "Wait and say ok"))),
+    )
+    assertEquals(
+      "Stop the background agent w: Wait and say ok\nStop the background command a: npm run dev",
+      stopMessage(listOf(agent("w", "Wait and say ok"), row("a", "npm run dev"))),
+    )
+    assertEquals("Stop the background agent w: Build the parser", stopMessage(listOf(agent("w", "Build the parser\nand test it"))))
+    assertEquals("Stop the background agent w: " + "d".repeat(199) + "…", stopMessage(listOf(agent("w", "d".repeat(300)))))
+  }
+
   @Test
   fun `Stop can be pressed only in an idle thread with no message in the queue`() {
     assertEquals(StopLook("Stop", true, null), stopLook(turnRuns = false, queued = false, pressedAt = null, now = 100_000))
