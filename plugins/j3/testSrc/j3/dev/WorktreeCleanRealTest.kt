@@ -33,6 +33,14 @@ class WorktreeCleanRealTest {
       assertEquals("the j3 home is the user's .j3", devOnlyProblem(command, "/Users/u/.j3", "/Users/u", same), command)
       assertNull(devOnlyProblem(command, "/Users/u/.j3-dev", "/Users/u", same), command)
     }
+    // Final review of part 36: the pictures of the panels are written into the j3 home.
+    for (command in listOf("panels-artifacts", "panels-details")) {
+      assertNull(devOnlyProblem(command, "/Users/u/.j3-dev", "/Users/u", same), command)
+      assertNull(devOnlyProblem(command, "/Users/u/.j3-dev-panels", "/Users/u", same), command)
+      assertEquals("the j3 home is the user's .j3", devOnlyProblem(command, "/Users/u/.j3", "/Users/u", same), command)
+      assertNotNull(devOnlyProblem(command, null, "/Users/u", same), command)
+      assertNotNull(devOnlyProblem(command, "/Users/u/elsewhere", "/Users/u", same), command)
+    }
     // A command that only looks is not held back by this.
     assertNull(devOnlyProblem("wheel", "/Users/u/.j3", "/Users/u", same))
     // A name that only begins like one of them is another command.
