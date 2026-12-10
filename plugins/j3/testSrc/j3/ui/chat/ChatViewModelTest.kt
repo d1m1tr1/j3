@@ -1730,15 +1730,53 @@ class ChatViewModelTest {
     }
   }
 
-  /** A thread whose agent starts the trial's background command in each turn. Its session is `s-1`. */
-  private fun backgroundFixture(background: CoroutineScope): Fixture {
+  /**
+   * A thread whose agent starts the trial's background command in each turn, with the output file [outputPath]. Its
+   * session is `s-1`. [readOutput] reads the output for the view; null for the reader of the app.
+   */
+  private fun backgroundFixture(
+    background: CoroutineScope, outputPath: String = j3.threads.TRIAL_PATH, readOutput: ((String, String, String?) -> j3.sessions.TailRead)? = null,
+  ): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
+    val start = j3.threads.BackgroundStart("bii5195wh", outputPath)
     val agent = AgentDefinition("scripted", "Scripted") {
-      j3.sessions.ScriptedAgent { j3.sessions.trialEvents() + j3.agents.AgentEvent.MessageChunk("Started.") + j3.agents.AgentEvent.TurnEnded("end_turn") }
+      j3.sessions.ScriptedAgent { j3.sessions.trialEvents(start = start) + j3.agents.AgentEvent.MessageChunk("Started.") + j3.agents.AgentEvent.TurnEnded("end_turn") }
     }
     val session = ThreadSession(id, store, agent, background, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
-    return Fixture(store, id, ChatViewModel(id, store, session, "Scripted", emptyList(), background).loaded(), session)
+    val model = if (readOutput == null) ChatViewModel(id, store, session, "Scripted", emptyList(), background)
+                else ChatViewModel(id, store, session, "Scripted", emptyList(), background, readOutput = readOutput)
+    return Fixture(store, id, model.loaded(), session)
+  }
+
+  @Test
+  fun `the end of the output of a background command is read for its task, off the caller's thread`() = withTempHome { home ->
+    agentTest { background ->
+      val file = java.nio.file.Files.createDirectories(home.resolve("claude-tmp").resolve("p").resolve("s-1").resolve("tasks")).resolve("bii5195wh.output")
+      java.nio.file.Files.writeString(file, "one\n\u001B[32mdone\u001B[0m\n")
+      val f = backgroundFixture(background, file.toString())
+      f.model.send("go")
+      f.model.await { s -> !s.running && s.background.isNotEmpty() }
+      assertEquals(j3.sessions.TailRead.Text("one\ndone"), f.model.outputTail("bii5195wh"))
+      // A task that the thread does not have is not read.
+      assertEquals(j3.sessions.TailRead.Unreadable, f.model.outputTail("zzz"))
+      // The read is given the path and the session of the task's item, and runs on another thread.
+      val asked = java.util.concurrent.CopyOnWriteArrayList<List<String?>>()
+      val readers = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+      val g = backgroundFixture(background, file.toString()) { path, task, session ->
+        asked += listOf(path, task, session)
+        readers += Thread.currentThread()
+        j3.sessions.TailRead.Empty
+      }
+      g.model.send("go")
+      g.model.await { s -> !s.running && s.background.isNotEmpty() }
+      val caller = Thread.currentThread()
+      assertEquals(j3.sessions.TailRead.Empty, g.model.outputTail("bii5195wh"))
+      assertEquals(listOf(listOf<String?>(file.toString(), "bii5195wh", "s-1")), asked.toList())
+      assertTrue(readers.single() !== caller, readers.single().name)
+      assertEquals(j3.sessions.TailRead.Unreadable, g.model.outputTail("zzz"))
+      assertEquals(1, asked.size)
+    }
   }
 
   @Test

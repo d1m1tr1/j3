@@ -229,8 +229,14 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, model, tab.openThread) }
   state.reviewOfPull?.let { PullReviewHead(it, state.lastAnswer, tab.postComment) }
   // One readable column in the middle, however wide the window is.
-  Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+  // The chat pane: the dialog of the background work lies over all of it.
+  var paneSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+  Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { paneSize = it.size }, contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
+  // The dialog of the background work: opened by `Details`, and by a dev run for its thread.
+  var detailsOpen by remember { mutableStateOf(false) }
+  val detailsFocus = remember { FocusRequester() }
+  val detailsDev by BackgroundDev.open.collectAsState()
   Column(
     Modifier.widthIn(max = ChatLook.COLUMN.dp).fillMaxSize().padding(start = 28.dp, end = 28.dp, top = 18.dp, bottom = 12.dp)
       // Escape closes the find bar from anywhere in the chat, not only from its own box.
@@ -420,10 +426,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = JewelTheme.globalColors.text.warning)
     // The background commands that run now: one line, always in the composition while one runs. A row of the list
     // leaves the composition when the user scrolls up, and its live region and its place in the Tab order go with it.
-    val detailsFocus = remember { FocusRequester() }
     val backgroundNow = backgroundRunning(state.background, state.followed)
     backgroundLine(backgroundNow)?.let { line ->
-      BackgroundLineRow(line, StopLook("Stop", enabled = true, tip = null), backgroundNow.size, onDetails = {}, onStop = {}, detailsFocus = detailsFocus)
+      BackgroundLineRow(line, StopLook("Stop", enabled = true, tip = null), backgroundNow.size, onDetails = { detailsOpen = true }, onStop = {}, detailsFocus = detailsFocus)
     }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
@@ -448,6 +453,15 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     // Asked again at the press itself: the card may have left the window since the last look.
     box(BoxArgs(state, form = false, approvalSeenSince = { if (sight.seen() && windowInfo.isWindowFocused) seenSince else null }))
+  }
+  if (detailsOpen || detailsDev == model.threadId) {
+    val scope = rememberCoroutineScope()
+    BackgroundDetails(state, model, paneSize, stopOf = { StopLook("Stop", enabled = true, tip = null) }, onStop = {}) {
+      detailsOpen = false
+      BackgroundDev.open.compareAndSet(model.threadId, null)
+      // The focus goes back to `Details`. The line can be gone by now: then there is no button to take it.
+      scope.launch { try { detailsFocus.requestFocus() } catch (_: IllegalStateException) {} }
+    }
   }
   }
   }
