@@ -542,8 +542,9 @@ class ChatBlocksTest {
     assertEquals(listOf("activity:t1-tool-1", "activity:t1-o1-tool-w", "activity:t1-o2-tool-w", "activity:t2-tool-1"), activities(blocks).map { it.key })
     assertEquals(listOf(1 to false, 1 to true, 1 to true, 2 to false), turns(blocks))
     assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "Activity(t1-o1-tool-w)", "t1-o1-m1", "Activity(t1-o2-tool-w)", "t1-o2-m1", "t2-u", "Activity(t2-tool-1)"), shape(blocks))
-    // An own turn with no work before it in its turn is not continued.
-    assertEquals(listOf(1 to false), turns(chatBlocks(listOf(user(1), message("t1-m1"), ownTool(1, "w")), turnRunning = false)))
+    // The work of an own turn is continued also when the turn of the prompt had words only.
+    assertEquals(listOf(1 to true), turns(chatBlocks(listOf(user(1), message("t1-m1"), ownTool(1, "w")), turnRunning = false)))
+    assertEquals(listOf(1 to true, 1 to true), turns(chatBlocks(listOf(user(1), message("t1-m1"), ownTool(1, "w"), message("t1-o1-m1"), ownTool(2, "v")), turnRunning = false)))
   }
 
   @Test

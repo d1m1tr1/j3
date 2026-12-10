@@ -215,7 +215,9 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   fun closeRun() {
     if (run.isNotEmpty()) {
       // Work before the first message, as a transcript that was handed over can have it, has the number 0: it is no turn's.
-      val activity = ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn, continued = turnHasWork)
+      // The work of a turn that the agent started by itself continues its turn, also when that turn had words only.
+      val ownWork = (run.firstNotNullOfOrNull { partOf(it) } ?: 0) > 0
+      val activity = ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn, continued = turnHasWork || ownWork)
       blocks += activity
       if (turn > 0) turnWork += activity
       turnHasWork = true
