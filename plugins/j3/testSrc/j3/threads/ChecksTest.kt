@@ -127,6 +127,17 @@ class ChecksTest {
   }
 
   @Test
+  fun `Codex on 3a249c42e123 - a check that only started in the background has not checked the thread`() {
+    // The call ended well with the launch receipt as its text: the check runs, and gave no answer.
+    val launched = call("a", "codex:codex-rescue").copy(output = TRIAL_RECEIPT, answered = false)
+    assertEquals(emptyList<String>(), checkedWith(emptyList(), listOf(launched), "t2-"))
+    // Also for a call on the disk from before this part, which has the receipt as its answer.
+    assertEquals(emptyList<String>(), checkedWith(emptyList(), listOf(launched.copy(answered = true)), "t2-"))
+    // A check that answered has checked the thread, as before.
+    assertEquals(listOf("Codex"), checkedWith(emptyList(), listOf(launched.copy(output = "No findings.", answered = true)), "t2-"))
+  }
+
+  @Test
   fun `a check that still runs, failed, was cut off or was not launched by the agent's tool has not checked the thread`() {
     for (item in listOf(
       call("a", "codex:codex-rescue", j3.agents.ToolStatus.RUNNING), call("a", "codex:codex-rescue", j3.agents.ToolStatus.PENDING),

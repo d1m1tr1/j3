@@ -164,6 +164,8 @@ fun checkedWith(before: List<String>, items: List<TranscriptItem>, turnPrefix: S
     if (item !is TranscriptItem.ToolCall || !item.key.startsWith(turnPrefix)) continue
     // Only a check that ended well has checked anything: not one that runs, failed, was refused, or was cut off with its turn.
     if (item.toolName !in SUBAGENT_TOOLS || item.interrupted || callEnd(item, answered[item.key]) != CallEnd.DONE) continue
+    // A check that runs in the background ended its call with a receipt. It gave no answer yet.
+    if (isLaunchReceipt(item.output)) continue
     val ref = item.subject?.let { pluginOf(it) } ?: continue
     PLUGINS[ref.id]?.agent?.takeIf { it !in before }?.let { new += it }
   }

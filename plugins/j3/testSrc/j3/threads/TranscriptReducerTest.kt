@@ -276,6 +276,21 @@ class TranscriptReducerTest {
   }
 
   @Test
+  fun `Codex on 3a249c42e123 - a receipt is not the answer also when the text of the call changed before it`() {
+    // The text of the call changed one time before the receipt: what the subagent was asked came in two forms.
+    val r = TranscriptReducer(1)
+    r.apply(AgentEvent.ToolCallStarted("1", "Check", "think", toolName = "Agent"))
+    r.apply(AgentEvent.ToolCallUpdated("1", null, null, "Review", null))
+    assertEquals(true, (r.apply(AgentEvent.ToolCallUpdated("1", null, null, "Review the commit.", null)) as TranscriptItem.ToolCall).answered)
+    val launched = r.apply(AgentEvent.ToolCallUpdated("1", ToolStatus.DONE, null, TRIAL_RECEIPT, null)) as TranscriptItem.ToolCall
+    assertEquals(TRIAL_RECEIPT, launched.output)
+    assertEquals(false, launched.answered)
+    // An update with no text leaves it so, and a text of its own is the answer.
+    assertEquals(false, (r.apply(AgentEvent.ToolCallUpdated("1", ToolStatus.DONE, null, null, null)) as TranscriptItem.ToolCall).answered)
+    assertEquals(true, (r.apply(AgentEvent.ToolCallUpdated("1", ToolStatus.DONE, null, "No findings.", null)) as TranscriptItem.ToolCall).answered)
+  }
+
+  @Test
   fun `the text of a subagent's call is its answer only once it has changed, or came with its end`() {
     val r = TranscriptReducer(1) { 5L }
     r.apply(AgentEvent.ToolCallStarted("1", "Check", "think", toolName = "Agent"))

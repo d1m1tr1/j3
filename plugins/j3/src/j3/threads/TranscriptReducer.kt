@@ -135,9 +135,11 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
         subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
         // Of a subagent's call only, whose text is first what it was asked: the text changed, or came with the end,
         // so it is what the call gave back. The receipt of a subagent that runs in the background is a note of the
-        // tool for the agent: it is kept as the text, and it is no answer.
-        answered = before.answered == true || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && output != null && !isLaunchReceipt(output) && (
-          if (before.output != null) output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
+        // tool for the agent: it is kept as the text, and it is no answer. It takes the place of the text before
+        // it, so the call has no answer from then, whatever was known before.
+        answered = if (output != null && isLaunchReceipt(output)) false
+                   else before.answered == true || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && output != null && (
+                     if (before.output != null) output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
         exitCode = event.exitCode ?: before.exitCode,
         // What was said first stays: a call does not become another command afterwards. One that names another is
         // no longer known: it is the empty command, which a project's rules ask about and no allow rule covers.
