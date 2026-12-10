@@ -1614,4 +1614,23 @@ class ThreadSessionOwnTurnTest {
       slow.set(false)
     }
   }
+
+  @Test
+  fun `the session says how its last own turn ended, and its quiet time can be set for the connection that it opens`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", j3.agents.AgentDefinitions.replay.id, null, "New thread").id
+      val session = ThreadSession(id, store, j3.agents.AgentDefinitions.replay, background)
+      val f = Fixture(store, id, session, emptyList())
+      assertNull(session.ownEndedBy)
+      // Replay sends no mark and has no record: only the quiet rule ends its own turn. By the rule of 45 s the test waits too long.
+      session.ownQuietMs = 300
+      session.send("wake-quiet")
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
+      f.await("the end of the own turn") { session.ownEndedBy != null }
+      assertEquals("quiet", session.ownEndedBy)
+      f.awaitIdle()
+      assertEquals(j3.threads.TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
 }

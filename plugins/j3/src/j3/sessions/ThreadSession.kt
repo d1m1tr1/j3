@@ -235,6 +235,15 @@ class ThreadSession(
    */
   internal var ownNoticeWaitMs = 1_500L
 
+  /**
+   * The quiet time of an own turn for each connection that this session opens, in milliseconds. Null keeps the time
+   * of the connection. For the dev command `own-turn` and for tests: Replay has no other end of an own turn.
+   */
+  @Volatile internal var ownQuietMs: Long? = null
+
+  /** How the last own turn that this session read ended ([OwnTurn.endedBy]). Null before the first one. */
+  @Volatile internal var ownEndedBy: String? = null
+
   /** Guards [follower]. Nothing else is locked while it is held. */
   private val followLock = Any()
 
@@ -1379,6 +1388,7 @@ class ThreadSession(
       // The session reads this turn no more. A turn that is still open at the connection gets its end there: a
       // request of it does not wait with no reader.
       if (own.endedBy == null) try { own.end("reader") } catch (_: Exception) {}
+      ownEndedBy = own.endedBy
       // Each step on its own, as at the end of a turn of a prompt.
       closeOpenCalls(reducer)
       try {
@@ -3450,6 +3460,7 @@ class ThreadSession(
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
+      ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
       ownSignals = scope.launch { fresh.ownTurnSignals.collect { ownTurnOpened() } }
       handedOver = true
       return fresh
