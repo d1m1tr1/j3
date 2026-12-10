@@ -865,12 +865,14 @@ internal class FilesTab(
   /** The menu of a row: of a file, or of a folder. */
   private fun rowMenu(shown: Any?): javax.swing.JPopupMenu? {
     val entries: List<Pair<String, () -> Unit>> = when {
-      shown is Entry && !shown.node.folder -> listOf(
-        "Open" to { open(shown.node.path, preview = false, shown.root) },
-        "Edit File" to { edit(shown.node.path, shown.root) },
-        "Add File to Message" to { addToMessage(shown.node.path, shown.root) },
-        "Copy Path" to { copyPath(shown.node.path, shown.root) },
-      )
+      shown is Entry && !shown.node.folder -> fileMenu(shown.node.path.substringAfterLast('/')).map { name ->
+        name to when (name) {
+          MENU_OPEN -> { -> open(shown.node.path, preview = false, shown.root) }
+          MENU_EDIT -> { -> edit(shown.node.path, shown.root) }
+          MENU_ADD -> { -> addToMessage(shown.node.path, shown.root) }
+          else -> { -> copyPath(shown.node.path, shown.root) }
+        }
+      }
       shown is Entry -> listOfNotNull("Copy Path" to { copyPath(shown.node.path, shown.root) }, ("New File…" to { askNewFile(shown.node.path, shown.root) }).takeIf { shown.node.status != FileStatus.IGNORED })
       shown is TopRow -> listOf("Copy Path" to { copyPath("", shown.root) }, "New File…" to { askNewFile("", shown.root) })
       else -> return null
@@ -880,7 +882,7 @@ internal class FilesTab(
 
   /**
    * Opens the file at [path] of [at], the one folder when none is named, as a tab that is read. A file that is
-   * binary or too large is not opened: the line under the tree says why.
+   * binary or too large is not opened: the line under the tree says why. A picture and a PDF open in their own tab.
    */
   internal fun open(path: String, preview: Boolean, at: FilesRoot? = root) {
     val now = at ?: return
@@ -896,9 +898,10 @@ internal class FilesTab(
     }
   }
 
-  /** Opens the file at [path] where it can be edited. */
+  /** Opens the file at [path] where it can be edited. A picture and a PDF have no text to edit: they open as [open] opens them. */
   internal fun edit(path: String, at: FilesRoot? = root) {
     val now = at ?: return
+    if (opensInOwnTab(path.substringAfterLast('/'))) return open(path, preview = false, at)
     scope.launch {
       val refusal = withContext(Dispatchers.IO) { notShown(now.folder, path) }
       if (now !in roots) return@launch
@@ -911,8 +914,13 @@ internal class FilesTab(
     }
   }
 
-  /** Why the file at [path] of [folder] is not opened as text: it is binary, or too large. Null for a file that is. Off the UI thread. */
+  /**
+   * Why the file at [path] of [folder] is not opened as text: it is binary, or too large. Null for a file that is.
+   * Null also for a picture and a PDF: their tab reads the file itself, and the file is not read as text here.
+   * Off the UI thread.
+   */
   private fun notShown(folder: String, path: String): String? {
+    if (opensInOwnTab(path.substringAfterLast('/'))) return null
     val inside = insideFolder(Path.of(folder), path) ?: return null
     return when (readText(Path.of(folder), inside)) {
       FileText.TooLarge -> previewMessage(PreviewKind.TOO_LARGE)
