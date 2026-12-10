@@ -116,11 +116,13 @@ internal fun exitCode(rawOutput: JsonElement?): Int? {
 
 /**
  * Whether a tool call is asked to run in the background. The input of the call says it with `run_in_background: true`.
- * The answer of Claude's tool says it with a `backgroundTaskId` under `_meta.claudeCode.toolResponse`.
+ * The answer of Claude's tool says it with a `backgroundTaskId` under `_meta.claudeCode.toolResponse`, and for a
+ * subagent with `isAsync: true` there.
  */
 internal fun backgroundAsked(rawInput: JsonElement?, meta: JsonElement?): Boolean {
   val flag = (rawInput as? JsonObject)?.get("run_in_background") as? JsonPrimitive
   if (flag != null && !flag.isString && flag.content == "true") return true
+  if (asyncResponse(meta) != null) return true
   val response = ((meta as? JsonObject)?.get("claudeCode") as? JsonObject)?.get("toolResponse") as? JsonObject
   val taskId = response?.get("backgroundTaskId") as? JsonPrimitive
   return taskId != null && taskId.isString && taskId.content.isNotBlank()
@@ -135,6 +137,35 @@ private const val RAW_START_MAX = 4_000
 internal fun backgroundStart(rawOutput: JsonElement?, contentText: String?): j3.threads.BackgroundStart? {
   val raw = (rawOutput as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= RAW_START_MAX }
   return j3.threads.parseBackgroundStart(if (raw != null) raw.content else contentText)
+}
+
+/** The answer of Claude's tool under `_meta.claudeCode.toolResponse`, when it says that the tool started a subagent in the background. */
+private fun asyncResponse(meta: JsonElement?): JsonObject? {
+  val response = ((meta as? JsonObject)?.get("claudeCode") as? JsonObject)?.get("toolResponse") as? JsonObject
+  val flag = response?.get("isAsync") as? JsonPrimitive
+  return response?.takeIf { flag != null && !flag.isString && flag.content == "true" }
+}
+
+/** An id of a subagent, as [j3.threads.parseSubagentStart] reads it. */
+private val AGENT_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+/** The most characters of the output path of a subagent. */
+private const val AGENT_PATH_MAX = 1024
+
+/**
+ * The background subagent that a tool call started. The answer of the tool is read first: `isAsync` is the boolean
+ * `true` and `agentId` is a text of an id. The path is `outputFile` when it is an absolute path of at most 1024
+ * characters, else it is empty. With no such answer, [contentText] is read as a launch receipt. The receipt counts
+ * only for a call of the agent's tool for subagents: another tool can print the same words.
+ */
+internal fun subagentStart(meta: JsonElement?, contentText: String?): j3.threads.BackgroundStart? {
+  val response = asyncResponse(meta)
+  val id = (response?.get("agentId") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { AGENT_ID.matches(it) }
+  if (response != null && id != null) {
+    val path = (response["outputFile"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.startsWith("/") && it.length <= AGENT_PATH_MAX }.orEmpty()
+    return j3.threads.BackgroundStart(id, path, j3.threads.BackgroundKind.SUBAGENT)
+  }
+  return if (claudeMeta(meta, "toolName") in j3.threads.SUBAGENT_TOOLS) j3.threads.parseSubagentStart(contentText) else null
 }
 
 /**
@@ -1293,7 +1324,7 @@ class AcpAgentConnection(
       )
       val code = exitCode(update.rawOutput)
       val asked = backgroundAsked(update.rawInput, update._meta)
-      val background = backgroundStart(update.rawOutput, output(update.content))
+      val background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content))
       val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null ||
                       asked || background != null
       if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content), exitCode = code,
@@ -1306,7 +1337,7 @@ class AcpAgentConnection(
                                  toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
                                  exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
                                  backgroundAsked = backgroundAsked(update.rawInput, update._meta),
-                                 background = backgroundStart(update.rawOutput, output(update.content)))
+                                 background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)))
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     // In either form the agent reports it: as a mode update, or as a change of its mode option.

@@ -1,6 +1,10 @@
 package j3.agents.acp
 
+import j3.threads.BackgroundKind
 import j3.threads.BackgroundStart
+import j3.threads.TRIAL_AGENT
+import j3.threads.TRIAL_AGENT_PATH
+import j3.threads.TRIAL_RECEIPT
 import j3.threads.TRIAL_OUTPUT
 import j3.threads.TRIAL_PATH
 import kotlinx.serialization.json.Json
@@ -75,6 +79,63 @@ class AcpToolMetaTest {
     assertEquals(start, backgroundStart(null, TRIAL_OUTPUT))
     assertNull(backgroundStart(json("""{"stdout":""}"""), null))
     assertNull(backgroundStart(null, null))
+  }
+
+  /** The meta of the update that tells the start of the subagent in the trial of 2026-12-10 (`subagent.jsonl` line 22), without the prompt. */
+  private val launched = json(
+    """{"claudeCode":{"toolResponse":{"isAsync":true,"status":"async_launched","agentId":"$TRIAL_AGENT","description":"Wait and say ok",""" +
+    """"outputFile":"$TRIAL_AGENT_PATH","canReadOutputFile":true,"canContinueAgent":true},"toolName":"Agent"}}"""
+  )
+
+  private fun response(fields: String, tool: String = "Agent") = json("""{"claudeCode":{"toolResponse":{$fields},"toolName":"$tool"}}""")
+
+  private val subagent = BackgroundStart(TRIAL_AGENT, TRIAL_AGENT_PATH, BackgroundKind.SUBAGENT)
+
+  @Test
+  fun `a subagent is asked to run in the background by its input or by the answer of the tool`() {
+    // The raw input of `subagent.jsonl` line 19, with a prompt of the test.
+    assertTrue(backgroundAsked(json("""{"description":"Wait and say ok","prompt":"x","run_in_background":true}"""), json("""{"claudeCode":{"toolName":"Agent"}}""")))
+    assertTrue(backgroundAsked(json("{}"), launched))
+    assertTrue(backgroundAsked(null, launched))
+    for (flag in listOf("\"true\"", "false", "1", "null")) assertFalse(backgroundAsked(json("{}"), response(""""isAsync":$flag,"agentId":"a1"""")), flag)
+  }
+
+  @Test
+  fun `the start of a background subagent is read from the answer of the tool`() {
+    assertEquals(subagent, subagentStart(launched, null))
+    // The answer of the tool counts for each tool, and before the content text.
+    assertEquals(BackgroundStart("a1", "/tmp/a1.output", BackgroundKind.SUBAGENT), subagentStart(response(""""isAsync":true,"agentId":"a1","outputFile":"/tmp/a1.output"""", tool = "Other"), TRIAL_RECEIPT))
+    assertEquals(BackgroundStart("a1", "", BackgroundKind.SUBAGENT), subagentStart(response(""""isAsync":true,"agentId":"a1","outputFile":"relative/x""""), null))
+    assertEquals(BackgroundStart("a1", "", BackgroundKind.SUBAGENT), subagentStart(response(""""isAsync":true,"agentId":"a1""""), null))
+    assertEquals(BackgroundStart("a1", "", BackgroundKind.SUBAGENT), subagentStart(response(""""isAsync":true,"agentId":"a1","outputFile":"/${"p".repeat(1024)}""""), null))
+    assertEquals(BackgroundStart("a1", "", BackgroundKind.SUBAGENT), subagentStart(response(""""isAsync":true,"agentId":"a1","outputFile":7"""), null))
+    assertEquals("x".repeat(64), subagentStart(response(""""isAsync":true,"agentId":"${"x".repeat(64)}""""), null)?.taskId)
+  }
+
+  @Test
+  fun `an answer of the tool that names no subagent gives no start`() {
+    for (fields in listOf(""""isAsync":true""", """"isAsync":true,"agentId":7""", """"isAsync":true,"agentId":"${"x".repeat(65)}"""", """"isAsync":true,"agentId":"a b"""",
+                          """"isAsync":true,"agentId":""""", """"isAsync":"true","agentId":"a1"""", """"isAsync":false,"agentId":"a1"""", """"agentId":"a1"""")) {
+      assertNull(subagentStart(response(fields), null), fields)
+    }
+    // The meta of a background command (`plain.jsonl`): it has no subagent.
+    val command = json("""{"claudeCode":{"toolResponse":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"bii5195wh"},"toolName":"Bash"}}""")
+    assertNull(subagentStart(command, null))
+    assertNull(subagentStart(command, TRIAL_OUTPUT))
+    assertNull(subagentStart(null, null))
+    for (meta in listOf("null", "[]", "{}", """{"claudeCode":[]}""", """{"claudeCode":{"toolResponse":[]}}""")) assertNull(subagentStart(json(meta), null), meta)
+  }
+
+  @Test
+  fun `the receipt counts only for a call of the tool for subagents`() {
+    // The meta of `subagent.jsonl` line 23: the name of the tool, and no answer of the tool.
+    assertEquals(subagent, subagentStart(json("""{"claudeCode":{"toolName":"Agent"}}"""), TRIAL_RECEIPT))
+    assertEquals(subagent, subagentStart(json("""{"claudeCode":{"toolName":"Task"}}"""), TRIAL_RECEIPT))
+    assertNull(subagentStart(json("""{"claudeCode":{"toolName":"Bash"}}"""), TRIAL_RECEIPT))
+    assertNull(subagentStart(json("""{"claudeCode":{}}"""), TRIAL_RECEIPT))
+    assertNull(subagentStart(null, TRIAL_RECEIPT))
+    assertNull(subagentStart(json("""{"claudeCode":{"toolName":"Agent"}}"""), "No findings."))
+    assertNull(subagentStart(json("""{"claudeCode":{"toolName":"Agent"}}"""), null))
   }
 
   @Test

@@ -223,6 +223,33 @@ class AcpOwnTurnTest {
   }
 
   @Test
+  fun `the updates of the trial of a background subagent give the ask, and the start with its kind`() = connected { c ->
+    val call = ToolCallId("toolu_017W")
+    val agent = buildJsonObject { put("claudeCode", buildJsonObject { put("toolName", "Agent") }) }
+    val path = "/private/tmp/claude-501/-private-tmp-j3-spike-work/7fe19570-f72a-4562-a388-35e6101bec79/tasks/a2c56e17aeb4150b0.output"
+    val receipt = "Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a2c56e17aeb4150b0 (internal ID)\noutput_file: $path\nDo NOT Read it."
+    // `subagent.jsonl` lines 15, 17, 19, 22 and 23, with a prompt and a receipt of the test.
+    c.notified(SessionUpdate.ToolCall(call, "Task", ToolKind.THINK, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = agent))
+    c.notified(SessionUpdate.ToolCallUpdate(call, title = "Wait and say ok", rawInput = buildJsonObject { put("description", "Wait and say ok") }, _meta = agent))
+    c.notified(SessionUpdate.ToolCallUpdate(
+      call, rawInput = buildJsonObject { put("description", "Wait and say ok"); put("prompt", "x"); put("run_in_background", true) },
+      content = listOf(ToolCallContent.Content(ContentBlock.Text("x"))), _meta = agent,
+    ))
+    c.notified(SessionUpdate.ToolCallUpdate(call, _meta = Json.parseToJsonElement(
+      """{"claudeCode":{"toolResponse":{"isAsync":true,"status":"async_launched","agentId":"a2c56e17aeb4150b0","outputFile":"$path"},"toolName":"Agent"}}""",
+    )))
+    c.notified(SessionUpdate.ToolCallUpdate(
+      call, status = ToolCallStatus.COMPLETED, rawOutput = Json.parseToJsonElement("""[{"type":"text","text":"x"}]"""),
+      content = listOf(ToolCallContent.Content(ContentBlock.Text(receipt))), _meta = agent,
+    ))
+    val updates = first(taken(c), 5).drop(1).map { it as AgentEvent.ToolCallUpdated }
+    val start = j3.threads.BackgroundStart("a2c56e17aeb4150b0", path, j3.threads.BackgroundKind.SUBAGENT)
+    assertEquals(listOf(false, true, true, false), updates.map { it.backgroundAsked })
+    assertEquals(listOf(null, null, start, start), updates.map { it.background })
+    assertEquals("Agent", updates[0].toolName)
+  }
+
+  @Test
   fun `two hundred chunks come out in order`() = connected { c ->
     for (i in 0 until 200) c.notified(chunk(i.toString()))
     val turn = taken(c)
