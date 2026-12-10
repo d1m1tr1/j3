@@ -54,11 +54,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import j3.artifacts.quiet
+import j3.artifacts.turnFact
 import j3.setup.SetupFile
 import j3.setup.SetupGroup
 import j3.setup.SetupGroupView
-import j3.artifacts.quiet
-import j3.artifacts.turnFact
 import j3.threads.DocState
 import j3.ui.J3Palette
 import j3.ui.QuietRow

@@ -71,8 +71,8 @@ import j3.artifacts.namesThreads
 import j3.artifacts.placeChoices
 import j3.artifacts.placeShown
 import j3.artifacts.quiet
-import j3.artifacts.turnFact
 import j3.artifacts.shownArtifacts
+import j3.artifacts.turnFact
 import j3.ui.J3Palette
 import j3.ui.QuietRow
 import j3.ui.QuietRowLook

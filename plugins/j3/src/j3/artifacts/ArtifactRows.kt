@@ -50,7 +50,7 @@ data class ArtifactRow(
   val folder: String? = null,
   /** The address of a page; null for any other row. */
   val link: String? = null,
-  /** The one word at the right edge: what a check found, how long a test took, what the notes hold, `removed` for a file that is gone. */
+  /** The words at the right edge: what a check found, how long a test took, what the notes hold. A removed file has `removed`. */
   val fact: String = "",
   /** What a check found; null when it was not counted, or when the row is no check. */
   val findings: Int? = null,
@@ -85,15 +85,15 @@ private fun tailOf(path: String): String = line(path.trimEnd('/').substringBefor
 private fun nameOf(path: String): String = line(shownFileName(path))
 
 /**
- * The name a file goes by where it has no title: the last part of [path] that is not empty, after the slashes at
- * its end are dropped. With no such part it is the path, trimmed. An empty path is `Untitled`. Actions keep the path as given.
+ * The name of a file that has no title. It is the last part of [path], after the slashes at its end are dropped.
+ * With no such part it is the path, trimmed. An empty path is `Untitled`. Actions keep the path as given.
  */
 fun shownFileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifBlank { path.trim() }.ifEmpty { "Untitled" }
 
 /** Whether the row is drawn quiet: a file that was removed, and a check with no findings. */
 fun ArtifactRow.quiet(): Boolean = dim || (check && findings == 0)
 
-/** The fact of a row where it says its turn (a pinned row, Details › Artifacts): the [ArtifactRow.tail], or `removed` for a file that was removed. */
+/** The fact of a pinned row and of a row of Details › Artifacts: its turn ([ArtifactRow.tail]), or `removed` for a file that was removed. */
 fun ArtifactRow.turnFact(): String = if (dim) fact else tail
 
 private fun plural(count: Int, one: String): String = "${grouped(count)} $one${if (count == 1) "" else "s"}"
