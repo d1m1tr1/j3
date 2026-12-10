@@ -265,8 +265,9 @@ interface OwnTurn {
   val events: Flow<AgentEvent>
 
   /**
-   * Null while the turn is open. Then one of `mark`, `record`, `quiet`, `stop`, `prompt`, `closed`, `reader`.
+   * Null while the turn is open. Then one of `mark`, `record`, `quiet`, `stop`, `prompt`, `closed`, `reader`, `exit`.
    * `reader` is the end that the session gives a turn that it cannot read to its end.
+   * `exit` is the end of a turn that was open when the process of the agent ended.
    */
   val endedBy: String?
 

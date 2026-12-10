@@ -337,7 +337,8 @@ class ProcessAgentConnection(
 
   /**
    * The own turn of the started agent. Its events end with a failure when the process of the agent ends before
-   * the turn has its end.
+   * the turn has its end. The events that the turn has at that moment are given before the failure. Then
+   * [j3.agents.OwnTurn.endedBy] is [OWN_ENDED_BY_EXIT].
    */
   override fun takeOwnTurn(): j3.agents.OwnTurn? {
     val turn = delegate?.takeOwnTurn() ?: return null
@@ -346,6 +347,8 @@ class ProcessAgentConnection(
         var ended = false
         val reading = launch {
           turn.events.collect {
+            // The end that the exit of the process gave to the turn is no end of the agent: the failure stands for it.
+            if (it is AgentEvent.TurnEnded && turn.endedBy == OWN_ENDED_BY_EXIT) return@collect
             send(it)
             // After the send: an end that the exit of the process cut off on its way was not given.
             if (it is AgentEvent.TurnEnded || it is AgentEvent.Failed) ended = true
@@ -353,7 +356,9 @@ class ProcessAgentConnection(
         }
         val died = launch {
           val code = exit.await()
-          reading.cancelAndJoin()
+          // The turn gets its end now, so the read gives each event that the turn has, and then completes.
+          turn.end(OWN_ENDED_BY_EXIT)
+          reading.join()
           // A turn that had its end before the process ended did not fail.
           if (!ended) send(AgentEvent.Failed(exitMessage(code)))
         }
@@ -482,6 +487,9 @@ class ProcessAgentConnection(
     delegate?.close()
   }
 }
+
+/** What [j3.agents.OwnTurn.endedBy] says for an own turn that was open when the process of its agent ended. */
+internal const val OWN_ENDED_BY_EXIT = "exit"
 
 /** What the start of a [ProcessAgentConnection] that was closed before its process started fails with. */
 internal const val CLOSED_BEFORE_START = "The agent was closed before it started."

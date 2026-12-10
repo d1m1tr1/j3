@@ -733,6 +733,31 @@ $then
   }
 
   @Test
+  fun `the events that an own turn has when the process ends are given before the failure`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    // 200 words more, then the exit. The reader starts after the exit, and is slower than the events.
+    val chunk = """echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c'${'$'}i'"}}}}'"""
+    val program = wakingAgent(folder, "i=0\nwhile [ ${'$'}i -lt 200 ]; do\n$chunk\ni=${'$'}((i+1))\ndone\nsleep 1\nexit 3")
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
+    try {
+      connection.start(folder)
+      withTimeout(10_000) { connection.ownTurnSignals.first() }
+      val turn = connection.takeOwnTurn() ?: error("no own turn")
+      assertEquals(3, withTimeout(15_000) { connection.exited.await() })
+      val events = ArrayList<AgentEvent>()
+      withTimeout(15_000) {
+        turn.events.collect {
+          events += it
+          delay(1)
+        }
+      }
+      assertEquals(listOf(AgentEvent.MessageChunk("ended")) + (0 until 200).map { AgentEvent.MessageChunk("c$it") } + AgentEvent.Failed("Agent process exited (code 3)"), events)
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
   fun `a line of the agent longer than the limit ends the connection with a failure`() = agentTest { background ->
     val folder = java.nio.file.Files.createTempDirectory("j3-long-line")
     val program = folder.resolve("long-line.sh")
