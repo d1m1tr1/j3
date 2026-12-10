@@ -52,9 +52,15 @@ fun capped(diff: FileDiff): FileDiff =
  * chunks grows a single item, so a long answer is one row however many pieces it came in.
  *
  * Keys carry the turn number, so a second turn never overwrites rows of the first even when the agent reuses ids.
+ *
+ * [part] is for a turn that the agent starts by itself. With a part above 0, each key starts with `t<turn>-o<part>-`
+ * in place of `t<turn>-`. So the rows of such a turn never replace the rows of the turn that they belong to.
  */
-class TranscriptReducer(private val turn: Int, private val now: () -> Long = System::currentTimeMillis) {
+class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: () -> Long = System::currentTimeMillis) {
   private enum class Run { NONE, MESSAGE, THOUGHT }
+
+  /** What each key of this reducer starts with. */
+  private val head = if (part > 0) "t$turn-o$part" else "t$turn"
 
   private var run = Run.NONE
   private var messages = 0
@@ -71,16 +77,16 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
     is AgentEvent.MessageChunk -> {
       if (run != Run.MESSAGE) { run = Run.MESSAGE; messages++; text.setLength(0) }
       text.append(event.text)
-      TranscriptItem.AgentMessage("t$turn-m$messages", text.toString())
+      TranscriptItem.AgentMessage("$head-m$messages", text.toString())
     }
     is AgentEvent.ThoughtChunk -> {
       if (run != Run.THOUGHT) { run = Run.THOUGHT; thoughts++; text.setLength(0) }
       text.append(event.text)
-      TranscriptItem.Thought("t$turn-th$thoughts", text.toString())
+      TranscriptItem.Thought("$head-th$thoughts", text.toString())
     }
     is AgentEvent.PlanUpdated -> {
       run = Run.NONE
-      TranscriptItem.Plan("t$turn-plan", event.entries, now())
+      TranscriptItem.Plan("$head-plan", event.entries, now())
     }
     is AgentEvent.ToolCallStarted -> {
       run = Run.NONE
@@ -184,11 +190,20 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
   fun notice(message: String, isError: Boolean): TranscriptItem.Notice {
     run = Run.NONE
     notices++
-    return TranscriptItem.Notice("t$turn-n$notices", message, isError)
+    return TranscriptItem.Notice("$head-n$notices", message, isError)
   }
 
-  private fun toolKey(id: String) = "t$turn-tool-$id"
+  private fun toolKey(id: String) = "$head-tool-$id"
 }
+
+private val OWN_PART = Regex("^t(\\d+)-o(\\d+)-")
+
+/** The part of [key] when it is a key of a turn that the agent started by itself (`t<turn>-o<part>-…`). Null for each other key. */
+fun ownPart(key: String): Int? = OWN_PART.find(key)?.groupValues?.get(2)?.toIntOrNull()
+
+/** The part for the next own turn of the turn [turn]: one more than the highest part among the keys of that turn in [items]. 1 when there is none. */
+fun nextOwnPart(items: List<TranscriptItem>, turn: Int): Int =
+  (items.maxOfOrNull { item -> OWN_PART.find(item.key)?.takeIf { it.groupValues[1].toIntOrNull() == turn }?.groupValues?.get(2)?.toIntOrNull() ?: 0 } ?: 0) + 1
 
 /** Hands each of [calls] to [store]. One that cannot be stored does not keep the others from it. Returns how many could not. */
 fun storeEach(calls: List<TranscriptItem.ToolCall>, store: (TranscriptItem.ToolCall) -> Unit): Int {

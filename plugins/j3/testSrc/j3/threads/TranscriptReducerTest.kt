@@ -315,4 +315,61 @@ class TranscriptReducerTest {
     val small = r.apply(AgentEvent.ToolCallUpdated("8", ToolStatus.DONE, null, null, FileDiff("c.kt", "a", "b"))) as TranscriptItem.ToolCall
     assertEquals(FileDiff("c.kt", "a", "b"), small.diff)
   }
+
+  @Test
+  fun `the keys of an own turn have a part`() {
+    val r = TranscriptReducer(3, part = 2)
+    val keys = listOf(
+      r.apply(AgentEvent.MessageChunk("a")),
+      r.apply(AgentEvent.ThoughtChunk("b")),
+      r.apply(AgentEvent.PlanUpdated(emptyList())),
+      r.notice("c", isError = false),
+      r.apply(AgentEvent.ToolCallStarted("x", "Read", "read")),
+    ).map { it!!.key }
+    assertEquals(listOf("t3-o2-m1", "t3-o2-th1", "t3-o2-plan", "t3-o2-n1", "t3-o2-tool-x"), keys)
+    // A request and a call under another call name their call with the same part.
+    val request = r.apply(AgentEvent.PermissionAsked("r1", "x", "Run it?", listOf(PermissionChoice("allow", "Allow", true)))) as TranscriptItem.Permission
+    assertEquals("t3-o2-tool-x", request.toolCallKey)
+    assertEquals("t3-o2-tool-x", (r.apply(AgentEvent.ToolCallStarted("y", "Read", "read", parent = "x")) as TranscriptItem.ToolCall).parent)
+    assertEquals(listOf("t3-o2-tool-x", "t3-o2-tool-y"), r.close().map { it.key }.sorted())
+  }
+
+  @Test
+  fun `with no part the keys are as before`() {
+    for (r in listOf(TranscriptReducer(3), TranscriptReducer(3, part = 0))) {
+      val keys = listOf(
+        r.apply(AgentEvent.MessageChunk("a")),
+        r.apply(AgentEvent.ThoughtChunk("b")),
+        r.apply(AgentEvent.PlanUpdated(emptyList())),
+        r.notice("c", isError = false),
+        r.apply(AgentEvent.ToolCallStarted("x", "Read", "read")),
+      ).map { it!!.key }
+      assertEquals(listOf("t3-m1", "t3-th1", "t3-plan", "t3-n1", "t3-tool-x"), keys)
+    }
+  }
+
+  @Test
+  fun `the part of a key is read only at its place after the turn`() {
+    assertEquals(2, ownPart("t3-o2-m1"))
+    assertEquals(12, ownPart("t10-o12-tool-x"))
+    assertNull(ownPart("t3-m1"))
+    assertNull(ownPart("t3-tool-o2-x"))
+    assertNull(ownPart("t3-o-m1"))
+    assertNull(ownPart("t3-o2"))
+    assertNull(ownPart("perm-t3-o2-m1"))
+  }
+
+  @Test
+  fun `the next part of a turn is one more than its highest part`() {
+    val user = TranscriptItem.UserMessage("t3-u", "go")
+    assertEquals(1, nextOwnPart(emptyList(), 3))
+    assertEquals(1, nextOwnPart(listOf(user, TranscriptItem.AgentMessage("t3-m1", "a")), 3))
+    val parts = listOf(user, TranscriptItem.AgentMessage("t3-o1-m1", "a"), TranscriptItem.AgentMessage("t3-o2-m1", "b"))
+    assertEquals(3, nextOwnPart(parts, 3))
+    // The parts of another turn do not count, and a turn whose number starts with the same digit is another turn.
+    assertEquals(1, nextOwnPart(parts, 4))
+    assertEquals(1, nextOwnPart(listOf(TranscriptItem.AgentMessage("t31-o5-m1", "a")), 3))
+    // A tool call whose id looks like a part is none.
+    assertEquals(1, nextOwnPart(listOf(TranscriptItem.AgentMessage("t3-tool-o7-x", "a")), 3))
+  }
 }
