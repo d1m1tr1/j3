@@ -1,0 +1,50 @@
+package j3.ui.chat
+
+import j3.agents.Attachment
+
+/*
+ * A picture that was sent with a message (spec 2026-12-10, board `Pictures`): the pure rules. Which attachments
+ * are pictures, how large each is shown, and at which size it is decoded.
+ */
+
+/** A width and a height. */
+data class PictureBox(val width: Int, val height: Int)
+
+/** The attachments of a sent message as they are drawn: the [pictures] first, then the [others] by their names. */
+data class MessageAttachments(val pictures: List<Attachment>, val others: List<Attachment>)
+
+/** Whether [a] is drawn as a picture under its message: its file is of a kind the picture tab opens. */
+fun isMessagePicture(a: Attachment): Boolean {
+  // The file is what is read and what the tab opens: the name it has on the disk says its kind.
+  val name = a.path.substringAfterLast('/').substringAfterLast('\\')
+  return j3.ui.files.isPictureName(name)
+}
+
+/** The [attachments] of a sent message in two parts, each in its order. */
+fun messageAttachments(attachments: List<Attachment>): MessageAttachments = attachments.partition(::isMessagePicture).let { MessageAttachments(it.first, it.second) }
+
+/**
+ * The size a picture of [width] by [height] is shown at under a message with [count] pictures. One picture: at most
+ * 240 wide and 160 high. More than one: each at most 240 wide and 120 high. Never larger than the picture, and the
+ * shape is kept. Null for a picture with no size.
+ */
+fun messagePictureSize(width: Int, height: Int, count: Int): PictureBox? {
+  if (width <= 0 || height <= 0) return null
+  val high = if (count > 1) MESSAGE_PICTURE_HIGH_MANY else MESSAGE_PICTURE_HIGH_ONE
+  // The smaller of the two ratios holds the picture in the box. A ratio above one would make it larger than it is.
+  val ratio = minOf(1.0, MESSAGE_PICTURE_WIDE.toDouble() / width, high.toDouble() / height)
+  return PictureBox(Math.round(width * ratio).toInt().coerceIn(1, MESSAGE_PICTURE_WIDE), Math.round(height * ratio).toInt().coerceIn(1, high))
+}
+
+const val MESSAGE_PICTURE_WIDE = 240
+const val MESSAGE_PICTURE_HIGH_ONE = 160
+const val MESSAGE_PICTURE_HIGH_MANY = 120
+
+/** The size the picture of [width] by [height] is decoded at for [shown] on a screen of [scale]: never above its own size. */
+fun messagePicturePixels(shown: PictureBox, scale: Float, width: Int, height: Int): PictureBox {
+  val by = if (scale.isFinite() && scale >= 1f) scale else 1f
+  return PictureBox(Math.round(shown.width * by).coerceIn(1, width.coerceAtLeast(1)), Math.round(shown.height * by).coerceIn(1, height.coerceAtLeast(1)))
+}
+
+/** The accessible name of the picture of the file [name]. */
+fun messagePictureName(name: String): String = "Picture $name"
