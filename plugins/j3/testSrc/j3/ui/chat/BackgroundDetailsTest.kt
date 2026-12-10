@@ -24,6 +24,43 @@ class BackgroundDetailsTest {
     )
   }
 
+  private val waiter = row("w", "Wait and say ok", startedAt = 30_000).copy(kind = j3.threads.BackgroundKind.SUBAGENT, toolKey = "t1-tool-w")
+
+  @Test
+  fun `a command and a subagent that run give two blocks in the order they started, each with its kind`() {
+    val (shown, blocks) = detailsBlocks(emptyList(), listOf(suite, waiter), setOf("a", "w"), now)
+    assertEquals(listOf("a", "w"), shown)
+    assertEquals(
+      listOf(
+        BackgroundBlock("a", "./gradlew test --tests 'app.*'", "Running · 12m 04s", running = true, kind = j3.threads.BackgroundKind.COMMAND),
+        BackgroundBlock("w", "Wait and say ok", "Running · 11m 34s", running = true, kind = j3.threads.BackgroundKind.SUBAGENT),
+      ),
+      blocks,
+    )
+  }
+
+  @Test
+  fun `a subagent that ends keeps its block, with its end words and no exit code`() {
+    val shown = listOf("w")
+    fun ended(state: BackgroundState, seconds: Long?) = waiter.copy(state = state, endedAt = seconds?.let { 30_000 + it * 1000 })
+    fun block(row: BackgroundRow) = detailsBlocks(shown, listOf(row), emptySet(), now).second.single()
+    assertEquals(BackgroundBlock("w", "Wait and say ok", "Finished · 35m 00s", running = false, kind = j3.threads.BackgroundKind.SUBAGENT), block(ended(BackgroundState.FINISHED, 2_100)))
+    assertEquals("Failed · 2m 00s", block(ended(BackgroundState.FAILED, 120)).state)
+    assertEquals("Stopped · 1h 05m", block(ended(BackgroundState.STOPPED, 3_900)).state)
+    assertEquals("Ended with its session", block(ended(BackgroundState.GONE, null)).state)
+    // A running subagent that no live session follows reads as ended.
+    assertEquals("Ended with its session", block(waiter).state)
+    // An exit code that an item of another build has is not said for a subagent.
+    assertEquals("Finished · 35m 00s", block(ended(BackgroundState.FINISHED, 2_100).copy(exit = 0)).state)
+  }
+
+  @Test
+  fun `the head of a block names its kind, and a subagent has words in the place of an output`() {
+    assertEquals("Command", blockHead(j3.threads.BackgroundKind.COMMAND))
+    assertEquals("Subagent", blockHead(j3.threads.BackgroundKind.SUBAGENT))
+    assertEquals("Its steps are in the conversation, under its row.", SUBAGENT_STEPS)
+  }
+
   @Test
   fun `a task that ends while the dialog is open keeps its block, with its end words`() {
     val (shown, _) = detailsBlocks(emptyList(), listOf(suite, server), setOf("a", "b"), now)

@@ -1750,6 +1750,33 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the output file of a background subagent is never read`() = withTempHome { home ->
+    agentTest { background ->
+      // The file is there, and its path is good by the rules: `<project>/<session>/tasks/<id>.output`.
+      val file = java.nio.file.Files.createDirectories(home.resolve("claude-tmp").resolve("p").resolve("s-1").resolve("tasks")).resolve("${j3.threads.TRIAL_AGENT}.output")
+      java.nio.file.Files.writeString(file, "{\"the\":\"whole record of the subagent\"}\n")
+      val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "New thread").id
+      val start = j3.threads.BackgroundStart(j3.threads.TRIAL_AGENT, file.toString(), j3.threads.BackgroundKind.SUBAGENT)
+      val agent = AgentDefinition("scripted", "Scripted") {
+        j3.sessions.ScriptedAgent { j3.sessions.subagentEvents(start = start) + j3.agents.AgentEvent.MessageChunk("started") + j3.agents.AgentEvent.TurnEnded("end_turn") }
+      }
+      val session = ThreadSession(id, store, agent, background, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+      val model = ChatViewModel(id, store, session, "Scripted", emptyList(), background, readOutput = { path, task, sessionId ->
+        asked += path
+        j3.sessions.readTail(path, task, sessionId)
+      }).loaded()
+      model.send("go")
+      val state = model.await { s -> !s.running && s.background.isNotEmpty() }
+      assertEquals(j3.threads.BackgroundKind.SUBAGENT, state.background.single().kind)
+      assertEquals(1, backgroundRunning(state.background, state.followed).size)
+      assertEquals(j3.sessions.TailRead.Unreadable, model.outputTail(j3.threads.TRIAL_AGENT))
+      assertEquals(emptyList<String>(), asked.toList())
+    }
+  }
+
+  @Test
   fun `the end of the output of a background command is read for its task, off the caller's thread`() = withTempHome { home ->
     agentTest { background ->
       val file = java.nio.file.Files.createDirectories(home.resolve("claude-tmp").resolve("p").resolve("s-1").resolve("tasks")).resolve("bii5195wh.output")

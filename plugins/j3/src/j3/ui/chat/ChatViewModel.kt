@@ -1551,10 +1551,12 @@ class ChatViewModel(
   /**
    * The end of the output of the background task [taskId] of this thread, read on [Dispatchers.IO] with the path
    * and the agent session of the task's item. A task that the thread does not have is not read. The text is for the
-   * screen: it is not logged and not kept.
+   * screen: it is not logged and not kept. The output file of a subagent is never opened: it is the whole record of
+   * the subagent, not a text for the user.
    */
   suspend fun outputTail(taskId: String): j3.sessions.TailRead {
     val row = _state.value.background.lastOrNull { it.taskId == taskId } ?: return j3.sessions.TailRead.Unreadable
+    if (row.kind != j3.threads.BackgroundKind.COMMAND) return j3.sessions.TailRead.Unreadable
     return withContext(Dispatchers.IO) { readOutput(row.outputPath, row.taskId, row.sessionId) }
   }
 

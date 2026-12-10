@@ -59,8 +59,20 @@ import org.jetbrains.jewel.ui.component.Text
 /** The title of the dialog of the background work. */
 const val DETAILS_TITLE = "Background work"
 
-/** One command in the dialog: its [state] words, and whether it runs, which gives it a `Stop` and a fresh output. */
-data class BackgroundBlock(val taskId: String, val command: String, val state: String, val running: Boolean)
+/**
+ * One task in the dialog: its [state] words, and whether it runs, which gives it a `Stop`. A command that runs gets
+ * a fresh output too. A subagent ([kind]) has its description as [command], and no output.
+ */
+data class BackgroundBlock(val taskId: String, val command: String, val state: String, val running: Boolean, val kind: j3.threads.BackgroundKind = j3.threads.BackgroundKind.COMMAND)
+
+/** What the block of a subagent says in the place of an output. */
+const val SUBAGENT_STEPS = "Its steps are in the conversation, under its row."
+
+/** The head of a block of the dialog, for its [kind]. */
+fun blockHead(kind: j3.threads.BackgroundKind): String = when (kind) {
+  j3.threads.BackgroundKind.COMMAND -> "Command"
+  j3.threads.BackgroundKind.SUBAGENT -> "Subagent"
+}
 
 /**
  * The blocks of the dialog. [shown] holds the ids of the tasks that the dialog showed until now, in order. The
@@ -77,7 +89,7 @@ fun detailsBlocks(shown: List<String>, rows: List<BackgroundRow>, followed: Set<
     val row = rows.lastOrNull { it.taskId == id } ?: return@mapNotNull null
     val runs = id in running && row.state == BackgroundState.RUNNING
     val read = if (row.state == BackgroundState.RUNNING && !runs) row.copy(state = BackgroundState.GONE) else row
-    BackgroundBlock(id, row.command, detailsState(read, now), runs)
+    BackgroundBlock(id, row.command, detailsState(read, now), runs, row.kind)
   }
   return all to blocks
 }
@@ -89,7 +101,8 @@ fun detailsBlocks(shown: List<String>, rows: List<BackgroundRow>, followed: Set<
  */
 fun detailsState(row: BackgroundRow, now: Long): String {
   if (row.state == BackgroundState.RUNNING) return "Running · ${turnTime((now - row.startedAt) / 1000)}"
-  val exit = row.exit?.let { " (exit $it)" }.orEmpty()
+  // A subagent has no exit code to say.
+  val exit = row.exit?.takeIf { row.kind == j3.threads.BackgroundKind.COMMAND }?.let { " (exit $it)" }.orEmpty()
   val words = when (row.state) {
     BackgroundState.FINISHED -> "Finished$exit"
     BackgroundState.FAILED -> "Failed$exit"
@@ -169,7 +182,8 @@ internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: Int
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           for (block in blocks) {
             androidx.compose.runtime.key(block.taskId) {
-              LaunchedEffect(block.running) {
+              // Only a command has an output to read. The output file of a subagent is its whole record.
+              if (block.kind == j3.threads.BackgroundKind.COMMAND) LaunchedEffect(block.running) {
                 // A command that ended is read once more: its last lines are there now.
                 do {
                   tails[block.taskId] = model.outputTail(block.taskId)
@@ -185,20 +199,32 @@ internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: Int
   }
 }
 
-/** One command of the dialog: the head, the command, and the output or the words in its place. Null [tail]: not read yet. */
+/**
+ * One task of the dialog: the head, the command, and the output or the words in its place. Null [tail]: not read
+ * yet. A subagent has the dashed circle, its description in the text font, and [SUBAGENT_STEPS] with no output box.
+ */
 @Composable
 private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, onStop: () -> Unit) {
   val dim = JewelTheme.globalColors.text.info
   val small = RoundedCornerShape(8.dp)
+  val subagent = block.kind == j3.threads.BackgroundKind.SUBAGENT
   Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-    Canvas(Modifier.size(14.dp)) { terminalGlyph(dim) }
-    Text("Command", fontSize = 14.sp, maxLines = 1, softWrap = false)
+    Canvas(Modifier.size(14.dp)) { if (subagent) dashedCircleGlyph(dim) else terminalGlyph(dim) }
+    Text(blockHead(block.kind), fontSize = 14.sp, maxLines = 1, softWrap = false)
     Spacer(Modifier.weight(1f))
     Text(block.state, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
-    if (block.running) WordButton(stop.text, stopName(1, 0), onStop, enabled = stop.enabled, tip = stop.tip)
+    if (block.running) WordButton(stop.text, if (subagent) stopName(0, 1) else stopName(1, 0), onStop, enabled = stop.enabled, tip = stop.tip)
   }
   Box(Modifier.fillMaxWidth().background(shadeColor(J3Palette.inlineCode), small).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp)) {
-    SelectionContainer { Text(block.command, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false) }
+    SelectionContainer {
+      // A command is code. The description of a subagent is text.
+      if (subagent) Text(block.command, fontSize = 13.sp, maxLines = 1, softWrap = false)
+      else Text(block.command, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+    }
+  }
+  if (subagent) {
+    Text(SUBAGENT_STEPS, color = dim, fontSize = 12.sp)
+    return
   }
   val scroll = rememberScrollState()
   val text = (tail as? TailRead.Text)?.text
