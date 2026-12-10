@@ -175,6 +175,9 @@ object J3Palette {
   /** The ground of a row that runs. */
   val rowGround = Shade(0xF7F8FA, 0x26282C)
 
+  /** The ground of a quiet row that runs (board `Panels`, 3): a trace of [live]. */
+  val liveGround = Shade(0xEEF6F0, 0x263329)
+
   /** Something that runs: its dot, and its word. */
   val live = Shade(0x2E7D32, 0x5FAD65)
 

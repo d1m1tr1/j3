@@ -236,6 +236,7 @@ internal class DevCommands : ProjectActivity {
           "p11-review" -> LOG.info("j3 dev p11-review: " + p11Review(project))
           "p11-artifacts" -> LOG.info("j3 dev p11-artifacts: " + p11Artifacts(project))
           "panels-artifacts" -> LOG.info("j3 dev panels-artifacts: " + panelsArtifacts())
+          "panels-details" -> LOG.info("j3 dev panels-details: " + panelsDetails())
           "readme-shot" -> LOG.info("j3 dev readme-shot: " + readmeShot(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
@@ -7102,7 +7103,7 @@ internal class DevCommands : ProjectActivity {
     val board = p8dSheet("notes-board", 720) {
       p8dHead("1 · Details › Documents: the thread's notes are always the first row")
       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 6.dp)) {
-        j3.ui.details.DocumentsBody(documents, j3.ui.details.NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true), j3.ui.details.DetailsActions())
+        j3.ui.details.DocumentsBody("p8d", documents, j3.ui.details.NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true), j3.ui.details.DetailsActions())
       }
       p8dHead("3 · Empty, and after a summary or a resume")
       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 4.dp)) {
@@ -8508,6 +8509,108 @@ internal class DevCommands : ProjectActivity {
     }
     val tabs = j3.artifacts.artifactChips(rows).joinToString(",") { "${it.label} ${it.count}" }
     return "pictures=$pictures tabs=[$tabs] lines=[$said] theme=${before?.id}"
+  }
+
+  /**
+   * `panels-details` (part 36, board `Panels`, sections 2 and 3): Details drawn off screen in J3 Light and J3 Dark, 320
+   * and 480 wide side by side. Now is made by [j3.ui.details.now] from a made-up conversation with the board's names.
+   * `dev-frame-panels-details-<light|dark>.png` is turn 38 with nothing running, 63 ended subagents and checks, the
+   * notes, nine documents and three artifacts. `dev-frame-panels-details-running-<light|dark>.png` is turn 39 with a
+   * subagent and a check running and a test result; the check with findings is under the pointer.
+   * `dev-frame-panels-details-document-<light|dark>.png` has the second document under the pointer. No thread is made
+   * and no file is read. The line says the rows of Now. The theme is put back.
+   */
+  private suspend fun panelsDetails(): String {
+    val minute = 60_000L
+    val nowMs = 1_000L * minute
+    fun user(turn: Int) = TranscriptItem.UserMessage("t$turn-u", "go on")
+    fun agent(key: String, title: String, kind: String, started: Long, ended: Long?, output: String? = null) = TranscriptItem.ToolCall(
+      key, title, "other", if (ended == null) j3.agents.ToolStatus.RUNNING else j3.agents.ToolStatus.DONE, output = output, startedAt = started, endedAt = ended,
+      toolName = "Agent", subject = kind, answered = ended?.let { true },
+    )
+    val check = "codex:codex-rescue"
+    // 60 earlier rows in turns 1 to 35, then the three of turn 36 in the board's order, the newest last.
+    val ended = ArrayList<TranscriptItem>()
+    for (turn in 1..38) {
+      ended += user(turn)
+      if (turn <= 35) for (n in 1..(if (turn <= 25) 2 else 1)) ended += agent("t$turn-a$n", "Explore the code of turn $turn", if (n == 1) "general-purpose" else check, 0, minute, "Looks fine.")
+      if (turn == 36) {
+        ended += agent("t36-read", "Read the adapter's records", "general-purpose", 0, minute, "ok")
+        ended += agent("t36-plan", "Plan the background subagents", "general-purpose", 0, minute, "ok")
+        ended += agent("t36-check", "Codex review of 5fa690f", check, 0, minute, "No findings.")
+      }
+    }
+    val idle = j3.threads.J3Thread("panels", "Panels board", "/dev/null/j3", "replay", null, ThreadState.IDLE, null, 0, 0)
+    val notRun = listOf(j3.actions.EvidenceRow(j3.actions.CommandKind.TEST, null, 0), j3.actions.EvidenceRow(j3.actions.CommandKind.BUILD, null, 0))
+    // As the board: `findingsCount` never gives 0, so the check of turn 36 is told `no findings` here.
+    fun clean(now: j3.ui.details.Now) = now.copy(rows = now.rows.map { if (it.key == "t36-check") it.copy(tail = j3.ui.details.findingsTail(0)) else it })
+    val quietNow = clean(j3.ui.details.now(idle, ended, nowMs, notRun)!!)
+    val findings = "## Findings\n\n1. The tail is cut.\n2. The fact overlaps.\n"
+    val running = ended + listOf(
+      user(39), agent("t39-check", "Codex review of 3c9d2e1", check, nowMs - 3 * minute, nowMs - 2 * minute, findings),
+      agent("t39-draw", "Draw the panels board", "general-purpose", nowMs - 72_000, null),
+      agent("t39-review", "Codex review of 1cd3e8c7af", check, nowMs - 11_000, null),
+    )
+    val tested = j3.actions.EvidenceRow(j3.actions.CommandKind.TEST, j3.actions.Evidence(
+      j3.actions.CommandKind.TEST, "./gradlew test", j3.actions.EvidenceState.ENDED, "2,412 passing", passing = 2412, tookMs = 240_000, counted = true), 38)
+    val busy = idle.copy(state = ThreadState.WORKING, turnStartedAt = nowMs - 5 * minute)
+    val runningNow = clean(j3.ui.details.now(busy, running, nowMs, listOf(tested, notRun[1]))!!)
+    val titles = listOf(
+      "j3 Background Subagents Implementation Plan" to 36, "j3 Mermaid Implementation Plan" to 30, "j3 Mermaid: flowcharts and sequence diagrams, drawn by j3" to 30,
+      "j3 Agent's Own Turn Implementation Plan" to 24, "j3 Message Pictures Implementation Plan" to 22, "j3 Message Pictures: design" to 21,
+      "j3 Work Log Implementation Plan" to 18, "j3 Work Log: design" to 17, "j3 Panels: design" to 12,
+    )
+    val documents = titles.mapIndexed { at, (title, turn) ->
+      j3.ui.details.DocumentRow(title, "docs/superpowers/${if (at % 3 == 2) "specs" else "plans"}/2026-12-10-doc-$at.md", turn, j3.threads.DocState.THERE)
+    }
+    val artifacts = j3.ui.details.detailsArtifacts(j3.artifacts.artifactsOf(listOf(j3.artifacts.ArtifactFacts(
+      "panels", "Panels board", pictures = listOf(j3.artifacts.FileFacts("docs/design/2026-12-10-mermaid/Mermaid.png", "", 28)),
+      documents = listOf(j3.artifacts.FileFacts("docs/superpowers/plans/2026-12-10-j3-mermaid.md", "j3 Mermaid Implementation Plan", 30)),
+      checks = listOf(j3.artifacts.CheckFacts("Codex", 2, 33)), folder = "/dev/null/j3",
+    ))))
+    val notes = j3.ui.details.NotesRow("1 decision · 30 open", "1 decision · 30 open · changed in turn 8 · kept by the agent", kept = true)
+    val quiet = j3.ui.details.DetailsFacts(title = "Panels board", threadId = "panels", now = quietNow, documents = documents, notes = notes, artifacts = artifacts, started = true)
+    val busyFacts = quiet.copy(now = runningNow, documents = emptyList(), notes = null, artifacts = null)
+    val actions = j3.ui.details.DetailsActions(sendDocument = { _, _ -> }, documentMenu = {})
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        for ((file, facts, pointed) in listOf(
+          Triple("panels-details", quiet, null), Triple("panels-details-running", busyFacts, "t39-check"), Triple("panels-details-document", quiet, documents[1].path),
+        )) {
+          val height = if (facts === busyFacts) 300 else 640
+          val (narrow, wide) = withContext(Dispatchers.EDT) {
+            fun window(width: Int) = StatesSheet.compose(width, height, whole = true) {
+              androidx.compose.runtime.CompositionLocalProvider(j3.ui.details.LocalPointedRow provides pointed) { j3.ui.details.DetailsView(facts, emptySet(), actions) }
+            }
+            window(320) to window(480)
+          }
+          // The two side by side on the ground of the window, 24 apart.
+          val gap = 24
+          val image = BufferedImage(narrow.width + gap + wide.width, maxOf(narrow.height, wide.height), BufferedImage.TYPE_INT_RGB)
+          val g = image.createGraphics()
+          g.color = java.awt.Color(if (name == "dark") 0x131416 else 0xF2F3F5)
+          g.fillRect(0, 0, image.width, image.height)
+          g.drawImage(narrow, 0, 0, null)
+          g.drawImage(wide, narrow.width + gap, 0, null)
+          g.dispose()
+          val saved = "dev-frame-$file-$name.png"
+          withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(saved).toFile()) }
+          pictures += saved
+        }
+      }
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    fun said(now: j3.ui.details.Now) = now.rows.joinToString(" | ") { listOf(it.title, it.tail, it.fact).filter { w -> w.isNotEmpty() }.joinToString(" · ") } + " | more=${now.more}"
+    return "pictures=$pictures quiet=[${said(quietNow)}] running=[${said(runningNow)}] theme=${before?.id}"
   }
 
   /** A picture of part 9d in the dev home: `p9d-<name>.png`. */

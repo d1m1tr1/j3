@@ -101,6 +101,11 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val properties = remember { com.intellij.ide.util.PropertiesComponent.getInstance(project) }
       var folded by remember { androidx.compose.runtime.mutableStateOf(j3.ui.details.foldedOf(properties.getValue(FOLDED_KEY))) }
       val setupFiles = remember(controller) { withSetupFiles(project, controller.actions) }
+      val openDocument: (String) -> Unit = { path -> facts.threadId?.let { controller.openDocument(it, path, facts.workspace?.folder) { again++ } } }
+      val sendDocument: ((j3.ui.details.DocumentRow, Boolean) -> Unit)? = facts.threadId?.let { id -> { row, ask ->
+        // Details shows a thread also behind the tab of one of its files: the list opens while Details is still about this thread.
+        j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) { DetailsDev.about.value == id }
+      } }
       val actions = j3.ui.details.DetailsActions(
         toggle = { id ->
           folded = j3.ui.details.foldedAfter(folded, id)
@@ -128,12 +133,10 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           else if (path != null) j3.actions.openProjectCommands(project, folder = { j3.actions.editFolders(path, null) }) { again++ }
         },
         copyText = ::copyText,
-        openDocument = { path -> facts.threadId?.let { controller.openDocument(it, path, facts.workspace?.folder) { again++ } } },
+        openDocument = openDocument,
         openNotes = { facts.threadId?.let { controller.openNotes(it) } },
-        sendDocument = facts.threadId?.let { id -> { row, ask -> 
-          // Details shows a thread also behind the tab of one of its files: the list opens while Details is still about this thread.
-          j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) { DetailsDev.about.value == id }
-        } },
+        sendDocument = sendDocument,
+        documentMenu = sendDocument?.let { send -> { row -> showDocumentMenu(project, row, { openDocument(row.path) }, send) } },
         openSetupFile = setupFiles.openSetupFile,
         openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
         manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },
@@ -206,6 +209,26 @@ private fun revealFolder(folder: java.nio.file.Path) {
   com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
     if (java.nio.file.Files.isDirectory(folder)) com.intellij.ide.actions.RevealFileAction.openDirectory(folder)
   }
+}
+
+/** The menu of the document [row] of Details, at the pointer: [open] and the two of [send]. Nothing is sent when it opens. On the UI thread. */
+private fun showDocumentMenu(project: Project, row: j3.ui.details.DocumentRow, open: () -> Unit, send: (j3.ui.details.DocumentRow, Boolean) -> Unit) {
+  val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+  for (entry in j3.ui.details.DOCUMENT_MENU) {
+    // As in the menu of the Artifacts window: a line before the two that go to another thread.
+    if (entry == j3.ui.chat.SEND_TO_THREAD) group.addSeparator()
+    group.add(object : com.intellij.openapi.project.DumbAwareAction(entry) {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = when (entry) {
+        j3.ui.chat.SEND_TO_THREAD -> send(row, false)
+        j3.ui.chat.ASK_ANOTHER_THREAD -> send(row, true)
+        else -> open()
+      }
+    })
+  }
+  val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return
+  val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component), icons = true)
+  java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
 }
 
 private fun copyText(text: String) = com.intellij.openapi.ide.CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(text))

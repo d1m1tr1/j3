@@ -578,6 +578,9 @@ const val DOCUMENT_ROWS = 5
 fun shownDocuments(rows: List<DocumentRow>, expanded: Boolean): Pair<List<DocumentRow>, Int> =
   if (expanded || rows.size <= DOCUMENT_ROWS) rows to 0 else rows.take(DOCUMENT_ROWS) to rows.size - DOCUMENT_ROWS
 
+/** The menu of a document's row (board `Panels`, 6): `Open`, then the two that go to another thread. */
+val DOCUMENT_MENU: List<String> = listOf("Open", j3.ui.chat.SEND_TO_THREAD, j3.ui.chat.ASK_ANOTHER_THREAD)
+
 /** What a document says of its state after its path: nothing when it can be opened, `removed`, or `not checked`. */
 fun documentTail(state: DocState): String = when (state) {
   DocState.THERE -> ""

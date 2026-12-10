@@ -106,7 +106,7 @@ fun QuietRow(
   val shape = RoundedCornerShape(QuietRowLook.CORNER.dp)
   val ground = when {
     over || ring -> shadeColor(J3Palette.hover)
-    live -> shadeColor(J3Palette.rowGround)
+    live -> shadeColor(J3Palette.liveGround)
     else -> Color.Transparent
   }
   val said = quietRowSaid(name.text, tail.text, fact)

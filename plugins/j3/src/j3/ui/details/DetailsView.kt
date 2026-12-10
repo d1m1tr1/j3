@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -55,6 +58,9 @@ import j3.setup.SetupGroup
 import j3.setup.SetupGroupView
 import j3.threads.DocState
 import j3.ui.J3Palette
+import j3.ui.QuietRow
+import j3.ui.QuietRowLook
+import j3.ui.RowFact
 import j3.ui.shadeColor
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
@@ -82,6 +88,8 @@ class DetailsActions(
   val openDocument: (String) -> Unit = {},
   /** `Send to thread…` and `Ask another thread…` ([ask]) for the document of this row: the list of threads opens, and nothing is sent. Null where no list can open. */
   val sendDocument: ((row: DocumentRow, ask: Boolean) -> Unit)? = null,
+  /** The menu of a document's row, at the pointer: `Open`, `Send to thread…` and `Ask another thread…`. Nothing is sent when it opens. Null for no menu. */
+  val documentMenu: ((DocumentRow) -> Unit)? = null,
   /** Opens the notes of the thread in a tab the user can write in. */
   val openNotes: () -> Unit = {},
   /** Opens an artifact of Details › Artifacts, as the Artifacts window's Open does. */
@@ -309,32 +317,15 @@ private fun NowBody(now: Now, actions: DetailsActions) {
       Bar(progress.percent, shadeColor(J3Palette.accent))
     }
   }
-  if (now.rows.isNotEmpty()) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-      for (row in now.rows) {
-        val live = row.tone == Tone.RUNNING || row.tone == Tone.ASK
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (live) shadeColor(J3Palette.rowGround) else Color.Transparent)
-              .clickable { actions.showInThread(row.key) }.padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-          val dimmed = dim()
-          Text(buildAnnotatedString {
-            append(row.title)
-            if (row.tail.isNotEmpty()) withStyle(SpanStyle(color = dimmed)) { append(" · " + row.tail) }
-          }, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-          val state = when (row.tone) {
-            Tone.RUNNING -> shadeColor(J3Palette.live)
-            Tone.ASK -> shadeColor(J3Palette.amber)
-            Tone.FAILED -> shadeColor(J3Palette.red)
-            Tone.QUIET -> dimmed
-          }
-          Text(row.fact, color = state, fontSize = 12.sp, maxLines = 1, softWrap = false)
-          row.copy?.let { text -> GlyphButton("Copy findings", copyGlyph, box = 20.dp, picture = 14.dp) { actions.copyText(text) } }
-        }
-      }
-      if (now.more > 0) Text("${now.more} more are in the thread", color = dim(), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+  val evidence = evidenceShown(now.evidence)
+  if (now.rows.isNotEmpty() || evidence.isNotEmpty()) {
+    // Board `Panels`, 2 and 3: the rows one under another, then the count and the results at the left edge of the names.
+    Column {
+      for (row in now.rows) AgentRowView(row, actions)
+      if (now.more > 0) UnderRows { Text("${now.more} earlier are in the thread", color = quiet(), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+      if (evidence.isNotEmpty()) EvidenceRows(evidence, Modifier.padding(start = NAMES_EDGE, top = 6.dp, end = QuietRowLook.PAD.dp))
     }
   }
-  if (now.evidence.isNotEmpty()) EvidenceRows(now.evidence, Modifier.padding(horizontal = 8.dp))
   if (now.skills.isNotEmpty()) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       for (skill in now.skills) {
@@ -343,6 +334,50 @@ private fun NowBody(now: Now, actions: DetailsActions) {
       }
     }
   }
+}
+
+/** The 16 px line icon of a subagent that is no check: a head and shoulders, in the hand of the icons of the Artifacts window. */
+internal val AGENT_ICON = listOf("M10.33 5.33a2.33 2.33 0 1 1-4.67 0a2.33 2.33 0 1 1 4.67 0Z", "M3.33 13.33c.67-2.67 2.67-4 4.67-4s4 1.33 4.67 4")
+
+/** Where the names of the quiet rows start: the side of the row, the icon and the gap after it. */
+private val NAMES_EDGE = (QuietRowLook.PAD + QuietRowLook.ICON + QuietRowLook.GAP).dp
+
+/** The key of a row of Now, or the path of a document, that a dev picture draws under the pointer; null for none. */
+internal val LocalPointedRow = androidx.compose.runtime.compositionLocalOf<String?> { null }
+
+/** [row] drawn under the pointer when a dev picture points at [id]. */
+@Composable
+private fun Pointed(id: String, row: @Composable () -> Unit) {
+  if (LocalPointedRow.current == id) CompositionLocalProvider(j3.ui.LocalShown provides j3.ui.Shown(hovered = true), content = row) else row()
+}
+
+/** A subagent or a check of Now as a quiet row. A press shows its line in the thread. */
+@Composable
+private fun AgentRowView(row: AgentRow, actions: DetailsActions) = Pointed(row.key) {
+  val (tone, live) = when (row.tone) {
+    Tone.RUNNING -> RowFact.LIVE to true
+    Tone.ASK -> RowFact.ASK to true
+    Tone.FAILED -> RowFact.FAILED to false
+    Tone.QUIET -> RowFact.QUIET to false
+  }
+  val findings = row.copy
+  // The whole title is the tooltip: a narrow window cuts it.
+  QuietRow(
+    if (row.check) j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.RESULT) else AGENT_ICON, row.title, tail = row.tail, fact = row.fact, factTone = tone, live = live,
+    tip = row.title, actions = if (findings == null) null else ({ RowButton("Copy findings", copyGlyph) { actions.copyText(findings) } }), onClick = { actions.showInThread(row.key) },
+  )
+}
+
+/** A button of 22 in a quiet row, in place of its fact. It is lighter under the pointer itself, whatever the row is. */
+@Composable
+private fun RowButton(tip: String, glyph: Glyph, onClick: () -> Unit) {
+  CompositionLocalProvider(j3.ui.LocalShown provides null) { GlyphButton(tip, glyph, box = 22.dp, picture = 14.dp, onClick = onClick) }
+}
+
+/** A line under quiet rows, 26 high, that starts at the left edge of their names (board `Panels`: `60 earlier are in the thread`, `Show 4 more`). */
+@Composable
+private fun UnderRows(content: @Composable RowScope.() -> Unit) {
+  Row(Modifier.fillMaxWidth().height(26.dp).padding(start = NAMES_EDGE, end = QuietRowLook.PAD.dp), verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
 /**
@@ -360,87 +395,94 @@ internal fun WaitingLineText(line: j3.ui.WaitingLine, modifier: Modifier = Modif
 }
 
 /**
- * The last result of each kind of declared command, as the board `Evidence` draws it: the kind in a column of 60,
- * the result in its colour, the time and the turn dim after it, the rows 4 apart.
+ * The last result of each kind of declared command, as board `Panels` draws it: the kind in a column of 44, the
+ * result in its colour, the time and the turn quiet at 12 after it, the rows 4 apart.
  */
 @Composable
 internal fun EvidenceRows(rows: List<j3.actions.EvidenceRow>, modifier: Modifier = Modifier) {
   Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
     for (row in rows) {
-      Row {
-        Text(row.kind.label, color = dim(), maxLines = 1, softWrap = false, modifier = Modifier.width(60.dp))
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(row.kind.label, color = dim(), maxLines = 1, softWrap = false, modifier = Modifier.width(44.dp))
         val tint = row.evidence?.let { j3.ui.chat.evidenceColor(it.state) } ?: dim()
         Text(row.result, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (row.dim.isNotEmpty()) Text(" · ${row.dim}", color = dim(), maxLines = 1, softWrap = false)
+        if (row.dim.isNotEmpty()) Text(" · ${row.dim}", color = quiet(), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false)
       }
     }
   }
 }
 
 /**
- * The notes of the thread, the first row of Documents, as the board `Notes` draws it: the link, the mark `kept by
- * the agent` in a line of 1 px with corners of 4, and under them what is in the notes, dim.
+ * The notes of the thread, the first row of Documents, as board `Panels` draws it: the notes icon, `Notes of this
+ * thread` and what they hold as the fact. The tooltip says the whole line: the turn that changed them, and `kept by the agent`.
  */
 @Composable
 internal fun NotesRowView(row: NotesRow, onOpen: () -> Unit) {
-  Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = onOpen).padding(horizontal = 8.dp, vertical = 4.dp)) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("Notes of this thread", color = link(), maxLines = 1, softWrap = false)
-      if (row.kept) Text("kept by the agent", color = dim(), fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, softWrap = false,
-                         modifier = Modifier.border(1.dp, shadeColor(J3Palette.strongLine), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp))
-    }
-    Text(row.fact, color = dim(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+  QuietRow(j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.NOTES), "Notes of this thread", fact = row.fact, tip = row.tip, onClick = onOpen)
+}
+
+/**
+ * Details › Documents as board `Panels` draws it: the notes, then five documents and `Show N more`, which lists all
+ * of them for the thread [threadId]. A document says its turn. Under the pointer and with the keyboard focus, its
+ * two actions stand in place of the turn. The right button of the mouse opens its menu.
+ */
+@Composable
+internal fun DocumentsBody(threadId: String, rows: List<DocumentRow>, notes: NotesRow?, actions: DetailsActions) {
+  var expanded by remember(threadId) { mutableStateOf(false) }
+  val (shown, more) = shownDocuments(rows, expanded)
+  Column {
+    notes?.let { NotesRowView(it, actions.openNotes) }
+    for (row in shown) DocumentRowView(row, actions)
+    if (more > 0) UnderRows { LinkText("Show $more more", small = true) { expanded = true } }
   }
 }
 
 @Composable
-internal fun DocumentsBody(rows: List<DocumentRow>, notes: NotesRow?, actions: DetailsActions) {
-  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    notes?.let { NotesRowView(it, actions.openNotes) }
-    for (row in rows) {
-      val there = row.state == DocState.THERE
-      val open = if (there) Modifier.clickable { actions.openDocument(row.path) } else Modifier
-      Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(open).padding(horizontal = 8.dp, vertical = 4.dp)) {
-        Text(row.title, color = if (there) link() else dim(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val state = when (row.state) {
-          DocState.THERE -> ""
-          DocState.REMOVED -> " · removed"
-          DocState.UNKNOWN -> " · not checked"
-        }
-        // The path gives way in a narrow window; the turn and the state stay whole.
-        Row {
-          Text(row.path, color = dim(), fontSize = 12.sp, fontFamily = MONO, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-          Text(" · turn ${row.turn}$state", color = dim(), fontSize = 12.sp, fontFamily = MONO, maxLines = 1, softWrap = false)
-        }
-        // The two actions of the chat's documents card, for the same document: where it is goes, never what is in it.
-        actions.sendDocument?.let { send ->
-          Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for ((words, ask) in listOf(j3.ui.chat.SEND_TO_THREAD to false, j3.ui.chat.ASK_ANOTHER_THREAD to true)) {
-              Text(words, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { send(row, ask) })
-            }
-          }
-        }
-      }
-    }
+private fun DocumentRowView(row: DocumentRow, actions: DetailsActions) = Pointed(row.path) {
+  val there = row.state == DocState.THERE
+  val send = actions.sendDocument
+  // The two actions of the chat's documents card, for the same document: where it is goes, never what is in it.
+  val buttons: (@Composable RowScope.() -> Unit)? = if (send == null) null else ({
+    RowButton(j3.ui.chat.SEND_TO_THREAD, sendGlyph) { send(row, false) }
+    RowButton(j3.ui.chat.ASK_ANOTHER_THREAD, askGlyph) { send(row, true) }
+  })
+  val menu = actions.documentMenu?.takeIf { there }
+  val drawn = @Composable {
+    QuietRow(
+      j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.DOCUMENT), row.title, tail = documentTail(row.state), fact = "turn ${row.turn}", strong = there, tip = row.path,
+      actions = buttons, onMenu = menu?.let { { it(row) } }, onClick = if (there) ({ actions.openDocument(row.path) }) else null,
+    )
+  }
+  // A row that cannot be opened is no button, yet the keys still reach its two actions.
+  if (there || buttons == null) drawn() else KeyReach(drawn)
+}
+
+/**
+ * A quiet row that the keys can reach though it has no press of its own: it takes the focus, and while it or a
+ * button in it has the focus, the row is drawn as focused and shows its actions.
+ */
+@Composable
+private fun KeyReach(row: @Composable () -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  var focused by remember { mutableStateOf(false) }
+  val forced = j3.ui.LocalShown.current
+  Box(Modifier.onFocusChanged { focused = it.hasFocus }.focusable().hoverable(source)) {
+    CompositionLocalProvider(j3.ui.LocalShown provides (forced ?: j3.ui.Shown(hovered = hovered, focused = focused)), content = row)
   }
 }
 
-/** Details › Artifacts as board `ArtifactsMore` draws it: the three newest, each with its icon and `claude.ai · turn 6`, then `All artifacts…`. */
+/** Details › Artifacts with the quiet row of board `Panels`: the three newest, each with its icon, its detail and its turn, then `All artifacts…`. */
 @Composable
 internal fun ArtifactsBody(artifacts: DetailsArtifacts, actions: DetailsActions) {
-  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+  Column {
     for (row in artifacts.newest) {
-      val open = if (row.dim) Modifier else Modifier.clickable { actions.openArtifact(row) }
-      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(open).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        j3.ui.chat.LineIcon(j3.ui.windows.artifactIcon(row.kind), dim())
-        Column(Modifier.weight(1f)) {
-          Text(row.title, color = if (row.dim) dim() else j3.ui.shadeColor(j3.ui.J3Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-          val under = listOfNotNull(row.detail.takeIf { it.isNotEmpty() }, row.fact.takeIf { it.isNotEmpty() }, row.tail.takeIf { it.isNotEmpty() })
-          if (under.isNotEmpty()) Text(under.joinToString(" · "), color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-      }
+      QuietRow(
+        j3.ui.windows.artifactIcon(row.kind), row.title, tail = row.detail, fact = row.tail, strong = !row.dim, tip = row.path,
+        onClick = if (row.dim) null else ({ actions.openArtifact(row) }),
+      )
     }
-    Text(ALL_ARTIFACTS, color = link(), modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { actions.allArtifacts() }.padding(horizontal = 8.dp, vertical = 4.dp))
+    UnderRows { LinkText(ALL_ARTIFACTS, small = true, onClick = actions.allArtifacts) }
   }
 }
 
@@ -650,9 +692,9 @@ fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsAction
             }) { WorkspaceBody(space, actions) }
           }
           BlockId.NOW -> facts.now?.let { now ->
-            BlockView(block, first, last, 8.dp, null, toggle, right = { Text(now.head, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false) }) { NowBody(now, actions) }
+            BlockView(block, first, last, 6.dp, null, toggle, right = { Text(now.head, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false) }) { NowBody(now, actions) }
           }
-          BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, documentCount(facts).toString(), toggle) { DocumentsBody(facts.documents, facts.notes, actions) }
+          BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, documentCount(facts).toString(), toggle) { DocumentsBody(facts.threadId.orEmpty(), facts.documents, facts.notes, actions) }
           BlockId.ARTIFACTS -> facts.artifacts?.let { artifacts ->
             BlockView(block, first, last, 6.dp, artifacts.count.toString(), toggle) { ArtifactsBody(artifacts, actions) }
           }

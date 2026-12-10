@@ -356,9 +356,12 @@ class DetailsStateTest {
   fun `P5 - Now lists all that run and the three newest that ended`() {
     val ended = (1..63).map { call("t1-e$it", "Explore", ToolStatus.DONE, 0, 1_000, title = "ended $it") }
     val running = (1..2).map { call("t1-r$it", "Explore", ToolStatus.RUNNING, 0, title = "runs $it") }
-    val some = now(thread(ThreadState.WORKING).copy(turnStartedAt = 0), listOf(TranscriptItem.UserMessage("t1-u", "go")) + ended.take(10) + running + ended.drop(10), 5_000)!!
-    assertEquals(5 to 60, some.rows.size to some.more)
-    assertEquals(listOf("runs 1", "runs 2", "ended 63", "ended 62", "ended 61"), some.rows.map { it.title })
+    // A subagent that waits for the user stands with those that run, and none of them counts against the three.
+    val asking = listOf(call("t1-w", "Explore", ToolStatus.RUNNING, 0, title = "waits"), TranscriptItem.Permission("t1-p", "t1-w", "May it?", choices))
+    val some = now(thread(ThreadState.WORKING).copy(turnStartedAt = 0), listOf(TranscriptItem.UserMessage("t1-u", "go")) + ended.take(10) + running + asking + ended.drop(10), 5_000)!!
+    assertEquals(6 to 60, some.rows.size to some.more)
+    assertEquals(listOf("runs 1", "runs 2", "waits", "ended 63", "ended 62", "ended 61"), some.rows.map { it.title })
+    assertEquals(listOf(Tone.RUNNING, Tone.RUNNING, Tone.ASK, Tone.QUIET, Tone.QUIET, Tone.QUIET), some.rows.map { it.tone })
     val few = now(thread(), listOf(TranscriptItem.UserMessage("t1-u", "go")) + ended.take(2), 5_000)!!
     assertEquals(2 to 0, few.rows.size to few.more)
   }
@@ -369,6 +372,11 @@ class DetailsStateTest {
     val rows = listOf(build.copy(kind = j3.actions.CommandKind.TEST), build, build.copy(kind = j3.actions.CommandKind.LINT))
     assertEquals(emptyList<j3.actions.EvidenceRow>(), evidenceShown(rows))
     assertEquals(emptyList<j3.actions.EvidenceRow>(), evidenceShown(emptyList()))
+    // Some ran and some did not: those that ran keep their order.
+    val tested = j3.actions.EvidenceRow(j3.actions.CommandKind.TEST, j3.actions.Evidence(j3.actions.CommandKind.TEST, "./gradlew test", j3.actions.EvidenceState.ENDED, "passed"), 38)
+    val linted = j3.actions.EvidenceRow(j3.actions.CommandKind.LINT, j3.actions.Evidence(j3.actions.CommandKind.LINT, "ktlint", j3.actions.EvidenceState.FAILED, "exit 1"), 37)
+    assertEquals(listOf(tested, linted), evidenceShown(listOf(tested, build, linted)))
+    assertEquals(listOf(tested), evidenceShown(listOf(build, tested)))
   }
 
   @Test

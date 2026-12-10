@@ -58,6 +58,13 @@ class DetailsBoardTest {
     assertEquals("The worktree folder is gone.", workspace(state.copy(worktreeNote = "The worktree folder is gone."), "/h", emptyList()).note)
   }
 
+  @Test
+  fun `Panels 6 - the menu of a document holds Open and the two that go to another thread`() {
+    assertEquals(listOf("Open", "Send to thread…", "Ask another thread…"), DOCUMENT_MENU)
+    // A document that can be opened has no tail; one that cannot says why.
+    assertEquals(listOf("", "removed", "not checked"), listOf(j3.threads.DocState.THERE, j3.threads.DocState.REMOVED, j3.threads.DocState.UNKNOWN).map { documentTail(it) })
+  }
+
   private val work = Space("work", "Work", listOf("/x/j3", "/x/sintick"), null)
   private val home = Space("home", "Home", listOf("/x/j3/"), null)
   private val play = Space("play", "Play", listOf("/x/other"), null)

@@ -106,6 +106,15 @@ internal val plusGlyph: Glyph = { ink ->
   line(ink, 16f, 1.3f, 3f, 8f, 13f, 8f)
 }
 
+/** An arrow to the right: send to a thread. As board `Panels` draws it. */
+internal val sendGlyph: Glyph = { ink ->
+  line(ink, 16f, 1.3f, 2.67f, 8f, 12f, 8f)
+  line(ink, 16f, 1.3f, 8.67f, 4f, 12.67f, 8f, 8.67f, 12f)
+}
+
+/** A speech bubble: ask another thread. As board `Panels` draws it. */
+internal val askGlyph: Glyph = { ink -> line(ink, 16f, 1.3f, 3.33f, 3.33f, 12.67f, 3.33f, 12.67f, 10f, 6.67f, 10f, 3.33f, 12.67f, 3.33f, 3.33f) }
+
 /** Four squares: all workspaces. */
 internal val gridGlyph: Glyph = { ink ->
   val u = size.width / 16f
