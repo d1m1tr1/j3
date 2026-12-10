@@ -200,6 +200,30 @@ class ThreadSession(
   var followedTasks: Set<String> = emptySet()
     private set
 
+  /** Per followed background task, when the user asked the agent to stop it, in epoch milliseconds. Guarded by itself. */
+  private val stopAsked = HashMap<String, Long>()
+
+  /**
+   * The user asked to stop the background tasks [taskIds] at the time [at]. Sends [message] of the tasks that this
+   * session follows and that were not asked to stop in the last [waitMs], as a message of the user, and only when no
+   * turn runs and no message waits ([submitIfIdle]). True when it was sent. The session keeps the times, so each
+   * view of the thread sees them, and a second view sends no second message.
+   */
+  fun askStop(taskIds: Collection<String>, at: Long, waitMs: Long, message: (Set<String>) -> String): Boolean = synchronized(stopAsked) {
+    val followed = followedTasks
+    val ids = taskIds.filterTo(LinkedHashSet()) { id -> id in followed && stopAsked[id].let { it == null || at - it >= waitMs } }
+    if (ids.isEmpty() || !submitIfIdle(message(ids))) return false
+    for (id in ids) stopAsked[id] = at
+    true
+  }
+
+  /** Per background task that this session follows, when it was asked to stop, for the asks of the last [waitMs] before [at]. */
+  fun stopsAsked(at: Long, waitMs: Long): Map<String, Long> = synchronized(stopAsked) {
+    val followed = followedTasks
+    stopAsked.entries.removeIf { it.key !in followed || at - it.value >= waitMs }
+    stopAsked.toMap()
+  }
+
   /** How often Claude's record is read for the end of a background task, in milliseconds. */
   internal var recordPollMs = 2_000L
 
@@ -3259,15 +3283,10 @@ class ThreadSession(
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
       val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
       try {
+        // The notice first, and on the disk before the item has its end: an ended item never stands with no notice,
+        // in memory or in the file. A notice with a running item is put right by the next end of that item.
+        if (!store.appendFlushed(threadId, notice)) throw java.io.IOException("the notice of an end was not written")
         store.append(threadId, ended)
-        try {
-          store.append(threadId, notice)
-        }
-        catch (e: java.io.IOException) {
-          // The notice was not taken. The item goes back to running: an end with no notice is no end, and a later sweep writes both.
-          try { store.append(threadId, item) } catch (again: java.io.IOException) { e.addSuppressed(again) }
-          throw e
-        }
         // What the agent says next stands after the notice, in a row of its own.
         steered = true
         store.flush(threadId)

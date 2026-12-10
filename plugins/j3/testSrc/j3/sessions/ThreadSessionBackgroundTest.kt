@@ -91,8 +91,8 @@ class ThreadSessionBackgroundTest {
     Files.writeString(file, text, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
   }
 
-  /** Waits for the notice of an end. It is written after the item got its state. */
-  private suspend fun Fixture.awaitNotice() = withTimeout(10_000) { while (items().none { it is TranscriptItem.CommandEnded }) delay(10) }
+  /** Waits for the notice of an end, and for the state of its item. The notice is written first, and the item gets its state after it. */
+  private suspend fun Fixture.awaitNotice() = withTimeout(10_000) { while (notices().isEmpty() || notices().size + background().count { it.state == "running" } < background().size) delay(10) }
 
   private suspend fun Fixture.awaitState(state: String) {
     awaitNotice()
@@ -423,7 +423,7 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf("gone", "running"), f.background().map { it.state })
       assertEquals(setOf(TASK), f.session.followedTasks)
       add(record, "$RECORDED_END\n")
-      withTimeout(10_000) { while (f.notices().size < 2) delay(10) }
+      withTimeout(10_000) { while (f.notices().size < 2 || f.background().any { it.state == "running" }) delay(10) }
       assertEquals(listOf("gone", "finished"), f.background().map { it.state })
     }
   }
@@ -459,7 +459,7 @@ class ThreadSessionBackgroundTest {
         withTimeout(10_000) { while (f.session.followerJob() == null) delay(5) }
         // The follower in place sees the end of the process of the second agent.
         made[1].exit.complete(0)
-        withTimeout(10_000) { while (f.notices().size < 2) delay(10) }
+        withTimeout(10_000) { while (f.notices().size < 2 || f.background().any { it.state == "running" }) delay(10) }
         assertEquals(listOf("gone", "gone"), f.background().map { it.state })
       }
       finally {
@@ -679,6 +679,31 @@ class ThreadSessionBackgroundTest {
       assertEquals(listOf("gone"), f.notices().map { it.state })
       assertEquals(listOf("gone"), ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.Background>().map { it.state })
       assertEquals(1, ThreadStore().transcript(f.id).count { it is TranscriptItem.CommandEnded })
+    }
+  }
+
+  @Test
+  fun `Codex on f0b584d0d97e - the notice of an end is on the disk before the item has its end`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      // A second store reads the disk at each change of the first: an ended item never stands there with no notice.
+      val faults = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val f = fixture(background, config) { followedTurn() }
+      val watch = launch(kotlinx.coroutines.Dispatchers.IO) {
+        while (true) {
+          val disk = ThreadStore().transcript(f.id)
+          val ended = disk.filterIsInstance<TranscriptItem.Background>().count { it.state != "running" }
+          if (ended > disk.count { it is TranscriptItem.CommandEnded }) faults += disk.map { it::class.simpleName }.toString()
+          delay(1)
+        }
+      }
+      f.session.send("go")
+      add(record, "$RECORDED_END\n")
+      f.awaitState("finished")
+      withTimeout(10_000) { while (ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.Background>().none { it.state == "finished" }) delay(10) }
+      watch.cancel()
+      assertEquals(emptyList<String>(), faults.toList())
+      assertEquals(listOf("UserMessage", "ToolCall", "Background", "AgentMessage", "CommandEnded"), ThreadStore().transcript(f.id).map { it::class.simpleName })
     }
   }
 }
