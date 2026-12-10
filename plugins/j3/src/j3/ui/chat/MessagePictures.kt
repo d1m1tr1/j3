@@ -48,3 +48,34 @@ fun messagePicturePixels(shown: PictureBox, scale: Float, width: Int, height: In
 
 /** The accessible name of the picture of the file [name]. */
 fun messagePictureName(name: String): String = "Picture $name"
+
+/** The most decoded pictures of sent messages that are kept in memory. */
+const val MESSAGE_PICTURES_KEPT = 64
+
+/**
+ * The decoded pictures that are kept, by a key: at most [max], and the oldest goes first. The age of a picture is
+ * the time it was put. A read does not change it. Any thread can use it.
+ */
+class PictureStore<V : Any>(max: Int = MESSAGE_PICTURES_KEPT) {
+  private val max = max.coerceAtLeast(1)
+
+  // In the order they were put: the first is the oldest.
+  private val kept = LinkedHashMap<String, V>()
+
+  val size: Int get() = synchronized(kept) { kept.size }
+
+  fun get(key: String): V? = synchronized(kept) { kept[key] }
+
+  /** Keeps [value] for [key] as the youngest. A value that was there for [key] goes. */
+  fun put(key: String, value: V) {
+    synchronized(kept) {
+      kept.remove(key)
+      kept[key] = value
+      val oldest = kept.keys.iterator()
+      while (kept.size > max && oldest.hasNext()) {
+        oldest.next()
+        oldest.remove()
+      }
+    }
+  }
+}
