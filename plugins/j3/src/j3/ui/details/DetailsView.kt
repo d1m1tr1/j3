@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -127,16 +130,36 @@ private val MONO = FontFamily.Monospace
 @Composable private fun words() = shadeColor(J3Palette.text)
 @Composable private fun link() = shadeColor(J3Palette.link)
 
-/** A button that is a picture, [box] wide with a picture of [picture], lighter under the pointer. [tip] is its tooltip; a button that is [off] says there why. */
+/**
+ * A button that is a picture, [box] wide with a picture of [picture], lighter under the pointer. [tip] is its tooltip; a button that is [off] says there why.
+ * It has the ring of a quiet row while it has the keyboard focus. A press of the mouse gives it the focus with no ring.
+ */
 @Composable
 internal fun GlyphButton(tip: String, glyph: Glyph, box: Dp = 24.dp, picture: Dp = 16.dp, ink: Color = dim(), off: Boolean = false, onClick: () -> Unit) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
-  val over = j3.ui.LocalShown.current?.hovered ?: hovered
+  val focused by source.collectIsFocusedAsState()
+  // A press of the mouse also gives the button the focus: no ring then, until a key is used.
+  var byPointer by remember { mutableStateOf(false) }
+  androidx.compose.runtime.LaunchedEffect(focused) { if (!focused) byPointer = false }
+  val shown = j3.ui.LocalShown.current
+  val over = shown?.hovered ?: hovered
+  val ring = shown?.focused ?: (focused && !byPointer)
+  val shape = RoundedCornerShape(j3.ui.QuietRowLook.CORNER.dp)
   Tooltip(tooltip = { Text(tip) }) {
     Box(
-      Modifier.size(box).clip(RoundedCornerShape(6.dp)).background(if (over && !off) shadeColor(J3Palette.hover) else Color.Transparent)
-        .hoverable(source).clickable(enabled = !off, onClick = onClick).semantics { contentDescription = tip },
+      Modifier.size(box).clip(shape).background(if (over && !off) shadeColor(J3Palette.hover) else Color.Transparent)
+        .then(if (ring) Modifier.border(1.dp, shadeColor(J3Palette.focus), shape) else Modifier)
+        .pointerInput(Unit) {
+          awaitPointerEventScope {
+            while (true) {
+              if (awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial).type == androidx.compose.ui.input.pointer.PointerEventType.Press) byPointer = true
+            }
+          }
+        }
+        .onPreviewKeyEvent { byPointer = false; false }
+        .hoverable(source).clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, enabled = !off, onClick = onClick)
+        .semantics { contentDescription = tip },
       contentAlignment = Alignment.Center,
     ) {
       val drawn = if (off) shadeColor(J3Palette.disabledText) else ink
