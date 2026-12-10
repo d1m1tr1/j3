@@ -586,4 +586,26 @@ class ThreadSessionBackgroundTest {
       assertEquals(setOf(TASK), second.followedTasks)
     }
   }
+
+  @Test
+  fun `Codex on 47b7b08cd488 - a late sweep of a session that is not closed yet does not end the task of the session after it`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "New thread").id
+      val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent { followedTurn() } }
+      val first = ThreadSession(id, store, agent, background, claudeConfig = { config })
+      first.swept.join()
+      // The registry took the first session out and has not closed it yet. The second session has the thread.
+      delay(5)
+      val second = ThreadSession(id, store, agent, background, claudeConfig = { config })
+      second.swept.join()
+      second.send("go")
+      first.sweepBackground()
+      assertEquals(listOf("running"), store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+      assertEquals(0, store.transcript(id).count { it is TranscriptItem.CommandEnded })
+      first.close()
+      assertEquals(listOf("running"), store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+    }
+  }
 }

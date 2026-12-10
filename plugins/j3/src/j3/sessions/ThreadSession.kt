@@ -216,10 +216,11 @@ class ThreadSession(
   internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
 
   /**
-   * True from the close of the session on: its sweep ends no task any more. Another session can have the thread
-   * then, and the tasks of that session are not known here. Guarded by [transcriptOrder].
+   * When the session was made, in epoch milliseconds. Its sweep ends only a task that started before this time. A
+   * task that started later is of this session or of a session after it: the sweep does not know the tasks of that
+   * session.
    */
-  private var sweepOver = false
+  private val madeAt = System.currentTimeMillis()
 
   /**
    * The sweep that the session does once at its start: [sweepBackground] on [Dispatchers.IO]. A sweep that fails,
@@ -2686,8 +2687,6 @@ class ThreadSession(
    * ends and starts no agent: the session is out of the registry by now, and its agent would be seen by no clean-up.
    */
   fun close() {
-    // A sweep that is in its write ends first. A sweep that comes later writes nothing.
-    synchronized(transcriptOrder) { sweepOver = true }
     // Counted before the wait is ended: the turn that wakes up finds the number changed. Under the gate an agent is
     // published under: a start sees the close, or its agent is published and taken below.
     synchronized(gate) { closes.incrementAndGet() }
@@ -3218,13 +3217,16 @@ class ThreadSession(
   }
 
   /**
-   * Ends as gone each background task that the thread keeps as running and that the live session does not follow.
+   * Ends as gone each background task that the thread keeps as running from before this session was made, and that
+   * the live session does not follow.
    * Such a task is of a session that is over: nothing can tell its end, and j3 does not know when it ended. The
    * transcript is only peeked at, so a thread with no such task does not stay in memory. Reads a file: not for the
    * UI thread.
    */
   internal fun sweepBackground() {
     for (item in j3.threads.runningBackground(store.peekTranscript(threadId))) {
+      // Another session can have the thread by now, when this one was let go. Its tasks started after this session was made.
+      if (item.startedAt >= madeAt) continue
       backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, unfollowedOnly = true)
     }
   }
@@ -3233,12 +3235,11 @@ class ThreadSession(
    * The background task [taskId] ended in [state] at the time [at]; a null [at] means that the time is not known.
    * The item of the task gets its end, and the notice of the end is added to the conversation. A task that is not
    * running any more gets nothing: one task has one end and one notice. With [unfollowedOnly], a task that the live
-   * session follows gets nothing also, and no task gets an end after the close of the session. That is asked in the
-   * step that writes.
+   * session follows gets nothing also. That is asked in the step that writes.
    */
   private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, unfollowedOnly: Boolean = false) {
     synchronized(transcriptOrder) {
-      if (unfollowedOnly && (sweepOver || taskId in followedTasks)) return
+      if (unfollowedOnly && taskId in followedTasks) return
       followedTasks = followedTasks - taskId
       val item = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background ?: return
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
