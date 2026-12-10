@@ -34,6 +34,8 @@ internal class ThreadTabLines(private val project: Project) : Disposable {
     val out = ArrayList<Pair<java.awt.Rectangle, java.awt.Color>>()
     for (window in FileEditorManagerEx.getInstanceEx(project).windows) {
       val tabs = window.tabbedPane.tabs as? JBTabsImpl ?: continue
+      // An editor window that stands apart has its tabs in another window: its lines are not drawn over this one.
+      if (!tabsIn(tabs, of)) continue
       for (info in tabs.tabs) {
         val thread = (info.`object` as? ThreadVirtualFile)?.let { store.get(it.threadId) } ?: continue
         val argb = j3.ui.labelArgb(thread.label, dark) ?: continue
@@ -125,3 +127,6 @@ internal fun tabLineIn(label: java.awt.Rectangle, row: java.awt.Rectangle, high:
 
 /** Whether the editor area stands at another place of the window, or has another size, than at the paint before: [before] is null at the first. */
 internal fun editorsMoved(before: java.awt.Rectangle?, now: java.awt.Rectangle): Boolean = before != now
+
+/** Whether the row of tabs [tabs] is a part of the editor area [area]: the tabs of an editor window that stands apart are not. */
+internal fun tabsIn(tabs: Component, area: Component): Boolean = tabs !== area && SwingUtilities.isDescendingFrom(tabs, area)

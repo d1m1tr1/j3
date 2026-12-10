@@ -45,4 +45,15 @@ class ThreadTabLinesTest {
     assertEquals(true, editorsMoved(Rectangle(300, 40, 600, 900), Rectangle(300, 40, 480, 900)))
     assertEquals(true, editorsMoved(null, Rectangle(300, 40, 600, 900)))
   }
+
+  @Test
+  fun `only a row of tabs inside the editor area that is painted over has lines`() {
+    // The tabs of an editor window that stands apart are in another window: a line of theirs must not be drawn here.
+    val area = javax.swing.JPanel()
+    val inside = javax.swing.JPanel().also { row -> area.add(javax.swing.JPanel().also { it.add(row) }) }
+    val apart = javax.swing.JPanel().also { row -> javax.swing.JPanel().add(row) }
+    assertEquals(true, tabsIn(inside, area))
+    assertEquals(false, tabsIn(apart, area))
+    assertEquals(false, tabsIn(area, inside))
+  }
 }
