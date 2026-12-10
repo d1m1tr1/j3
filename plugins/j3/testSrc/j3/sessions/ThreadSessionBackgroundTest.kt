@@ -92,7 +92,7 @@ class ThreadSessionBackgroundTest {
   }
 
   /** Waits for the notice of an end, and for the state of its item. The notice is written first, and the item gets its state after it. */
-  private suspend fun Fixture.awaitNotice() = withTimeout(10_000) { while (notices().isEmpty() || notices().size + background().count { it.state == "running" } < background().size) delay(10) }
+  private suspend fun Fixture.awaitNotice() = withTimeout(10_000) { while (notices().isEmpty() || notices().size > background().count { it.state != "running" }) delay(10) }
 
   private suspend fun Fixture.awaitState(state: String) {
     awaitNotice()
@@ -704,6 +704,31 @@ class ThreadSessionBackgroundTest {
       watch.cancel()
       assertEquals(emptyList<String>(), faults.toList())
       assertEquals(listOf("UserMessage", "ToolCall", "Background", "AgentMessage", "CommandEnded"), ThreadStore().transcript(f.id).map { it::class.simpleName })
+    }
+  }
+
+  @Test
+  fun `Codex on 5221a933b16b - a task is followed until its item has its end`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val faults = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val f = fixture(background, config) { followedTurn() }
+      f.session.send("go")
+      // At each change of the store: a running item with a notice is still followed. It reads as running, not as lost.
+      val watch = launch(kotlinx.coroutines.Dispatchers.Default) {
+        f.store.revision.collect {
+          val followed = f.session.followedTasks
+          val items = f.store.transcript(f.id)
+          if (items.any { it is TranscriptItem.CommandEnded } && items.any { it is TranscriptItem.Background && it.state == "running" } && followed.isEmpty()) faults += "not followed"
+        }
+      }
+      repeat(3) { delay(20) }
+      add(record, "$RECORDED_END\n")
+      f.awaitState("finished")
+      delay(50)
+      watch.cancel()
+      assertEquals(emptyList<String>(), faults.toList())
+      assertEquals(emptySet<String>(), f.session.followedTasks)
     }
   }
 }

@@ -3277,8 +3277,12 @@ class ThreadSession(
         store.transcript(threadId).firstOrNull { it.key == sweptKey } as? TranscriptItem.Background ?: return
       }
       else {
-        followedTasks = followedTasks - taskId
-        store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background ?: return
+        val found = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background
+        if (found == null || j3.threads.backgroundState(found.state) != j3.threads.BackgroundState.RUNNING) {
+          followedTasks = followedTasks - taskId
+          return
+        }
+        found
       }
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
       val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
@@ -3292,7 +3296,9 @@ class ThreadSession(
         store.flush(threadId)
       }
       finally {
-        // Also after a write that failed: the task is not followed any more, and a later sweep can end it.
+        // After the item has its end: until then a reader finds the task followed, and reads it as running. Also
+        // after a write that failed: the task is not followed any more, and a later sweep can end it.
+        if (sweptKey == null) followedTasks = followedTasks - taskId
         startedHere -= startedKey(item.key)
       }
     }
