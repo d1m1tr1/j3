@@ -65,13 +65,24 @@ internal fun subagentEvents(id: String = AGENT_CALL, start: BackgroundStart = AG
 )
 
 /** An agent that answers each message with the events that [turn] gives for it, and then ends the turn. Its session is [session]. */
-internal class ScriptedAgent(private val session: String = "s-1", private val turn: (String) -> List<AgentEvent>) : AgentConnection {
+internal class ScriptedAgent(
+  private val session: String = "s-1",
+  /** Runs in each prompt before its last event. A test holds a turn open with it. */
+  private val beforeLast: (suspend (String) -> Unit)? = null,
+  private val turn: (String) -> List<AgentEvent>,
+) : AgentConnection {
   /** Completed by a test when the process of the agent ends. */
   val exit = kotlinx.coroutines.CompletableDeferred<Int>()
   override val exited: kotlinx.coroutines.Deferred<Int> get() = exit
   @Volatile var closed = false
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo(session, emptyList(), null)
-  override fun prompt(text: String): Flow<AgentEvent> = flow { for (event in turn(text)) emit(event) }
+  override fun prompt(text: String): Flow<AgentEvent> = flow {
+    val events = turn(text)
+    for ((index, event) in events.withIndex()) {
+      if (index == events.lastIndex) beforeLast?.invoke(text)
+      emit(event)
+    }
+  }
   override suspend fun answerPermission(requestId: String, choiceId: String?) {}
   override suspend fun selectModel(modelId: String) {}
   override suspend fun selectEffort(effortId: String) {}
@@ -89,11 +100,13 @@ class ThreadSessionBackgroundTest {
     fun background() = items().filterIsInstance<TranscriptItem.Background>()
   }
 
-  private fun fixture(scope: CoroutineScope, config: Path? = null, agentSession: String = "s-1", turn: (String) -> List<AgentEvent>): Fixture {
+  private fun fixture(
+    scope: CoroutineScope, config: Path? = null, agentSession: String = "s-1", beforeLast: (suspend (String) -> Unit)? = null, turn: (String) -> List<AgentEvent>,
+  ): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
     val made = java.util.concurrent.CopyOnWriteArrayList<ScriptedAgent>()
-    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(agentSession, turn).also { made += it } }
+    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(agentSession, beforeLast, turn).also { made += it } }
     // Without a config folder of the test, the record is looked for where there is none.
     val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") })
     session.recordPollMs = 20
@@ -409,8 +422,8 @@ class ThreadSessionBackgroundTest {
   }
 
   /** The line of Claude's record that tells the end of the subagent of the trial, with only the fields that are read. */
-  private fun agentEnd(status: String = "completed") =
-    """{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-10T10:30:05.000Z","sessionId":"s","content":"<task-notification>\n<task-id>$TRIAL_AGENT</task-id>\n<tool-use-id>$AGENT_CALL</tool-use-id>\n<status>$status</status>\n<summary>Agent \"Wait and say ok\" finished</summary>\n<result>A result of the test.</result>\n</task-notification>"}"""
+  private fun agentEnd(status: String = "completed", task: String = TRIAL_AGENT) =
+    """{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-10T10:30:05.000Z","sessionId":"s","content":"<task-notification>\n<task-id>$task</task-id>\n<tool-use-id>$AGENT_CALL</tool-use-id>\n<status>$status</status>\n<summary>Agent \"Wait and say ok\" finished</summary>\n<result>A result of the test.</result>\n</task-notification>"}"""
 
   @Test
   fun `the record ends a background subagent as finished, with one notice of its kind and no exit code`() = withTempHome { home ->
@@ -554,6 +567,280 @@ class ThreadSessionBackgroundTest {
       val h = fixture(background) { listOf(AgentEvent.BackgroundReported("unknown"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn")) }
       h.session.send("go")
       assertEquals(listOf("UserMessage", "AgentMessage"), h.items().map { it::class.simpleName })
+    }
+  }
+
+  // --- the count of the running background subagents, and done once (part 34, Task 17) --------------------------------
+
+  /**
+   * What the user is told about the threads of [store], as j3 tells it: a look at each change of the store, and the
+   * events between two looks. A look can come after more than one change, as in the app.
+   */
+  private class Told(scope: CoroutineScope, private val store: ThreadStore) {
+    private val tracker = j3.attention.AttentionTracker(store.list())
+    private val events = java.util.concurrent.CopyOnWriteArrayList<j3.attention.AttentionKind>()
+    private val order = Any()
+
+    init {
+      // Undispatched: the collector listens before this returns, so it misses no change.
+      scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.changes.collect { look() } }
+    }
+
+    private fun look() = synchronized(order) { events += tracker.changed(store.list(), { emptyList() }).map { it.kind } }
+
+    /** The events up to now, after one more look. */
+    fun all(): List<j3.attention.AttentionKind> {
+      look()
+      return events.toList()
+    }
+
+    fun finished(): Int = all().count { it == j3.attention.AttentionKind.FINISHED }
+  }
+
+  /** A thread that the user looked at before its first turn, with a short wait for an own turn after the last end. */
+  private fun counted(scope: CoroutineScope, home: Path, beforeLast: (suspend (String) -> Unit)? = null, turn: (String) -> List<AgentEvent>): Triple<Fixture, Path, Told> {
+    val (config, record) = config(home, session = AGENT_SESSION)
+    val f = fixture(scope, config, AGENT_SESSION, beforeLast, turn)
+    f.session.agentsDoneWaitMs = 100
+    f.store.markRead(f.id, at = 1)
+    return Triple(f, record, Told(scope, f.store))
+  }
+
+  private fun Fixture.thread() = store.get(id)!!
+  private fun Fixture.shown() = j3.ui.threadStatus(thread())
+  private suspend fun Fixture.awaitCount(count: Int) = withTimeout(10_000) { while (thread().backgroundAgents != count) delay(5) }
+
+  /** A start of a second subagent of the trial's session, with the task id [task]. */
+  private fun otherStart(task: String) = BackgroundStart(task, TRIAL_AGENT_PATH.replace(TRIAL_AGENT, task), BackgroundKind.SUBAGENT)
+
+  @Test
+  fun `a thread whose subagent runs after the turn has a count of 1, is shown as working, is not unread, and nothing is told`() = withTempHome { home ->
+    agentTest { background ->
+      var during: Int? = null
+      lateinit var f: Fixture
+      val made = counted(background, home, beforeLast = { during = f.thread().backgroundAgents }) { subagentEvents() + started }
+      f = made.first
+      f.session.send("go")
+      assertEquals(1, during)
+      val thread = f.thread()
+      assertEquals(1, thread.backgroundAgents)
+      assertEquals(j3.threads.ThreadState.IDLE, thread.state)
+      assertEquals(j3.threads.TurnOutcome.DONE, thread.outcome)
+      assertEquals(j3.ui.ThreadStatus.WORKING, f.shown())
+      assertEquals(false, j3.ui.isUnread(thread, inFront = false))
+      delay(300)
+      assertEquals(emptyList<Any>(), made.third.all())
+      assertEquals(1, f.thread().backgroundAgents)
+    }
+  }
+
+  @Test
+  fun `a background command gives no count, and its thread is done and unread as before`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = counted(background, home) { trialEvents() + ended }
+      f.session.send("go")
+      assertEquals(0, f.thread().backgroundAgents)
+      assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, f.shown())
+      assertEquals(true, j3.ui.isUnread(f.thread(), inFront = false))
+      assertEquals(1, told.finished())
+    }
+  }
+
+  @Test
+  fun `a subagent that ends inside the turn of the prompt leaves no count, and the end of the turn says done once`() = withTempHome { home ->
+    agentTest { background ->
+      lateinit var f: Fixture
+      lateinit var record: Path
+      var inside: j3.threads.J3Thread? = null
+      val made = counted(background, home, beforeLast = {
+        // The adapter holds the prompt open. The record tells the end of the subagent before the turn ends.
+        assertEquals(1, f.thread().backgroundAgents)
+        add(record, agentEnd() + "\n")
+        f.awaitState("finished")
+        f.awaitCount(0)
+        inside = f.thread()
+      }) { subagentEvents() + started }
+      f = made.first
+      record = made.second
+      f.session.send("go")
+      assertEquals(j3.threads.ThreadState.WORKING, inside!!.state)
+      assertEquals(null, inside!!.finishedAt)
+      val after = f.thread()
+      assertEquals(0, after.backgroundAgents)
+      assertEquals(j3.threads.ThreadState.IDLE, after.state)
+      assertEquals(1, made.third.finished())
+      // No second write of the time of the end, and no second event, after the wait.
+      delay(300)
+      assertEquals(after.finishedAt, f.thread().finishedAt)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), made.third.all())
+    }
+  }
+
+  @Test
+  fun `the report of a subagent that the agent took inside the turn leaves no count, and done is said once`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = counted(background, home) { subagentEvents() + AgentEvent.MessageChunk("started") + AgentEvent.BackgroundReported(TRIAL_AGENT) + AgentEvent.TurnEnded("end_turn") }
+      f.session.send("go")
+      assertEquals("finished", f.background().single().state)
+      assertEquals(0, f.thread().backgroundAgents)
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+    }
+  }
+
+  @Test
+  fun `a subagent that ends with no turn open makes the thread done and unread after the wait, and done is said once`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, told) = counted(background, home) { subagentEvents() + started }
+      f.session.send("go")
+      val turnEnd = f.thread().finishedAt!!
+      delay(5)
+      add(record, agentEnd() + "\n")
+      f.awaitState("finished")
+      f.awaitCount(0)
+      val after = f.thread()
+      assertTrue(after.finishedAt!! > turnEnd, "${after.finishedAt} is after $turnEnd")
+      assertEquals(j3.threads.ThreadState.IDLE, after.state)
+      assertEquals(true, j3.ui.isUnread(after, inFront = false))
+      assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, f.shown())
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+      assertEquals(after.finishedAt, f.thread().finishedAt)
+    }
+  }
+
+  @Test
+  fun `the first end of two subagents leaves the thread working, and the second end says done once`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, told) = counted(background, home) {
+        subagentEvents("call-a", otherStart("agentA1"), "First") + subagentEvents("call-b", otherStart("agentB2"), "Second") + started
+      }
+      f.session.send("go")
+      assertEquals(2, f.thread().backgroundAgents)
+      add(record, agentEnd(task = "agentA1") + "\n")
+      withTimeout(10_000) { while (f.background().first().state != "finished") delay(5) }
+      f.awaitCount(1)
+      delay(300)
+      assertEquals(1, f.thread().backgroundAgents)
+      assertEquals(j3.ui.ThreadStatus.WORKING, f.shown())
+      assertEquals(emptyList<Any>(), told.all())
+      add(record, agentEnd(task = "agentB2") + "\n")
+      f.awaitCount(0)
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+    }
+  }
+
+  @Test
+  fun `a close of the session with a running subagent clears the count at once, writes no new end time, and tells nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = counted(background, home) { subagentEvents() + started }
+      f.session.send("go")
+      val before = f.thread()
+      assertEquals(1, before.backgroundAgents)
+      f.session.close()
+      assertEquals(0, f.thread().backgroundAgents)
+      assertEquals(before.finishedAt, f.thread().finishedAt)
+      assertEquals(j3.threads.ThreadState.IDLE, f.thread().state)
+      delay(300)
+      assertEquals(before.finishedAt, f.thread().finishedAt)
+      assertEquals(emptyList<Any>(), told.all())
+      assertTrue(f.shown() != j3.ui.ThreadStatus.WORKING)
+    }
+  }
+
+  @Test
+  fun `the end of the agent's process between turns clears the count, writes no new end time, and tells nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = counted(background, home) { subagentEvents() + started }
+      f.session.send("go")
+      val before = f.thread()
+      f.agent().exit.complete(1)
+      f.awaitCount(0)
+      assertEquals("gone", f.background().single().state)
+      delay(300)
+      assertEquals(before.finishedAt, f.thread().finishedAt)
+      assertEquals(emptyList<Any>(), told.all())
+    }
+  }
+
+  @Test
+  fun `a thread that the user read while its subagent ran is unread again after the end`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, told) = counted(background, home) { subagentEvents() + started }
+      f.session.send("go")
+      delay(5)
+      f.store.markRead(f.id)
+      assertEquals(false, j3.ui.isUnread(f.thread().copy(backgroundAgents = 0), inFront = false))
+      delay(5)
+      add(record, agentEnd() + "\n")
+      f.awaitCount(0)
+      assertEquals(true, j3.ui.isUnread(f.thread(), inFront = false))
+      assertEquals(1, told.finished())
+    }
+  }
+
+  @Test
+  fun `a settled thread stays settled when its subagent ends, with no count and no new end time`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, told) = counted(background, home) { subagentEvents() + started }
+      f.session.send("go")
+      f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+      val before = f.thread()
+      add(record, agentEnd() + "\n")
+      f.awaitCount(0)
+      delay(300)
+      assertEquals(j3.threads.ThreadState.SETTLED, f.thread().state)
+      assertEquals(before.finishedAt, f.thread().finishedAt)
+      assertEquals(emptyList<Any>(), told.all())
+    }
+  }
+
+  @Test
+  fun `a thread that is deleted while its subagent runs is gone, and the end of its session fails nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, _) = counted(background, home) { subagentEvents() + started }
+      f.session.send("go")
+      assertEquals(1, f.thread().backgroundAgents)
+      f.store.delete(f.id)
+      // The record tells the end, and the session closes: the thread is in no list, so nothing says Working.
+      add(record, agentEnd() + "\n")
+      delay(200)
+      f.session.close()
+      assertEquals(null, f.store.get(f.id))
+      assertEquals(emptyList<Any>(), f.store.list())
+      f.awaitUnfollowed()
+    }
+  }
+
+  @Test
+  fun `a subagent whose item was taken out of the conversation leaves no count when its session ends`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = counted(background, home) { subagentEvents() + started }
+      f.session.send("go")
+      assertEquals(1, f.thread().backgroundAgents)
+      f.store.remove(f.id, f.background().single().key)
+      f.session.close()
+      assertEquals(0, f.thread().backgroundAgents)
+      assertEquals(emptySet<String>(), f.session.followedTasks)
+      assertEquals(emptyList<Any>(), told.all())
+    }
+  }
+
+  @Test
+  fun `the sweep of a loaded thread clears a count that the thread still has`() = withTempHome {
+    agentTest { background ->
+      val agent = TranscriptItem.Background(
+        "bg-t1-tool-$AGENT_CALL", TRIAL_AGENT, "t1-tool-$AGENT_CALL", "Wait and say ok", TRIAL_AGENT_PATH, startedAt = 5_000, sessionId = AGENT_SESSION,
+        kind = "subagent", callId = AGENT_CALL,
+      )
+      val (store, id) = leftStore(TranscriptItem.UserMessage("u1", "go"), agent, TranscriptItem.AgentMessage("a1", "started"))
+      store.update(id) { it.copy(backgroundAgents = 1, finishedAt = 7, outcome = j3.threads.TurnOutcome.DONE) }
+      val session = sessionOf(store, id, background)
+      session.swept.join()
+      assertEquals("gone", (store.transcript(id)[1] as TranscriptItem.Background).state)
+      assertEquals(0, store.get(id)!!.backgroundAgents)
+      assertEquals(7L, store.get(id)!!.finishedAt)
     }
   }
 

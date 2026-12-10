@@ -230,6 +230,12 @@ class ThreadSession(
   internal var recordPollMs = 2_000L
 
   /**
+   * How long the session waits for a turn after the last background subagent of the thread ended with no turn open,
+   * in milliseconds. The end of a subagent wakes the agent in most cases. Then the end of that turn says done.
+   */
+  @Volatile internal var agentsDoneWaitMs = 5_000L
+
+  /**
    * How long the start of an own turn waits for one more read of Claude's record, in milliseconds. The read finds
    * the notice of the background command whose end woke the agent, so the notice stands before the work.
    */
@@ -1480,6 +1486,7 @@ class ThreadSession(
       }
       // One step with the writing of a steered message: an event is either wholly before that message, in the row
       // it was already growing, or wholly after it, in a new row under it.
+      var agentStarted = false
       val item = synchronized(transcriptOrder) {
         if (steered) {
           steered = false
@@ -1502,10 +1509,13 @@ class ThreadSession(
               startedHere += startedKey(background.key)
               store.append(threadId, background)
               followBackground(connection)
+              agentStarted = start.kind == j3.threads.BackgroundKind.SUBAGENT
             }
           }
         }
       }
+      // One more background subagent runs: the thread keeps the count.
+      if (agentStarted) agentsChanged(null)
       if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
         asked(connection, item, event, number)
         noteSubagents()
@@ -3648,6 +3658,24 @@ class ThreadSession(
    * task can have the same task id as the item.
    */
   private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null) {
+    // How the count of the thread is told after this end. Null when the end changes no count.
+    var agents: j3.threads.BackgroundState? = null
+    try {
+      backgroundEndedOf(taskId, state, exit, at, sweptKey) { agents = it }
+    }
+    finally {
+      // After the task is not followed any more, and not under [transcriptOrder]. Also after a write that failed:
+      // the task is not followed then, and the thread does not say Working for it.
+      agents?.let { agentsChanged(it) }
+    }
+  }
+
+  /**
+   * [backgroundEnded]. It calls [counted] when the count of the running background subagents can be another now:
+   * with [state] for a subagent that got its end, and with [j3.threads.BackgroundState.GONE] for a task that the
+   * session followed and that has no running item.
+   */
+  private fun backgroundEndedOf(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, counted: (j3.threads.BackgroundState) -> Unit) {
     synchronized(transcriptOrder) {
       val item = if (sweptKey != null) {
         if (startedKey(sweptKey) in startedHere) return
@@ -3657,11 +3685,14 @@ class ThreadSession(
         val found = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background
         if (found == null || j3.threads.backgroundState(found.state) != j3.threads.BackgroundState.RUNNING) {
           followedTasks = followedTasks - taskId
+          // The item was taken out of the conversation, or has its end. j3 does not know that the work finished.
+          counted(j3.threads.BackgroundState.GONE)
           return
         }
         found
       }
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
+      if (j3.threads.backgroundKind(item.kind) == j3.threads.BackgroundKind.SUBAGENT) counted(state)
       val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
       try {
         // The notice first, and on the disk before the item has its end: an ended item never stands with no notice,
@@ -3679,6 +3710,73 @@ class ThreadSession(
         startedHere -= startedKey(item.key)
       }
     }
+  }
+
+  /**
+   * How many background subagents of the thread run now: the items of the kind subagent that are running and whose
+   * task this session follows.
+   */
+  private fun runningAgents(): Int {
+    val followed = followedTasks
+    return store.transcript(threadId).count {
+      it is TranscriptItem.Background && it.taskId in followed && j3.threads.backgroundKind(it.kind) == j3.threads.BackgroundKind.SUBAGENT &&
+      j3.threads.backgroundState(it.state) == j3.threads.BackgroundState.RUNNING
+    }
+  }
+
+  /**
+   * Writes the count of the running background subagents to the thread ([j3.threads.J3Thread.backgroundAgents]).
+   * Called after the item of a subagent was written ([ended] is null) and after a subagent got its end. Never
+   * called under [gate]. The count is read in the step that writes it, so the last call writes what is true.
+   *
+   * The last subagent ended and no turn is open: the thread is done only after [agentsDoneWaitMs]. The end of a
+   * subagent wakes the agent in most cases, and the end of that turn says done. A subagent that ended with its
+   * session clears the count at once and writes no time: j3 does not know that the work finished.
+   */
+  private fun agentsChanged(ended: j3.threads.BackgroundState?) {
+    var wait = false
+    val written = agentsWrite { thread ->
+      val running = runningAgents()
+      when {
+        running > 0 -> if (thread.backgroundAgents == running) thread else thread.copy(backgroundAgents = running)
+        thread.backgroundAgents == 0 -> thread
+        // A turn is open, or the thread waits or is settled: the end of the turn says done, or nothing does.
+        ended == null || ended == j3.threads.BackgroundState.GONE || thread.state != ThreadState.IDLE -> thread.copy(backgroundAgents = 0)
+        else -> {
+          wait = true
+          thread
+        }
+      }
+    }
+    if (!written || !wait) return
+    scope.launch {
+      delay(agentsDoneWaitMs)
+      agentsWrite { thread ->
+        when {
+          // A turn took the count, or a subagent runs again.
+          thread.backgroundAgents == 0 || runningAgents() > 0 -> thread
+          // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
+          thread.state == ThreadState.IDLE -> thread.copy(backgroundAgents = 0, finishedAt = maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1))
+          else -> thread.copy(backgroundAgents = 0)
+        }
+      }
+    }
+  }
+
+  /** One write of the thread for [agentsChanged]. False for a thread that was deleted. A disk that refuses the write is logged by its kind only. */
+  private fun agentsWrite(change: (j3.threads.J3Thread) -> j3.threads.J3Thread): Boolean {
+    if (store.get(threadId) == null) return false
+    try {
+      store.update(threadId, change)
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      // Deleted in this moment: no thread says Working.
+      if (store.get(threadId) == null) return false
+      // The thread has the count in memory, and the next write puts it on the disk.
+      LOG.warn("j3: the count of background subagents was not written (${e.javaClass.simpleName})")
+    }
+    return true
   }
 
   /** Whether the last background item of the task [taskId] is of a subagent. */
