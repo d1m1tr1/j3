@@ -135,6 +135,25 @@ internal fun backgroundStart(rawOutput: JsonElement?, contentText: String?): j3.
   return j3.threads.parseBackgroundStart(if (raw != null) raw.content else contentText)
 }
 
+/**
+ * Whether [update] is work of the agent: a message, a thought, a tool call or its update, or a plan. Such an update
+ * opens an own turn when it comes with no prompt open.
+ */
+internal fun opensOwnTurn(update: SessionUpdate): Boolean = when (update) {
+  is SessionUpdate.AgentMessageChunk, is SessionUpdate.AgentThoughtChunk, is SessionUpdate.ToolCall, is SessionUpdate.ToolCallUpdate,
+  is SessionUpdate.PlanUpdate -> true
+  else -> false
+}
+
+/** The events that an own turn keeps while no caller took it. The turn drops each event over this number. */
+internal const val OWN_KEPT_MAX = 10_000
+
+/** The own turns that the connection keeps for [AgentConnection.takeOwnTurn]. The oldest goes when one more opens. */
+internal const val OWN_WAITING_MAX = 16
+
+/** The ids of tool calls of earlier turns that the connection keeps. The oldest goes first. */
+private const val SETTLED_CALLS_MAX = 4_096
+
 /** The name of j3's tool server in a session: the agent shows its tools under it (`mcp__j3__send_message`). */
 const val TOOL_SERVER_NAME: String = "j3"
 
@@ -323,9 +342,132 @@ class AcpAgentConnection(
   /** Set when the agent offers reasoning effort as a config option. */
   private var effortConfigId: SessionConfigId? = null
 
+  /** Guards the writes of [turn], and [own], [ownWaiting], [settledCalls] and [closed]. */
+  private val turnLock = Any()
+
   /** Where permission requests go while a turn is running; null between turns. */
   @Volatile
   private var turn: SendChannel<AgentEvent>? = null
+
+  /** The open own turn. Null when the agent does no work of its own, and while a prompt is open. */
+  private var own: Own? = null
+
+  /** The own turns that no caller took, the oldest first. */
+  private val ownWaiting = ArrayDeque<Own>()
+
+  /** One value for each own turn that opened. A value that nobody collects is dropped when the buffer is full. */
+  private val ownOpened = kotlinx.coroutines.channels.Channel<Unit>(OWN_WAITING_MAX, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+
+  override val ownTurnSignals: Flow<Unit> = ownOpened.receiveAsFlow()
+
+  /** The ids of the tool calls of the turns that ended. An update of such a call opens no own turn. */
+  private val settledCalls = LinkedHashSet<String>()
+
+  /** Set by [close]. No own turn opens after that. */
+  private var closed = false
+
+  /** A turn that the agent started by itself. [turnLock] guards each member that changes. */
+  private inner class Own : j3.agents.OwnTurn {
+    override val startedAt: Long = System.currentTimeMillis()
+
+    /** Unlimited, so that an event goes in with no wait and the order of the wire is kept. */
+    val channel = kotlinx.coroutines.channels.Channel<AgentEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+
+    /** The ids of the tool calls of this turn that have no end. */
+    val openCalls = HashSet<String>()
+
+    /** The time of the last update of this turn, as [System.nanoTime] gives it. */
+    var lastUpdate: Long = System.nanoTime()
+
+    /** Set when a caller took the turn. From then the caller reads the events, and no limit applies. */
+    var taken = false
+
+    /** The number of events that went in while no caller took the turn. */
+    var kept = 0
+
+    /** Set when the turn dropped an event. */
+    var overLimit = false
+
+    @Volatile
+    override var endedBy: String? = null
+
+    override val events: Flow<AgentEvent> = channel.receiveAsFlow()
+
+    override fun end(reason: String) {}
+
+    /** Puts [event] in the turn. To be called with [turnLock] held. */
+    fun put(event: AgentEvent) {
+      lastUpdate = System.nanoTime()
+      if (event is AgentEvent.ToolCallStarted) openCalls += event.id
+      if (event is AgentEvent.ToolCallUpdated && (event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)) openCalls -= event.id
+      if (!taken) {
+        if (kept == OWN_KEPT_MAX) {
+          if (!overLimit) LOG.info("j3 agent own turn: no caller took the turn, and it drops the events over the limit")
+          overLimit = true
+          return
+        }
+        kept++
+      }
+      channel.trySend(event)
+    }
+  }
+
+  override fun takeOwnTurn(): j3.agents.OwnTurn? = synchronized(turnLock) { ownWaiting.removeFirstOrNull()?.also { it.taken = true } }
+
+  /** Moves the ids of the announced tool calls to [settledCalls]: their turn is over. To be called with [turnLock] held. */
+  private fun settleCalls() {
+    settledCalls += announcedToolCalls.value
+    val over = settledCalls.size - SETTLED_CALLS_MAX
+    if (over > 0) settledCalls.iterator().let { ids -> repeat(over) { ids.next(); ids.remove() } }
+    announcedToolCalls.value = emptySet()
+  }
+
+  /** Opens an own turn and tells [ownTurnSignals]. To be called with [turnLock] held, when no turn is open. */
+  private fun openOwnTurn(): Own {
+    settleCalls()
+    planReviews.clear()
+    turnCancelled = false
+    val opened = Own()
+    own = opened
+    ownWaiting.addLast(opened)
+    // Only the newest turn can be open, so a turn that goes here has ended.
+    while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
+    ownOpened.trySend(Unit)
+    return opened
+  }
+
+  /** Keeps the id of the tool call of [event], as the turn of a prompt does. */
+  private fun noteToolCall(event: AgentEvent) {
+    if (event is AgentEvent.ToolCallStarted) announcedToolCalls.update { it + event.id }
+    if (event is AgentEvent.ToolCallUpdated) announcedToolCalls.update { it + event.id }
+    if (event is AgentEvent.ToolCallStarted && event.kind == "switch_mode") planReviews += event.id
+    if (event is AgentEvent.ToolCallUpdated && event.kind == "switch_mode") planReviews += event.id
+  }
+
+  /**
+   * Gives an update that came with no prompt open to the own turn, and opens that turn at the first content update.
+   * This function does not suspend, so the order of the wire is kept.
+   */
+  private fun ownTurnUpdate(update: SessionUpdate) {
+    // [notified] keeps the mode and the command list. They are no events of an own turn.
+    if (update is SessionUpdate.CurrentModeUpdate || update is SessionUpdate.ConfigOptionUpdate || update is SessionUpdate.AvailableCommandsUpdate) return
+    synchronized(turnLock) {
+      if (closed || turn != null) return
+      val open = own
+      if (open == null) {
+        if (!opensOwnTurn(update)) return
+        // The call belongs to a turn that ended. Its update is dropped.
+        if (update is SessionUpdate.ToolCallUpdate && update.toolCallId.value.let { it in settledCalls || it in announcedToolCalls.value }) return
+      }
+      val events = map(update)
+      if (events.isEmpty()) return
+      val into = open ?: openOwnTurn()
+      for (event in events) {
+        into.put(event)
+        noteToolCall(event)
+      }
+    }
+  }
   /**
    * A request of the agent's that waits for the user. [answer] is completed with the answer, or with null to cancel.
    * [taken] says whether the handler that waits for it got the answer while it was still alive.
@@ -531,20 +673,19 @@ class AcpAgentConnection(
       send(AgentEvent.Failed("Nothing was sent: ${e.reason}"))
       return@channelFlow
     }
-    announcedToolCalls.value = emptySet()
-    planReviews.clear()
-    turnCancelled = false
-    turn = this
+    synchronized(turnLock) {
+      settleCalls()
+      planReviews.clear()
+      turnCancelled = false
+      turn = this
+    }
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
       session.prompt(content).collect { event ->
         when (event) {
           is Event.SessionUpdateEvent -> for (mapped in map(event.update)) {
             send(mapped)
-            if (mapped is AgentEvent.ToolCallStarted) announcedToolCalls.update { it + mapped.id }
-            if (mapped is AgentEvent.ToolCallUpdated) announcedToolCalls.update { it + mapped.id }
-            if (mapped is AgentEvent.ToolCallStarted && mapped.kind == "switch_mode") planReviews += mapped.id
-            if (mapped is AgentEvent.ToolCallUpdated && mapped.kind == "switch_mode") planReviews += mapped.id
+            noteToolCall(mapped)
           }
           is Event.PromptResponseEvent -> send(AgentEvent.TurnEnded(event.response.stopReason.name.lowercase()))
         }
@@ -558,7 +699,7 @@ class AcpAgentConnection(
       send(if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
     }
     finally {
-      turn = null
+      synchronized(turnLock) { turn = null }
       dismissPendingPermissions()
       cancelPendingQuestions()
     }
@@ -660,6 +801,16 @@ class AcpAgentConnection(
   }
 
   override fun close() {
+    synchronized(turnLock) {
+      closed = true
+      own?.let {
+        it.endedBy = "closed"
+        it.channel.close()
+      }
+      own = null
+      ownWaiting.clear()
+    }
+    ownOpened.close()
     try {
       dismissPendingPermissions()
       cancelPendingQuestions()
@@ -693,9 +844,13 @@ class AcpAgentConnection(
     }
   }
 
-  /** An update that came while no turn was collecting. Only the command list and the agent's mode are kept. */
+  /**
+   * An update that came while no turn was collecting. The command list and the mode of the agent are kept. Work of
+   * the agent goes to its own turn.
+   */
   internal suspend fun notified(notification: SessionUpdate) {
     modeAnnounced(notification)?.let { announced.trySend(it) }
+    ownTurnUpdate(notification)
     if (notification !is SessionUpdate.AvailableCommandsUpdate) return
     // One at a time with the start of a turn, so a list is passed on once and never after a newer one.
     commandsOrder.withLock {
