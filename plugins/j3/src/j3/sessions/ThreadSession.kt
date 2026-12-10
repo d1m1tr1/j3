@@ -236,6 +236,12 @@ class ThreadSession(
   @Volatile internal var agentsDoneWaitMs = 5_000L
 
   /**
+   * One more at each start of a background subagent and at each start of the wait of [agentsChanged]. A wait that
+   * finds another number is old: a later subagent has a wait of its own, or still runs.
+   */
+  private val agentsRound = java.util.concurrent.atomic.AtomicInteger()
+
+  /**
    * How long the start of an own turn waits for one more read of Claude's record, in milliseconds. The read finds
    * the notice of the background command whose end woke the agent, so the notice stands before the work.
    */
@@ -3735,6 +3741,8 @@ class ThreadSession(
    */
   private fun agentsChanged(ended: j3.threads.BackgroundState?) {
     var wait = false
+    // A subagent started: a wait of an earlier end says nothing about it.
+    if (ended == null) agentsRound.incrementAndGet()
     val written = agentsWrite { thread ->
       val running = runningAgents()
       when {
@@ -3749,10 +3757,13 @@ class ThreadSession(
       }
     }
     if (!written || !wait) return
+    val round = agentsRound.incrementAndGet()
     scope.launch {
       delay(agentsDoneWaitMs)
       agentsWrite { thread ->
         when {
+          // A later subagent started or ended: its own wait says done.
+          agentsRound.get() != round -> thread
           // A turn took the count, or a subagent runs again.
           thread.backgroundAgents == 0 || runningAgents() > 0 -> thread
           // No turn came: the thread is done now. A new time of the end makes it unread and is told once.

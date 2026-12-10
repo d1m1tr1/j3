@@ -1968,4 +1968,53 @@ class ThreadSessionOwnTurnTest {
       assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
     }
   }
+
+  @Test
+  fun `Codex on a1d85597428d - the wait of an earlier end does not say done for a subagent that started after it`() = withTempHome { home ->
+    agentTest { background ->
+      val second = j3.threads.BackgroundStart("agentB2", agentStart.outputPath.replace(j3.threads.TRIAL_AGENT, "agentB2"), j3.threads.BackgroundKind.SUBAGENT)
+      val (f, record, told) = withAgent(background, home, waitMs = 600) { text ->
+        if (text == "go") startedTurn
+        else subagentEvents("call-b", second, "Second") + AgentEvent.MessageChunk("started again") + AgentEvent.TurnEnded("end_turn")
+      }
+      fun states() = f.items().filterIsInstance<TranscriptItem.Background>().map { it.state }
+      add(record, agentEnd)
+      f.await("the end of the first subagent") { states() == listOf("finished") }
+      val firstEnd = System.nanoTime()
+      // A turn of the user starts a second subagent inside the wait, and that subagent ends later.
+      f.session.send("more")
+      assertEquals(1, f.thread().backgroundAgents)
+      delay(300)
+      add(record, agentEnd.replace(j3.threads.TRIAL_AGENT, "agentB2"))
+      f.await("the end of the second subagent") { states() == listOf("finished", "finished") }
+      // The wait of the first end is over, the wait of the second is not: the thread still works, and nothing is told.
+      delay(750 - (System.nanoTime() - firstEnd) / 1_000_000)
+      assertEquals(1, f.thread().backgroundAgents)
+      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(f.thread()))
+      assertEquals(emptyList<Any>(), told.all())
+      f.await("no count") { f.thread().backgroundAgents == 0 }
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+    }
+  }
+
+  @Test
+  fun `a subagent that ended with its session writes no time - a thread that was read stays read, and an end of a turn that nobody saw is unread`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = withAgent(background, home)
+      // The end of the turn was held back while the subagent ran. Nobody looked at the thread since.
+      assertFalse(j3.ui.isUnread(f.thread(), inFront = false))
+      f.session.close()
+      assertEquals(0, f.thread().backgroundAgents)
+      assertTrue(j3.ui.isUnread(f.thread(), inFront = false))
+      assertEquals(emptyList<Any>(), told.all())
+      // The user looked at the thread after the end of the turn: the end of the session does not make it unread.
+      val (g, _, _) = withAgent(background, home.resolve("second").also { Files.createDirectories(it) })
+      delay(5)
+      g.store.markRead(g.id)
+      g.session.close()
+      assertEquals(0, g.thread().backgroundAgents)
+      assertFalse(j3.ui.isUnread(g.thread(), inFront = false))
+    }
+  }
 }
