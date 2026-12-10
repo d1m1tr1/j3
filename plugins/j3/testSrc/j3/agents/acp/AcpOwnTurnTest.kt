@@ -388,4 +388,132 @@ class AcpOwnTurnTest {
     assertEquals(ElicitationAction.Cancel, answer.action)
     assertNull(c.takeOwnTurn())
   }
+
+  @Test
+  fun `the end of an own turn gives the end event, completes the events, and says why`() = connected { c ->
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    turn.end()
+    assertEquals(listOf(AgentEvent.MessageChunk("a"), AgentEvent.TurnEnded("end_turn")), withTimeout(10_000) { turn.events.toList() })
+    assertEquals("record", turn.endedBy)
+    // A second end changes nothing.
+    turn.end("quiet")
+    assertEquals("record", turn.endedBy)
+    assertEquals(emptyList<AgentEvent>(), withTimeout(10_000) { turn.events.toList() })
+  }
+
+  @Test
+  fun `an update that comes after the end opens the next own turn, and the end of the first turn does not end it`() = connected { c ->
+    c.notified(chunk("a"))
+    val first = taken(c)
+    first.end()
+    c.notified(chunk("b"))
+    val second = taken(c)
+    first.end()
+    c.notified(chunk("c"))
+    assertNull(second.endedBy)
+    assertEquals(listOf("says b", "says c"), first(second, 2).map(::word))
+    assertEquals(listOf("says a", "TurnEnded"), withTimeout(10_000) { first.events.toList() }.map(::word))
+  }
+
+  @Test
+  fun `a request that waits when its own turn ends is cancelled`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    val asked = first(turn, 1).single() as AgentEvent.PermissionAsked
+    turn.end()
+    assertEquals(RequestPermissionOutcome.Cancelled, withTimeout(10_000) { response.await() }.outcome)
+    assertFalse(c.deliverPermission(asked.requestId, "allow"))
+  }
+
+  @Test
+  fun `a prompt that starts ends the open own turn, and no event is in both streams`() = connected { c ->
+    c.notified(chunk("a"))
+    c.notified(chunk("b"))
+    val turn = taken(c)
+    val prompt = c.prompt("count").toList()
+    assertEquals("prompt", turn.endedBy)
+    assertEquals(listOf("says a", "says b", "TurnEnded"), withTimeout(10_000) { turn.events.toList() }.map(::word))
+    assertEquals(listOf("says 1"), prompt.filterIsInstance<AgentEvent.MessageChunk>().map(::word))
+    assertEquals(AgentEvent.TurnEnded("end_turn"), prompt.last())
+    assertNull(c.takeOwnTurn())
+  }
+
+  @Test
+  fun `a request of an own turn that a prompt took over is still answered in the prompt`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    val asked = first(turn, 1).single() as AgentEvent.PermissionAsked
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = async { c.prompt("question").collect { events += it } }
+    val question = await(events, AgentEvent.QuestionAsked::class.java)
+    assertEquals("prompt", turn.endedBy)
+    assertFalse(response.isCompleted)
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+    c.answerQuestion(question.requestId, null)
+    prompt.await()
+  }
+
+  @Test
+  fun `a request of an own turn that a prompt took over is cancelled when the prompt ends with no answer`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    first(taken(c), 1)
+    c.prompt("count").toList()
+    assertEquals(RequestPermissionOutcome.Cancelled, withTimeout(10_000) { response.await() }.outcome)
+  }
+
+  @Test
+  fun `chunks that come while a prompt starts are each in one stream, and each stream is in order`() = connected { c ->
+    // The events of each own turn, in the order in which the turns opened.
+    val turns = CopyOnWriteArrayList<CopyOnWriteArrayList<AgentEvent>>()
+    val taking = launch {
+      c.ownTurnSignals.collect {
+        while (true) {
+          val turn = c.takeOwnTurn() ?: break
+          val events = CopyOnWriteArrayList<AgentEvent>().also { turns += it }
+          launch { turn.events.collect { events += it } }
+        }
+      }
+    }
+    for (round in 0 until 50) {
+      val sending = launch(kotlinx.coroutines.Dispatchers.Default) {
+        for (i in 0 until 20) {
+          c.notified(chunk("$round:$i"))
+          if (i % 5 == 0) kotlinx.coroutines.yield()
+        }
+      }
+      val prompt = c.prompt("count").toList()
+      sending.join()
+      fun numbers(events: List<AgentEvent>) = events.filterIsInstance<AgentEvent.MessageChunk>().filter { it.text.startsWith("$round:") }.map { it.text.substringAfter(':').toInt() }
+      val inPrompt = numbers(prompt)
+      val inOwn = withTimeout(10_000) {
+        var found: List<List<Int>>
+        do {
+          found = turns.map { numbers(it) }.filter { it.isNotEmpty() }
+          if (inPrompt.size + found.sumOf { it.size } < 20) delay(5)
+        } while (inPrompt.size + found.sumOf { it.size } < 20)
+        found
+      }
+      assertEquals((0 until 20).toList(), (inPrompt + inOwn.flatten()).sorted(), "round $round")
+      assertEquals(inPrompt.sorted(), inPrompt, "round $round, the prompt")
+      for (own in inOwn) assertEquals(own.sorted(), own, "round $round, an own turn")
+    }
+    taking.cancel()
+  }
+
+  @Test
+  fun `the close of the connection completes the events of an open own turn with no end event`() = connected { c ->
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    c.close()
+    assertEquals(listOf<AgentEvent>(AgentEvent.MessageChunk("a")), withTimeout(10_000) { turn.events.toList() })
+    assertEquals("closed", turn.endedBy)
+    // The end of a turn that the close ended changes nothing.
+    turn.end()
+    assertEquals("closed", turn.endedBy)
+  }
 }

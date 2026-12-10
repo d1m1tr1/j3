@@ -352,6 +352,13 @@ class AcpAgentConnection(
   /** The open own turn. Null when the agent does no work of its own, and while a prompt is open. */
   private var own: Own? = null
 
+  /**
+   * Set when the open prompt gave its first event: the agent has the prompt. An update that the library hands over
+   * outside the prompt from then on came after the result of the prompt.
+   */
+  @Volatile
+  private var promptHeard = false
+
   /** The own turns that no caller took, the oldest first. */
   private val ownWaiting = ArrayDeque<Own>()
 
@@ -393,7 +400,17 @@ class AcpAgentConnection(
 
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
 
-    override fun end(reason: String) {}
+    /**
+     * Set for a turn that opened while a prompt was still open, after the first event of that prompt. Such a turn
+     * is work that the agent did after the result of the prompt. [takeOwnTurn] gives it when the prompt is closed.
+     */
+    var held = false
+
+    override fun end(reason: String) {
+      if (!synchronized(turnLock) { endOwnTurn(this, reason, AgentEvent.TurnEnded("end_turn")) }) return
+      dismissPendingPermissions()
+      cancelPendingQuestions()
+    }
 
     /**
      * Puts [event] in the turn. False when the turn dropped the event: then nothing is kept of it. To be called
@@ -432,18 +449,41 @@ class AcpAgentConnection(
     announcedToolCalls.value = emptySet()
   }
 
-  /** Opens an own turn and tells [ownTurnSignals]. To be called with [turnLock] held, when no turn is open. */
+  /**
+   * Opens an own turn. With no prompt open it tells [ownTurnSignals]. With a prompt open the turn is held until that
+   * prompt is closed. To be called with [turnLock] held, when no own turn is open.
+   */
   private fun openOwnTurn(): Own {
     settleCalls()
     planReviews.clear()
     turnCancelled = false
     val opened = Own()
     own = opened
+    if (turn == null) offerOwnTurn(opened) else opened.held = true
+    return opened
+  }
+
+  /** Puts [opened] in the list of [takeOwnTurn] and tells [ownTurnSignals]. To be called with [turnLock] held. */
+  private fun offerOwnTurn(opened: Own) {
+    opened.held = false
     ownWaiting.addLast(opened)
     // Only the newest turn can be open, so a turn that goes here has ended.
     while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
     ownOpened.trySend(Unit)
-    return opened
+  }
+
+  /**
+   * Ends [ended] when it is the open own turn: [last] is its last event, and its events complete. False for a turn
+   * that ended before. To be called with [turnLock] held.
+   */
+  private fun endOwnTurn(ended: Own, reason: String, last: AgentEvent?): Boolean {
+    if (own !== ended) return false
+    ended.endedBy = reason
+    if (last != null) ended.channel.trySend(last)
+    ended.channel.close()
+    own = null
+    LOG.info("j3 agent own turn: ended by $reason")
+    return true
   }
 
   /**
@@ -479,7 +519,15 @@ class AcpAgentConnection(
     // [notified] keeps the mode and the command list. They are no events of an own turn.
     if (update is SessionUpdate.CurrentModeUpdate || update is SessionUpdate.ConfigOptionUpdate || update is SessionUpdate.AvailableCommandsUpdate) return
     synchronized(turnLock) {
-      if (closed || turn != null) return
+      if (closed) return
+      val prompt = turn
+      if (prompt != null && !promptHeard) {
+        // The agent sent this update before it had the prompt. It is work of the turn of the prompt, and it stands first.
+        for (event in map(update)) {
+          if (prompt.trySend(event).isSuccess) noteToolCall(event) else LOG.info("j3 agent own turn: the turn of the prompt did not take an event")
+        }
+        return
+      }
       val open = own
       if (open == null) {
         if (!opensOwnTurn(update)) return
@@ -700,14 +748,18 @@ class AcpAgentConnection(
       return@channelFlow
     }
     synchronized(turnLock) {
+      // The prompt takes over. The requests of the own turn stay: the user can answer them in the turn of the prompt.
+      own?.let { endOwnTurn(it, "prompt", AgentEvent.TurnEnded("end_turn")) }
       settleCalls()
       planReviews.clear()
       turnCancelled = false
+      promptHeard = false
       turn = this
     }
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
       session.prompt(content).collect { event ->
+        if (!promptHeard) synchronized(turnLock) { promptHeard = true }
         when (event) {
           is Event.SessionUpdateEvent -> for (mapped in map(event.update)) {
             send(mapped)
@@ -725,7 +777,10 @@ class AcpAgentConnection(
       send(if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
     }
     finally {
-      synchronized(turnLock) { turn = null }
+      synchronized(turnLock) {
+        turn = null
+        own?.takeIf { it.held }?.let { offerOwnTurn(it) }
+      }
       dismissPendingPermissions()
       cancelPendingQuestions()
     }
@@ -829,11 +884,7 @@ class AcpAgentConnection(
   override fun close() {
     synchronized(turnLock) {
       closed = true
-      own?.let {
-        it.endedBy = "closed"
-        it.channel.close()
-      }
-      own = null
+      own?.let { endOwnTurn(it, "closed", null) }
       ownWaiting.clear()
     }
     ownOpened.close()
