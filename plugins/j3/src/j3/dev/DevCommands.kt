@@ -221,6 +221,8 @@ internal class DevCommands : ProjectActivity {
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "own-turn-shots" -> LOG.info("j3 dev own-turn-shots: " + ownTurnShots(project))
+          "own-turn-real" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = false))
+          "own-turn-real-supervised" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = true))
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
           "p11-talk" -> LOG.info("j3 dev p11-talk: " + p11Talk(project))
           "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
@@ -6648,6 +6650,74 @@ internal class DevCommands : ProjectActivity {
       withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
     }
     return "pictures=$pictures ${said.joinToString(" ")} theme=${before?.id}"
+  }
+
+  /**
+   * `own-turn-real` and `own-turn-real-supervised`: the two real runs of an own turn. In the dev home only. Each
+   * makes a thread of the real Claude agent, in full access or in Supervised by [supervised], and sends ONE message:
+   * run `sleep 15; echo x` in the background, answer `started`, end the turn, and when the command ended run
+   * `echo woke > woke.txt` and answer `ended`. It waits for the background command (90 s) and for the first row of
+   * the own turn (60 s), and draws the thread (`-working`). In Supervised it waits for the request of the own turn,
+   * draws it (`-card`) and answers it with the one-time allow. It waits for the end (60 s) and draws the thread
+   * (`-done`). In Supervised the command of the prompt asks as well: that request is allowed too, and counted.
+   * The line says what the thread showed, in words of j3 only: no output, no path, no text of the agent but the one
+   * word of its answer, and nothing of the account.
+   */
+  private suspend fun ownTurnReal(project: Project, supervised: Boolean): String = coroutineScope {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return@coroutineScope "not run: $it" }
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.claude.id, null, if (supervised) "Own turn, real, supervised" else "Own turn, real")
+    rememberDevThread(thread.id)
+    store.update(thread.id) { it.copy(permissionMode = if (supervised) PermissionMode.SUPERVISED else PermissionMode.FULL_ACCESS) }
+    showThread(project, thread.id)
+    val session = sessions.get(thread.id)
+    val shot = if (supervised) "own-turn-real-supervised" else "own-turn-real"
+    fun items() = store.transcript(thread.id)
+    fun ofOwn(card: TranscriptItem.Permission) = j3.threads.ownPart(card.toolCallKey) != null
+    fun open(own: Boolean) = items().filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved && ofOwn(it) == own }
+    suspend fun allow(card: TranscriptItem.Permission): Boolean {
+      val choice = card.choices.firstOrNull { it.allows && it.once } ?: return false
+      session.answer(card.key, choice.id, card.revision)
+      return true
+    }
+    var promptCards = 0
+    // Waits until [done], at most [limitMs]. A request of the turn of the prompt is allowed on the way.
+    suspend fun await(limitMs: Long, done: () -> Boolean): Boolean = withTimeoutOrNull(limitMs) {
+      while (!done()) {
+        if (supervised) open(own = false)?.let { if (allow(it)) promptCards++ }
+        delay(100)
+      }
+      true
+    } == true
+    session.start(
+      "Use the Bash tool with run_in_background set to true to run exactly this command: sleep 15; echo x\n" +
+      "Then answer with the one word: started. End your turn, do not wait and do not poll. When you are told later that the command ended, " +
+      "first use the Bash tool (not in background) to run exactly: $ownTurnCommand  and then answer with the one word: ended."
+    )
+    val background = await(90_000) { items().any { it is TranscriptItem.Background } }
+    if (!background) return@coroutineScope "background=false promptCards=$promptCards thread=${store.get(thread.id)?.state} items=${items().map { it::class.simpleName }}"
+    val prompt = await(60_000) { store.get(thread.id)?.state == ThreadState.IDLE && items().any { it is TranscriptItem.AgentMessage } }
+    val line = backgroundLineOf(thread.id).first != null
+    val states = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val watch = launch { ownTurnStates(thread.id, states) }
+    val woke = await(60_000) { items().any { j3.threads.ownPart(it.key) != null } }
+    delay(400)
+    frame(project, "$shot-working", quiet = true, logs = false)
+    var answered = false
+    if (supervised && woke) {
+      withTimeoutOrNull(30_000) { while (open(own = true) == null && session.ownEndedBy == null) delay(50) }
+      delay(1000)
+      frame(project, "$shot-card", quiet = true, logs = false)
+      answered = open(own = true)?.let { allow(it) } == true
+    }
+    val ended = woke && ownTurnEnded(thread.id, 60_000)
+    delay(1500)
+    watch.cancel()
+    frame(project, "$shot-done", quiet = true, logs = false)
+    val seen = ownTurnSeen(items(), ownTurnCommand)
+    "${seen.words()} states=${states.joinToString(",")} endedBy=${session.ownEndedBy} line=$line promptEnded=$prompt woke=$woke ended=$ended " +
+    "promptCards=$promptCards answered=$answered thread=${store.get(thread.id)?.state}/${store.get(thread.id)?.outcome}"
   }
 
   /**
