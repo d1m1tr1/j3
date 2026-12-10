@@ -1545,11 +1545,20 @@ class AcpAgentConnection(
     val toolCallId = toolCall.toolCallId.value
     // A step of a background subagent that came with no prompt was shown by another way. It is never announced here.
     val said = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId")
-    var launcher = synchronized(turnLock) { backgroundStepCalls[toolCallId]?.takeIf { it in backgroundCalls } }
+    // The place on the wire of the update that names the parent. It is taken in one step with the look for the
+    // subagent: an end of that subagent stands wholly before the two, or after them.
+    var place = 0L
+    var launcher = synchronized(turnLock) {
+      place = ++lastWire
+      backgroundStepCalls[toolCallId]?.takeIf { it in backgroundCalls }
+    }
     if (launcher == null) {
       withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
       // The step can come in the wait, by its own way. Or the request itself names the subagent that runs.
-      launcher = synchronized(turnLock) { launcherOf(toolCallId, said) }
+      launcher = synchronized(turnLock) {
+        place = ++lastWire
+        launcherOf(toolCallId, said)
+      }
     }
     if (toolCall.kind == ToolKind.SWITCH_MODE || toolCallId in planReviews) {
       // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
@@ -1567,8 +1576,7 @@ class AcpAgentConnection(
     val parent = said ?: launcher
     val toolName = claudeMeta(toolCall._meta, "toolName") ?: claudeMeta(meta, "toolName")
     if ((parent != null || toolName != null) && (launcher != null || toolCallId in announcedToolCalls.value)) {
-      // With a place on the wire as the updates of the agent: the reader tells by it of which run of a subagent the step is.
-      val place = synchronized(turnLock) { ++lastWire }
+      // The reader tells by the place of which run of a subagent the step is.
       sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent).also { it.wire = place })
     }
     val requestId = UUID.randomUUID().toString()
