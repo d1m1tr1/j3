@@ -408,8 +408,8 @@ class AcpAgentConnection(
 
     override fun end(reason: String) {
       if (!synchronized(turnLock) { endOwnTurn(this, reason, AgentEvent.TurnEnded("end_turn")) }) return
-      dismissPendingPermissions()
-      cancelPendingQuestions()
+      dismissPendingPermissions(setOf(channel))
+      cancelPendingQuestions(setOf(channel))
     }
 
     /**
@@ -491,7 +491,8 @@ class AcpAgentConnection(
    * and neither, a new own turn opens. Null only after [close].
    */
   private fun sink(opens: Boolean): SendChannel<AgentEvent>? = synchronized(turnLock) {
-    turn ?: own?.channel ?: if (opens && !closed) openOwnTurn().channel else null
+    // An own turn that is open beside a prompt is work after the result of that prompt. A request is part of that work.
+    if (closed) null else own?.channel ?: turn ?: if (opens) openOwnTurn().channel else null
   }
 
   /** Sends [event] to [sink]. False when the sink closed: its turn ended, or the connection closed. */
@@ -500,6 +501,11 @@ class AcpAgentConnection(
     true
   }
   catch (_: kotlinx.coroutines.channels.ClosedSendChannelException) {
+    false
+  }
+  catch (e: CancellationException) {
+    // The reader of the sink was cut off. Only the cancellation of this request is a cancellation.
+    currentCoroutineContext().ensureActive()
     false
   }
 
@@ -544,9 +550,10 @@ class AcpAgentConnection(
   }
   /**
    * A request of the agent's that waits for the user. [answer] is completed with the answer, or with null to cancel.
-   * [taken] says whether the handler that waits for it got the answer while it was still alive.
+   * [taken] says whether the handler that waits for it got the answer while it was still alive. [owner] is the sink
+   * of the turn in which the request is shown.
    */
-  private class Pending<T> {
+  private class Pending<T>(val owner: SendChannel<AgentEvent>) {
     val answer = CompletableDeferred<T?>()
     val taken = CompletableDeferred<Boolean>()
 
@@ -747,9 +754,13 @@ class AcpAgentConnection(
       send(AgentEvent.Failed("Nothing was sent: ${e.reason}"))
       return@channelFlow
     }
+    var adopted: SendChannel<AgentEvent>? = null
     synchronized(turnLock) {
       // The prompt takes over. The requests of the own turn stay: the user can answer them in the turn of the prompt.
-      own?.let { endOwnTurn(it, "prompt", AgentEvent.TurnEnded("end_turn")) }
+      own?.let {
+        adopted = it.channel
+        endOwnTurn(it, "prompt", AgentEvent.TurnEnded("end_turn"))
+      }
       settleCalls()
       planReviews.clear()
       turnCancelled = false
@@ -781,8 +792,10 @@ class AcpAgentConnection(
         turn = null
         own?.takeIf { it.held }?.let { offerOwnTurn(it) }
       }
-      dismissPendingPermissions()
-      cancelPendingQuestions()
+      // Only the requests of this prompt, and of the own turn that it took over. An own turn that is open now keeps its requests.
+      val ended = setOfNotNull(this, adopted)
+      dismissPendingPermissions(ended)
+      cancelPendingQuestions(ended)
     }
   }
 
@@ -899,9 +912,11 @@ class AcpAgentConnection(
     }
   }
 
-  private fun dismissPendingPermissions() {
-    val ids = ArrayList(pendingPermissions.keys)
-    for (id in ids) pendingPermissions.remove(id)?.answer?.complete(null)
+  /** Cancels the requests for permission that wait: all of them, or with [owners] only the requests of those turns. */
+  private fun dismissPendingPermissions(owners: Set<SendChannel<AgentEvent>>? = null) {
+    for ((id, pending) in ArrayList(pendingPermissions.entries)) {
+      if (owners == null || pending.owner in owners) pendingPermissions.remove(id)?.answer?.complete(null)
+    }
   }
 
   /**
@@ -947,12 +962,12 @@ class AcpAgentConnection(
     val sink = sink(opens = true) ?: return CreateElicitationResponse(ElicitationAction.Cancel)
     val form = request.mode as? ElicitationMode.Form
     if (form == null) {
-      sent(sink, AgentEvent.Notice(URL_DECLINED))
-      return CreateElicitationResponse(ElicitationAction.Decline)
+      // With nobody to read the notice, the agent is told that nobody answered.
+      return CreateElicitationResponse(if (sent(sink, AgentEvent.Notice(URL_DECLINED))) ElicitationAction.Decline else ElicitationAction.Cancel)
     }
     val fields = questionFields(form.requestedSchema)
     val requestId = UUID.randomUUID().toString()
-    val pending = Pending<Map<String, List<String>>>()
+    val pending = Pending<Map<String, List<String>>>(sink)
     pendingQuestions[requestId] = pending
     if (turnCancelled) {
       pendingQuestions.remove(requestId)
@@ -980,9 +995,10 @@ class AcpAgentConnection(
   }
 
   /** Every open question is cancelled at the agent. Nothing is ever answered here on the user's behalf. */
-  private fun cancelPendingQuestions() {
-    val ids = ArrayList(pendingQuestions.keys)
-    for (id in ids) pendingQuestions.remove(id)?.answer?.complete(null)
+  private fun cancelPendingQuestions(owners: Set<SendChannel<AgentEvent>>? = null) {
+    for ((id, pending) in ArrayList(pendingQuestions.entries)) {
+      if (owners == null || pending.owner in owners) pendingQuestions.remove(id)?.answer?.complete(null)
+    }
   }
 
   private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
@@ -1090,7 +1106,7 @@ class AcpAgentConnection(
       sent(sink, AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent))
     }
     val requestId = UUID.randomUUID().toString()
-    val pending = Pending<String>()
+    val pending = Pending<String>(sink)
     pendingPermissions[requestId] = pending
     // Held back for its tool call, the request can come after the turn was cancelled: then it is not shown.
     if (turnCancelled) {

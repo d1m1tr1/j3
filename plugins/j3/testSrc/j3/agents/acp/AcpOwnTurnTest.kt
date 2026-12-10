@@ -38,6 +38,7 @@ import j3.agents.ToolStatus
 import j3.agents.agentTest
 import j3.agents.replay.ReplayAgent
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -515,5 +516,55 @@ class AcpOwnTurnTest {
     // The end of a turn that the close ended changes nothing.
     turn.end()
     assertEquals("closed", turn.endedBy)
+  }
+
+  @Test
+  fun `a request whose prompt was cut off is answered as cancelled, with no exception to the agent`() = connected { c ->
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = launch { c.prompt("question").collect { events += it } }
+    await(events, AgentEvent.QuestionAsked::class.java)
+    // The request waits for its tool call, with the sink of the prompt in its hand.
+    val response = async { runCatching { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("never-announced"), title = "Run make"), options) } }
+    delay(200)
+    prompt.cancelAndJoin()
+    val result = withTimeout(10_000) { response.await() }
+    assertEquals(RequestPermissionOutcome.Cancelled, result.getOrThrow().outcome)
+  }
+
+  @Test
+  fun `a request that comes after the close does not reach a prompt that is still open`() = agentTest { background ->
+    val c = ReplayAgent.connect(background) as AcpAgentConnection
+    c.start(Path.of("/tmp"))
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = launch { c.prompt("question").collect { events += it } }
+    await(events, AgentEvent.QuestionAsked::class.java)
+    c.notified(SessionUpdate.ToolCall(ToolCallId("x1"), "Run make"))
+    c.close()
+    val response = withTimeout(10_000) { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    assertEquals(RequestPermissionOutcome.Cancelled, response.outcome)
+    withTimeout(10_000) { prompt.join() }
+    assertEquals(emptyList<AgentEvent>(), events.filterIsInstance<AgentEvent.PermissionAsked>())
+  }
+
+  @Test
+  fun `a request of work that came after the result of a prompt is not cancelled by the end of that prompt`() = connected { c ->
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val prompt = async { c.prompt("showcase").collect { events += it } }
+    // The prompt gave events, so the agent has it. Its own request keeps it open.
+    val inPrompt = await(events, AgentEvent.PermissionAsked::class.java)
+    // The library hands this update over outside the prompt: it is work after the result.
+    c.notified(SessionUpdate.ToolCall(ToolCallId("late-1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
+    assertNull(c.takeOwnTurn())
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("late-1"), title = "Run make"), options) }
+    delay(200)
+    c.answerPermission(inPrompt.requestId, "allow")
+    prompt.await()
+    assertEquals(emptyList<AgentEvent>(), events.filter { it is AgentEvent.PermissionAsked && it !== inPrompt || it is AgentEvent.ToolCallStarted && it.id == "late-1" })
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val own = first(taken(c), 2)
+    assertEquals(listOf("call late-1 Run make", "PermissionAsked"), own.map(::word))
+    assertFalse(response.isCompleted)
+    assertTrue(c.deliverPermission((own.last() as AgentEvent.PermissionAsked).requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
   }
 }
