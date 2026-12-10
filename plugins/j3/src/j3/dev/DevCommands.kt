@@ -7103,7 +7103,7 @@ internal class DevCommands : ProjectActivity {
     val board = p8dSheet("notes-board", 720) {
       p8dHead("1 · Details › Documents: the thread's notes are always the first row")
       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 6.dp)) {
-        j3.ui.details.DocumentsBody("p8d", documents, j3.ui.details.NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true), j3.ui.details.DetailsActions())
+        j3.ui.details.DocumentsBody(documents, j3.ui.details.NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true), j3.ui.details.DetailsActions())
       }
       p8dHead("3 · Empty, and after a summary or a resume")
       androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 4.dp)) {
@@ -8515,7 +8515,7 @@ internal class DevCommands : ProjectActivity {
    * `panels-details` (part 36, board `Panels`, sections 2 and 3): Details drawn off screen in J3 Light and J3 Dark, 320
    * and 480 wide side by side. Now is made by [j3.ui.details.now] from a made-up conversation with the board's names.
    * `dev-frame-panels-details-<light|dark>.png` is turn 38 with nothing running, 63 ended subagents and checks, the
-   * notes, nine documents and three artifacts. `dev-frame-panels-details-running-<light|dark>.png` is turn 39 with a
+   * notes, nine documents (the fifth removed) and three artifacts. `dev-frame-panels-details-running-<light|dark>.png` is turn 39 with a
    * subagent and a check running and a test result; the check with findings is under the pointer.
    * `dev-frame-panels-details-document-<light|dark>.png` has the second document under the pointer. No thread is made
    * and no file is read. The line says the rows of Now. The theme is put back.
@@ -8561,7 +8561,8 @@ internal class DevCommands : ProjectActivity {
       "j3 Work Log Implementation Plan" to 18, "j3 Work Log: design" to 17, "j3 Panels: design" to 12,
     )
     val documents = titles.mapIndexed { at, (title, turn) ->
-      j3.ui.details.DocumentRow(title, "docs/superpowers/${if (at % 3 == 2) "specs" else "plans"}/2026-12-10-doc-$at.md", turn, j3.threads.DocState.THERE)
+      // The fifth was removed since: its row is dim, and a press opens its menu.
+      j3.ui.details.DocumentRow(title, "docs/superpowers/${if (at % 3 == 2) "specs" else "plans"}/2026-12-10-doc-$at.md", turn, if (at == 4) j3.threads.DocState.REMOVED else j3.threads.DocState.THERE)
     }
     val artifacts = j3.ui.details.detailsArtifacts(j3.artifacts.artifactsOf(listOf(j3.artifacts.ArtifactFacts(
       "panels", "Panels board", pictures = listOf(j3.artifacts.FileFacts("docs/design/2026-12-10-mermaid/Mermaid.png", "", 28)),

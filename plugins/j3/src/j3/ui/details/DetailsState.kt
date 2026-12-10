@@ -578,8 +578,22 @@ const val DOCUMENT_ROWS = 5
 fun shownDocuments(rows: List<DocumentRow>, expanded: Boolean): Pair<List<DocumentRow>, Int> =
   if (expanded || rows.size <= DOCUMENT_ROWS) rows to 0 else rows.take(DOCUMENT_ROWS) to rows.size - DOCUMENT_ROWS
 
-/** The menu of a document's row (board `Panels`, 6): `Open`, then the two that go to another thread. */
-val DOCUMENT_MENU: List<String> = listOf("Open", j3.ui.chat.SEND_TO_THREAD, j3.ui.chat.ASK_ANOTHER_THREAD)
+/**
+ * The menu of a document's row (board `Panels`, 6), each entry with whether it is enabled: `Open`, then the two that
+ * go to another thread. `Open` is listed but not enabled for a document that [canOpen] is false for.
+ */
+fun documentMenuEntries(canOpen: Boolean): List<Pair<String, Boolean>> =
+  listOf("Open" to canOpen, j3.ui.chat.SEND_TO_THREAD to true, j3.ui.chat.ASK_ANOTHER_THREAD to true)
+
+/**
+ * Whether a choice of a document's menu may still act: the window shows the thread [thread] ([shownThread]), and
+ * its documents ([shownPaths]) still hold [path]. A window that shows no thread holds no document.
+ */
+fun documentStillShown(shownThread: String?, shownPaths: List<String>, thread: String, path: String): Boolean =
+  shownThread != null && shownThread == thread && path in shownPaths
+
+/** The name of a document's row: its [title], else the last part of its [path]. */
+fun documentTitle(title: String, path: String): String = title.ifBlank { path.substringAfterLast('/') }
 
 /** What a document says of its state after its path: nothing when it can be opened, `removed`, or `not checked`. */
 fun documentTail(state: DocState): String = when (state) {

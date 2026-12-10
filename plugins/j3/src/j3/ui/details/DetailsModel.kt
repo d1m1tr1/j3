@@ -113,7 +113,7 @@ internal class DetailsModel(
       val look = found.look
       // One file is one row, however its path is spelled and however long it is: where it really is says which file it
       // is. A path that is not inside has no such place: shown cut it says too little, so the path as given does.
-      (found.real ?: if (look.relative.length < SHOWN_WHOLE) look.relative else document.path) to DocumentRow(document.title, look.relative, document.turn, look.state)
+      (found.real ?: if (look.relative.length < SHOWN_WHOLE) look.relative else document.path) to DocumentRow(documentTitle(document.title, look.relative), look.relative, document.turn, look.state)
     }
       // A file the agent named in two ways is one file: the newest row of it stays. Counted after that.
       .distinctBy { it.first }.take(j3.threads.DOCUMENTS_LISTED).map { it.second }

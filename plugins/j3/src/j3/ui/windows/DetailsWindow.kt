@@ -102,9 +102,13 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       var folded by remember { androidx.compose.runtime.mutableStateOf(j3.ui.details.foldedOf(properties.getValue(FOLDED_KEY))) }
       val setupFiles = remember(controller) { withSetupFiles(project, controller.actions) }
       val openDocument: (String) -> Unit = { path -> facts.threadId?.let { controller.openDocument(it, path, facts.workspace?.folder) { again++ } } }
+      // The thread and the documents the window shows now: what a choice of a menu that is still open is checked against.
+      val shownDocuments = remember { java.util.concurrent.atomic.AtomicReference<Pair<String?, List<String>>>(null to emptyList()) }
+      androidx.compose.runtime.SideEffect { shownDocuments.set(facts.threadId to facts.documents.map { it.path }) }
+      val stillShown = { id: String, row: j3.ui.details.DocumentRow -> shownDocuments.get().let { (thread, paths) -> j3.ui.details.documentStillShown(thread, paths, id, row.path) } }
       val sendDocument: ((j3.ui.details.DocumentRow, Boolean) -> Unit)? = facts.threadId?.let { id -> { row, ask ->
-        // Details shows a thread also behind the tab of one of its files: the list opens while Details is still about this thread.
-        j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) { DetailsDev.about.value == id }
+        // Details shows a thread also behind the tab of one of its files: the list opens while Details still shows this thread and this document.
+        j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) { stillShown(id, row) }
       } }
       val actions = j3.ui.details.DetailsActions(
         toggle = { id ->
@@ -136,7 +140,9 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         openDocument = openDocument,
         openNotes = { facts.threadId?.let { controller.openNotes(it) } },
         sendDocument = sendDocument,
-        documentMenu = sendDocument?.let { send -> { row -> showDocumentMenu(project, row, { openDocument(row.path) }, send) } },
+        documentMenu = facts.threadId?.let { id ->
+          sendDocument?.let { send -> { row -> showDocumentMenu(project, row, { stillShown(id, row) }, { openDocument(row.path) }, send) } }
+        },
         openSetupFile = setupFiles.openSetupFile,
         openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
         manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },
@@ -211,23 +217,33 @@ private fun revealFolder(folder: java.nio.file.Path) {
   }
 }
 
-/** The menu of the document [row] of Details, at the pointer: [open] and the two of [send]. Nothing is sent when it opens. On the UI thread. */
-private fun showDocumentMenu(project: Project, row: j3.ui.details.DocumentRow, open: () -> Unit, send: (j3.ui.details.DocumentRow, Boolean) -> Unit) {
+/**
+ * The menu of the document [row] of Details, at the pointer: [open] and the two of [send]. `Open` is not enabled for
+ * a document that cannot be opened. A choice acts only while [shown] says that Details still shows the document.
+ * Nothing is sent when the menu opens. On the UI thread.
+ */
+private fun showDocumentMenu(project: Project, row: j3.ui.details.DocumentRow, shown: () -> Boolean, open: () -> Unit, send: (j3.ui.details.DocumentRow, Boolean) -> Unit) {
   val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
-  for (entry in j3.ui.details.DOCUMENT_MENU) {
+  for ((entry, enabled) in j3.ui.details.documentMenuEntries(canOpen = row.state == j3.threads.DocState.THERE)) {
     // As in the menu of the Artifacts window: a line before the two that go to another thread.
     if (entry == j3.ui.chat.SEND_TO_THREAD) group.addSeparator()
     group.add(object : com.intellij.openapi.project.DumbAwareAction(entry) {
       override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
-      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = when (entry) {
-        j3.ui.chat.SEND_TO_THREAD -> send(row, false)
-        j3.ui.chat.ASK_ANOTHER_THREAD -> send(row, true)
-        else -> open()
+      override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        e.presentation.isEnabled = enabled
+      }
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        if (!enabled || !shown()) return
+        when (entry) {
+          j3.ui.chat.SEND_TO_THREAD -> send(row, false)
+          j3.ui.chat.ASK_ANOTHER_THREAD -> send(row, true)
+          else -> open()
+        }
       }
     })
   }
   val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return
-  val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component), icons = true)
+  val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component), showDisabled = true, icons = true)
   java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
 }
 

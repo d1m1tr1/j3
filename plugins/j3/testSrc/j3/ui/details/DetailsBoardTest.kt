@@ -60,7 +60,18 @@ class DetailsBoardTest {
 
   @Test
   fun `Panels 6 - the menu of a document holds Open and the two that go to another thread`() {
-    assertEquals(listOf("Open", "Send to thread…", "Ask another thread…"), DOCUMENT_MENU)
+    assertEquals(listOf("Open" to true, "Send to thread…" to true, "Ask another thread…" to true), documentMenuEntries(canOpen = true))
+    // A document that cannot be opened lists Open, not enabled, and keeps the two that go to another thread.
+    assertEquals(listOf("Open" to false, "Send to thread…" to true, "Ask another thread…" to true), documentMenuEntries(canOpen = false))
+    // A choice acts only while the window shows that thread and that document.
+    assertEquals(true, documentStillShown("t1", listOf("docs/a.md", "docs/b.md"), "t1", "docs/b.md"))
+    assertEquals(false, documentStillShown("t2", listOf("docs/b.md"), "t1", "docs/b.md"))
+    assertEquals(false, documentStillShown("t1", listOf("docs/a.md"), "t1", "docs/b.md"))
+    assertEquals(false, documentStillShown(null, listOf("docs/b.md"), "t1", "docs/b.md"))
+    // A document with no title is named by its file name.
+    assertEquals("plan.md", documentTitle("", "docs/superpowers/plan.md"))
+    assertEquals("plan.md", documentTitle("  ", "plan.md"))
+    assertEquals("The plan", documentTitle("The plan", "docs/plan.md"))
     // A document that can be opened has no tail; one that cannot says why.
     assertEquals(listOf("", "removed", "not checked"), listOf(j3.threads.DocState.THERE, j3.threads.DocState.REMOVED, j3.threads.DocState.UNKNOWN).map { documentTail(it) })
   }

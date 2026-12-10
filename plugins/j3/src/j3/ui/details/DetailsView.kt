@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -37,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -88,7 +86,10 @@ class DetailsActions(
   val openDocument: (String) -> Unit = {},
   /** `Send to thread…` and `Ask another thread…` ([ask]) for the document of this row: the list of threads opens, and nothing is sent. Null where no list can open. */
   val sendDocument: ((row: DocumentRow, ask: Boolean) -> Unit)? = null,
-  /** The menu of a document's row, at the pointer: `Open`, `Send to thread…` and `Ask another thread…`. Nothing is sent when it opens. Null for no menu. */
+  /**
+   * The menu of a document's row, at the pointer: `Open`, `Send to thread…` and `Ask another thread…`. Nothing is
+   * sent when it opens. Null for no menu.
+   */
   val documentMenu: ((DocumentRow) -> Unit)? = null,
   /** Opens the notes of the thread in a tab the user can write in. */
   val openNotes: () -> Unit = {},
@@ -374,7 +375,7 @@ private fun RowButton(tip: String, glyph: Glyph, onClick: () -> Unit) {
   CompositionLocalProvider(j3.ui.LocalShown provides null) { GlyphButton(tip, glyph, box = 22.dp, picture = 14.dp, onClick = onClick) }
 }
 
-/** A line under quiet rows, 26 high, that starts at the left edge of their names (board `Panels`: `60 earlier are in the thread`, `Show 4 more`). */
+/** A line under quiet rows, 26 high. It starts at the left edge of their names (board `Panels`: `60 earlier are in the thread`, `Show 4 more`). */
 @Composable
 private fun UnderRows(content: @Composable RowScope.() -> Unit) {
   Row(Modifier.fillMaxWidth().height(26.dp).padding(start = NAMES_EDGE, end = QuietRowLook.PAD.dp), verticalAlignment = Alignment.CenterVertically, content = content)
@@ -422,18 +423,17 @@ internal fun NotesRowView(row: NotesRow, onOpen: () -> Unit) {
 }
 
 /**
- * Details › Documents as board `Panels` draws it: the notes, then five documents and `Show N more`, which lists all
- * of them for the thread [threadId]. A document says its turn. Under the pointer and with the keyboard focus, its
- * two actions stand in place of the turn. The right button of the mouse opens its menu.
+ * Details › Documents as board `Panels` draws it: the notes, then five documents and `Show N more`. Once [expanded],
+ * all are listed, and [onExpand] asks for that. A document says its turn. Under the pointer and with the keyboard
+ * focus, its two actions stand in place of the turn. The right button of the mouse opens its menu.
  */
 @Composable
-internal fun DocumentsBody(threadId: String, rows: List<DocumentRow>, notes: NotesRow?, actions: DetailsActions) {
-  var expanded by remember(threadId) { mutableStateOf(false) }
+internal fun DocumentsBody(rows: List<DocumentRow>, notes: NotesRow?, actions: DetailsActions, expanded: Boolean = false, onExpand: () -> Unit = {}) {
   val (shown, more) = shownDocuments(rows, expanded)
   Column {
     notes?.let { NotesRowView(it, actions.openNotes) }
     for (row in shown) DocumentRowView(row, actions)
-    if (more > 0) UnderRows { LinkText("Show $more more", small = true) { expanded = true } }
+    if (more > 0) UnderRows { LinkText("Show $more more", small = true, onClick = onExpand) }
   }
 }
 
@@ -446,33 +446,15 @@ private fun DocumentRowView(row: DocumentRow, actions: DetailsActions) = Pointed
     RowButton(j3.ui.chat.SEND_TO_THREAD, sendGlyph) { send(row, false) }
     RowButton(j3.ui.chat.ASK_ANOTHER_THREAD, askGlyph) { send(row, true) }
   })
-  val menu = actions.documentMenu?.takeIf { there }
-  val drawn = @Composable {
-    QuietRow(
-      j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.DOCUMENT), row.title, tail = documentTail(row.state), fact = "turn ${row.turn}", strong = there, tip = row.path,
-      actions = buttons, onMenu = menu?.let { { it(row) } }, onClick = if (there) ({ actions.openDocument(row.path) }) else null,
-    )
-  }
-  // A row that cannot be opened is no button, yet the keys still reach its two actions.
-  if (there || buttons == null) drawn() else KeyReach(drawn)
+  val menu = actions.documentMenu?.let { open -> { open(row) } }
+  // A document that cannot be opened is still one stop of the keys: a press opens its menu, with Open not enabled.
+  QuietRow(
+    j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.DOCUMENT), row.title, tail = documentTail(row.state), fact = "turn ${row.turn}", strong = there, tip = row.path,
+    actions = buttons, onMenu = menu, onClick = if (there) ({ actions.openDocument(row.path) }) else menu,
+  )
 }
 
-/**
- * A quiet row that the keys can reach though it has no press of its own: it takes the focus, and while it or a
- * button in it has the focus, the row is drawn as focused and shows its actions.
- */
-@Composable
-private fun KeyReach(row: @Composable () -> Unit) {
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  var focused by remember { mutableStateOf(false) }
-  val forced = j3.ui.LocalShown.current
-  Box(Modifier.onFocusChanged { focused = it.hasFocus }.focusable().hoverable(source)) {
-    CompositionLocalProvider(j3.ui.LocalShown provides (forced ?: j3.ui.Shown(hovered = hovered, focused = focused)), content = row)
-  }
-}
-
-/** Details › Artifacts with the quiet row of board `Panels`: the three newest, each with its icon, its detail and its turn, then `All artifacts…`. */
+/** Details › Artifacts with the quiet row of board `Panels`: the three newest, then `All artifacts…`. Each row has its icon, its detail and its turn. */
 @Composable
 internal fun ArtifactsBody(artifacts: DetailsArtifacts, actions: DetailsActions) {
   Column {
@@ -668,6 +650,8 @@ private fun BlockView(block: Block, first: Boolean, last: Boolean, gap: Dp, besi
 @Composable
 fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions = DetailsActions()) {
   val blocks = detailsBlocks(facts, folded)
+  // `Show N more` of Documents holds while the window shows this thread, also while the block is folded.
+  var documentsExpanded by remember(facts.threadId) { mutableStateOf(false) }
   Column(Modifier.fillMaxSize().background(shadeColor(J3Palette.panel))) {
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
       var drawn = 0
@@ -694,7 +678,7 @@ fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsAction
           BlockId.NOW -> facts.now?.let { now ->
             BlockView(block, first, last, 6.dp, null, toggle, right = { Text(now.head, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false) }) { NowBody(now, actions) }
           }
-          BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, documentCount(facts).toString(), toggle) { DocumentsBody(facts.threadId.orEmpty(), facts.documents, facts.notes, actions) }
+          BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, documentCount(facts).toString(), toggle) { DocumentsBody(facts.documents, facts.notes, actions, documentsExpanded) { documentsExpanded = true } }
           BlockId.ARTIFACTS -> facts.artifacts?.let { artifacts ->
             BlockView(block, first, last, 6.dp, artifacts.count.toString(), toggle) { ArtifactsBody(artifacts, actions) }
           }
