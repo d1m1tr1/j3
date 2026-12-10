@@ -87,8 +87,8 @@ class ThreadsPanelStateTest {
 
   // --- a thread whose background subagent runs (part 34) -----------------------------------------------------------------
 
-  /** An idle thread whose last turn ended well, with [agents] background subagents that run. */
-  private fun behind(agents: Int = 1, id: String = "A") = thread(id, "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 60_000, readAt = 0, backgroundAgents = agents)
+  /** An idle thread whose last turn ended well after the last look of the user, with [agents] background subagents that run. */
+  private fun behind(agents: Int = 1, id: String = "A") = thread(id, "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 60_000, readAt = 1, backgroundAgents = agents)
 
   @Test
   fun `an idle thread with a running background subagent is shown as working, and is not done or unread`() {
@@ -103,6 +103,8 @@ class ThreadsPanelStateTest {
     // The turn ended after the last look. The thread is not unread while the subagent runs.
     assertEquals(false, row.unread)
     assertEquals("", row.time)
+    // The user marked it unread: the store wrote a last look at the time 0. That mark stays.
+    assertEquals(true, threadsPanelState(listOf(thread.copy(readAt = 0)), now).groups.single().rows.single().unread)
     assertEquals("1 working", state.summary)
     assertEquals(1, state.workingCount)
   }

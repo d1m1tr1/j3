@@ -122,4 +122,25 @@ class RowMenuTest {
     assertEquals(true, isUnread(done.copy(backgroundAgents = 1, unreadWhenLeft = true), inFront = true))
     assertEquals(true, isUnread(done.copy(backgroundAgents = 1, unreadWhenLeft = true), inFront = false))
   }
+
+  @Test
+  fun `Codex on 5b8a36be6f7c - the unread mark of the user holds through the store while a background subagent runs`() = j3.withTempHome {
+    val store = j3.threads.ThreadStore()
+    val id = store.create("/x/shop", "replay", null, "Fix paste").id
+    store.update(id) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = 60, backgroundAgents = 1) }
+    assertEquals(false, isUnread(store.get(id)!!, inFront = false))
+    // Marked unread while it is not in front: unread at once.
+    store.markUnread(id, visible = false)
+    assertEquals(true, isUnread(store.get(id)!!, inFront = false))
+    store.markSeen(id, at = 70)
+    assertEquals(false, isUnread(store.get(id)!!, inFront = false))
+    // Marked unread while it is in front: unread there, and after its tab is left.
+    store.markUnread(id, visible = true)
+    assertEquals(true, isUnread(store.get(id)!!, inFront = true))
+    store.markRead(id, at = 80, leaving = true)
+    assertEquals(true, isUnread(store.get(id)!!, inFront = false))
+    // The thread comes to the front again: it is read, and the end of the turn makes it unread no more.
+    store.markRead(id, at = 90)
+    assertEquals(false, isUnread(store.get(id)!!, inFront = false))
+  }
 }
