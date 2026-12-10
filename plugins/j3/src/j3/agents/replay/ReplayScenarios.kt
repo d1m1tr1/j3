@@ -94,6 +94,9 @@ internal object ReplayScenarios {
     "waiting" -> waiting
     "background" -> background
     "background-two" -> backgroundTwo
+    "subagent" -> subagentBehind
+    "subagent-mix" -> subagentMix
+    "subagent-card" -> subagentCard
     "wake" -> wake
     "wake-ask" -> wakeAsk
     "wake-quiet" -> wakeQuiet
@@ -313,6 +316,84 @@ internal object ReplayScenarios {
     backgroundCommand("bg-1", "./gradlew test --tests 'app.*'", "bii5195wh") +
     backgroundCommand("bg-2", "npm run dev", "c7k2m9xqa") +
     message("The suite and the dev server are running in the background.", 2)
+
+  /** The id and the output file of the background subagent in the trial of 2026-12-10. */
+  private const val BACKGROUND_AGENT = "a2c56e17aeb4150b0"
+  private const val BACKGROUND_AGENT_OUTPUT =
+    "/private/tmp/claude-501/-private-tmp-j3-spike-work/7fe19570-f72a-4562-a388-35e6101bec79/tasks/$BACKGROUND_AGENT.output"
+
+  /**
+   * The updates of a subagent that the agent starts in the background, as Claude's adapter sent them in the trial:
+   * the call, its title, its input with the ask, the answer of the tool with the id of the subagent, and the end
+   * with the receipt. [type] is the sort of subagent that the agent names; the trial named none.
+   */
+  private fun backgroundAgent(type: String? = null): List<ReplayStep> {
+    val id = ToolCallId("agent-1")
+    val title = "Check the parser tests"
+    val receipt = "Async agent launched successfully. (This tool result is internal metadata.)\n" +
+                  "agentId: $BACKGROUND_AGENT (internal ID - do not mention to user.)\n" +
+                  "The agent is working in the background. You will be notified automatically when it completes.\n" +
+                  "output_file: $BACKGROUND_AGENT_OUTPUT\n"
+    fun input(prompt: Boolean, asked: Boolean) = buildJsonObject {
+      put("description", title)
+      type?.let { put("subagent_type", it) }
+      if (prompt) put("prompt", "Run the parser tests.")
+      if (asked) put("run_in_background", true)
+    }
+    return listOf(
+      ReplayStep.Send(SessionUpdate.ToolCall(id, "Task", ToolKind.THINK, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = claudeMeta("Agent"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(id, title = title, rawInput = input(prompt = false, asked = false), _meta = claudeMeta("Agent"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(id, rawInput = input(prompt = true, asked = false), _meta = claudeMeta("Agent"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        id, rawInput = input(prompt = true, asked = true), content = listOf(ToolCallContent.Content(ContentBlock.Text("Run the parser tests."))), _meta = claudeMeta("Agent"),
+      )),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(id, _meta = buildJsonObject {
+        putJsonObject("claudeCode") {
+          put("toolName", "Agent")
+          putJsonObject("toolResponse") {
+            put("isAsync", true); put("status", "async_launched"); put("agentId", BACKGROUND_AGENT); put("description", title); put("outputFile", BACKGROUND_AGENT_OUTPUT)
+          }
+        }
+      })),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        id, status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(receipt))), _meta = claudeMeta("Agent"),
+      )),
+    )
+  }
+
+  /** A step of that subagent, as the trial has it: the call, the answer of the tool, the end. */
+  private fun backgroundAgentStep(): List<ReplayStep> {
+    val id = ToolCallId("agent-1-step-1")
+    return listOf(
+      ReplayStep.Send(SessionUpdate.ToolCall(
+        id, "sleep 12", ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("command", "sleep 12") },
+        content = listOf(ToolCallContent.Content(ContentBlock.Text("Wait 12 seconds"))), _meta = claudeMeta("Bash", "agent-1"),
+      )),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(id, _meta = buildJsonObject {
+        putJsonObject("claudeCode") {
+          put("toolName", "Bash")
+          put("parentToolUseId", "agent-1")
+          putJsonObject("toolResponse") { put("stdout", ""); put("stderr", ""); put("interrupted", false) }
+        }
+      })),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        id, status = ToolCallStatus.COMPLETED, rawOutput = kotlinx.serialization.json.JsonPrimitive("(Bash completed with no output)"),
+        content = listOf(ToolCallContent.Content(ContentBlock.Text("```console\n(Bash completed with no output)\n```"))), _meta = claudeMeta("Bash", "agent-1"),
+      )),
+    )
+  }
+
+  /** The agent starts a subagent in the background and ends its turn. Then the subagent takes a step, with no prompt. It never ends. */
+  val subagentBehind: List<ReplayStep> = backgroundAgent() + message("started", 1) + ReplayStep.Later(300, backgroundAgentStep())
+
+  /** As [subagentBehind], with a sort of subagent: its row in the work log is a card. */
+  val subagentCard: List<ReplayStep> = backgroundAgent("general-purpose") + message("started", 1) + ReplayStep.Later(300, backgroundAgentStep())
+
+  /** A command and a subagent in the background. */
+  val subagentMix: List<ReplayStep> =
+    backgroundCommand("bg-1", "./gradlew test --tests 'app.*'", "bii5195wh") +
+    backgroundAgent() +
+    message("The suite and a subagent are running in the background.", 2)
 
   private const val WAKE_COMMAND = "echo woke > woke.txt"
 

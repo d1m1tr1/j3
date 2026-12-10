@@ -862,6 +862,29 @@ class ThreadSessionBackgroundTest {
     }
   }
 
+  @Test
+  fun `the subagent of the Replay agent carries the thread, its step stands under its row, and a close ends both`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val agent = AgentDefinition("replay", "Replay") { scope -> j3.agents.replay.ReplayAgent.connect(scope) }
+      val session = ThreadSession(id, store, agent, background, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+      fun step() = store.transcript(id).firstOrNull { it.key == "t1-tool-agent-1-step-1" } as? TranscriptItem.ToolCall
+      session.send("subagent")
+      withTimeout(10_000) { while (step()?.status != ToolStatus.DONE) delay(10) }
+      assertEquals("t1-tool-agent-1", step()!!.parent)
+      assertEquals("sleep 12", step()!!.title)
+      val thread = store.get(id)!!
+      assertEquals(j3.threads.ThreadState.IDLE, thread.state)
+      assertEquals(1, thread.backgroundAgents)
+      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(thread))
+      assertEquals(1, j3.threads.nextOwnPart(store.transcript(id), 1))
+      session.close()
+      assertEquals("gone", store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().state)
+      assertEquals(0, store.get(id)!!.backgroundAgents)
+    }
+  }
+
   private suspend fun Fixture.awaitFollowerOver() = withTimeout(10_000) { while (session.followerJob()?.isActive == true) delay(10) }
 
   @Test

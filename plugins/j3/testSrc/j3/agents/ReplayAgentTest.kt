@@ -457,6 +457,43 @@ class ReplayAgentTest {
     c.close()
   }
 
+  @Test
+  fun `the subagent scenario starts a background subagent, ends its turn, and then gives a step of that subagent with no own turn`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val own = ownEvents(c)
+    val steps = java.util.concurrent.CopyOnWriteArrayList<AgentEvent>()
+    background.launch { c.backgroundSteps.collect { steps += it } }
+    val events = c.prompt("subagent").toList()
+    val updates = events.filterIsInstance<AgentEvent.ToolCallUpdated>()
+    assertEquals(
+      j3.threads.BackgroundStart(j3.threads.TRIAL_AGENT, j3.threads.TRIAL_AGENT_PATH, j3.threads.BackgroundKind.SUBAGENT),
+      updates.firstNotNullOf { it.background },
+    )
+    assertEquals("Check the parser tests", updates.firstNotNullOf { it.title })
+    assertTrue(j3.threads.isLaunchReceipt(updates.last { it.output != null }.output))
+    assertEquals("started", events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    assertEquals(AgentEvent.TurnEnded("end_turn"), events.last())
+    // The step comes with no prompt open, in the order of the trial: the call, the answer of the tool, the end.
+    kotlinx.coroutines.withTimeout(5_000) { while (steps.none { it is AgentEvent.ToolCallUpdated && it.status == ToolStatus.DONE }) kotlinx.coroutines.delay(10) }
+    val first = steps.first() as AgentEvent.ToolCallStarted
+    assertEquals(listOf("agent-1-step-1", "sleep 12", "execute", "agent-1"), listOf(first.id, first.title, first.kind, first.parent))
+    assertEquals(emptyList<AgentEvent>(), own.toList())
+    assertEquals(null, c.takeOwnTurn())
+    c.close()
+  }
+
+  @Test
+  fun `the scenario with a command and a subagent names two tasks, each of its kind`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("subagent-mix").toList()
+    val starts = events.filterIsInstance<AgentEvent.ToolCallUpdated>().mapNotNull { it.background }.distinct()
+    assertEquals(listOf("bii5195wh" to j3.threads.BackgroundKind.COMMAND, j3.threads.TRIAL_AGENT to j3.threads.BackgroundKind.SUBAGENT), starts.map { it.taskId to it.kind })
+    assertEquals("The suite and a subagent are running in the background.", events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    c.close()
+  }
+
   /** Takes each own turn of [c] as it opens and puts its events in one list, in the order in which they come. */
   private fun kotlinx.coroutines.CoroutineScope.ownEvents(c: AgentConnection): java.util.concurrent.CopyOnWriteArrayList<AgentEvent> {
     val events = java.util.concurrent.CopyOnWriteArrayList<AgentEvent>()

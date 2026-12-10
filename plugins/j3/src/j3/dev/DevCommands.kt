@@ -219,6 +219,8 @@ internal class DevCommands : ProjectActivity {
           "background" -> LOG.info("j3 dev background: " + background(project))
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
+          "subagents" -> LOG.info("j3 dev subagents: " + subagentsBehindDev(project))
+          "subagents-shots" -> LOG.info("j3 dev subagents-shots: " + subagentsShots(project))
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
           "pictures" -> LOG.info("j3 dev pictures: " + pictures(project))
@@ -2920,6 +2922,7 @@ internal class DevCommands : ProjectActivity {
       }
     }
     backgroundThread = null
+    subagentThread = null
     val sessions = ThreadSessions.getInstance()
     val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
     // In the dev home, also the new-thread tabs the app itself opened for a dev folder (the chooser does, for a
@@ -6534,6 +6537,113 @@ internal class DevCommands : ProjectActivity {
     val words = notice?.let { j3.ui.chat.commandEndedWords(it) }
     return "line=$line tailEndsWithDone=$done state=${ended?.state} exit=${ended?.exit} noticeCommandAsAsked=${words?.command == "sleep 20; echo done"} noticeEnd='${words?.after.orEmpty()}' " +
            "tail=${tail::class.simpleName} place=${place != null} record=$record afterNotice=$afterNotice thread=${store.get(thread.id)?.state}"
+  }
+
+  /** The thread of the dev command `subagents`. `subagents-shots` draws it. */
+  @Volatile private var subagentThread: String? = null
+
+  /** The line of the background work of the thread [id], as the chat draws it now; null with no line. */
+  private fun lineWordsOf(id: String): j3.ui.chat.LineWords? {
+    val sessions = ThreadSessions.getInstance()
+    return j3.ui.chat.backgroundLine(j3.ui.chat.backgroundRunning(j3.ui.chat.backgroundRows(sessions.store.transcript(id)), sessions.get(id).followedTasks))
+  }
+
+  /** The first step of the thread [id] that stands under the row of a background subagent; null with none. */
+  private fun subagentStep(id: String): TranscriptItem.ToolCall? {
+    val items = ThreadSessions.getInstance().store.transcript(id)
+    val launchers = items.filterIsInstance<TranscriptItem.Background>().filter { j3.threads.backgroundKind(it.kind) == j3.threads.BackgroundKind.SUBAGENT }.mapTo(HashSet()) { it.toolKey }
+    return items.filterIsInstance<TranscriptItem.ToolCall>().firstOrNull { it.parent in launchers }
+  }
+
+  /** The word of the state that the thread list shows for the thread [id]. */
+  private fun shownStatus(id: String): String = ThreadSessions.getInstance().store.get(id)?.let { j3.ui.threadStatus(it).name.lowercase() } ?: "none"
+
+  /** Opens the work of the thread [id] at its step [key], as a press on a subagent in the thread list does. */
+  private suspend fun openWorkAt(id: String, key: String) {
+    j3.ui.chat.FindRequests.show(id, key)
+    delay(1200)
+  }
+
+  /**
+   * `subagents`: a Replay thread whose agent started a subagent in the background and ended its turn. The subagent
+   * then took a step with no prompt open. Its start is put 12 m 04 s back, as the board `Background` has it. The line
+   * says the first word of the line in the chat, the icon, the count of the thread, the word of the thread list, the
+   * step under its row, and the number of own turns. No description is in it.
+   */
+  private suspend fun subagentsBehindDev(project: Project): String {
+    val id = backgroundReplay(project, "subagent", 1, "Check the parser")
+    subagentThread = id
+    withTimeoutOrNull(10_000) { while (subagentStep(id) == null) delay(20) }
+    val line = lineWordsOf(id)
+    val store = ThreadSessions.getInstance().store
+    val ownTurns = j3.threads.nextOwnPart(store.transcript(id), 1) - 1
+    return "line=${line?.words} dashed=${line?.dashed} count=${store.get(id)?.backgroundAgents} status=${shownStatus(id)} child=${subagentStep(id) != null} ownTurns=$ownTurns thread=$id"
+  }
+
+  /**
+   * `subagents-shots`: after `subagents`. Pictures in J3 Light and J3 Dark, as
+   * `dev-frame-subagents-<name>-<light|dark>.png`: `line` (the thread of `subagents` with its work open), `mix` (a
+   * second thread with a command and a subagent: the second row of frame 2 of the board `Background`), `details` (the
+   * dialog of the second thread), `ended` (a third thread with the four notices) and `card` (a fourth thread whose
+   * subagent has a sort). The theme is put back. At the end the session of the first thread is closed: the line says
+   * the state of its subagent then, and the count of the thread.
+   */
+  private suspend fun subagentsShots(project: Project): String {
+    val first = subagentThread ?: return "not run: run `subagents` first"
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val mix = backgroundReplay(project, "subagent-mix", 2, "A command and a subagent")
+    val card = backgroundReplay(project, "subagent-card", 1, "A subagent with a sort")
+    val ended = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Four ends")
+    rememberDevThread(ended.id)
+    for (item in listOf(
+      TranscriptItem.UserMessage("t1-u", "Check the parser, the docs, the links and the build."),
+      TranscriptItem.AgentMessage("t1-m1", "Four subagents are running in the background."),
+      TranscriptItem.CommandEnded("bg-end-t1-tool-1", "Check the parser tests", "finished", null, 2_100, kind = "subagent"),
+      TranscriptItem.CommandEnded("bg-end-t1-tool-2", "Build the parser", "failed", null, 120, kind = "subagent"),
+      TranscriptItem.CommandEnded("bg-end-t1-tool-3", "Read the docs", "stopped", null, 3_900, kind = "subagent"),
+      TranscriptItem.CommandEnded("bg-end-t1-tool-4", "Check the links", "gone", null, 180, kind = "subagent"),
+    )) store.append(ended.id, item)
+    store.flush(ended.id)
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    suspend fun shot(name: String, theme: String) {
+      frame(project, "subagents-$name-$theme", quiet = true, logs = false)
+      pictures += "dev-frame-subagents-$name-$theme.png"
+    }
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        showThread(project, first)
+        subagentStep(first)?.let { openWorkAt(first, it.key) }
+        shot("line", name)
+        showThread(project, mix)
+        shot("mix", name)
+        j3.ui.chat.BackgroundDev.open.value = mix
+        delay(2000)
+        shot("details", name)
+        j3.ui.chat.BackgroundDev.open.value = null
+        showThread(project, ended.id)
+        shot("ended", name)
+        showThread(project, card)
+        subagentStep(card)?.let { openWorkAt(card, it.key) }
+        shot("card", name)
+      }
+    }
+    finally {
+      j3.ui.chat.BackgroundDev.open.value = null
+      // Also for a command that was cancelled: the theme of the user of the dev home is put back.
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    // The session ends: its subagent is gone, and the thread does not say Working any more.
+    sessions.close(first)
+    delay(1000)
+    val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
+    return "pictures=$pictures afterClose[state=$state count=${store.get(first)?.backgroundAgents} status=${shownStatus(first)} line=${lineWordsOf(first) != null}] theme=${before?.id}"
   }
 
   /**
