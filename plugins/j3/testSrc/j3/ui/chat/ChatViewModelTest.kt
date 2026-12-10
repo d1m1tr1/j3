@@ -1807,7 +1807,7 @@ class ChatViewModelTest {
   }
 
   private class StopFixture(
-    val store: ThreadStore, val id: String, val model: ChatViewModel, val comments: j3.review.ReviewComments,
+    val store: ThreadStore, val id: String, val model: ChatViewModel, val comments: j3.review.ReviewComments, val session: ThreadSession,
     /** Lets the turn of the message `slow` go on. */
     val gate: kotlinx.coroutines.CompletableDeferred<Unit>,
     /** Claude's record of the session `s-1`. */
@@ -1844,7 +1844,7 @@ class ChatViewModelTest {
     val session = ThreadSession(id, store, agent, background, claudeConfig = { config })
     session.recordPollMs = 20
     val comments = j3.review.ReviewComments()
-    return StopFixture(store, id, ChatViewModel(id, store, session, "Scripted", emptyList(), background, comments).loaded(), comments, gate, record)
+    return StopFixture(store, id, ChatViewModel(id, store, session, "Scripted", emptyList(), background, comments).loaded(), comments, session, gate, record)
   }
 
   private suspend fun StopFixture.started() {
@@ -1920,6 +1920,24 @@ class ChatViewModelTest {
       assertEquals(emptyList<BackgroundRow>(), backgroundRunning(state.background, state.followed))
       // The notice is written after the item.
       f.model.await { s -> s.items.any { it is TranscriptItem.CommandEnded && it.state == "stopped" } }
+    }
+  }
+
+  @Test
+  fun `Codex on f4dd6c561e25 - a second view of the thread sends no second stop message`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stopFixture(background, home)
+      f.started()
+      // The same thread in a second tab: another view on the same session.
+      val second = ChatViewModel(f.id, f.store, f.session, "Scripted", emptyList(), background).loaded()
+      second.await { s -> backgroundRunning(s.background, s.followed).size == 1 }
+      f.pressStop()
+      // The turn of the stop message is over, and the task still runs.
+      second.await { s -> !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 }
+      delay(100)
+      assertFalse(second.stopBackground(listOf("bii5195wh")))
+      assertEquals(setOf("bii5195wh"), second.await { it.stopping.isNotEmpty() }.stopping.keys)
+      assertEquals(listOf("go", stopLine), f.userMessages())
     }
   }
 }

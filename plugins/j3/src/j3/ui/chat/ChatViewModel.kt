@@ -480,9 +480,6 @@ class ChatViewModel(
   // Declared before the listeners below are started: they use it straight away.
   private val refreshLock = Any()
 
-  /** Per background task, when `Stop` was pressed for it, in epoch milliseconds. Guarded by itself. */
-  private val stopPressed = HashMap<String, Long>()
-
   // The draft: what was typed last and is not on disk yet, numbered so that writes can be told apart by age.
   private val draftLock = Any()
   private val draftWriteLock = Any()
@@ -1562,14 +1559,10 @@ class ChatViewModel(
    */
   fun stopBackground(taskIds: List<String>): Boolean {
     val seen = _state.value
-    synchronized(stopPressed) {
-      val at = System.currentTimeMillis()
-      val tasks = backgroundRunning(seen.background, seen.followed).filter { task ->
-        task.taskId in taskIds && stopPressed[task.taskId].let { it == null || at - it >= STOP_WAIT_MS }
-      }
-      if (tasks.isEmpty() || !session.submitIfIdle(stopMessage(tasks))) return false
-      for (task in tasks) stopPressed[task.taskId] = at
-    }
+    val tasks = backgroundRunning(seen.background, seen.followed).filter { it.taskId in taskIds }
+    // The session keeps who was asked: another view of the thread sends no second message.
+    val sent = session.askStop(tasks.map { it.taskId }, System.currentTimeMillis(), STOP_WAIT_MS) { ids -> stopMessage(tasks.filter { it.taskId in ids }) }
+    if (!sent) return false
     scope.launch(Dispatchers.IO) {
       refresh()
       // `Stopping…` ends by itself when the task did not end.
@@ -1932,13 +1925,9 @@ class ChatViewModel(
                  else continueCandidate(look.threads, thread, ::hasBegun, scratch = facts.scratch)
     val background = backgroundRows(all)
     val followed = session.followedTasks
-    val stopping = synchronized(stopPressed) {
-      // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
-      val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
-      val at = System.currentTimeMillis()
-      stopPressed.entries.removeIf { it.key !in runs || at - it.value >= STOP_WAIT_MS }
-      stopPressed.toMap()
-    }
+    // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
+    val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
+    val stopping = session.stopsAsked(System.currentTimeMillis(), STOP_WAIT_MS).filterKeys { it in runs }
     return ChatState(
       // Of the whole transcript: a command that a cut hides still runs.
       background = background,
