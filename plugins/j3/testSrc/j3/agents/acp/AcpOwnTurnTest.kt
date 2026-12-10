@@ -684,12 +684,12 @@ class AcpOwnTurnTest {
 
   @Test
   fun `each update restarts the time of quiet, a usage update and a mode update too`() = connected { c ->
-    c.ownQuietMs = 300
+    c.ownQuietMs = 600
     c.notified(chunk("a"))
     val turn = taken(c)
     val updates = listOf(chunk("b"), SessionUpdate.UsageUpdate(1, 2), SessionUpdate.CurrentModeUpdate(SessionModeId("edits")), chunk("c"), SessionUpdate.UsageUpdate(2, 2), chunk("d"))
     for (update in updates) {
-      delay(100)
+      delay(150)
       c.notified(update)
       assertNull(turn.endedBy)
     }
@@ -780,5 +780,80 @@ class AcpOwnTurnTest {
     assertNull(c.takeOwnTurn())
     assertNull(c.ownTurnTimer())
     assertEquals(AgentEvent.TurnEnded("end_turn"), c.prompt("count").toList().last())
+  }
+
+  @Test
+  fun `an own turn that opened after the result of a prompt and ended before the prompt was read is still given`() = connected { c ->
+    c.ownQuietMs = 100
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val prompt = async { c.prompt("count").collect { gate.await() } }
+    withTimeout(10_000) { while (!c.promptResulted) delay(5) }
+    c.notified(chunk("late"))
+    delay(500)
+    assertNull(c.takeOwnTurn())
+    gate.complete(Unit)
+    prompt.await()
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    assertEquals("quiet", turn.endedBy)
+    assertEquals(listOf("says late", "TurnEnded"), withTimeout(10_000) { turn.events.toList() }.map(::word))
+    assertNull(c.takeOwnTurn())
+  }
+
+  @Test
+  fun `the end of a tool call counts also when the turn drops its event`() = connected { c ->
+    c.notified(SessionUpdate.ToolCall(ToolCallId("x1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
+    for (i in 0 until OWN_KEPT_MAX) c.notified(chunk("a"))
+    assertEquals(1, c.openCallCount)
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), status = ToolCallStatus.COMPLETED))
+    assertEquals(0, c.openCallCount)
+  }
+
+  @Test
+  fun `a tool call that an update with a status brings in is a call with no end, until its end comes`() = connected { c ->
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("fresh-1"), status = ToolCallStatus.IN_PROGRESS))
+    taken(c)
+    assertEquals(1, c.openCallCount)
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("fresh-1"), status = ToolCallStatus.COMPLETED))
+    assertEquals(0, c.openCallCount)
+  }
+
+  @Test
+  fun `an update of a call of an earlier turn does not keep an own turn open`() = connected { c ->
+    c.prompt("showcase").collect { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }
+    c.notified(chunk("a"))
+    c.notified(SessionUpdate.ToolCallUpdate(ToolCallId("read-1"), status = ToolCallStatus.IN_PROGRESS))
+    assertEquals(0, c.openCallCount)
+  }
+
+  @Test
+  fun `an update that gives no event restarts the time of quiet too`() = connected { c ->
+    c.ownQuietMs = 600
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    for (i in 0 until 6) {
+      delay(200)
+      c.notified(if (i % 2 == 0) SessionUpdate.SessionInfoUpdate(title = "A title") else SessionUpdate.AgentMessageChunk(ContentBlock.Image(data = "AAAA", mimeType = "image/png")))
+      assertNull(turn.endedBy, "after update $i")
+    }
+    ended(turn, 3_000)
+    assertEquals("quiet", turn.endedBy)
+  }
+
+  @Test
+  fun `a request of an own turn that a prompt took over waits until the prompt is read to its end`() = connected { c ->
+    val response = async { c.askPermission(SessionUpdate.ToolCallUpdate(ToolCallId("x1"), title = "Run make"), options) }
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val asked = first(taken(c), 1).single() as AgentEvent.PermissionAsked
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val prompt = async { c.prompt("count").collect { gate.await() } }
+    withTimeout(10_000) { while (!c.promptResulted) delay(5) }
+    delay(300)
+    // The reader has not read the prompt to its end: the user can still answer.
+    assertFalse(response.isCompleted)
+    assertTrue(c.deliverPermission(asked.requestId, "allow"))
+    assertEquals(RequestPermissionOutcome.Selected(PermissionOptionId("allow")), withTimeout(10_000) { response.await() }.outcome)
+    gate.complete(Unit)
+    prompt.await()
   }
 }

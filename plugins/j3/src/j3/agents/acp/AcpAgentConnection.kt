@@ -366,6 +366,12 @@ class AcpAgentConnection(
    */
   private var promptOpen = false
 
+  /**
+   * The own turns that opened while a prompt was open, the oldest first. Such a turn is work that the agent did
+   * after the result of the prompt. A turn stays here when it ends.
+   */
+  private val heldTurns = ArrayDeque<Own>()
+
   /** The id of the request of the open prompt on the wire. Null before it is sent. */
   private var promptRequest: com.agentclientprotocol.rpc.RequestId? = null
 
@@ -479,12 +485,6 @@ class AcpAgentConnection(
 
     override val events: Flow<AgentEvent> = channel.receiveAsFlow()
 
-    /**
-     * Set for a turn that opened while a prompt was open. Such a turn is work that the agent did after the result
-     * of the prompt. [takeOwnTurn] gives it when the reader of the prompt has read the last event.
-     */
-    var held = false
-
     /** The time of the Stop of this turn, as [System.nanoTime] gives it. Null when the user sent no Stop. */
     var stoppedAt: Long? = null
 
@@ -509,6 +509,8 @@ class AcpAgentConnection(
      */
     fun put(event: AgentEvent): Boolean {
       lastUpdate = System.nanoTime()
+      // The end of a call counts also when its event is dropped: a call with no end keeps the turn open.
+      if (event is AgentEvent.ToolCallUpdated && (event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)) openCalls -= event.id
       if (!taken) {
         if (kept == OWN_KEPT_MAX) {
           if (!overLimit) LOG.info("j3 agent own turn: no caller took the turn, and it drops the events over the limit")
@@ -518,7 +520,10 @@ class AcpAgentConnection(
         kept++
       }
       if (event is AgentEvent.ToolCallStarted) openCalls += event.id
-      if (event is AgentEvent.ToolCallUpdated && (event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)) openCalls -= event.id
+      // An update can be the first word of a call. A call of a turn that ended is not a call of this turn.
+      if (event is AgentEvent.ToolCallUpdated && (event.status == ToolStatus.PENDING || event.status == ToolStatus.RUNNING) && event.id !in settledCalls) {
+        openCalls += event.id
+      }
       channel.trySend(event)
       return true
     }
@@ -551,7 +556,12 @@ class AcpAgentConnection(
     val opened = Own()
     own = opened
     opened.timer = scope.launch { watchOwnTurn(opened) }
-    if (promptOpen) opened.held = true else offerOwnTurn(opened)
+    if (promptOpen) {
+      heldTurns.addLast(opened)
+      // Only the newest turn can be open, so a turn that goes here has ended.
+      while (heldTurns.size > OWN_WAITING_MAX) heldTurns.removeFirst()
+    }
+    else offerOwnTurn(opened)
     return opened
   }
 
@@ -599,7 +609,6 @@ class AcpAgentConnection(
 
   /** Puts [opened] in the list of [takeOwnTurn] and tells [ownTurnSignals]. To be called with [turnLock] held. */
   private fun offerOwnTurn(opened: Own) {
-    opened.held = false
     ownWaiting.addLast(opened)
     // Only the newest turn can be open, so a turn that goes here has ended.
     while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
@@ -704,6 +713,8 @@ class AcpAgentConnection(
         return
       }
       val open = own
+      // Each update is a sign of life of the agent, also one that gives no event.
+      open?.lastUpdate = System.nanoTime()
       if (open == null) {
         if (!opensOwnTurn(update)) return
         // The call belongs to a turn that ended. Its update is dropped.
@@ -907,19 +918,32 @@ class AcpAgentConnection(
   }
 
   override fun prompt(message: Message): Flow<AgentEvent> {
-    // Set when the prompt opened: a message that was not sent opens none.
-    val opened = java.util.concurrent.atomic.AtomicBoolean()
+    val run = PromptRun()
     // No limit: an update that the library hands over outside the prompt goes in with no wait.
-    return promptEvents(message, opened).buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).onCompletion {
-      // The reader has read the last event. An own turn that opened after the result of the prompt can be taken now.
-      if (opened.get()) synchronized(turnLock) {
+    return promptEvents(message, run).buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).onCompletion {
+      // A message that was not sent opened no prompt.
+      val sink = run.sink ?: return@onCompletion
+      // The reader has read the last event. The own turns that opened after the result of the prompt can be taken now.
+      synchronized(turnLock) {
         promptOpen = false
-        own?.takeIf { it.held }?.let { offerOwnTurn(it) }
+        adoptedFrom = null
+        adoptedTo = null
+        while (true) offerOwnTurn(heldTurns.removeFirstOrNull() ?: break)
       }
+      // Only the requests of this prompt, and of the own turn that it took over. An own turn that is open now keeps its requests.
+      val ended = setOfNotNull(sink, run.adopted)
+      dismissPendingPermissions(ended)
+      cancelPendingQuestions(ended)
     }
   }
 
-  private fun promptEvents(message: Message, opened: java.util.concurrent.atomic.AtomicBoolean): Flow<AgentEvent> = channelFlow {
+  /** One collection of [prompt]: its sink when the prompt opened, and the channel of the own turn that it took over. */
+  private class PromptRun {
+    @Volatile var sink: SendChannel<AgentEvent>? = null
+    @Volatile var adopted: SendChannel<AgentEvent>? = null
+  }
+
+  private fun promptEvents(message: Message, run: PromptRun): Flow<AgentEvent> = channelFlow {
     val session = session
     if (session == null) {
       send(AgentEvent.Failed("The agent is not connected."))
@@ -945,7 +969,8 @@ class AcpAgentConnection(
       }
       adoptedFrom = adopted
       adoptedTo = this
-      opened.set(true)
+      run.adopted = adopted
+      run.sink = this
       promptOpen = true
       promptRequest = null
       promptOnWire = PromptOnWire.NOT_SENT
@@ -974,15 +999,8 @@ class AcpAgentConnection(
       send(if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
     }
     finally {
-      synchronized(turnLock) {
-        turn = null
-        adoptedFrom = null
-        adoptedTo = null
-      }
-      // Only the requests of this prompt, and of the own turn that it took over. An own turn that is open now keeps its requests.
-      val ended = setOfNotNull(this, adopted)
-      dismissPendingPermissions(ended)
-      cancelPendingQuestions(ended)
+      // The requests of the prompt wait until its reader has read the last event ([prompt]).
+      synchronized(turnLock) { turn = null }
     }
   }
 
@@ -1093,6 +1111,7 @@ class AcpAgentConnection(
       closed = true
       own?.let { endOwnTurn(it, "closed", null) }
       ownWaiting.clear()
+      heldTurns.clear()
     }
     ownOpened.close()
     try {
