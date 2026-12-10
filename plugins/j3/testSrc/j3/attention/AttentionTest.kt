@@ -382,4 +382,56 @@ class AttentionTest {
     )
     assertEquals(emptyList<OpenAsk>(), openAsks(listOf(command, answered)))
   }
+
+  // --- a thread whose background subagent runs (part 34) -----------------------------------------------------------------
+
+  /** A tracker on one thread, and a look that gives the kinds and the texts of the events since the look before. */
+  private fun looks(first: J3Thread): (J3Thread) -> List<Pair<AttentionKind, String>> {
+    val tracker = AttentionTracker(listOf(first))
+    return { thread -> tracker.changed(listOf(thread), { emptyList() }, now).map { it.kind to it.text } }
+  }
+
+  @Test
+  fun `a turn that ends while a background subagent runs tells nothing, and the end of the last subagent tells finished once`() {
+    val look = looks(working())
+    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, backgroundAgents = 1)
+    assertEquals(emptyList<Any>(), look(turnEnd))
+    // The last subagent ended: no count, and a new time of the end. The title, and no time of a turn.
+    val over = turnEnd.copy(backgroundAgents = 0, finishedAt = now)
+    assertEquals(listOf(AttentionKind.FINISHED to "Title A"), look(over))
+    // The same thread again, as an equal thread and as a thread that was read: no second event.
+    assertEquals(emptyList<Any>(), look(over.copy()))
+    assertEquals(emptyList<Any>(), look(over.copy(readAt = now + 5)))
+  }
+
+  @Test
+  fun `a subagent that ended with its session tells nothing - the time of the end is the old one`() {
+    val look = looks(working())
+    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, backgroundAgents = 2)
+    assertEquals(emptyList<Any>(), look(turnEnd))
+    assertEquals(emptyList<Any>(), look(turnEnd.copy(backgroundAgents = 1)))
+    assertEquals(emptyList<Any>(), look(turnEnd.copy(backgroundAgents = 0)))
+  }
+
+  @Test
+  fun `the last subagent ends while an own turn runs, and the end of that turn tells finished once`() {
+    val look = looks(working())
+    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, backgroundAgents = 1)
+    assertEquals(emptyList<Any>(), look(turnEnd))
+    val own = working().copy(backgroundAgents = 1, finishedAt = now - 60_000)
+    assertEquals(emptyList<Any>(), look(own))
+    assertEquals(emptyList<Any>(), look(own.copy(backgroundAgents = 0)))
+    assertEquals(listOf(AttentionKind.FINISHED), look(ended(TurnOutcome.DONE)).map { it.first })
+    assertEquals(emptyList<Any>(), look(ended(TurnOutcome.DONE).copy(updatedAt = 9)))
+  }
+
+  @Test
+  fun `a turn that fails or meets a limit while a background subagent runs is told as before`() {
+    assertEquals(listOf(AttentionKind.FAILED), kinds(working(), ended(TurnOutcome.FAILED).copy(backgroundAgents = 1)))
+    assertEquals(listOf(AttentionKind.LIMITED), kinds(working(), ended(TurnOutcome.LIMITED).copy(backgroundAgents = 1)))
+    assertEquals(emptyList<AttentionKind>(), kinds(working(), ended(TurnOutcome.DONE).copy(backgroundAgents = 1)))
+    assertEquals(listOf(AttentionKind.FINISHED), kinds(working(), ended(TurnOutcome.DONE)))
+    // A thread that waits for the user is told, also with a subagent that runs.
+    assertEquals(listOf(AttentionKind.APPROVAL), kinds(working(), waiting().copy(backgroundAgents = 1)))
+  }
 }
