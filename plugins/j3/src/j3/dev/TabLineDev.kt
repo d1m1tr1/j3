@@ -46,6 +46,27 @@ internal fun colourRuns(image: BufferedImage, rgb: Int, scale: Double, tolerance
     .filter { it.height in 2..6 && it.width >= 40 }.sortedWith(compareBy({ it.x }, { it.y }))
 }
 
+/**
+ * Whether [screen], a capture of the place of the window at [scale] pixels a unit, shows the window that [painted]
+ * is a paint of: at least 7 of 10 points of a grid have a like colour. A window of another app over it gives fewer.
+ */
+internal fun sameWindow(painted: BufferedImage, screen: BufferedImage, scale: Double, tolerance: Int = 48): Boolean {
+  var points = 0
+  var alike = 0
+  for (gx in 1..40) for (gy in 1..30) {
+    val x = painted.width * gx / 41
+    val y = painted.height * gy / 31
+    val sx = (x * scale).toInt()
+    val sy = (y * scale).toInt()
+    if (sx >= screen.width || sy >= screen.height) continue
+    val a = painted.getRGB(x, y)
+    val b = screen.getRGB(sx, sy)
+    points++
+    if (abs((a shr 16 and 255) - (b shr 16 and 255)) <= tolerance && abs((a shr 8 and 255) - (b shr 8 and 255)) <= tolerance && abs((a and 255) - (b and 255)) <= tolerance) alike++
+  }
+  return points > 0 && alike * 10 >= points * 7
+}
+
 private fun Rectangle.words() = "$x,$y ${width}x$height"
 
 /**
@@ -79,8 +100,11 @@ internal suspend fun tabLine(project: Project, rgb: Int, relabel: (Boolean) -> U
         val shot = java.awt.Robot(frame.graphicsConfiguration.device).createMultiResolutionScreenCapture(frame.bounds)
         shot.resolutionVariants.last() as BufferedImage
       }
-      val real = screen.getOrNull()
-      val scale = real?.let { it.width.toDouble() / frame.width } ?: 1.0
+      val taken = screen.getOrNull()
+      val scale = taken?.let { it.width.toDouble() / frame.width } ?: 1.0
+      // A window of another app over this one: the screen then says nothing of the line, and no part of it is kept.
+      val covered = taken != null && !sameWindow(painted, taken, scale)
+      val real = taken?.takeUnless { covered }
       val onScreen = real?.let { colourRuns(it, rgb, scale) }
       val onPaint = colourRuns(painted, rgb, 1.0)
       val band = expected.firstOrNull()?.let { Rectangle(0, (it.y - 44).coerceAtLeast(0), frame.width, 64) }
@@ -101,7 +125,7 @@ internal suspend fun tabLine(project: Project, rgb: Int, relabel: (Boolean) -> U
       }.getOrElse { listOf("unknown: ${it.javaClass.simpleName}") }
       val windows = listOf("Threads", "Artifacts").map { id -> manager.getToolWindow(id)?.let { "$id=${if (it.isVisible) it.component.width else 0}" } }
       said += "j3 dev tab-line $step: editors=${at.x},${at.y} ${splitters.width}x${splitters.height} $windows expected=${expected.map { it.words() }} painted=${onPaint.map { it.words() }} " +
-              "screen=${onScreen?.map { it.words() } ?: "no capture (${screen.exceptionOrNull()?.javaClass?.simpleName})"} notExpected=${extra?.map { it.words() }} " +
+              "screen=${onScreen?.map { it.words() } ?: if (covered) "covered by another window" else "no capture (${screen.exceptionOrNull()?.javaClass?.simpleName})"} notExpected=${extra?.map { it.words() }} " +
               "paints=${paints.size} distinct=${paints.distinct().takeLast(4)} glassPainters=$glass"
       paints.clear()
     }
