@@ -1,7 +1,60 @@
 package j3.threads
 
-/** A command that the agent started in the background: the agent's id of the task, and the file that gets its output. */
-data class BackgroundStart(val taskId: String, val outputPath: String)
+/** What runs in the background. [word] is the kind as the transcript keeps it. */
+enum class BackgroundKind(val word: String) { COMMAND("command"), SUBAGENT("subagent") }
+
+/** The kind that [word] names. No word, and a word that this build does not know, give [BackgroundKind.COMMAND]. */
+fun backgroundKind(word: String?): BackgroundKind = BackgroundKind.entries.firstOrNull { it.word == word } ?: BackgroundKind.COMMAND
+
+/**
+ * Work that the agent started in the background: the agent's id of the task, the file that gets its output, and
+ * the [kind] of the work. A subagent can have an empty [outputPath].
+ */
+data class BackgroundStart(val taskId: String, val outputPath: String, val kind: BackgroundKind = BackgroundKind.COMMAND)
+
+/** The words with which the agent's tool for subagents says that a subagent now runs in the background. */
+const val LAUNCH_RECEIPT = "Async agent launched successfully"
+
+/** The characters at the start of a text in which [isLaunchReceipt] looks for the receipt. */
+private const val RECEIPT_HEAD_MAX = 200
+
+/** The characters at the start of a receipt in which [parseSubagentStart] looks for the id and the path. */
+private const val RECEIPT_READ_MAX = 4_000
+
+/** The line of a receipt that names the subagent. The id ends at the first character that is no part of an id. */
+private val RECEIPT_AGENT = Regex("(?m)^agentId: ([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_-])")
+
+/** The line of a receipt that names the output file. */
+private val RECEIPT_OUTPUT = Regex("(?m)^output_file: ([^\\r\\n]*)")
+
+/**
+ * Whether [text] is the note of the agent's tool about a subagent that it started in the background. Such a text is
+ * for the agent. It is not the answer of the subagent. The text begins with [LAUNCH_RECEIPT], after white space and
+ * after one line that opens a code fence. Only the first 200 characters are looked at.
+ */
+fun isLaunchReceipt(text: String?): Boolean {
+  if (text.isNullOrEmpty()) return false
+  var head = text.take(RECEIPT_HEAD_MAX).trimStart()
+  if (head.startsWith("```")) {
+    val lineEnd = head.indexOf('\n')
+    if (lineEnd < 0) return false
+    head = head.substring(lineEnd + 1).trimStart()
+  }
+  return head.startsWith(LAUNCH_RECEIPT)
+}
+
+/**
+ * The background subagent that [text] names, when [text] is a launch receipt with a line `agentId: <id>`. The id has
+ * at most 64 characters. The path is the rest of the line `output_file: <path>`, when it is absolute and has at
+ * most 1024 characters. With no such path, the path is empty. Only the first 4 000 characters are read.
+ */
+fun parseSubagentStart(text: String?): BackgroundStart? {
+  if (text == null || !isLaunchReceipt(text)) return null
+  val read = text.take(RECEIPT_READ_MAX)
+  val id = RECEIPT_AGENT.find(read)?.groupValues?.get(1) ?: return null
+  val path = RECEIPT_OUTPUT.find(read)?.groupValues?.get(1)?.takeIf { it.startsWith("/") && it.length <= OUTPUT_PATH_MAX }.orEmpty()
+  return BackgroundStart(id, path, BackgroundKind.SUBAGENT)
+}
 
 private const val TASK_ID_MAX = 64
 private const val OUTPUT_PATH_MAX = 1024

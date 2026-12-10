@@ -13,7 +13,82 @@ internal const val TRIAL_OUTPUT =
   "Command running in background with ID: bii5195wh. Output is being written to: $TRIAL_PATH. " +
   "You will be notified when it completes. To check interim output, use Read on that file path."
 
+/** The agent's id of the background subagent in the trial of 2026-12-10 (`subagent.jsonl`). */
+internal const val TRIAL_AGENT = "a2c56e17aeb4150b0"
+
+/** The path of the output file of that subagent. */
+internal const val TRIAL_AGENT_PATH = "/private/tmp/claude-501/-private-tmp-j3-spike-work/7fe19570-f72a-4562-a388-35e6101bec79/tasks/a2c56e17aeb4150b0.output"
+
+/** The content text of the tool call that started that subagent, as the adapter sent it (`subagent.jsonl` line 23). */
+internal const val TRIAL_RECEIPT =
+  "Async agent launched successfully. (This tool result is internal metadata \u2014 never quote or paste any part of it, including the agentId below, into a user-facing reply.)\n" +
+  "agentId: a2c56e17aeb4150b0 (internal ID - do not mention to user. Use SendMessage with to: 'a2c56e17aeb4150b0', summary: '<5-10 word recap>' to continue this agent.)\n" +
+  "The agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives \u2014 " +
+  "do not report, assume, or predict them; continue other work or respond to the user in the meantime.\n" +
+  "Do not duplicate this agent's work \u2014 avoid working with the same files or topics it is using.\n" +
+  "output_file: /private/tmp/claude-501/-private-tmp-j3-spike-work/7fe19570-f72a-4562-a388-35e6101bec79/tasks/a2c56e17aeb4150b0.output\n" +
+  "Do NOT Read or tail this file via the shell tool \u2014 it is the full subagent JSONL transcript and reading it will overflow your context. " +
+  "If the user asks for progress, say the agent is still running; you'll get a completion notification."
+
 class BackgroundWorkTest {
+  @Test
+  fun `the receipt of the trial gives the id of the subagent, its output path and the kind`() {
+    assertEquals(BackgroundStart(TRIAL_AGENT, TRIAL_AGENT_PATH, BackgroundKind.SUBAGENT), parseSubagentStart(TRIAL_RECEIPT))
+  }
+
+  @Test
+  fun `a receipt with no output file gives the id and an empty path`() {
+    val text = TRIAL_RECEIPT.lines().filterNot { it.startsWith("output_file:") }.joinToString("\n")
+    assertEquals(BackgroundStart(TRIAL_AGENT, "", BackgroundKind.SUBAGENT), parseSubagentStart(text))
+    // A path that is not absolute, and one that is too long, are not kept.
+    assertEquals(BackgroundStart("a1", "", BackgroundKind.SUBAGENT), parseSubagentStart("$LAUNCH_RECEIPT.\nagentId: a1\noutput_file: tasks/a1.output"))
+    assertEquals(BackgroundStart("a1", "", BackgroundKind.SUBAGENT), parseSubagentStart("$LAUNCH_RECEIPT.\nagentId: a1\noutput_file: /" + "p".repeat(1024)))
+    val longest = "/" + "p".repeat(1023)
+    assertEquals(BackgroundStart("a1", longest, BackgroundKind.SUBAGENT), parseSubagentStart("$LAUNCH_RECEIPT.\nagentId: a1\noutput_file: $longest"))
+  }
+
+  @Test
+  fun `a text that is no receipt with an agent id gives no subagent`() {
+    assertNull(parseSubagentStart(null))
+    assertNull(parseSubagentStart(""))
+    assertNull(parseSubagentStart("Async agent launched successfully."))
+    assertNull(parseSubagentStart("$LAUNCH_RECEIPT.\nagentId: " + "x".repeat(65) + "\n"))
+    assertEquals("x".repeat(64), parseSubagentStart("$LAUNCH_RECEIPT.\nagentId: " + "x".repeat(64) + "\n")?.taskId)
+    // The receipt is not at the start: the agent quotes it.
+    assertNull(parseSubagentStart("Here is what the tool said.\n\n$TRIAL_RECEIPT"))
+    // The start text of a command.
+    assertNull(parseSubagentStart(TRIAL_OUTPUT))
+    assertNull(parseSubagentStart("```console\n$TRIAL_OUTPUT\n```"))
+    // An id that stands after the first 4 000 characters is not read.
+    assertNull(parseSubagentStart("$LAUNCH_RECEIPT.\n" + "x".repeat(4_000) + "\nagentId: a1\n"))
+  }
+
+  @Test
+  fun `a launch receipt is a text that begins with the words of the tool`() {
+    assertEquals(true, isLaunchReceipt(TRIAL_RECEIPT))
+    assertEquals(true, isLaunchReceipt("\n\n$TRIAL_RECEIPT"))
+    assertEquals(true, isLaunchReceipt("```\n$TRIAL_RECEIPT\n```"))
+    assertEquals(true, isLaunchReceipt("```console\n$TRIAL_RECEIPT\n```"))
+    assertEquals(false, isLaunchReceipt(null))
+    assertEquals(false, isLaunchReceipt(""))
+    assertEquals(false, isLaunchReceipt("ok"))
+    assertEquals(false, isLaunchReceipt("The log says: Async agent launched successfully"))
+    // Only the first 200 characters are looked at.
+    assertEquals(false, isLaunchReceipt(" ".repeat(200) + TRIAL_RECEIPT))
+    assertEquals(false, isLaunchReceipt("```\n```\n$TRIAL_RECEIPT"))
+  }
+
+  @Test
+  fun `the start of a command has the kind command, and a kind word that is not known is a command`() {
+    assertEquals(BackgroundKind.COMMAND, parseBackgroundStart(TRIAL_OUTPUT)?.kind)
+    assertEquals(BackgroundKind.COMMAND, BackgroundStart("a", "/p").kind)
+    assertEquals(BackgroundKind.SUBAGENT, backgroundKind("subagent"))
+    assertEquals(BackgroundKind.COMMAND, backgroundKind("command"))
+    assertEquals(BackgroundKind.COMMAND, backgroundKind(null))
+    assertEquals(BackgroundKind.COMMAND, backgroundKind("monitor"))
+    assertEquals(listOf("command", "subagent"), BackgroundKind.entries.map { it.word })
+  }
+
   private fun text(id: String, path: String) = "Command running in background with ID: $id. Output is being written to: $path. You will be notified."
 
   @Test
