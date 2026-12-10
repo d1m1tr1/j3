@@ -191,7 +191,8 @@ class ThreadSessionTalkTest {
     f.until("B asks") { f.items(b).any { it is TranscriptItem.Permission && !it.resolved } }
     val asked = f.items(b).filterIsInstance<TranscriptItem.Permission>().first { !it.resolved }
     assertFalse(asked.automatic)
-    assertEquals(ThreadState.WAITING, f.store.get(b)!!.state)
+    // The session writes the request first, and the state after it.
+    f.until("B waits for the user") { f.store.get(b)!!.state == ThreadState.WAITING }
     f.session(b).stop()
   }
 
