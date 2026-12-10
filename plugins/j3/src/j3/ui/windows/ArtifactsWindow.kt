@@ -343,7 +343,7 @@ internal fun artifactIcon(kind: ArtifactKind): List<String> = when (kind) {
  * The window's content as board `Panels`, section 1, draws it: the tabs on one line, the filter, then the lines of
  * [artifactLines]. The pinned rows stand first with their pin and a rule under them. The other rows stand under the
  * heads of their turns, and a run of clean checks is one line that opens in place. Under them is the line of each
- * thread whose links were more than the window takes. An empty window has a dashed box. [rows] is null until they
+ * thread whose links were more than the window takes. An empty window has the tab `All 0` over a dashed box. [rows] is null until they
  * were first made. [openAtFirst] holds the runs that are open when the place is first shown.
  */
 @Composable
@@ -358,15 +358,6 @@ internal fun ArtifactsContent(
   var opened by remember(place) { mutableStateOf(openAtFirst) }
   Column(Modifier.fillMaxSize().background(shadeColor(J3Palette.panel))) {
     if (rows == null) return@Column
-    if (rows.isEmpty()) {
-      val line = shadeColor(CHIP_LINE)
-      Box(Modifier.padding(10.dp).fillMaxWidth().drawBehind {
-        drawRoundRect(line, cornerRadius = CornerRadius(8.dp.toPx()), style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))))
-      }.padding(18.dp), contentAlignment = Alignment.Center) {
-        Text(artifactsEmpty(place), color = dim, textAlign = TextAlign.Center)
-      }
-      return@Column
-    }
     val chips = artifactChips(rows)
     val chosen = kind?.takeIf { wanted -> chips.any { it.kind == wanted } }
     // Underlined tabs on one line, a line under them; those with no room are under `•••`.
@@ -377,6 +368,16 @@ internal fun ArtifactsContent(
         .padding(horizontal = 10.dp, vertical = 6.dp),
       name = "artifacts", oneLine = true,
     )
+    // `All` always has a tab: an empty window draws `All 0` over its dashed box.
+    if (rows.isEmpty()) {
+      val box = shadeColor(CHIP_LINE)
+      Box(Modifier.padding(10.dp).fillMaxWidth().drawBehind {
+        drawRoundRect(box, cornerRadius = CornerRadius(8.dp.toPx()), style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))))
+      }.padding(18.dp), contentAlignment = Alignment.Center) {
+        Text(artifactsEmpty(place), color = dim, textAlign = TextAlign.Center)
+      }
+      return@Column
+    }
     // The filter stays over the list when the list scrolls.
     FilterField(query, onQuery)
     val shown = j3.artifacts.artifactRows(rows, chosen, query, pinned)
