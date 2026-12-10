@@ -1939,6 +1939,23 @@ class ThreadSessionOwnTurnTest {
   }
 
   @Test
+  fun `an own turn that fails in the wait after the last end is told once as a failure`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, record, told) = withAgent(background, home, waitMs = 600)
+      add(record, agentEnd)
+      f.await("the end of the subagent") { f.items().filterIsInstance<TranscriptItem.Background>().single().state == "finished" }
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("at work"))
+      own.finish(AgentEvent.Failed("x"), by = "closed")
+      f.await("the failure") { f.thread().outcome == TurnOutcome.FAILED }
+      f.awaitIdle()
+      f.await("no count") { f.thread().backgroundAgents == 0 }
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FAILED), told.all())
+    }
+  }
+
+  @Test
   fun `a subagent that an own turn started carries the thread after that turn`() = withTempHome { home ->
     agentTest { background ->
       val (config, _) = config(home)

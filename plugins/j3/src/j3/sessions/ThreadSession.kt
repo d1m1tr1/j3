@@ -3955,6 +3955,8 @@ class ThreadSession(
           agentsRound.get() != round -> thread
           // A turn took the count, or a subagent runs again.
           thread.backgroundAgents == 0 || runningAgents() > 0 -> thread
+          // A failure and a limit were told at the end of their turn. A new time of the end would tell them again.
+          thread.outcome == TurnOutcome.FAILED || thread.outcome == TurnOutcome.LIMITED -> thread.copy(backgroundAgents = 0)
           // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
           thread.state == ThreadState.IDLE -> thread.copy(backgroundAgents = 0, finishedAt = maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1))
           else -> thread.copy(backgroundAgents = 0)

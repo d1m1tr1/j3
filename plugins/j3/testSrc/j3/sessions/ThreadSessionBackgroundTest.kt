@@ -797,6 +797,24 @@ class ThreadSessionBackgroundTest {
   }
 
   @Test
+  fun `a turn that met a limit is told once, and the later end of its subagent does not tell the limit again`() = withTempHome { home ->
+    agentTest { background ->
+      val limit = AgentEvent.Usage(j3.usage.ThreadUsage(10, 100, limits = listOf(j3.usage.UsageLimit("five_hour", "rejected", 100.0, null)), limitsAt = 1))
+      val (f, record, told) = counted(background, home) { subagentEvents() + limit + AgentEvent.TurnEnded("refusal") }
+      f.session.send("go")
+      val before = f.thread()
+      assertEquals(j3.threads.TurnOutcome.LIMITED, before.outcome)
+      assertEquals(1, before.backgroundAgents)
+      assertEquals(listOf(j3.attention.AttentionKind.LIMITED), told.all())
+      add(record, agentEnd() + "\n")
+      f.awaitCount(0)
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.LIMITED), told.all())
+      assertEquals(before.finishedAt, f.thread().finishedAt)
+    }
+  }
+
+  @Test
   fun `a thread that is deleted while its subagent runs is gone, and the end of its session fails nothing`() = withTempHome { home ->
     agentTest { background ->
       val (f, record, _) = counted(background, home) { subagentEvents() + started }
