@@ -16,8 +16,9 @@ data class MessageAttachments(val pictures: List<Attachment>, val others: List<A
 /** Whether [a] is drawn as a picture under its message: its file is of a kind the picture tab opens. */
 fun isMessagePicture(a: Attachment): Boolean {
   // The file is what is read and what the tab opens: the name it has on the disk says its kind.
-  val name = a.path.substringAfterLast('/').substringAfterLast('\\')
-  return j3.ui.files.isPictureName(name)
+  // A path that is no path names no file.
+  val name = try { java.nio.file.Path.of(a.path).fileName?.toString() } catch (_: java.nio.file.InvalidPathException) { null }
+  return name != null && j3.ui.files.isPictureName(name)
 }
 
 /** The [attachments] of a sent message in two parts, each in its order. */
@@ -42,7 +43,8 @@ const val MESSAGE_PICTURE_HIGH_MANY = 120
 
 /** The size the picture of [width] by [height] is decoded at for [shown] on a screen of [scale]: never above its own size. */
 fun messagePicturePixels(shown: PictureBox, scale: Float, width: Int, height: Int): PictureBox {
-  val by = if (scale.isFinite() && scale >= 1f) scale else 1f
+  // A scale that is no number, or not above zero, counts as one.
+  val by = if (scale.isFinite() && scale > 0f) scale else 1f
   return PictureBox(Math.round(shown.width * by).coerceIn(1, width.coerceAtLeast(1)), Math.round(shown.height * by).coerceIn(1, height.coerceAtLeast(1)))
 }
 

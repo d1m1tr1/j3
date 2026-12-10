@@ -76,4 +76,30 @@ class MessagePicturesTest {
   fun `the name of a picture for a screen reader`() {
     assertEquals("Picture pasted-1796898485137-8.png", messagePictureName("pasted-1796898485137-8.png"))
   }
+
+  @Test
+  fun `the name of the file is read as the system reads it`() {
+    // On this system a backslash is a part of a name, not a separator: the picture tab opens this file.
+    val odd = Attachment("/t/a\\.png", "a.png", AttachmentKind.IMAGE)
+    assertEquals(j3.ui.files.isPictureName(java.nio.file.Path.of(odd.path).fileName.toString()), isMessagePicture(odd))
+    assertEquals(true, isMessagePicture(Attachment("/t/folder.d/shot.png", "shot", AttachmentKind.IMAGE)))
+    // A separator at the end names the same file.
+    assertEquals(true, isMessagePicture(Attachment("/t/shot.png/", "shot", AttachmentKind.IMAGE)))
+    assertEquals(false, isMessagePicture(Attachment("/", "shot.png", AttachmentKind.IMAGE)))
+    assertEquals(false, isMessagePicture(Attachment("\u0000.png", "shot.png", AttachmentKind.IMAGE)))
+  }
+
+  @Test
+  fun `a screen of a scale below one has fewer pixels, and the sizes at the edges hold`() {
+    assertEquals(PictureBox(120, 31), messagePicturePixels(PictureBox(240, 62), 0.5f, 1920, 496))
+    assertEquals(PictureBox(1, 1), messagePicturePixels(PictureBox(1, 1), 0.25f, 1, 1))
+    assertEquals(PictureBox(240, 62), messagePicturePixels(PictureBox(240, 62), Float.NaN, 1920, 496))
+    assertEquals(PictureBox(240, 62), messagePicturePixels(PictureBox(240, 62), -2f, 1920, 496))
+    assertEquals(PictureBox(1920, 496), messagePicturePixels(PictureBox(240, 62), 1000f, 1920, 496))
+    assertEquals(PictureBox(1, 1), messagePictureSize(1, 1, 1))
+    // A square stays a square.
+    assertEquals(PictureBox(160, 160), messagePictureSize(Int.MAX_VALUE, Int.MAX_VALUE, 1))
+    assertEquals(PictureBox(240, 1), messagePictureSize(Int.MAX_VALUE, 1, 2))
+    assertEquals(PictureBox(1, 120), messagePictureSize(1, Int.MAX_VALUE, 2))
+  }
 }
