@@ -205,6 +205,9 @@ internal fun isKnownMode(id: String): Boolean = id in KNOWN_MODES
  * The id of a mode, for a log line: as it is when j3 knows it. Any other id is the agent's own word, and a word
  * that looks like an id can be a key.
  */
+/** What an own turn says when the agent still sent updates [AcpAgentConnection.ownStopLimitMs] after a Stop. */
+const val OWN_NOT_STOPPED: String = "The agent did not stop. j3 closed its session."
+
 /** What a thread says of an agent that ended while it was greeted, before it answered. */
 const val AGENT_ENDED_AT_START: String = "The agent ended before it answered. Check that it starts in a terminal, then send the message again."
 
@@ -377,6 +380,14 @@ class AcpAgentConnection(
   @Volatile
   internal var ownQuietMs = 45_000L
 
+  /** The time with no update after which an own turn ends as stopped, counted from a Stop. An open tool call does not keep it open. */
+  @Volatile
+  internal var ownStopQuietMs = 5_000L
+
+  /** The time after a Stop at which an own turn that still gets updates ends with [OWN_NOT_STOPPED]. */
+  @Volatile
+  internal var ownStopLimitMs = 30_000L
+
   /** Where the request of the open prompt is: not sent yet, with the agent, or answered. */
   private enum class PromptOnWire { NOT_SENT, SENT, RESULTED }
 
@@ -474,6 +485,9 @@ class AcpAgentConnection(
      */
     var held = false
 
+    /** The time of the Stop of this turn, as [System.nanoTime] gives it. Null when the user sent no Stop. */
+    var stoppedAt: Long? = null
+
     /** The number of requests of the agent that are in this turn and have no answer. */
     var asking = 0
 
@@ -550,8 +564,24 @@ class AcpAgentConnection(
    */
   private fun ownTurnWait(turn: Own): Long? {
     if (own !== turn) return null
+    val now = System.nanoTime()
+    val stopped = turn.stoppedAt
+    if (stopped != null) {
+      // After a Stop only quiet counts. An agent that does not go quiet is given up at the limit.
+      val quietFor = (now - maxOf(stopped, turn.lastUpdate)) / 1_000_000
+      val sinceStop = (now - stopped) / 1_000_000
+      if (quietFor >= ownStopQuietMs) {
+        endOwnTurn(turn, "stop", AgentEvent.TurnEnded("cancelled"))
+        return null
+      }
+      if (sinceStop >= ownStopLimitMs) {
+        endOwnTurn(turn, "stop", AgentEvent.Failed(OWN_NOT_STOPPED))
+        return null
+      }
+      return minOf(ownStopQuietMs - quietFor, ownStopLimitMs - sinceStop)
+    }
     val quiet = ownQuietMs
-    val quietFor = (System.nanoTime() - turn.lastUpdate) / 1_000_000
+    val quietFor = (now - turn.lastUpdate) / 1_000_000
     if (quietFor < quiet) return quiet - quietFor
     // The turn works, or waits for the user. The end of the call and the answer restart the time.
     if (turn.openCalls.isNotEmpty() || turn.asking > 0) return quiet
@@ -1046,6 +1076,13 @@ class AcpAgentConnection(
   override suspend fun cancel() {
     // The flag first, the sweeps second. A request registers first and reads the flag second: one of the two sees the other.
     turnCancelled = true
+    // An open own turn notes the time. Its timer ends it when the agent went quiet, or at the limit.
+    synchronized(turnLock) {
+      own?.let {
+        if (it.stoppedAt == null) it.stoppedAt = System.nanoTime()
+        it.look.trySend(Unit)
+      }
+    }
     dismissPendingPermissions()
     cancelPendingQuestions()
     session?.cancel()

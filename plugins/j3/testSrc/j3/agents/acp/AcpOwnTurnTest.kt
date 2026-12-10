@@ -720,4 +720,65 @@ class AcpOwnTurnTest {
     withTimeout(10_000) { timer.join() }
     assertFalse(timer.isActive)
   }
+
+  @Test
+  fun `Stop cancels the request of an own turn of the Replay agent, and the turn ends as stopped`() = connected { c ->
+    c.ownStopQuietMs = 150
+    c.ownStopLimitMs = 600
+    c.prompt("wake-ask").toList()
+    withTimeout(10_000) { c.ownTurnSignals.first() }
+    val turn = taken(c)
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val reading = launch { turn.events.collect { events += it } }
+    val asked = await(events, AgentEvent.PermissionAsked::class.java)
+    c.cancel()
+    assertFalse(c.deliverPermission(asked.requestId, "allow"))
+    withTimeout(5_000) { reading.join() }
+    assertEquals(AgentEvent.TurnEnded("cancelled"), events.last())
+    assertEquals("stop", turn.endedBy)
+  }
+
+  @Test
+  fun `Stop ends an own turn that has a tool call with no end, after its time of quiet`() = connected { c ->
+    c.ownStopQuietMs = 150
+    c.ownStopLimitMs = 600
+    c.notified(SessionUpdate.ToolCall(ToolCallId("x1"), "Run make", ToolKind.EXECUTE, ToolCallStatus.PENDING))
+    val turn = taken(c)
+    delay(100)
+    c.cancel()
+    val took = ended(turn, 2_000)
+    assertEquals("stop", turn.endedBy)
+    assertTrue(took in 140..500, "ended $took ms after the Stop")
+    assertEquals(AgentEvent.TurnEnded("cancelled"), withTimeout(10_000) { turn.events.toList() }.last())
+    assertNull(c.ownTurnTimer())
+  }
+
+  @Test
+  fun `an agent that goes on after Stop is given up at the limit, and the turn says so`() = connected { c ->
+    c.ownStopQuietMs = 150
+    c.ownStopLimitMs = 600
+    c.notified(chunk("a"))
+    val turn = taken(c)
+    c.cancel()
+    val talking = launch {
+      while (true) {
+        delay(50)
+        c.notified(chunk("more"))
+      }
+    }
+    val took = ended(turn, 3_000)
+    talking.cancel()
+    assertEquals("stop", turn.endedBy)
+    assertTrue(took in 550..1_500, "ended $took ms after the Stop")
+    assertEquals(AgentEvent.Failed(OWN_NOT_STOPPED), withTimeout(10_000) { turn.events.toList() }.last())
+    assertEquals("The agent did not stop. j3 closed its session.", OWN_NOT_STOPPED)
+  }
+
+  @Test
+  fun `Stop with no own turn and no prompt opens no turn, and the next prompt runs`() = connected { c ->
+    c.cancel()
+    assertNull(c.takeOwnTurn())
+    assertNull(c.ownTurnTimer())
+    assertEquals(AgentEvent.TurnEnded("end_turn"), c.prompt("count").toList().last())
+  }
 }
