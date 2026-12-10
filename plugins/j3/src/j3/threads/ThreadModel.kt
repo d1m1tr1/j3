@@ -159,11 +159,16 @@ data class J3Thread(
    */
   val backgroundAgents: Int = 0,
   /**
-   * The [finishedAt] that the end of the last background subagent wrote, with no turn after it. Null when a turn
-   * wrote every time of the end. So a failure or a limit of the turn before it is not told again.
+   * The [finishedAt] that the end of the last background subagent wrote, with no turn after it. Null when no such
+   * end wrote one. A turn writes another [finishedAt], and this time and [turnFinishedAt] then say nothing.
    */
   val backgroundFinishedAt: Long? = null,
+  /** The end of the last turn, kept when [backgroundFinishedAt] took its place in [finishedAt]. Read it by [turnEnd]. */
+  val turnFinishedAt: Long? = null,
 ) {
+  /** When the last turn of the thread ended, also when a background subagent of it ended later. */
+  val turnEnd: Long? get() = if (finishedAt != null && finishedAt == backgroundFinishedAt) turnFinishedAt else finishedAt
+
   /** A read-only review thread: of a thread's changes ([reviewOf]) or of a pull request ([reviewOfPull]). Held to the same rules either way. */
   val isReview: Boolean get() = reviewOf != null || reviewOfPull != null
 

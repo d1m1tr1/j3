@@ -216,9 +216,9 @@ class ThreadSession(
   private val agentStepOf = HashMap<String, String>()
 
   /**
-   * As [agentSteps], for the subagents that got their end while a turn could still have events of their steps to
-   * read. Such an event is older than the end, and it changes the row of its step. Let go at the end of each turn
-   * ([closeOpenCalls]). Read and written under [transcriptOrder] only.
+   * As [agentSteps], for the subagents that got their end while events of their steps could still wait to be read,
+   * in a turn or in the steps that came with no turn. Such an event is older than the end, and it changes the row
+   * of its step. Let go at the end of each turn ([closeOpenCalls]), and at most [ENDED_AGENTS_MAX] are kept. Read and written under [transcriptOrder] only.
    */
   private val agentStepsOver = HashMap<String, TranscriptReducer>()
 
@@ -1528,7 +1528,7 @@ class ThreadSession(
     suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
       // A step of a running background subagent is no work of this turn. Its own reducer writes it, under the row
       // of its subagent. It does not show that the agent has the message, and it repeats no Stop.
-      if (synchronized(transcriptOrder) { agentStep(event, ofTurn = true) } != null) {
+      if (synchronized(transcriptOrder) { agentStep(event) } != null) {
         subagentsSeen = true
         noteSubagents()
         return
@@ -1642,12 +1642,9 @@ class ThreadSession(
     // One call that cannot be written does not keep the others open, nor the rest of the turn's end from happening.
     synchronized(transcriptOrder) {
       // Each event of the turn was read: no older event of a step of an ended subagent comes any more.
-      // A step that was first read after the end of its subagent can still be open: it is closed as the others were.
-      val late = agentStepsOver.values.flatMap { it.close() }
       agentStepsOver.clear()
       agentStepOf.values.retainAll(agentSteps.keys)
       if (store.get(threadId) == null) return
-      j3.threads.storeEach(late) { store.append(threadId, it) }
       // A step of a background subagent that runs is no call of the turn, also when this reducer wrote its first
       // row: its own reducer has it. A row that another writer gave an end is not written over with an older copy.
       val steps = agentStepOf.mapNotNullTo(HashSet()) { (id, launcher) -> agentSteps[launcher]?.keyOf(id) }
@@ -3744,7 +3741,7 @@ class ThreadSession(
    * when no session started it in this run of the app. The tasks that this session follows stay as they are: a live
    * task can have the same task id as the item.
    */
-  private fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null) {
+  internal fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null) {
     // How the count of the thread is told after this end. Null when the end changes no count.
     var agents: j3.threads.BackgroundState? = null
     var call: String? = null
@@ -3790,24 +3787,26 @@ class ThreadSession(
    * parent is the call that started such a subagent, or whose id is that of a known step. The reducer of the
    * subagent writes it, so its key and the key of its parent have the head of the call that started the subagent.
    * A row that the transcript has under that key is changed, not made new. Null for each other event: it is work
-   * of a turn. With [ofTurn] the event is of a turn: a step of a subagent that got its end a moment ago is taken
-   * too ([agentStepsOver]). To be called under [transcriptOrder].
+   * of a turn. A step of a subagent that got its end a moment ago is taken too ([agentStepsOver]): its event was
+   * sent before that end. Such a step never stays open. To be called under [transcriptOrder].
    */
-  private fun agentStep(event: AgentEvent, ofTurn: Boolean = false): TranscriptItem.ToolCall? {
+  private fun agentStep(event: AgentEvent): TranscriptItem.ToolCall? {
     val (id, parent) = when (event) {
       is AgentEvent.ToolCallStarted -> event.id to event.parent
       is AgentEvent.ToolCallUpdated -> event.id to event.parent
       else -> return null
     }
-    val launcher = parent?.takeIf { it in agentSteps || (ofTurn && it in agentStepsOver) } ?: agentStepOf[id] ?: return null
-    val reducer = agentSteps[launcher] ?: (if (ofTurn) agentStepsOver[launcher] else null) ?: return null
+    val launcher = parent?.takeIf { it in agentSteps || it in agentStepsOver } ?: agentStepOf[id] ?: return null
+    val reducer = agentSteps[launcher] ?: agentStepsOver[launcher] ?: return null
     if (agentStepOf.put(id, launcher) == null) {
       // The first event of this step here. A row of it that another reducer wrote under this key is taken over.
       val key = reducer.keyOf(id)
       (store.transcript(threadId).lastOrNull { it.key == key } as? TranscriptItem.ToolCall)?.let { reducer.know(id, it) }
     }
     // A Stop of a turn does not stop a background subagent: a step that fails after it is not marked as interrupted.
-    val step = reducer.applyInOrder(event) ?: return null
+    val taken = reducer.applyInOrder(event) ?: return null
+    // After the end of its subagent a step with no end of its own is closed. Its own end can still be read.
+    val step = if (launcher in agentSteps) taken else reducer.close().firstOrNull { it.key == taken.key } ?: taken
     store.append(threadId, step)
     requestChanged(step.key)
     return step
@@ -3872,6 +3871,8 @@ class ThreadSession(
       else {
         val found = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background
         if (found == null || j3.threads.backgroundState(found.state) != j3.threads.BackgroundState.RUNNING) {
+          // Another reader told this end a moment ago. That end tells the count, and this one is nothing new.
+          if (taskId !in followedTasks) return
           followedTasks = followedTasks - taskId
           // The item was taken out of the conversation, or has its end. j3 does not know that the work finished.
           counted(j3.threads.BackgroundState.GONE)
@@ -3887,7 +3888,12 @@ class ThreadSession(
       if (sweptKey == null) item.callId?.let { callId ->
         ofCall(callId)
         agentStepsEnded += callId
-        while (agentStepsEnded.size > ENDED_AGENTS_MAX) agentStepsEnded.iterator().let { ids -> ids.next(); ids.remove() }
+        while (agentStepsEnded.size > ENDED_AGENTS_MAX) {
+          val oldest = agentStepsEnded.first()
+          agentStepsEnded -= oldest
+          agentStepsOver -= oldest
+          if (oldest !in agentSteps) agentStepOf.values.removeAll { it == oldest }
+        }
         agentSteps.remove(callId)?.let { steps ->
           agentStepsOver[callId] = steps
           if (store.get(threadId) != null) j3.threads.storeEach(steps.close()) { store.append(threadId, it) }
@@ -3961,7 +3967,7 @@ class ThreadSession(
           thread.backgroundAgents == 0 || runningAgents() > 0 -> thread
           // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
           thread.state == ThreadState.IDLE -> maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
-            thread.copy(backgroundAgents = 0, finishedAt = it, backgroundFinishedAt = it)
+            thread.copy(backgroundAgents = 0, finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
           }
           else -> thread.copy(backgroundAgents = 0)
         }

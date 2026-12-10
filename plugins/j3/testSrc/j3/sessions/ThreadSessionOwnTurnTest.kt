@@ -2192,7 +2192,7 @@ class ThreadSessionOwnTurnTest {
   }
 
   @Test
-  fun `the end of a subagent closes its open step as interrupted, tells the connection, and a later event of that step writes nothing`() = withTempHome { home ->
+  fun `the end of a subagent closes its open step as interrupted, tells the connection, and an end of that step that is read later counts`() = withTempHome { home ->
     agentTest { background ->
       val (f, record, _) = withAgent(background, home)
       f.agent().steps.trySend(stepEvents().first())
@@ -2202,11 +2202,13 @@ class ThreadSessionOwnTurnTest {
       f.await("the end of the step") { f.step()?.status == ToolStatus.FAILED }
       assertEquals(true, f.step()!!.interrupted)
       f.await("the word to the connection") { f.agent().agentsEnded.toList() == listOf(AGENT_CALL) }
-      val closed = f.step()
-      f.agent().steps.trySend(stepEvents().last())
-      delay(150)
-      assertEquals(closed, f.step())
-      assertEquals(listOf(launcherKey, stepKey), f.calls())
+      // Codex, final review: the agent sent these before the end of the subagent, and the session reads them after it.
+      f.agent().stepsRead(stepEvents().last(), *stepEvents("c2").toTypedArray(), stepEvents("c3").first())
+      assertEquals(ToolStatus.DONE to false, f.step()!!.let { it.status to it.interrupted })
+      assertEquals(listOf(launcherKey, stepKey, "t1-tool-c2", "t1-tool-c3"), f.calls())
+      assertEquals(ToolStatus.DONE to false, f.step("t1-tool-c2")!!.let { it.status to it.interrupted })
+      // A step whose own end does not come does not stay open.
+      assertEquals(ToolStatus.FAILED to true, f.step("t1-tool-c3")!!.let { it.status to it.interrupted })
     }
   }
 
@@ -2470,6 +2472,40 @@ class ThreadSessionOwnTurnTest {
       assertEquals(ToolStatus.DONE to false, f.step("t1-tool-c1")!!.let { it.status to it.interrupted })
       assertEquals(ToolStatus.FAILED to true, f.step("t1-tool-c2")!!.let { it.status to it.interrupted })
       assertEquals(launcherKey, f.step("t1-tool-c2")!!.parent)
+    }
+  }
+
+  @Test
+  fun `Codex, final review - an end that two readers tell in the same moment says done once, and not never`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, _, told) = withAgent(background, home)
+      f.session.backgroundEnded(j3.threads.TRIAL_AGENT, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
+      f.session.backgroundEnded(j3.threads.TRIAL_AGENT, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
+      f.await("no count") { f.thread().backgroundAgents == 0 }
+      delay(300)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
+      assertEquals(1, f.items().count { it is TranscriptItem.CommandEnded })
+      assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, j3.ui.threadStatus(f.thread()))
+    }
+  }
+
+  @Test
+  fun `a subagent that named no output file is ended by the record too, and the thread does not stay working`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config = config, agentId = j3.agents.AgentDefinitions.claude.id) {
+        subagentEvents(start = agentStart.copy(outputPath = "")) + AgentEvent.MessageChunk("started") + AgentEvent.TurnEnded("end_turn")
+      }
+      f.session.recordPollMs = 20
+      f.session.agentsDoneWaitMs = 100
+      f.store.markRead(f.id, at = 1)
+      val told = Told(background, f)
+      f.session.send("go")
+      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(f.thread()))
+      add(record, agentEnd)
+      f.await("no count") { f.thread().backgroundAgents == 0 }
+      assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, j3.ui.threadStatus(f.thread()))
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
     }
   }
 }

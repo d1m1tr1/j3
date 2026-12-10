@@ -442,13 +442,16 @@ class AttentionTest {
       val first = ended(outcome).copy(finishedAt = now - 60_000, backgroundAgents = 1)
       val look = looks(working())
       assertEquals(listOf(kind), look(first).map { it.first })
-      val over = first.copy(backgroundAgents = 0, finishedAt = now - 30_000, backgroundFinishedAt = now - 30_000)
+      val over = first.copy(backgroundAgents = 0, finishedAt = now - 30_000, backgroundFinishedAt = now - 30_000, turnFinishedAt = now - 60_000)
       assertEquals(emptyList<Any>(), look(over))
       // The next turn ends the same way.
       assertEquals(listOf(kind), look(over.copy(finishedAt = now)).map { it.first })
       // One look from the first limit to the next one: the turn wrote the time of the end.
       val late = looks(first)
       assertEquals(listOf(kind), late(first.copy(backgroundAgents = 0, finishedAt = now)).map { it.first })
+      // One look from the first limit to the end of a subagent that a later failed turn started: that turn is told.
+      val missed = looks(first.copy(backgroundAgents = 0))
+      assertEquals(listOf(kind), missed(over.copy(finishedAt = now, backgroundFinishedAt = now, turnFinishedAt = now - 10_000)).map { it.first })
       // The failure and the end of the subagent in one look: told once.
       val both = looks(working().copy(backgroundAgents = 1))
       assertEquals(listOf(kind), both(over).map { it.first })
