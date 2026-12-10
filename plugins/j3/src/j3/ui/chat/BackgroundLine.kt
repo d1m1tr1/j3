@@ -86,9 +86,6 @@ const val COMMAND_MIN_DP = 360
 /** Whether a row that is [rowDp] wide shows the command. In a narrower row the word, the time and the buttons stay. */
 fun commandShown(rowDp: Int): Boolean = rowDp >= COMMAND_MIN_DP
 
-/** How the button `Stop` is drawn: its [text], whether a press does something, and the [tip] that says why not. */
-data class StopLook(val text: String, val enabled: Boolean, val tip: String?)
-
 /**
  * A button that is a word, as the line and the dialog of the background work have them: 13 sp, a ground under the
  * pointer, a ring with the keyboard focus. The Tab key reaches it. Enter and Space press it. [name] is what a screen
