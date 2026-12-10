@@ -475,4 +475,87 @@ class ChatBlocksTest {
     assertEquals(listOf("task-1", "task-2"), backgroundRunning(rows, setOf("task-1", "task-2")).map { it.taskId })
     assertEquals(emptyList<BackgroundRow>(), backgroundRunning(rows, emptySet()))
   }
+  // --- a turn that the agent started by itself -------------------------------------------------------------------------
+
+  private fun ownTool(part: Int, id: String) = TranscriptItem.ToolCall("t1-o$part-tool-$id", "Tool $id", "execute", ToolStatus.DONE)
+  private fun shape(blocks: List<ChatBlock>) = blocks.map { if (it is ChatBlock.Activity) "Activity(${it.steps.joinToString(",") { step -> step.key }})" else if (it is ChatBlock.Files) "Files" else (it as ChatBlock.Single).item.key }
+
+  @Test
+  fun `the work of an own turn is a new activity of the same turn, continued, after the answer and the notice before it`() {
+    val items = listOf(user(1), tool("1"), message("t1-m1"), ended("1"), ownTool(1, "w"), message("t1-o1-m1"))
+    val blocks = chatBlocks(items, turnRunning = false)
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "bg-end-t1-tool-1", "Activity(t1-o1-tool-w)", "t1-o1-m1"), shape(blocks))
+    assertEquals(listOf(1 to false, 1 to true), turns(blocks))
+    assertEquals("activity:t1-o1-tool-w", activities(blocks).last().key)
+    val head = turnHead(1, continued = true, steps = 1, running = false, elapsed = null, seconds = null, counts = listOf(StepKind.COMMAND to 1), open = true)
+    assertTrue(head.startsWith("Turn 1, continued"), head)
+  }
+
+  @Test
+  fun `while an own turn runs, its work is the running activity, and words alone mark no earlier work`() {
+    val items = listOf(user(1), tool("1"), message("t1-m1"), ended("1"), ownTool(1, "w"), message("t1-o1-m1"))
+    assertEquals(listOf(false, true), activities(chatBlocks(items, turnRunning = true)).map { it.running })
+    // Only words so far: the work of the prompt is not running again.
+    val words = listOf(user(1), tool("1"), message("t1-m1"), message("t1-o1-m1"))
+    val blocks = chatBlocks(words, turnRunning = true)
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "t1-o1-m1"), shape(blocks))
+    assertEquals(listOf(false), activities(blocks).map { it.running })
+    // A turn of a prompt that runs with words after its work is running, as before.
+    assertEquals(listOf(true), activities(chatBlocks(listOf(user(1), tool("1"), message("t1-m1")), turnRunning = true)).map { it.running })
+  }
+
+  @Test
+  fun `a request in an own turn stays in the activity of that turn`() {
+    val ask = TranscriptItem.Permission("perm-r1", "t1-o1-tool-w", "Run?", listOf(PermissionChoice("allow", "Allow", true)), null, false)
+    val items = listOf(user(1), tool("1"), message("t1-m1"), ownTool(1, "w"), ask, ownTool(1, "v"))
+    val blocks = chatBlocks(items, turnRunning = true)
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "Activity(t1-o1-tool-w,perm-r1,t1-o1-tool-v)"), shape(blocks))
+    assertEquals(listOf(false, true), activities(blocks).map { it.running })
+    // The request alone, as the first step of the own turn: its activity runs.
+    val first = chatBlocks(listOf(user(1), tool("1"), message("t1-m1"), message("t1-o1-m1"), ask), turnRunning = true)
+    assertEquals(listOf(false, true), activities(first).map { it.running })
+  }
+
+  @Test
+  fun `the notice of an end that is written after the work of an own turn stands after that work`() {
+    val items = listOf(user(1), tool("1"), message("t1-m1"), ownTool(1, "w"), ended("1"), message("t1-o1-m1"))
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "Activity(t1-o1-tool-w)", "bg-end-t1-tool-1", "t1-o1-m1"), shape(chatBlocks(items, turnRunning = false)))
+    // Between two steps of the own turn it does not split the work.
+    val between = listOf(user(1), tool("1"), message("t1-m1"), ownTool(1, "w"), ended("1"), ownTool(1, "v"))
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "Activity(t1-o1-tool-w,t1-o1-tool-v)", "bg-end-t1-tool-1"), shape(chatBlocks(between, turnRunning = false)))
+  }
+
+  @Test
+  fun `two own turns give two continued activities, and the next message starts a new turn`() {
+    val second = TranscriptItem.ToolCall("t2-tool-1", "Tool", "execute", ToolStatus.DONE)
+    val items = listOf(user(1), tool("1"), message("t1-m1"), ownTool(1, "w"), message("t1-o1-m1"), ownTool(2, "w"), message("t1-o2-m1"), user(2), second)
+    val blocks = chatBlocks(items, turnRunning = false)
+    assertEquals(listOf("activity:t1-tool-1", "activity:t1-o1-tool-w", "activity:t1-o2-tool-w", "activity:t2-tool-1"), activities(blocks).map { it.key })
+    assertEquals(listOf(1 to false, 1 to true, 1 to true, 2 to false), turns(blocks))
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1)", "t1-m1", "Activity(t1-o1-tool-w)", "t1-o1-m1", "Activity(t1-o2-tool-w)", "t1-o2-m1", "t2-u", "Activity(t2-tool-1)"), shape(blocks))
+    // An own turn with no work before it in its turn is not continued.
+    assertEquals(listOf(1 to false), turns(chatBlocks(listOf(user(1), message("t1-m1"), ownTool(1, "w")), turnRunning = false)))
+  }
+
+  @Test
+  fun `the files row of a turn comes after its own turn, counts the edits of both, and waits while the own turn runs`() {
+    val own = edit("t1-o1-tool-e", "/w/B.kt", "1\n", "1\n2\n")
+    val items = listOf(user(1), edit("t1-tool-e", "/w/A.kt", "1\n", "1\n2\n"), message("t1-m1"), own, message("t1-o1-m1"))
+    val blocks = chatBlocks(items, turnRunning = false, workDir = "/w")
+    assertEquals(listOf("t1-u", "Activity(t1-tool-e)", "t1-m1", "Activity(t1-o1-tool-e)", "t1-o1-m1", "Files"), shape(blocks))
+    assertEquals(TurnFiles(2, 2, 0), blocks.filterIsInstance<ChatBlock.Files>().single().turn)
+    assertTrue(chatBlocks(items, turnRunning = true, workDir = "/w").none { it is ChatBlock.Files })
+  }
+
+  @Test
+  fun `a transcript with no own turn gives the blocks that it gave before`() {
+    val first = listOf(user(1), message("t1-m1"), tool("1"), tool("2"), message("t1-m2"))
+    assertEquals(listOf("t1-u", "t1-m1", "Activity(t1-tool-1,t1-tool-2)", "t1-m2"), shape(chatBlocks(first, turnRunning = false)))
+    val second = listOf(user(1), message("t1-m1"), tool("1"), message("t1-m2"), message("t1-m3"), tool("2"), message("t1-m4"))
+    assertEquals(listOf("t1-u", "t1-m1", "Activity(t1-tool-1,t1-m2,t1-m3,t1-tool-2)", "t1-m4"), shape(chatBlocks(second, turnRunning = false)))
+    val third = listOf(user(1), tool("1"), permission("a", resolved = false), tool("2"))
+    val running = chatBlocks(third, turnRunning = true)
+    assertEquals(listOf("t1-u", "Activity(t1-tool-1,perm-a,t1-tool-2)"), shape(running))
+    assertTrue(activities(running).single().running)
+  }
 }

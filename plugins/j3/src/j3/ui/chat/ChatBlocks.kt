@@ -185,7 +185,8 @@ fun turnHeadTip(turn: Int, continued: Boolean, steps: Int, running: Boolean, ela
  * Groups a transcript for display. Everything the agent did in a turn is one activity: its thoughts, plans and tool
  * calls, the requests for permission, and what it said between two steps. What it says after its last step stands on
  * its own, and so do the user's messages, notices, questions and cuts, which end an activity. The activity's key
- * comes from its first step, so it stays the same block while steps are added to it. A turn that is over and wrote
+ * comes from its first step, so it stays the same block while steps are added to it. The work of a turn that the
+ * agent started by itself is an activity of its own, of the same turn. A turn that is over and wrote
  * Markdown files has a card of them at its end. In Plan mode ([planMode]) the step list of a thread whose agent asked
  * for no review of a plan is a card too ([ChatBlock.PlanSteps]); its row in the work log stays.
  */
@@ -234,12 +235,20 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     for (item in aside) blocks += ChatBlock.Single(item)
     aside.clear()
   }
+  // The part of the last row of a turn that was read: 0 for a row of a prompt, else the number of the own turn.
+  var part = 0
   for (item in items) {
     // The state of a background command: the line over the message box shows it, and the conversation does not.
     if (item is TranscriptItem.Background) continue
     if (fromAnotherThread(item)) {
       aside += item
       continue
+    }
+    // A turn that the agent started by itself begins: the work before it is closed, and the answer before it
+    // stands on its own. A request and the notice of an end have no key of a turn, and change nothing here.
+    partOf(item)?.let {
+      if (it != part) closeRun()
+      part = it
     }
     // A message of another thread's agent starts a turn as the user's does.
     if (item is TranscriptItem.UserMessage || item is TranscriptItem.FromThread) {
@@ -287,12 +296,22 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   if (turnRunning) {
     // The last activity runs for as long as nothing follows it but what the agent is saying.
     val last = blocks.indexOfLast { it is ChatBlock.Activity }
-    if (last >= 0 && (last + 1 until blocks.size).all { (blocks[it] as? ChatBlock.Single)?.item.let { item -> item is TranscriptItem.AgentMessage || (item != null && standsAside(item)) } }) {
+    // Work of an earlier part of the turn does not run: an own turn that has only words so far has no work yet.
+    val ofPart = last >= 0 && (blocks[last] as ChatBlock.Activity).steps.firstNotNullOfOrNull { partOf(it) }.let { it == null || it == part }
+    if (ofPart && (last + 1 until blocks.size).all { (blocks[it] as? ChatBlock.Single)?.item.let { item -> item is TranscriptItem.AgentMessage || (item != null && standsAside(item)) } }) {
       blocks[last] = (blocks[last] as ChatBlock.Activity).copy(running = true)
     }
   }
   return blocks
 }
+
+private val TURN_ROW = Regex("^t\\d+-")
+
+/**
+ * The part of its turn that [item] belongs to: 0 for a row of the turn of a prompt, else the number of the own turn
+ * ([j3.threads.ownPart]). Null for an item whose key is not the key of a row of a turn.
+ */
+private fun partOf(item: TranscriptItem): Int? = if (TURN_ROW.containsMatchIn(item.key)) j3.threads.ownPart(item.key) ?: 0 else null
 
 /**
  * Whether [item] was written into this thread by what another thread did, at whatever moment that was: the offer of
