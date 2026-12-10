@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 internal const val WAKE_COMMAND = "echo woke > woke.txt"
 
-/** The events of the trial of 2026-12-10 for the work of an own turn (`wake-auto.jsonl`, lines 30 to 37), as the connection gives them. */
+/** The work of an own turn in the trial of 2026-12-10 (`wake-auto.jsonl`, lines 30 to 37). The events are as the connection gives them. */
 internal fun wakeEvents(id: String = "wake-1"): List<AgentEvent> = listOf(
   AgentEvent.ToolCallStarted(id, "Terminal", "execute", toolName = "Bash"),
   AgentEvent.ToolCallUpdated(id, null, WAKE_COMMAND, null, null, command = WAKE_COMMAND),
@@ -123,8 +123,8 @@ internal class WakingAgent(
   fun wake(startedAt: Long = System.currentTimeMillis()): Woken {
     val own = Woken(startedAt)
     woken += own
-    val now = synchronized(lock) { if (prompting) { late += own; false } else true }
-    if (now) give(own)
+    // Under the lock: the turns are given in the order in which they opened.
+    synchronized(lock) { if (prompting) late += own else give(own) }
     return own
   }
 
@@ -146,11 +146,11 @@ internal class WakingAgent(
       for (event in turn(text)) emit(event)
     }
     finally {
-      val given = synchronized(lock) {
+      synchronized(lock) {
         prompting = false
-        ArrayList(late).also { late.clear() }
+        for (own in late) give(own)
+        late.clear()
       }
-      for (own in given) give(own)
     }
   }
 
@@ -598,6 +598,47 @@ class ThreadSessionOwnTurnTest {
       f.session.answer(card.key, "allow", card.revision)
       assertEquals(emptyList<Pair<String, String?>>(), f.agent().permissionAnswers.toList())
       assertNull(f.permissions().single().chosenId)
+    }
+  }
+
+  @Test
+  fun `Codex on 97a2390549d2 - an own turn that the session cannot read to its end is ended at the connection`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, folder = project(home).toString())
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      f.session.send("go")
+      val own = f.agent().wake()
+      own.send(*commandAsk().toTypedArray())
+      f.await("the open request") { f.permissions().any { !it.resolved } }
+      // The thread is deleted under the turn: the next row cannot be written, and the reader of the turn ends.
+      val store = f.store
+      val session = f.session
+      store.delete(f.id)
+      own.send(AgentEvent.MessageChunk("more"))
+      withTimeout(10_000) { while (session.busy) delay(5) }
+      // The connection is told: the turn has an end, so its request does not wait for ever with no reader.
+      withTimeout(10_000) { while (own.endedBy == null) delay(5) }
+      assertEquals("reader", own.endedBy)
+    }
+  }
+
+  @Test
+  fun `Codex on 97a2390549d2 - an own turn that opened while its thread was to be deleted runs when the deletion fails`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("go")
+      f.session.refuseWork()
+      val own = f.agent().wake()
+      own.send(AgentEvent.MessageChunk("ended"))
+      own.finish()
+      delay(150)
+      assertEquals(listOf("t1-u", "t1-m1"), f.keys())
+      assertFalse(f.session.busy)
+      // The deletion failed: the thread is in use again, and the turn that waited is run.
+      f.session.revive()
+      f.await("the answer of the own turn") { "t1-o1-m1" in f.keys() }
+      f.awaitIdle()
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
     }
   }
 }

@@ -529,8 +529,20 @@ class ThreadSession(
   /** The first step of [retire], for the caller's own thread: from here on no message is taken, steered or sent now. */
   fun refuseWork() = synchronized(gate) { retired = true }
 
-  /** Takes back [retire]: the deletion failed, and the thread is in use again. */
-  fun revive() = synchronized(gate) { retired = false }
+  /**
+   * Takes back [retire]: the deletion failed, and the thread is in use again. A turn that the agent opened by itself
+   * meanwhile was not taken. A worker takes it now, and sends no message that waits.
+   */
+  fun revive() {
+    var held = false
+    val token = synchronized(gate) {
+      retired = false
+      if (!ownDue || workerActive) return
+      held = pending.isNotEmpty()
+      claim()
+    }
+    launchWorker(token, held)
+  }
 
   /**
    * The thread was deleted: the messages of other threads' agents that waited in it will never reach an agent, and
@@ -849,7 +861,8 @@ class ThreadSession(
             turnNumber++
             return@synchronized null
           }
-          ownDue = false
+          // Not for a thread that is being deleted: its own turn was not asked for, and waits for [revive].
+          if (!retired) ownDue = false
           // A thread that is being deleted starts no turn: what waits stays waiting.
           val goOn = if (retired) false else if (preempt) true else lastEndedNormally && !stopRequested && !holds
           val picked = if (goOn) pending.removeFirstOrNull() else null
@@ -877,7 +890,17 @@ class ThreadSession(
         val woke = own
         val wokeAgent = ownAgent
         if (woke != null && wokeAgent != null) {
-          lastEndedNormally = runOwnTurn(wokeAgent, woke)
+          // Nobody asked for this turn, so nobody takes its failure. The kind of the failure only.
+          lastEndedNormally = try {
+            runOwnTurn(wokeAgent, woke)
+          }
+          catch (e: CancellationException) {
+            throw e
+          }
+          catch (e: Exception) {
+            LOG.warn("j3: an own turn of the agent was not read to its end (${e.javaClass.simpleName})")
+            false
+          }
           continue
         }
         if (next == null) return
@@ -1237,6 +1260,9 @@ class ThreadSession(
       throw e
     }
     finally {
+      // The session reads this turn no more. A turn that is still open at the connection gets its end there: a
+      // request of it does not wait with no reader.
+      if (own.endedBy == null) try { own.end("reader") } catch (_: Exception) {}
       // Each step on its own, as at the end of a turn of a prompt.
       closeOpenCalls(reducer)
       try {
