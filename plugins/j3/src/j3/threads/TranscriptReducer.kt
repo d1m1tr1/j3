@@ -243,6 +243,8 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
     }
     val said = saidAt.getOrPut(id) { SaidAt() }
     val shut = toolCalls[id]?.takeIf { id in closed }
+    // A description whose place is not known came with a call that was handed over: it is the first one, and it stays.
+    val described = toolCalls[id]?.description != null
     val taken = (if (wire in 1 until said.newest) older(id, update, wire, said) else apply(event) as? TranscriptItem.ToolCall) ?: return null
     if (wire > 0) {
       said.newest = maxOf(said.newest, wire)
@@ -252,7 +254,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
       if (update.output != null) said.output = maxOf(said.output, wire)
       if (update.diff != null) said.diff = maxOf(said.diff, wire)
       if (update.exitCode != null) said.exitCode = maxOf(said.exitCode, wire)
-      if (update.description != null && update.description == taken.description && (said.description == 0L || wire < said.description)) said.description = wire
+      if (update.description != null && (!described || wire < said.description)) said.description = wire
     }
     if (shut == null) return taken
     val ended = update.status == ToolStatus.DONE || update.status == ToolStatus.FAILED

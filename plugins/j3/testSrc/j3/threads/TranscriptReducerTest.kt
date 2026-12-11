@@ -57,6 +57,16 @@ class TranscriptReducerTest {
   }
 
   @Test
+  fun `Codex on 97e830d9ff79 - the description of a call that another reducer hands over stays the first one`() {
+    val r = TranscriptReducer(1)
+    r.know("1", TranscriptItem.ToolCall("t1-tool-1", "ls", "execute", ToolStatus.RUNNING, description = "First"))
+    fun said(wire: Long, text: String) = r.applyInOrder(AgentEvent.ToolCallUpdated("1", null, null, null, null, description = text).also { it.wire = wire })!!.description
+    assertEquals("First", said(10, "First"))
+    assertEquals("First", said(5, "Second"))
+    assertEquals("First", said(11, "Third"))
+  }
+
+  @Test
   fun `thoughts and messages are separate runs`() {
     val r = TranscriptReducer(2)
     assertEquals(TranscriptItem.Thought("t2-th1", "hm"), r.apply(AgentEvent.ThoughtChunk("hm")))
