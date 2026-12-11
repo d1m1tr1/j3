@@ -332,4 +332,52 @@ class WorkLogWordsTest {
     }
     assertNull(openedAgent(agent(check(kind = null, output = "ok")), all = true).answer)
   }
+
+  // --- the icons and the keys (Task 10) --------------------------------------------------------------------------------
+
+  @Test
+  fun `each kind of row has an icon of its own that can be drawn`() {
+    for (icon in RowIcon.entries) assertTrue(rowIcon(icon).isNotEmpty(), icon.name)
+    assertEquals(RowIcon.entries.size, RowIcon.entries.map { rowIcon(it) }.distinct().size)
+    for (path in RowIcon.entries.flatMap { rowIcon(it) } + WorkIcons.RIGHT + WorkIcons.DOWN) {
+      assertTrue(androidx.compose.ui.graphics.vector.PathParser().parsePathString(path).toNodes().isNotEmpty(), path)
+    }
+  }
+
+  /** The rows of board `WorkLog`, and one of each other kind. */
+  private val board: Array<TranscriptItem> = arrayOf(
+    tool("1", "git clone"), tool("2", "ls"), tool("3", "mkdir a"),
+    TranscriptItem.AgentMessage("t1-m1", "The trial ran."),
+    tool("4", "ls docs"), tool("5", "git add docs"),
+    tool("c1", "Codex review of 1cd3e8c7af", "think", toolName = "Agent", subject = "codex:codex-rescue"),
+    tool("c1a", "git show").copy(parent = "t1-tool-c1"), tool("c1b", "git log").copy(parent = "t1-tool-c1"),
+    tool("c2", "Codex review of 9f2ab11c03", "think", toolName = "Agent", subject = "codex:codex-rescue"),
+    tool("w", "Write", "edit", diff = FileDiff("$dir/a.md", null, "a\n")),
+    TranscriptItem.Plan("t1-plan", emptyList()),
+    tool("p", "git push", status = ToolStatus.PENDING), perm("p", null, resolved = false),
+  )
+
+  private fun keys(rows: List<WorkRow>): List<String> = rows.flatMap { row ->
+    listOf(workRowKey(row)) + when (row) {
+      is WorkRow.Agent -> keys(row.children)
+      is WorkRow.Agents -> keys(row.agents)
+      else -> emptyList()
+    }
+  }
+
+  @Test
+  fun `each row of a turn has a key of its own, and a new item changes no key before it`() {
+    val before = keys(rows(*board, running = true))
+    assertEquals(before.size, before.distinct().size, "$before")
+    assertEquals(
+      listOf("group:t1-tool-1", "t1-m1", "group:t1-tool-4", "group:t1-tool-c1", "t1-tool-c1", "group:t1-tool-c1a", "t1-tool-c2", "t1-tool-w", "t1-plan", "t1-tool-p", "perm-p"), before,
+    )
+    assertEquals(before + "t1-m2", keys(rows(*board, TranscriptItem.AgentMessage("t1-m2", "Next."), running = true)))
+  }
+
+  @Test
+  fun `a step that becomes the first of a group has the key of the group from then on`() {
+    assertEquals("t1-tool-1", workRowKey(rows(tool("1", "ls")).single()))
+    assertEquals("group:t1-tool-1", workRowKey(rows(tool("1", "ls"), tool("2", "ls")).single()))
+  }
 }

@@ -273,6 +273,20 @@ internal fun DrawScope.dashedCircleGlyph(ink: Color) {
   )
 }
 
+/**
+ * The icons of the rows of the work log and the two arrows of a row that opens, from board `WorkLog`. They are paths on a
+ * grid of 16, for [LineIcon]. [DOT] is for a step that has no picture of its own.
+ */
+internal object WorkIcons {
+  val TERMINAL = listOf("M3.33 2.67h9.33a1.33 1.33 0 0 1 1.33 1.33v8a1.33 1.33 0 0 1-1.33 1.33H3.33A1.33 1.33 0 0 1 2 12V4a1.33 1.33 0 0 1 1.33-1.33Z", "M4.67 6l2 2-2 2M8.67 10h2.67")
+  val FILE = listOf("M9.33 2H4.67a1.33 1.33 0 0 0-1.33 1.33v9.33a1.33 1.33 0 0 0 1.33 1.33h6.67a1.33 1.33 0 0 0 1.33-1.33V5.33z", "M9.33 2v3.33h3.33")
+  val EYE = listOf("M1.33 8s2.67-4.67 6.67-4.67S14.67 8 14.67 8s-2.67 4.67-6.67 4.67S1.33 8 1.33 8z", "M9.67 8a1.67 1.67 0 1 1-3.33 0a1.67 1.67 0 1 1 3.33 0Z")
+  val AGENT = listOf("M10.33 5.33a2.33 2.33 0 1 1-4.67 0a2.33 2.33 0 1 1 4.67 0Z", "M3.33 13.33c.67-2.67 2.67-4 4.67-4s4 1.33 4.67 4")
+  val DOT = listOf("M9.5 8a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0Z")
+  val RIGHT = listOf("M6 4l4 4-4 4")
+  val DOWN = listOf("M4 6l4 4 4-4")
+}
+
 /** The pictures of this file by name, for a caller outside the package. */
 internal object ControlGlyphs {
   fun DrawScope.plus(ink: Color) = plusGlyph(ink)

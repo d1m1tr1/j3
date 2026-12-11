@@ -41,6 +41,29 @@ private fun iconOf(kind: StepKind): RowIcon = when (kind) {
   StepKind.THOUGHT, StepKind.SKILL, StepKind.OTHER -> RowIcon.DOT
 }
 
+/** The paths of [icon] for [LineIcon]. */
+fun rowIcon(icon: RowIcon): List<String> = when (icon) {
+  RowIcon.TERMINAL -> WorkIcons.TERMINAL
+  RowIcon.FILE -> WorkIcons.FILE
+  RowIcon.EYE -> WorkIcons.EYE
+  RowIcon.AGENT -> WorkIcons.AGENT
+  RowIcon.DOT -> WorkIcons.DOT
+}
+
+/**
+ * The key of [row] in its list: that of its item, of its line or of its group. No two rows of a turn have the same one,
+ * and it stays while the turn gets more items. A step that becomes the first one of a group has the key of the group then.
+ */
+fun workRowKey(row: WorkRow): String = when (row) {
+  is WorkRow.Say -> row.item.key
+  is WorkRow.Ask -> row.item.key
+  is WorkRow.Plan -> row.item.key
+  is WorkRow.Step -> row.line.key
+  is WorkRow.Agent -> row.line.key
+  is WorkRow.Group -> row.key
+  is WorkRow.Agents -> row.key
+}
+
 /** The parts of a fact that are not empty, with ` · ` between them. */
 private fun factOf(vararg parts: String?): String = parts.filterNot { it.isNullOrEmpty() }.joinToString(" · ")
 

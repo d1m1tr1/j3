@@ -203,17 +203,6 @@ internal object WorkLogDev {
   val shown = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
 }
 
-/** The key by which a dev run names [row]: that of its item, its line or its group. */
-internal fun devRowKey(row: WorkRow): String = when (row) {
-  is WorkRow.Say -> row.item.key
-  is WorkRow.Ask -> row.item.key
-  is WorkRow.Plan -> row.item.key
-  is WorkRow.Step -> row.line.key
-  is WorkRow.Agent -> row.line.key
-  is WorkRow.Group -> row.key
-  is WorkRow.Agents -> row.key
-}
-
 private class LogContext(
   val block: ChatBlock.Activity, val toggled: MutableMap<String, Boolean>, val onOpenDiff: (FileDiff) -> Unit,
   val item: @Composable (TranscriptItem) -> Unit,
@@ -293,7 +282,7 @@ internal fun WorkLogView(
 @Composable
 private fun WorkRowView(row: WorkRow, context: LogContext) {
   val shown by WorkLogDev.shown.collectAsState()
-  if (devRowKey(row) in shown) CompositionLocalProvider(LocalShown provides Shown(hovered = true)) { WorkRowDrawn(row, context) } else WorkRowDrawn(row, context)
+  if (workRowKey(row) in shown) CompositionLocalProvider(LocalShown provides Shown(hovered = true)) { WorkRowDrawn(row, context) } else WorkRowDrawn(row, context)
 }
 
 @Composable
