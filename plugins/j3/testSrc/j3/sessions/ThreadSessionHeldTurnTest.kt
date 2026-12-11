@@ -588,4 +588,51 @@ class ThreadSessionHeldTurnTest {
       assertEquals(emptyList<String>(), g.notices())
     }
   }
+
+  @Test
+  fun `Codex on e10390e6366e - a stop after a message left the queue keeps the message from the agent`() = withTempHome {
+    agentTest { background ->
+      for (pressed in listOf(false, true)) {
+        events.clear()
+        val f = if (pressed) held(background) else heldAndQuiet(background)
+        f.session.heldStep = { if (it == ThreadSession.HeldStep.TAKEN) f.session.stop() }
+        val id = f.waits("second")
+        if (pressed) f.session.sendNow(id).join()
+        f.await("the turn is stopped") { f.agent.cancels.get() > 0 }
+        f.awaitIdle()
+        assertEquals(listOf("second"), f.waiting(), "pressed $pressed")
+        assertEquals(emptyList<String>(), f.agent.steered.toList(), "pressed $pressed")
+        assertEquals(listOf("first"), f.agent.prompts.toList())
+        assertEquals(emptyList<String>(), events.toList())
+      }
+    }
+  }
+
+  @Test
+  fun `Codex on e10390e6366e - a word or a question of the agent after the look keeps the message in the queue`() = withTempHome {
+    agentTest { background ->
+      val question = AgentEvent.QuestionAsked("q1", null, "Which one?", emptyList())
+      for (event in listOf(AgentEvent.MessageChunk("one more word"), question)) {
+        val f = held(background)
+        f.session.heldPollMs = 10
+        f.session.heldStep = {
+          if (it == ThreadSession.HeldStep.JUDGED) {
+            f.session.heldStep = null
+            f.session.heldQuietMs = 60_000
+            f.agent.say(event)
+            f.await("the event is read") {
+              f.store.transcript(f.id).any { item -> item is TranscriptItem.Question || (item is TranscriptItem.AgentMessage && "more" in item.text) }
+            }
+          }
+        }
+        delay(80)
+        f.session.heldQuietMs = 50
+        f.waits("second")
+        f.await("the turn was looked at") { f.session.heldStep == null }
+        delay(150)
+        assertEquals(listOf("second"), f.waiting())
+        assertEquals(emptyList<String>(), f.agent.steered.toList())
+      }
+    }
+  }
 }

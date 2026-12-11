@@ -901,33 +901,38 @@ class ThreadSessionOwnTurnTest {
   @Test
   fun `Codex on dee0b7bd8152 - a message that was on its way during a stop waits also when the deletion fails and an own turn runs`() = withTempHome {
     agentTest { background ->
-      val f = fixture(background, steers = true) { text ->
-        if (text == "second") OPEN_SUBAGENT + AgentEvent.MessageChunk("I wait") + AgentEvent.TurnEnded("cancelled")
-        else listOf(AgentEvent.MessageChunk("answer"), AgentEvent.TurnEnded("end_turn"))
+      for (before in listOf(true, false)) {
+        val f = fixture(background, steers = true) { text ->
+          if (text == "second") OPEN_SUBAGENT + AgentEvent.MessageChunk("I wait") + AgentEvent.TurnEnded("cancelled")
+          else listOf(AgentEvent.MessageChunk("answer"), AgentEvent.TurnEnded("end_turn"))
+        }
+        f.session.send("first")
+        val agent = f.agent()
+        val stopped = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        agent.beforeLast = { stopped.await() }
+        agent.onCancel = { stopped.complete(Unit) }
+        agent.steerGate = answer
+        agent.steerAnswer = SteerOutcome.NO_RUNNING_TURN
+        f.session.submit("second")
+        f.await("the subagent runs") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "I wait" } }
+        val sending = f.session.sendNow(f.session.queue("third").id)
+        f.await("the agent is asked") { agent.steered.size == 1 }
+        assertTrue(f.session.retire(waitMs = 10_000))
+        // The session hears of the own turn before the deletion fails, or after it.
+        if (!before) f.session.revive()
+        val own = agent.wake()
+        if (before) delay(100)
+        own.send(AgentEvent.MessageChunk("woke"))
+        if (before) f.session.revive()
+        f.await("the own turn runs") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "woke" } }
+        answer.complete(Unit)
+        sending.join()
+        own.finish()
+        f.awaitIdle()
+        assertEquals(listOf("third"), f.session.queued.value.map { it.text })
+        assertEquals(listOf("first", "second"), agent.prompts.toList())
       }
-      f.session.send("first")
-      val agent = f.agent()
-      val stopped = CompletableDeferred<Unit>()
-      val answer = CompletableDeferred<Unit>()
-      agent.beforeLast = { stopped.await() }
-      agent.onCancel = { stopped.complete(Unit) }
-      agent.steerGate = answer
-      agent.steerAnswer = SteerOutcome.NO_RUNNING_TURN
-      f.session.submit("second")
-      f.await("the subagent runs") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "I wait" } }
-      val sending = f.session.sendNow(f.session.queue("third").id)
-      f.await("the agent is asked") { agent.steered.size == 1 }
-      assertTrue(f.session.retire(waitMs = 10_000))
-      val own = agent.wake()
-      own.send(AgentEvent.MessageChunk("woke"))
-      f.session.revive()
-      f.await("the own turn runs") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "woke" } }
-      answer.complete(Unit)
-      sending.join()
-      own.finish()
-      f.awaitIdle()
-      assertEquals(listOf("third"), f.session.queued.value.map { it.text })
-      assertEquals(listOf("first", "second"), agent.prompts.toList())
     }
   }
 

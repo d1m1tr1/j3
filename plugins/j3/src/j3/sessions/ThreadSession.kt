@@ -507,8 +507,8 @@ class ThreadSession(
     /** Called with the reason when the message was to start the thread and the thread did not start: see [startProblem]. */
     val onNotStarted: (String) -> Unit = {},
   ) {
-    /** The agent did not take the message into its turn: j3 does not try that again by itself. Guarded by the gate. */
-    var refused = false
+    /** The number of the last turn that the message did not get into: j3 does not try that turn again by itself. Guarded by the gate. */
+    var refusedIn = 0L
 
     /** No longer about to start: waiting like any other. Call under the gate; run the result outside it. */
     fun nowWaiting(): () -> Unit {
@@ -564,6 +564,11 @@ class ThreadSession(
 
   /** How often a turn with a message that waits is looked at, in milliseconds. */
   @Volatile internal var heldPollMs = 500L
+
+  /** A seam for tests: runs after [heldSince] said yes ([HeldStep.JUDGED]), and after a message left the queue for the turn ([HeldStep.TAKEN]). */
+  internal var heldStep: (suspend (HeldStep) -> Unit)? = null
+
+  internal enum class HeldStep { JUDGED, TAKEN }
 
   /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Guarded by [gate]. */
   private var stops = 0
@@ -757,8 +762,9 @@ class ThreadSession(
     val token = synchronized(gate) {
       ownDue = true
       if (retired || workerActive) return
-      // The messages that wait now were held for the user. This worker does not send them.
-      held = pending.isNotEmpty()
+      // The messages that wait now were held for the user. This worker does not send them. One that is on its way to
+      // the agent can come back, and waits with them.
+      held = pending.isNotEmpty() || giving != null
       claim()
     }
     launchWorker(token, held)
@@ -1043,7 +1049,7 @@ class ThreadSession(
     var placed = false
     fun comesBack(outcome: SteerOutcome) = synchronized(gate) {
       placed = true
-      next.refused = true
+      next.refusedIn = turnNumber
       pending.addFirst(next)
       publishQueued()
       if (giving === given.over) giving = null
@@ -1051,8 +1057,11 @@ class ThreadSession(
       waits = given.pressed && outcome == SteerOutcome.UNSUPPORTED && workerActive && token == null && stops == given.stops
     }
     try {
+      heldStep?.invoke(HeldStep.TAKEN)
+      // A Stop since the message left the queue: the agent is not asked, and the message waits for the user.
+      if (synchronized(gate) { stopRequested || stops != given.stops }) comesBack(SteerOutcome.NO_RUNNING_TURN)
       // A settled thread takes no message, and a message of pieces of other projects only is not sent: both wait.
-      if (!takesMessage(store.get(threadId)) || onlyOtherProjects(message)) comesBack(SteerOutcome.UNSUPPORTED)
+      else if (!takesMessage(store.get(threadId)) || onlyOtherProjects(message)) comesBack(SteerOutcome.UNSUPPORTED)
       else intoTurn(message, { placed = true; handedOver(next) }, ::comesBack)
     }
     finally {
@@ -1097,8 +1106,11 @@ class ThreadSession(
         if (retired || !workerActive || turnNumber != number) return
         mayGive()
       }
-      val given = if (!looks || !heldNow()) null else synchronized(gate) {
-        if (turnNumber != number || !mayGive()) null
+      val quietSince = if (looks) heldSince() else null
+      if (quietSince != null) heldStep?.invoke(HeldStep.JUDGED)
+      val given = if (quietSince == null) null else synchronized(gate) {
+        // What was looked at must still be so: the agent wrote nothing since, and asks nothing.
+        if (turnNumber != number || !mayGive() || agentSpokeAt != quietSince || openPermissions.isNotEmpty() || openQuestions.isNotEmpty()) null
         else Given(pending.removeFirst(), stops, CompletableDeferred(), pressed = false).also {
           giving = it.over
           publishQueued()
@@ -1125,16 +1137,20 @@ class ThreadSession(
   private fun mayGive(): Boolean {
     val next = pending.firstOrNull() ?: return false
     return !retired && running.get() && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
-           !next.immediate && !next.refused && next.message.from == null && !next.message.text.trimStart().startsWith("/")
+           !next.immediate && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
-  /** Whether only subagents hold the running turn open now ([heldBySubagents]). Not under [gate]: it reads the store. */
-  private fun heldNow(): Boolean {
-    val quiet = agentSpokeAt?.let { (System.nanoTime() - it) / 1_000_000 } ?: return false
-    if (quiet < heldQuietMs) return false
-    val turn = subagentTurn ?: return false
+  /**
+   * The last word of the agent ([agentSpokeAt]) when only subagents hold the running turn open now ([heldBySubagents]).
+   * Else null. Not under [gate]: it reads the store.
+   */
+  private fun heldSince(): Long? {
+    val spoke = agentSpokeAt ?: return null
+    val quiet = (System.nanoTime() - spoke) / 1_000_000
+    if (quiet < heldQuietMs) return null
+    val turn = subagentTurn ?: return null
     val working = store.get(threadId)?.state == ThreadState.WORKING && openPermissions.isEmpty() && openQuestions.isEmpty() && pendingSetup == null
-    return heldBySubagents(store.transcript(threadId), turn, followedTasks, working, quiet, heldQuietMs)
+    return spoke.takeIf { heldBySubagents(store.transcript(threadId), turn, followedTasks, working, quiet, heldQuietMs) }
   }
 
   /**
