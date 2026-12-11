@@ -524,7 +524,6 @@ private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: 
 
 /** How far the rows of a log stand in from its head, how wide the column of their words is, and the space after it. */
 private const val THOUGHT_DRAWN = 20_000
-private const val RESULT_DRAWN = 40_000
 private val LOG_INDENT = 18.dp
 private val LABEL_WIDTH = 54.dp
 private val LOG_GAP = 10.dp

@@ -135,3 +135,19 @@ fun agentWords(row: WorkRow.Agent, narrow: Boolean = false): RowWords {
 
 /** What the one line of several subagents says. [WorkRow.Agents.title] counts them. */
 fun agentsWords(row: WorkRow.Agents): RowWords = RowWords(RowIcon.AGENT, row.title, strong = row.agents.any { runs(it) })
+
+/**
+ * What an opened subagent shows: its steps ([children]), and then its [answer]. [more] says that the answer is longer
+ * than its folded form. [cut] says that the unfolded answer is too long to draw, and that [answer] is the start of it.
+ * [whole] is the whole text, for Copy. [answer] and [whole] are null with no answer, and for a subagent with no kind.
+ */
+data class OpenedAgent(val children: List<WorkRow>, val answer: String?, val more: Boolean, val cut: Boolean, val whole: String?)
+
+/** What the subagent [row] shows when it is open, with [all] of its answer or the first lines of it. */
+fun openedAgent(row: WorkRow.Agent, all: Boolean): OpenedAgent {
+  val whole = row.card?.result ?: return OpenedAgent(row.children, null, more = false, cut = false, whole = null)
+  val folded = foldedResult(whole)
+  if (folded.more && !all) return OpenedAgent(row.children, folded.text, more = true, cut = false, whole = whole)
+  val (drawn, cut) = drawnResult(whole, RESULT_DRAWN)
+  return OpenedAgent(row.children, drawn, folded.more, cut, whole)
+}

@@ -109,6 +109,9 @@ fun agentsOpen(toggled: Map<String, Boolean>, row: WorkRow.Agents): Boolean = ro
 /** The subagents of a group that are drawn: all of them when it is [open]; closed, still those a fold never hides. */
 fun agentsShown(row: WorkRow.Agents, open: Boolean): List<WorkRow.Agent> = if (open) row.agents else row.agents.filter { staysOut(it) }
 
+/** The most characters of the answer of a subagent that are drawn. Its Copy has all of it. */
+internal const val RESULT_DRAWN = 40_000
+
 /** The piece of a result that is drawn, [limit] characters at most, and whether the result is longer. */
 fun drawnResult(result: String, limit: Int): Pair<String, Boolean> = if (result.length <= limit) result to false else result.substring(0, limit) to true
 

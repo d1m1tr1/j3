@@ -293,4 +293,37 @@ class WorkLogWordsTest {
     assertEquals(RowWords(RowIcon.AGENT, "2 subagents"), group(*ended))
     assertTrue(group(*ended, behind = behindRuns).strong)
   }
+
+  // --- an opened subagent (Task 9) ---------------------------------------------------------------------------------------
+
+  @Test
+  fun `an opened check has its steps, and its answer folded to six lines until all of it is asked for`() {
+    val text = (1..10).joinToString("\n") { "line $it" }
+    val row = agent(check(output = text), child("s1", ToolStatus.FAILED), child("s2"))
+    assertEquals(OpenedAgent(row.children, (1..6).joinToString("\n") { "line $it" }, more = true, cut = false, whole = text), openedAgent(row, all = false))
+    assertEquals(2, openedAgent(row, all = false).children.size)
+    assertEquals(OpenedAgent(row.children, text, more = true, cut = false, whole = text), openedAgent(row, all = true))
+    val short = agent(check(output = "a\nb\nc"))
+    for (all in listOf(false, true)) assertEquals(OpenedAgent(emptyList(), "a\nb\nc", more = false, cut = false, whole = "a\nb\nc"), openedAgent(short, all))
+  }
+
+  @Test
+  fun `an answer too long to draw is drawn up to a length, and says that there is more`() {
+    val long = "x".repeat(50_000)
+    val all = openedAgent(agent(check(output = long)), all = true)
+    assertEquals(listOf(40_000, true, true, 50_000), listOf(all.answer!!.length, all.more, all.cut, all.whole!!.length))
+    // Folded, the link to all of it says that there is more.
+    assertFalse(openedAgent(agent(check(output = long)), all = false).cut)
+  }
+
+  @Test
+  fun `a check with no answer yet, one whose text is the receipt, and a subagent with no kind open to their steps only`() {
+    val asked = openedAgent(agent(check(ToolStatus.RUNNING, output = "The prompt"), child("s1"), running = true), all = true)
+    assertEquals(listOf(null, null, false, false, 1), listOf(asked.answer, asked.whole, asked.more, asked.cut, asked.children.size))
+    for (answered in listOf(true, false, null)) {
+      val started = openedAgent(agent(check(output = receipt, answered = answered), child("s1"), behind = behindRuns), all = true)
+      assertEquals(listOf(null, null, 1), listOf(started.answer, started.whole, started.children.size), "$answered")
+    }
+    assertNull(openedAgent(agent(check(kind = null, output = "ok")), all = true).answer)
+  }
 }
