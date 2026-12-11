@@ -58,9 +58,9 @@ fun startReview(
   return ReviewStarted(made.id, made = true)
 }
 
-/** The text `Send findings` puts into the reviewed thread's box: the reviewer's last answer as a quote, from [reviewTitle] at [turn]. Null when there is no answer yet. */
-fun findingsQuote(reviewTitle: String, turn: Int?, items: List<j3.threads.TranscriptItem>): String? =
-  j3.talk.lastAnswer(items)?.let { j3.talk.quoteFor(reviewTitle, turn, it) }
+/** The text `Send findings` puts into the reviewed thread's box: the reviewer's last answer as a quote, from [reviewTitle] at [turn]. [running] says whether a turn of the review runs. Null when there is no answer yet. */
+fun findingsQuote(reviewTitle: String, turn: Int?, items: List<j3.threads.TranscriptItem>, running: Boolean = true): String? =
+  j3.talk.lastAnswer(items, running)?.let { j3.talk.quoteFor(reviewTitle, turn, it) }
 
 const val REVIEW_NOT_OF_REVIEW: String = "A review thread is not reviewed again."
 const val REVIEW_NOT_THIS_TURN: String = "Review compares a commit with the folder. Pick Uncommitted, Since start or the branch."

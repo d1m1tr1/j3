@@ -34,6 +34,9 @@ fun windowSpaceOf(id: String, all: List<j3.workspaces.Workspace>, projectsOf: ()
   return WindowSpace(id, space.name, all, projectsOf())
 }
 
+/** The key of the message that started a turn, with the number of the turn. */
+private val MESSAGE_KEY = Regex("^t(\\d+)-u$")
+
 /** The agents' own commands for a terminal, by the id of the agent. */
 private val AGENT_CLI = mapOf("claude" to "claude", "codex" to "codex")
 
@@ -125,11 +128,11 @@ internal class DetailsModel(
       agent = detailsAgentName(agentId, AgentDefinitions.byId(agentId)?.name ?: agent?.name ?: shown.agentId), groups = ask.setup, used = usedSkills(items), missing = missing, summary = setupSummary(ask.setup),
       cli = AGENT_CLI[agentId], folder = AGENT_FOLDER[agentId]?.let { j3.setup.setupHome(System.getProperty("j3.home"), home).resolve(it) },
     )
+    // By the number in the key of the message, as the label of a snapshot has it. After a turn was cut away, that
+    // number is not the place of the turn among the turns that are shown.
     val messages = HashMap<Int, String>()
-    var turn = 0
     for (item in items) {
-      if (!j3.ui.chat.startsTurn(item)) continue
-      turn++
+      val turn = MESSAGE_KEY.find(item.key)?.groupValues?.get(1)?.toIntOrNull() ?: continue
       when (item) {
         is TranscriptItem.UserMessage -> messages[turn] = item.text.take(400)
         is TranscriptItem.FromThread -> messages[turn] = item.text.take(400)

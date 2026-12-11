@@ -59,6 +59,7 @@ class ThreadBarTest {
     fun thread(state: j3.threads.ThreadState) = j3.threads.J3Thread("id", "T", "/x", "claude", null, state, null, 0, 0)
     val working = thread(j3.threads.ThreadState.WORKING)
     val ended = TranscriptItem.UserMessage("t1-u", "go", seconds = 3)
+    val asking = TranscriptItem.UserMessage("t2-s1", "and this", steer = true, quotes = listOf(j3.sessions.QuoteRef("q1", "asker", "Fix paste", 1, ask = true)))
     val items = listOf(user(1), steps, skill, question, failed, open, other)
     assertAll(
       { assertEquals(null, j3.ui.threadNow(working, items), "a command that an earlier turn left open") },
@@ -67,7 +68,10 @@ class ThreadBarTest {
       { assertEquals(false, suggestionInput(thread(j3.threads.ThreadState.IDLE), items - open, running = false, requests = 0, uncommitted = null).testsFailed, "the tests of an earlier turn") },
       { assertEquals(null, j3.ui.details.now(working, items, 9_000)?.progress, "the task list of an earlier turn") },
       { assertEquals("first", j3.sessions.answerOfTurn(listOf(user(1), TranscriptItem.AgentMessage("t1-m", "first"), other, TranscriptItem.AgentMessage("t2-m", "second")), 1), "the answer of the turn before") },
-      { assertEquals("first", j3.talk.lastAnswer(listOf(ended, TranscriptItem.AgentMessage("t1-m", "first"), other, TranscriptItem.AgentMessage("t2-m", "second"))), "the answer of a review") },
+      { assertEquals("first", j3.talk.lastAnswer(listOf(ended, TranscriptItem.AgentMessage("t1-m", "first"), other, TranscriptItem.AgentMessage("t2-m", "second")), running = true), "the answer of a review whose turn runs") },
+      { assertEquals("second", j3.talk.lastAnswer(listOf(ended, TranscriptItem.AgentMessage("t1-m", "first"), other, TranscriptItem.AgentMessage("t2-m", "second")), running = false), "the answer of a review") },
+      { assertEquals("second", j3.talk.lastAnswer(listOf(other, TranscriptItem.AgentMessage("t2-m", "second"), user(3), TranscriptItem.AgentMessage("t3-m", "still")), running = true), "the answer of the turn before the one that runs") },
+      { assertEquals(listOf("q1"), j3.sessions.asksOfTurn(listOf(user(1), other, asking), 2).map { it.id }, "a question that went into the turn") },
       { assertEquals(null, j3.talk.answerOffer(j3.talk.Asked("a", "id", sinceTurn = 1), listOf(ended, other, TranscriptItem.AgentMessage("t2-m", "second"), ended.copy(key = "t3-u"), TranscriptItem.AgentMessage("t3-m", "third"))), "the answer of a turn that was not asked for") },
       { assertEquals(j3.changes.TurnSnapshot.None, j3.changes.turnSnapshot(listOf(ended.copy(checkpoint = 4), other), turnRuns = false), "the snapshot of an earlier turn") },
     )

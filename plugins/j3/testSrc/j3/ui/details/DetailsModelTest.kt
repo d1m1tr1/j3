@@ -63,6 +63,10 @@ class DetailsModelTest {
     val taken = j3.ui.panel.SnapshotsSection(listOf(3, 2).map { j3.ui.panel.SnapshotRow(it, "", "", label = "before turn $it", age = "1m") })
     val facts = model(listOf(shown), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(shown, null, null)!!.copy(snapshots = taken), emptyList(), null, null))
     assertEquals(listOf("before “add the test”", "before “Which file?”"), facts.snapshots!!.rows.map { it.what })
+    // Turn 2 was cut away: the snapshot before turn 3 is still of the message of turn 3.
+    val cut = listOf(items[0], items[2])
+    val after = model(listOf(shown), mapOf("a" to cut)).facts(DetailsAsk(threadPanelState(shown, null, null)!!.copy(snapshots = taken), emptyList(), null, null))
+    assertEquals(listOf("before “add the test”", "before the turn"), after.snapshots!!.rows.map { it.what })
   }
 
   @Test

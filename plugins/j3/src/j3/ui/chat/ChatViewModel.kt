@@ -1609,7 +1609,7 @@ class ChatViewModel(
     val thread = store.get(threadId) ?: return false
     val to = thread.reviewOf?.threadId?.takeIf { store.get(it) != null } ?: return false
     val items = store.transcript(threadId)
-    val quote = j3.review.findingsQuote(thread.title, turnOf(items).takeIf { it > 0 }, items) ?: return false
+    val quote = j3.review.findingsQuote(thread.title, turnOf(items).takeIf { it > 0 }, items, running = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) ?: return false
     open(to)
     ComposerRequests.insertWhenShown(to, quote)
     return true
@@ -1939,7 +1939,7 @@ class ChatViewModel(
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
       reviewOfPull = thread?.reviewOfPull,
-      lastAnswer = if (thread?.reviewOfPull == null) null else j3.talk.lastAnswer(items),
+      lastAnswer = if (thread?.reviewOfPull == null) null else j3.talk.lastAnswer(items, running),
       gone = gone,
       settled = thread?.state == ThreadState.SETTLED,
       openRequests = requests.count,

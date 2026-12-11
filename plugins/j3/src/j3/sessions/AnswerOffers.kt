@@ -19,7 +19,7 @@ fun answerOfTurn(items: List<TranscriptItem>, turn: Int): String? = ofTurn(items
  * number a turn has is no longer its place among the turns that are shown. Empty when the message is not there.
  */
 private fun ofTurn(items: List<TranscriptItem>, turn: Int): List<TranscriptItem> {
-  val from = items.indexOfFirst { it.key == "t$turn-u" && it is TranscriptItem.UserMessage }
+  val from = items.indexOfFirst { it.key == "t$turn-u" && j3.ui.chat.startsTurn(it) }
   if (from < 0) return emptyList()
   val next = (from + 1 until items.size).firstOrNull { j3.ui.chat.startsTurn(items[it]) } ?: items.size
   return items.subList(from, next)

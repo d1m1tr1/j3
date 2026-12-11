@@ -43,21 +43,27 @@ fun quoteFor(fromTitle: String, turn: Int?, text: String, maxChars: Int = 20_000
 private const val ANSWER_MAX = 200_000
 
 /**
- * The agent's text of the last turn of [items] that ended: all it said in that turn, in order, with an empty line
+ * The agent's text of the last turn of [given] that ended: all it said in that turn, in order, with an empty line
  * between two messages; nothing a tool printed, no thought. Null when no turn ended yet or the last one that did
  * had no words. A turn that still runs is passed over: its text is not whole. At most 200,000 characters: of a longer
  * answer its start.
+ *
+ * The message of another thread's agent does not say whether its turn ended. The turn ended when a later turn
+ * started, and when no turn runs ([running] is false).
  */
-fun lastAnswer(given: List<TranscriptItem>): String? {
+fun lastAnswer(given: List<TranscriptItem>, running: Boolean = true): String? {
   // A list that is walked to reach an item is copied once.
   val items = if (given is RandomAccess) given else ArrayList(given)
   var start = -1
+  var newest = true
   for (k in items.indices.reversed()) {
     val item = items[k]
-    if (item is TranscriptItem.UserMessage && !item.steer && item.seconds != null) {
+    if (!j3.ui.chat.startsTurn(item)) continue
+    if (if (item is TranscriptItem.UserMessage) item.seconds != null else !newest || !running) {
       start = k
       break
     }
+    newest = false
   }
   return if (start < 0) null else answerAfter(items, start)
 }
