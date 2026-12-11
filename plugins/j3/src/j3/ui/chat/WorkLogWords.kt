@@ -71,7 +71,13 @@ fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
       StepKind.THOUGHT, StepKind.AGENT, StepKind.SKILL, StepKind.OTHER -> line.target
     },
     added = line.added?.takeIf { it > 0 }, removed = line.removed?.takeIf { it > 0 },
-    fact = factOf(beside, line.exitCode?.takeIf { it != 0 }?.let { "exit $it" }, line.time),
+    fact = factOf(
+      beside,
+      // The words of a plan review do not say how it ended.
+      "interrupted".takeIf { line.end == StepEnd.INTERRUPTED && !line.verb.endsWith("interrupted", ignoreCase = true) },
+      line.exitCode?.takeIf { it != 0 }?.let { "exit $it" },
+      line.time,
+    ),
     tone = when {
       line.note == "needs you" -> RowFact.ASK
       line.end == StepEnd.FAILED || line.end == StepEnd.REJECTED -> RowFact.FAILED

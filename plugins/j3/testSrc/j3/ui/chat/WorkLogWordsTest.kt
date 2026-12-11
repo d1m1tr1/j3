@@ -121,6 +121,14 @@ class WorkLogWordsTest {
   }
 
   @Test
+  fun `Codex on c408f0b4ac22 - a plan review that the end of the turn cut off says that it was interrupted`() {
+    val review = tool("p", "Ready to code?", "switch_mode", status = ToolStatus.PENDING, ms = null)
+    assertEquals(RowWords(RowIcon.DOT, "Plan", rest = "Ready to code?", fact = "interrupted"), words(review))
+    // Another step says it in its words, once.
+    assertEquals("Interrupted" to "", words(tool("1", "ls", status = ToolStatus.PENDING, ms = null)).let { it.words to it.fact })
+  }
+
+  @Test
   fun `a command that says nothing for five minutes is marked under its row`() {
     assertEquals("no output for 5m", words(tool("1", "make", status = ToolStatus.RUNNING), running = true, now = 301_000).quiet)
     assertNull(words(tool("1", "make", status = ToolStatus.RUNNING), running = true).quiet)
