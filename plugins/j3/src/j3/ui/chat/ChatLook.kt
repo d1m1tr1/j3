@@ -14,6 +14,12 @@ object ChatLook {
   /** The line height of an agent message, as a multiple of the text size. */
   const val BODY_LINE = 1.7f
 
+  /** The size of what the agent says between two steps, in sp: a note in the work log. */
+  const val NOTE_SP = 13
+
+  /** The line height of a note, as a multiple of the text size. */
+  const val NOTE_LINE = 1.55f
+
   /** The size of code, inline and in a block, in sp. */
   const val CODE_SP = 13
 

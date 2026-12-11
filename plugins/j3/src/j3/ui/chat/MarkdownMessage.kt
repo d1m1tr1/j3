@@ -81,6 +81,9 @@ internal class CardMarkdown(val styling: MarkdownStyling, val renderer: Markdown
 
 internal val LocalCardMarkdown = androidx.compose.runtime.compositionLocalOf<CardMarkdown?> { null }
 
+/** The Markdown of a note: what the agent says between two steps. It is that of a card with lines further apart ([ChatLook.NOTE_LINE]). */
+internal val LocalNoteMarkdown = androidx.compose.runtime.compositionLocalOf<CardMarkdown?> { null }
+
 /** The headings of a card, as [headingLook] says them. */
 @OptIn(ExperimentalJewelApi::class)
 private fun cardHeadings(base: androidx.compose.ui.text.TextStyle): MarkdownStyling.Heading {
@@ -118,10 +121,12 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   // The body of an agent message: the IDE's text style, scaled so the IDE zoom still applies.
   val body = base.copy(fontSize = base.fontSize * (ChatLook.BODY_SP / 13f), lineHeight = base.fontSize * (ChatLook.BODY_SP / 13f) * ChatLook.BODY_LINE)
   val ground = inlineCodeGround(dark)
-  fun styling(inCard: Boolean): MarkdownStyling {
+  // The body of a note: the text style itself at [ChatLook.NOTE_SP], so that the zoom applies here too.
+  val note = base.copy(fontSize = base.fontSize * (ChatLook.NOTE_SP / 13f), lineHeight = base.fontSize * (ChatLook.NOTE_SP / 13f) * ChatLook.NOTE_LINE)
+  fun styling(inCard: Boolean, card: androidx.compose.ui.text.TextStyle = base): MarkdownStyling {
     val quote = quoteColors(dark)
     val bar = Color(0xFF000000L or quote.bar.toLong())
-    val text = if (inCard) base else body
+    val text = if (inCard) card else body
     // Inline code of a message: 13 sp, on the rounded ground that [J3BlockRenderer] draws.
     val inlines = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(text).let { plain ->
       if (inCard) plain else org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(text, inlineCode = plain.inlineCode.copy(fontSize = ChatLook.CODE_SP.sp, background = ground))
@@ -133,7 +138,7 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
       baseTextStyle = text,
       inlinesStyling = inlines,
       // A message has the headings of board `Markdown`: see [headingLook].
-      heading = if (inCard) cardHeadings(base) else headings(base) { level -> headingLook(level, inCard = false, body.fontSize.value)!! },
+      heading = if (inCard) cardHeadings(card) else headings(base) { level -> headingLook(level, inCard = false, body.fontSize.value)!! },
       blockQuote = MarkdownStyling.BlockQuote(
         padding = androidx.compose.foundation.layout.PaddingValues(start = 13.dp), lineWidth = 3.dp,
         lineColor = bar, pathEffect = null,
@@ -155,7 +160,7 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
         }
       },
       // Rows of a list in a message stand 6 apart; a card keeps the platform's spacing.
-      list = if (inCard) MarkdownStyling.List.create(base) else MarkdownStyling.List(
+      list = if (inCard) MarkdownStyling.List.create(card) else MarkdownStyling.List(
         MarkdownStyling.List.Ordered.create(numberStyle = body.copy(lineHeightStyle = FULL_LEADING), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
         MarkdownStyling.List.Unordered.create(bulletStyle = body.copy(fontWeight = FontWeight.Black, lineHeightStyle = FULL_LEADING), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
       ),
@@ -170,7 +175,8 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   val renderer = remember(styling) { renderer(styling, ground, fullRows = true) }
   // The same for a card, but for its headings: see [headingLook].
   val card = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = true).let { CardMarkdown(it, renderer(it)) } }
-  androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card) {
+  val small = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = true, note).let { CardMarkdown(it, renderer(it)) } }
+  androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card, LocalNoteMarkdown provides small) {
     ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer, content = content)
   }
 }
@@ -208,12 +214,12 @@ fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
  * An agent's message. It is parsed off the UI thread; until the first parse is in, the text is shown as it is, so a
  * message is never blank. Top-level code blocks are drawn by j3, everything else by the markdown renderer. Must be
  * inside [ProvideChatMarkdown]. In a [card], which is everywhere but in a message of the agent's own, a heading is
- * one step above the text: see [headingLook].
+ * one step above the text: see [headingLook]. A [note] is drawn as in a card, with lines further apart.
  */
 @OptIn(ExperimentalJewelApi::class)
 @Composable
-fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier, card: Boolean = true) {
-  val inCard = LocalCardMarkdown.current.takeIf { card }
+fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier, card: Boolean = true, note: Boolean = false) {
+  val inCard = if (note) LocalNoteMarkdown.current ?: LocalCardMarkdown.current else LocalCardMarkdown.current.takeIf { card }
   if (inCard != null) {
     ProvideMarkdownStyling(markdownStyling = inCard.styling, markdownProcessor = JewelTheme.markdownProcessor, markdownBlockRenderer = inCard.renderer) {
       MarkdownBody(markdown, modifier)
