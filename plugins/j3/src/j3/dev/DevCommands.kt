@@ -284,6 +284,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev statusbar: ${j3.ui.J3StatusWidgetFactory.describe(project)} widgets=$on")
           }
           "files" -> files(project)
+          "files-calm" -> filesCalm(project)
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)
           "pulls-rows" -> pullsRows(project)
@@ -2654,6 +2655,37 @@ internal class DevCommands : ProjectActivity {
     val changesHovered = withContext(Dispatchers.EDT) { changes?.hoveredForDev() }
     frame(project, "changes-hover", quiet = true)
     LOG.info("j3 dev hover: files=[$filesSent hovered=$filesHovered] changes=[$changesSent hovered=$changesHovered] pictures=dev-frame-files-hover.png dev-frame-changes-hover.png")
+  }
+
+  /**
+   * `files-calm`: how often Files lists its folder while another thread writes words for a minute. A Replay thread on
+   * the dev repository is in front and at rest; a second one works in the workspace folder. Its line comes at the end.
+   */
+  private suspend fun filesCalm(project: Project) = coroutineScope {
+    val sessions = ThreadSessions.getInstance()
+    val front = p7lThread(project, "Files at rest")
+    sessions.get(front.id).send("pwd")
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    delay(3000)
+    val tab = filesTab(project)
+    val other = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, j3.agents.replay.ReplayAgent.SLOW, "Files: another thread writes")
+    rememberDevThread(other.id)
+    val before = withContext(Dispatchers.EDT) { (tab?.listsMade ?: 0) to (tab?.treesBuilt ?: 0) }
+    val began = System.currentTimeMillis()
+    val turn = launch(Dispatchers.Default) { sessions.get(other.id).send("talk-long") }
+    delay(60_000)
+    val after = withContext(Dispatchers.EDT) { (tab?.listsMade ?: 0) to (tab?.treesBuilt ?: 0) }
+    val pieces = sessions.store.transcript(other.id).filterIsInstance<TranscriptItem.AgentMessage>().sumOf { item -> item.text.split("word").size - 1 }
+    val showing = withContext(Dispatchers.EDT) { tab?.isShowing == true }
+    LOG.info("j3 dev files-calm: seconds=${(System.currentTimeMillis() - began) / 1000} pieces=$pieces lists=${after.first - before.first} trees=${after.second - before.second} " +
+             "showing=$showing front=${sessions.store.get(front.id)?.state} other=${sessions.store.get(other.id)?.state} place=${withContext(Dispatchers.EDT) { tab?.describe() }?.substringBefore(" files=")}")
+    sessions.get(other.id).stop()
+    turn.join()
+  }
+
+  /** The content of the Files window; null while it has none. */
+  private suspend fun filesTab(project: Project): j3.ui.right.FilesTab? = withContext(Dispatchers.EDT) {
+    ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
   }
 
   /**

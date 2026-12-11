@@ -292,6 +292,18 @@ internal class FilesTab(
 
   private val listWanted = MutableStateFlow<ListKey?>(null)
 
+  /** How many lists of the folders began, and how often the tree was built anew: what a dev run counts. On the UI thread. */
+  internal var listsMade = 0
+    private set
+  internal var treesBuilt = 0
+    private set
+
+  /** Every building of the tree anew goes through here. */
+  private fun reloadTree() {
+    treesBuilt++
+    model.reload()
+  }
+
   /** The folders that are shown, and the thread in front when the one folder is its. */
   private var roots: List<FilesRoot> = emptyList()
   private var thread: ThreadPanelState? = null
@@ -476,6 +488,7 @@ internal class FilesTab(
     scope.launch {
       listWanted.collectLatest { key ->
         if (key == null) return@collectLatest
+        listsMade++
         // Interruptible: a place that the window leaves stops the git command that lists for it.
         val read = runInterruptible(Dispatchers.IO) { key.roots.associate { it.key to list(it, key) } }
         // Asked for by a place that the window has left since.
@@ -635,7 +648,7 @@ internal class FilesTab(
         filterRow.isVisible = false
         treeRoot.userObject = null
         treeRoot.removeAllChildren()
-        model.reload()
+        reloadTree()
       }
       finally {
         filling = false
@@ -766,7 +779,7 @@ internal class FilesTab(
           if ((root.key to "") in open) toOpen += top
         }
       }
-      model.reload()
+      reloadTree()
       for (node in toOpen) tree.expandPath(TreePath(node.path))
       toSelect?.let { tree.selectionPath = TreePath(it.path) }
       if (first) tree.scrollRowToVisible(0)
