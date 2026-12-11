@@ -217,14 +217,3 @@ fun keymapNameShown(platformName: String): String =
 internal class J3DefaultKeymap : com.intellij.openapi.keymap.impl.DefaultKeymap() {
   override fun getKeymapPresentableName(keymap: com.intellij.openapi.keymap.impl.KeymapImpl): String = keymapNameShown(super.getKeymapPresentableName(keymap))
 }
-
-/**
- * j3 collects no usage statistics, and says so to the platform as the app starts. The Python plugin asks whether
- * it may collect each time a project's first check of files is over; without this answer it reads the user's
- * consents from the disk on the UI thread, which the platform reports as an error.
- */
-internal class NoStatisticsAtStart : com.intellij.ide.ApplicationInitializedListener {
-  override suspend fun execute() {
-    System.setProperty("idea.disable.collect.statistics", "true")
-  }
-}
