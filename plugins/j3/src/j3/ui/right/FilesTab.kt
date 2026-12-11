@@ -201,17 +201,15 @@ private const val PLACE_LOOKS = 3
 
 private val LOG = com.intellij.openapi.diagnostic.logger<FilesTab>()
 
-/** What is shown of a folder: its [list], and when it was read. */
-private data class Listed(val list: FolderList, val readAt: Long)
 
 /** The first row of a folder of the tree. */
-private data class TopRow(val row: RootRow, val root: FilesRoot) : TreeRow {
-  override val key: RowKey get() = RowKey(root.key, RowKey.TOP, true)
+private data class TopRow(val row: RootRow, val place: String) : TreeRow {
+  override val key: RowKey get() = RowKey(place, RowKey.TOP, true)
 }
 
-/** A row below it: a file or a folder of [root]. */
-private data class Entry(val root: FilesRoot, val node: FileNode) : TreeRow {
-  override val key: RowKey get() = RowKey(root.key, node.path, node.folder)
+/** A row below it: a file or a folder of the folder at [place]. It names no thread: another one can come to the front in that folder. */
+private data class Entry(val place: String, val node: FileNode) : TreeRow {
+  override val key: RowKey get() = RowKey(place, node.path, node.folder)
 }
 
 /** The dot of a project, in its colour, before its name. */
@@ -295,8 +293,10 @@ internal class FilesTab(
   /** The folders that are listed now: those that are shown, while the window is on screen. */
   private var followers: List<Follower> = emptyList()
 
-  /** The files that the thread in front touched, with the folder they were read for. */
-  private var touched: Pair<FilesRoot, Set<String>>? = null
+  /** The files that the threads that were in front last touched, each with the folder they were read for. */
+  private val touched = object : LinkedHashMap<FilesRoot, Set<String>>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FilesRoot, Set<String>>?): Boolean = size > 8
+  }
 
   /** Wakes the reader of [touched]: something of the thread in front can have changed. */
   private val touchedWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
@@ -317,10 +317,19 @@ internal class FilesTab(
   private var roots: List<FilesRoot> = emptyList()
   private var thread: ThreadPanelState? = null
 
-  /** What was read of each folder, by the key of its root. */
-  private var listed: Map<String, Listed>? = null
+  /** What was read of each folder that is shown, by its place; null before the first of them was. */
+  private var listed: Map<String, FolderList>? = null
 
-  /** The folders whose last list failed, by the keys of their roots. */
+  /** The lists of the last folders, and where the user was in their trees. */
+  private val kept = KeptFolders()
+
+  /** Which file is picked without a press in the tree: the one that was opened last, once. */
+  private val reveals = Reveal()
+
+  /** The folder is new on screen and its last opened file was not looked for yet. */
+  private var newPlace = false
+
+  /** The folders whose last list failed, by their places. */
   private var failed: Set<String> = emptySet()
 
   /** What was just said in the line under the tree: it goes with the next act, or after [SAID_MS]. */
@@ -371,7 +380,7 @@ internal class FilesTab(
     // A place of several repositories reads each by itself: Changed is read once each of them was.
     val changesRead = only == null || thread?.sinceStart != null || thread?.repoChanges?.all { it.changes != null || it.notRead } == true
     // A folder with no rows whose list failed says why; one that has rows keeps them.
-    val notRead = only != null && only.key in failed && listed?.containsKey(only.key) != true
+    val notRead = only != null && only.place in failed && listed?.containsKey(only.place) != true
     val listedEnded = listed != null
     val changed = show == FilesShow.CHANGED && listedEnded && only != null && shows.contains(FilesShow.CHANGED)
     val ended = listedEnded && (!changed || changesRead)
@@ -451,27 +460,29 @@ internal class FilesTab(
     filter.registerKeyboardAction({ hideFilter() }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED)
     tree.addTreeSelectionListener {
       if (filling) return@addTreeSelectionListener
-      val entry = selectedEntry() ?: return@addTreeSelectionListener
-      if (!entry.node.folder) choices.pickFile(entry.root.key, entry.node.path)
+      val entry = selectedEntry() ?: return@addTreeSelectionListener reveals.ended()
+      val root = rootOf(entry.place) ?: return@addTreeSelectionListener
+      // Another row is picked now: a file that is waited for is not.
+      if (entry.node.folder) reveals.ended() else choices.pickFile(root.key, entry.node.path)
     }
     // On the release, along the whole row (a folder's handle aside): a click that moved a pixel still opens, and the
     // row is found again by its folder and path when the tree was built anew between press and release.
-    val rowClick = j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point -> rowKeyAt(point) }) { (rootKey, path), clicks ->
+    val rowClick = j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point -> rowKeyAt(point) }) { (at, path), clicks ->
       // A project's own row: it opens and closes.
       if (path == null) {
-        topNode(rootKey)?.let { node ->
-          val at = TreePath(node.path)
-          tree.selectionPath = at
-          if (clicks == 1) { if (tree.isExpanded(at)) tree.collapsePath(at) else tree.expandPath(at) }
+        topNode(at)?.let { node ->
+          val top = TreePath(node.path)
+          tree.selectionPath = top
+          if (clicks == 1) { if (tree.isExpanded(top)) tree.collapsePath(top) else tree.expandPath(top) }
         }
         return@ReleaseClick
       }
-      val entry = entryOf(rootKey, path) ?: return@ReleaseClick
+      val entry = entryOf(at, path) ?: return@ReleaseClick
       selectEntry(entry)
       if (entry.node.folder) {
         if (clicks == 1) toggleFolder(entry)
       }
-      else if (clicks == 1) open(entry.node.path, preview = true, entry.root) else if (clicks == 2) open(entry.node.path, preview = false, entry.root)
+      else if (clicks == 1) open(entry.node.path, preview = true, rootOf(entry.place)) else if (clicks == 2) open(entry.node.path, preview = false, rootOf(entry.place))
     }
     tree.addMouseListener(rowClick)
     tree.addMouseMotionListener(rowClick)
@@ -479,7 +490,7 @@ internal class FilesTab(
     tree.toggleClickCount = 0
     // The row under the pointer is lit along its whole width: it is one target.
     com.intellij.ui.hover.TreeHoverListener.DEFAULT.addTo(tree)
-    tree.registerKeyboardAction({ selectedEntry()?.takeIf { !it.node.folder }?.let { open(it.node.path, preview = false, it.root) } }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
+    tree.registerKeyboardAction({ selectedEntry()?.takeIf { !it.node.folder }?.let { open(it.node.path, preview = false, rootOf(it.place)) } }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
     tree.addMouseListener(object : PopupHandler() {
       override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
         val path = tree.getClosestPathForLocation(x, y) ?: return
@@ -508,7 +519,7 @@ internal class FilesTab(
     scope.launch {
       while (true) {
         kotlinx.coroutines.delay(SLOW_LOOK_MS)
-        for (follower in followers) if (works(follower.root.folder)) follower.ask(j3.changes.AskWhy.SLOW_LOOK)
+        for (follower in followers) if (works(follower.place)) follower.ask(j3.changes.AskWhy.SLOW_LOOK)
       }
     }
     // What was done in another app while j3 was behind it.
@@ -525,12 +536,12 @@ internal class FilesTab(
    * place. An ask is counted before the list that answers it begins, so one that comes while git runs gives one more
    * list. The job ends when the panel leaves the folder or is hidden: that stops git, and nothing of it is drawn.
    */
-  private inner class Follower(val root: FilesRoot, var repos: List<j3.repos.Repo>) {
+  private inner class Follower(val place: String, private val folder: String, var repos: List<j3.repos.Repo>) {
     private val turns = ListTurns()
     private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     /** How often the folder was asked for when that was last looked at. */
-    private var asks = j3.changes.FolderAsks.getInstance().of(root.folder)
+    private var asks = j3.changes.FolderAsks.getInstance().of(folder)
     private val job = scope.launch { follow() }
 
     init {
@@ -546,7 +557,7 @@ internal class FilesTab(
 
     /** Looks whether somebody said that files of the folder can have changed. */
     fun lookAtAsks() {
-      val now = j3.changes.FolderAsks.getInstance().of(root.folder)
+      val now = j3.changes.FolderAsks.getInstance().of(folder)
       if (now == asks) return
       asks = now
       ask(j3.changes.AskWhy.CALL_ENDED)
@@ -574,7 +585,7 @@ internal class FilesTab(
       val limit = (FILES_LIMIT / roots.size.coerceAtLeast(1)).coerceAtLeast(2_000)
       try {
         // Interruptible: a folder that the window leaves stops the git command that lists it.
-        take(root, runInterruptible(Dispatchers.IO) { readFolderList(root.folder, repos, limit) })
+        take(place, runInterruptible(Dispatchers.IO) { readFolderList(folder, repos, limit) })
       }
       catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -582,7 +593,7 @@ internal class FilesTab(
       catch (e: Exception) {
         // Whatever went wrong: the folder is still followed, and the line says that it was not read.
         LOG.warn("j3: a folder was not listed", e)
-        take(root, FolderRead.Failed(e.javaClass.simpleName))
+        take(place, FolderRead.Failed(e.javaClass.simpleName))
       }
       finally {
         turns.ended(clock())
@@ -596,10 +607,11 @@ internal class FilesTab(
   private fun follow(repos: List<j3.repos.Repo>) {
     val wanted = if (onScreen.value) roots else emptyList()
     val before = followers
-    val stay = before.filter { it.root in wanted }
+    val places = wanted.mapTo(HashSet()) { it.place }
+    val stay = before.filter { it.place in places }
     for (gone in before - stay.toSet()) gone.stop()
     followers = wanted.map { root ->
-      val follower = stay.firstOrNull { it.root == root } ?: return@map Follower(root, repos)
+      val follower = stay.firstOrNull { it.place == root.place } ?: return@map Follower(root.place, root.folder, repos)
       val others = reposBelow(root.folder, follower.repos) != reposBelow(root.folder, repos)
       follower.repos = repos
       if (others) follower.ask(j3.changes.AskWhy.REPOSITORIES)
@@ -613,21 +625,24 @@ internal class FilesTab(
     for (follower in followers) follower.ask(j3.changes.AskWhy.RELOAD, atOnce = true)
   }
 
-  /** Takes what was read of [root]: a list that failed leaves the rows that are there, and the line under the tree says so. */
-  private fun take(root: FilesRoot, read: FolderRead) {
+  /** Takes what was read of the folder at [place]: a list that failed leaves the rows that are there, and the line under the tree says so. */
+  private fun take(place: String, read: FolderRead) {
     // The window has left the folder since.
-    if (root !in roots) return
-    val before = listed?.get(root.key)
-    failed = if (read is FolderRead.Failed) failed + root.key else failed - root.key
-    if (read is FolderRead.Listed) listed = listed.orEmpty() + (root.key to Listed(read.list, System.currentTimeMillis()))
+    if (roots.none { it.place == place }) return
+    val before = listed?.get(place)
+    failed = if (read is FolderRead.Failed) failed + place else failed - place
+    if (read is FolderRead.Listed) {
+      listed = listed.orEmpty() + (place to read.list)
+      kept.keep(place, read.list, roots.mapTo(HashSet()) { it.place }, readAt = System.currentTimeMillis())
+    }
     else if (listed == null) listed = emptyMap()
     // The same list as before is the tree that is there.
-    if (changesRows(before?.list, read)) showRows()
+    if (changesRows(before, read)) showRows()
     showReadState()
     showLine()
   }
 
-  private fun touchedIn(root: FilesRoot): Set<String> = touched?.takeIf { it.first == root }?.second.orEmpty()
+  private fun touchedIn(root: FilesRoot): Set<String> = touched[root].orEmpty()
 
   /**
    * Keeps [touched] with the conversation of the thread in front: read again when that is another one than the one
@@ -644,7 +659,7 @@ internal class FilesTab(
       readOf = root to conversation
       val found = withContext(Dispatchers.IO) { touchedOf(id, root.folder) }
       if (found != touchedIn(root)) {
-        touched = root to found
+        touched[root] = found
         if (listed != null) showRows()
       }
       kotlinx.coroutines.delay(TOUCHED_EVERY_MS)
@@ -678,6 +693,9 @@ internal class FilesTab(
         val key = showKey()
         if (key != null && found.second.relative !in shownOf(found.first)) choices.show(key, FilesShow.ALL)
         choices.pickFile(found.first.key, found.second.relative)
+        // Asked for by the user, so also a file that was the last one before.
+        reveals.opened(found.first.key, found.second.relative)
+        reveal()
       }
     }
   }
@@ -729,7 +747,7 @@ internal class FilesTab(
         else -> null
       }
     }
-    return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.list.paths.size }} links=${listed?.values?.flatMap { it.list.links.keys }} " +
+    return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.paths.size }} links=${listed?.values?.flatMap { it.links.keys }} " +
            "rows=${tree.rowCount} shown=$drawn selected=${root?.let { choices.fileOf(it.key) }} filter=${filterRow.isVisible} legend=${legend.isVisible} status='${status.text}'"
   }
 
@@ -741,9 +759,9 @@ internal class FilesTab(
 
   /** The line under the tree ([filesLine]): what was said, else what the lists of the folders say of themselves. */
   private fun showLine() {
-    val failedRoot = roots.firstOrNull { it.key in failed && (roots.size > 1 || listed?.containsKey(it.key) == true) }
-    val cut = roots.firstNotNullOfOrNull { root -> listed?.get(root.key)?.list?.cutAt?.let { root to it } }
-    val text = filesLine(said, failedRoot?.let { failedLine(listed?.get(it.key)?.readAt) }, cut?.second, cut?.first?.name?.takeIf { roots.size > 1 })
+    val failedRoot = roots.firstOrNull { it.place in failed && (roots.size > 1 || listed?.containsKey(it.place) == true) }
+    val cut = roots.firstNotNullOfOrNull { root -> listed?.get(root.place)?.cutAt?.let { root to it } }
+    val text = filesLine(said, failedRoot?.let { failedLine(kept.readAt(it.place)) }, cut?.second, cut?.first?.name?.takeIf { roots.size > 1 })
     if (status.text != text) status.text = text
     status.isVisible = text.isNotEmpty()
   }
@@ -764,13 +782,24 @@ internal class FilesTab(
     // The thread the windows are about keeps the tree while a file or a diff of it is in front.
     val about = state?.let { FilesRoot(it.threadId, it.threadId, it.projectPath, it.project.ifEmpty { it.folder.trimEnd('/').substringAfterLast('/') }, it.folder) }
     val wanted = filesRoots(place.value, known.value, about)
-    if (wanted != roots) {
-      // Nothing of the place that was shown stays: its files, its filter, the entries of its switch and its legend go.
+    if (wanted.map { it.place } == roots.map { it.place }) {
+      // The same folders: the tree is theirs and stays, whatever thread is in front. Its colours, counts and switch follow below.
       roots = wanted
+    }
+    else {
+      // Nothing of the place that was shown stays: its files, its filter, the entries of its switch and its legend go.
+      keepWhere()
+      // Each folder is followed anew, also one that was among several: it is listed because it is shown, with its own share of the cap.
+      for (follower in followers) follower.stop()
+      followers = emptyList()
+      roots = wanted
+      newPlace = true
       readingSince = System.currentTimeMillis()
-      listed = null
+      // A folder that was shown a while ago is there at once, and a new list is made behind it.
+      listed = wanted.mapNotNull { root -> kept.list(root.place)?.let { root.place to it } }.toMap().takeIf { it.isNotEmpty() }
       failed = emptySet()
       rows = null
+      builtAs = null
       built = null
       shows = emptyList()
       tabs.show(emptyList(), -1)
@@ -811,8 +840,8 @@ internal class FilesTab(
 
   /** The paths of [root] that the switch lists now. */
   private fun shownOf(root: FilesRoot): List<String> {
-    val read = listed?.get(root.key) ?: return emptyList()
-    return shownPaths(showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL, read.list.paths, changes(root), touchedIn(root))
+    val read = listed?.get(root.place) ?: return emptyList()
+    return shownPaths(showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL, read.paths, changes(root), touchedIn(root))
   }
 
   /** Puts the switch and the files on screen, as a tree or as what the filter finds. The tree is left alone when its rows are the same. */
@@ -823,7 +852,7 @@ internal class FilesTab(
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
-      read[root.key]?.let { TreeKey(it.list.paths, it.list.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.list.notes, it.list.repos, it.list.links) }
+      read[root.place]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.notes, it.repos, it.links) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
     // The tree is the same; whether the changes are read may not be: the count and the state follow it.
@@ -834,10 +863,10 @@ internal class FilesTab(
     }
     builtKnown = changesKnown
     built = keys
-    val one = root?.let { read[it.key] }
+    val one = root?.let { read[it.place] }
     // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
-    val repository = root?.threadId != null && one?.list?.inRepository == true
-    val words = (if (one != null) showTabs(if (repository) changedCount(one.list.paths, changes(root!!)) else null, touchedIn(root!!).let { mine -> one.list.paths.any { it in mine } }) else showTabs(null, false))
+    val repository = root?.threadId != null && one?.inRepository == true
+    val words = (if (one != null) showTabs(if (repository) changedCount(one.paths, changes(root!!)) else null, touchedIn(root!!).let { mine -> one.paths.any { it in mine } }) else showTabs(null, false))
       // Until the changes are read, Changed counts «…», never 0.
       .map { (show, word) -> show to if (show == FilesShow.CHANGED && !changesKnown) word.copy(countText = countShown(word.count, readEnded = false)) else word }
     // A choice that has no entry any more is All again.
@@ -849,7 +878,7 @@ internal class FilesTab(
     pillRow.repaint()
     legend.isVisible = repository
     val wanted = roots.map { root ->
-      val of = read[root.key]?.list
+      val of = read[root.place]
       val changes = changes(root)
       val paths = if (of == null) emptyList() else shownPaths(shownAs, of.paths, changes, touchedIn(root))
       root to when {
@@ -861,12 +890,15 @@ internal class FilesTab(
       }
     }
     if (wanted == rows) {
+      builtAs = shownAs to query
       reveal()
       return
     }
     val before = rows
-    rows = wanted
     val shape = shownAs to query
+    // Another entry of the switch, or the filter: where the user was in the list that goes is kept.
+    if (before != null && shape != builtAs) keepWhere()
+    rows = wanted
     filling = true
     try {
       if (before == null || shape != builtAs || !putSteps(before, wanted, shownAs)) buildAnew(wanted, shownAs, query, first = before == null, other = shape != builtAs)
@@ -875,6 +907,16 @@ internal class FilesTab(
     finally {
       filling = false
     }
+    reveal()
+  }
+
+  /** What the place in the whole tree is kept under: the folder, or all of several. */
+  private fun wholePlace(): String = roots.joinToString("\n") { it.place }
+
+  /** Keeps where the user is in the tree on screen. What a filter found is no place to come back to. */
+  private fun keepWhere() {
+    val (show, query) = builtAs ?: return
+    if (rows != null && query.isEmpty() && roots.isNotEmpty()) kept.keepWhere(wholePlace(), show, hand.place())
   }
 
   /** Puts what differs between [before] and [wanted] into the tree that is there. False when it is too much, or the order is another: then nothing was done. */
@@ -886,19 +928,25 @@ internal class FilesTab(
       val top = if (wanted.size == 1) treeRoot else treeRoot.getChildAt(index) as DefaultMutableTreeNode
       // A short list is all open: so are the folders that come into it.
       val come = if (show == FilesShow.ALL) emptySet() else steps.steps.filterIsInstance<TreeStep.Put>().flatMapTo(HashSet()) { folderKeys(it.nodes, root) }
-      hand.apply(top, steps.steps, { Entry(root, it) }) { open -> openAfter(open, nodes, root.key) + come + topsOpen(open) }
+      // The thread in front can call the folder by another name.
+      val row = TopRow(rootRow(root.name, root.folder, System.getProperty("user.home")), root.place)
+      if (top.userObject != row) {
+        top.userObject = row
+        model.nodeChanged(top)
+      }
+      hand.apply(top, steps.steps, { Entry(root.place, it) }) { open -> openAfter(open, nodes, root.place) + come + topsOpen(open) }
     }
     return true
   }
 
   /** The rows of the folders themselves that are open: the one folder always, a project among several when it was opened. */
   private fun topsOpen(open: Set<RowKey>): Set<RowKey> =
-    if (roots.size == 1) setOf(RowKey(roots[0].key, RowKey.TOP, true)) else open.filterTo(HashSet()) { it.path == RowKey.TOP }
+    if (roots.size == 1) setOf(RowKey(roots[0].place, RowKey.TOP, true)) else open.filterTo(HashSet()) { it.path == RowKey.TOP }
 
   private fun folderKeys(nodes: List<FileNode>, root: FilesRoot): Set<RowKey> {
     val found = HashSet<RowKey>()
     fun look(nodes: List<FileNode>) {
-      for (node in nodes) if (node.folder) { found += RowKey(root.key, node.path, true); look(node.children) }
+      for (node in nodes) if (node.folder) { found += RowKey(root.place, node.path, true); look(node.children) }
     }
     look(nodes)
     return found
@@ -910,26 +958,31 @@ internal class FilesTab(
    */
   private fun buildAnew(wanted: List<Pair<FilesRoot, List<FileNode>>>, show: FilesShow, query: String, first: Boolean, other: Boolean) {
     val home = System.getProperty("user.home")
-    val place = hand.place()
+    val now = hand.place()
+    // A list that the user comes back to is as it was left: of a folder, and of an entry of the switch. A short list is all open.
+    val left = if ((first || other) && query.isEmpty()) kept.where(wholePlace(), show) else null
+    val place = left ?: if (other) now.copy(top = null) else now
+    // What was picked in the list that goes, in what the filter found for one, stays picked and in sight.
+    val picked = now.picked?.takeIf { other && !it.folder }
     val open = HashSet(topsOpen(place.open))
-    for ((root, nodes) in wanted) open += if (show != FilesShow.ALL || query.isNotEmpty()) folderKeys(nodes, root) else openAfter(place.open, nodes, root.key)
-    val selected = root?.let { only -> choices.fileOf(only.key)?.let { RowKey(only.key, it, false) } }
-    // The folders on the way to the last opened file are open in a list that is new on screen, so the file is in sight.
-    if ((first || other) && selected != null) open += withFoldersAbove(setOf(selected.path)).map { RowKey(selected.root, it, true) }
+    for ((root, nodes) in wanted) open += if (show != FilesShow.ALL || query.isNotEmpty()) folderKeys(nodes, root) else openAfter(place.open, nodes, root.place)
+    if (picked != null) open += withFoldersAbove(setOf(picked.path.substringBeforeLast('/', ""))).map { RowKey(picked.root, it, true) }
     treesBuilt++
-    hand.rebuild(place.copy(picked = place.picked ?: selected), open) {
+    hand.rebuild(place.copy(picked = picked ?: place.picked), open) {
       treeRoot.removeAllChildren()
       treeRoot.userObject = null
       for ((root, nodes) in wanted) {
         val top = if (wanted.size == 1) treeRoot else DefaultMutableTreeNode().also { treeRoot.add(it) }
-        top.userObject = TopRow(rootRow(root.name, root.folder, home), root)
-        for (node in nodes) top.add(hand.nodeOf(node) { Entry(root, it) })
+        top.userObject = TopRow(rootRow(root.name, root.folder, home), root.place)
+        for (node in nodes) top.add(hand.nodeOf(node) { Entry(root.place, it) })
       }
     }
-    if (first) tree.scrollRowToVisible(0)
+    if (first && left == null) tree.scrollRowToVisible(0)
+    if (picked != null && picked != left?.picked) tree.selectionPath?.let { tree.scrollPathToVisible(it) }
+    // The user comes back to the tree as it was left, with what was picked in it.
+    if (first && left != null) newPlace = false
   }
 
-  /** Opens the folders on the way to the selected file and selects it, when the tree has it and does not show it selected yet. */
   /**
    * For a dev run: a press 80 px right of the label of [path]'s row and a release 2 px from it, as a trackpad gives.
    * Says the press point. Whether a row is lit is [hoverForDev]'s.
@@ -965,7 +1018,7 @@ internal class FilesTab(
   internal fun hoveredForDev(): Int = com.intellij.ui.hover.TreeHoverListener.getHoveredRow(tree)
 
   /**
-   * The row of the file tree under [point], along the whole row's width, as its folder's key and its path (null for
+   * The row of the file tree under [point], along the whole row's width, as its folder's place and its path (null for
    * a project's own row); null beside the rows and on a folder's handle.
    */
   private fun rowKeyAt(point: java.awt.Point): Pair<String, String?>? {
@@ -974,18 +1027,21 @@ internal class FilesTab(
     if (point.y < bounds.y || point.y >= bounds.y + bounds.height) return null
     val handle = com.intellij.util.ui.JBUI.scale(TREE_HANDLE)
     return when (val shown = (tree.getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
-      is Entry -> (shown.root.key to shown.node.path).takeIf { j3.ui.rowTakesClick(shown.node.folder, point.x, bounds.x, handle) }
-      is TopRow -> (shown.root.key to null).takeIf { j3.ui.rowTakesClick(true, point.x, bounds.x, handle) }
+      is Entry -> (shown.place to shown.node.path).takeIf { j3.ui.rowTakesClick(shown.node.folder, point.x, bounds.x, handle) }
+      is TopRow -> (shown.place to null).takeIf { j3.ui.rowTakesClick(true, point.x, bounds.x, handle) }
       else -> null
     }
   }
 
-  private fun topNode(rootKey: String): DefaultMutableTreeNode? = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
-    .firstOrNull { (it.userObject as? TopRow)?.root?.key == rootKey }
+  private fun topNode(place: String): DefaultMutableTreeNode? = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
+    .firstOrNull { (it.userObject as? TopRow)?.place == place }
 
-  /** The entry of the tree as it is now with the folder [rootKey] and [path]. */
-  private fun entryOf(rootKey: String, path: String): Entry? = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
-    .mapNotNull { it.userObject as? Entry }.firstOrNull { it.root.key == rootKey && it.node.path == path }
+  /** The folder at [place] as it is shown now, with the thread that is in front; null when the window has left it. */
+  private fun rootOf(place: String): FilesRoot? = roots.firstOrNull { it.place == place }
+
+  /** The entry of the tree as it is now with the folder at [place] and [path]. */
+  private fun entryOf(place: String, path: String): Entry? = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
+    .mapNotNull { it.userObject as? Entry }.firstOrNull { it.place == place && it.node.path == path }
 
   private fun nodeOf(entry: Entry): DefaultMutableTreeNode? = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>().firstOrNull { it.userObject === entry }
 
@@ -999,16 +1055,20 @@ internal class FilesTab(
     if (tree.isExpanded(path)) tree.collapsePath(path) else tree.expandPath(path)
   }
 
+  /** Picks the file that was opened last and brings it in sight, once ([Reveal]): with the next pass the tree is the user's. */
   private fun reveal() {
     val only = root ?: return
-    val selected = choices.fileOf(only.key) ?: return
-    if (selectedEntry()?.node?.path == selected) return
-    val node = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
-      .firstOrNull { (it.userObject as? Entry)?.node?.let { file -> !file.folder && file.path == selected } == true } ?: return
+    val first = newPlace
+    newPlace = false
+    val wanted = reveals.wanted(only.key, choices.fileOf(only.key), first) ?: return
+    val node = hand.find(RowKey(only.place, wanted, false)) ?: return
+    reveals.done(wanted)
+    val path = TreePath(node.path)
+    if (tree.selectionPath == path) return
     filling = true
     try {
-      tree.selectionPath = TreePath(node.path)
-      tree.scrollPathToVisible(TreePath(node.path))
+      tree.selectionPath = path
+      tree.scrollPathToVisible(path)
     }
     finally {
       filling = false
@@ -1017,17 +1077,22 @@ internal class FilesTab(
 
   /** The menu of a row: of a file, or of a folder. */
   private fun rowMenu(shown: Any?): javax.swing.JPopupMenu? {
+    val root = when (shown) {
+      is Entry -> rootOf(shown.place)
+      is TopRow -> rootOf(shown.place)
+      else -> null
+    } ?: return null
     val entries: List<Pair<String, () -> Unit>> = when {
       shown is Entry && !shown.node.folder -> fileMenu(shown.node.path.substringAfterLast('/')).map { name ->
         name to when (name) {
-          MENU_OPEN -> { -> open(shown.node.path, preview = false, shown.root) }
-          MENU_EDIT -> { -> edit(shown.node.path, shown.root) }
-          MENU_ADD -> { -> addToMessage(shown.node.path, shown.root) }
-          else -> { -> copyPath(shown.node.path, shown.root) }
+          MENU_OPEN -> { -> open(shown.node.path, preview = false, root) }
+          MENU_EDIT -> { -> edit(shown.node.path, root) }
+          MENU_ADD -> { -> addToMessage(shown.node.path, root) }
+          else -> { -> copyPath(shown.node.path, root) }
         }
       }
-      shown is Entry -> listOfNotNull("Copy Path" to { copyPath(shown.node.path, shown.root) }, ("New File…" to { askNewFile(shown.node.path, shown.root) }).takeIf { shown.node.status != FileStatus.IGNORED })
-      shown is TopRow -> listOf("Copy Path" to { copyPath("", shown.root) }, "New File…" to { askNewFile("", shown.root) })
+      shown is Entry -> listOfNotNull("Copy Path" to { copyPath(shown.node.path, root) }, ("New File…" to { askNewFile(shown.node.path, root) }).takeIf { shown.node.status != FileStatus.IGNORED })
+      shown is TopRow -> listOf("Copy Path" to { copyPath("", root) }, "New File…" to { askNewFile("", root) })
       else -> return null
     }
     return javax.swing.JPopupMenu().apply { for ((name, run) in entries) add(javax.swing.JMenuItem(name).apply { addActionListener { run() } }) }
@@ -1101,12 +1166,12 @@ internal class FilesTab(
   fun newFileBase(): String = selectedEntry()?.node?.takeIf { it.status != FileStatus.IGNORED }?.let { if (it.folder) it.path else it.path.substringBeforeLast('/', "") }.orEmpty()
 
   /** Asks for the name of a new file in the folder [base] of [at], and makes it. With several folders shown, the folder of the selected row. */
-  fun askNewFile(base: String = newFileBase(), at: FilesRoot? = selectedEntry()?.root ?: (tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject.let { (it as? TopRow)?.root } ?: root) {
+  fun askNewFile(base: String = newFileBase(), at: FilesRoot? = ((tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject as? TreeRow)?.let { rootOf(it.key.root) } ?: root) {
     if (at == null) {
       say("Select a project to make a file in it.")
       return
     }
-    val existing = listed?.get(at.key)?.list?.paths?.toSet().orEmpty()
+    val existing = listed?.get(at.place)?.paths?.toSet().orEmpty()
     val asked = Messages.showInputDialog(
       project, if (base.isEmpty()) "Name of the new file in ${at.name}:" else "Name of the new file in $base:", "New File", null, "",
       object : InputValidatorEx {
@@ -1121,7 +1186,7 @@ internal class FilesTab(
   /** Makes the empty file that [typed] names below [base], never over a file that is there, and opens it for editing. What happened is said under the tree. */
   internal fun newFile(base: String, typed: String, at: FilesRoot? = root) {
     val now = at ?: return
-    val target = newFileTarget(base, typed, listed?.get(now.key)?.list?.paths?.toSet().orEmpty())
+    val target = newFileTarget(base, typed, listed?.get(now.place)?.paths?.toSet().orEmpty())
     if (target !is NewFileTarget.Ok) {
       say((target as NewFileTarget.Refused).reason)
       return
@@ -1137,6 +1202,7 @@ internal class FilesTab(
         return@launch
       }
       choices.pickFile(now.key, target.relative)
+      reveals.opened(now.key, target.relative)
       edit(target.relative, now)
     }
   }

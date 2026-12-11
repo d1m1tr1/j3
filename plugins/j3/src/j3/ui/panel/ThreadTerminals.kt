@@ -22,7 +22,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /** A terminal that runs: its widget, and what ends it with its shell. */
-internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable) {
+internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable, /** The folder that its shell was started in. */ val folder: String) {
   /** Set when the shell of the terminal is asked for: at its start, or when it was first on screen. */
   @Volatile var shownOnce = false
 
@@ -122,10 +122,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** Every owner with a terminal, in the order each first opened one. */
   fun owners(): List<String> = book.threads().toList()
 
-  /** The folders of the owners that have a terminal, while the Terminal window is on screen; none while it is not. On the UI thread. */
+  /** The folders that the open terminals were started in, while the Terminal window is on screen; none while it is not. A thread can work in another folder by now. On the UI thread. */
   fun foldersOnScreen(): Set<String> =
     if (com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.isVisible != true) emptySet()
-    else book.threads().mapNotNullTo(HashSet()) { ownerFolder(it) }
+    else book.threads().flatMapTo(HashSet()) { owner -> book.of(owner).map { it.widget.folder } }
 
   /** Whose terminal [id] is. */
   fun ownerOf(id: Int): String? = book.ownerOf(id)
@@ -369,7 +369,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
       val run = startWith
       val widget = LocalTerminalDirectRunner.createTerminalRunner(project)
         .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (run != null) options.shellCommand(run.argv).envVariables(run.env) }, SHELL_START_WAITS_FOR_TAB)
-      val running = RunningTerminal(widget, disposable)
+      val running = RunningTerminal(widget, disposable, workDir)
       // Its shell is asked for already: a terminal that is ended before the shell is there waits for it ([end]).
       if (!SHELL_START_WAITS_FOR_TAB) running.shownOnce = true
       // Also for a shell that comes when the terminal is gone: after the wait of [end], or with the project.
