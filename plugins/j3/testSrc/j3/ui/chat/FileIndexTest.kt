@@ -157,4 +157,17 @@ class FileIndexTest {
     Files.writeString(plain.resolve("libs/proto/.git"), "gitdir: ../../.git/modules/proto\n")
     assertEquals(listOf("libs/proto/proto.txt"), listFiles(plain))
   }
+
+  @Test
+  fun `names are found, cut or failed, and a checkout whose git fails is not walked`(@TempDir dir: Path) {
+    val repo = gitRepo(dir.resolve("repo"))
+    write(repo, "a.txt")
+    assertEquals(Names.Found(listOf("README.md", "a.txt"), cut = false), folderNames(repo, 2))
+    assertEquals(true, (folderNames(repo, 1) as Names.Found).cut)
+    assertEquals(1, (folderNames(repo, 1) as Names.Found).paths.size)
+    Files.writeString(repo.resolve(".git/HEAD"), "this is no head\n")
+    assertEquals(Names.Failed, folderNames(repo, 10))
+    assertEquals(Names.Failed, ignoredNames(repo, 10))
+    assertEquals(Names.Found(emptyList(), cut = false), folderNames(dir.resolve("nowhere"), 10))
+  }
 }

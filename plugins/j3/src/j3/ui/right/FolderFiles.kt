@@ -140,29 +140,69 @@ fun readText(folder: Path, file: FolderFile, maxBytes: Long = MAX_SHOWN_BYTES): 
 
 private const val BINARY_SNIFF_BYTES = 8_000
 
+/** What the disk says of paths: those that are [gone], and the [links] among them with where each leads, empty when that could not be read. */
+data class PathLook(val gone: Set<String>, val links: Map<String, String>)
+
 /**
- * The links among [paths] of [folder], each with where it leads as it is written on disk, empty when that could not
- * be read. A path is looked at only as a name below the folder: one that is absolute or steps up is left out, one
- * that goes through a folder that is itself a link is left out, and no link is followed. Reads the disk: not for the UI thread.
+ * What the disk says of [paths] of [folder]: the ones that are not there, and the links with where each leads as it is
+ * written. A path is looked at only as a name below the folder: one that is absolute or steps up is left out, and no
+ * link is followed. A path behind a folder that is a link leads elsewhere: it is neither gone nor a link. Nor is a
+ * path that the disk refuses to speak of. A name with U+FFFD in it was no UTF-8 for git, so a look by that name says
+ * nothing. A path that is a folder now while other paths lie in it is gone as a file. Reads the disk: not for the UI thread.
  */
-fun linksAmong(folder: Path, paths: List<String>): Map<String, String> {
+fun lookAtPaths(folder: Path, paths: List<String>): PathLook {
+  val gone = HashSet<String>()
   val links = LinkedHashMap<String, String>()
+  val folders = ArrayList<String>()
+  // Each folder on the way is asked once, whatever the number of files in it.
+  val ways = HashMap<String, Way>()
+  fun way(path: String): Way {
+    if (path.isEmpty()) return Way.FOLDER
+    ways[path]?.let { return it }
+    val found = when (val above = way(path.substringBeforeLast('/', ""))) {
+      Way.FOLDER, Way.UNKNOWN -> when (val at = lookAt(folder, path)) {
+        Way.FILE -> Way.GONE
+        Way.GONE -> if (above == Way.UNKNOWN) Way.UNKNOWN else Way.GONE
+        else -> at
+      }
+      else -> above
+    }
+    ways[path] = found
+    return found
+  }
   for (path in paths) {
     if (path.isEmpty() || path.startsWith("/") || path.split('/').any { it == ".." }) continue
-    val at = try { folder.resolve(path) } catch (_: java.nio.file.InvalidPathException) { continue }
-    // A folder on the way that is a link leads elsewhere: what is below it is not this folder's, and is not asked about.
-    val names = path.split('/').filter { it.isNotEmpty() }
-    var above = folder
-    var through = false
-    for (name in names.dropLast(1)) {
-      above = above.resolve(name)
-      if (Files.isSymbolicLink(above)) {
-        through = true
-        break
-      }
+    val name = path.trimEnd('/')
+    val above = way(name.substringBeforeLast('/', ""))
+    if (above == Way.LINK) continue
+    val unsure = '\uFFFD' in name
+    if (above == Way.GONE) {
+      if (!unsure) gone += path
+      continue
     }
-    if (through || !Files.isSymbolicLink(at)) continue
-    links[path] = try { Files.readSymbolicLink(at).toString() } catch (_: IOException) { "" } catch (_: UnsupportedOperationException) { "" }
+    when (lookAt(folder, name)) {
+      Way.GONE -> if (!unsure && above == Way.FOLDER) gone += path
+      Way.LINK -> links[path] = try { Files.readSymbolicLink(folder.resolve(name)).toString() } catch (_: IOException) { "" } catch (_: UnsupportedOperationException) { "" }
+      Way.FOLDER -> folders += path
+      Way.FILE, Way.UNKNOWN -> {}
+    }
   }
-  return links
+  // A submodule is a folder with no path in it here.
+  for (path in folders) if (!path.endsWith("/") && path in ways) gone += path
+  return PathLook(gone, links)
 }
+
+private enum class Way { FOLDER, FILE, LINK, GONE, UNKNOWN }
+
+/** What is at [path] below [folder], no link followed. */
+private fun lookAt(folder: Path, path: String): Way = try {
+  val found = Files.readAttributes(folder.resolve(path), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  if (found.isSymbolicLink) Way.LINK else if (found.isDirectory) Way.FOLDER else Way.FILE
+}
+catch (_: java.nio.file.NoSuchFileException) { Way.GONE }
+catch (_: IOException) { Way.UNKNOWN }
+catch (_: SecurityException) { Way.UNKNOWN }
+catch (_: java.nio.file.InvalidPathException) { Way.UNKNOWN }
+
+/** The links among [paths] of [folder], as [lookAtPaths] finds them. Reads the disk: not for the UI thread. */
+fun linksAmong(folder: Path, paths: List<String>): Map<String, String> = lookAtPaths(folder, paths).links

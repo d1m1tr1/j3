@@ -24,8 +24,6 @@ import j3.changes.FileChange
 import j3.ui.J3Colors
 import j3.ui.J3Palette
 import j3.ui.chat.ComposerRequests
-import j3.ui.chat.ignoredEntries
-import j3.ui.chat.listFiles
 import j3.ui.chat.mention
 import j3.ui.files.TypeMarkIcon
 import j3.ui.panel.ThreadPanelState
@@ -200,16 +198,8 @@ internal suspend fun openPlaced(
 /** How often the place of a tab is looked for in its text when the text changed under the look. */
 private const val PLACE_LOOKS = 3
 
-/**
- * What was read of a folder for the tree. [notes] are the branches of the repositories in it, by their folders, and
- * [repos] those folders with what each repository is called: both empty for a folder with one repository at most.
- */
-private data class Listed(
-  val paths: List<String>, val ignored: List<String>, val touched: Set<String>, val repository: Boolean,
-  val notes: Map<String, String> = emptyMap(), val repos: List<Pair<String, String>> = emptyList(),
-  /** The links among [paths], with where each leads. */
-  val links: Map<String, String> = emptyMap(),
-)
+/** What is shown of a folder: its [list], the files that the thread [touched], and when it was read. */
+private data class Listed(val list: FolderList, val touched: Set<String>, val readAt: Long)
 
 /** What the window lists: the folders, and what is known of each when it was asked for. */
 private data class ListKey(val roots: List<FilesRoot>, val reads: Long, val repos: List<j3.repos.Repo>)
@@ -310,6 +300,13 @@ internal class FilesTab(
 
   /** What was read of each folder, by the key of its root. */
   private var listed: Map<String, Listed>? = null
+
+  /** The folders whose last list failed, by the keys of their roots. */
+  private var failed: Set<String> = emptySet()
+
+  /** What was just said in the line under the tree: it goes with the next act, or after [SAID_MS]. */
+  private var said = ""
+  private val saidTimer = javax.swing.Timer(SAID_MS) { say("") }.apply { isRepeats = false }
   private var rows: List<Pair<FilesRoot, List<FileNode>>>? = null
 
   /** Whether the changes were read when the tree on screen was built. */
@@ -354,12 +351,14 @@ internal class FilesTab(
     val show = showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL
     // A place of several repositories reads each by itself: Changed is read once each of them was.
     val changesRead = only == null || thread?.sinceStart != null || thread?.repoChanges?.all { it.changes != null || it.notRead } == true
+    // A folder with no rows whose list failed says why; one that has rows keeps them.
+    val notRead = only != null && only.key in failed && listed?.containsKey(only.key) != true
     val listedEnded = listed != null
     val changed = show == FilesShow.CHANGED && listedEnded && only != null && shows.contains(FilesShow.CHANGED)
     val ended = listedEnded && (!changed || changesRead)
     // All lists what is there, also nothing; Changed says when nothing changed.
     val rows = if (changed && ended && only != null) shownOf(only).size else 1
-    val problem = if (changed) thread?.sinceStart?.problem else null
+    val problem = if (notRead) failedLine(null) else if (changed) thread?.sinceStart?.problem else null
     val state = if (roots.isEmpty()) ListShown.Rows
                 else listShown(ended, System.currentTimeMillis() - readingSince, rows, problem, if (show == FilesShow.CHANGED) Reading.CHANGES else Reading.FILES, only?.name.orEmpty())
     if (state == ListShown.Waiting && !readingTimer.isRunning) readingTimer.restart()
@@ -493,44 +492,31 @@ internal class FilesTab(
         val read = runInterruptible(Dispatchers.IO) { key.roots.associate { it.key to list(it, key) } }
         // Asked for by a place that the window has left since.
         if (listWanted.value != key) return@collectLatest
-        listed = read
+        take(read)
         showRows()
+        showReadState()
+        showLine()
       }
     }
   }
 
-  /** Reads one folder: its files, what git ignores, what the thread touched, and its repositories with their branches, each asked once. Off the UI thread. */
-  private fun list(root: FilesRoot, key: ListKey): Listed {
-    val folder = Path.of(root.folder)
-    // Several folders share the cap of one.
-    val limit = (20_000 / key.roots.size).coerceAtLeast(2_000)
-    val below = reposBelow(root.folder, key.repos)
-    fun real(path: String): String? = try { Path.of(path).toRealPath().toString() } catch (_: java.io.IOException) { null }
-    // A repository inside the folder has its files listed by itself: git names a submodule in its parent as one entry.
-    // Each is checked before it is read, and git runs in the real path that was checked: see [readRepos].
-    val read = readRepos(
-      real(root.folder), below, { real(it) },
-      note = { at, repo ->
-        val branch = if (!repo.initialised) null else j3.git.showGit(at, "symbolic-ref", "--short", "-q", "HEAD", folder = root.folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
-        val head = if (!repo.initialised || branch != null) null else j3.git.showGit(at, "rev-parse", "--short", "HEAD", folder = root.folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
-        branchNote(repo.initialised, branch, head)
-      },
-      files = { at -> listFiles(Path.of(at), limit) },
-    )
-    val all = below.map { it.second }
-    val paths = withoutBlocked(withRepoFiles(listFiles(folder, limit), read.files), read.blocked).take(limit)
-    return Listed(
-      paths, withoutBlocked(ignoredEntries(folder), read.blocked),
-      root.threadId?.let { touchedOf(it, root.folder) }.orEmpty(),
-      // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
-      repository = root.threadId != null && (Files.exists(folder.resolve(".git")) || below.isNotEmpty()),
-      notes = read.notes, repos = below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
-      // A link is told from a file here, where the disk is read; its row says so and names where it leads.
-      links = linksAmong(folder, paths),
-    )
+  /** Reads one folder and what the thread touched in it. Several folders share the cap of one. Off the UI thread. */
+  private fun list(root: FilesRoot, key: ListKey): Pair<FolderRead, Set<String>> =
+    readFolderList(root.folder, key.repos, (FILES_LIMIT / key.roots.size).coerceAtLeast(2_000)) to root.threadId?.let { touchedOf(it, root.folder) }.orEmpty()
+
+  /** Takes what was read: a list that failed leaves the rows that are there, and the line under the tree says so. */
+  private fun take(read: Map<String, Pair<FolderRead, Set<String>>>) {
+    val now = System.currentTimeMillis()
+    val before = listed.orEmpty()
+    failed = read.filterValues { (of, _) -> of is FolderRead.Failed }.keys
+    listed = read.mapNotNull { (key, of) ->
+      val (found, touched) = of
+      ((found as? FolderRead.Listed)?.let { Listed(it.list, touched, now) } ?: before[key])?.let { key to it }
+    }.toMap()
   }
 
   override fun dispose() {
+    saidTimer.stop()
     scope.cancel()
     removeAll()
   }
@@ -607,12 +593,22 @@ internal class FilesTab(
         else -> null
       }
     }
-    return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.paths.size }} links=${listed?.values?.flatMap { it.links.keys }} " +
+    return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.list.paths.size }} links=${listed?.values?.flatMap { it.list.links.keys }} " +
            "rows=${tree.rowCount} shown=$drawn selected=${root?.let { choices.fileOf(it.key) }} filter=${filterRow.isVisible} legend=${legend.isVisible} status='${status.text}'"
   }
 
   private fun say(text: String) {
-    status.text = text
+    said = text
+    if (text.isEmpty()) saidTimer.stop() else saidTimer.restart()
+    showLine()
+  }
+
+  /** The line under the tree ([filesLine]): what was said, else what the lists of the folders say of themselves. */
+  private fun showLine() {
+    val failedRoot = roots.firstOrNull { it.key in failed && (roots.size > 1 || listed?.containsKey(it.key) == true) }
+    val cut = roots.firstNotNullOfOrNull { root -> listed?.get(root.key)?.list?.cutAt?.let { root to it } }
+    val text = filesLine(said, failedRoot?.let { failedLine(listed?.get(it.key)?.readAt) }, cut?.second, cut?.first?.name?.takeIf { roots.size > 1 })
+    if (status.text != text) status.text = text
     status.isVisible = text.isNotEmpty()
   }
 
@@ -637,6 +633,7 @@ internal class FilesTab(
       roots = wanted
       readingSince = System.currentTimeMillis()
       listed = null
+      failed = emptySet()
       rows = null
       built = null
       shows = emptyList()
@@ -680,7 +677,7 @@ internal class FilesTab(
   /** The paths of [root] that the switch lists now. */
   private fun shownOf(root: FilesRoot): List<String> {
     val read = listed?.get(root.key) ?: return emptyList()
-    return shownPaths(showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL, read.paths, changes(root), read.touched)
+    return shownPaths(showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL, read.list.paths, changes(root), read.touched)
   }
 
   /** Puts the switch and the files on screen, as a tree or as what the filter finds. The tree is left alone when its rows are the same. */
@@ -691,7 +688,7 @@ internal class FilesTab(
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
-      read[root.key]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched, it.notes, it.repos, it.links) }
+      read[root.key]?.let { TreeKey(it.list.paths, it.list.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched, it.list.notes, it.list.repos, it.list.links) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
     // The tree is the same; whether the changes are read may not be: the count and the state follow it.
@@ -703,7 +700,9 @@ internal class FilesTab(
     builtKnown = changesKnown
     built = keys
     val one = root?.let { read[it.key] }
-    val words = (if (one != null) showTabs(if (one.repository) changedCount(one.paths, changes(root!!)) else null, one.paths.any { it in one.touched }) else showTabs(null, false))
+    // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
+    val repository = root?.threadId != null && one?.list?.inRepository == true
+    val words = (if (one != null) showTabs(if (repository) changedCount(one.list.paths, changes(root!!)) else null, one.list.paths.any { it in one.touched }) else showTabs(null, false))
       // Until the changes are read, Changed counts «…», never 0.
       .map { (show, word) -> show to if (show == FilesShow.CHANGED && !changesKnown) word.copy(countText = countShown(word.count, readEnded = false)) else word }
     // A choice that has no entry any more is All again.
@@ -713,11 +712,11 @@ internal class FilesTab(
     showReadState()
     pillRow.revalidate()
     pillRow.repaint()
-    legend.isVisible = one?.repository == true
+    legend.isVisible = repository
     val wanted = roots.map { root ->
-      val of = read[root.key]
+      val of = read[root.key]?.list
       val changes = changes(root)
-      val paths = if (of == null) emptyList() else shownPaths(shownAs, of.paths, changes, of.touched)
+      val paths = if (of == null) emptyList() else shownPaths(shownAs, of.paths, changes, read.getValue(root.key).touched)
       root to when {
         of == null -> emptyList()
         query.isNotEmpty() -> filteredFiles(paths, query, changes, links = of.links)
@@ -966,7 +965,7 @@ internal class FilesTab(
       say("Select a project to make a file in it.")
       return
     }
-    val existing = listed?.get(at.key)?.paths?.toSet().orEmpty()
+    val existing = listed?.get(at.key)?.list?.paths?.toSet().orEmpty()
     val asked = Messages.showInputDialog(
       project, if (base.isEmpty()) "Name of the new file in ${at.name}:" else "Name of the new file in $base:", "New File", null, "",
       object : InputValidatorEx {
@@ -981,7 +980,7 @@ internal class FilesTab(
   /** Makes the empty file that [typed] names below [base], never over a file that is there, and opens it for editing. What happened is said under the tree. */
   internal fun newFile(base: String, typed: String, at: FilesRoot? = root) {
     val now = at ?: return
-    val target = newFileTarget(base, typed, listed?.get(now.key)?.paths?.toSet().orEmpty())
+    val target = newFileTarget(base, typed, listed?.get(now.key)?.list?.paths?.toSet().orEmpty())
     if (target !is NewFileTarget.Ok) {
       say((target as NewFileTarget.Refused).reason)
       return
@@ -1003,6 +1002,9 @@ internal class FilesTab(
   private companion object {
     /** Expand all opens this many rows at most. */
     const val EXPAND_ALL_ROWS = 5_000
+
+    /** How long the line under the tree keeps what was just said. */
+    const val SAID_MS = 8_000
   }
 }
 

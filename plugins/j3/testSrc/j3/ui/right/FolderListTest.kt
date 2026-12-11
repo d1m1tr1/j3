@@ -1,0 +1,137 @@
+package j3.ui.right
+
+import j3.repos.Repo
+import j3.repos.RepoKind
+import j3.worktrees.git
+import j3.worktrees.gitRepo
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+
+class FolderListTest {
+  private fun write(root: Path, path: String) {
+    val file = root.resolve(path)
+    Files.createDirectories(file.parent)
+    Files.writeString(file, "x\n")
+  }
+
+  private fun repo(dir: Path, vararg paths: String): Path {
+    val repo = gitRepo(dir)
+    for (path in paths) write(repo, path)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "more")
+    return repo
+  }
+
+  private fun listed(read: FolderRead): FolderList = (read as FolderRead.Listed).list
+
+  @Test
+  fun `a tracked file that is gone from the disk has no path`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"), "src/a.kt", "src/b.kt", "docs/c.md")
+    Files.delete(repo.resolve("src/b.kt"))
+    // The folder became a file: what was in it is gone, and the file is there.
+    Files.delete(repo.resolve("docs/c.md"))
+    Files.delete(repo.resolve("docs"))
+    write(repo, "docs")
+    val list = listed(readFolderList(repo.toString(), emptyList()))
+    assertEquals(listOf("README.md", "docs", "src/a.kt"), list.paths)
+    assertTrue(list.inRepository)
+    assertNull(list.cutAt)
+    assertEquals(repo.toString(), list.folder)
+  }
+
+  @Test
+  fun `a file whose name is a folder now has no path, its files have`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"), "notes")
+    Files.delete(repo.resolve("notes"))
+    write(repo, "notes/a.md")
+    assertEquals(listOf("README.md", "notes/a.md"), listed(readFolderList(repo.toString(), emptyList())).paths)
+  }
+
+  @Test
+  fun `links, what git ignores and the folder that is no repository`(@TempDir dir: Path) {
+    val top = dir.toRealPath()
+    val repo = repo(top.resolve("repo"), "a.txt", ".gitignore")
+    Files.writeString(repo.resolve(".gitignore"), "build/\n")
+    write(repo, "build/out.bin")
+    Files.createSymbolicLink(repo.resolve("near"), Path.of("a.txt"))
+    Files.createSymbolicLink(repo.resolve("broken"), Path.of("nowhere"))
+    Files.createSymbolicLink(repo.resolve("up"), top)
+    val list = listed(readFolderList(repo.toString(), emptyList()))
+    assertEquals(mapOf("near" to "a.txt", "broken" to "nowhere", "up" to top.toString()), list.links)
+    assertEquals(listOf(".gitignore", "README.md", "a.txt", "broken", "near", "up"), list.paths)
+    assertEquals(listOf("build/"), list.ignored)
+    val plain = Files.createDirectories(top.resolve("plain"))
+    write(plain, "b.txt")
+    val walked = listed(readFolderList(plain.toString(), emptyList()))
+    assertEquals(listOf("b.txt"), walked.paths)
+    assertFalse(walked.inRepository)
+  }
+
+  @Test
+  fun `git that fails is a failure, and the folder is not walked`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"), "a.txt")
+    write(repo, "node_modules/x/y.js")
+    Files.writeString(repo.resolve(".git/HEAD"), "this is no head\n")
+    assertTrue(readFolderList(repo.toString(), emptyList()) is FolderRead.Failed)
+  }
+
+  @Test
+  fun `git that fails for a repository inside is a failure too`(@TempDir dir: Path) {
+    val top = repo(dir.toRealPath().resolve("shop"), "a.txt")
+    val inner = repo(top.resolve("backend"), "b.txt")
+    val repos = listOf(Repo(top.toString(), top.toString(), "shop", RepoKind.SELF), Repo(inner.toString(), top.toString(), "backend", RepoKind.entries.first { it != RepoKind.SELF }))
+    assertEquals(listOf("README.md", "a.txt", "backend/README.md", "backend/b.txt"), listed(readFolderList(top.toString(), repos)).paths)
+    Files.writeString(inner.resolve(".git/HEAD"), "this is no head\n")
+    assertTrue(readFolderList(top.toString(), repos) is FolderRead.Failed)
+  }
+
+  @Test
+  fun `a list says when it was cut, and at what count`(@TempDir dir: Path) {
+    val repo = gitRepo(dir.toRealPath().resolve("repo"))
+    write(repo, "a.txt")
+    write(repo, "b.txt")
+    val whole = listed(readFolderList(repo.toString(), emptyList(), limit = 3))
+    assertEquals(3 to null, whole.paths.size to whole.cutAt)
+    write(repo, "c.txt")
+    val cut = listed(readFolderList(repo.toString(), emptyList(), limit = 3))
+    assertEquals(3 to 3, cut.paths.size to cut.cutAt)
+    // The same for a folder that is walked.
+    val plain = Files.createDirectories(dir.toRealPath().resolve("plain"))
+    for (name in listOf("a", "b", "c")) write(plain, name)
+    assertNull(listed(readFolderList(plain.toString(), emptyList(), limit = 3)).cutAt)
+    write(plain, "d")
+    assertEquals(3, listed(readFolderList(plain.toString(), emptyList(), limit = 3)).cutAt)
+  }
+
+  @Test
+  fun `a file that is gone does not take the place of one that is there when the list is cut`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"), "a.txt", "b.txt")
+    Files.delete(repo.resolve("a.txt"))
+    val list = listed(readFolderList(repo.toString(), emptyList(), limit = 3))
+    assertEquals(listOf("README.md", "b.txt"), list.paths)
+    assertNull(list.cutAt)
+  }
+
+  @Test
+  fun `the line under the tree says what was just said, else that the list failed, else that it was cut`() {
+    val failed = "The files could not be read. You see them as they were at 14:02."
+    assertEquals("Copied.", filesLine("Copied.", failed, 20_000))
+    assertEquals(failed, filesLine("", failed, 20_000))
+    assertEquals("Showing the first 20,000 files.", filesLine("", null, 20_000))
+    assertEquals("Showing the first 2,000 files of shop.", filesLine("", null, 2_000, of = "shop"))
+    assertEquals("", filesLine("", null, null))
+  }
+
+  @Test
+  fun `a list that failed says from when the rows are`() {
+    val at = java.time.LocalDateTime.of(2026, 12, 11, 14, 2).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    assertEquals("The files could not be read. You see them as they were at 14:02.", failedLine(at))
+    assertEquals("The files could not be read.", failedLine(null))
+  }
+}

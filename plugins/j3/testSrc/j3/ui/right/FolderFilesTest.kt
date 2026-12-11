@@ -220,4 +220,35 @@ class FolderFilesTest {
     Files.createSymbolicLink(folder.resolve("real/near"), Path.of("x"))
     assertEquals(mapOf("parent" to outside.toString(), "real/near" to "x"), linksAmong(folder, listOf("parent/item", "parent", "real/near")))
   }
+
+  @Test
+  fun `what is gone is told from what the disk does not speak of`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("folder"))
+    Files.writeString(folder.resolve("a.txt"), "a")
+    Files.writeString(folder.resolve("file"), "a file now")
+    Files.createDirectories(folder.resolve("module"))
+    Files.createSymbolicLink(folder.resolve("broken"), Path.of("nowhere"))
+    val shut = Files.createDirectories(folder.resolve("shut"))
+    Files.writeString(shut.resolve("b.txt"), "b")
+    val open = Files.getPosixFilePermissions(shut)
+    Files.setPosixFilePermissions(shut, emptySet())
+    try {
+      val look = lookAtPaths(folder, listOf("a.txt", "gone.txt", "gone/deep/b.txt", "file/c.txt", "module", "broken", "shut/b.txt", "caf�.txt", "../a.txt"))
+      assertEquals(setOf("gone.txt", "gone/deep/b.txt", "file/c.txt"), look.gone)
+      assertEquals(mapOf("broken" to "nowhere"), look.links)
+    }
+    finally {
+      Files.setPosixFilePermissions(shut, open)
+    }
+  }
+
+  @Test
+  fun `a path behind a folder that is a link is neither gone nor a link`(@TempDir dir: Path) {
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    val folder = Files.createDirectories(dir.resolve("folder"))
+    Files.createSymbolicLink(folder.resolve("way"), outside)
+    val look = lookAtPaths(folder, listOf("way/gone.txt", "way/deep/gone.txt", "way"))
+    assertEquals(emptySet<String>(), look.gone)
+    assertEquals(mapOf("way" to outside.toString()), look.links)
+  }
 }

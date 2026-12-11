@@ -1,0 +1,96 @@
+package j3.ui.right
+
+import j3.repos.Repo
+import j3.ui.chat.Names
+import j3.ui.chat.folderNames
+import j3.ui.chat.ignoredNames
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+
+/** How many files of a folder are listed at most. Several folders share it. */
+const val FILES_LIMIT = 20_000
+
+/**
+ * The files of one folder as they were read. Nothing in it is of a thread. [paths] are the files that are on the
+ * disk, [ignored] what git ignores, [links] the links among the paths with where each leads. [notes] and [repos] are
+ * the repositories in the folder ([ReposRead], [byRepository]). [cutAt] is the count at which the list was cut; null for a whole one.
+ */
+data class FolderList(
+  val folder: String, val paths: List<String>, val ignored: List<String>, val links: Map<String, String>,
+  val notes: Map<String, String>, val repos: List<Pair<String, String>>, val inRepository: Boolean, val cutAt: Int?,
+)
+
+/** How a read of a folder ended. A folder with no git is listed by a walk: that is no failure. */
+sealed interface FolderRead {
+  data class Listed(val list: FolderList) : FolderRead
+  data class Failed(val reason: String) : FolderRead
+}
+
+/** Git did not answer for a repository of the folder. */
+private class GitSaidNothing : Exception() {
+  override fun fillInStackTrace(): Throwable = this
+}
+
+/**
+ * Reads [folder] with the repositories [repos] of its place: its files, what git ignores, the links, and its
+ * repositories with their branches, each asked once. A git command that fails or takes too long makes the whole read
+ * a failure: a list without the files of one repository would look like files that are gone. Runs git and reads the
+ * disk: not for the UI thread.
+ */
+internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILES_LIMIT): FolderRead {
+  val top = Path.of(folder)
+  val below = reposBelow(folder, repos)
+  var cut = false
+  fun real(path: String): String? = try { Path.of(path).toRealPath().toString() } catch (_: IOException) { null }
+  fun names(names: Names): List<String> = when (names) {
+    is Names.Found -> names.paths.also { if (names.cut) cut = true }
+    Names.Failed -> throw GitSaidNothing()
+  }
+  try {
+    // A repository inside the folder has its files listed by itself: git names a submodule in its parent as one entry.
+    // Each is checked before it is read, and git runs in the real path that was checked: see [readRepos].
+    val read = readRepos(
+      real(folder), below, { real(it) },
+      note = { at, repo ->
+        val branch = if (!repo.initialised) null else j3.git.showGit(at, "symbolic-ref", "--short", "-q", "HEAD", folder = folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
+        val head = if (!repo.initialised || branch != null) null else j3.git.showGit(at, "rev-parse", "--short", "HEAD", folder = folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
+        branchNote(repo.initialised, branch, head)
+      },
+      files = { at -> names(folderNames(Path.of(at), limit)) },
+    )
+    val all = below.map { it.second }
+    val named = withoutBlocked(withRepoFiles(names(folderNames(top, limit)), read.files), read.blocked)
+    // git lists a tracked file also when it is gone. What was just read is asked about once, for that and for the links.
+    val look = lookAtPaths(top, named)
+    val there = if (look.gone.isEmpty()) named else named.filter { it !in look.gone }
+    val ignored = (ignoredNames(top, IGNORED_LIMIT) as? Names.Found ?: throw GitSaidNothing()).paths
+    return FolderRead.Listed(FolderList(
+      folder, there.take(limit), withoutBlocked(ignored, read.blocked), look.links, read.notes, below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
+      inRepository = Files.exists(top.resolve(".git")) || below.isNotEmpty(), cutAt = limit.takeIf { cut || there.size > limit },
+    ))
+  }
+  catch (_: GitSaidNothing) {
+    return FolderRead.Failed(NOT_READ)
+  }
+}
+
+/** How many entries of what git ignores are listed. */
+private const val IGNORED_LIMIT = 2_000
+
+private const val NOT_READ = "The files could not be read."
+
+/** What is said of a list that failed while the rows of [readAt], in epoch milliseconds, stay; null when there are no rows. */
+fun failedLine(readAt: Long?): String {
+  if (readAt == null) return NOT_READ
+  val at = java.time.Instant.ofEpochMilli(readAt).atZone(java.time.ZoneId.systemDefault())
+  return "$NOT_READ You see them as they were at ${at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}."
+}
+
+/** The line under the tree: what was [said], else that the list [failed], else that it was [cutAt]. [of] names the folder when several are shown. */
+fun filesLine(said: String, failed: String?, cutAt: Int?, of: String? = null): String = when {
+  said.isNotEmpty() -> said
+  failed != null -> failed
+  cutAt != null -> "Showing the first ${"%,d".format(java.util.Locale.ENGLISH, cutAt)} files${of?.let { " of $it" }.orEmpty()}."
+  else -> ""
+}

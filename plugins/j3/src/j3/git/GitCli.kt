@@ -1053,7 +1053,9 @@ private const val KILL_WAIT_SECONDS = 5L
 internal fun gitFields(dir: String, limit: Int, vararg args: String): List<String>? = oneGitAtATime(dir) {
   val settings = showSettings(dir, emptyMap()) ?: return@oneGitAtATime null
   val command = aloneCommand(dir, listOf("git") + args) ?: return@oneGitAtATime null
-  runFields(dir, command, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + settings, SHOW_UNSET)
+  // A checkout that git cannot read is a failure: without the ceiling git would look further up, and answer for a repository around it.
+  val ceiling = Path.of(dir).toAbsolutePath().parent?.let { mapOf("GIT_CEILING_DIRECTORIES" to it.toString()) }.orEmpty()
+  runFields(dir, command, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + ceiling + settings, SHOW_UNSET)
 }
 
 /** Runs [command] and returns the first [limit] NUL-separated fields it prints; null when it failed or took longer than [timeoutSeconds]. */
