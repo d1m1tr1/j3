@@ -189,3 +189,18 @@ private fun makeByPath(root: Path, names: List<String>, beforeMake: (String) -> 
   }
   return if (at.toRealPath().startsWith(root)) null else NEW_FILE_LEAVES
 }
+
+/**
+ * Looks at the row at [path] of [folder] (empty for the top) again before an act: the folders on the way are resolved
+ * inside [folder], and the last name is taken as it is, no link followed. Says why the act is refused: the row is
+ * gone, is a link now, or is another [kind] than the menu saw ([outsideRefusal]); null when it is what it was.
+ * Reads the disk: not for the UI thread.
+ */
+fun lookAgain(folder: Path, path: String, kind: RowKind): String? {
+  val top = runCatching { folder.toRealPath() }.getOrNull() ?: return "The folder is gone."
+  val above = path.substringBeforeLast('/', "")
+  val parent = if (above.isEmpty()) top else insideFolder(top, above)?.takeIf { it.relative == above }?.file ?: return "$path is not inside the folder."
+  val file = if (path.isEmpty()) top else parent.resolve(path.substringAfterLast('/'))
+  val refusal = outsideRefusal(kind, Files.exists(file, LinkOption.NOFOLLOW_LINKS), Files.isSymbolicLink(file), Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS))
+  return refusal?.let { "${path.ifEmpty { folder.fileName?.toString() ?: path }}: $it" }
+}

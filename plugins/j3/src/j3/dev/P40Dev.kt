@@ -83,6 +83,10 @@ internal suspend fun filesShots(project: Project, start: suspend () -> String, f
     ui { window?.stretchWidth(width - tab.width) }
     delay(500)
   }
+  // Open, as its entry does: the row is looked at again, then the tab opens.
+  ui { tab.actForDev(j3.ui.right.FileAct.OPEN, "internal/pricing/book.go") }
+  delay(2000)
+  said += "open=${ui { com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.map { it.name } }}"
   // Show Changes and History of a changed file, as their entries do.
   val changed = ui { tab.actForDev(j3.ui.right.FileAct.CHANGES, "internal/pricing/feed.go") }
   delay(2500)

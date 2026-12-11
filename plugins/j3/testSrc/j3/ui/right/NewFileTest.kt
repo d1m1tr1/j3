@@ -152,4 +152,29 @@ class NewFileTest {
     Files.createDirectories(folder.resolve("docs"))
     assertEquals(null, createNewFolder(folder, "docs/new", base = "docs"))
   }
+
+  @Test
+  fun `an act looks at its row again, and a row that became a link or another kind is refused`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("work"))
+    Files.createDirectories(folder.resolve(".git"))
+    Files.writeString(folder.resolve(".git/config"), "[core]")
+    Files.createDirectories(folder.resolve("src"))
+    Files.writeString(folder.resolve("src/a.kt"), "a")
+    assertEquals(null, lookAgain(folder, "src/a.kt", RowKind.FILE))
+    assertEquals(null, lookAgain(folder, "src", RowKind.FOLDER))
+    assertEquals(null, lookAgain(folder, "", RowKind.TOP))
+    assertEquals("src: It is another kind of file now.", lookAgain(folder, "src", RowKind.FILE))
+    // The file is put away while the menu is open, and a link into what Git keeps stands there.
+    Files.delete(folder.resolve("src/a.kt"))
+    Files.createSymbolicLink(folder.resolve("src/a.kt"), folder.resolve(".git/config"))
+    assertEquals("src/a.kt: It is a link now, and j3 does not follow it out.", lookAgain(folder, "src/a.kt", RowKind.FILE))
+    Files.delete(folder.resolve("src/a.kt"))
+    assertEquals("src/a.kt: It is gone.", lookAgain(folder, "src/a.kt", RowKind.FILE))
+    // A folder on the way that became a link.
+    Files.writeString(folder.resolve("src/b.kt"), "b")
+    Files.move(folder.resolve("src"), folder.resolve("old"))
+    Files.createSymbolicLink(folder.resolve("src"), folder.resolve(".git"))
+    assertEquals("src/b.kt is not inside the folder.", lookAgain(folder, "src/b.kt", RowKind.FILE))
+    assertEquals("src/config is not inside the folder.", lookAgain(folder, "src/config", RowKind.FILE))
+  }
 }

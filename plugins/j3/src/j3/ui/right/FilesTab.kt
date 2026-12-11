@@ -292,7 +292,7 @@ internal class FilesTab(
       change = if (target.root == root) changeOf(target.path, changes(target.root)) else null, changesKnown = builtKnown,
       ownTab = false, clipboard = false, built = BUILT_ACTS,
       history = target.kind != RowKind.FILE || historyKnown(target),
-      changesProblem = target.root == root && thread?.sinceStart?.problem != null,
+      changesProblem = target.root == root && (thread?.sinceStart?.problem != null || (thread?.repoChanges.orEmpty() + thread?.others.orEmpty()).any { it.changes?.problem != null }),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
     )
 
@@ -1209,14 +1209,10 @@ internal class FilesTab(
     scope.launch {
       val name = target.path.ifEmpty { at.name }
       val refusal = withContext(Dispatchers.IO) {
-        // The folder of the row is resolved inside the project folder; the last name is taken as it is, no link followed.
-        val top = runCatching { Path.of(at.folder).toRealPath() }.getOrNull()
-        val above = target.path.substringBeforeLast('/', "")
-        val folder = if (top == null) null else if (above.isEmpty()) top else insideFolder(top, above)?.takeIf { it.relative == above }?.file
-        val file = if (target.path.isEmpty()) top else folder?.resolve(target.path.substringAfterLast('/'))
-        if (file == null) return@withContext "$name is not inside the folder."
+        lookAgain(Path.of(at.folder), target.path, target.kind)?.let { return@withContext it }
+        val top = Path.of(at.folder).toRealPath()
+        val file = if (target.path.isEmpty()) top else top.resolve(target.path)
         val nofollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
-        outsideRefusal(target.kind, java.nio.file.Files.exists(file, nofollow), java.nio.file.Files.isSymbolicLink(file), java.nio.file.Files.isDirectory(file, nofollow))?.let { return@withContext "$name: $it" }
         if (act == FileAct.FINDER) {
           if (java.nio.file.Files.isDirectory(file, nofollow)) com.intellij.ide.actions.RevealFileAction.openDirectory(file) else com.intellij.ide.actions.RevealFileAction.openFile(file)
           null
@@ -1257,6 +1253,15 @@ internal class FilesTab(
     }
   }
 
+  /** Runs [then] on the UI thread once the row of [target] was looked at again off it ([lookAgain]) and is what the menu saw. */
+  private fun afterLook(target: FileTarget, at: FilesRoot, then: () -> Unit) {
+    scope.launch {
+      val refusal = withContext(Dispatchers.IO) { lookAgain(Path.of(at.folder), target.path, target.kind) }
+      if (at !in roots) return@launch
+      if (refusal != null) say(refusal) else then()
+    }
+  }
+
   /** Does [act] on [target], when its folder is still shown. */
   private fun act(act: FileAct, target: FileTarget) {
     val at = target.root.takeIf { it in roots } ?: return say("The folder of that row is not shown any more.")
@@ -1264,15 +1269,15 @@ internal class FilesTab(
     if (touchesGit(target.path)) return say(WHY_GIT)
     val folderRow = target.kind == RowKind.FOLDER || target.kind == RowKind.TOP
     when (act) {
-      FileAct.OPEN -> if (!folderRow) open(target.path, preview = false, at)
-      FileAct.EDIT -> if (!folderRow) edit(target.path, at)
-      FileAct.OPEN_RIGHT -> if (!folderRow) open(target.path, preview = false, at, beside = true)
+      FileAct.OPEN -> if (!folderRow) afterLook(target, at) { open(target.path, preview = false, at) }
+      FileAct.EDIT -> if (!folderRow) afterLook(target, at) { edit(target.path, at) }
+      FileAct.OPEN_RIGHT -> if (!folderRow) afterLook(target, at) { open(target.path, preview = false, at, beside = true) }
       FileAct.ADD -> addToMessage(target.path, at, folder = folderRow)
       FileAct.NEW_FILE -> askNewFile(baseOf(target), at)
       FileAct.NEW_FOLDER -> askNewFolder(baseOf(target), at)
       FileAct.PATH_WHOLE, FileAct.PATH_INSIDE, FileAct.PATH_NAME -> copyPath(act, target.path, at)
       FileAct.FINDER, FileAct.DEFAULT_APP -> openOutside(act, target, at)
-      FileAct.TERMINAL -> openTerminal(baseOf(target), at)
+      FileAct.TERMINAL -> afterLook(target.copy(path = baseOf(target), kind = if (baseOf(target).isEmpty()) RowKind.TOP else RowKind.FOLDER), at) { openTerminal(baseOf(target), at) }
       FileAct.EXPAND_BELOW -> hand.find(RowKey(at.place, if (target.kind == RowKind.TOP) RowKey.TOP else target.path, true))?.let { expandBelow(it) }
       FileAct.RELOAD -> reload()
       FileAct.CHANGES -> {
@@ -1392,10 +1397,10 @@ internal class FilesTab(
       val refusal = withContext(Dispatchers.IO) {
         try { createNewFolder(Path.of(at.folder), target.relative, base = base) } finally { j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE) }
       }
+      // Git lists no empty folder: j3 keeps the row of the one it made while it is empty, also when another thread of the folder came to the front.
+      if (refusal == null) kept.made(at.place, target.relative)
       if (at !in roots) return@launch
       if (refusal != null) return@launch say(refusal)
-      // Git lists no empty folder: j3 keeps the row of the one it made while it is empty.
-      kept.made(at.place, target.relative)
       showRows()
       say("Made ${target.relative}.")
     }
