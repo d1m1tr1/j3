@@ -361,6 +361,20 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `the description of a command is read back, and a call with none has no word of it on the disk`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val said = TranscriptItem.ToolCall("t1-tool-1", "ls", "execute", j3.agents.ToolStatus.DONE, command = "ls", description = "Look for a local copy")
+    val silent = TranscriptItem.ToolCall("t1-tool-2", "pwd", "execute", j3.agents.ToolStatus.DONE, command = "pwd")
+    store.append(id, said)
+    store.append(id, silent)
+    store.flush(id)
+    assertEquals(listOf(said, silent), ThreadStore().transcript(id))
+    val lines = Files.readAllLines(home.resolve("threads").resolve(id).resolve("transcript.jsonl"))
+    assertEquals(listOf(true, false), lines.map { "description" in it })
+  }
+
+  @Test
   fun `threads and transcripts saved before permission modes still load`() = withTempHome { home ->
     val old = "00000000-0000-4000-8000-000000000001"
     val dir = home.resolve("threads").resolve(old)
@@ -379,6 +393,7 @@ class ThreadStoreTest {
     assertEquals(0, store.get(old)!!.subagentsRan)
     val items = store.transcript(old)
     assertEquals(emptyList<String>(), (items[0] as TranscriptItem.ToolCall).paths)
+    assertEquals(null, (items[0] as TranscriptItem.ToolCall).description)
     val permission = items[1] as TranscriptItem.Permission
     assertEquals(true, permission.choices.single().once)
     assertEquals(false, permission.automatic)

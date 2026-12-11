@@ -271,6 +271,8 @@ sealed interface TranscriptItem {
      * call saved before j3 kept it; empty when it gave one that j3 does not compare (no text, or too long). [title] is only what the agent calls the call.
      */
     val command: String? = null,
+    /** What the call is for, as the agent said it first, in one line. Null when it said none, and for a call saved before j3 kept it. */
+    val description: String? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

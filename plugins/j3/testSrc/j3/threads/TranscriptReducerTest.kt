@@ -28,6 +28,35 @@ class TranscriptReducerTest {
   }
 
   @Test
+  fun `a call keeps the first description that the agent gives it`() {
+    val r = TranscriptReducer(1)
+    fun said(event: AgentEvent) = (r.apply(event) as TranscriptItem.ToolCall).description
+    assertEquals("Look for a local copy", said(AgentEvent.ToolCallStarted("1", "ls", "execute", description = "Look for a local copy")))
+    assertEquals("Look for a local copy", said(AgentEvent.ToolCallUpdated("1", ToolStatus.DONE, null, null, null, description = "Something else")))
+    assertEquals("Look for a local copy", said(AgentEvent.ToolCallStarted("1", "ls", "execute", description = "Something else")))
+    // Claude says it in an update, after the call.
+    assertNull(said(AgentEvent.ToolCallStarted("2", "Terminal", "execute")))
+    assertEquals("Write a marker file", said(AgentEvent.ToolCallUpdated("2", null, null, null, null, description = "Write a marker file")))
+    assertEquals("Write a marker file", said(AgentEvent.ToolCallUpdated("2", ToolStatus.DONE, null, "ok", null)))
+  }
+
+  @Test
+  fun `an event that comes late gives its description too, and the one that was sent first stays`() {
+    val r = TranscriptReducer(1)
+    fun started(id: String, wire: Long) = AgentEvent.ToolCallStarted(id, "ls", "execute", description = "First").also { it.wire = wire }
+    fun updated(id: String, wire: Long, text: String?) = AgentEvent.ToolCallUpdated(id, ToolStatus.DONE, null, null, null, description = text).also { it.wire = wire }
+    r.applyInOrder(updated("1", 5, null))
+    assertEquals("First", r.applyInOrder(started("1", 2))!!.description)
+    r.applyInOrder(updated("2", 5, "Second"))
+    assertEquals("First", r.applyInOrder(started("2", 2))!!.description)
+    // Two that come late, in each order.
+    for (order in listOf(listOf(started("3", 2), updated("3", 3, "Second")), listOf(updated("4", 3, "Second"), started("4", 2)))) {
+      r.applyInOrder(updated(if (order[0] is AgentEvent.ToolCallStarted) "3" else "4", 5, null))
+      assertEquals("First", order.map { r.applyInOrder(it)!! }.last().description)
+    }
+  }
+
+  @Test
   fun `thoughts and messages are separate runs`() {
     val r = TranscriptReducer(2)
     assertEquals(TranscriptItem.Thought("t2-th1", "hm"), r.apply(AgentEvent.ThoughtChunk("hm")))

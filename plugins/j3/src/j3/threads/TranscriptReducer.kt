@@ -95,7 +95,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
         TranscriptItem.ToolCall(
           toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
           startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = named(event.toolName, event.subject),
-          answered = false, command = event.command,
+          answered = false, command = event.command, description = event.description,
         )
       }
       else {
@@ -105,7 +105,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
           interrupted = before.interrupted && !isPlanReview(event.kind),
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
           subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
-          command = laterCommand(before.command, event.command),
+          command = laterCommand(before.command, event.command), description = before.description ?: event.description,
         )
       }
       call.also { toolCalls[event.id] = it }
@@ -144,6 +144,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
         // What was said first stays: a call does not become another command afterwards. One that names another is
         // no longer known: it is the empty command, which a project's rules ask about and no allow rule covers.
         command = laterCommand(before.command, event.command),
+        description = before.description ?: event.description,
       ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.PermissionAsked -> {
@@ -210,8 +211,14 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
     toolCalls.putIfAbsent(id, call)
   }
 
-  /** Per thing that a call says, the place on the wire of the newest event that said it. 0 when no event with a place did. */
-  private class SaidAt(var title: Long = 0, var kind: Long = 0, var status: Long = 0, var output: Long = 0, var diff: Long = 0, var exitCode: Long = 0, var newest: Long = 0)
+  /**
+   * Per thing that a call says, the place on the wire of the newest event that said it. 0 when no event with a place
+   * did. [description] is the place of the oldest one: the first description of a call stays.
+   */
+  private class SaidAt(
+    var title: Long = 0, var kind: Long = 0, var status: Long = 0, var output: Long = 0, var diff: Long = 0, var exitCode: Long = 0, var newest: Long = 0,
+    var description: Long = 0,
+  )
 
   /** By the agent's id of a call that [applyInOrder] took. */
   private val saidAt = HashMap<String, SaidAt>()
@@ -221,13 +228,15 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
 
   /**
    * Takes [event] of a tool call by its place on the wire ([AgentEvent.ToolCallStarted.wire]): two readers can give
-   * the events of one call out of order. Of each thing that the events say, the word of the newest one counts. A
-   * call that [close] closed stays closed until its end comes, and then it has that end. Null for an event of no tool call.
+   * the events of one call out of order. Of each thing that the events say, the word of the newest one counts. Of
+   * the descriptions the first one counts. A call that [close] closed stays closed until its end comes, and then it
+   * has that end. Null for an event of no tool call.
    */
   fun applyInOrder(event: AgentEvent): TranscriptItem.ToolCall? {
     val (id, wire, update) = when (event) {
       is AgentEvent.ToolCallStarted -> Triple(event.id, event.wire, AgentEvent.ToolCallUpdated(
         event.id, null, event.title, null, null, event.paths, event.kind, event.toolName, event.parent, subject = event.subject, command = event.command,
+        description = event.description,
       ))
       is AgentEvent.ToolCallUpdated -> Triple(event.id, event.wire, event)
       else -> return null
@@ -243,6 +252,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
       if (update.output != null) said.output = maxOf(said.output, wire)
       if (update.diff != null) said.diff = maxOf(said.diff, wire)
       if (update.exitCode != null) said.exitCode = maxOf(said.exitCode, wire)
+      if (update.description != null && update.description == taken.description && (said.description == 0L || wire < said.description)) said.description = wire
     }
     if (shut == null) return taken
     val ended = update.status == ToolStatus.DONE || update.status == ToolStatus.FAILED
@@ -268,6 +278,8 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
       subject = before.subject ?: named(before.toolName ?: update.toolName, update.subject),
       exitCode = update.exitCode?.takeIf { wire > said.exitCode } ?: before.exitCode,
       command = laterCommand(update.command, before.command),
+      // The first one that was sent counts, as in [apply].
+      description = update.description?.takeIf { before.description == null || wire < said.description } ?: before.description,
     ).also { toolCalls[id] = it }
   }
 }

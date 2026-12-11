@@ -509,6 +509,10 @@ class ReplayAgentTest {
       ),
       started.filter { it.kind == "execute" && it.parent == null }.map { it.command },
     )
+    assertEquals(
+      listOf("Fetch the adapter's source", "Look for a local copy", "Make a scratch folder", null),
+      started.filter { it.kind == "execute" }.take(4).map { it.description },
+    )
     // Two checks. The first has two steps and an answer of more than six lines. The second runs in the background.
     val checks = started.filter { it.toolName == "Agent" }
     assertEquals(listOf("Codex review of 1cd3e8c7af", "Codex review of 9f2ab11c03"), checks.map { it.title })

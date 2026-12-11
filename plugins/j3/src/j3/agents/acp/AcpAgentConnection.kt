@@ -330,6 +330,21 @@ internal fun toolCommand(rawInput: JsonElement?): String? {
   return (given as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length <= COMMAND_KEPT } ?: ""
 }
 
+/** The most characters of a description that are kept with the call. */
+private const val DESCRIPTION_KEPT = 200
+
+/**
+ * What a command is for, as the agent says it beside the command: the first line of the text under `description` in
+ * the raw input, at most [DESCRIPTION_KEPT] characters. Null when there is no text. Claude gives one. Other agents
+ * give none.
+ */
+internal fun toolDescription(rawInput: JsonElement?): String? {
+  val given = ((rawInput as? JsonObject)?.get("description") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+  val line = given.trim().lineSequence().first().trim()
+  val end = if (line.length > DESCRIPTION_KEPT && Character.isHighSurrogate(line[DESCRIPTION_KEPT - 1])) DESCRIPTION_KEPT - 1 else DESCRIPTION_KEPT
+  return line.take(end).takeIf { it.isNotEmpty() }
+}
+
 private val SUBJECT_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 
 /** The plan in the raw input of a plan review's tool call: both adapters put it under `plan`. */
@@ -1454,6 +1469,7 @@ class AcpAgentConnection(
         id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
         toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
         subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
+        description = toolDescription(update.rawInput),
       )
       val code = exitCode(update.rawOutput)
       val asked = backgroundAsked(update.rawInput, update._meta)
@@ -1469,6 +1485,7 @@ class AcpAgentConnection(
                                  paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
                                  toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
                                  exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
+                                 description = toolDescription(update.rawInput),
                                  backgroundAsked = backgroundAsked(update.rawInput, update._meta),
                                  background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)))
     )

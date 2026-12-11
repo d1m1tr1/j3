@@ -26,6 +26,8 @@ sealed interface AgentEvent {
     val subject: String? = null,
     /** The command the call runs, as the agent gives it to its own tool; null when it gives none. The title is only what the agent calls it. */
     val command: String? = null,
+    /** What the call is for, in the words of the agent ([j3.agents.acp.toolDescription]). Null when it says none. */
+    val description: String? = null,
   ) : AgentEvent {
     /** The place of the event on the wire of its connection: a later event has a higher number. 0 when it is not known. It is no part of what the event says. */
     var wire: Long = 0
@@ -49,6 +51,8 @@ sealed interface AgentEvent {
     val backgroundAsked: Boolean = false,
     /** The background task that the output of this update names. Null when the output names none. */
     val background: j3.threads.BackgroundStart? = null,
+    /** As on [ToolCallStarted]; null means "not said here". */
+    val description: String? = null,
   ) : AgentEvent {
     /** As on [ToolCallStarted]. */
     var wire: Long = 0

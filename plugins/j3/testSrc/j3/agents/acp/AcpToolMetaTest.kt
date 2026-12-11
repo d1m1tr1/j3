@@ -51,6 +51,20 @@ class AcpToolMetaTest {
   }
 
   @Test
+  fun `the description of a command is the first line of the text in its input, cut to 200 characters`() {
+    assertEquals("Look for a local copy", toolDescription(json("""{"command":"ls","description":"Look for a local copy"}""")))
+    assertEquals("a", toolDescription(json("""{"description":"  a\nb "}""")))
+    assertEquals("a", toolDescription(json("""{"description":"a \r\nb"}""")))
+    assertEquals("x".repeat(200), toolDescription(json("""{"description":"${"x".repeat(300)}"}""")))
+    // Not cut in the middle of one character.
+    assertEquals("x".repeat(199), toolDescription(json("""{"description":"${"x".repeat(199)}\uD83D\uDE00"}""")))
+    for (text in listOf("""{"description":7}""", """{"description":""}""", """{"description":"   "}""", """{"description":null}""", """{"description":["a"]}""", "{}", "null", "[]", "\"a\"")) {
+      assertNull(toolDescription(json(text)), text)
+    }
+    assertNull(toolDescription(null))
+  }
+
+  @Test
   fun `a call is asked to run in the background by its input or by the answer of the tool`() {
     assertTrue(backgroundAsked(json("""{"command":"x","run_in_background":true}"""), null))
     // The meta of the trial of 2026-12-10, with an empty input.
