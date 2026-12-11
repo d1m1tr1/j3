@@ -178,6 +178,12 @@ fun openedAgent(row: WorkRow.Agent, all: Boolean): OpenedAgent {
   return OpenedAgent(row.children, drawn, folded.more, cut, whole)
 }
 
+/**
+ * What a row says of itself to a screen reader: whether it is [open]. Null for a row that opens nothing in place: one that
+ * does not open ([opens]), and one that opens something [elsewhere], such as the file of a skill.
+ */
+fun rowExpanded(opens: Boolean, elsewhere: Boolean, open: Boolean): Boolean? = if (opens && !elsewhere) open else null
+
 /** Room in the tail that is not used, in pixels: a text can be a little wider than it was measured. */
 private const val TAIL_SPARE = 4
 

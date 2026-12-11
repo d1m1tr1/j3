@@ -4616,7 +4616,7 @@ internal class DevCommands : ProjectActivity {
    * `commands` (the first group opened), `step` (the first command of it opened, and the file that was written),
    * `check` (the first check opened), `hover` (the first group and the first note
    * drawn as under the pointer) and `narrow` (a tab of 400). The second thread plays `worklog`: `approval` (its last
-   * command waits) and `done` (after the answer). The theme and the width are put back. The line says the pictures,
+   * command waits) and `done` (after the answer). Once in J3 Light the keys are pressed ([workLogKeys]). The theme and the width are put back. The line says the pictures,
    * the width of the narrow tab and the rows of both threads.
    */
   private suspend fun workLogShots(project: Project): String {
@@ -4640,6 +4640,7 @@ internal class DevCommands : ProjectActivity {
     val threads = ToolWindowManager.getInstance(project).getToolWindow("Threads") as? com.intellij.openapi.wm.ex.ToolWindowEx
     var widthBefore: Int? = null
     var narrow: Int? = null
+    var keys = "not run"
     val pictures = ArrayList<String>()
     suspend fun theme(id: String) {
       withContext(Dispatchers.EDT) { laf.installedThemes.firstOrNull { it.id == id }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() } }
@@ -4668,6 +4669,10 @@ internal class DevCommands : ProjectActivity {
         scene("step", name, open = setOf(group, steps.first().key, wrote))
         scene("check", name, open = setOf(check))
         scene("hover", name, shown = setOf(group, note))
+        if (name == "light") {
+          scene("running", name)
+          keys = workLogKeys(project) { shot(it, name) }
+        }
         withContext(Dispatchers.EDT) {
           val tab = frontTab(project) ?: return@withContext
           widthBefore = widthBefore ?: tab.width
@@ -4689,7 +4694,7 @@ internal class DevCommands : ProjectActivity {
         showThread(project, approval)
         shot("done", name)
       }
-      return "pictures=$pictures narrow=$narrow clear=${logShape(clear.id)} approval=$rowsAsked done=${logShape(approval)} theme=${before?.id}"
+      return "pictures=$pictures $keys narrow=$narrow clear=${logShape(clear.id)} approval=$rowsAsked done=${logShape(approval)} theme=${before?.id}"
     }
     finally {
       j3.ui.chat.WorkLogDev.open.value = null
@@ -4700,6 +4705,47 @@ internal class DevCommands : ProjectActivity {
         withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
       }
     }
+  }
+
+  /**
+   * Presses Tab until the first group of the work log in front has the focus, then Enter, and then Space. [shot] draws
+   * `focus` and `focus-open`. The answer says what a screen reader hears of the row after each key. It comes from the
+   * accessible tree of the chat, so it is what the row really says.
+   */
+  private suspend fun workLogKeys(project: Project, shot: suspend (String) -> Unit): String {
+    fun focused(at: javax.accessibility.AccessibleContext?, depth: Int = 0): javax.accessibility.AccessibleContext? {
+      if (at == null || depth > 60) return null
+      for (index in 0 until at.accessibleChildrenCount) focused(at.getAccessibleChild(index)?.accessibleContext, depth + 1)?.let { return it }
+      return at.takeIf { it.accessibleName.orEmpty().startsWith("Ran ") && it.accessibleStateSet.contains(javax.accessibility.AccessibleState.FOCUSED) }
+    }
+    // The chat takes the keys from its own listeners: the dev window need not be the active one, so no other app loses the keyboard.
+    fun listening(at: java.awt.Component): java.awt.Component? =
+      at.takeIf { it.keyListeners.isNotEmpty() } ?: (at as? java.awt.Container)?.components?.firstNotNullOfOrNull { listening(it) }
+    suspend fun press(code: Int, char: Char): Boolean = withContext(Dispatchers.EDT) {
+      val chat = frontTab(project)?.let { listening(it) } ?: return@withContext false
+      val at = System.currentTimeMillis()
+      for (listener in chat.keyListeners) listener.keyPressed(java.awt.event.KeyEvent(chat, java.awt.event.KeyEvent.KEY_PRESSED, at, 0, code, char))
+      for (listener in chat.keyListeners) listener.keyReleased(java.awt.event.KeyEvent(chat, java.awt.event.KeyEvent.KEY_RELEASED, at, 0, code, char))
+      true
+    }
+    suspend fun heard(): String? = withContext(Dispatchers.EDT) { focused(frontTab(project)?.accessibleContext)?.accessibleName }
+    var row: String? = null
+    var tabs = 0
+    while (row == null && tabs < 80) {
+      if (!press(java.awt.event.KeyEvent.VK_TAB, '\t')) return "keys[nothing in the tab takes keys]"
+      tabs++
+      delay(250)
+      row = heard()
+    }
+    if (row == null) return "keys[the group did not get the focus after $tabs tabs]"
+    shot("focus")
+    press(java.awt.event.KeyEvent.VK_ENTER, '\n')
+    delay(600)
+    val enter = heard()
+    shot("focus-open")
+    press(java.awt.event.KeyEvent.VK_SPACE, ' ')
+    delay(600)
+    return "keys[tabs=$tabs focus='$row' enter='$enter' space='${heard()}']"
   }
 
   /** What the thread list says of the thread [id] about checks: its third line, the marks, and who checked it. */

@@ -560,7 +560,7 @@ private fun StepView(line: StepLine, context: LogContext) {
   val found = looked?.takeIf { it.first == asked }?.second
   // A skill whose file was found opens that file, and nothing under the row.
   WorkLine(
-    stepWords(line, context.narrow), open = if (found != null || !line.opens) null else open, context, link = found != null,
+    stepWords(line, context.narrow), open = rowExpanded(line.opens, elsewhere = found != null, open), context, link = found != null,
     onOpenDiff = diff?.let { { context.onOpenDiff(it) } },
     onClick = if (found != null) ({ context.onOpenFile?.invoke(found) }) else if (line.opens) ({ context.toggled[line.key] = !open }) else null,
   )

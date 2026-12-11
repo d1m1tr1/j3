@@ -417,4 +417,24 @@ class WorkLogWordsTest {
     // With no end there is no gap before it.
     assertEquals(212, tailRoom(344, name = 80, end = 0, pad = 8, icon = 16, gap = 8))
   }
+
+  // --- what a screen reader hears (Task 14) ----------------------------------------------------------------------------
+
+  @Test
+  fun `a screen reader hears who checks, what, how it stands, the time and whether the row is open`() {
+    val words = agentWords(rows(tool("c", "Codex review of 1cd3e8c7af", "think", ToolStatus.RUNNING, toolName = "Agent", subject = "codex:codex-rescue"), running = true, now = 12_000).single() as WorkRow.Agent)
+    val tail = fittedRest(words.rest, words.state) { true }
+    assertEquals("· Codex review of 1cd3e8c7af · running", tail)
+    assertEquals("Codex check, · Codex review of 1cd3e8c7af · running, 11s, collapsed", j3.ui.quietRowSaid(words.words, tail, words.fact, expanded = false))
+    assertEquals("Codex check, · Codex review of 1cd3e8c7af · running, 11s, expanded", j3.ui.quietRowSaid(words.words, tail, words.fact, expanded = true))
+  }
+
+  @Test
+  fun `a row says whether it is open only when it opens something in place`() {
+    assertEquals(false, rowExpanded(opens = true, elsewhere = false, open = false))
+    assertEquals(true, rowExpanded(opens = true, elsewhere = false, open = true))
+    assertNull(rowExpanded(opens = false, elsewhere = false, open = false))
+    // The row of a skill opens the file of the skill in a tab.
+    assertNull(rowExpanded(opens = true, elsewhere = true, open = true))
+  }
 }
