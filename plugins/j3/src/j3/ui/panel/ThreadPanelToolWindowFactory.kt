@@ -266,7 +266,15 @@ internal class ThreadPanelController(private val project: Project, private val s
       j3.git.readMergeFacts(workDir, branch, base, busy, turnRunsHere = workDir in busy)?.let { j3.git.mergePlan(it) }
       ?: j3.git.MergePlan.Refused("j3 could not read the branches, so it did not merge.")
     },
-    { plan -> j3.git.mergeBranch(plan, ::busyFolders, { plan.facts.workDir in busyFolders() }) },
+    { plan ->
+      try {
+        j3.git.mergeBranch(plan, ::busyFolders, { plan.facts.workDir in busyFolders() })
+      }
+      finally {
+        // Also a merge that was refused or stopped can have written into the checkout of the base.
+        plan.facts.baseFolder?.let { filesChanged(it) }
+      }
+    },
   )
 
   /** The commits each thread made in the repositories that are not its own. Declared before `init`. */
@@ -923,6 +931,7 @@ internal class ThreadPanelController(private val project: Project, private val s
         right.draftCommit(threadId, j3.ui.right.CommitDraft())
         _amends.update { it - threadId }
       }
+      filesChanged(folder)
       refresh()
       // The branch the commit went to: the thread's own in its folder, and in another repository the branch that one is on.
       val branch = if (root == null) thread.branch else (result as? j3.git.CommitResult.Done)?.branch
@@ -947,6 +956,8 @@ internal class ThreadPanelController(private val project: Project, private val s
         return@launch
       }
       merges.confirm(threadId)
+      // The base can be checked out in the project's folder: git names that folder as it really is, the panel as the project does.
+      filesChanged(thread.projectPath)
       refresh()
     }
   }
@@ -1044,6 +1055,9 @@ internal class ThreadPanelController(private val project: Project, private val s
       refresh()
     }
   }
+
+  /** j3 wrote into [folder] itself: whoever lists it lists it again. */
+  private fun filesChanged(folder: String) = j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.J3_WROTE)
 
   /** Asks for the folder of the thread in front to be read again now. */
   fun refresh() = refreshes.update { it + 1 }

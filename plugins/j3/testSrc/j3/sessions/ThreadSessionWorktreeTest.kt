@@ -23,7 +23,7 @@ import java.nio.file.Path
 import kotlin.io.path.exists
 
 class ThreadSessionWorktreeTest {
-  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val repo: Path, val home: Path) {
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val repo: Path, val home: Path, val changed: List<String> = emptyList()) {
     fun thread() = store.get(id)!!
     fun answer() = (store.transcript(id).last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text
     fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>()
@@ -41,9 +41,10 @@ class ThreadSessionWorktreeTest {
     val store = ThreadStore()
     val id = store.create(project.toString(), "replay", null, "New thread", wantsWorktree).id
     if (mode != null) store.update(id) { it.copy(permissionMode = mode) }
-    val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setup = setupRead ?: { j3.actions.SetupRead(setup, needs) },
+    val changed = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), filesChanged = { changed += it }, setup = setupRead ?: { j3.actions.SetupRead(setup, needs) },
                                 setupApprovals = SetupApprovals(real.resolve("approved-setup.json")), holders = holders, setupRunner = runner ?: j3.worktrees.SetupRunner(runDir = { j3.J3Paths.run() }))
-    return Fixture(store, id, session, project, real)
+    return Fixture(store, id, session, project, real, changed)
   }
 
   @Test
@@ -87,6 +88,16 @@ class ThreadSessionWorktreeTest {
       assertEquals(listOf("Setup: touch setup-ran — done.", "Odd needs \"nobody\", which \"resources\" does not declare. The command does not run."), f.notices().map { it.text }.drop(1))
       // What the command held is free when it has ended.
       assertTrue(holders.isEmpty())
+    }
+  }
+
+  @Test
+  fun `a new worktree and each setup command in it say that the files of the folder changed`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("touch made", "false"))
+      f.session.send("pwd")
+      // The worktree itself, then the command that ran and the one that failed.
+      assertEquals(List(3) { f.thread().worktreePath }, f.changed.toList())
     }
   }
 

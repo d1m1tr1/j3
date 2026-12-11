@@ -23,7 +23,11 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   }
 
   /** There must be exactly one store per app: a second one would treat running threads as interrupted. */
-  val store: ThreadStore = ThreadStore()
+  val store: ThreadStore = ThreadStore().also { store ->
+    // Every write of every conversation goes through the store: what a call or the end of a turn can have changed is told here, once.
+    store.onItem = { id, before, now -> j3.changes.askOf(before, now)?.let { why -> store.get(id)?.let { j3.changes.FolderAsks.getInstance().ask(it.workDir, why) } } }
+    store.onThread = { before, now -> j3.changes.askOf(before, now)?.let { j3.changes.FolderAsks.getInstance().ask(now.workDir, it) } }
+  }
 
   /** The review comments waiting to be sent, for all threads. */
   val comments: ReviewComments = ReviewComments()
@@ -60,6 +64,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       folders = folders,
       knownModels = knownModels,
       keepsNotes = true,
+      filesChanged = { j3.changes.FolderAsks.getInstance().ask(it, j3.changes.AskWhy.J3_WROTE) },
       // The user's standing choice for a limit, as stored at the moment a turn ends; Pause and ask until the settings were read.
       onLimit = { j3.settings.J3SettingsService.getInstance().let { if (it.isLoaded) it.values.value.onLimit else j3.settings.OnLimit.PAUSE } },
       talk = talk,

@@ -597,6 +597,7 @@ class ChatViewModel(
     if (path == null || branch == null) return@withContext "This thread has no worktree of its own."
     val problem = try {
       worktrees.recreate(thread.projectPath, path, branch)
+      session.filesChanged(path)
       null
     }
     catch (e: Exception) {
@@ -1681,6 +1682,7 @@ class ChatViewModel(
       // The git of the search path that is not a file of the folder ([j3.git.displayGit]): nothing of the folder is run.
       val git = j3.git.displayGit(thread.projectPath).path ?: throw j3.git.GitUnavailable()
       j3.git.runProcess(thread.projectPath, listOf(git, "init", "--quiet", "--template="), 30, mapOf("GIT_TERMINAL_PROMPT" to "0"))
+        .also { session.filesChanged(thread.projectPath) }
     }
     catch (_: j3.git.GitUnavailable) {
       null

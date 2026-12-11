@@ -418,6 +418,7 @@ internal fun openProjectCommands(project: Project, folder: () -> Pair<String, St
       val copy = dialog.copyList
       app.executeOnPooledThread {
         val saved = try { saveTarget(target, rows, alsoMain, copy = copy) } catch (e: Exception) { CommandsSaved("${ProjectActions.FILE_NAME} could not be written.", newFile = false) }
+        for (folder in listOfNotNull(target.folder, target.main?.folder)) j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.J3_WROTE)
         try { done() } catch (_: Exception) {}
         app.invokeLater {
           if (project.isDisposed) return@invokeLater

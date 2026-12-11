@@ -79,6 +79,16 @@ open class ThreadStore(
    */
   val revision: StateFlow<Long> = _revision
 
+  /**
+   * Told of each item that [append] and [appendFlushed] took: the thread, the item as it was (null for a new one, and
+   * for a transcript that cannot be read) and as it is. Called after readers see the item, and not under [lock]. It
+   * runs for each word of an agent: it must be quick and read no transcript. An error of it stays here.
+   */
+  @Volatile var onItem: ((id: String, before: TranscriptItem?, now: TranscriptItem) -> Unit)? = null
+
+  /** The same for each [update] that changed a thread: the thread as it was and as it is. */
+  @Volatile var onThread: ((before: J3Thread, now: J3Thread) -> Unit)? = null
+
   /** Every thread, by id. Read from disk once, when the store is created. Read and written under [lock] only. */
   private val threads = HashMap<String, J3Thread>()
 
@@ -184,8 +194,10 @@ open class ThreadStore(
 
   fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
     var refused: Exception? = null
+    var before: J3Thread? = null
     val updated = settled(id) {
       val current = threads[id] ?: error("Thread $id does not exist.")
+      before = current
       val changed = change(current)
       // A change that hands the thread back as it is, is none: nothing is written and the thread is not touched.
       if (changed === current) return current
@@ -209,6 +221,7 @@ open class ThreadStore(
     }
     // Readers are told when the thread is what they see, also when the disk refused it. The error goes to the caller after that.
     changed(id)
+    before?.let { was -> told { onThread?.invoke(was, updated) } }
     refused?.let { throw it }
     return updated
   }
@@ -279,6 +292,7 @@ open class ThreadStore(
    * the transcript file grow with the square of the message length.
    */
   fun append(id: String, item: TranscriptItem) {
+    var before: TranscriptItem? = null
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
       bump(id)
@@ -293,11 +307,12 @@ open class ThreadStore(
       if (id in stale) rewrite(id) else if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
       unwritten[id] = item
       loaded(id).let {
-        it[item.key] = item
+        before = it.put(item.key, item)
         shown[id] = it.values.toList()
       }
     }
     changed(id)
+    told { onItem?.invoke(id, before, item) }
   }
 
   /**
@@ -306,6 +321,7 @@ open class ThreadStore(
    * take it: the transcript is as it was, in memory as on the disk, and nothing of [item] is written later.
    */
   fun appendFlushed(id: String, item: TranscriptItem): Boolean {
+    var before: TranscriptItem? = null
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
       bump(id)
@@ -334,11 +350,12 @@ open class ThreadStore(
         return false
       }
       loaded(id).let {
-        it[item.key] = item
+        before = it.put(item.key, item)
         shown[id] = it.values.toList()
       }
     }
     changed(id)
+    told { onItem?.invoke(id, before, item) }
     return true
   }
 
@@ -744,6 +761,16 @@ open class ThreadStore(
       threads[id] = unread
     }
     changed(id)
+  }
+
+  /** Runs a listener. What goes wrong in it is logged and does not reach whoever wrote. */
+  private inline fun told(listener: () -> Unit) {
+    try {
+      listener()
+    }
+    catch (e: Exception) {
+      LOG.warn("j3: a listener of the threads failed", e)
+    }
   }
 
   private fun changed(id: String) {

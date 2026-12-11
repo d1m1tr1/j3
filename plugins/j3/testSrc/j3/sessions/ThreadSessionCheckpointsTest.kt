@@ -23,7 +23,9 @@ import java.nio.file.Path
 
 /** The snapshots a turn takes of the thread's folder. */
 class ThreadSessionCheckpointsTest {
-  internal class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val project: Path) {
+  internal class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val project: Path,
+                         /** The folders that the session said it wrote into. */
+                         val changed: List<String> = emptyList()) {
     fun thread() = store.get(id)!!
     fun folder(): Path = Path.of(thread().workDir)
     fun messages() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>()
@@ -54,7 +56,8 @@ class ThreadSessionCheckpointsTest {
       if (repository) gitRepo(project) else Files.createDirectories(project)
       val store = ThreadStore()
       val id = store.create(project.toString(), "replay", null, "New thread", wantsWorktree).id
-      return Fixture(store, id, ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees"))), project)
+      val changed = java.util.concurrent.CopyOnWriteArrayList<String>()
+      return Fixture(store, id, ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), filesChanged = { changed += it }), project, changed)
     }
   }
 

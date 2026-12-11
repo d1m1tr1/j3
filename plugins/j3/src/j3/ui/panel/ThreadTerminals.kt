@@ -241,7 +241,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         entry.widget.closing = { ending.closed() }
         val goneSaid = java.util.concurrent.atomic.AtomicBoolean()
         fun processGone() {
-          if (goneSaid.compareAndSet(false, true)) gone()
+          if (!goneSaid.compareAndSet(false, true)) return
+          // What the command wrote is there now. Its folder by the name that was asked for, as the windows know it.
+          j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.COMMAND_ENDED)
+          gone()
         }
         Disposer.register(entry.widget.disposable) {
           ending.closed()

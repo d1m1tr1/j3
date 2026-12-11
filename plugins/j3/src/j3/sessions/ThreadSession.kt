@@ -148,6 +148,8 @@ class ThreadSession(
   private val allowRulesOf: (projectPath: String) -> List<String> = { j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).read(it).patterns },
   /** The agents' messaging tools: what a new agent session is given, and who hears that the user spoke. */
   private val talk: j3.talk.TalkLink = j3.talk.TalkLink.NONE,
+  /** Told of a folder whose files this session or its view changed itself: a restore, a setup command, a saved plan, `git init`. Called on any thread. */
+  internal val filesChanged: (folder: String) -> Unit = {},
   /** The folder of Claude's own files, where the record of an agent session is. Reads the environment: asked off the UI thread only. */
   private val claudeConfig: () -> Path = { claudeConfigDir(j3.agents.agentEnv(), Path.of(System.getProperty("user.home"))) },
 ) {
@@ -2098,7 +2100,8 @@ class ThreadSession(
     afterSnapshot?.join()
     val snapshots = checkpoints(folder)
     val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
-    snapshots.restore(target)
+    // Also a restore that stopped half way wrote files.
+    try { snapshots.restore(target) } finally { filesChanged(folder) }
   }
 
   /** Whether [result] left the folder short of the snapshot: the restore stopped, or a file was left as it is. */
@@ -2258,7 +2261,7 @@ class ThreadSession(
         afterSnapshot?.join()
         val snapshots = checkpoints(folder)
         val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
-        target to snapshots.restore(target)
+        target to (try { snapshots.restore(target) } finally { filesChanged(folder) })
       } ?: return@whileIdle "Snapshot #$number is no longer kept."
       val (target, result) = done
       if (result == null) return@whileIdle "The files were not put back: the folder could not be snapshotted first."
@@ -2613,6 +2616,7 @@ class ThreadSession(
       // Whatever went wrong: the conversation says that nothing was saved, never nothing at all.
       PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
     }
+    if (saved is PlanSaved.Saved) filesChanged(plan.folder)
     // A thread that was deleted meanwhile takes no line: there is no conversation to say it in.
     runCatching {
       // One step with every other writing of the card.
@@ -3528,6 +3532,8 @@ class ThreadSession(
       catch (e: CancellationException) { throw e }
       catch (_: Exception) { j3.worktrees.CopyResult(refused = listOf(j3.actions.ProjectActions.FILE_NAME to j3.worktrees.NOT_COPIED)) }
     }
+    // The worktree is made and what is copied is in it.
+    filesChanged(worktree.path)
     if (copy != null) {
       j3.worktrees.copiedNotice(copy)?.let { store.append(threadId, reducer.notice(it, isError = false).copy(tip = j3.worktrees.shownNames(copy.copied))) }
       j3.worktrees.refusedNotice(copy)?.let { store.append(threadId, reducer.notice(it, isError = true)) }
@@ -3595,6 +3601,7 @@ class ThreadSession(
         j3.worktrees.SetupResult(false, 0, "")
       }
       finally {
+        filesChanged(worktree.path)
         if (held != null) {
           val ran = process.get()
           // No process, or one that has ended: free. One that still runs keeps what it holds: nobody is given it

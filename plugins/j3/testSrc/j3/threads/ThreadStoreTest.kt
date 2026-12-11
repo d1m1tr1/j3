@@ -18,6 +18,69 @@ import kotlin.io.path.exists
 
 class ThreadStoreTest {
   @Test
+  fun `a listener gets an item as it was and as it is, after readers see it`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val heard = ArrayList<Triple<String?, String, String>>()
+    store.onItem = { of, before, now ->
+      assertEquals(id, of)
+      val read = store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().single { it.key == now.key }.text
+      heard += Triple((before as TranscriptItem.AgentMessage?)?.text, (now as TranscriptItem.AgentMessage).text, read)
+    }
+    store.append(id, TranscriptItem.AgentMessage("m", "one"))
+    store.append(id, TranscriptItem.AgentMessage("m", "one two"))
+    assertTrue(store.appendFlushed(id, TranscriptItem.AgentMessage("m", "one two three")))
+    assertTrue(store.appendFlushed(id, TranscriptItem.AgentMessage("n", "new")))
+    assertEquals(listOf(Triple(null, "one", "one"), Triple("one", "one two", "one two"), Triple("one two", "one two three", "one two three"), Triple(null, "new", "new")), heard)
+  }
+
+  @Test
+  fun `a listener gets a thread as it was and as it is, and not for a change that is none`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val heard = ArrayList<Triple<ThreadState, ThreadState, ThreadState?>>()
+    store.onThread = { before, now -> heard += Triple(before.state, now.state, store.get(id)?.state) }
+    store.update(id) { it.copy(state = ThreadState.WORKING) }
+    store.update(id) { it }
+    store.update(id) { it.copy(state = ThreadState.IDLE) }
+    assertEquals(listOf(Triple(ThreadState.IDLE, ThreadState.WORKING, ThreadState.WORKING), Triple(ThreadState.WORKING, ThreadState.IDLE, ThreadState.IDLE)), heard)
+  }
+
+  @Test
+  fun `a listener that fails does not stop the write`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    store.onItem = { _, _, _ -> error("broken") }
+    store.onThread = { _, _ -> error("broken") }
+    store.append(id, TranscriptItem.AgentMessage("m", "one"))
+    assertTrue(store.appendFlushed(id, TranscriptItem.AgentMessage("n", "two")))
+    assertEquals("Second", store.update(id) { it.copy(title = "Second") }.title)
+    assertEquals(2, store.transcript(id).size)
+  }
+
+  @Test
+  fun `a listener is not called under the lock of the store`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val other = store.create("/repo", "replay", null, "Other").id
+    var writes = 0
+    // Another thread writes to the store while the listener waits for it: with the lock held it would wait for ever.
+    fun writeElsewhere() {
+      writes++
+      val write = java.util.concurrent.CompletableFuture.runAsync { store.markSeen(other, writes.toLong()) }
+      write.get(5, java.util.concurrent.TimeUnit.SECONDS)
+    }
+    val failures = ArrayList<Throwable>()
+    store.onItem = { _, _, _ -> try { writeElsewhere() } catch (e: Throwable) { failures += e } }
+    store.onThread = { _, _ -> try { writeElsewhere() } catch (e: Throwable) { failures += e } }
+    store.append(id, TranscriptItem.AgentMessage("m", "one"))
+    store.appendFlushed(id, TranscriptItem.AgentMessage("n", "two"))
+    store.update(id) { it.copy(title = "Second") }
+    assertEquals(emptyList<Throwable>(), failures)
+    assertEquals(3, writes)
+  }
+
+  @Test
   fun `a refused write notifies nobody, and a reader told of a write sees it`() = withTempHome {
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "First").id

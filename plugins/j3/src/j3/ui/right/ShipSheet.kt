@@ -241,6 +241,7 @@ internal class ShipController(private val project: Project, private val scope: C
       finally {
         // However the run ended, the sheet says how; a run of what was left says what came before it too.
         val end = ran ?: ShipEnd(emptyList(), steps.firstOrNull(), j3.pulls.SHIP_STEP_BROKE, null, null, steps)
+        j3.changes.FolderAsks.getInstance().ask(facts.workDir, j3.changes.AskWhy.J3_WROTE)
         states.end(threadId, run, ShipView.Ended(facts, if (previous != null) j3.pulls.continued(previous, end) else end, problem, cleanTitle, body, draft))
         try { project.service<j3.ui.panel.ThreadPanelController>().refresh() } catch (_: Exception) {}
       }

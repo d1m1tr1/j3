@@ -71,7 +71,10 @@ class ThreadSessionSnapshotsTest {
       val session = f.thread().sessionId
       val target = f.checkpoints().list().first { it.label == "after turn 1" }
       assertEquals(2, f.session.changedFromSnapshot(target.index))
+      val before = f.changed.size
       assertNull(f.session.restoreSnapshot(target.index))
+      // Whoever lists the folder is told that its files changed.
+      assertEquals(listOf(f.folder().toString()), f.changed.drop(before))
       assertTrue(f.folder().resolve("a.txt").exists())
       assertFalse(f.folder().resolve("b.txt").exists() || f.folder().resolve("c.txt").exists())
       val safety = f.checkpoints().list().last()
