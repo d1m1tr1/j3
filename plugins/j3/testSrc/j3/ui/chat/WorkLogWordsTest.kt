@@ -437,4 +437,14 @@ class WorkLogWordsTest {
     // The row of a skill opens the file of the skill in a tab.
     assertNull(rowExpanded(opens = true, elsewhere = true, open = true))
   }
+
+  // --- what the agent says between steps (Task 16) ---------------------------------------------------------------------
+
+  @Test
+  fun `a note keeps room at its right for each action that it can have`() {
+    assertEquals(70, noteGutter(agentRowOffer(hovered = true, focused = false, sendTo = true).size))
+    assertEquals(22, noteGutter(agentRowOffer(hovered = true, focused = false, sendTo = false).size))
+    assertEquals(0, noteGutter(0))
+    assertEquals(88, noteGutter(3, size = 28))
+  }
 }

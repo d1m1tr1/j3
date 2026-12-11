@@ -3,6 +3,9 @@ package j3.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,8 +13,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
@@ -19,11 +24,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
@@ -343,7 +352,7 @@ private fun WorkRowView(row: WorkRow, context: LogContext) {
 private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
   val toggled = context.toggled
   when (row) {
-    is WorkRow.Say -> Box(Modifier.padding(start = WORDS_EDGE.dp, top = 6.dp, bottom = 6.dp)) { context.item(row.item) }
+    is WorkRow.Say -> SayRow(row.item)
     is WorkRow.Ask -> Box(Modifier.padding(vertical = 6.dp)) { context.item(row.item) }
     is WorkRow.Plan -> Box(Modifier.padding(start = WORDS_EDGE.dp, top = 4.dp, bottom = 4.dp)) { context.item(row.item) }
     is WorkRow.Step -> StepView(row.line, context)
@@ -370,6 +379,34 @@ private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
       val children = childrenShown(row, open)
       if (children.isNotEmpty()) Rows(children, context.inset(), Modifier.padding(start = WORDS_EDGE.dp))
       if (open) row.card?.result?.let { AgentAnswer(it, row.line.key, toggled) }
+    }
+  }
+}
+
+/**
+ * What the agent says between two steps: small Markdown at the edge of the words of the rows. Its actions are those of
+ * an answer ([agentRowOffer]). They stand at the right of its first line, in room that the text keeps free
+ * ([noteGutter]). They are always composed, so the Tab key reaches them, and are clear until the pointer or the keyboard is on the note.
+ */
+@Composable
+private fun SayRow(item: TranscriptItem.AgentMessage) {
+  val source = remember { MutableInteractionSource() }
+  val under by source.collectIsHoveredAsState()
+  val hovered = LocalShown.current?.hovered ?: under
+  var focused by remember { mutableStateOf(false) }
+  val sendTo = LocalSendTo.current != null && item.text.isNotBlank()
+  val all = agentRowOffer(hovered = true, focused = true, sendTo = sendTo)
+  val shown = agentRowOffer(hovered, focused, sendTo).isNotEmpty()
+  Row(Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus }.padding(start = WORDS_EDGE.dp, top = 6.dp, bottom = 6.dp)) {
+    MarkdownMessage(item.text, Modifier.weight(1f), note = true)
+    Row(
+      Modifier.width(noteGutter(all.size).dp).height(NOTE_ACTION.dp).alpha(if (shown) 1f else 0f),
+      horizontalArrangement = Arrangement.spacedBy(NOTE_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+      DisableSelection {
+        if (RowAction.COPY in all) CopyButton({ item.text }, iconOnly = true, size = NOTE_ACTION.dp)
+        if (RowAction.SEND in all) SendButtons(item.text, item.key, size = NOTE_ACTION.dp)
+      }
     }
   }
 }

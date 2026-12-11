@@ -216,3 +216,15 @@ fun fittedFile(name: String, rest: String, counts: String, fits: (String) -> Boo
   if (fits(said(name, rest))) return FittedFile(name, rest)
   return FittedFile(j3.ui.details.middleCut(name, 0) { if (fits(said(it, ""))) 0 else 1 }, "")
 }
+
+/** The side of the button of an action at the right of a note, in dp. */
+internal const val NOTE_ACTION = 22
+
+/** The room between two of these buttons, in dp. */
+internal const val NOTE_ACTION_GAP = 2
+
+/**
+ * The room that a note keeps free at its right for [actions] buttons of [size] with [gap] between them. It is there
+ * whether they show or not, so the note has one height.
+ */
+fun noteGutter(actions: Int, size: Int = NOTE_ACTION, gap: Int = NOTE_ACTION_GAP): Int = if (actions <= 0) 0 else actions * size + (actions - 1) * gap

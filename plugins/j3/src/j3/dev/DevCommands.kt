@@ -4669,10 +4669,6 @@ internal class DevCommands : ProjectActivity {
         scene("step", name, open = setOf(group, steps.first().key, wrote))
         scene("check", name, open = setOf(check))
         scene("hover", name, shown = setOf(group, note))
-        if (name == "light") {
-          scene("running", name)
-          keys = workLogKeys(project) { shot(it, name) }
-        }
         withContext(Dispatchers.EDT) {
           val tab = frontTab(project) ?: return@withContext
           widthBefore = widthBefore ?: tab.width
@@ -4684,6 +4680,11 @@ internal class DevCommands : ProjectActivity {
         scene("narrow", name)
         widthBack()
         delay(500)
+        // After the other scenes: the row keeps the focus, and its ring would stand in each picture after it.
+        if (name == "light") {
+          openWorkAt(clear.id, note)
+          keys = workLogKeys(project) { shot(it, name) }
+        }
         showThread(project, approval)
         shot("approval", name)
       }

@@ -110,11 +110,11 @@ fun copyKeyName(key: Key): String? = when (key) {
 /**
  * The Copy button, named [label]: a press puts [text] (asked at the press) on the clipboard.
  * A second press while it says Copied copies again and starts the 1.5 s anew.
- * With [iconOnly] it is a square of 28 with the icon alone. The tooltip and the name are [label].
+ * With [iconOnly] it is a square of [size] with the icon alone. The tooltip and the name are [label].
  * The tick still shows for a time after a copy.
  */
 @Composable
-fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy", iconOnly: Boolean = false) {
+fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy", iconOnly: Boolean = false, size: androidx.compose.ui.unit.Dp = 28.dp) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   val focused by source.collectIsFocusedAsState()
@@ -156,7 +156,7 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
   Tooltip(tooltip = { Text(if (iconOnly) label else COPY_TIP) }) {
     Row(
       modifier
-        .then(if (iconOnly) Modifier.size(28.dp) else Modifier)
+        .then(if (iconOnly) Modifier.size(size) else Modifier)
         .then(if (look.tone == CopyTone.HOVER) Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.line), shape) else Modifier)
         // The ring stands 1 px off the button, as the board's outline does, and takes no room: the button does not move.
         .then(if (look.ring) Modifier.drawBehind {
@@ -164,7 +164,7 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
           val width = 1.dp.toPx()
           val out = off + width / 2
           drawRoundRect(
-            ring, topLeft = Offset(-out, -out), size = Size(size.width + 2 * out, size.height + 2 * out),
+            ring, topLeft = Offset(-out, -out), size = Size(this.size.width + 2 * out, this.size.height + 2 * out),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx() + out), style = Stroke(width),
           )
         } else Modifier)
@@ -191,7 +191,7 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
         .padding(horizontal = if (iconOnly) 0.dp else 7.dp, vertical = if (iconOnly) 0.dp else 1.dp),
       horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-      Canvas(Modifier.size(if (iconOnly) 15.dp else 14.dp)) { if (look.icon == CopyIcon.COPY) copyGlyph(ink) else tickGlyph(ink) }
+      Canvas(Modifier.size(if (!iconOnly) 14.dp else if (size < 26.dp) 12.dp else 15.dp)) { if (look.icon == CopyIcon.COPY) copyGlyph(ink) else tickGlyph(ink) }
       if (!iconOnly) Text(look.label, color = ink, fontSize = 12.sp, maxLines = 1)
     }
   }
