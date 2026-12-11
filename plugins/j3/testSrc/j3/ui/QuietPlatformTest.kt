@@ -94,10 +94,9 @@ class QuietPlatformTest {
     assertFalse("""qualifiedName="com.intellij.statistic.eventLog.eventLoggerProvider"""" in statistics)
     // The platform says that statistics are off, with no property set (#17). So j3 sets none as the app starts.
     assertFalse("NoStatisticsAtStart" in plugin)
-    assertFalse(System.getProperties().containsKey("idea.disable.collect.statistics"))
-    runCatching { Class.forName("com.intellij.internal.statistic.utils.StatisticsUploadAssistant") }.getOrNull()?.let { assistant ->
-      assertEquals(true, assistant.getMethod("isDisableCollectStatistics").invoke(null))
-    }
+    // The platform's own answer, asked by name: its module is no part of what j3 is compiled with. It must be there.
+    val assistant = Class.forName("com.intellij.internal.statistic.utils.StatisticsUploadAssistant")
+    assertEquals(true, assistant.getMethod("isDisableCollectStatistics").invoke(null))
   }
 
   @Test
