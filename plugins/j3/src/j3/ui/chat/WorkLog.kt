@@ -46,7 +46,7 @@ sealed interface WorkRow {
 
   /** Two or more finished steps of one kind in a row. [forcedOpen] is true when one of them still runs. */
   data class Group(
-    val key: String, val kind: StepKind, val title: String, val summary: String, val meta: String, val steps: List<StepLine>, val forcedOpen: Boolean,
+    val key: String, val kind: StepKind, val title: String, val meta: String, val steps: List<StepLine>, val forcedOpen: Boolean,
   ) : WorkRow
 
   /**
@@ -253,8 +253,6 @@ private const val MAX_DEPTH = 16
 private val GROUPED = setOf(StepKind.COMMAND, StepKind.READ, StepKind.SEARCH, StepKind.THOUGHT)
 private val AGENT_TOOLS = j3.threads.SUBAGENT_TOOLS
 private val HEAD_ORDER = listOf(StepKind.AGENT, StepKind.COMMAND, StepKind.READ, StepKind.EDIT, StepKind.SEARCH, StepKind.OTHER)
-/** Commands whose second word says what they do. */
-private val TWO_WORDS = setOf("git", "npm", "yarn", "pnpm", "cargo", "go", "docker", "kubectl", "brew", "gh")
 
 /**
  * The work of one turn as rows. [items] are that work in the order of the transcript, with what a cut hides already
@@ -515,7 +513,6 @@ private fun grouped(rows: List<WorkRow>, spent: Map<String, Long>): List<WorkRow
           StepKind.SEARCH -> "Searched ${steps.size} times"
           else -> "Thought ×${steps.size}"
         },
-        summary = if (kind == StepKind.THOUGHT) "" else plain(steps.take(6).joinToString(", ") { short(it) } + if (steps.size > 6) ", …" else "", TARGET_LIMIT, oneLine = true),
         // The total is said only when every part of it is known.
         meta = if (times.all { it != null }) span(times.sumOf { it ?: 0 }) else "",
         steps = steps, forcedOpen = steps.any { it.end == StepEnd.RUNNING },
@@ -537,18 +534,6 @@ private fun grouped(rows: List<WorkRow>, spent: Map<String, Long>): List<WorkRow
   }
   close()
   return out
-}
-
-/** A step in a few letters, for the line of a group: the command's name, the file's name. */
-private fun short(line: StepLine): String = when (line.kind) {
-  StepKind.COMMAND -> {
-    val words = line.target.split(' ').filter { it.isNotEmpty() }
-    val first = words.firstOrNull().orEmpty().substringAfterLast('/')
-    if (first in TWO_WORDS && words.size > 1 && !words[1].startsWith("-")) "$first ${words[1]}" else first
-  }
-  // A file of the folder by its name; one that is somewhere else keeps its whole place.
-  StepKind.READ -> line.target.substringBefore(" +").let { if (isOutside(it)) it else it.trimEnd('/').substringAfterLast('/') }
-  else -> line.target.take(40)
 }
 
 private fun needsOpen(row: WorkRow): Boolean = when (row) {

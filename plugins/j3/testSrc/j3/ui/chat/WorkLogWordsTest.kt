@@ -133,4 +133,24 @@ class WorkLogWordsTest {
     assertFalse(words(perm("ghost", "allow")).opens)
     assertTrue(words(tool("1", "ls")).opens)
   }
+
+  // --- a group (Task 5) ------------------------------------------------------------------------------------------------
+
+  private fun group(vararg items: TranscriptItem) = groupWords(rows(*items).single() as WorkRow.Group)
+
+  @Test
+  fun `a group says how many steps it has and for how long, and lists no first words`() {
+    assertEquals(
+      RowWords(RowIcon.TERMINAL, "Ran 3 commands", fact = "2m 42s"),
+      group(tool("1", "cd a", ms = 100_000), tool("2", "cd b", ms = 60_000), tool("3", "mkdir c", ms = 2_000)),
+    )
+    val reads = (1..6).map { tool("$it", "Read", "read", paths = listOf("$dir/$it.md")) }.toTypedArray()
+    assertEquals(RowWords(RowIcon.EYE, "Read 6 files", fact = "1.8s"), group(*reads))
+    val searches = (1..3).map { tool("$it", "grep $it", "search") }.toTypedArray()
+    assertEquals(RowWords(RowIcon.EYE, "Searched 3 times", fact = "0.9s"), group(*searches))
+    val thoughts = (1..3).map { TranscriptItem.Thought("t1-th$it", "Hm $it.") }.toTypedArray()
+    assertEquals(RowWords(RowIcon.DOT, "Thought ×3"), group(*thoughts))
+    // One time is not known: no sum is said.
+    assertEquals(RowWords(RowIcon.TERMINAL, "Ran 2 commands"), group(tool("1", "ls"), tool("2", "ls", ms = null)))
+  }
 }

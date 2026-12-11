@@ -266,8 +266,7 @@ private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
       // `Ran 3 commands`: the word is the label, as for one step, and the count starts what follows it.
       val label = row.title.substringBefore(' ')
       LineRow(label, dim, onClick = { toggled[row.key] = !open }) {
-        Text(row.title.substringAfter(' ', ""), maxLines = 1)
-        Text(row.summary, color = dim, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(row.title.substringAfter(' ', ""), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (row.meta.isNotEmpty()) Text(row.meta, color = dim, fontSize = 12.sp, maxLines = 1)
         Text(if (open) "▾" else "▸", color = dim, fontSize = 11.sp)
       }

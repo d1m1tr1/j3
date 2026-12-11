@@ -33,6 +33,14 @@ data class RowWords(
 /** The last part of [path]. A `/` at its end is not looked at. The folder `/` is itself. */
 fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
 
+private fun iconOf(kind: StepKind): RowIcon = when (kind) {
+  StepKind.COMMAND -> RowIcon.TERMINAL
+  StepKind.EDIT -> RowIcon.FILE
+  StepKind.READ, StepKind.SEARCH -> RowIcon.EYE
+  StepKind.AGENT -> RowIcon.AGENT
+  StepKind.THOUGHT, StepKind.SKILL, StepKind.OTHER -> RowIcon.DOT
+}
+
 /** The parts of a fact that are not empty, with ` · ` between them. */
 private fun factOf(vararg parts: String?): String = parts.filterNot { it.isNullOrEmpty() }.joinToString(" · ")
 
@@ -48,15 +56,8 @@ private fun placed(note: String?, narrow: Boolean): Pair<String?, String?> = if 
  */
 fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
   val (beside, under) = placed(line.note, narrow)
-  val file = line.kind == StepKind.READ || line.kind == StepKind.EDIT
   return RowWords(
-    icon = when (line.kind) {
-      StepKind.COMMAND -> RowIcon.TERMINAL
-      StepKind.EDIT -> RowIcon.FILE
-      StepKind.READ, StepKind.SEARCH -> RowIcon.EYE
-      StepKind.AGENT -> RowIcon.AGENT
-      StepKind.THOUGHT, StepKind.SKILL, StepKind.OTHER -> RowIcon.DOT
-    },
+    icon = iconOf(line.kind),
     words = line.verb,
     mono = when (line.kind) {
       StepKind.READ, StepKind.EDIT -> line.path?.let { fileName(it) } ?: line.target
@@ -77,7 +78,7 @@ fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
       else -> RowFact.QUIET
     },
     strong = line.end == StepEnd.RUNNING,
-    tip = line.path.takeIf { file },
+    tip = line.path,
     under = under, underBad = under != null && badNote(under),
     quiet = line.quiet, diff = line.canOpenDiff, opens = line.opens,
   )
@@ -86,3 +87,6 @@ fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
 /** `and 2 more, 1 outside` for the files that [line] names after its first one. Empty when there is none. */
 private fun othersSaid(line: StepLine): String =
   if (line.others == 0) "" else "and ${line.others} more" + if (line.outside > 0) ", ${line.outside} outside" else ""
+
+/** What the row of a group of steps says: how many there are, and the sum of their times when each time is known. */
+fun groupWords(row: WorkRow.Group): RowWords = RowWords(iconOf(row.kind), row.title, fact = row.meta)

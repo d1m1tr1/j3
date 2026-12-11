@@ -202,10 +202,9 @@ class WorkLogTest {
     )
     assertEquals(listOf("G:Ran 3 commands", "G:Read 2 files", "G:Thought ×3", "Searched one"), shape(grouped))
     val commands = grouped[0] as WorkRow.Group
-    assertEquals(listOf("group:t1-tool-1", StepKind.COMMAND, "ls, git log, cat", "1.2s", 3, false),
-                 listOf(commands.key, commands.kind, commands.summary, commands.meta, commands.steps.size, commands.forcedOpen))
+    assertEquals(listOf("group:t1-tool-1", StepKind.COMMAND, "1.2s", 3, false),
+                 listOf(commands.key, commands.kind, commands.meta, commands.steps.size, commands.forcedOpen))
     assertEquals("allowed · always", commands.steps[1].note)
-    assertEquals("a.md, b.md", (grouped[1] as WorkRow.Group).summary)
   }
 
   @Test
@@ -289,9 +288,6 @@ class WorkLogTest {
     // The other files a step names are counted, and the ones outside the folder are said to be outside.
     assertEquals("src/a.kt +2, 1 outside", line(tool("1", "Read", "read", paths = listOf("$dir/src/a.kt", "/b", "$dir/c"))).target)
     assertEquals("src/a.kt +1", line(tool("1", "Read", "read", paths = listOf("$dir/src/a.kt", "$dir/c"))).target)
-    val reads = rows(tool("1", "Read", "read", paths = listOf("$dir/docs/a.md")), tool("2", "Read", "read", paths = listOf("/etc/hosts")),
-                     tool("3", "Read", "read", paths = listOf("/Users/me/.ssh/config"))).single() as WorkRow.Group
-    assertEquals("a.md, /etc/hosts, ~/.ssh/config", reads.summary)
   }
 
   @Test

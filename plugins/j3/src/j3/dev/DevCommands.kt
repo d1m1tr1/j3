@@ -4552,7 +4552,7 @@ internal class DevCommands : ProjectActivity {
       when (row) {
         is j3.ui.chat.WorkRow.Say -> "say"
         is j3.ui.chat.WorkRow.Step -> "${row.line.verb} ${row.line.target.take(24)} [${row.line.meta}] ${row.line.note ?: ""}".trim()
-        is j3.ui.chat.WorkRow.Group -> "${row.title} (${row.summary}) [${row.meta}]"
+        is j3.ui.chat.WorkRow.Group -> "${row.title} [${row.meta}]"
         is j3.ui.chat.WorkRow.Agent -> "${row.card?.let { "[${it.title} · ${it.state}] " }.orEmpty()}${row.line.verb} ${row.line.target} open=${row.forcedOpen} ${shape(row.children)}"
         is j3.ui.chat.WorkRow.Agents -> "${row.title} ${shape(row.agents)}"
         is j3.ui.chat.WorkRow.Ask -> "ASK"
