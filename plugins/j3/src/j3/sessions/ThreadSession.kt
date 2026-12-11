@@ -38,6 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -506,6 +507,9 @@ class ThreadSession(
     /** Called with the reason when the message was to start the thread and the thread did not start: see [startProblem]. */
     val onNotStarted: (String) -> Unit = {},
   ) {
+    /** The agent did not take the message into its turn: j3 does not try that again by itself. Guarded by the gate. */
+    var refused = false
+
     /** No longer about to start: waiting like any other. Call under the gate; run the result outside it. */
     fun nowWaiting(): () -> Unit {
       if (!immediate) return {}
@@ -545,6 +549,21 @@ class ThreadSession(
    * the first one, so no next message is picked meanwhile. Completed when the message has its place. Guarded by [gate].
    */
   private var giving: CompletableDeferred<Unit>? = null
+
+  /** The messages that wait were held for the user when the running turn was picked. Guarded by [gate]. */
+  private var heldForUser = false
+
+  /** When the agent itself last wrote something in the running turn, as [System.nanoTime] gives it. Null before its first word. */
+  @Volatile private var agentSpokeAt: Long? = null
+
+  /** Told when a message waits: the running turn may be held by subagents only, and then takes it at once. */
+  private val heldLook = Channel<Unit>(Channel.CONFLATED)
+
+  /** How long the agent must have been quiet, in milliseconds: see [heldBySubagents]. */
+  @Volatile internal var heldQuietMs = HELD_QUIET_MS
+
+  /** How often a turn with a message that waits is looked at, in milliseconds. */
+  @Volatile internal var heldPollMs = 500L
 
   /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Guarded by [gate]. */
   private var stops = 0
@@ -747,7 +766,8 @@ class ThreadSession(
 
   /**
    * Gives the session a message to send. With nothing running it starts at once, ahead of anything left waiting from
-   * before; otherwise it waits behind the running turn. Never loses a message. Null for blank text. Null also for
+   * before; otherwise it waits behind the running turn. While only subagents hold that turn open, a message that waits
+   * goes into it at once ([giveWhileHeld]). Never loses a message. Null for blank text. Null also for
    * a thread that is settled or deleted at this moment: nothing is taken, and the sender is told through its
    * `onDropped`.
    */
@@ -789,7 +809,7 @@ class ThreadSession(
       onDropped()
       return null
     }
-    if (token is Long) launchWorker(token)
+    if (token is Long) launchWorker(token) else heldLook.trySend(Unit)
     return Submitted(message, waiting = token == null)
   }
 
@@ -979,7 +999,7 @@ class ThreadSession(
           !workerActive -> token = claim()
           // A turn that is being stopped already takes its subagents with it: the message goes after it, as ever.
           held && running.get() && !stopRequested && !next.immediate ->
-            if (_canSteer.value && next.message.from == null) given = Given(next, stops, CompletableDeferred()).also { giving = it.over } else stays = true
+            if (_canSteer.value && next.message.from == null) given = Given(next, stops, CompletableDeferred(), pressed = true).also { giving = it.over } else stays = true
           else -> {
             preempt = true
             stopRequested = true
@@ -1003,8 +1023,11 @@ class ThreadSession(
     }
   }
 
-  /** A message that left the queue for the running turn: [next], the number of Stops before it ([stops]), and [over], completed when it has its place. */
-  private class Given(val next: Pending, val stops: Int, val over: CompletableDeferred<Unit>)
+  /**
+   * A message that left the queue for the running turn: [next], the number of Stops before it ([stops]), and [over],
+   * completed when it has its place. [pressed] says that the user pressed `Send now`.
+   */
+  private class Given(val next: Pending, val stops: Int, val over: CompletableDeferred<Unit>, val pressed: Boolean)
 
   /**
    * Gives a message that left the queue to the agent, into the running turn. A message that the agent does not have
@@ -1020,11 +1043,12 @@ class ThreadSession(
     var placed = false
     fun comesBack(outcome: SteerOutcome) = synchronized(gate) {
       placed = true
+      next.refused = true
       pending.addFirst(next)
       publishQueued()
       if (giving === given.over) giving = null
       if (!workerActive && !retired && stops == given.stops) token = claim()
-      waits = outcome == SteerOutcome.UNSUPPORTED && workerActive && token == null && stops == given.stops
+      waits = given.pressed && outcome == SteerOutcome.UNSUPPORTED && workerActive && token == null && stops == given.stops
     }
     try {
       // A settled thread takes no message, and a message of pieces of other projects only is not sent: both wait.
@@ -1060,10 +1084,57 @@ class ThreadSession(
   }
 
   /** Whether a subagent of the thread runs: one in the background that this session follows, or one that the running turn waits for. */
-  private fun subagentsRun(): Boolean {
-    if (runningAgents() > 0) return true
-    val turn = subagentTurn?.takeIf { running.get() } ?: return false
-    return j3.threads.subagentsOf(store.transcript(threadId), turn).any { it.state == j3.threads.SubagentState.RUNNING || it.state == j3.threads.SubagentState.WAITING }
+  private fun subagentsRun(): Boolean = runningSubagents(store.transcript(threadId), subagentTurn?.takeIf { running.get() }, followedTasks).isNotEmpty()
+
+  /**
+   * Gives the messages that wait to the agent, into the turn [number], while only subagents hold that turn open: an
+   * agent can keep a turn open for as long as its subagents run. One at a time, in their order. Ends with the turn.
+   * Nobody cuts it off: a message that the agent is asked to take must get its place.
+   */
+  private suspend fun giveWhileHeld(number: Long) {
+    while (true) {
+      val looks = synchronized(gate) {
+        if (retired || !workerActive || turnNumber != number) return
+        mayGive()
+      }
+      val given = if (!looks || !heldNow()) null else synchronized(gate) {
+        if (turnNumber != number || !mayGive()) null
+        else Given(pending.removeFirst(), stops, CompletableDeferred(), pressed = false).also {
+          giving = it.over
+          publishQueued()
+        }
+      }
+      if (given == null) withTimeoutOrNull(heldPollMs) { heldLook.receive() }
+      else try {
+        giveToTurn(given)
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (e: Exception) {
+        LOG.warn("j3: a message for a turn that subagents hold was not written (${e.javaClass.simpleName})")
+      }
+    }
+  }
+
+  /**
+   * Whether the first message that waits may go into the running turn without a press: not after a Stop, not one of
+   * another thread's agent, not one that the agent did not take before, and not a command of the agent's own, which
+   * starts a turn. A message behind such a one waits with it. Call under [gate].
+   */
+  private fun mayGive(): Boolean {
+    val next = pending.firstOrNull() ?: return false
+    return !retired && running.get() && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
+           !next.immediate && !next.refused && next.message.from == null && !next.message.text.trimStart().startsWith("/")
+  }
+
+  /** Whether only subagents hold the running turn open now ([heldBySubagents]). Not under [gate]: it reads the store. */
+  private fun heldNow(): Boolean {
+    val quiet = agentSpokeAt?.let { (System.nanoTime() - it) / 1_000_000 } ?: return false
+    if (quiet < heldQuietMs) return false
+    val turn = subagentTurn ?: return false
+    val working = store.get(threadId)?.state == ThreadState.WORKING && openPermissions.isEmpty() && openQuestions.isEmpty() && pendingSetup == null
+    return heldBySubagents(store.transcript(threadId), turn, followedTasks, working, quiet, heldQuietMs)
   }
 
   /**
@@ -1105,6 +1176,7 @@ class ThreadSession(
             }
             stopRequested = false
             turnNumber++
+            heldForUser = holds
             return@synchronized null
           }
           // Not for a thread that is being deleted: its own turn was not asked for, and waits for [revive].
@@ -1127,6 +1199,7 @@ class ThreadSession(
             preempt = false
             stopRequested = false
             turnNumber++
+            heldForUser = false
             publishQueued()
           }
           picked
@@ -1135,6 +1208,7 @@ class ThreadSession(
         for (tell in nowWaiting) try { tell() } catch (_: Exception) {}
         val woke = own
         val wokeAgent = ownAgent
+        if (woke != null || next != null) synchronized(gate) { turnNumber }.let { number -> scope.launch { giveWhileHeld(number) } }
         if (woke != null && wokeAgent != null) {
           // Nobody asked for this turn, so nobody takes its failure. The kind of the failure only.
           lastEndedNormally = try {
@@ -1224,6 +1298,7 @@ class ThreadSession(
     val from = message.from
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
+    agentSpokeAt = null
     running.set(true)
     // What takes the events of this turn. Null until the message is on its way to the agent.
     var taken: TurnEvents? = null
@@ -1543,6 +1618,7 @@ class ThreadSession(
   private suspend fun runOwnTurn(connection: AgentConnection, own: OwnTurn): Boolean {
     // Before [running]: a Stop that finds a turn that runs finds also which own turn it is.
     ownRead = own
+    agentSpokeAt = null
     running.set(true)
     var taken: TurnEvents? = null
     var broken: String? = null
@@ -1684,6 +1760,8 @@ class ThreadSession(
           }
           else applied
         }.also { made ->
+          // Before the item is written: who sees the end of a call sees also that the agent worked just now.
+          if (ofAgentItself(event, made)) agentSpokeAt = System.nanoTime()
           // A request or a question is written where it is taken in ([asked], [questionAsked]): shown before, it
           // could be answered while nothing is there yet to take the answer, and the answer would be lost.
           if (made != null && made !is TranscriptItem.Permission && !(made is TranscriptItem.Question && event is AgentEvent.QuestionAsked)) store.append(threadId, made)

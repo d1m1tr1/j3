@@ -996,7 +996,7 @@ private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: ()
     }
     // While the thread could not be read the row is only shown: what waits may not be what is drawn.
     if (answerable) {
-      action("Send now", "Stop the running turn and send this message now", link, onSendNow)
+      action("Send now", "Send this message now. It stops the turn, but not while a subagent runs", link, onSendNow)
       // Edited, another thread's words would go out as the user's: they can be sent as they are, or removed.
       if (message.from == null) action("Edit", "Edit the queued message (⌥↑)", link, onEdit)
       action("Remove", "Remove from the queue", dim, onRemove)
