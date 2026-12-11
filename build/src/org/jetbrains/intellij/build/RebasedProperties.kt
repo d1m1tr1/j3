@@ -374,16 +374,21 @@ private val LOOK_QUESTIONS = listOf(
 private val ADDED_LOOK_QUESTIONS = listOf("NSAppleMusicUsageDescription", "NSPhotoLibraryUsageDescription")
 
 /** Questions of another kind that the template has. Their texts keep their meaning and name j3 as the one that asks. */
-private val OTHER_QUESTIONS = listOf("NSCameraUsageDescription", "NSMicrophoneUsageDescription")
+private val OTHER_QUESTIONS = listOf(
+  "NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSLocationUsageDescription", "NSBluetoothAlwaysUsageDescription",
+  "NSAppleEventsUsageDescription", "NSLocalNetworkUsageDescription",
+)
 
 /**
  * [plist] with j3's texts for the privacy questions of macOS. The questions about folders, volumes, Music and Photos
- * get one text. The others say `j3` in place of `An application in j3`. Fails when a question is no longer there.
+ * get one text. The others say `j3` in place of `An application in j3`. Fails when a question is no longer there, or
+ * when one of the others does not begin with j3 then.
  */
 private fun withPrivacyTexts(plist: String): String {
   fun entry(key: String) = Regex("(<key>$key</key>\\s*<string>)[^<]*(</string>)")
   for (key in LOOK_QUESTIONS + OTHER_QUESTIONS) check(entry(key).containsMatchIn(plist)) { "Info.plist has no $key" }
   var texts = Regex("(<key>NS\\w+UsageDescription</key>\\s*<string>)An application in j3 ").replace(plist) { "${it.groupValues[1]}j3 " }
+  for (key in OTHER_QUESTIONS) check(Regex("<key>$key</key>\\s*<string>j3\\b").containsMatchIn(texts)) { "Info.plist: $key does not say that j3 asks" }
   for (key in LOOK_QUESTIONS) texts = entry(key).replace(texts) { it.groupValues[1] + LOOKS_HERE + it.groupValues[2] }
   for (key in ADDED_LOOK_QUESTIONS) {
     texts = if (entry(key).containsMatchIn(texts)) entry(key).replace(texts) { it.groupValues[1] + LOOKS_HERE + it.groupValues[2] }

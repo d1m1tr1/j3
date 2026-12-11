@@ -40,6 +40,10 @@ class J3InfoPlistTest {
       <string>An application in j3 requests access to files on a network volume.</string>
       <key>NSRemovableVolumesUsageDescription</key>
       <string>An application in j3 requests access to files on a removable volume.</string>
+      <key>NSLocationUsageDescription</key>
+      <string>An application in j3 requests access to the user's location information.</string>
+      <key>NSBluetoothAlwaysUsageDescription</key>
+      <string>An application in j3 requests access to Bluetooth.</string>
       <key>NSAppleEventsUsageDescription</key>
       <string>An application in j3 requests the ability to send Apple events.</string>
       <key>NSLocalNetworkUsageDescription</key>
@@ -51,6 +55,10 @@ class J3InfoPlistTest {
   private val lookKeys = listOf(
     "NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription", "NSDownloadsFolderUsageDescription",
     "NSNetworkVolumesUsageDescription", "NSRemovableVolumesUsageDescription",
+  )
+  private val otherKeys = listOf(
+    "NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSLocationUsageDescription", "NSBluetoothAlwaysUsageDescription",
+    "NSAppleEventsUsageDescription", "NSLocalNetworkUsageDescription",
   )
 
   private fun value(plist: String, key: String) = Regex("<key>$key</key>\\s*<string>([^<]*)</string>").find(plist)?.groupValues?.get(1)
@@ -103,19 +111,27 @@ class J3InfoPlistTest {
 
   @Test
   fun `a template without a question fails the build`() {
-    for (gone in lookKeys + "NSCameraUsageDescription" + "NSMicrophoneUsageDescription") {
+    for (gone in lookKeys + otherKeys) {
       val error = assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace(gone, "Other"), "0.1.2") }, gone)
       assertTrue(gone in error.message!!)
     }
   }
 
   @Test
+  fun `a question in other words that does not name j3 first fails the build`() {
+    for (other in listOf("A program in j3 requests access to the device's camera.", "An application in J3 requests access to the device's camera.")) {
+      val error = assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace("An application in j3 requests access to the device's camera.", other), "0.1.2") }, other)
+      assertTrue("NSCameraUsageDescription" in error.message!!)
+    }
+  }
+
+  @Test
   fun `no language keeps a question or the Get Info line of its own`() {
-    val strings = "CFBundleGetInfoString = \"j3 263\";\n\n" + (lookKeys + "NSCameraUsageDescription" + "NSMicrophoneUsageDescription").joinToString("\n") { "$it = \"j3 のアプリケーション\";" } + "\nCFBundleName = \"j3\";\n"
+    val strings = "CFBundleGetInfoString = \"j3 263\";\n\n" + (lookKeys + otherKeys).joinToString("\n") { "$it = \"j3 のアプリケーション\";" } + "\nCFBundleName = \"j3\";\n"
     assertEquals("CFBundleName = \"j3\";\n", j3InfoPlistStrings(strings))
     // The last line of a file may have no end of line. An empty file is no file of texts for macOS: a comment makes it one.
     assertEquals("/* The texts are in Info.plist. */\n", j3InfoPlistStrings(strings.substringBefore("\nCFBundleName")))
-    for (gone in lookKeys + "NSCameraUsageDescription" + "CFBundleGetInfoString") {
+    for (gone in lookKeys + otherKeys + "CFBundleGetInfoString") {
       assertThrows(IllegalStateException::class.java, { j3InfoPlistStrings(strings.replace(gone, "Other")) }, gone)
     }
   }
