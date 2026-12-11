@@ -205,10 +205,14 @@ private val LOG = com.intellij.openapi.diagnostic.logger<FilesTab>()
 private data class Listed(val list: FolderList, val readAt: Long)
 
 /** The first row of a folder of the tree. */
-private data class TopRow(val row: RootRow, val root: FilesRoot)
+private data class TopRow(val row: RootRow, val root: FilesRoot) : TreeRow {
+  override val key: RowKey get() = RowKey(root.key, RowKey.TOP, true)
+}
 
 /** A row below it: a file or a folder of [root]. */
-private data class Entry(val root: FilesRoot, val node: FileNode)
+private data class Entry(val root: FilesRoot, val node: FileNode) : TreeRow {
+  override val key: RowKey get() = RowKey(root.key, node.path, node.folder)
+}
 
 /** The dot of a project, in its colour, before its name. */
 private class Dot(private val colour: java.awt.Color) : javax.swing.Icon {
@@ -271,6 +275,7 @@ internal class FilesTab(
     // Every row is as high as the next: a tree of thousands of rows is laid out without asking each one.
     isLargeModel = true
   }
+  private val hand = TreeHand(tree, model)
   private val status = plainText().apply { foreground = J3Colors.dim; border = JBUI.Borders.empty(0, 12, 4, 12) }
   private val legend = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(10), 0)).apply {
     border = JBUI.Borders.empty(4, 2, 8, 12)
@@ -322,6 +327,9 @@ internal class FilesTab(
   private var said = ""
   private val saidTimer = javax.swing.Timer(SAID_MS) { say("") }.apply { isRepeats = false }
   private var rows: List<Pair<FilesRoot, List<FileNode>>>? = null
+
+  /** The entry of the switch and the text of the filter that the tree on screen was built for. */
+  private var builtAs: Pair<FilesShow, String>? = null
 
   /** Whether the changes were read when the tree on screen was built. */
   private var builtKnown = false
@@ -856,63 +864,69 @@ internal class FilesTab(
       reveal()
       return
     }
-    val first = rows == null
+    val before = rows
     rows = wanted
-    val open = HashSet<Pair<String, String>>()
-    for (row in 0 until tree.rowCount) {
-      val path = tree.getPathForRow(row)
-      if (!tree.isExpanded(path)) continue
-      when (val shown = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
-        is Entry -> open += shown.root.key to shown.node.path
-        is TopRow -> open += shown.root.key to ""
-      }
-    }
-    val selected = root?.let { choices.fileOf(it.key) }
-    val onWay = roots.associate { root ->
-      val mine = open.filter { it.first == root.key }.mapTo(HashSet()) { it.second }
-      // The folders on the way to the selected file are open, so the file is in sight.
-      if (selected != null && roots.size == 1) mine += selected.substringBeforeLast('/', "")
-      root.key to withFoldersAbove(mine)
-    }
+    val shape = shownAs to query
     filling = true
     try {
-      treeRoot.removeAllChildren()
-      val toOpen = ArrayList<DefaultMutableTreeNode>()
-      var toSelect: DefaultMutableTreeNode? = null
-      fun add(parent: DefaultMutableTreeNode, root: FilesRoot, nodes: List<FileNode>) {
-        for (node in nodes) {
-          val made = DefaultMutableTreeNode(Entry(root, node))
-          parent.add(made)
-          // A row of several folders is on the way when the path goes through it. A short list is all open.
-          if (node.folder && (shownAs != FilesShow.ALL || node.path in onWay[root.key].orEmpty())) toOpen += made
-          if (!node.folder && roots.size == 1 && node.path == selected) toSelect = made
-          add(made, root, node.children)
-        }
-      }
-      if (roots.size == 1) {
-        val only = roots[0]
-        treeRoot.userObject = TopRow(rootRow(only.name, only.folder, home), only)
-        add(treeRoot, only, wanted[0].second)
-        toOpen += treeRoot
-      }
-      else {
-        treeRoot.userObject = null
-        for ((root, nodes) in wanted) {
-          val top = DefaultMutableTreeNode(TopRow(rootRow(root.name, root.folder, home), root))
-          treeRoot.add(top)
-          add(top, root, nodes)
-          // A project is closed until it is opened: every project at once would be a long list.
-          if ((root.key to "") in open) toOpen += top
-        }
-      }
-      reloadTree()
-      for (node in toOpen) tree.expandPath(TreePath(node.path))
-      toSelect?.let { tree.selectionPath = TreePath(it.path) }
-      if (first) tree.scrollRowToVisible(0)
+      if (before == null || shape != builtAs || !putSteps(before, wanted, shownAs)) buildAnew(wanted, shownAs, query, first = before == null, other = shape != builtAs)
+      builtAs = shape
     }
     finally {
       filling = false
     }
+  }
+
+  /** Puts what differs between [before] and [wanted] into the tree that is there. False when it is too much, or the order is another: then nothing was done. */
+  private fun putSteps(before: List<Pair<FilesRoot, List<FileNode>>>, wanted: List<Pair<FilesRoot, List<FileNode>>>, show: FilesShow): Boolean {
+    val all = before.zip(wanted).map { (was, now) -> treeSteps(was.second, now.second) ?: return false }
+    if (all.sumOf { it.rows } > TreeHand.REBUILD_OVER) return false
+    for ((index, steps) in all.withIndex()) {
+      val (root, nodes) = wanted[index]
+      val top = if (wanted.size == 1) treeRoot else treeRoot.getChildAt(index) as DefaultMutableTreeNode
+      // A short list is all open: so are the folders that come into it.
+      val come = if (show == FilesShow.ALL) emptySet() else steps.steps.filterIsInstance<TreeStep.Put>().flatMapTo(HashSet()) { folderKeys(it.nodes, root) }
+      hand.apply(top, steps.steps, { Entry(root, it) }) { open -> openAfter(open, nodes, root.key) + come + topsOpen(open) }
+    }
+    return true
+  }
+
+  /** The rows of the folders themselves that are open: the one folder always, a project among several when it was opened. */
+  private fun topsOpen(open: Set<RowKey>): Set<RowKey> =
+    if (roots.size == 1) setOf(RowKey(roots[0].key, RowKey.TOP, true)) else open.filterTo(HashSet()) { it.path == RowKey.TOP }
+
+  private fun folderKeys(nodes: List<FileNode>, root: FilesRoot): Set<RowKey> {
+    val found = HashSet<RowKey>()
+    fun look(nodes: List<FileNode>) {
+      for (node in nodes) if (node.folder) { found += RowKey(root.key, node.path, true); look(node.children) }
+    }
+    look(nodes)
+    return found
+  }
+
+  /**
+   * Builds the tree anew from [wanted]: the first rows of a folder, what the filter finds, another entry of the switch
+   * ([other]), or a change too large for steps. What was open, the picked row and the first row on screen are put back.
+   */
+  private fun buildAnew(wanted: List<Pair<FilesRoot, List<FileNode>>>, show: FilesShow, query: String, first: Boolean, other: Boolean) {
+    val home = System.getProperty("user.home")
+    val place = hand.place()
+    val open = HashSet(topsOpen(place.open))
+    for ((root, nodes) in wanted) open += if (show != FilesShow.ALL || query.isNotEmpty()) folderKeys(nodes, root) else openAfter(place.open, nodes, root.key)
+    val selected = root?.let { only -> choices.fileOf(only.key)?.let { RowKey(only.key, it, false) } }
+    // The folders on the way to the last opened file are open in a list that is new on screen, so the file is in sight.
+    if ((first || other) && selected != null) open += withFoldersAbove(setOf(selected.path)).map { RowKey(selected.root, it, true) }
+    treesBuilt++
+    hand.rebuild(place.copy(picked = place.picked ?: selected), open) {
+      treeRoot.removeAllChildren()
+      treeRoot.userObject = null
+      for ((root, nodes) in wanted) {
+        val top = if (wanted.size == 1) treeRoot else DefaultMutableTreeNode().also { treeRoot.add(it) }
+        top.userObject = TopRow(rootRow(root.name, root.folder, home), root)
+        for (node in nodes) top.add(hand.nodeOf(node) { Entry(root, it) })
+      }
+    }
+    if (first) tree.scrollRowToVisible(0)
   }
 
   /** Opens the folders on the way to the selected file and selects it, when the tree has it and does not show it selected yet. */
