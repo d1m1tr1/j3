@@ -18,6 +18,8 @@ data class FileTarget(val root: FilesRoot, val path: String, val kind: RowKind, 
 data class MenuFacts(
   val repository: Boolean, val thread: Boolean, val change: FileChange?, val changesKnown: Boolean, val ownTab: Boolean, val clipboard: Boolean,
   val built: Set<FileAct>,
+  /** Whether a terminal can open for the thread: false for a settled one. */
+  val terminal: Boolean = true,
 )
 
 /** One entry. [why] is why it cannot be used; null for one that can. [icon] is a file of `icons/j3/menu`. */
@@ -27,6 +29,7 @@ const val WHY_NO_TEXT = "This file has no text to edit."
 const val WHY_TOP_STAYS = "The project's own folder stays where it is."
 const val WHY_NO_THREAD_ADD = "Open a thread to add a file to its message."
 const val WHY_NO_FILES_TO_PASTE = "There are no files to paste."
+const val WHY_SETTLED = "This thread is settled."
 
 /** The words and the picture of each act, as the board has them. */
 private fun look(act: FileAct, fileManager: String): Pair<String, String?> = when (act) {
@@ -94,6 +97,7 @@ fun filesMenu(target: FileTarget, facts: MenuFacts, fileManager: String = "Finde
     FileAct.ADD -> WHY_NO_THREAD_ADD.takeIf { !facts.thread }
     FileAct.CUT, FileAct.RENAME, FileAct.TRASH -> WHY_TOP_STAYS.takeIf { target.kind == RowKind.TOP }
     FileAct.PASTE -> WHY_NO_FILES_TO_PASTE.takeIf { !facts.clipboard }
+    FileAct.TERMINAL -> WHY_SETTLED.takeIf { !facts.terminal }
     else -> null
   }
   fun entry(act: FileAct, lineAbove: Boolean): FileEntry? {
@@ -150,3 +154,16 @@ fun keyStrokeOf(act: FileAct, mac: Boolean): javax.swing.KeyStroke? {
     else -> null
   }
 }
+
+/** The path that [act] copies of the row at [path] (empty for the top row) of [folder]: the whole path, the path from the folder's top, or the last name. */
+fun copiedPath(act: FileAct, folder: String, path: String): String {
+  val top = folder.trimEnd('/').ifEmpty { "/" }
+  return when (act) {
+    FileAct.PATH_INSIDE -> path.ifEmpty { "." }
+    FileAct.PATH_NAME -> (if (path.isEmpty()) top else path).substringAfterLast('/')
+    else -> if (path.isEmpty()) top else "$top/$path"
+  }
+}
+
+/** A mention of the folder at [path] in a message: `@src/share/`, with backticks round a name with a space. */
+fun folderMention(path: String): String = j3.ui.chat.mention(path.trimEnd('/') + "/")

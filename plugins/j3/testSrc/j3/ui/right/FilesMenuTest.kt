@@ -116,4 +116,27 @@ class FilesMenuTest {
     val pictures = (filesMenu(file(), facts()) + filesMenu(folder(), facts())).flatMap { listOf(it) + it.sub }.mapNotNull { it.icon }.toSet()
     for (name in pictures) for (suffix in listOf("", "_dark")) assertNotNull(loader.getResource("icons/j3/menu/$name$suffix.svg"), "$name$suffix")
   }
+
+  @Test
+  fun `the three paths of a row, and a mention of a folder`() {
+    assertEquals("/work/shop/internal/pricing/feed.go", copiedPath(FileAct.PATH_WHOLE, "/work/shop", "internal/pricing/feed.go"))
+    assertEquals("internal/pricing/feed.go", copiedPath(FileAct.PATH_INSIDE, "/work/shop/", "internal/pricing/feed.go"))
+    assertEquals("feed.go", copiedPath(FileAct.PATH_NAME, "/work/shop", "internal/pricing/feed.go"))
+    assertEquals("a.md", copiedPath(FileAct.PATH_NAME, "/work/shop", "a.md"))
+    // The top row: the folder itself.
+    assertEquals("/work/shop", copiedPath(FileAct.PATH_WHOLE, "/work/shop/", ""))
+    assertEquals(".", copiedPath(FileAct.PATH_INSIDE, "/work/shop", ""))
+    assertEquals("shop", copiedPath(FileAct.PATH_NAME, "/work/shop/", ""))
+    assertEquals("/work/shop/my notes/a b.md", copiedPath(FileAct.PATH_WHOLE, "/work/shop", "my notes/a b.md"))
+    assertEquals("@src/share/", folderMention("src/share"))
+    assertEquals("@`my notes/`", folderMention("my notes"))
+  }
+
+  @Test
+  fun `a terminal of a settled thread is dim and says why`() {
+    val settled = facts().copy(terminal = false)
+    val terminal = filesMenu(file(), settled).first { it.act == FileAct.OPEN_IN }.sub.first { it.act == FileAct.TERMINAL }
+    assertEquals("This thread is settled.", terminal.why)
+    assertNull(filesMenu(file(), facts()).first { it.act == FileAct.OPEN_IN }.sub.first { it.act == FileAct.TERMINAL }.why)
+  }
 }

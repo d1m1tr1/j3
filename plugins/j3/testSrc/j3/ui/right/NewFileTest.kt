@@ -86,4 +86,46 @@ class NewFileTest {
     assertEquals("The name leaves the thread's folder.", refusal)
     assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
   }
+
+  @Test
+  fun `a new folder is refused for every reason a new file is, and where a file or a folder of that name is`() {
+    for (typed in listOf("", "   ", "/etc", "../x", "~/x", ".git/hooks", "a\u0000b")) {
+      assertEquals(newFileTarget("src", typed, existing), newFolderTarget("src", typed, existing), typed)
+    }
+    assertEquals(NewFileTarget.Ok("src/deep/er"), newFolderTarget("src", "deep/er", existing))
+    // A slash at the end names the same folder.
+    assertEquals(NewFileTarget.Ok("docs"), newFolderTarget("", "docs/", existing))
+    assertEquals(NewFileTarget.Refused(NEW_FILE_THERE), newFolderTarget("", "README.md", existing))
+    assertEquals(NewFileTarget.Refused(NEW_FOLDER_THERE), newFolderTarget("", "src", existing))
+    // In another case: a disk that ignores case has it already.
+    assertEquals(NewFileTarget.Refused(NEW_FOLDER_THERE), newFolderTarget("", "SRC", existing))
+  }
+
+  @Test
+  fun `a new folder is made with the folders on the way, never over a file, a folder or a link`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("work"))
+    assertEquals(null, createNewFolder(folder, "a/b/new"))
+    assertTrue(Files.isDirectory(folder.resolve("a/b/new")))
+    assertEquals(NEW_FOLDER_THERE, createNewFolder(folder, "a/b/new"))
+    Files.writeString(folder.resolve("kept.txt"), "mine")
+    assertEquals(NEW_FILE_THERE, createNewFolder(folder, "kept.txt"))
+    assertEquals("mine", Files.readString(folder.resolve("kept.txt")))
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    Files.createSymbolicLink(folder.resolve("out"), outside)
+    assertEquals(NEW_FILE_LEAVES, createNewFolder(folder, "out/x"))
+    assertFalse(Files.exists(outside.resolve("x")))
+  }
+
+  @Test
+  fun `a folder on the way that becomes a link meanwhile gets no new folder outside`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("work"))
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    Files.createDirectories(folder.resolve("d"))
+    val refusal = createNewFolder(folder, "d/sub", afterLook = {
+      Files.delete(folder.resolve("d"))
+      Files.createSymbolicLink(folder.resolve("d"), outside)
+    })
+    assertEquals(NEW_FILE_LEAVES, refusal)
+    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+  }
 }

@@ -101,4 +101,22 @@ class KeptFoldersTest {
     reveal.ended()
     repeat(3) { assertNull(reveal.wanted("t", "later.kt", false)) }
   }
+
+  @Test
+  fun `a folder that j3 made stays a row while it is on the disk and empty`() {
+    val kept = KeptFolders()
+    kept.made("/w/shop", "docs/new")
+    kept.made("/w/shop", "notes")
+    assertEquals(setOf("docs/new", "notes"), kept.madeShown("/w/shop", listOf("README.md")) { true })
+    // A file comes into it: git lists it, and the folder is a row by its file.
+    assertEquals(setOf("notes"), kept.madeShown("/w/shop", listOf("docs/new/a.md")) { true })
+    assertEquals(setOf("notes"), kept.madeShown("/w/shop", emptyList()) { true })
+    // It goes from the disk, or is not empty there.
+    assertEquals(emptySet<String>(), kept.madeShown("/w/shop", emptyList()) { it != "notes" })
+    assertEquals(emptySet<String>(), kept.madeShown("/w/shop", emptyList()) { true })
+    // Another folder has none; j3 that starts again keeps nothing.
+    kept.made("/w/shop", "again")
+    assertEquals(emptySet<String>(), kept.madeShown("/w/other", emptyList()) { true })
+    assertEquals(emptySet<String>(), KeptFolders().madeShown("/w/shop", emptyList()) { true })
+  }
 }

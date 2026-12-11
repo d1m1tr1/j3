@@ -18,6 +18,7 @@ const val NEW_FILE_NO_NAME = "Type a name."
 const val NEW_FILE_THERE = "A file with this name is already there."
 const val NEW_FILE_LEAVES = "The name leaves the thread's folder."
 const val NEW_FILE_FOLDER = "A name cannot end in /."
+const val NEW_FOLDER_THERE = "A folder with this name is already there."
 
 /**
  * The file that [typed] names below [base], the folder of the selected row from the top of the thread's folder
@@ -114,5 +115,57 @@ private fun makeInside(root: Path, names: List<String>): String? {
   }
   finally {
     opened?.close()
+  }
+}
+
+/**
+ * The folder that [typed] names below [base], as [newFileTarget] takes a file: the same refusals, and a slash at the
+ * end names the same folder. A listed file of that name is there; so is a folder that holds a listed file, also in
+ * another case, as a disk that ignores case has it.
+ */
+fun newFolderTarget(base: String, typed: String, existing: Set<String>): NewFileTarget {
+  val name = typed.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+  val target = newFileTarget(base, name, existing)
+  if (target !is NewFileTarget.Ok) return target
+  val small = target.relative.lowercase() + "/"
+  return if (existing.any { it.lowercase().startsWith(small) }) NewFileTarget.Refused(NEW_FOLDER_THERE) else target
+}
+
+/**
+ * Makes the folder [relative] in [folder], with the folders on the way, as [createNewFile] makes a file: a link on
+ * the way refuses, and nothing that is there is replaced. A folder on the way that became a link meanwhile refuses;
+ * a new folder that is found outside afterwards is taken away again. [afterLook] runs between the look and the
+ * making, for tests. Writes to the disk: not for the UI thread.
+ */
+fun createNewFolder(folder: Path, relative: String, afterLook: () -> Unit = {}): String? {
+  val place = insideFolder(folder, relative) ?: return NEW_FILE_LEAVES
+  if (place.relative != relative) return NEW_FILE_LEAVES
+  if (Files.exists(place.file, LinkOption.NOFOLLOW_LINKS)) return if (Files.isDirectory(place.file, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE
+  afterLook()
+  return try {
+    val root = folder.toRealPath()
+    var at = root
+    val names = relative.split('/')
+    for ((index, name) in names.withIndex()) {
+      at = at.resolve(name)
+      val last = index == names.size - 1
+      if (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) {
+        try { Files.createDirectory(at) } catch (e: FileAlreadyExistsException) { if (last) throw e }
+      }
+      else if (last) return if (Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE
+      if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+    }
+    // A folder on the way that was swapped for a link between the steps: what was made is not where its name says.
+    if (!at.toRealPath().startsWith(root)) {
+      try { Files.delete(at) } catch (_: IOException) {}
+      return NEW_FILE_LEAVES
+    }
+    null
+  }
+  catch (_: FileAlreadyExistsException) {
+    NEW_FILE_THERE
+  }
+  catch (_: IOException) {
+    "The folder could not be made."
   }
 }

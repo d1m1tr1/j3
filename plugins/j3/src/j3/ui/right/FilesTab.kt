@@ -289,6 +289,7 @@ internal class FilesTab(
     override fun facts(target: FileTarget): MenuFacts = MenuFacts(
       repository = inRepository && target.root == root, thread = target.root.threadId != null, change = null, changesKnown = builtKnown,
       ownTab = false, clipboard = false, built = BUILT_ACTS,
+      terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
     )
 
     override fun run(act: FileAct, target: FileTarget) = act(act, target)
@@ -446,7 +447,7 @@ internal class FilesTab(
             val shade = nameShade(node.status, (tree as FilesTree).groundOf(row))
             append(node.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, com.intellij.ui.JBColor(shade.light, shade.dark)))
             // The branch of a repository, or the count of its files: dim, after the name.
-            node.note?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)) }
+            node.note?.takeIf { it.isNotEmpty() }?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)) }
           }
         }
       }
@@ -647,12 +648,29 @@ internal class FilesTab(
     if (read is FolderRead.Listed) {
       listed = listed.orEmpty() + (place to read.list)
       kept.keep(place, read.list, roots.mapTo(HashSet()) { it.place }, readAt = System.currentTimeMillis())
+      lookAtMade(place)
     }
     else if (listed == null) listed = emptyMap()
     // The same list as before is the tree that is there.
     if (changesRows(before, read)) showRows()
     showReadState()
     showLine()
+  }
+
+  /** The folders that j3 made in [place] are looked at off the UI thread: one that is gone or holds something is a row no more by itself. */
+  private fun lookAtMade(place: String) {
+    val made = kept.madeIn(place).takeIf { it.isNotEmpty() } ?: return
+    scope.launch {
+      val empty = withContext(Dispatchers.IO) {
+        made.filterTo(HashSet()) { path ->
+          val folder = Path.of(place, path)
+          runCatching { java.nio.file.Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS) && java.nio.file.Files.list(folder).use { it.findAny().isEmpty } }.getOrDefault(true)
+        }
+      }
+      if (empty.size == made.size) return@launch
+      kept.madeShown(place, emptyList()) { it in empty }
+      if (roots.any { it.place == place }) showRows()
+    }
   }
 
   private fun touchedIn(root: FilesRoot): Set<String> = touched[root].orEmpty()
@@ -737,6 +755,19 @@ internal class FilesTab(
       if (node.childCount > 0) folders += TreePath(node.path) else files++
     }
     // Deepest first: a folder that is opened with its folders already open is laid out once.
+    for (path in folders.asReversed()) tree.expandPath(path)
+    if (nodes.hasMoreElements()) say("Opened the first $EXPAND_ALL_ROWS rows. Open a folder to see the rest of it.")
+  }
+
+  /** Opens every folder below the row of [node], [EXPAND_ALL_ROWS] rows at most, as [expandAll] does for the whole tree. */
+  fun expandBelow(node: DefaultMutableTreeNode) {
+    val folders = ArrayList<TreePath>()
+    var files = 0
+    val nodes = node.breadthFirstEnumeration()
+    while (nodes.hasMoreElements() && files + folders.size < EXPAND_ALL_ROWS) {
+      val next = nodes.nextElement() as DefaultMutableTreeNode
+      if (next.childCount > 0) folders += TreePath(next.path) else files++
+    }
     for (path in folders.asReversed()) tree.expandPath(path)
     if (nodes.hasMoreElements()) say("Opened the first $EXPAND_ALL_ROWS rows. Open a folder to see the rest of it.")
   }
@@ -865,7 +896,7 @@ internal class FilesTab(
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
-      read[root.place]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.notes, it.repos, it.links) }
+      read[root.place]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.notes + kept.madeIn(root.place).associateWith { "" }, it.repos, it.links) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
     // The tree is the same; whether the changes are read may not be: the count and the state follow it.
@@ -905,7 +936,7 @@ internal class FilesTab(
         query.isNotEmpty() -> filteredFiles(paths, query, changes, links = of.links)
         // A short list of a place with several repositories has the repository as its first level, with its count.
         shownAs != FilesShow.ALL && of.repos.isNotEmpty() -> byRepository(paths, changes, of.repos, of.links)
-        else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes else emptyMap(), of.links)
+        else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes + kept.madeShown(root.place, of.paths) { true }.associateWith { "" } else emptyMap(), of.links)
       }
     }
     // Another entry of the switch can list the same files: which folders are open is its own.
@@ -1148,6 +1179,40 @@ internal class FilesTab(
     else -> null
   }
 
+  /** The folder of [target] that a new file, a new folder or a terminal goes into: the row's own, or the folder of a file. */
+  private fun baseOf(target: FileTarget): String =
+    if (target.kind == RowKind.FOLDER || target.kind == RowKind.TOP) target.path else target.path.substringBeforeLast('/', "")
+
+  /**
+   * Shows the row of [target] in the file manager, or opens it with the app the system gives it. The path is looked
+   * at off the UI thread first: one that leads out of the folder, or is gone, is refused.
+   */
+  private fun openOutside(act: FileAct, target: FileTarget, at: FilesRoot) {
+    scope.launch {
+      val refusal = withContext(Dispatchers.IO) {
+        val place = if (target.path.isEmpty()) null else insideFolder(Path.of(at.folder), target.path)
+        val file = if (target.path.isEmpty()) runCatching { Path.of(at.folder).toRealPath() }.getOrNull() else place?.file?.takeIf { place.relative == target.path }
+        when {
+          file == null || !java.nio.file.Files.exists(file) -> "${target.path.ifEmpty { at.name }} is gone, or it is not inside the folder."
+          act == FileAct.FINDER -> { if (java.nio.file.Files.isDirectory(file)) com.intellij.ide.actions.RevealFileAction.openDirectory(file) else com.intellij.ide.actions.RevealFileAction.openFile(file); null }
+          else -> runCatching { java.awt.Desktop.getDesktop().open(file.toFile()); null }.getOrElse { "The system has no app to open ${file.fileName}." }
+        }
+      }
+      if (refusal != null && at in roots) say(refusal)
+    }
+  }
+
+  /** Opens a terminal in the folder [base] of [at], for its thread or its project, and shows the Terminal window. */
+  private fun openTerminal(base: String, at: FilesRoot) {
+    val folder = if (base.isEmpty()) at.folder else Path.of(at.folder, base).toString()
+    val owner = at.threadId ?: j3.ui.windows.projectOwner(at.project)
+    val terminals = project.getService(j3.ui.panel.ThreadTerminals::class.java)
+    com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.show()
+    terminals.openIn(owner, folder, j3.ui.windows.terminalTabName(terminals.shell(), at.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.title }, at.project)) { entry ->
+      if (entry == null && at in roots) say("The terminal could not be started in ${base.ifEmpty { at.name }}.")
+    }
+  }
+
   /** Does [act] on [target], when its folder is still shown. */
   private fun act(act: FileAct, target: FileTarget) {
     val at = target.root.takeIf { it in roots } ?: return say("The folder of that row is not shown any more.")
@@ -1155,9 +1220,15 @@ internal class FilesTab(
     when (act) {
       FileAct.OPEN -> if (!folderRow) open(target.path, preview = false, at)
       FileAct.EDIT -> if (!folderRow) edit(target.path, at)
-      FileAct.ADD -> addToMessage(target.path, at)
-      FileAct.NEW_FILE -> askNewFile(if (folderRow) target.path else target.path.substringBeforeLast('/', ""), at)
-      FileAct.PATH_WHOLE -> copyPath(target.path, at)
+      FileAct.OPEN_RIGHT -> if (!folderRow) open(target.path, preview = false, at, beside = true)
+      FileAct.ADD -> addToMessage(target.path, at, folder = folderRow)
+      FileAct.NEW_FILE -> askNewFile(baseOf(target), at)
+      FileAct.NEW_FOLDER -> askNewFolder(baseOf(target), at)
+      FileAct.PATH_WHOLE, FileAct.PATH_INSIDE, FileAct.PATH_NAME -> copyPath(act, target.path, at)
+      FileAct.FINDER, FileAct.DEFAULT_APP -> openOutside(act, target, at)
+      FileAct.TERMINAL -> openTerminal(baseOf(target), at)
+      FileAct.EXPAND_BELOW -> hand.find(RowKey(at.place, if (target.kind == RowKind.TOP) RowKey.TOP else target.path, true))?.let { expandBelow(it) }
+      FileAct.RELOAD -> reload()
       else -> {}
     }
   }
@@ -1166,7 +1237,7 @@ internal class FilesTab(
    * Opens the file at [path] of [at], the one folder when none is named, as a tab that is read. A file that is
    * binary or too large is not opened: the line under the tree says why. A picture and a PDF open in their own tab.
    */
-  internal fun open(path: String, preview: Boolean, at: FilesRoot? = root) {
+  internal fun open(path: String, preview: Boolean, at: FilesRoot? = root, beside: Boolean = false) {
     val now = at ?: return
     // The row can have been picked while another thread was in front in this folder: it is the last opened file of this one too.
     choices.pickFile(now.key, path)
@@ -1177,7 +1248,7 @@ internal class FilesTab(
         say(refusal)
         return@launch
       }
-      val opened = openInEditor(project, now.folder, path, preview, owner = owner(now)) { now in roots }
+      val opened = openInEditor(project, now.folder, path, preview, owner = owner(now), column = if (beside) ({ columnBeside(project) }) else null) { now in roots }
       if (now in roots) say(if (opened) "" else cannotOpen(path, now))
     }
   }
@@ -1212,19 +1283,20 @@ internal class FilesTab(
    * behind the tab of a file, is brought to the front with the caret in its box. Nothing is sent. A project with
    * no thread in front has no message to add to.
    */
-  internal fun addToMessage(path: String, at: FilesRoot? = root) {
+  internal fun addToMessage(path: String, at: FilesRoot? = root, folder: Boolean = false) {
     val threadId = at?.threadId
     if (threadId == null) {
       say("Open a thread to add a file to its message.")
       return
     }
-    if (visibleThread() == threadId) ComposerRequests.insert(threadId, mention(path))
-    else j3.ui.files.addToThread(project, threadId, path)
+    if (folder && path.isEmpty()) return say("The project's own folder is the thread's: there is nothing to add.")
+    if (visibleThread() == threadId) ComposerRequests.insert(threadId, if (folder) folderMention(path) else mention(path))
+    else j3.ui.files.addToThread(project, threadId, if (folder) path.trimEnd('/') + "/" else path)
     say("Added to the message.")
   }
 
-  private fun copyPath(path: String, at: FilesRoot) {
-    CopyPasteManager.getInstance().setContents(StringSelection(if (path.isEmpty()) at.folder else Path.of(at.folder, path).toString()))
+  private fun copyPath(act: FileAct, path: String, at: FilesRoot) {
+    CopyPasteManager.getInstance().setContents(StringSelection(copiedPath(act, at.folder, path)))
     say("Copied.")
   }
 
@@ -1247,6 +1319,33 @@ internal class FilesTab(
       },
     ) ?: return
     newFile(base, asked, at)
+  }
+
+  /** Asks for the name of a new folder in the folder [base] of [at], and makes it. */
+  fun askNewFolder(base: String, at: FilesRoot) {
+    val existing = listed?.get(at.place)?.paths?.toSet().orEmpty()
+    val asked = Messages.showInputDialog(
+      project, if (base.isEmpty()) "Name of the new folder in ${at.name}:" else "Name of the new folder in $base:", "New Folder", null, "",
+      object : InputValidatorEx {
+        override fun getErrorText(input: String): String? = (newFolderTarget(base, input, existing) as? NewFileTarget.Refused)?.reason
+        override fun checkInput(input: String): Boolean = getErrorText(input) == null
+        override fun canClose(input: String): Boolean = checkInput(input)
+      },
+    ) ?: return
+    val target = newFolderTarget(base, asked, listed?.get(at.place)?.paths?.toSet().orEmpty())
+    if (target !is NewFileTarget.Ok) return say((target as NewFileTarget.Refused).reason)
+    scope.launch {
+      val refusal = withContext(Dispatchers.IO) {
+        try { createNewFolder(Path.of(at.folder), target.relative) } finally { j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE) }
+      }
+      if (at !in roots) return@launch
+      if (refusal != null) return@launch say(refusal)
+      // Git lists no empty folder: j3 keeps the row of the one it made while it is empty.
+      kept.made(at.place, target.relative)
+      reveals.opened(at.key, target.relative)
+      showRows()
+      say("Made ${target.relative}.")
+    }
   }
 
   /** Makes the empty file that [typed] names below [base], never over a file that is there, and opens it for editing. What happened is said under the tree. */
@@ -1275,7 +1374,10 @@ internal class FilesTab(
 
   private companion object {
     /** The acts that exist: an act that a later task builds has no entry and no key before it. */
-    val BUILT_ACTS = setOf(FileAct.OPEN, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.COPY_PATH, FileAct.PATH_WHOLE)
+    val BUILT_ACTS = setOf(
+      FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
+      FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
+    )
 
     /** Expand all opens this many rows at most. */
     const val EXPAND_ALL_ROWS = 5_000

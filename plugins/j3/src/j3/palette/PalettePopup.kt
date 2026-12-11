@@ -261,7 +261,7 @@ internal object PalettePopup {
         val file = project.service<j3.ui.chat.ThreadFiles>().file(id)
         val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
         val options = com.intellij.openapi.fileEditor.impl.FileEditorOpenOptions(requestFocus = true)
-        val column = columnBeside(project)
+        val column = j3.ui.right.columnBeside(project)
         if (column.window != null) manager.openFile(file, column.window, options)
         else manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
       }
@@ -296,7 +296,7 @@ internal object PalettePopup {
           val was = identity?.await()
           val moved = java.util.concurrent.atomic.AtomicBoolean(was == null)
           val placed = if (was == null) j3.ui.right.Placed.REFUSED else j3.ui.right.openPlaced(
-            project, folder, act.path, owner = owner, line = act.line, column = if (act.beside) ({ columnBeside(project) }) else null,
+            project, folder, act.path, owner = owner, line = act.line, column = if (act.beside) ({ j3.ui.right.columnBeside(project) }) else null,
             inside = { held(was).also { moved.set(!it) } },
             // From memory, right before the tab opens: a folder that was detached meanwhile opens nothing.
             stillWanted = { (!wasRoot || isRoot(folder)).also { if (!it) moved.set(true) } },
@@ -312,7 +312,7 @@ internal object PalettePopup {
       if (act is PaletteAct.OpenSymbol) {
         // As a click on a name: found again, and opened through the checks of a reading of its root. What is gone says so here.
         scope.launch(ui) {
-          val said = j3.nav.openSymbol(project, act.target, if (act.beside) ({ columnBeside(project) }) else null)
+          val said = j3.nav.openSymbol(project, act.target, if (act.beside) ({ j3.ui.right.columnBeside(project) }) else null)
           lastOpened = said == null
           if (said == null) popup?.cancel() else model.say(said)
         }
@@ -360,15 +360,6 @@ internal object PalettePopup {
     return model
   }
 
-  /** On the UI thread: the column a row opens in with ⌘Enter ([besideColumn]): the other column of the middle when it has two, else a new one to the right of the tab in front. */
-  private fun columnBeside(project: Project): j3.ui.right.TabColumn {
-    val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
-    val columns = manager.splitters.getWindows().sortedBy { it.component.locationOnScreenOrNull()?.x ?: 0 }
-    val at = besideColumn(columns.size, columns.indexOf(manager.currentWindow))
-    return j3.ui.right.TabColumn(at?.let { columns[it] })
-  }
-
-  private fun java.awt.Component.locationOnScreenOrNull(): java.awt.Point? = if (isShowing) locationOnScreen else null
 
   /** On the UI thread: the picture a row starts with that is the platform's or the Files window's: the picture of a file's type (the one the Files window draws), the icon of an action. */
   private fun rowIcon(item: PaletteItem): RowIcon? {

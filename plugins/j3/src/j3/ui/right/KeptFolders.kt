@@ -37,6 +37,28 @@ class KeptFolders(private val most: Int = 4) {
     letGo(places, setOf(place))
   }
 
+  /** The folders that j3 made in each folder, while they are empty: git lists no empty folder. */
+  private val madeFolders = HashMap<String, LinkedHashSet<String>>()
+
+  /** j3 made the folder [path] in [place]. */
+  fun made(place: String, path: String) {
+    madeFolders.getOrPut(place) { LinkedHashSet() } += path
+  }
+
+  /**
+   * The folders that j3 made in [place] that are still a row of their own: not one that a [listed] file is in, and
+   * not one that [emptyOnDisk] says is gone or holds something. What drops out is let go.
+   */
+  fun madeShown(place: String, listed: List<String>, emptyOnDisk: (String) -> Boolean): Set<String> {
+    val made = madeFolders[place] ?: return emptySet()
+    made.removeIf { folder -> listed.any { it.startsWith("$folder/") } || !emptyOnDisk(folder) }
+    if (made.isEmpty()) madeFolders.remove(place)
+    return made.toSet()
+  }
+
+  /** The folders that j3 made in [place], as they are kept now. */
+  fun madeIn(place: String): Set<String> = madeFolders[place]?.toSet().orEmpty()
+
   private fun letGo(kept: LinkedHashMap<String, *>, stay: Set<String>) {
     val oldest = kept.keys.iterator()
     while (kept.size > most && oldest.hasNext()) if (oldest.next() !in stay) oldest.remove()

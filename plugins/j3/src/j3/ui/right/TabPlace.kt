@@ -51,3 +51,11 @@ internal fun userTouched(input: Boolean, asking: Boolean, external: Boolean, our
 
 /** Whether [event] is input of the user: a key, the pointer, or text from an input method. */
 internal fun isInput(event: java.awt.AWTEvent?): Boolean = event is java.awt.event.InputEvent || event is java.awt.event.InputMethodEvent
+
+/** On the UI thread: the column a tab opens in beside the one in front ([j3.palette.besideColumn]): the other column of the middle when it has two, else a new one to the right of the tab in front. */
+internal fun columnBeside(project: com.intellij.openapi.project.Project): TabColumn {
+  val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
+  val columns = manager.splitters.getWindows().sortedBy { window -> window.component.takeIf { it.isShowing }?.locationOnScreen?.x ?: 0 }
+  val at = j3.palette.besideColumn(columns.size, columns.indexOf(manager.currentWindow))
+  return TabColumn(at?.let { columns[it] })
+}
