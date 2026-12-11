@@ -223,7 +223,7 @@ private fun agentTime(tool: TranscriptItem.ToolCall, end: StepEnd, now: Long, wa
 /** Whether the subagent of [row] is at work: its call is open, or it runs in the background. */
 internal fun runs(row: WorkRow.Agent): Boolean = row.line.end == StepEnd.RUNNING || row.state.startsWith("running")
 
-/** Two or more subagents in a row become one group that counts them, the running ones first. */
+/** Two or more subagents in a row become one group that counts them, the running ones first. One in the background runs too ([runs]). */
 private fun groupedAgents(rows: List<WorkRow>): List<WorkRow> {
   if (rows.count { it is WorkRow.Agent } < 2) return rows
   val out = ArrayList<WorkRow>(rows.size)
@@ -232,11 +232,11 @@ private fun groupedAgents(rows: List<WorkRow>): List<WorkRow> {
     if (run.size == 1) out += run[0]
     if (run.size > 1) {
       val agents = run.toTypedArray().asList()
-      val running = agents.count { it.line.end == StepEnd.RUNNING }
+      val running = agents.count { runs(it) }
       out += WorkRow.Agents(
         key = "group:${agents[0].line.key}",
         title = "${agents.size} subagents" + if (running > 0) " · $running running" else "",
-        agents = agents.sortedBy { if (it.line.end == StepEnd.RUNNING) 0 else 1 },
+        agents = agents.sortedBy { if (runs(it)) 0 else 1 },
         forcedOpen = agents.any { asks(it) }, openAtFirst = agents.size <= AGENTS_OPEN,
       )
     }

@@ -187,6 +187,26 @@ class WorkLogCardsTest {
   }
 
   @Test
+  fun `a group counts a subagent that runs in the background as one that runs, also when no turn is open`() {
+    val launched = agent("a", "codex:codex-rescue", output = receipt, answered = false)
+    fun group(state: j3.threads.BackgroundState, running: Boolean) =
+      rows(agent("b", "Explore"), launched, running = running, behind = mapOf("t1-tool-a" to behind(state))).single() as WorkRow.Agents
+    for (running in listOf(true, false)) {
+      val group = group(j3.threads.BackgroundState.RUNNING, running)
+      assertEquals("2 subagents · 1 running", group.title, "turn open: $running")
+      assertEquals(listOf("t1-tool-a", "t1-tool-b"), group.agents.map { it.line.key })
+      // It stays the group of its first call, and it is not held open.
+      assertEquals("group:t1-tool-b" to false, group.key to group.forcedOpen)
+    }
+    for (state in listOf(j3.threads.BackgroundState.FINISHED, j3.threads.BackgroundState.STOPPED, j3.threads.BackgroundState.GONE)) {
+      assertEquals("2 subagents", group(state, running = false).title, "$state")
+    }
+    // One of each kind: the call that is open, and the one in the background.
+    val both = rows(agent("b", null, ToolStatus.RUNNING), launched, agent("c", "Explore"), running = true, behind = mapOf("t1-tool-a" to behind(j3.threads.BackgroundState.RUNNING)))
+    assertEquals("3 subagents · 2 running", (both.single() as WorkRow.Agents).title)
+  }
+
+  @Test
   fun `thirty subagents are one line until it is opened, and a request inside opens it`() {
     val many = (1..30).map { agent("a$it", "Explore", ToolStatus.RUNNING) }.toTypedArray()
     val group = rows(*many, running = true).single() as WorkRow.Agents
