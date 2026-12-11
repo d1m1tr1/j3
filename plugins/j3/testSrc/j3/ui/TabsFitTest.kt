@@ -42,4 +42,14 @@ class TabsFitTest {
     assertEquals(200, hostCoordinate(250f, 1.25f))
     assertEquals(100, hostCoordinate(100f, 0f))
   }
+
+  @Test fun `part 39 - a menu opens at the bottom left corner of its button at each zoom`() {
+    // A button at 40, 100 with a height of 28, on a screen of scale 2. Swing lays its panel out at the zoom of the app.
+    for (zoom in listOf(0.8f, 1f, 1.25f, 2f)) {
+      val density = 2f * zoom
+      val button = androidx.compose.ui.geometry.Rect(40 * density, 100 * density, 68 * density, 128 * density)
+      assertEquals(java.awt.Point(Math.round(40 * zoom), Math.round(128 * zoom)), pointUnder(button, 2f), "zoom $zoom")
+    }
+    assertEquals(java.awt.Point(0, 0), pointUnder(null, 2f))
+  }
 }

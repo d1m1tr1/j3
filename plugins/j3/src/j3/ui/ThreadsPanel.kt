@@ -97,9 +97,9 @@ class ThreadsPanelActions(
   val restore: (threadId: String) -> Unit = {},
   /**
    * The button "Group and sort" asks for its menu. It gives the panel that holds the button, and the button's bounds.
-   * The bounds are in pixels of the Compose root, at the density.
+   * The bounds are in pixels of the Compose root.
    */
-  val listMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) -> Unit = { _, _, _ -> },
+  val listMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
 )
 
 /** A small upper-case label over a group of rows or a section, with something short at its right. */
@@ -264,12 +264,11 @@ private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onC
  * The button has a dot while a filter is [filtering]. The field takes the width that the button leaves.
  */
 @Composable
-private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, openMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) -> Unit, filtering: Boolean, modifier: Modifier = Modifier) {
+private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, openMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) -> Unit, filtering: Boolean, modifier: Modifier = Modifier) {
   val dim = JewelTheme.globalColors.text.info
   val source = remember { MutableInteractionSource() }
   val focus = remember { androidx.compose.ui.focus.FocusRequester() }
   var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-  val density = androidx.compose.ui.platform.LocalDensity.current.density
   val host = LocalHostPanel.current
   Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
     Row(
@@ -294,7 +293,7 @@ private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldS
     }
     // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
     val dot = JewelTheme.globalColors.outlines.focused
-    j3.ui.chat.IconBox(groupAndSortName(filtering), onClick = { openMenu(host(), bounds, density) }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = 28.dp) { ink ->
+    j3.ui.chat.IconBox(groupAndSortName(filtering), onClick = { openMenu(host(), bounds) }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = 28.dp) { ink ->
       val w = size.width
       val stroke = w * 1.7f / 24f
       for ((y, from, to) in listOf(Triple(6f, 4f, 20f), Triple(12f, 7f, 17f), Triple(18f, 10f, 14f))) {

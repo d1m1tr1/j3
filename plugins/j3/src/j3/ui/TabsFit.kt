@@ -27,3 +27,10 @@ fun tabsThatFit(widths: List<Int>, gap: Int, room: Int, more: Int, picked: Int):
  * A scale of 0 or less counts as 1.
  */
 fun hostCoordinate(pixels: Float, screenScale: Float): Int = Math.round(pixels / if (screenScale > 0f) screenScale else 1f)
+
+/**
+ * The point in a Swing host panel under a thing of its Compose root: the bottom left corner of [bounds], in pixels of that
+ * root. [screenScale] is the screen scale of the panel ([hostCoordinate]). Without bounds it is the origin of the panel.
+ */
+fun pointUnder(bounds: androidx.compose.ui.geometry.Rect?, screenScale: Float): java.awt.Point =
+  if (bounds == null) java.awt.Point(0, 0) else java.awt.Point(hostCoordinate(bounds.left, screenScale), hostCoordinate(bounds.bottom, screenScale))

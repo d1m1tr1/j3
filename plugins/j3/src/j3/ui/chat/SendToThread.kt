@@ -81,18 +81,17 @@ internal fun SendButtons(text: String, itemKey: String?, size: androidx.compose.
     IconBox(SEND_TIP, onClick = { send(text, itemKey, false) }, size = size) { forwardGlyph(it) }
     // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
     var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    val density = androidx.compose.ui.platform.LocalDensity.current.density
     val host = j3.ui.LocalHostPanel.current
-    IconBox(MORE_TIP, onClick = { showMoreMenu(host(), bounds, density) { send(text, itemKey, true) } }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = size) { moreGlyph(it) }
+    IconBox(MORE_TIP, onClick = { showMoreMenu(host(), bounds) { send(text, itemKey, true) } }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = size) { moreGlyph(it) }
   }
 }
 
 /**
- * Opens the menu [moreEntries] under the button at [bounds]. The bounds are in pixels of the Compose root, at [density].
+ * Opens the menu [moreEntries] under the button at [bounds]. The bounds are in pixels of the Compose root.
  * [host] is the panel that holds the root. Without bounds the menu opens at the origin of the panel. Its entry runs [ask].
  * On the UI thread.
  */
-private fun showMoreMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float, ask: () -> Unit) {
+private fun showMoreMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, ask: () -> Unit) {
   if (host == null || !host.isShowing) return
   val group = DefaultActionGroup()
   for (entry in moreEntries()) {
@@ -102,8 +101,7 @@ private fun showMoreMenu(host: javax.swing.JComponent?, bounds: androidx.compose
     })
   }
   val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(host))
-  val at = if (bounds == null) java.awt.Point(0, 0) else java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt())
-  popup.show(com.intellij.ui.awt.RelativePoint(host, at))
+  popup.show(com.intellij.ui.awt.RelativePoint(host, j3.ui.pointUnder(bounds, com.intellij.ui.scale.JBUIScale.sysScale(host))))
 }
 
 /** The two quiet links beside `Copy`: [SEND_TO_THREAD] and [ASK_ANOTHER_THREAD]. Drawn only where a list can open. Each opens a list; neither sends anything. */

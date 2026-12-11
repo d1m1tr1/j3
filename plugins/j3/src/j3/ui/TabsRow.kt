@@ -237,7 +237,7 @@ private fun MoreTabs(hidden: List<Pair<Int, TabWord>>, onPick: (Int) -> Unit) {
         .semantics { contentDescription = "More tabs" }
         .clickable(role = Role.Button, interactionSource = source, indication = null) {
           val anchor = host()?.takeIf { it.isShowing } ?: return@clickable
-          val at = bounds?.let { com.intellij.ui.scale.JBUIScale.sysScale(anchor).let { scale -> java.awt.Point(hostCoordinate(it.left, scale), hostCoordinate(it.bottom, scale)) } } ?: java.awt.Point(0, 0)
+          val at = pointUnder(bounds, com.intellij.ui.scale.JBUIScale.sysScale(anchor))
           val group = DefaultActionGroup()
           for ((place, word) in hidden) group.add(object : DumbAwareToggleAction(word.label + (word.countShown()?.let { " $it" } ?: "")) {
             override fun getActionUpdateThread() = ActionUpdateThread.EDT

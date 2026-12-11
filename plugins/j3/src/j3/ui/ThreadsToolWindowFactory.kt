@@ -261,14 +261,14 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   /**
-   * Opens the menu of the "Group and sort" button ([listMenu]) under the button at [bounds], in pixels of the Compose root at
-   * [density]. [host] is the panel that holds the root. Without it the window's component is the anchor.
+   * Opens the menu of the "Group and sort" button ([listMenu]) under the button at [bounds], in pixels of the Compose
+   * root. [host] is the panel that holds the root. Without it the window's component is the anchor.
    * `Filter…` opens [filterPopup] at the same place. On the UI thread.
    */
-  fun showListMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, density: Float) {
+  fun showListMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) {
     // The panel of the tab; the tool window's own component when the panel is not given.
     val anchor = host?.takeIf { it.isShowing } ?: com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component?.takeIf { it.isShowing } ?: return
-    val at = com.intellij.ui.awt.RelativePoint(anchor, if (bounds == null || anchor !== host) java.awt.Point(0, 0) else java.awt.Point((bounds.left / density).toInt(), (bounds.bottom / density).toInt()))
+    val at = com.intellij.ui.awt.RelativePoint(anchor, pointUnder(bounds.takeIf { anchor === host }, com.intellij.ui.scale.JBUIScale.sysScale(anchor)))
     val group = DefaultActionGroup()
     for (entry in listMenu(byProject.value)) {
       val choose: () -> Unit = when (entry.text) {
