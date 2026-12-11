@@ -273,6 +273,12 @@ class WorkLogWordsTest {
   }
 
   @Test
+  fun `Codex on 059ff697dd2f - a subagent that failed with an exit code says it before its time`() {
+    assertEquals("exit 7 · 1m 13s", agentWords(agent(check(ToolStatus.FAILED, kind = null).copy(exitCode = 7))).fact)
+    assertEquals("1m 13s", agentWords(agent(check(kind = null).copy(exitCode = 0))).fact)
+  }
+
+  @Test
   fun `the receipt of a check in the background is in no word of its row`() {
     for (answered in listOf(true, false, null)) {
       val row = agent(check(output = receipt, answered = answered), behind = behindRuns)

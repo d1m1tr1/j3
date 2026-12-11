@@ -44,6 +44,9 @@ private fun iconOf(kind: StepKind): RowIcon = when (kind) {
 /** The parts of a fact that are not empty, with ` · ` between them. */
 private fun factOf(vararg parts: String?): String = parts.filterNot { it.isNullOrEmpty() }.joinToString(" · ")
 
+/** `exit 1` for an exit code that is not 0. Null for 0, and when no code is known. */
+private fun exitSaid(line: StepLine): String? = line.exitCode?.takeIf { it != 0 }?.let { "exit $it" }
+
 /** Whether [note] says that something went wrong. */
 private fun badNote(note: String): Boolean = note.startsWith("rejected") || note.endsWith("failed")
 
@@ -75,7 +78,7 @@ fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
       beside,
       // The words of a plan review do not say how it ended.
       "interrupted".takeIf { line.end == StepEnd.INTERRUPTED && !line.verb.endsWith("interrupted", ignoreCase = true) },
-      line.exitCode?.takeIf { it != 0 }?.let { "exit $it" },
+      exitSaid(line),
       line.time,
     ),
     tone = when {
@@ -113,7 +116,7 @@ fun openedLines(row: WorkRow.Group): List<OpenedLine> = row.steps.map { line ->
 
 /**
  * What the row of a subagent or of a check says: who it is, what it does, how it stands, and at the right a short
- * note and its time. Why it failed is a line under the row. So is a long note, and in a [narrow] row each note. The
+ * note, the exit code when it is not 0, and its time. Why it failed is a line under the row. So is a long note, and in a [narrow] row each note. The
  * tooltip has what it does and the count of its steps.
  */
 fun agentWords(row: WorkRow.Agent, narrow: Boolean = false): RowWords {
@@ -124,7 +127,7 @@ fun agentWords(row: WorkRow.Agent, narrow: Boolean = false): RowWords {
   return RowWords(
     icon = RowIcon.AGENT, words = row.card?.title ?: "Subagent", rest = row.line.target,
     state = row.state, stateBad = row.state == "failed" || row.state == "rejected",
-    fact = factOf(beside, row.time),
+    fact = factOf(beside, exitSaid(row.line), row.time),
     tone = if (note == "needs you") RowFact.ASK else if (note != null && badNote(note)) RowFact.FAILED else RowFact.QUIET,
     strong = runs(row),
     tip = factOf(row.line.target, steps.takeIf { row.steps > 0 }).ifEmpty { null },
