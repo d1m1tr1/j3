@@ -1138,8 +1138,10 @@ internal class ChangesTab(
     val now = thread ?: return
     val lines = junkLines.takeIf { it.isNotEmpty() } ?: return
     scope.launch {
-      val wrote = withContext(Dispatchers.IO) { j3.changes.addToGitignore(Path.of(now.folder), lines) }
-      j3.changes.FolderAsks.getInstance().ask(now.folder, j3.changes.AskWhy.J3_WROTE)
+      // Asked where it is written: the window can be gone when the write ends.
+      val wrote = withContext(Dispatchers.IO) {
+        try { j3.changes.addToGitignore(Path.of(now.folder), lines) } finally { j3.changes.FolderAsks.getInstance().ask(now.folder, j3.changes.AskWhy.J3_WROTE) }
+      }
       if (thread?.threadId == now.threadId) say(j3.changes.gitignoreNote(wrote))
       actions.refresh()
     }

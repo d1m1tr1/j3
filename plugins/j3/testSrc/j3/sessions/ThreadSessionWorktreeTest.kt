@@ -193,6 +193,8 @@ class ThreadSessionWorktreeTest {
         assertTrue(wait.stopping)
         // The thread is called after its first message by then.
         assertEquals("pwd", wait.holderTitle)
+        // The worktree, and the end of the run: the process can still write.
+        assertEquals(2, f.changed.size)
       }
       finally {
         told.get()?.let { process -> process.descendants().forEach { it.destroyForcibly() }; process.destroyForcibly() }
@@ -200,6 +202,9 @@ class ThreadSessionWorktreeTest {
       // The process is gone: now the waiter is served.
       kotlinx.coroutines.withTimeout(10_000) { while (served == 0) delay(20) }
       assertEquals(j3.actions.HoldState.HELD, holders.stateOf(owner, "dev-app"))
+      // What it wrote until then is there now: whoever lists the folder is told once more.
+      kotlinx.coroutines.withTimeoutOrNull(5_000) { while (f.changed.size < 3) delay(20) }
+      assertEquals(3, f.changed.size)
     }
   }
 

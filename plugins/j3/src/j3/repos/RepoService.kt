@@ -211,6 +211,8 @@ class RepoService(private val scope: CoroutineScope) {
     scope.launch(Dispatchers.IO) {
       // A press while a run goes on starts nothing, and reads nothing: the run that goes on reads when it ends.
       if (inits.start(threadId, tree.root) { folder -> initSubmodules(folder, environment) } == ALREADY_RUNNING) return@launch
+      // Also a run that failed or was stopped can have written files.
+      j3.changes.FolderAsks.getInstance().ask(tree.root, j3.changes.AskWhy.J3_WROTE)
       rereadWorktree(threadId, tree.root, tree.project)
     }
   }

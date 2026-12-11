@@ -2616,7 +2616,8 @@ class ThreadSession(
       // Whatever went wrong: the conversation says that nothing was saved, never nothing at all.
       PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
     }
-    if (saved is PlanSaved.Saved) filesChanged(plan.folder)
+    // Also a plan that was not saved can have left a folder or a part of a file.
+    filesChanged(plan.folder)
     // A thread that was deleted meanwhile takes no line: there is no conversation to say it in.
     runCatching {
       // One step with every other writing of the card.
@@ -3602,6 +3603,8 @@ class ThreadSession(
       }
       finally {
         filesChanged(worktree.path)
+        // A process that was told to stop and still runs can write until it is gone.
+        process.get()?.takeIf { it.isAlive }?.onExit()?.whenComplete { _, _ -> filesChanged(worktree.path) }
         if (held != null) {
           val ran = process.get()
           // No process, or one that has ended: free. One that still runs keeps what it holds: nobody is given it
