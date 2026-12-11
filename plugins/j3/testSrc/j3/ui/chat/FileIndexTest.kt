@@ -170,4 +170,18 @@ class FileIndexTest {
     assertEquals(Names.Failed, ignoredNames(repo, 10))
     assertEquals(Names.Found(emptyList(), cut = false), folderNames(dir.resolve("nowhere"), 10))
   }
+
+  @Test
+  fun `a folder that cannot be read is a failure, and one below it is passed over`(@TempDir dir: Path) {
+    val plain = Files.createDirectories(dir.resolve("plain"))
+    write(plain, "a.txt")
+    write(plain, "shut/b.txt")
+    fun <T> shut(folder: Path, block: () -> T): T {
+      val was = Files.getPosixFilePermissions(folder)
+      Files.setPosixFilePermissions(folder, emptySet())
+      try { return block() } finally { Files.setPosixFilePermissions(folder, was) }
+    }
+    assertEquals(Names.Found(listOf("a.txt"), cut = false), shut(plain.resolve("shut")) { folderNames(plain, 10) })
+    assertEquals(Names.Failed, shut(plain) { folderNames(plain, 10) })
+  }
 }

@@ -39,8 +39,10 @@ fun folderNames(folder: Path, limit: Int): Names {
   return walkedNames(folder, limit)
 }
 
-private fun walkedNames(folder: Path, limit: Int): Names.Found {
+/** The files that a walk finds. A folder on the way that cannot be read is passed over, as git does it; when [folder] itself cannot, nothing is known. */
+private fun walkedNames(folder: Path, limit: Int): Names {
   val found = ArrayList<String>()
+  var failed = false
   try {
     // Without the option to follow links, a link is visited as a file and never entered.
     Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
@@ -53,12 +55,16 @@ private fun walkedNames(folder: Path, limit: Int): Names.Found {
         return if (found.size > limit) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
       }
 
-      override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+      override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+        if (file == folder) failed = true
+        return FileVisitResult.CONTINUE
+      }
     })
   }
   catch (_: IOException) {
+    failed = true
   }
-  return Names.Found(found.take(limit).sorted(), cut = found.size > limit)
+  return if (failed) Names.Failed else Names.Found(found.take(limit).sorted(), cut = found.size > limit)
 }
 
 /**
@@ -67,7 +73,7 @@ private fun walkedNames(folder: Path, limit: Int): Names.Found {
  */
 fun listFiles(folder: Path, limit: Int = 20_000): List<String> = when (val names = folderNames(folder, limit)) {
   is Names.Found -> names.paths
-  Names.Failed -> walkedNames(folder, limit).paths
+  Names.Failed -> (walkedNames(folder, limit) as? Names.Found)?.paths.orEmpty()
 }
 
 /**
