@@ -57,6 +57,10 @@ sealed interface WorkRow {
     val line: StepLine, val agentKind: String?, val steps: Int, val children: List<WorkRow>, val forcedOpen: Boolean,
     /** What its card says, for a subagent the agent gave a kind. Null for one without: that one is a plain row. */
     val card: AgentCard? = null,
+    /** How it stands: `running`, `3 findings`, `done`, `failed`, `rejected`, `interrupted`, or the words of [backgroundCardState]. */
+    val state: String = "",
+    /** How long it ran, or runs: `1m 13s`. Empty when that is not known. */
+    val time: String = "",
   ) : WorkRow
 
   /**
@@ -75,10 +79,10 @@ sealed interface WorkRow {
 
 /**
  * The card of a subagent with a kind. [title] says what it is (`Codex check`, `Superpowers · code reviewer`,
- * `Explore`), [mark] is j3's mark of a plugin it knows, [state] how it stands (`running 2m`, `3 findings · 4m`,
- * `failed · 9s`), [failure] why it failed in one line, and [result] what it answered, as the agent wrote it.
+ * `Explore`), [mark] is j3's mark of a plugin it knows, [failure] why it failed in one line, and [result] what it
+ * answered, as the agent wrote it.
  */
-data class AgentCard(val title: String, val mark: String?, val state: String, val failure: String?, val result: String?)
+data class AgentCard(val title: String, val mark: String?, val failure: String?, val result: String?)
 
 /** The first lines of a result, and whether there is [more] of it. */
 data class Folded(val text: String, val more: Boolean)
@@ -149,35 +153,68 @@ private const val FAILURE_SHOWN = 200
 private const val FAILURE_SCANNED = 4_000
 
 /**
- * The card of the subagent that [tool] launched, of the [kind] the agent gave it, which ended as [end]. While it
- * runs, the text of the call is what it was asked: only a call that ended well has a result.
- *
- * [behind] is the background work that the call started, null when it started none. The card then says what that
- * work does ([backgroundCardState]): the call itself ended when the subagent started. The receipt of the start is
- * a note for the agent. It is never the result and never the reason of a failure, for a new call and for a call
- * on the disk.
+ * What the subagent that [tool] launched gave back, when the call ended as [end]. While it runs, the text of the call
+ * is what it was asked: only a call that ended well has a result. The receipt of a start in the background is a note
+ * for the agent. It is never the result, for a new call and for a call on the disk.
  */
-private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd, now: Long, behind: BackgroundRow? = null): AgentCard? {
+private fun agentResult(tool: TranscriptItem.ToolCall, end: StepEnd): String? =
+  tool.output?.takeIf { end == StepEnd.DONE && tool.answered != false && !j3.threads.isLaunchReceipt(it) && hasText(it) }
+
+/**
+ * The card of the subagent that [tool] launched, of the [kind] the agent gave it, which ended as [end]. The receipt
+ * of a start in the background is never the reason of a failure.
+ */
+private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd): AgentCard? {
   val title = j3.threads.subagentTitle(kind) ?: return null
   val ref = j3.threads.pluginOf(kind.trim())
-  val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) j3.ui.shortElapsed((tool.endedAt - tool.startedAt) / 1000) else null
-  // Only what the call gave back: before that its text is what the subagent was asked.
-  val receipt = j3.threads.isLaunchReceipt(tool.output)
-  val result = tool.output?.takeIf { end == StepEnd.DONE && tool.answered != false && !receipt && hasText(it) }
-  val state = if (behind != null) backgroundCardState(behind) else when (end) {
-    StepEnd.RUNNING -> listOfNotNull("running", tool.startedAt?.let { j3.ui.shortElapsed(((now - it) / 1000).coerceAtLeast(0)) }).joinToString(" ")
-    StepEnd.DONE -> listOfNotNull(
-      // Counted only in a text known to be the answer: one saved before that was known may be what was asked.
-      result?.takeIf { tool.answered == true }?.let { FindingsCounts.of(it) }?.let { if (it == 1) "1 finding" else "$it findings" }, took,
-    ).joinToString(" · ").ifEmpty { "done" }
-    StepEnd.FAILED -> listOfNotNull("failed", took).joinToString(" · ")
-    StepEnd.REJECTED -> "rejected"
-    StepEnd.INTERRUPTED -> "interrupted"
-  }
   val failure = if (end != StepEnd.FAILED) null
-                else tool.output?.takeIf { tool.answered != false && !receipt }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
-  return AgentCard(title, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, state, failure, result)
+                else tool.output?.takeIf { tool.answered != false && !j3.threads.isLaunchReceipt(it) }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                       ?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
+  return AgentCard(title, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, failure, agentResult(tool, end))
 }
+
+/**
+ * How the subagent that [tool] launched stands. [behind] is the background work that the call started, null when it
+ * started none. The words then are those of that work: the call itself ended when the subagent started.
+ */
+private fun agentState(tool: TranscriptItem.ToolCall, end: StepEnd, behind: BackgroundRow?): String = if (behind != null) backgroundCardState(behind).substringBefore(" · ") else when (end) {
+  StepEnd.RUNNING -> "running"
+  // Counted only in a text known to be the answer: one saved before that was known may be what was asked.
+  StepEnd.DONE -> agentResult(tool, end)?.takeIf { tool.answered == true }?.let { FindingsCounts.of(it) }?.let { if (it == 1) "1 finding" else "$it findings" } ?: "done"
+  StepEnd.FAILED -> "failed"
+  StepEnd.REJECTED -> "rejected"
+  StepEnd.INTERRUPTED -> "interrupted"
+}
+
+/**
+ * How long the subagent that [tool] launched ran, or runs at [now]. For background work [behind] it is the time of
+ * that work. Empty when an end is not known, for one that the user refused, and while the call is [waiting] for the user.
+ */
+private fun agentTime(tool: TranscriptItem.ToolCall, end: StepEnd, now: Long, waiting: Boolean, behind: BackgroundRow?): String {
+  val since: Long?
+  val until: Long?
+  if (behind != null) {
+    since = behind.startedAt
+    until = when (behind.state) {
+      j3.threads.BackgroundState.RUNNING -> now
+      j3.threads.BackgroundState.GONE -> null
+      j3.threads.BackgroundState.FINISHED, j3.threads.BackgroundState.FAILED, j3.threads.BackgroundState.STOPPED -> behind.endedAt
+    }
+  }
+  else {
+    since = tool.startedAt
+    until = when (end) {
+      StepEnd.RUNNING -> now.takeIf { !waiting }
+      StepEnd.REJECTED -> null
+      // A call with an end before its start has no time that can be said.
+      StepEnd.DONE, StepEnd.FAILED, StepEnd.INTERRUPTED -> tool.endedAt?.takeIf { since != null && it >= since }
+    }
+  }
+  return if (since == null || until == null) "" else j3.ui.elapsed((until - since) / 1000)
+}
+
+/** Whether the subagent of [row] is at work: its call is open, or it runs in the background. */
+internal fun runs(row: WorkRow.Agent): Boolean = row.line.end == StepEnd.RUNNING || row.state.startsWith("running")
 
 /** Two or more subagents in a row become one group that counts them, the running ones first. */
 private fun groupedAgents(rows: List<WorkRow>): List<WorkRow> {
@@ -437,7 +474,8 @@ fun workLog(
             val shown = if (failed > 0 && line.note == null && line.end != StepEnd.FAILED && line.end != StepEnd.REJECTED) line.copy(note = "$failed failed") else line
             // The kind is what the agent's own tool for subagents was given.
             val agentKind = item.subject?.takeIf { item.toolName in AGENT_TOOLS && it.isNotBlank() }
-            out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) }, card = agentKind?.let { agentCard(item, it, shown.end, now, behind[item.key]) })
+            out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) }, card = agentKind?.let { agentCard(item, it, shown.end) },
+                                 state = agentState(item, shown.end, behind[item.key]), time = agentTime(item, shown.end, now, item.key in asked, behind[item.key]))
           }
           else out += WorkRow.Step(line)
         }
@@ -545,12 +583,12 @@ private fun needsOpen(row: WorkRow): Boolean = when (row) {
   else -> false
 }
 
-/** Whether one of [rows] has a clock that runs: a step at work, at each depth. A step that waits for the user has none. */
+/** Whether one of [rows] has a clock that runs: a step or a subagent at work, at each depth. A step that waits for the user has none. */
 fun hasClock(rows: List<WorkRow>): Boolean = rows.any { row ->
   when (row) {
     is WorkRow.Step -> row.line.end == StepEnd.RUNNING
     is WorkRow.Group -> row.steps.any { it.end == StepEnd.RUNNING }
-    is WorkRow.Agent -> row.line.end == StepEnd.RUNNING || hasClock(row.children)
+    is WorkRow.Agent -> runs(row) || hasClock(row.children)
     is WorkRow.Agents -> hasClock(row.agents)
     else -> false
   }

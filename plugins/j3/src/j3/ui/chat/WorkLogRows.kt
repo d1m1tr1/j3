@@ -385,7 +385,7 @@ private fun AgentCardView(row: WorkRow.Agent, card: AgentCard, open: Boolean, st
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(card.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         Text("·", color = shadeColor(J3Palette.faint))
-        Text(card.state, color = if (bad) red else if (row.line.end == StepEnd.RUNNING) statusColor(ThreadStatus.WORKING) else dim, maxLines = 1, softWrap = false)
+        Text(listOf(row.state, row.time).filter { it.isNotEmpty() }.joinToString(" · "), color = if (bad) red else if (row.line.end == StepEnd.RUNNING) statusColor(ThreadStatus.WORKING) else dim, maxLines = 1, softWrap = false)
       }
       Row(horizontalArrangement = Arrangement.End) {
         row.line.note?.let { note -> Text(note, color = if (note == "needs you") statusColor(ThreadStatus.APPROVAL) else red, fontSize = 12.sp, maxLines = 1, softWrap = false) }

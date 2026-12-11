@@ -27,6 +27,10 @@ class WorkLogCardsTest {
   private fun card(vararg items: TranscriptItem, running: Boolean = false, behind: Map<String, BackgroundRow> = emptyMap()) =
     (rows(*items, running = running, behind = behind).single() as WorkRow.Agent).card
 
+  /** How the one subagent of [items] stands, and its time. */
+  private fun stands(vararg items: TranscriptItem, running: Boolean = false, now: Long = 121_000, behind: Map<String, BackgroundRow> = emptyMap()): Pair<String, String> =
+    (rows(*items, running = running, now = now, behind = behind).first { it !is WorkRow.Ask } as WorkRow.Agent).let { it.state to it.time }
+
   private val receipt = j3.threads.TRIAL_RECEIPT
 
   /** The background subagent that the call `t1-tool-a` started, in [state]. It ran for [seconds], when it has an end time. */
@@ -43,31 +47,45 @@ class WorkLogCardsTest {
       assertNull(card(call)!!.result, "answered = $answered")
       assertNull(card(call, behind = mapOf("t1-tool-a" to behind(j3.threads.BackgroundState.RUNNING)))!!.result, "answered = $answered")
       // With no background row, the state is the state of today, and no finding is counted in the receipt.
-      assertEquals("4m", card(call)!!.state, "answered = $answered")
+      assertEquals("done" to "4m 0s", stands(call), "answered = $answered")
     }
     assertNull(card(agent("a", "general-purpose", output = "```\n$receipt\n```"))!!.result)
     // A call that failed with the receipt as its text does not show the receipt as the reason.
     val failed = card(agent("a", "general-purpose", ToolStatus.FAILED, output = receipt))!!
     assertEquals("It did not say why.", failed.failure)
     // A subagent that answered is as before.
-    val answered = card(agent("a", "general-purpose", output = "No findings."))!!
-    assertEquals("4m" to "No findings.", answered.state to answered.result)
+    val answered = agent("a", "general-purpose", output = "No findings.")
+    assertEquals("done" to "4m 0s", stands(answered))
+    assertEquals("No findings.", card(answered)!!.result)
   }
 
   @Test
   fun `the card of a background subagent says that it runs in the background, and then how it ended`() {
     val call = agent("a", "general-purpose", output = receipt, answered = false)
-    fun state(row: BackgroundRow) = card(call, behind = mapOf("t1-tool-a" to row))!!.state
-    assertEquals("running in the background", state(behind(j3.threads.BackgroundState.RUNNING)))
-    assertEquals("finished · 35m", state(behind(j3.threads.BackgroundState.FINISHED, 2_100)))
-    assertEquals("failed · 35m", state(behind(j3.threads.BackgroundState.FAILED, 2_100)))
-    assertEquals("stopped · 35m", state(behind(j3.threads.BackgroundState.STOPPED, 2_100)))
-    assertEquals("ended with its session", state(behind(j3.threads.BackgroundState.GONE)))
-    assertEquals("ended with its session", state(behind(j3.threads.BackgroundState.GONE, 180)))
+    fun state(row: BackgroundRow, now: Long = 121_000) = stands(call, now = now, behind = mapOf("t1-tool-a" to row))
+    // It started at 5 s.
+    assertEquals("running in the background" to "1m 0s", state(behind(j3.threads.BackgroundState.RUNNING), now = 65_000))
+    assertEquals("finished" to "35m 0s", state(behind(j3.threads.BackgroundState.FINISHED, 2_100)))
+    assertEquals("failed" to "2m 0s", state(behind(j3.threads.BackgroundState.FAILED, 120)))
+    assertEquals("stopped" to "35m 0s", state(behind(j3.threads.BackgroundState.STOPPED, 2_100)))
+    assertEquals("ended with its session" to "", state(behind(j3.threads.BackgroundState.GONE)))
+    assertEquals("ended with its session" to "", state(behind(j3.threads.BackgroundState.GONE, 180)))
     // An end with no time has no time.
-    assertEquals("finished", state(behind(j3.threads.BackgroundState.FINISHED)))
+    assertEquals("finished" to "", state(behind(j3.threads.BackgroundState.FINISHED)))
     // The row of another call changes nothing.
-    assertEquals("4m", card(call, behind = mapOf("t1-tool-b" to behind(j3.threads.BackgroundState.RUNNING)))!!.state)
+    assertEquals("done" to "4m 0s", stands(call, behind = mapOf("t1-tool-b" to behind(j3.threads.BackgroundState.RUNNING))))
+  }
+
+  @Test
+  fun `a background subagent with no kind has its state too, and its time counts while it runs`() {
+    val call = agent("a", null, output = receipt, answered = false)
+    val row = rows(call, now = 65_000, behind = mapOf("t1-tool-a" to behind(j3.threads.BackgroundState.RUNNING))).single() as WorkRow.Agent
+    assertNull(row.card)
+    assertEquals("running in the background" to "1m 0s", row.state to row.time)
+    // The call ended long ago. The clock of the row runs, also when no turn does.
+    assertTrue(hasClock(listOf(row)))
+    val ended = rows(call, behind = mapOf("t1-tool-a" to behind(j3.threads.BackgroundState.FINISHED, 60))).single()
+    assertFalse(hasClock(listOf(ended)))
   }
 
   @Test
@@ -88,34 +106,47 @@ class WorkLogCardsTest {
 
   @Test
   fun `a check by another agent is a card that says who checks and for how long`() {
-    val running = card(agent("a", "codex:codex-rescue", ToolStatus.RUNNING, output = "The prompt it was given"), running = true)!!
-    assertEquals(AgentCard("Codex check", "Cx", "running 2m", null, null), running)
-    val done = card(agent("a", "codex:codex-rescue", output = findings))!!
-    assertEquals(AgentCard("Codex check", "Cx", "3 findings · 4m", null, findings), done)
+    val running = agent("a", "codex:codex-rescue", ToolStatus.RUNNING, output = "The prompt it was given")
+    assertEquals(AgentCard("Codex check", "Cx", null, null), card(running, running = true))
+    assertEquals("running" to "2m 0s", stands(running, running = true))
+    val done = agent("a", "codex:codex-rescue", output = findings)
+    assertEquals(AgentCard("Codex check", "Cx", null, findings), card(done))
+    assertEquals("3 findings" to "4m 0s", stands(done))
+    // One that the agent gave no kind is counted and timed the same way.
+    assertEquals("3 findings" to "4m 0s", stands(agent("a", null, output = findings)))
+    assertEquals("running" to "2m 0s", stands(agent("a", null, ToolStatus.RUNNING), running = true))
   }
 
   @Test
   fun `the count of findings is left out when the result has no list to count`() {
-    assertEquals("4m", card(agent("a", "codex:codex-rescue", output = "Looks fine to me."))!!.state)
-    assertEquals("1 finding · 4m", card(agent("a", "codex:codex-rescue", output = "## Findings\n- one"))!!.state)
+    assertEquals("done" to "4m 0s", stands(agent("a", "codex:codex-rescue", output = "Looks fine to me.")))
+    assertEquals("1 finding" to "4m 0s", stands(agent("a", "codex:codex-rescue", output = "## Findings\n- one")))
   }
 
   @Test
   fun `while it runs what a card holds is what it was asked, not a result`() {
     assertNull(card(agent("a", "codex:codex-rescue", ToolStatus.RUNNING, output = findings), running = true)!!.result)
-    assertEquals("running 2m", card(agent("a", "codex:codex-rescue", ToolStatus.PENDING, output = findings), running = true)!!.state)
+    assertEquals("running" to "2m 0s", stands(agent("a", "codex:codex-rescue", ToolStatus.PENDING, output = findings), running = true))
   }
 
   @Test
   fun `a check that failed says why in one line`() {
-    val failed = card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, output = "\nThe companion command was not found.\nTried twice.", ms = 9_000))!!
-    assertEquals("failed · 9s", failed.state)
+    val call = agent("a", "codex:codex-rescue", ToolStatus.FAILED, output = "\nThe companion command was not found.\nTried twice.", ms = 9_000)
+    val failed = card(call)!!
+    assertEquals("failed" to "9s", stands(call))
     assertEquals("The companion command was not found.", failed.failure)
     assertNull(failed.result)
     assertEquals("It did not say why.", card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, output = " \n"))!!.failure)
     // One the end of the turn cut off did not fail by itself.
-    val cut = card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, interrupted = true))!!
-    assertEquals("interrupted" to null, cut.state to cut.failure)
+    val cut = agent("a", "codex:codex-rescue", ToolStatus.FAILED, interrupted = true)
+    assertEquals("interrupted", stands(cut).first)
+    assertNull(card(cut)!!.failure)
+    // One that the user refused ran for no time.
+    val choices = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))
+    val refused = TranscriptItem.Permission("perm-a", "t1-tool-a", "Run it?", choices, "reject", true)
+    assertEquals("rejected" to "", stands(cut, refused))
+    // The clock does not count the time of the user.
+    assertEquals("", stands(agent("a", "Explore", ToolStatus.PENDING), refused.copy(chosenId = null, resolved = false), running = true).second)
   }
 
   @Test
@@ -197,8 +228,9 @@ class WorkLogCardsTest {
 
   @Test
   fun `a check that ended without an answer has no result, and what it was asked is not taken for one`() {
-    val done = card(agent("a", "codex:codex-rescue", output = findings, answered = false))!!
-    assertEquals("4m" to null, done.state to done.result)
+    val done = agent("a", "codex:codex-rescue", output = findings, answered = false)
+    assertEquals("done" to "4m 0s", stands(done))
+    assertNull(card(done)!!.result)
     val failed = card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, output = "Review this:\n- one", answered = false))!!
     assertEquals("It did not say why.", failed.failure)
   }
@@ -226,8 +258,9 @@ class WorkLogCardsTest {
     assertNull(saved.answered)
     val done = card(saved)!!
     // Shown, and not counted: the text may be what the subagent was asked, and a count of that is no count of findings.
-    assertEquals("4m" to "## Findings\n\n1. First\n", done.state to done.result)
-    assertEquals("1 finding · 4m", card(saved.copy(answered = true))!!.state)
+    assertEquals("## Findings\n\n1. First\n", done.result)
+    assertEquals("done" to "4m 0s", stands(saved))
+    assertEquals("1 finding" to "4m 0s", stands(saved.copy(answered = true)))
     val failed = card(saved.copy(status = ToolStatus.FAILED, output = "It broke.\nmore"))!!
     assertEquals("It broke.", failed.failure)
     // What the reducer makes is known not to be answered until it is.
