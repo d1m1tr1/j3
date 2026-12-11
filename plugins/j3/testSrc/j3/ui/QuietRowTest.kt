@@ -13,6 +13,15 @@ class QuietRowTest {
   }
 
   @Test
+  fun `after the fact a screen reader hears whether a row that opens is open`() {
+    assertEquals("Ran 3 commands, 2m 42s, collapsed", quietRowSaid("Ran 3 commands", "", "2m 42s", expanded = false))
+    assertEquals("Codex check, \u00B7 review \u00B7 running, 11s, expanded", quietRowSaid("Codex check", "\u00B7 review \u00B7 running", "11s", expanded = true))
+    assertEquals("Ran, expanded", quietRowSaid("Ran", "", "", expanded = true))
+    // A row that does not open says nothing of it.
+    assertEquals("Ran, 0.3s", quietRowSaid("Ran", "", "0.3s", expanded = null))
+  }
+
+  @Test
   fun `the sizes of the row are those of the board`() {
     assertEquals(listOf(28, 6, 8, 8, 16, 13, 12), with(QuietRowLook) { listOf(HEIGHT, CORNER, PAD, GAP, ICON, NAME, SMALL) })
   }

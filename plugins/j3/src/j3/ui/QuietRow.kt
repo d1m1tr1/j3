@@ -7,11 +7,13 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +43,7 @@ import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -66,23 +69,30 @@ object QuietRowLook {
 /** The tone of the fact of a [QuietRow]: quiet, something that runs, a wait for the user, a failure. */
 enum class RowFact { QUIET, LIVE, ASK, FAILED }
 
-/** What a screen reader hears: the name, the tail and the fact, with ", " between those that are not empty. */
-fun quietRowSaid(name: String, tail: String, fact: String): String = listOf(name, tail, fact).filter { it.isNotEmpty() }.joinToString(", ")
+/**
+ * What a screen reader hears: the name, the tail and the fact, with ", " between those that are not empty. After them it
+ * hears `expanded` or `collapsed`. With [expanded] null the row says neither.
+ */
+fun quietRowSaid(name: String, tail: String, fact: String, expanded: Boolean? = null): String =
+  listOf(name, tail, fact, when (expanded) { true -> "expanded"; false -> "collapsed"; null -> "" }).filter { it.isNotEmpty() }.joinToString(", ")
 
 /**
  * One row of the Artifacts window and of Details (board `Panels`), one line of [QuietRowLook.HEIGHT]. It holds a 16 px
  * line [icon] in the quiet colour, the [name] and a dim [tail] after it. One [fact] stands at the right edge. The widths come
  * from [quietRowWidths]: the tail gives way first, then the name. The fact, [actions] and [trailing] give way only
  * to the icon. [strong] false draws the name dim. [live] gives the row the ground of a row that runs. [tip] is the tooltip.
+ * [lead] is a mark that is drawn in the box of the icon, in place of the icon. [expanded] is for a row that opens in place:
+ * a screen reader says `expanded` or `collapsed` after the fact.
  */
 @Composable
 fun QuietRow(
   icon: List<String>?, name: String, modifier: Modifier = Modifier, tail: String = "", fact: String = "", factTone: RowFact = RowFact.QUIET,
   strong: Boolean = true, live: Boolean = false, tip: String? = null,
   /** Drawn in place of the fact while the pointer or the keyboard focus is on the row. */ actions: (@Composable RowScope.() -> Unit)? = null,
-  trailing: (@Composable RowScope.() -> Unit)? = null, onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
+  trailing: (@Composable RowScope.() -> Unit)? = null, lead: (@Composable () -> Unit)? = null, expanded: Boolean? = null, onMenu: (() -> Unit)? = null,
+  onClick: (() -> Unit)? = null,
 ) {
-  QuietRow(icon, AnnotatedString(name), modifier, AnnotatedString(tail), fact, factTone, strong, live, tip, actions, trailing, onMenu, onClick)
+  QuietRow(icon, AnnotatedString(name), modifier, AnnotatedString(tail), fact, factTone, strong, live, tip, actions, trailing, lead, expanded, onMenu, onClick)
 }
 
 /** [QuietRow] whose [name] and [tail] can hold styled spans, for example a span in a monospace font. */
@@ -90,8 +100,8 @@ fun QuietRow(
 fun QuietRow(
   icon: List<String>?, name: AnnotatedString, modifier: Modifier = Modifier, tail: AnnotatedString = AnnotatedString(""), fact: String = "",
   factTone: RowFact = RowFact.QUIET, strong: Boolean = true, live: Boolean = false, tip: String? = null,
-  actions: (@Composable RowScope.() -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null, onMenu: (() -> Unit)? = null,
-  onClick: (() -> Unit)? = null,
+  actions: (@Composable RowScope.() -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null, lead: (@Composable () -> Unit)? = null,
+  expanded: Boolean? = null, onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
@@ -109,7 +119,7 @@ fun QuietRow(
     live -> shadeColor(J3Palette.liveGround)
     else -> Color.Transparent
   }
-  val said = quietRowSaid(name.text, tail.text, fact)
+  val said = quietRowSaid(name.text, tail.text, fact, expanded)
   val menu by androidx.compose.runtime.rememberUpdatedState(onMenu)
   var row = modifier.fillMaxWidth().height(QuietRowLook.HEIGHT.dp).clip(shape).background(ground, shape)
   if (ring) row = row.border(1.dp, shadeColor(J3Palette.focus), shape)
@@ -145,7 +155,7 @@ fun QuietRow(
   }
   row = row.semantics(mergeDescendants = true) { contentDescription = said }.padding(horizontal = QuietRowLook.PAD.dp)
   val content = @Composable {
-    QuietLine(row, icon, quiet) {
+    QuietLine(row, icon, lead, quiet) {
       Text(name, color = if (strong) shadeColor(J3Palette.text) else shadeColor(J3Palette.dim), fontSize = QuietRowLook.NAME.sp, maxLines = 1, softWrap = false,
            overflow = TextOverflow.Ellipsis)
       Text(tail, color = quiet, fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -193,9 +203,9 @@ fun quietRowWidths(room: Int?, icon: Int, gap: Int, name: Int, tail: Int, end: I
   return QuietWidths(maxOf(room, 0), nameWidth, tailWidth, endWidth)
 }
 
-/** The line of a [QuietRow]: the icon, the name, the tail and the end, in this order, at the widths of [quietRowWidths]. */
+/** The line of a [QuietRow]: the icon or the mark [lead], the name, the tail and the end, in this order, at the widths of [quietRowWidths]. */
 @Composable
-private fun QuietLine(modifier: Modifier, icon: List<String>?, ink: Color, parts: @Composable () -> Unit) {
+private fun QuietLine(modifier: Modifier, icon: List<String>?, lead: (@Composable () -> Unit)?, ink: Color, parts: @Composable () -> Unit) {
   val policy = remember {
     object : MeasurePolicy {
       fun widths(room: Int?, measurables: List<IntrinsicMeasurable>, height: Int, gap: Int, tailMin: Int): QuietWidths {
@@ -243,7 +253,10 @@ private fun QuietLine(modifier: Modifier, icon: List<String>?, ink: Color, parts
     }
   }
   Layout(content = {
-    if (icon != null) j3.ui.chat.LineIcon(icon, ink, size = QuietRowLook.ICON.toFloat()) else androidx.compose.foundation.layout.Spacer(Modifier)
+    // The row says its own words: a mark with letters is not said a second time.
+    if (lead != null) Box(Modifier.size(QuietRowLook.ICON.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) { lead() }
+    else if (icon != null) j3.ui.chat.LineIcon(icon, ink, size = QuietRowLook.ICON.toFloat())
+    else androidx.compose.foundation.layout.Spacer(Modifier)
     parts()
   }, modifier = modifier, measurePolicy = policy)
 }
