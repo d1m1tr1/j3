@@ -104,7 +104,10 @@ internal class LettersIcon(private val picture: FilePicture.Letters) : Icon {
     val g2 = g.create() as Graphics2D
     try {
       g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-      g2.font = JBFont.label().deriveFont(Font.BOLD, JBUI.scale(if (picture.text.length > 1) 10 else 13).toFloat())
+      var font = JBFont.label().deriveFont(Font.BOLD, JBUI.scale(if (picture.text.length > 1) 10 else 13).toFloat())
+      // Three letters can be wider than the square: the letters shrink until they fit in it.
+      while (g2.getFontMetrics(font).stringWidth(picture.text) > iconWidth && font.size2D > 6f) font = font.deriveFont(font.size2D - 0.5f)
+      g2.font = font
       g2.color = ink
       val metrics = g2.fontMetrics
       val width = metrics.stringWidth(picture.text)

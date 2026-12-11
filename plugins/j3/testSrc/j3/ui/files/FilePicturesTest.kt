@@ -82,4 +82,19 @@ class FilePicturesTest {
       assertTrue(contrast(shade.dark, ground.dark) >= least, "$text on $name, dark: ${contrast(shade.dark, ground.dark)}")
     }
   }
+
+  @Test
+  fun `letters stay inside their square of 16, also three of them`() {
+    for (picture in listOf(FilePicture.Letters("PHP", J3Palette.phpLetters), FilePicture.Letters("GO", J3Palette.goLetters), FilePicture.Letters("K", J3Palette.kotlinLetters))) {
+      val icon = LettersIcon(picture)
+      // Painted 16 in from the left of a wider picture: no ink may fall outside the icon's own square.
+      val image = java.awt.image.BufferedImage(icon.iconWidth + 32, icon.iconHeight, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+      val g = image.createGraphics()
+      icon.paintIcon(null, g, 16, 0)
+      g.dispose()
+      val inked = (0 until image.width).filter { x -> (0 until image.height).any { y -> image.getRGB(x, y) ushr 24 != 0 } }
+      assertTrue(inked.isNotEmpty(), picture.text)
+      assertTrue(inked.first() >= 16 && inked.last() < 16 + icon.iconWidth, "${picture.text}: ink from ${inked.first()} to ${inked.last()}")
+    }
+  }
 }
