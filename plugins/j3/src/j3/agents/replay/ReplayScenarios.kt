@@ -120,6 +120,10 @@ internal object ReplayScenarios {
     "run-yourself" -> message("I may not push from here. The push is yours to run.", 1)
     "details-2" -> detailsSecond
     "markdown" -> message(MARKDOWN, 6)
+    // Ten calls, one after another, each with a second in which the file of the call can be written. Replay itself writes no file.
+    "make-ten" -> (0 until 10).flatMap { n ->
+      listOf(ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("made-$n"), "Write made/file-$n.txt", ToolKind.EDIT, ToolCallStatus.PENDING)), ReplayStep.Hold(1_000), stepDone("made-$n"), ReplayStep.Hold(700))
+    } + message("Ten files are made.", 1)
     // Words alone, for a minute with the model that is slow: 1600 pieces, one each 40 ms.
     "talk-long" -> message("word ".repeat(1600), 1600)
     "markdown-all" -> listOf(ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("Check the **resolver** first, then `ShareLink.kt`.\n\n- [x] read it\n- [ ] change it")))) + message(MARKDOWN_ALL, 8)

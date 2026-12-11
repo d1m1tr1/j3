@@ -1008,6 +1008,24 @@ internal class FilesTab(
     return "row=$row labelEnd=${bounds.x + bounds.width} at=$x of ${tree.width}"
   }
 
+  /** For a dev run: whether the tree has a row for the file at [path], in an open folder or not. */
+  internal fun hasRowForDev(path: String): Boolean = root?.let { hand.find(RowKey(it.place, path, false)) } != null
+
+  /** For a dev run: whether the folder at [path] is open. */
+  internal fun hasOpenForDev(path: String): Boolean = root?.let { hand.find(RowKey(it.place, path, true)) }?.let { tree.isExpanded(TreePath(it.path)) } == true
+
+  /** For a dev run: opens and closes folders, picks a file as a press does, and scrolls so that the row of [top] begins 7 px above the view. */
+  internal fun placeForDev(open: List<String>, closed: List<String> = emptyList(), picked: String?, top: String?) {
+    val place = root?.place ?: return
+    for (path in open) hand.find(RowKey(place, path, true))?.let { tree.expandPath(TreePath(it.path)) }
+    for (path in closed) hand.find(RowKey(place, path, true))?.let { tree.collapsePath(TreePath(it.path)) }
+    picked?.let { path -> hand.find(RowKey(place, path, false))?.let { tree.selectionPath = TreePath(it.path) } }
+    top?.let { path -> hand.find(RowKey(place, path, false))?.let { treeScroll.viewport.viewPosition = java.awt.Point(0, tree.getPathBounds(TreePath(it.path))!!.y + 7) } }
+  }
+
+  /** For a dev run: where the user is in the tree, in words. */
+  internal fun seenForDev(): String = hand.place().let { "picked=${it.picked?.path} top=${it.top?.path} hidden=${it.hidden} open=${it.open.map { key -> key.path }.sorted()}" }
+
   /** For a dev run: the row the tree has as hovered. */
   internal fun hoveredForDev(): Int = com.intellij.ui.hover.TreeHoverListener.getHoveredRow(tree)
 

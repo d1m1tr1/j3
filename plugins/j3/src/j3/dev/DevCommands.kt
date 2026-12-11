@@ -285,6 +285,9 @@ internal class DevCommands : ProjectActivity {
           }
           "files" -> files(project)
           "files-calm" -> filesCalm(project)
+          "files-calm-own" -> filesCalmOwn(project)
+          "files-keep" -> filesKeep(project)
+          "files-terminal" -> filesTerminal(project)
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)
           "pulls-rows" -> pullsRows(project)
@@ -2681,6 +2684,117 @@ internal class DevCommands : ProjectActivity {
              "showing=$showing front=${sessions.store.get(front.id)?.state} other=${sessions.store.get(other.id)?.state} place=${withContext(Dispatchers.EDT) { tab?.describe() }?.substringBefore(" files=")}")
     sessions.get(other.id).stop()
     turn.join()
+  }
+
+  /**
+   * `files-calm-own`: the thread in front makes ten files, one with each call. The line says how many lists were made,
+   * how often the tree was built anew, and how long after the end of each call its row was there.
+   */
+  private suspend fun filesCalmOwn(project: Project) = coroutineScope {
+    val sessions = ThreadSessions.getInstance()
+    val front = p7lThread(project, "Files: it makes ten files")
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    delay(3000)
+    val tab = filesTab(project)
+    val folder = java.nio.file.Path.of(front.projectPath)
+    val before = withContext(Dispatchers.EDT) { (tab?.listsMade ?: 0) to (tab?.treesBuilt ?: 0) }
+    val turn = launch(Dispatchers.Default) { sessions.get(front.id).send("make-ten") }
+    val waits = ArrayList<Long>()
+    for (n in 0 until 10) {
+      fun call() = sessions.store.transcript(front.id).firstOrNull { it is TranscriptItem.ToolCall && it.title == "Write made/file-$n.txt" } as TranscriptItem.ToolCall?
+      withTimeoutOrNull(10_000) { while (call() == null) delay(20) }
+      withContext(Dispatchers.IO) {
+        Files.createDirectories(folder.resolve("made"))
+        Files.writeString(folder.resolve("made/file-$n.txt"), "$n\n")
+      }
+      withTimeoutOrNull(10_000) { while (call()?.endedAt == null) delay(10) }
+      val ended = System.currentTimeMillis()
+      val there = withTimeoutOrNull(5_000) { while (withContext(Dispatchers.EDT) { tab?.hasRowForDev("made/file-$n.txt") } != true) delay(20); true }
+      waits += if (there == true) System.currentTimeMillis() - ended else -1
+    }
+    turn.join()
+    delay(2500)
+    val after = withContext(Dispatchers.EDT) { (tab?.listsMade ?: 0) to (tab?.treesBuilt ?: 0) }
+    LOG.info("j3 dev files-calm-own: lists=${after.first - before.first} trees=${after.second - before.second} rowAfterCallMs=$waits tab=[${withContext(Dispatchers.EDT) { tab?.describe() }}]")
+  }
+
+  /**
+   * `files-keep`: what stays in Files while files change. Each part says what it saw, in one line at the end: a file
+   * that is deleted, a file made outside while j3 is behind, two threads in one folder, and a folder that was closed.
+   */
+  private suspend fun filesKeep(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val one = p7lThread(project, "Files: the first thread")
+    val folder = java.nio.file.Path.of(one.projectPath)
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(folder.resolve("docs"))
+      Files.createDirectories(folder.resolve("src"))
+      for (n in 0 until 60) Files.writeString(folder.resolve("docs/page-%02d.md".format(n)), "$n\n")
+      for (n in 0 until 5) Files.writeString(folder.resolve("src/part-$n.kt"), "class Part$n\n")
+    }
+    sessions.get(one.id).send("pwd")
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    delay(3500)
+    val tab = filesTab(project) ?: return LOG.info("j3 dev files-keep: no window")
+    suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+    fun changedByJ3() = j3.changes.FolderAsks.getInstance().ask(folder.toString(), j3.changes.AskWhy.J3_WROTE)
+    ui { tab.placeForDev(open = listOf("docs", "src"), picked = "docs/page-30.md", top = "docs/page-25.md") }
+    delay(1000)
+    val start = ui { tab.seenForDev() }
+    val built = ui { tab.treesBuilt }
+    // A file above the screen comes, and one goes that git knows nothing of.
+    withContext(Dispatchers.IO) {
+      Files.writeString(folder.resolve("docs/aa-new.md"), "new\n")
+      Files.delete(folder.resolve("docs/page-03.md"))
+      // Tracked: git goes on listing it.
+      Files.delete(folder.resolve("README.md"))
+    }
+    changedByJ3()
+    delay(1800)
+    val afterChange = ui { tab.seenForDev() }
+    val rows = ui { listOf("docs/aa-new.md", "docs/page-03.md", "README.md").map { tab.hasRowForDev(it) } }
+    frame(project, "files-keep", quiet = true)
+    // Another thread in the same folder comes to the front.
+    val two = p7lThread(project, "Files: the second thread")
+    delay(2500)
+    val second = ui { tab.seenForDev() }
+    // A folder that is closed stays closed, whatever happens, also with the file in it that was opened last.
+    ui { tab.placeForDev(open = listOf("docs"), closed = listOf("src"), picked = null, top = null) }
+    ui { tab.placeForDev(open = emptyList(), closed = listOf("docs"), picked = null, top = null) }
+    for (n in 0 until 4) {
+      sessions.get(two.id).send("pwd")
+      changedByJ3()
+      delay(1500)
+    }
+    val closed = ui { tab.hasOpenForDev("docs") }
+    // Made outside while j3 was behind another app: the window comes back.
+    withContext(Dispatchers.IO) { Files.writeString(folder.resolve("outside.txt"), "x\n") }
+    delay(1500)
+    val unseen = ui { tab.hasRowForDev("outside.txt") }
+    ui {
+      val ide = com.intellij.openapi.wm.WindowManager.getInstance().getIdeFrame(project)
+      if (ide != null) com.intellij.openapi.application.ApplicationManager.getApplication().messageBus
+        .syncPublisher(com.intellij.openapi.application.ApplicationActivationListener.TOPIC).applicationActivated(ide)
+    }
+    delay(1500)
+    val seen = ui { tab.hasRowForDev("outside.txt") }
+    LOG.info("j3 dev files-keep: start=[$start] afterChange=[$afterChange] newDeletedTracked=$rows secondThread=[$second] closedFolderOpen=$closed outside=$unseen->$seen trees=${ui { tab.treesBuilt } - built}")
+  }
+
+  /** `files-terminal`: a command typed into a terminal of j3 makes a file. j3 is not told of it. The line says after how many seconds Files had its row: 31 at most. */
+  private suspend fun filesTerminal(project: Project) {
+    val thread = p7lThread(project, "Files: a terminal writes")
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    showWindow(project, j3.ui.windows.J3Window.TERMINAL)
+    delay(3000)
+    val tab = filesTab(project)
+    var asked = 0L
+    project.service<j3.ui.panel.ThreadTerminals>().openIn(thread.id, thread.projectPath, "files") { entry ->
+      asked = System.currentTimeMillis()
+      entry?.widget?.widget?.sendCommandToExecute("echo x > from-terminal.txt")
+    }
+    val there = withTimeoutOrNull(40_000) { while (withContext(Dispatchers.EDT) { tab?.hasRowForDev("from-terminal.txt") } != true) delay(50); true }
+    LOG.info("j3 dev files-terminal: there=$there afterSeconds=${(System.currentTimeMillis() - asked) / 1000} onDisk=${withContext(Dispatchers.IO) { Files.exists(java.nio.file.Path.of(thread.projectPath, "from-terminal.txt")) }}")
   }
 
   /** The content of the Files window; null while it has none. */
