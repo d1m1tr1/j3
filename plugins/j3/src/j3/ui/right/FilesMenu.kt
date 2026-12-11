@@ -92,7 +92,7 @@ fun filesMenu(target: FileTarget, facts: MenuFacts, fileManager: String = "Finde
     FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK -> facts.repository && !folder
     else -> true
   }
-  fun why(act: FileAct): String? = when (act) {
+  fun why(act: FileAct): String? = if (touchesGit(target.path)) WHY_GIT else when (act) {
     FileAct.EDIT -> WHY_NO_TEXT.takeIf { opensInOwnTab(target.path.substringAfterLast('/')) }
     FileAct.ADD -> WHY_NO_THREAD_ADD.takeIf { !facts.thread }
     FileAct.CUT, FileAct.RENAME, FileAct.TRASH -> WHY_TOP_STAYS.takeIf { target.kind == RowKind.TOP }
@@ -167,3 +167,19 @@ fun copiedPath(act: FileAct, folder: String, path: String): String {
 
 /** A mention of the folder at [path] in a message: `@src/share/`, with backticks round a name with a space. */
 fun folderMention(path: String): String = j3.ui.chat.mention(path.trimEnd('/') + "/")
+
+const val WHY_GIT = "Git keeps this folder for itself."
+
+/** Whether [path] is `.git` or lies in it, at any depth and in any case of its letters. */
+fun touchesGit(path: String): Boolean = path.split('/').any { it.equals(".git", ignoreCase = true) }
+
+/**
+ * Why a row of [kind] is not opened outside j3, as the disk has it now: it [exists], is a [link], is a [folder].
+ * A link is never followed out; a row that is another kind than the menu saw is not acted on. Null when it can be.
+ */
+fun outsideRefusal(kind: RowKind, exists: Boolean, link: Boolean, folder: Boolean): String? = when {
+  !exists && !link -> "It is gone."
+  link -> "It is a link now, and j3 does not follow it out."
+  (kind == RowKind.FOLDER || kind == RowKind.TOP) != folder -> "It is another kind of file now."
+  else -> null
+}

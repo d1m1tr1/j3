@@ -56,6 +56,13 @@ class KeptFolders(private val most: Int = 4) {
     return made.toSet()
   }
 
+  /** Lets go of the folders [gone] that j3 made in [place]: a look found them gone or holding something. Others stay. */
+  fun letGoMade(place: String, gone: Set<String>) {
+    val made = madeFolders[place] ?: return
+    made.removeAll(gone)
+    if (made.isEmpty()) madeFolders.remove(place)
+  }
+
   /** The folders that j3 made in [place], as they are kept now. */
   fun madeIn(place: String): Set<String> = madeFolders[place]?.toSet().orEmpty()
 

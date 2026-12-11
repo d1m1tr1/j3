@@ -672,7 +672,8 @@ internal class FilesTab(
         }
       }
       if (empty.size == made.size) return@launch
-      kept.madeShown(place, emptyList()) { it in empty }
+      // Only what this look found gone goes: a folder made while it ran stays.
+      kept.letGoMade(place, made - empty)
       if (roots.any { it.place == place }) showRows()
     }
   }
@@ -1193,14 +1194,21 @@ internal class FilesTab(
    */
   private fun openOutside(act: FileAct, target: FileTarget, at: FilesRoot) {
     scope.launch {
+      val name = target.path.ifEmpty { at.name }
       val refusal = withContext(Dispatchers.IO) {
-        val place = if (target.path.isEmpty()) null else insideFolder(Path.of(at.folder), target.path)
-        val file = if (target.path.isEmpty()) runCatching { Path.of(at.folder).toRealPath() }.getOrNull() else place?.file?.takeIf { place.relative == target.path }
-        when {
-          file == null || !java.nio.file.Files.exists(file) -> "${target.path.ifEmpty { at.name }} is gone, or it is not inside the folder."
-          act == FileAct.FINDER -> { if (java.nio.file.Files.isDirectory(file)) com.intellij.ide.actions.RevealFileAction.openDirectory(file) else com.intellij.ide.actions.RevealFileAction.openFile(file); null }
-          else -> runCatching { java.awt.Desktop.getDesktop().open(file.toFile()); null }.getOrElse { "The system has no app to open ${file.fileName}." }
+        // The folder of the row is resolved inside the project folder; the last name is taken as it is, no link followed.
+        val top = runCatching { Path.of(at.folder).toRealPath() }.getOrNull()
+        val above = target.path.substringBeforeLast('/', "")
+        val folder = if (top == null) null else if (above.isEmpty()) top else insideFolder(top, above)?.takeIf { it.relative == above }?.file
+        val file = if (target.path.isEmpty()) top else folder?.resolve(target.path.substringAfterLast('/'))
+        if (file == null) return@withContext "$name is not inside the folder."
+        val nofollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+        outsideRefusal(target.kind, java.nio.file.Files.exists(file, nofollow), java.nio.file.Files.isSymbolicLink(file), java.nio.file.Files.isDirectory(file, nofollow))?.let { return@withContext "$name: $it" }
+        if (act == FileAct.FINDER) {
+          if (java.nio.file.Files.isDirectory(file, nofollow)) com.intellij.ide.actions.RevealFileAction.openDirectory(file) else com.intellij.ide.actions.RevealFileAction.openFile(file)
+          null
         }
+        else runCatching { java.awt.Desktop.getDesktop().open(file.toFile()); null }.getOrElse { "The system has no app to open $name." }
       }
       if (refusal != null && at in roots) say(refusal)
     }
@@ -1220,6 +1228,8 @@ internal class FilesTab(
   /** Does [act] on [target], when its folder is still shown. */
   private fun act(act: FileAct, target: FileTarget) {
     val at = target.root.takeIf { it in roots } ?: return say("The folder of that row is not shown any more.")
+    // What Git keeps for itself takes no act.
+    if (touchesGit(target.path)) return say(WHY_GIT)
     val folderRow = target.kind == RowKind.FOLDER || target.kind == RowKind.TOP
     when (act) {
       FileAct.OPEN -> if (!folderRow) open(target.path, preview = false, at)
@@ -1336,17 +1346,18 @@ internal class FilesTab(
         override fun canClose(input: String): Boolean = checkInput(input)
       },
     ) ?: return
+    // The question was open a while: the window may have left the folder.
+    if (at !in roots) return say("The folder of that row is not shown any more.")
     val target = newFolderTarget(base, asked, listed?.get(at.place)?.paths?.toSet().orEmpty())
     if (target !is NewFileTarget.Ok) return say((target as NewFileTarget.Refused).reason)
     scope.launch {
       val refusal = withContext(Dispatchers.IO) {
-        try { createNewFolder(Path.of(at.folder), target.relative) } finally { j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE) }
+        try { createNewFolder(Path.of(at.folder), target.relative, base = base) } finally { j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE) }
       }
       if (at !in roots) return@launch
       if (refusal != null) return@launch say(refusal)
       // Git lists no empty folder: j3 keeps the row of the one it made while it is empty.
       kept.made(at.place, target.relative)
-      reveals.opened(at.key, target.relative)
       showRows()
       say("Made ${target.relative}.")
     }

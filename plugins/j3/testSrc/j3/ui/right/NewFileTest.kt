@@ -128,4 +128,28 @@ class NewFileTest {
     assertEquals(NEW_FILE_LEAVES, refusal)
     assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
   }
+
+  @Test
+  fun `a folder on the way that becomes a link between two steps gets nothing outside`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("work"))
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    val refusal = createNewFolder(folder, "d/a/b", beforeMake = { made ->
+      // "d" was made and looked at; before "d/a" is made a link to another place stands there.
+      if (made == "d/a") {
+        Files.delete(folder.resolve("d"))
+        Files.createSymbolicLink(folder.resolve("d"), outside)
+      }
+    })
+    assertEquals(NEW_FILE_LEAVES, refusal)
+    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+  }
+
+  @Test
+  fun `the folder the new one goes into must still be there`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("work"))
+    assertEquals("docs is not there any more.", createNewFolder(folder, "docs/new", base = "docs"))
+    assertFalse(Files.exists(folder.resolve("docs")))
+    Files.createDirectories(folder.resolve("docs"))
+    assertEquals(null, createNewFolder(folder, "docs/new", base = "docs"))
+  }
 }

@@ -133,39 +133,59 @@ fun newFolderTarget(base: String, typed: String, existing: Set<String>): NewFile
 
 /**
  * Makes the folder [relative] in [folder], with the folders on the way, as [createNewFile] makes a file: a link on
- * the way refuses, and nothing that is there is replaced. A folder on the way that became a link meanwhile refuses;
- * a new folder that is found outside afterwards is taken away again. [afterLook] runs between the look and the
- * making, for tests. Writes to the disk: not for the UI thread.
+ * the way refuses, and nothing that is there is replaced. [base], the folder the user asked in, must still be
+ * there. Each folder is made in the folder above it as the system holds that one open ([j3.checkpoints.NativeFolders]),
+ * so a folder on the way that becomes a link meanwhile gets nothing made through it. [afterLook] runs between the
+ * look and the making, [beforeMake] before each folder is made, with its path: for tests. Writes to the disk: not
+ * for the UI thread.
  */
-fun createNewFolder(folder: Path, relative: String, afterLook: () -> Unit = {}): String? {
+fun createNewFolder(folder: Path, relative: String, base: String = "", afterLook: () -> Unit = {}, beforeMake: (String) -> Unit = {}): String? {
   val place = insideFolder(folder, relative) ?: return NEW_FILE_LEAVES
   if (place.relative != relative) return NEW_FILE_LEAVES
-  if (Files.exists(place.file, LinkOption.NOFOLLOW_LINKS)) return if (Files.isDirectory(place.file, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE
+  fun there(at: Path) = if (Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE
+  if (Files.exists(place.file, LinkOption.NOFOLLOW_LINKS)) return there(place.file)
+  if (base.isNotEmpty() && !Files.isDirectory(folder.resolve(base), LinkOption.NOFOLLOW_LINKS)) return "$base is not there any more."
   afterLook()
   return try {
     val root = folder.toRealPath()
-    var at = root
     val names = relative.split('/')
-    for ((index, name) in names.withIndex()) {
-      at = at.resolve(name)
-      val last = index == names.size - 1
-      if (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) {
-        try { Files.createDirectory(at) } catch (e: FileAlreadyExistsException) { if (last) throw e }
+    val held = j3.checkpoints.NativeFolders.open(root, Files.readAttributes(root, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
+      ?: return makeByPath(root, names, beforeMake)
+    held.use { ops ->
+      for (index in names.indices) {
+        val parent = names.subList(0, index)
+        val name = names[index]
+        beforeMake((parent + name).joinToString("/"))
+        val above = parent.fold(root) { at, next -> at.resolve(next) }
+        // The folder above as it is now, with no link followed: the system makes the new one only in that folder.
+        val attributes = Files.readAttributes(above, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!attributes.isDirectory) return NEW_FILE_LEAVES
+        try {
+          ops.makeFolder(parent, name, attributes.fileKey())
+        }
+        catch (_: FileAlreadyExistsException) {
+          if (index == names.size - 1) return there(above.resolve(name))
+        }
+        if (!Files.isDirectory(above.resolve(name), LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
       }
-      else if (last) return if (Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE
-      if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
-    }
-    // A folder on the way that was swapped for a link between the steps: what was made is not where its name says.
-    if (!at.toRealPath().startsWith(root)) {
-      try { Files.delete(at) } catch (_: IOException) {}
-      return NEW_FILE_LEAVES
     }
     null
-  }
-  catch (_: FileAlreadyExistsException) {
-    NEW_FILE_THERE
   }
   catch (_: IOException) {
     "The folder could not be made."
   }
+}
+
+/** [createNewFolder] where the system cannot make a folder in an open one: each step is looked at by its path. */
+private fun makeByPath(root: Path, names: List<String>, beforeMake: (String) -> Unit): String? {
+  var at = root
+  for ((index, name) in names.withIndex()) {
+    beforeMake(names.subList(0, index + 1).joinToString("/"))
+    if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+    at = at.resolve(name)
+    try { Files.createDirectory(at) }
+    catch (_: FileAlreadyExistsException) { if (index == names.size - 1) return if (Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE }
+    if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+  }
+  return if (at.toRealPath().startsWith(root)) null else NEW_FILE_LEAVES
 }

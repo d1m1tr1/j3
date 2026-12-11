@@ -119,4 +119,15 @@ class KeptFoldersTest {
     assertEquals(emptySet<String>(), kept.madeShown("/w/other", emptyList()) { true })
     assertEquals(emptySet<String>(), KeptFolders().madeShown("/w/shop", emptyList()) { true })
   }
+
+  @Test
+  fun `a look at the made folders lets go only of those it found gone`() {
+    val kept = KeptFolders()
+    kept.made("/w/shop", "old")
+    // The look began with "old" alone; "new" came while it ran.
+    val looked = kept.madeIn("/w/shop")
+    kept.made("/w/shop", "new")
+    kept.letGoMade("/w/shop", looked)
+    assertEquals(setOf("new"), kept.madeIn("/w/shop"))
+  }
 }

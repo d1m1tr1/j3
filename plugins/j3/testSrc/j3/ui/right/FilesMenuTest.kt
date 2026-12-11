@@ -139,4 +139,26 @@ class FilesMenuTest {
     assertEquals("This thread is settled.", terminal.why)
     assertNull(filesMenu(file(), facts()).first { it.act == FileAct.OPEN_IN }.sub.first { it.act == FileAct.TERMINAL }.why)
   }
+
+  @Test
+  fun `what Git keeps for itself takes no act, at any depth and in any case`() {
+    for (path in listOf(".git", ".git/config", "nested/.GIT/config", "a/.Git")) {
+      assertTrue(touchesGit(path), path)
+      val menu = filesMenu(file(path), facts())
+      assertTrue(menu.flatMap { listOf(it) + it.sub }.all { it.why == "Git keeps this folder for itself." }, path)
+    }
+    for (path in listOf("", ".github/x", "a.git", "git/x", ".gitignore")) assertFalse(touchesGit(path), path)
+  }
+
+  @Test
+  fun `a row is opened outside j3 only when it is still what it was, and never through a link`() {
+    assertNull(outsideRefusal(RowKind.FILE, exists = true, link = false, folder = false))
+    assertNull(outsideRefusal(RowKind.FOLDER, exists = true, link = false, folder = true))
+    assertNull(outsideRefusal(RowKind.TOP, exists = true, link = false, folder = true))
+    assertEquals("It is gone.", outsideRefusal(RowKind.FILE, exists = false, link = false, folder = false))
+    assertEquals("It is a link now, and j3 does not follow it out.", outsideRefusal(RowKind.FILE, exists = true, link = true, folder = false))
+    assertEquals("It is a link now, and j3 does not follow it out.", outsideRefusal(RowKind.LINK, exists = true, link = true, folder = false))
+    assertEquals("It is another kind of file now.", outsideRefusal(RowKind.FILE, exists = true, link = false, folder = true))
+    assertEquals("It is another kind of file now.", outsideRefusal(RowKind.FOLDER, exists = true, link = false, folder = false))
+  }
 }
