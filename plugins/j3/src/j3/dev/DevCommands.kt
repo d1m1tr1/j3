@@ -390,6 +390,7 @@ internal class DevCommands : ProjectActivity {
           "worklog-find" -> workLogThread?.let { j3.ui.chat.FindRequests.open(it, "j3-tests_test"); delay(1500); LOG.info("j3 dev worklog-find: asked") }
           "worklog-done" -> workLogDone()
           "worklog-shots" -> LOG.info("j3 dev worklog-shots: " + workLogShots(project))
+          "worklog-parts" -> LOG.info("j3 dev worklog-parts: " + workLogPartsShots(project))
           "worklog-subagents" -> workLogSubagents(project)
           "plugin-check" -> pluginCheck(project)
           "plugin-check-done" -> pluginCheckDone()
@@ -4614,7 +4615,7 @@ internal class DevCommands : ProjectActivity {
    * `worklog-shots`: the pictures of board `WorkLog` in J3 Light and J3 Dark, as
    * `dev-frame-worklog-<scene>-<light|dark>.png`. The first thread plays `worklog-clear`: `running` (no row opened),
    * `commands` (the first group opened), `step` (the first command of it opened, and the file that was written),
-   * `check` (the first check opened), `answer` (all of its answer, drawn as under the pointer), `hover` (the first group and the first note
+   * `file` (the file that was written, opened and drawn as under the pointer), `check` (the first check opened), `answer` (all of its answer, drawn as under the pointer), `hover` (the first group and the first note
    * drawn as under the pointer) and `narrow` (a tab of 400). The second thread plays `worklog`: `approval` (its last
    * command waits) and `done` (after the answer). Once in J3 Light the keys are pressed ([workLogKeys]). The theme and the width are put back. The line says the pictures,
    * the width of the narrow tab and the rows of both threads.
@@ -4668,6 +4669,7 @@ internal class DevCommands : ProjectActivity {
         scene("running", name)
         scene("commands", name, open = setOf(group))
         scene("step", name, open = setOf(group, steps.first().key, wrote))
+        scene("file", name, open = setOf(wrote), shown = setOf(wrote))
         scene("check", name, open = setOf(check))
         scene("answer", name, open = setOf(check, answer), shown = setOf(answer))
         scene("hover", name, shown = setOf(group, note))
@@ -4705,6 +4707,55 @@ internal class DevCommands : ProjectActivity {
       // Also for a command that was cancelled: the width and the theme of the dev home are put back.
       withContext(kotlinx.coroutines.NonCancellable) {
         widthBack()
+        withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+      }
+    }
+  }
+
+  /**
+   * `worklog-parts`: the rows that `worklog-shots` does not show, in a thread of the dev repository that plays the
+   * scenario of the same name. The repository declares the test run in its `j3.json`. The command that runs gets a
+   * start 12 minutes back, so it says `no output for`. Pictures in J3 Light and J3 Dark, as
+   * `dev-frame-worklog-<scene>-<light|dark>.png`: `parts` (the thought opened) and `output` (the failed command opened).
+   * The theme is put back. The line says the pictures and the rows.
+   */
+  private suspend fun workLogPartsShots(project: Project): String {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, no thread was made"
+    withContext(Dispatchers.IO) { p8dCommandsFile(repository) }
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    try {
+      val id = p7lThread(project, "The other rows").id
+      sessions.get(id).start("worklog-parts")
+      withTimeoutOrNull(20_000) { while (store.get(id)?.state != ThreadState.WAITING) delay(20) } ?: return "the scenario did not come to its request"
+      val calls = store.transcript(id).filterIsInstance<TranscriptItem.ToolCall>()
+      calls.last { it.status == j3.agents.ToolStatus.RUNNING }.let { store.append(id, it.copy(startedAt = it.startedAt?.minus(12 * 60_000L))) }
+      val failed = calls.first { it.status == j3.agents.ToolStatus.FAILED }.key
+      val thought = store.transcript(id).first { it is TranscriptItem.Thought }.key
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) { laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() } }
+        delay(3500)
+        showThread(project, id)
+        for ((scene, open) in listOf("parts" to thought, "output" to failed)) {
+          j3.ui.chat.WorkLogDev.open.value = id to setOf(open)
+          delay(500)
+          openWorkAt(id, calls.last().key)
+          frame(project, "worklog-$scene-$name", quiet = true, logs = false)
+          pictures += "dev-frame-worklog-$scene-$name.png"
+        }
+      }
+      return "pictures=$pictures ${logShape(id)}"
+    }
+    finally {
+      j3.ui.chat.WorkLogDev.open.value = null
+      // Also for a command that was cancelled: the theme of the dev home and the repository are put back.
+      withContext(kotlinx.coroutines.NonCancellable) {
+        withContext(Dispatchers.IO) { Files.deleteIfExists(java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME)) }
         withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
       }
     }

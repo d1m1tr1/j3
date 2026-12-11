@@ -538,6 +538,22 @@ class ReplayAgentTest {
     c.close()
   }
 
+  @Test
+  fun `the scenario of the other rows has a plan, a thought, a skill, a failed check and a command that still runs at the request`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("worklog-parts").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
+    val asked = events.indexOfFirst { it is AgentEvent.PermissionAsked }
+    val started = events.take(asked).filterIsInstance<AgentEvent.ToolCallStarted>()
+    assertEquals(listOf("make adapter", "./bazel.cmd test //plugins/j3:j3-tests_test", "./build.cmd -Dtarget.os=current", "git push origin j3/main"), started.mapNotNull { it.command })
+    fun last(id: String) = events.take(asked).filterIsInstance<AgentEvent.ToolCallUpdated>().last { it.id == id }
+    val ends = started.filter { it.command != "git push origin j3/main" }.associate { (it.command ?: it.subject) to last(it.id).status }
+    assertEquals(listOf(ToolStatus.DONE, ToolStatus.FAILED, ToolStatus.DONE, ToolStatus.FAILED, ToolStatus.RUNNING), ends.values.toList())
+    assertEquals(41, last(started.first { it.command == "make adapter" }.id).output!!.lines().size)
+    assertTrue(events.any { it is AgentEvent.ThoughtChunk })
+    c.close()
+  }
+
   /** Takes each own turn of [c] as it opens and puts its events in one list, in the order in which they come. */
   private fun kotlinx.coroutines.CoroutineScope.ownEvents(c: AgentConnection): java.util.concurrent.CopyOnWriteArrayList<AgentEvent> {
     val events = java.util.concurrent.CopyOnWriteArrayList<AgentEvent>()

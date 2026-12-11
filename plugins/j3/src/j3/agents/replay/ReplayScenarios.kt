@@ -91,6 +91,7 @@ internal object ReplayScenarios {
     "subagents" -> subagents
     "worklog" -> workLog
     "worklog-clear" -> workLogClear
+    "worklog-parts" -> workLogParts
     "evidence" -> evidence
     "waiting" -> waiting
     "background" -> background
@@ -997,6 +998,34 @@ internal object ReplayScenarios {
       ran("wc-push", "git push origin j3/main"),
       ReplayStep.Ask("wc-push", "git push origin j3/main", allowed = listOf(stepDone("wc-push")) + clearEnd, refused = listOf(failed("wc-push")) + clearEnd),
     )
+
+  /**
+   * The rows of a work log that [workLogClear] does not have: a plan, a thought, a skill, a command with a long output,
+   * a command that the project declares, a check that failed, and a command that runs and says nothing. A request holds
+   * the turn open.
+   */
+  val workLogParts: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.PlanUpdate(listOf(planEntry("Build the adapter", true), planEntry("Run the suite", false)))),
+    ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("The build comes **first**.\n\n- then the suite\n- then the check"))),
+  ) + skill("wp-skill", "superpowers:requesting-code-review") + listOf(
+    ran("wp-build", "make adapter", description = "Build the adapter"),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+      ToolCallId("wp-build"), status = ToolCallStatus.FAILED,
+      content = listOf(ToolCallContent.Content(ContentBlock.Text((1..40).joinToString("\n") { "compiling module $it" } + "\nmodule 41 did not compile"))),
+      rawOutput = buildJsonObject { put("exit_code", 2) },
+    )),
+    ran("wp-suite", EVIDENCE_TEST),
+    stepDone("wp-suite", "compiling\nTest cases: finished with 2639 passing, 0 skipped and 0 failing out of 2639 test cases"),
+    codexCheck("wp-check", "Codex review of 1cd3e8c7af"),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+      ToolCallId("wp-check"), status = ToolCallStatus.FAILED, content = listOf(ToolCallContent.Content(ContentBlock.Text("The companion command was not found."))), _meta = claudeMeta("Agent"),
+    )),
+    ran("wp-wait", "./build.cmd -Dtarget.os=current"),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("wp-wait"), status = ToolCallStatus.IN_PROGRESS)),
+    ran("wp-push", "git push origin j3/main"),
+    ReplayStep.Ask("wp-push", "git push origin j3/main", allowed = listOf(stepDone("wp-push"), stepDone("wp-wait")) + message("Done.", 1),
+                   refused = listOf(failed("wp-push"), stepDone("wp-wait")) + message("Not pushed.", 1)),
+  )
 
   private const val CLEAR_SPEC = "docs/superpowers/specs/2026-12-10-j3-background-work-design.md"
 
