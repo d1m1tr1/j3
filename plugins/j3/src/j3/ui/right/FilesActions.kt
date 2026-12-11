@@ -32,6 +32,12 @@ internal class FilesActions(private val tree: JComponent, private val host: Host
     /** Does [act] on [target]. */
     fun run(act: FileAct, target: FileTarget)
 
+    /** The top row of the one folder shown; null for several. */
+    fun top(): FileTarget?
+
+    /** Says [text] in the line under the tree. */
+    fun say(text: String)
+
     /** The name of the system's file manager. */
     val fileManager: String get() = if (SystemInfo.isMac) "Finder" else com.intellij.ide.actions.RevealFileAction.getFileManagerName()
   }
@@ -63,14 +69,15 @@ internal class FilesActions(private val tree: JComponent, private val host: Host
     return popup
   }
 
-  /** The target and the entry of [act] for [e]: the open menu's, or with a key the picked row's while the tree has the focus. */
-  private fun resolve(act: FileAct, e: AnActionEvent): Pair<FileTarget, FileEntry>? {
+  /** What [act] does for [e]: the open menu's entry, or with a key what [keyAct] says while the tree itself has the focus. */
+  private fun resolve(act: FileAct, e: AnActionEvent): KeyAct {
     val menu = open
-    if (menu != null && ActionPlaces.isPopupPlace(e.place)) return menu.second[act]?.let { menu.first to it }
-    if (!tree.isFocusOwner) return null
-    val target = host.picked() ?: return null
-    val entry = filesMenu(target, host.facts(target), host.fileManager).flatMap { listOf(it) + it.sub }.firstOrNull { it.act == act } ?: return null
-    return target to entry
+    if (menu != null && ActionPlaces.isPopupPlace(e.place)) {
+      val entry = menu.second[act] ?: return KeyAct.Pass
+      return if (entry.why == null) KeyAct.Run(menu.first, act) else KeyAct.Say(entry.why)
+    }
+    if (!tree.isFocusOwner) return KeyAct.Pass
+    return keyAct(act, host.picked(), host.top(), host::facts)
   }
 
   /** One act: an entry of the menu and a key of the tree. */
@@ -83,16 +90,24 @@ internal class FilesActions(private val tree: JComponent, private val host: Host
     override val tip: String? get() = open?.second?.get(act)?.why
 
     override fun update(e: AnActionEvent) {
-      val found = resolve(act, e)
-      found?.second?.text?.let { e.presentation.text = it }
-      e.presentation.isVisible = found != null || !ActionPlaces.isPopupPlace(e.place)
-      e.presentation.isEnabled = found != null && found.second.why == null
+      val popup = ActionPlaces.isPopupPlace(e.place)
+      val entry = open?.second?.get(act)
+      if (popup) entry?.text?.let { e.presentation.text = it }
+      e.presentation.isVisible = !popup || entry != null
+      // In the menu a dim entry is off; with a key a dim one still takes the key, and says why.
+      e.presentation.isEnabled = when (val does = resolve(act, e)) {
+        is KeyAct.Run -> true
+        is KeyAct.Say -> !popup
+        KeyAct.Pass -> false
+      }
     }
 
     override fun actionPerformed(e: AnActionEvent) {
-      val (target, entry) = resolve(act, e) ?: return
-      if (entry.why != null) return
-      host.run(act, target)
+      when (val does = resolve(act, e)) {
+        is KeyAct.Run -> host.run(act, does.target)
+        is KeyAct.Say -> host.say(does.text)
+        KeyAct.Pass -> {}
+      }
     }
   }
 

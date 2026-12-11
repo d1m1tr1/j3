@@ -293,6 +293,10 @@ internal class FilesTab(
     )
 
     override fun run(act: FileAct, target: FileTarget) = act(act, target)
+
+    override fun top(): FileTarget? = root?.let { FileTarget(it, "", RowKind.TOP, ignored = false) }
+
+    override fun say(text: String) = this@FilesTab.say(text)
   })
   private val status = plainText().apply { foreground = J3Colors.dim; border = JBUI.Borders.empty(0, 12, 4, 12) }
   /** One list at a time for the window, whatever the number of folders. */
