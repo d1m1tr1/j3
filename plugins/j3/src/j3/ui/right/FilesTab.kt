@@ -281,6 +281,18 @@ internal class FilesTab(
     isLargeModel = true
   }
   private val hand = TreeHand(tree, model)
+
+  /** The acts of the menu and their keys in the tree. */
+  private val acts = FilesActions(tree, object : FilesActions.Host {
+    override fun picked(): FileTarget? = targetOf((tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject)
+
+    override fun facts(target: FileTarget): MenuFacts = MenuFacts(
+      repository = inRepository && target.root == root, thread = target.root.threadId != null, change = null, changesKnown = builtKnown,
+      ownTab = false, clipboard = false, built = BUILT_ACTS,
+    )
+
+    override fun run(act: FileAct, target: FileTarget) = act(act, target)
+  })
   private val status = plainText().apply { foreground = J3Colors.dim; border = JBUI.Borders.empty(0, 12, 4, 12) }
   /** One list at a time for the window, whatever the number of folders. */
   private val oneAtATime = kotlinx.coroutines.sync.Mutex()
@@ -489,13 +501,15 @@ internal class FilesTab(
     tree.addMouseMotionListener(rowClick)
     // Our single click opens and closes a folder: the tree's own double click would turn it back.
     tree.toggleClickCount = 0
-    tree.registerKeyboardAction({ selectedEntry()?.takeIf { !it.node.folder }?.let { open(it.node.path, preview = false, rootOf(it.place)) } }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
+    // Enter, F4, Cmd+N and the others: the same acts as the menu's, while the tree itself has the focus.
+    acts.registerKeys(BUILT_ACTS)
     tree.addMouseListener(object : PopupHandler() {
       override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
         val path = tree.getClosestPathForLocation(x, y) ?: return
         if (tree.getPathBounds(path)?.contains(x, y) != true) return
         tree.selectionPath = path
-        rowMenu((path.lastPathComponent as? DefaultMutableTreeNode)?.userObject)?.show(comp, x, y)
+        // What the menu acts on is taken now: the tree can change while it is open.
+        targetOf((path.lastPathComponent as? DefaultMutableTreeNode)?.userObject)?.let { acts.showMenu(it, x, y) }
       }
     })
     scope.launch {
@@ -1034,6 +1048,35 @@ internal class FilesTab(
   /** For a dev run: where the user is in the tree, in words. */
   internal fun seenForDev(): String = hand.place().let { "picked=${it.picked?.path} top=${it.top?.path} hidden=${it.hidden} open=${it.open.map { key -> key.path }.sorted()}" }
 
+  /**
+   * For a dev run: opens the menu of the row of [path] (the top row for null) at the row, and with [sub] the submenu
+   * of that entry too. Says the rows of each menu that opened; the menus stay open.
+   */
+  internal fun menuForDev(path: String?, folder: Boolean, sub: String?): String {
+    val place = root?.place ?: return "no folder"
+    val node = hand.find(RowKey(place, path ?: RowKey.TOP, path == null || folder)) ?: return "no row"
+    val treePath = TreePath(node.path)
+    tree.selectionPath = treePath
+    tree.scrollPathToVisible(treePath)
+    val bounds = tree.getPathBounds(treePath) ?: return "no bounds"
+    val target = targetOf(node.userObject) ?: return "no target"
+    val popup = acts.showMenu(target, bounds.x + JBUI.scale(40), bounds.y + bounds.height)
+    val said = "menu=${j3.ui.popupRowsSaid(popup)}"
+    if (sub == null) return said
+    val list = (popup as? com.intellij.ui.popup.list.ListPopupImpl)?.list ?: return "$said no list"
+    val at = j3.ui.popupRowsSaid(popup).indexOfFirst { it.trimStart('-', '*') == sub }
+    if (at < 0) return "$said no $sub"
+    list.selectedIndex = at
+    popup.handleSelect(true)
+    return said
+  }
+
+  /** For a dev run: the tree takes the focus, or gives it to the tab in front. */
+  internal fun focusForDev(inTree: Boolean) {
+    if (inTree) tree.requestFocusInWindow()
+    else com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedEditor?.preferredFocusedComponent?.requestFocusInWindow()
+  }
+
   /** For a dev run: the row the tree has as hovered. */
   internal fun hoveredForDev(): Int = tree.hovered
 
@@ -1096,27 +1139,27 @@ internal class FilesTab(
     }
   }
 
-  /** The menu of a row: of a file, or of a folder. */
-  private fun rowMenu(shown: Any?): javax.swing.JPopupMenu? {
-    val root = when (shown) {
-      is Entry -> rootOf(shown.place)
-      is TopRow -> rootOf(shown.place)
-      else -> null
-    } ?: return null
-    val entries: List<Pair<String, () -> Unit>> = when {
-      shown is Entry && !shown.node.folder -> fileMenu(shown.node.path.substringAfterLast('/')).map { name ->
-        name to when (name) {
-          MENU_OPEN -> { -> open(shown.node.path, preview = false, root) }
-          MENU_EDIT -> { -> edit(shown.node.path, root) }
-          MENU_ADD -> { -> addToMessage(shown.node.path, root) }
-          else -> { -> copyPath(shown.node.path, root) }
-        }
-      }
-      shown is Entry -> listOfNotNull("Copy Path" to { copyPath(shown.node.path, root) }, ("New File…" to { askNewFile(shown.node.path, root) }).takeIf { shown.node.status != FileStatus.IGNORED })
-      shown is TopRow -> listOf("Copy Path" to { copyPath("", root) }, "New File…" to { askNewFile("", root) })
-      else -> return null
+  /** What an act on the row of [shown] is about, as the row is now; null for no row of a folder that is shown. */
+  private fun targetOf(shown: Any?): FileTarget? = when (shown) {
+    is Entry -> rootOf(shown.place)?.let { root ->
+      FileTarget(root, shown.node.path, if (shown.node.link != null) RowKind.LINK else if (shown.node.folder) RowKind.FOLDER else RowKind.FILE, shown.node.status == FileStatus.IGNORED)
     }
-    return javax.swing.JPopupMenu().apply { for ((name, run) in entries) add(javax.swing.JMenuItem(name).apply { addActionListener { run() } }) }
+    is TopRow -> rootOf(shown.place)?.let { FileTarget(it, "", RowKind.TOP, ignored = false) }
+    else -> null
+  }
+
+  /** Does [act] on [target], when its folder is still shown. */
+  private fun act(act: FileAct, target: FileTarget) {
+    val at = target.root.takeIf { it in roots } ?: return say("The folder of that row is not shown any more.")
+    val folderRow = target.kind == RowKind.FOLDER || target.kind == RowKind.TOP
+    when (act) {
+      FileAct.OPEN -> if (!folderRow) open(target.path, preview = false, at)
+      FileAct.EDIT -> if (!folderRow) edit(target.path, at)
+      FileAct.ADD -> addToMessage(target.path, at)
+      FileAct.NEW_FILE -> askNewFile(if (folderRow) target.path else target.path.substringBeforeLast('/', ""), at)
+      FileAct.PATH_WHOLE -> copyPath(target.path, at)
+      else -> {}
+    }
   }
 
   /**
@@ -1231,6 +1274,9 @@ internal class FilesTab(
   }
 
   private companion object {
+    /** The acts that exist: an act that a later task builds has no entry and no key before it. */
+    val BUILT_ACTS = setOf(FileAct.OPEN, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.COPY_PATH, FileAct.PATH_WHOLE)
+
     /** Expand all opens this many rows at most. */
     const val EXPAND_ALL_ROWS = 5_000
 

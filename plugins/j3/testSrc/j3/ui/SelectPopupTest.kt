@@ -143,4 +143,13 @@ class SelectPopupTest {
     assertEquals(false, aboveRow(y = 0, above = 0))
     assertEquals(false, aboveRow(y = -1, above = 19))
   }
+
+  @Test
+  fun `a row says under the pointer why it is off, and an action that says nothing has no words`() {
+    val off = object : RowTip { override val tip: String? = "This file has no text to edit." }
+    assertEquals("This file has no text to edit.", rowTipOf(off))
+    assertNull(rowTipOf(object : RowTip { override val tip: String? = "" }))
+    assertNull(rowTipOf(object : RowTip { override val tip: String? = null }))
+    assertNull(rowTipOf("an action of the platform"))
+  }
 }

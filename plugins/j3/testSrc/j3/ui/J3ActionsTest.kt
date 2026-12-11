@@ -214,4 +214,12 @@ class J3ActionsTest {
       shown,
     )
   }
+
+  @Test
+  fun `Cmd+N in the tree of Files makes a file, and everywhere else a thread`() {
+    // The tree's act is a key of its window: with the focus in the tree it goes first, the thread's after it.
+    assertEquals(listOf(0, 1), keyOrder(listOf(null, "j3.NewThread"), ofWindow = listOf(0))!!.tried(2))
+    // With the focus elsewhere the tree's act is not among those the key finds: the thread's is the platform's first.
+    assertEquals(KeyOrder(listOf(0)), keyOrder(listOf("j3.NewThread", "NewElement")))
+  }
 }

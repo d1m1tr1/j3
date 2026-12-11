@@ -1,0 +1,119 @@
+package j3.ui.right
+
+import j3.changes.ChangeKind
+import j3.changes.FileChange
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** Part 40, Task 10: the menu of Files, as the board `Files` draws it in frames 2 and 3. */
+class FilesMenuTest {
+  private val root = FilesRoot("k", "t1", "shop", "shop", "/work/shop")
+  private val all = FileAct.entries.toSet()
+  private fun facts(built: Set<FileAct> = all, repository: Boolean = true, thread: Boolean = true, clipboard: Boolean = true) =
+    MenuFacts(repository = repository, thread = thread, change = FileChange("internal/pricing/feed.go", ChangeKind.MODIFIED, 1, 0, binary = false, committed = false),
+              changesKnown = true, ownTab = false, clipboard = clipboard, built = built)
+  private fun file(path: String = "internal/pricing/feed.go") = FileTarget(root, path, RowKind.FILE, ignored = false)
+  private fun folder(path: String = "docs", ignored: Boolean = false) = FileTarget(root, path, RowKind.FOLDER, ignored)
+
+  /** A menu as `generate.py` writes it: `-` for a line, `>` after an entry with a submenu, the picture and the key in brackets. */
+  private fun said(entries: List<FileEntry>, mac: Boolean = true): List<String> = entries.flatMap { entry ->
+    listOfNotNull("-".takeIf { entry.lineAbove }, "${entry.text}${if (entry.sub.isNotEmpty()) " >" else ""} [${entry.icon.orEmpty()}] [${keyOf(entry.act, mac).orEmpty()}]")
+  }
+
+  @Test
+  fun `the menu of a file has the board's entries, order, lines, pictures and keys`() {
+    assertEquals(
+      listOf(
+        "Open [page] [↩]", "Open to the Right [split] [⇧↩]", "Edit File [edit] [F4]", "-", "Add to Message [message] []", "-", "New > [plus] []", "-",
+        "Cut [cut] [⌘X]", "Copy [copy] [⌘C]", "Paste [paste] [⌘V]", "Copy Path > [] []", "-", "Rename [renameRow] [⇧F6]", "Move to Trash… [trash] [⌫]", "-",
+        "Show Changes [diff] [⌘D]", "History [history] []", "Roll Back… [undo] []", "-", "Open In > [folder] []", "Reload from Disk [reload] []",
+      ),
+      said(filesMenu(file(), facts())),
+    )
+    val menu = filesMenu(file(), facts()).associateBy { it.act }
+    assertEquals(listOf("File [page] [⌘N]", "Folder [folder] []"), said(menu.getValue(FileAct.NEW).sub))
+    assertEquals(listOf("Whole path [] [⇧⌘C]", "Path in the project [] []", "File name [] []"), said(menu.getValue(FileAct.COPY_PATH).sub))
+    assertEquals(listOf("Finder [folder] []", "Terminal [terminal] []", "Default app [page] []"), said(menu.getValue(FileAct.OPEN_IN).sub))
+    assertTrue(menu.values.all { it.why == null }, menu.values.filter { it.why != null }.toString())
+  }
+
+  @Test
+  fun `the menu of a folder has the board's entries`() {
+    assertEquals(
+      listOf(
+        "New > [plus] []", "-", "Add to Message [message] []", "-", "Cut [cut] [⌘X]", "Copy [copy] [⌘C]", "Paste [paste] [⌘V]", "Copy Path > [] []", "-",
+        "Rename [renameRow] [⇧F6]", "Move to Trash… [trash] [⌫]", "-", "Expand All Below [expand] []", "Open In > [folder] []", "Reload from Disk [reload] []",
+      ),
+      said(filesMenu(folder(), facts())),
+    )
+  }
+
+  @Test
+  fun `a picture and a PDF have no text to edit, and say so`() {
+    for (name in listOf("screen.png", "doc.pdf")) {
+      val edit = filesMenu(file("docs/$name"), facts()).first { it.act == FileAct.EDIT }
+      assertEquals(WHY_NO_TEXT, edit.why, name)
+      assertEquals("This file has no text to edit.", edit.why)
+    }
+    assertNull(filesMenu(file("a.kt"), facts()).first { it.act == FileAct.EDIT }.why)
+  }
+
+  @Test
+  fun `the project's own folder is not cut, renamed or moved, and an ignored folder gets nothing new`() {
+    val top = filesMenu(FileTarget(root, "", RowKind.TOP, ignored = false), facts()).associateBy { it.act }
+    for (act in listOf(FileAct.CUT, FileAct.RENAME, FileAct.TRASH)) assertEquals("The project's own folder stays where it is.", top.getValue(act).why, act.name)
+    assertNull(top.getValue(FileAct.COPY).why)
+    assertFalse(filesMenu(folder(".claude", ignored = true), facts()).any { it.act == FileAct.NEW })
+  }
+
+  @Test
+  fun `with no repository there are no changes, history or roll back, and with no thread nothing is added to a message`() {
+    val acts = filesMenu(file(), facts(repository = false)).map { it.act }
+    for (act in listOf(FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK)) assertFalse(act in acts, act.name)
+    assertEquals("Open a thread to add a file to its message.", filesMenu(file(), facts(thread = false)).first { it.act == FileAct.ADD }.why)
+  }
+
+  @Test
+  fun `a line never stands first, last or twice, whatever is left out`() {
+    val acts = FileAct.entries
+    val random = java.util.Random(40)
+    repeat(400) {
+      val built = acts.filter { random.nextBoolean() }.toSet()
+      for (target in listOf(file(), folder(), folder(ignored = true), FileTarget(root, "", RowKind.TOP, false), file("a.png"))) {
+        val menu = filesMenu(target, facts(built, repository = random.nextBoolean(), thread = random.nextBoolean()))
+        if (menu.isEmpty()) continue
+        assertFalse(menu.first().lineAbove, "$built $target")
+        // A line stands above an entry: two lines in a row would be an entry with nothing between.
+        for (entry in menu) assertTrue(entry.sub.none { it.lineAbove })
+        for (entry in menu) if (entry.act in setOf(FileAct.NEW, FileAct.COPY_PATH, FileAct.OPEN_IN)) assertTrue(entry.sub.isNotEmpty(), entry.toString())
+      }
+    }
+    // Only what is built has an entry.
+    assertEquals(listOf(FileAct.OPEN), filesMenu(file(), facts(setOf(FileAct.OPEN))).map { it.act })
+    assertEquals(emptyList<FileEntry>(), filesMenu(file(), facts(setOf(FileAct.NEW))))
+  }
+
+  @Test
+  fun `on Linux and Windows the keys use Ctrl, and the file manager has its own name`() {
+    assertEquals("Ctrl+N", keyOf(FileAct.NEW_FILE, mac = false))
+    assertEquals("Ctrl+Shift+C", keyOf(FileAct.PATH_WHOLE, mac = false))
+    assertEquals("Ctrl+D", keyOf(FileAct.CHANGES, mac = false))
+    assertEquals("Shift+F6", keyOf(FileAct.RENAME, mac = false))
+    val finder = filesMenu(file(), facts(), fileManager = "Files").first { it.act == FileAct.OPEN_IN }.sub.first()
+    assertEquals("Files", finder.text)
+    for (act in FileAct.entries) assertEquals(keyOf(act, true) == null, keyStrokeOf(act, true) == null, act.name)
+    assertNotNull(keyStrokeOf(FileAct.NEW_FILE, mac = false))
+    assertEquals(java.awt.event.InputEvent.CTRL_DOWN_MASK, keyStrokeOf(FileAct.NEW_FILE, mac = false)!!.modifiers and java.awt.event.InputEvent.CTRL_DOWN_MASK)
+  }
+
+  @Test
+  fun `each picture of the menu is a file in both themes`() {
+    val loader = javaClass.classLoader
+    val pictures = (filesMenu(file(), facts()) + filesMenu(folder(), facts())).flatMap { listOf(it) + it.sub }.mapNotNull { it.icon }.toSet()
+    for (name in pictures) for (suffix in listOf("", "_dark")) assertNotNull(loader.getResource("icons/j3/menu/$name$suffix.svg"), "$name$suffix")
+  }
+}

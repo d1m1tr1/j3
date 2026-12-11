@@ -137,6 +137,8 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
     com.intellij.ui.ClientProperty.put(list, com.intellij.ui.render.RenderingUtil.PAINT_HOVERED_BACKGROUND, false)
     content.border = PopupLine(look.line, look.radius)
     generateSequence(list.parent) { it.parent }.takeWhile { it !== content.parent }.forEach { it.background = ground }
+    // A row can say why it is off under the pointer ([RowTip]): the list asks the row it draws.
+    javax.swing.ToolTipManager.sharedInstance().registerComponent(list)
   }
 
   /** Puts the keys' row where the key that opened the list asks for it: see [rowOnOpen] and [rowOnTyped]. */
@@ -287,6 +289,7 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
       end?.let { add(it, BorderLayout.EAST) }
       captions?.let { add(it, BorderLayout.NORTH) }
       if (above > 0) putClientProperty(ABOVE_ROW, above)
+      toolTipText = rowTipOf(item?.action)
     }
   }
 }
@@ -295,6 +298,14 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
 internal interface RowNote {
   val note: String
 }
+
+/** An action of a popup that says something under the pointer: why its row cannot be used. Its row shows it, also when the row is off. */
+internal interface RowTip {
+  val tip: String?
+}
+
+/** What the row of [action] says under the pointer ([RowTip]); null for nothing. */
+internal fun rowTipOf(action: Any?): String? = (action as? RowTip)?.tip?.takeIf { it.isNotEmpty() }
 
 /** An action of a popup with icons that gives its own line icon, a project's dot or a workspace's mark; and words in bold. */
 internal interface RowIcon {

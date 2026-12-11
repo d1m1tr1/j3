@@ -287,6 +287,12 @@ internal class DevCommands : ProjectActivity {
           "files-calm" -> filesCalm(project)
           "files-calm-own" -> filesCalmOwn(project)
           "files-keep" -> filesKeep(project)
+          "files-shots" -> LOG.info("j3 dev files-shots: " + filesShots(project, start = {
+            withContext(Dispatchers.IO) { boardFiles(java.nio.file.Path.of(devRepository())) }
+            val thread = p7lThread(project, "Files: the board")
+            ThreadSessions.getInstance().get(thread.id).send("pwd")
+            thread.projectPath
+          }, filesTab = { filesTab(project) }, frame = { name -> frame(project, name, quiet = true) }))
           "files-terminal" -> filesTerminal(project)
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)

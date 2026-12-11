@@ -29,17 +29,6 @@ fun previewMessage(kind: PreviewKind): String? = when (kind) {
  */
 fun opensInOwnTab(name: String): Boolean = j3.ui.files.isPictureName(name) || j3.ui.files.isPdfName(name)
 
-const val MENU_OPEN = "Open"
-const val MENU_EDIT = "Edit File"
-const val MENU_ADD = "Add File to Message"
-const val MENU_COPY_PATH = "Copy Path"
-
-/**
- * The entries of the menu of a file row, for a file of [name]. A picture and a PDF have no `Edit File`: their tab
- * shows the file, and has no text to change.
- */
-fun fileMenu(name: String): List<String> = listOf(MENU_OPEN, MENU_EDIT, MENU_ADD, MENU_COPY_PATH).filter { it != MENU_EDIT || !opensInOwnTab(name) }
-
 /** What the Files window lists. */
 enum class FilesShow(val label: String) { ALL("All"), CHANGED("Changed"), THREAD("This thread") }
 

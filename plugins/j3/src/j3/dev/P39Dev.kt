@@ -29,7 +29,7 @@ private fun picture(component: Component, name: String) {
 }
 
 /** Runs [draw] in J3 Light and in J3 Dark, and puts the theme back. */
-private suspend fun inBothThemes(draw: suspend (String) -> Unit) {
+internal suspend fun inBothThemes(draw: suspend (String) -> Unit) {
   val laf = com.intellij.ide.ui.LafManager.getInstance()
   val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
   try {

@@ -32,13 +32,6 @@ class FilesTabTest {
   }
 
   @Test
-  fun `the menu of a picture and of a PDF has no Edit File, and each other file has it`() {
-    assertEquals(listOf("Open", "Edit File", "Add File to Message", "Copy Path"), fileMenu("a.kt"))
-    assertEquals(listOf("Open", "Edit File", "Add File to Message", "Copy Path"), fileMenu("archive.zip"))
-    for (name in listOf("shot.png", "doc.pdf", "icon.svg")) assertEquals(listOf("Open", "Add File to Message", "Copy Path"), fileMenu(name), name)
-  }
-
-  @Test
   fun `a changed file carries the status of its change, and a deleted one none`() {
     val changes = listOf(change("src/share/ShareLink.kt", ChangeKind.MODIFIED), change("db/0042.sql", ChangeKind.ADDED), change("old.txt", ChangeKind.DELETED))
     val tree = fileTree(listOf("src/share/ShareLink.kt", "db/0042.sql", "old.txt", "plain.txt"), changes)
