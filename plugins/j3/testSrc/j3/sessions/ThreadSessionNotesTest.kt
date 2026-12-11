@@ -1,5 +1,6 @@
 package j3.sessions
 
+import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
 import j3.agents.agentTest
 import j3.threads.NOTES_AFTER_RESUME
@@ -132,6 +133,26 @@ class ThreadSessionNotesTest {
       assertTrue(f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().none { "[j3]" in it.text })
       f.session.send("markdown")
       assertEquals("markdown", f.sent.last())
+    }
+  }
+
+  @Test
+  fun `an agent that was replaced between two turns has a new session, and is told again`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
+      fun program() = AgentDefinition(AgentDefinitions.replay.id, "Replay") { scope -> AgentDefinitions.replay.connect(scope) }
+      var now = program()
+      val sent = CopyOnWriteArrayList<String>()
+      val session = ThreadSession(id, store, now, background, keepsNotes = true, currentAgent = { now })
+      session.sentToAgent = { sent += it }
+      session.send("markdown")
+      session.send("markdown")
+      assertEquals("markdown", sent.last())
+      // The user changed the agent's command: the open connection is let go inside the next send.
+      now = program()
+      session.send("markdown")
+      assertEquals(notesAgain(store.notesFile(id).toString()) + "\n\n$stay\n\nmarkdown", sent.last())
     }
   }
 

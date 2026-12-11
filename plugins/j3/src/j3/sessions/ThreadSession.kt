@@ -1438,6 +1438,7 @@ class ThreadSession(
       }
       // A connection in another folder than the thread's is not used again: see [connect].
       val hadConnection = connection != null && connectionFolder == store.get(threadId)?.workDir
+      val connectionBefore = connection
       val connection = connect(reducer) ?: return false
       turnConnection = connection
       if (stopRequested) {
@@ -1463,8 +1464,8 @@ class ThreadSession(
       val told = if (from != null) j3.talk.wrapForAgent(from, text) else withQuotes(quotes, withSelections(selections, text))
       // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
       // the first message; again with the first message after its context was summarised or its session began
-      // anew. The path only: j3 never sends what is in them, and never writes in them again.
-      val notes = notesNote(text, anew = !hadConnection && !first)
+      // anew, also when [connect] let an open agent go for a changed program. The path only: j3 never sends what is in them, and never writes in them again.
+      val notes = notesNote(text, anew = (!hadConnection || connection !== connectionBefore) && !first)
       // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
       // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
       val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
