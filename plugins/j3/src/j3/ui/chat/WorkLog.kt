@@ -103,8 +103,12 @@ fun foldedResult(text: String): Folded {
   return Folded(if (text[end] == '\n') text.substring(0, end) else text.substring(0, end) + "…", more = true)
 }
 
-/** Whether a group of subagents is open: what the user did with it, else as it is at first; always while it must be. */
-fun agentsOpen(toggled: Map<String, Boolean>, row: WorkRow.Agents): Boolean = row.forcedOpen || (toggled[row.key] ?: row.openAtFirst)
+/**
+ * Whether a group of subagents is open: what the user did with it, else as it is at first. It is always open while it
+ * must be. A group that the user did not touch is also open when one of its subagents is: a new subagent hides no open row.
+ */
+fun agentsOpen(toggled: Map<String, Boolean>, row: WorkRow.Agents): Boolean =
+  row.forcedOpen || (toggled[row.key] ?: (row.openAtFirst || row.agents.any { toggled[it.line.key] == true }))
 
 /** The subagents of a group that are drawn: all of them when it is [open]; closed, still those a fold never hides. */
 fun agentsShown(row: WorkRow.Agents, open: Boolean): List<WorkRow.Agent> = if (open) row.agents else row.agents.filter { staysOut(it) }

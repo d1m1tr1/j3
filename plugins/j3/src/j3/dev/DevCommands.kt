@@ -4613,7 +4613,8 @@ internal class DevCommands : ProjectActivity {
   /**
    * `worklog-shots`: the pictures of board `WorkLog` in J3 Light and J3 Dark, as
    * `dev-frame-worklog-<scene>-<light|dark>.png`. The first thread plays `worklog-clear`: `running` (no row opened),
-   * `commands` (the first group opened), `check` (the first check opened), `hover` (the first group and the first note
+   * `commands` (the first group opened), `step` (the first command of it opened, and the file that was written),
+   * `check` (the first check opened), `hover` (the first group and the first note
    * drawn as under the pointer) and `narrow` (a tab of 400). The second thread plays `worklog`: `approval` (its last
    * command waits) and `done` (after the answer). The theme and the width are put back. The line says the pictures,
    * the width of the narrow tab and the rows of both threads.
@@ -4629,7 +4630,8 @@ internal class DevCommands : ProjectActivity {
     val rows = j3.ui.chat.workLog(
       j3.threads.visibleItems(store.transcript(clear.id)).filter { it !is TranscriptItem.UserMessage }, store.get(clear.id)?.workDir, "", 0, running = true,
     ).second
-    val group = rows.filterIsInstance<j3.ui.chat.WorkRow.Group>().first().key
+    val (group, steps) = rows.filterIsInstance<j3.ui.chat.WorkRow.Group>().first().let { it.key to it.steps }
+    val wrote = rows.filterIsInstance<j3.ui.chat.WorkRow.Step>().first { it.line.kind == j3.ui.chat.StepKind.EDIT }.line.key
     val note = rows.filterIsInstance<j3.ui.chat.WorkRow.Say>().first().item.key
     val check = rows.flatMap { row -> if (row is j3.ui.chat.WorkRow.Agents) row.agents else listOfNotNull(row as? j3.ui.chat.WorkRow.Agent) }.minBy { it.line.key }.line.key
     val approval = workLogPlayed(project)
@@ -4663,6 +4665,7 @@ internal class DevCommands : ProjectActivity {
         showThread(project, clear.id)
         scene("running", name)
         scene("commands", name, open = setOf(group))
+        scene("step", name, open = setOf(group, steps.first().key, wrote))
         scene("check", name, open = setOf(check))
         scene("hover", name, shown = setOf(group, note))
         withContext(Dispatchers.EDT) {

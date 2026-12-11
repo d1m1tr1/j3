@@ -58,12 +58,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 
 /**
  * Whether a group, a subagent or a step is open. [toggled] is what the user opened and closed by hand. A row that
  * holds something running or waiting for the user is open whatever was clicked.
  */
 fun rowOpen(toggled: Map<String, Boolean>, key: String, forcedOpen: Boolean = false): Boolean = forcedOpen || toggled[key] == true
+
+/**
+ * Whether a group of steps is open. It is [rowOpen], and for a group that the user did not touch also when one of its
+ * steps is open: an open step stays in sight when the next one makes a group of them.
+ */
+fun groupOpen(toggled: Map<String, Boolean>, row: WorkRow.Group): Boolean =
+  rowOpen(toggled, row.key, row.forcedOpen) || (row.key !in toggled && row.steps.any { toggled[it.key] == true })
+
+/** [path] with at most [chars] characters: its middle gives way to `…`, between whole characters. At least the `…` stays. */
+fun cutPath(path: String, chars: Int): String {
+  if (path.length <= chars) return path
+  val room = (chars - 1).coerceAtLeast(0)
+  val head = path.take((room + 1) / 2).trimEnd { it.isHighSurrogate() }
+  return head + "…" + path.takeLast(room / 2).trimStart { it.isLowSurrogate() }
+}
 
 /**
  * Whether the note of a step goes on a line of its own under the step. A short one (`needs you`, `rejected by you`)
@@ -299,7 +315,7 @@ internal fun WorkLogView(
       val line: @Composable () -> Unit = {
         Text("$head ${if (open) "⌄" else "›"}", color = dim, fontSize = 14.sp)
       }
-      Box(Modifier.weight(1f)) { if (tip == null) line() else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { line() } }
+      Box(Modifier.weight(1f)) { if (tip == null) line() else Tooltip(tooltip = { Text(tip) }) { line() } }
       if (endTime != null) Text(endTime, color = dim, fontSize = 12.sp, maxLines = 1)
     }
     val rows = if (open) log.second else outsideFold(log.second)
@@ -332,11 +348,12 @@ private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
     is WorkRow.Plan -> Box(Modifier.padding(start = WORDS_EDGE.dp, top = 4.dp, bottom = 4.dp)) { context.item(row.item) }
     is WorkRow.Step -> StepView(row.line, context)
     is WorkRow.Group -> {
-      val open = rowOpen(toggled, row.key, row.forcedOpen)
+      val open = groupOpen(toggled, row)
       WorkLine(groupWords(row), open, context) { toggled[row.key] = !open }
       if (open) Column(Modifier.padding(start = WORDS_EDGE.dp)) {
         val inset = context.inset()
-        for (line in row.steps) key(line.key) { StepView(line, inset) }
+        val lines = remember(row) { openedLines(row) }
+        for ((at, line) in lines.withIndex()) key(line.key) { GroupLine(line, row.steps[at], inset) }
       }
     }
     is WorkRow.Agents -> {
@@ -387,10 +404,10 @@ private fun Modifier.pastColumn(): Modifier = layout { measurable, constraints -
   layout(row.width - 2 * out, row.height) { row.place(-out, 0) }
 }
 
-/** A line of small text under a row, at the edge of its words. */
+/** A line of small text under a row, [start] from the edge of the row: where its words are. */
 @Composable
-private fun UnderRow(text: String, color: Color) {
-  Text(text, color = color, fontSize = QuietRowLook.SMALL.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = WORDS_EDGE.dp, bottom = 4.dp))
+private fun UnderRow(text: String, color: Color, start: Int = WORDS_EDGE) {
+  Text(text, color = color, fontSize = QuietRowLook.SMALL.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = start.dp, bottom = 4.dp))
 }
 
 /** The link that opens the diff of a step. */
@@ -495,11 +512,40 @@ private fun AgentAnswer(result: String, key: String, toggled: MutableMap<String,
   }
 }
 
+/**
+ * One step of an opened group: what it is for and then the command, or the file, or what was searched. It has no icon, so
+ * it begins at the words of the group. A click opens the step under it. The note of a request stands here as on a row.
+ */
+@Composable
+private fun GroupLine(line: OpenedLine, step: StepLine, context: LogContext) {
+  val open = rowOpen(context.toggled, line.key)
+  val quiet = shadeColor(J3Palette.quiet)
+  val dim = shadeColor(J3Palette.dim)
+  val mono = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = QuietRowLook.SMALL.sp)
+  val words = stepWords(step, context.narrow)
+  val diff = diffOf(step, context)
+  QuietRow(
+    icon = null, modifier = Modifier.pastColumn(),
+    name = if (line.said.isNotEmpty()) AnnotatedString(line.said) else if (line.mono.isNotEmpty()) AnnotatedString(line.mono, mono) else AnnotatedString(line.rest),
+    tail = if (line.said.isNotEmpty()) AnnotatedString(line.mono, mono.copy(color = dim)) else if (line.mono.isNotEmpty()) AnnotatedString(line.rest, SpanStyle(color = dim)) else AnnotatedString(""),
+    fact = words.fact, factTone = words.tone, strong = line.said.isNotEmpty(), tip = line.tip,
+    actions = diff?.let { { DiffLink { context.onOpenDiff(it) } } },
+    trailing = { LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, quiet, size = MARK.toFloat()) }, expanded = open,
+    onClick = { context.toggled[line.key] = !open },
+  )
+  words.under?.let { UnderRow(it, quiet, start = 0) }
+  if (open) StepBody(step, context, start = 0)
+}
+
+/** The diff that the step of [line] carries; null when it has none to open. */
+private fun diffOf(line: StepLine, context: LogContext): FileDiff? =
+  if (line.canOpenDiff) (context.block.steps.firstOrNull { it.key == line.key } as? TranscriptItem.ToolCall)?.diff else null
+
 /** A step's line, and under it, when it is open, the whole of it. */
 @Composable
 private fun StepView(line: StepLine, context: LogContext) {
   val open = rowOpen(context.toggled, line.key)
-  val diff = if (line.canOpenDiff) (context.block.steps.firstOrNull { it.key == line.key } as? TranscriptItem.ToolCall)?.diff else null
+  val diff = diffOf(line, context)
   // The file of a skill is looked for off the UI thread; the row is a link only when it was found.
   val skill = if (line.kind == StepKind.SKILL && context.onOpenFile != null) remember(context.block.steps, line.key) { skillOfStep(context.block.steps, line.key) } else null
   // The file is kept with the skill and the folder it was looked up for: after a change of either, the row is no
@@ -523,17 +569,29 @@ private fun StepView(line: StepLine, context: LogContext) {
     val stands = remember(context.block.steps, line.key, context.block.running) { evidenceEnd(context.block.steps, line.key, context.block.running) }
     if (stands != null) EvidenceCardView(stands.first, command, stands.second, Modifier.padding(start = WORDS_EDGE.dp, top = 2.dp, bottom = 4.dp)) { context.toggled[line.key] = true }
   }
-  if (!open) return
+  if (open) StepBody(line, context, start = WORDS_EDGE)
+}
+
+/**
+ * The whole of an open step, [start] in from the edge of its row: its files with their lines and the diff, and then the box
+ * with what it is for, the command, its output, how it ended and what can be copied.
+ */
+@Composable
+private fun StepBody(line: StepLine, context: LogContext, start: Int) {
   val opened = remember(context.block.steps, line.key, context.workDir) {
     openedStep(context.block.steps, line.key, context.workDir, System.getProperty("user.home").orEmpty(), context.counts)
   } ?: return
-  val colors = JewelTheme.globalColors
-  val dim = colors.text.info
+  val dim = JewelTheme.globalColors.text.info
+  if (opened.files.isNotEmpty()) Column(Modifier.padding(start = start.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    for (file in opened.files) FileLine(file, context, context.width - start, if (file.diff) diffOf(line, context) else null)
+    if (opened.moreFiles > 0) Text("and ${opened.moreFiles} more", color = dim, fontSize = QuietRowLook.SMALL.sp)
+  }
   Column(
-    Modifier.padding(start = WORDS_EDGE.dp, bottom = 4.dp).fillMaxWidth().background(shadeColor(J3Palette.window), RoundedCornerShape(6.dp))
+    Modifier.padding(start = start.dp, bottom = 4.dp).fillMaxWidth().background(shadeColor(J3Palette.window), RoundedCornerShape(6.dp))
       .border(1.dp, themeColor(ThemeKeys.HOVER, J3Palette.hover), RoundedCornerShape(6.dp)).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
+    opened.description?.let { Text(it, fontSize = QuietRowLook.NAME.sp) }
     // A thought is the agent's own text: drawn as markdown. A command is a command.
     if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else Text(opened.detail.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
     opened.note?.let { Text(it, color = dim, fontSize = 12.sp) }
@@ -552,3 +610,26 @@ private fun StepView(line: StepLine, context: LogContext) {
     }
   }
 }
+
+/** A file of an open step in [width] dp: its path, whole in the tooltip, the lines that were added and removed, and `Diff`. */
+@Composable
+private fun FileLine(file: OpenedFile, context: LogContext, width: Int, diff: FileDiff?) {
+  val style = JewelTheme.defaultTextStyle.copy(fontFamily = FontFamily.Monospace, fontSize = QuietRowLook.SMALL.sp)
+  val density = LocalDensity.current
+  // Each letter of a monospace font is as wide as the next one, so the room is a count of letters.
+  val shown = remember(file, width, style, density) {
+    val letter = context.measurer.measure("0".repeat(10), style, maxLines = 1, softWrap = false).size.width / 10f
+    cutPath(file.path, ((with(density) { (if (file.diff) width - FILE_FACTS else width).dp.toPx() }) / letter).toInt())
+  }
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Tooltip(tooltip = { Text(file.path) }, modifier = Modifier.weight(1f, fill = false)) {
+      Text(shown, style = style, color = shadeColor(J3Palette.dim), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+    file.added?.let { Text("+$it", color = shadeColor(J3Palette.green), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false) }
+    file.removed?.let { Text("−$it", color = shadeColor(J3Palette.red), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false) }
+    if (diff != null) DiffLink { context.onOpenDiff(diff) }
+  }
+}
+
+/** The room beside the path of a file for its lines and `Diff`, in dp. */
+private const val FILE_FACTS = 110

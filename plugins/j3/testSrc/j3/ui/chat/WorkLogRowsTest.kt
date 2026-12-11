@@ -148,4 +148,43 @@ class WorkLogRowsTest {
     assertTrue(noteOnOwnLine("allowed automatically · Auto-accept edits"))
     assertTrue(noteOnOwnLine("Yes, and do not ask again"))
   }
+
+  @Test
+  fun `a group is open when the user opened it, or opened one of its steps and did not touch the group`() {
+    val group = workLog(listOf(run("1", "ls"), run("2", "git log")), "/w", "/h", 0, running = false).second.single() as WorkRow.Group
+    assertFalse(groupOpen(emptyMap(), group))
+    assertTrue(groupOpen(mapOf(group.key to true), group))
+    assertTrue(groupOpen(mapOf("t1-tool-2" to true), group))
+    assertFalse(groupOpen(mapOf("t1-tool-2" to false), group))
+    assertFalse(groupOpen(mapOf("t1-tool-2" to true, group.key to false), group))
+    assertTrue(groupOpen(mapOf(group.key to false), group.copy(forcedOpen = true)))
+  }
+
+  @Test
+  fun `a command that is open stays open when the next one makes a group of them`() {
+    val toggled = mapOf("t1-tool-1" to true)
+    assertEquals("t1-tool-1", (workLog(listOf(run("1", "ls")), "/w", "/h", 0, running = true).second.single() as WorkRow.Step).line.key)
+    val group = workLog(listOf(run("1", "ls"), run("2", "git log")), "/w", "/h", 0, running = true).second.single() as WorkRow.Group
+    assertTrue(groupOpen(toggled, group))
+    assertTrue(rowOpen(toggled, group.steps[0].key))
+    assertFalse(rowOpen(toggled, group.steps[1].key))
+  }
+
+  @Test
+  fun `a subagent that is open stays open when there are too many of them for an open group`() {
+    val agents = (1..6).map { TranscriptItem.ToolCall("t1-tool-a$it", "Task $it", "other", ToolStatus.DONE, toolName = "Agent") }
+    val group = workLog(agents, "/w", "/h", 0, running = true).second.single() as WorkRow.Agents
+    assertFalse(agentsOpen(emptyMap(), group))
+    assertTrue(agentsOpen(mapOf("t1-tool-a2" to true), group))
+    assertFalse(agentsOpen(mapOf("t1-tool-a2" to true, group.key to false), group))
+  }
+
+  @Test
+  fun `a path that is too long is cut in its middle, between whole characters`() {
+    assertEquals("src/a.kt", cutPath("src/a.kt", 8))
+    assertEquals("src/…a.kt", cutPath("src/b/c/a.kt", 9))
+    assertEquals("…", cutPath("src/a.kt", 1))
+    assertEquals("…", cutPath("src/a.kt", 0))
+    assertEquals("a…b", cutPath("a\uD83D\uDE00\uD83D\uDE00b", 5))
+  }
 }
