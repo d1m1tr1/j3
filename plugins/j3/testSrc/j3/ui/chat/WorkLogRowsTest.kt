@@ -131,6 +131,27 @@ class WorkLogRowsTest {
   }
 
   @Test
+  fun `Codex on e159871bd49e - a file step whose row does not say what it did keeps its title`() {
+    val ask = TranscriptItem.Permission("perm-9", "t1-tool-9", "Delete?", allow, null, false)
+    fun box(status: ToolStatus, title: String = "Delete docs/a.md", permission: TranscriptItem.Permission? = null, running: Boolean = false): StepBox? {
+      val items = listOfNotNull(TranscriptItem.ToolCall("t1-tool-9", title, "delete", status, paths = listOf("docs/a.md")), permission)
+      val line = (workLog(items, "/w", "/h", 0, running).second.first { it is WorkRow.Step } as WorkRow.Step).line
+      return stepBox(openedStep(items, "t1-tool-9", "/w", "/h")!!, named = namesAct(line))
+    }
+    val whole = StepBox("Delete docs/a.md", "Copy")
+    // The rows say `Failed`, `Rejected`, `Interrupted` and `Waiting`.
+    assertEquals(whole, box(ToolStatus.FAILED))
+    assertEquals(whole, box(ToolStatus.FAILED, permission = ask.copy(chosenId = "reject", resolved = true)))
+    assertEquals(whole, box(ToolStatus.RUNNING))
+    assertEquals(whole, box(ToolStatus.PENDING, permission = ask, running = true))
+    // The rows say `Deleted` and `Deleting`.
+    assertNull(box(ToolStatus.DONE))
+    assertNull(box(ToolStatus.RUNNING, running = true))
+    // This title does not say it either.
+    assertNull(box(ToolStatus.FAILED, title = "docs/a.md"))
+  }
+
+  @Test
   fun `only a command has a command to copy`() {
     assertEquals(StepBox("ls", "Copy command"), box(run("1", "ls")))
     assertEquals(StepBox("grep -rn a", "Copy"), box(run("1", "grep -rn a").copy(kind = "search")))

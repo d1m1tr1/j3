@@ -116,6 +116,9 @@ fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
   )
 }
 
+/** Whether the words of [line] say what was done, as `Deleted` does. `Failed`, `Rejected`, `Interrupted` and `Waiting` do not. */
+fun namesAct(line: StepLine): Boolean = line.verb !in setOf("Failed", "Rejected", "Interrupted", "Waiting")
+
 /** `and 2 more, 1 outside` for the files that [line] names after its first one. Empty when there is none. */
 private fun othersSaid(line: StepLine): String =
   if (line.others == 0) "" else "and ${line.others} more" + if (line.outside > 0) ", ${line.outside} outside" else ""

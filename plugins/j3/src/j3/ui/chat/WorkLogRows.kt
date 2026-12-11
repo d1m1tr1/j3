@@ -137,6 +137,8 @@ data class OpenedStep(
   val files: List<OpenedFile> = emptyList(), val moreFiles: Int = 0,
   /** Whether the title says something that the lines of the files do not. */
   val titled: Boolean = true,
+  /** Whether the title begins with what the step does to its files, as `Delete` does. */
+  val acts: Boolean = false,
   /** Whether the end of the step has the words of a choice of the user. Its row has only [ALLOWED_ALWAYS]. */
   val choice: Boolean = false,
 )
@@ -155,10 +157,11 @@ data class StepBox(val title: String?, val copy: String?, val description: Strin
 
 /**
  * The box of [opened]. It is null when the box has nothing to say: the lines of the files and the row say it all. With
- * [said] the line over the box has said what the command is for, and the box begins with the command.
+ * [said] the line over the box has said what the command is for, and the box begins with the command. With [named] false
+ * the row does not say what was done ([namesAct]), so a title that says it stays.
  */
-fun stepBox(opened: OpenedStep, said: Boolean = false): StepBox? {
-  val title = opened.detail.command.takeIf { opened.titled }
+fun stepBox(opened: OpenedStep, said: Boolean = false, named: Boolean = true): StepBox? {
+  val title = opened.detail.command.takeIf { opened.titled || (opened.acts && !named) }
   if (title == null && opened.detail.output == null && opened.note == null && !opened.choice) return null
   return StepBox(title, opened.copyLabel.takeIf { title != null }, opened.description.takeIf { !said })
 }
@@ -191,13 +194,16 @@ private fun openedFiles(tool: TranscriptItem.ToolCall, workDir: String?, home: S
   return files to paths.size - listed.size + (tool.paths.size - OPENED_PATHS).coerceAtLeast(0)
 }
 
+/** [title] of a file step without the word for what is done to the file. A title with no such word is itself. */
+private fun withoutAct(title: String): String = title.trim().trim('`').let { bare -> dropWord("$bare ", "Read", "Edit", "Write", "Delete", "Move").trim() }
+
 /**
  * Whether the lines of [files] say all of [title]: after its first word it has only their paths or names, as in
  * `Write docs/a.md`. A title with more, such as the lines that were read, is not said by them.
  */
 private fun saidByFiles(title: String, files: List<OpenedFile>, workDir: String?, home: String): Boolean {
   if (files.isEmpty() || title.length > OPENED_PATH) return false
-  val rest = dropWord(title.trim().trim('`') + " ", "Read", "Edit", "Write", "Delete", "Move").trim()
+  val rest = withoutAct(title)
   if (rest.isEmpty() || rest.equals("file", ignoreCase = true)) return true
   val paths = files.mapTo(HashSet()) { shownPath(it.whole, workDir, home) }
   val names = paths.mapTo(HashSet()) { fileName(it) }
@@ -217,7 +223,8 @@ fun openedStep(
     val (files, more) = if (kind == StepKind.READ || kind == StepKind.EDIT) openedFiles(item, workDir, home, counts) else emptyList<OpenedFile>() to 0
     OpenedStep(stepDetail(item, permission), if (kind == StepKind.COMMAND) "Copy command" else "Copy", item.title, item.output?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT },
                description = item.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) }, files = files, moreFiles = more,
-               titled = !saidByFiles(item.title, files, workDir, home), choice = permission?.let { permissionNote(it) } == ALLOWED_ALWAYS)
+               titled = !saidByFiles(item.title, files, workDir, home), acts = files.isNotEmpty() && item.title.length <= OPENED_PATH && withoutAct(item.title) != item.title.trim().trim('`'),
+               choice = permission?.let { permissionNote(it) } == ALLOWED_ALWAYS)
   }
   is TranscriptItem.Thought -> OpenedStep(StepDetail(plain(item.text, 8_000, oneLine = false), null, 0, ""), "Copy", item.text, null)
   else -> null
@@ -578,9 +585,10 @@ private fun tailOf(words: RowWords, mono: String, rest: String, colors: TailColo
 
 /**
  * The answer of an [opened] subagent, whose call is [key]: small Markdown at the edge of the words of its row. The line
- * under it is always [QuietRowLook.HEIGHT] high. It has the link [onAll] to all of the answer, or back to its first
- * lines, when there is [OpenedAgent.more]. After it stand the actions of an answer ([agentRowOffer]), clear until the
- * pointer is over the answer or the keyboard is in it.
+ * under it is always [QuietRowLook.HEIGHT] high. When there is [OpenedAgent.more], it begins with a link. The link does
+ * [onAll]: it shows all of the answer, or only its first lines. The actions of an answer ([agentRowOffer]) are after the
+ * link. They are always composed, so the Tab key reaches them. They can be seen while the pointer or the keyboard is on
+ * the answer.
  */
 @Composable
 private fun AgentAnswer(opened: OpenedAgent, all: Boolean, key: String, onAll: () -> Unit) {
@@ -687,7 +695,7 @@ private fun StepBody(line: StepLine, context: LogContext, start: Int, said: Bool
     for (file in opened.files) FileLine(file, context, context.width - start, if (file.diff) diffOf(line, context) else null)
     if (opened.moreFiles > 0) Text("and ${opened.moreFiles} more", color = dim, fontSize = QuietRowLook.SMALL.sp)
   }
-  val box = stepBox(opened, said) ?: return
+  val box = stepBox(opened, said, namesAct(line)) ?: return
   Column(
     Modifier.padding(start = start.dp, bottom = 4.dp).fillMaxWidth().background(shadeColor(J3Palette.window), RoundedCornerShape(6.dp))
       .border(1.dp, themeColor(ThemeKeys.HOVER, J3Palette.hover), RoundedCornerShape(6.dp)).padding(10.dp),
