@@ -126,7 +126,7 @@ fun groupWords(row: WorkRow.Group): RowWords = RowWords(iconOf(row.kind), row.ti
 /**
  * One step of an opened group. [said] is what a command is for, empty when the agent says nothing. [mono] is the
  * command, the path from the top of the folder, or what was searched. [rest] is the count of more files, or the line
- * of a thought. [key] is the key of the step.
+ * of a thought. [key] is the key of the step. [tip] is the tooltip: the path, or all of what a command is for.
  */
 data class OpenedLine(val key: String, val said: String, val mono: String, val rest: String, val time: String, val tip: String?)
 
@@ -134,7 +134,7 @@ data class OpenedLine(val key: String, val said: String, val mono: String, val r
 fun openedLines(row: WorkRow.Group): List<OpenedLine> = row.steps.map { line ->
   // A file has its whole path here: the row of one step has the name only.
   val words = stepWords(line)
-  OpenedLine(line.key, line.description.orEmpty(), line.path ?: words.mono, words.rest, line.time, line.path)
+  OpenedLine(line.key, line.description.orEmpty(), line.path ?: words.mono, words.rest, line.time, line.path ?: line.description)
 }
 
 /**

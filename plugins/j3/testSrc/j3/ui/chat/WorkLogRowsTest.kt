@@ -139,6 +139,15 @@ class WorkLogRowsTest {
   }
 
   @Test
+  fun `the box of a command in an opened group does not say again what the line above it says`() {
+    val opened = openedStep(listOf(run("1", "ls").copy(description = "Look here")), "t1-tool-1")!!
+    assertEquals(StepBox("ls", "Copy command"), stepBox(opened, said = true))
+    // The closed row of one command says only the command: its box says what it is for.
+    assertEquals(StepBox("ls", "Copy command", description = "Look here"), stepBox(opened, said = false))
+    assertNull(stepBox(openedStep(listOf(run("1", "ls")), "t1-tool-1")!!)!!.description)
+  }
+
+  @Test
   fun `an opened command says what it is for, and lists no file`() {
     val command = run("1", "ls").copy(description = "Look\u00AD here", paths = listOf("/w/a"))
     val opened = openedStep(listOf(command), "t1-tool-1", "/w")!!

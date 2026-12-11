@@ -149,15 +149,18 @@ data class OpenedFile(val path: String, val added: Int?, val removed: Int?, val 
 
 /**
  * The box of an opened step. [title] is the command, the thought or the name of the step. It is null when the lines of the
- * files say it. [copy] is the name of the button that copies it, and null with no title.
+ * files say it. [copy] is the name of the button that copies it, and null with no title. [description] is what a command is for.
  */
-data class StepBox(val title: String?, val copy: String?)
+data class StepBox(val title: String?, val copy: String?, val description: String? = null)
 
-/** The box of [opened]. It is null when the box has nothing to say: the lines of the files and the row say it all. */
-fun stepBox(opened: OpenedStep): StepBox? {
+/**
+ * The box of [opened]. It is null when the box has nothing to say: the lines of the files and the row say it all. With
+ * [said] the line over the box has said what the command is for, and the box begins with the command.
+ */
+fun stepBox(opened: OpenedStep, said: Boolean = false): StepBox? {
   val title = opened.detail.command.takeIf { opened.titled }
   if (title == null && opened.detail.output == null && opened.note == null && !opened.choice) return null
-  return StepBox(title, opened.copyLabel.takeIf { title != null })
+  return StepBox(title, opened.copyLabel.takeIf { title != null }, opened.description.takeIf { !said })
 }
 
 /** The most files that an opened step lists. */
@@ -631,7 +634,7 @@ private fun GroupLine(line: OpenedLine, step: StepLine, context: LogContext) {
     onClick = { context.toggled[line.key] = !open },
   )
   words.under?.let { UnderRow(it, quiet, start = 0) }
-  if (open) StepBody(step, context, start = 0)
+  if (open) StepBody(step, context, start = 0, said = line.said.isNotEmpty())
 }
 
 /** The diff that the step of [line] carries; null when it has none to open. */
@@ -672,10 +675,10 @@ private fun StepView(line: StepLine, context: LogContext) {
 /**
  * The whole of an open step, [start] in from the edge of its row: its files with their lines and the diff, and then the box
  * with what it is for, the command, its output, how it ended and what can be copied. A step whose files and row say it all
- * has no box ([stepBox]).
+ * has no box. With [said] the line of the step has said what it is for ([stepBox]).
  */
 @Composable
-private fun StepBody(line: StepLine, context: LogContext, start: Int) {
+private fun StepBody(line: StepLine, context: LogContext, start: Int, said: Boolean = false) {
   val opened = remember(context.block.steps, line.key, context.workDir) {
     openedStep(context.block.steps, line.key, context.workDir, System.getProperty("user.home").orEmpty(), context.counts)
   } ?: return
@@ -684,13 +687,13 @@ private fun StepBody(line: StepLine, context: LogContext, start: Int) {
     for (file in opened.files) FileLine(file, context, context.width - start, if (file.diff) diffOf(line, context) else null)
     if (opened.moreFiles > 0) Text("and ${opened.moreFiles} more", color = dim, fontSize = QuietRowLook.SMALL.sp)
   }
-  val box = stepBox(opened) ?: return
+  val box = stepBox(opened, said) ?: return
   Column(
     Modifier.padding(start = start.dp, bottom = 4.dp).fillMaxWidth().background(shadeColor(J3Palette.window), RoundedCornerShape(6.dp))
       .border(1.dp, themeColor(ThemeKeys.HOVER, J3Palette.hover), RoundedCornerShape(6.dp)).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    opened.description?.let { Text(it, fontSize = QuietRowLook.NAME.sp) }
+    box.description?.let { Text(it, fontSize = QuietRowLook.NAME.sp) }
     // A thought is the agent's own text: drawn as markdown. A command is a command.
     if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else box.title?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
     opened.note?.let { Text(it, color = dim, fontSize = 12.sp) }

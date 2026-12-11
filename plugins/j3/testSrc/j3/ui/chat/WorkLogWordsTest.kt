@@ -168,6 +168,7 @@ class WorkLogWordsTest {
 
   @Test
   fun `an opened group of commands says what each one is for, the command and its time`() {
+    // A description that has no room in its line is whole in the tooltip.
     val lines = opened(
       tool("1", "git clone --depth 1 https://example.com/acme/adapter.git", ms = 9_000, description = "Fetch the adapter's source"),
       tool("2", "ls ~/XcodeProjects | rg -i adapter", ms = 200, description = "Look for a local copy"),
@@ -176,9 +177,9 @@ class WorkLogWordsTest {
     )
     assertEquals(
       listOf(
-        OpenedLine("t1-tool-1", "Fetch the adapter's source", "git clone --depth 1 https://example.com/acme/adapter.git", "", "9.0s", null),
-        OpenedLine("t1-tool-2", "Look for a local copy", "ls ~/XcodeProjects | rg -i adapter", "", "0.2s", null),
-        OpenedLine("t1-tool-3", "Make a scratch folder", "mkdir -p /tmp/j3-spike/work", "", "0.1s", null),
+        OpenedLine("t1-tool-1", "Fetch the adapter's source", "git clone --depth 1 https://example.com/acme/adapter.git", "", "9.0s", "Fetch the adapter's source"),
+        OpenedLine("t1-tool-2", "Look for a local copy", "ls ~/XcodeProjects | rg -i adapter", "", "0.2s", "Look for a local copy"),
+        OpenedLine("t1-tool-3", "Make a scratch folder", "mkdir -p /tmp/j3-spike/work", "", "0.1s", "Make a scratch folder"),
         // One with no description shows the command only.
         OpenedLine("t1-tool-4", "", "cd ..", "", "0.3s", null),
       ),
