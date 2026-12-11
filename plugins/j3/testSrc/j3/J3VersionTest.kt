@@ -11,14 +11,14 @@ class J3VersionTest {
 
   @Test
   fun `the version is the text of the file`() {
-    assertEquals("0.1.2", shown { "0.1.2\n" })
+    assertEquals("0.1.3", shown { "0.1.3\n" })
     assertEquals("10.20", shown { "10.20" })
     assertEquals(emptyList<String>(), said)
   }
 
   @Test
   fun `a file that holds no version gives the platform's version and one line in the log`() {
-    for (read in listOf<() -> String?>({ null }, { throw java.io.IOException("gone") }, { "" }, { "v0.1.2" }, { "0.1.2\n0.1.3" }, { "soon" })) {
+    for (read in listOf<() -> String?>({ null }, { throw java.io.IOException("gone") }, { "" }, { "v0.1.3" }, { "0.1.3\n0.1.4" }, { "soon" })) {
       said.clear()
       assertEquals("263.7307", shown(read))
       assertEquals(listOf("j3: j3/version.txt holds no version, so the version of the platform is shown"), said.toList())

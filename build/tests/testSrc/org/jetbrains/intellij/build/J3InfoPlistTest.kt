@@ -65,23 +65,23 @@ class J3InfoPlistTest {
 
   @Test
   fun `the bundle says the version of j3 in Finder, and keeps the number of the build`() {
-    val plist = j3InfoPlist(platform, "0.1.2")
-    assertEquals("0.1.2", value(plist, "CFBundleShortVersionString"))
+    val plist = j3InfoPlist(platform, "0.1.3")
+    assertEquals("0.1.3", value(plist, "CFBundleShortVersionString"))
     assertEquals("IC-263.7307.12", value(plist, "CFBundleVersion"))
-    assertEquals("j3 0.1.2. Built on the IntelliJ Platform, Copyright JetBrains s.r.o. and contributors; see LICENSE.txt and NOTICE.txt.", value(plist, "CFBundleGetInfoString"))
+    assertEquals("j3 0.1.3. Built on the IntelliJ Platform, Copyright JetBrains s.r.o. and contributors; see LICENSE.txt and NOTICE.txt.", value(plist, "CFBundleGetInfoString"))
     assertFalse("All documents" in plist)
   }
 
   @Test
   fun `a template without what is rewritten fails the build`() {
     for (gone in listOf("CFBundleShortVersionString", "CFBundleGetInfoString", "All documents")) {
-      assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace(gone, "Other"), "0.1.2") }, gone)
+      assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace(gone, "Other"), "0.1.3") }, gone)
     }
   }
 
   @Test
   fun `the questions about folders, volumes, Music and Photos say who asks and that the user can refuse`() {
-    val plist = j3InfoPlist(platform, "0.1.2")
+    val plist = j3InfoPlist(platform, "0.1.3")
     for (key in lookKeys + "NSAppleMusicUsageDescription" + "NSPhotoLibraryUsageDescription") {
       assertEquals(look, value(plist, key), key)
       assertEquals(1, Regex("<key>$key</key>").findAll(plist).count(), key)
@@ -93,7 +93,7 @@ class J3InfoPlistTest {
 
   @Test
   fun `the other questions keep their meaning, with j3 as the one that asks`() {
-    val plist = j3InfoPlist(platform, "0.1.2")
+    val plist = j3InfoPlist(platform, "0.1.3")
     assertEquals("j3 requests access to the device's camera.", value(plist, "NSCameraUsageDescription"))
     assertEquals("j3 requests access to the device's microphone.", value(plist, "NSMicrophoneUsageDescription"))
     assertEquals("j3 requests the ability to send Apple events.", value(plist, "NSAppleEventsUsageDescription"))
@@ -104,7 +104,7 @@ class J3InfoPlistTest {
   @Test
   fun `a question for Music that the platform has by now is written over and is there once`() {
     val with = platform.replace("<key>CFBundleVersion</key>", "<key>NSAppleMusicUsageDescription</key>\n<string>The platform's.</string>\n<key>CFBundleVersion</key>")
-    val plist = j3InfoPlist(with, "0.1.2")
+    val plist = j3InfoPlist(with, "0.1.3")
     assertEquals(look, value(plist, "NSAppleMusicUsageDescription"))
     assertEquals(1, Regex("NSAppleMusicUsageDescription").findAll(plist).count())
   }
@@ -112,7 +112,7 @@ class J3InfoPlistTest {
   @Test
   fun `a template without a question fails the build`() {
     for (gone in lookKeys + otherKeys) {
-      val error = assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace(gone, "Other"), "0.1.2") }, gone)
+      val error = assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace(gone, "Other"), "0.1.3") }, gone)
       assertTrue(gone in error.message!!)
     }
   }
@@ -120,7 +120,7 @@ class J3InfoPlistTest {
   @Test
   fun `a question in other words that does not name j3 first fails the build`() {
     for (other in listOf("A program in j3 requests access to the device's camera.", "An application in J3 requests access to the device's camera.")) {
-      val error = assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace("An application in j3 requests access to the device's camera.", other), "0.1.2") }, other)
+      val error = assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace("An application in j3 requests access to the device's camera.", other), "0.1.3") }, other)
       assertTrue("NSCameraUsageDescription" in error.message!!)
     }
   }
@@ -140,9 +140,9 @@ class J3InfoPlistTest {
   fun `the version is read from the file of the app, and a file without one fails the build`(@TempDir home: Path) {
     val file = home.resolve("plugins/j3/resources/j3/version.txt")
     Files.createDirectories(file.parent)
-    Files.writeString(file, "0.1.2\n")
-    assertEquals("0.1.2", j3Version(home))
-    for (wrong in listOf("", "v0.1.2", "0.1.2 0.1.3")) {
+    Files.writeString(file, "0.1.3\n")
+    assertEquals("0.1.3", j3Version(home))
+    for (wrong in listOf("", "v0.1.3", "0.1.3 0.1.4")) {
       Files.writeString(file, wrong)
       assertTrue(assertThrows(IllegalStateException::class.java) { j3Version(home) }.message!!.contains("version.txt"))
     }
