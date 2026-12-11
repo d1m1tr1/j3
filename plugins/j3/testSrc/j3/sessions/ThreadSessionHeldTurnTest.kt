@@ -36,7 +36,7 @@ internal val OPEN_SUBAGENT: List<AgentEvent> = listOf(
  * An agent whose prompt `first` gives [opening] and stays open, as Claude's adapter holds a prompt while a subagent
  * runs. A test sends more events with [say] and ends the turn with [end]. Each other prompt is answered at once.
  */
-internal class HeldAgent(private val canSteer: Boolean, private val opening: List<AgentEvent>) : AgentConnection {
+internal class HeldAgent(private val canSteer: Boolean, @Volatile var opening: List<AgentEvent>) : AgentConnection {
   private val more = Channel<AgentEvent>(Channel.UNLIMITED)
   val prompts = CopyOnWriteArrayList<String>()
   val steered = CopyOnWriteArrayList<String>()
@@ -633,6 +633,26 @@ class ThreadSessionHeldTurnTest {
         assertEquals(listOf("second"), f.waiting())
         assertEquals(emptyList<String>(), f.agent.steered.toList())
       }
+    }
+  }
+
+  @Test
+  fun `Codex on part 39 - send now that looked at one turn does not stop the subagent of the next`() = withTempHome {
+    agentTest { background ->
+      val f = held(background, emptyList())
+      f.agent.opening = OPEN_SUBAGENT
+      f.waits("first")
+      val id = f.waits("second")
+      f.session.heldStep = { step ->
+        if (step == ThreadSession.HeldStep.LOOKED) {
+          f.session.heldStep = null
+          f.agent.end()
+          f.await("the next turn has a subagent") { f.store.transcript(f.id).any { it is TranscriptItem.ToolCall && it.toolName == "Agent" && it.status == ToolStatus.RUNNING } }
+        }
+      }
+      f.session.sendNow(id).join()
+      assertEquals(0, f.agent.cancels.get())
+      assertEquals(listOf("first" to false, "first" to false, "second" to true), f.users())
     }
   }
 }

@@ -565,10 +565,10 @@ class ThreadSession(
   /** How often a turn with a message that waits is looked at, in milliseconds. */
   @Volatile internal var heldPollMs = 500L
 
-  /** A seam for tests: runs after [heldSince] said yes ([HeldStep.JUDGED]), and after a message left the queue for the turn ([HeldStep.TAKEN]). */
+  /** A seam for tests: runs after `Send now` looked for subagents ([HeldStep.LOOKED]), after [heldSince] said yes ([HeldStep.JUDGED]), and after a message left the queue for the turn ([HeldStep.TAKEN]). */
   internal var heldStep: (suspend (HeldStep) -> Unit)? = null
 
-  internal enum class HeldStep { JUDGED, TAKEN }
+  internal enum class HeldStep { LOOKED, JUDGED, TAKEN }
 
   /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Guarded by [gate]. */
   private var stops = 0
@@ -990,16 +990,23 @@ class ThreadSession(
   fun sendNow(id: String): Job = scope.launch {
     while (true) {
       // Asked of the store before the gate: the store answers under a lock of its own.
+      val looked = synchronized(gate) { turnNumber }
       val held = subagentsRun()
+      heldStep?.invoke(HeldStep.LOOKED)
       var token: Long? = null
       var stopTurn: Long? = null
       var given: Given? = null
       var stays = false
+      var later = false
       val before = synchronized(gate) {
         if (retired) return@launch
         val index = pending.indexOfFirst { it.message.id == id }
         if (index < 0) return@launch
         givingNow()?.let { return@synchronized it }
+        if (workerActive && turnNumber != looked) {
+          later = true
+          return@synchronized null
+        }
         val next = pending.removeAt(index)
         when {
           !workerActive -> token = claim()
@@ -1021,6 +1028,8 @@ class ThreadSession(
         before.await()
         continue
       }
+      // Another turn runs now, and it can have subagents: it is looked at anew.
+      if (later) continue
       given?.let { return@launch giveToTurn(it) }
       if (stays) return@launch sayItWaits(id)
       folderWait?.complete(Unit)
