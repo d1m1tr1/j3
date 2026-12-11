@@ -17,7 +17,8 @@ private fun searchable(item: TranscriptItem): String? = when (item) {
   is TranscriptItem.UserMessage -> item.text
   is TranscriptItem.AgentMessage -> item.text
   is TranscriptItem.Thought -> item.text
-  is TranscriptItem.ToolCall -> item.title
+  // What a command is for is on the line of the opened command. The description of another call is not shown.
+  is TranscriptItem.ToolCall -> listOfNotNull(item.title, item.description?.takeIf { stepKind(item.kind) == StepKind.COMMAND }).joinToString("\n")
   is TranscriptItem.Notice -> item.text
   is TranscriptItem.Question -> item.message
   // The words of the card, not the answer it holds: that is the other thread's, and is found there.

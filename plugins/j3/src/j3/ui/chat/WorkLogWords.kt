@@ -90,3 +90,17 @@ private fun othersSaid(line: StepLine): String =
 
 /** What the row of a group of steps says: how many there are, and the sum of their times when each time is known. */
 fun groupWords(row: WorkRow.Group): RowWords = RowWords(iconOf(row.kind), row.title, fact = row.meta)
+
+/**
+ * One step of an opened group. [said] is what a command is for, empty when the agent says nothing. [mono] is the
+ * command, the path from the top of the folder, or what was searched. [rest] is the count of more files, or the line
+ * of a thought. [key] is the key of the step.
+ */
+data class OpenedLine(val key: String, val said: String, val mono: String, val rest: String, val time: String, val tip: String?)
+
+/** The lines that stand under the row of the group [row] when it is open, one for each step. */
+fun openedLines(row: WorkRow.Group): List<OpenedLine> = row.steps.map { line ->
+  // A file has its whole path here: the row of one step has the name only.
+  val words = stepWords(line)
+  OpenedLine(line.key, line.description.orEmpty(), line.path ?: words.mono, words.rest, line.time, line.path)
+}

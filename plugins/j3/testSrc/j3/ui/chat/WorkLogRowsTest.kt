@@ -67,6 +67,47 @@ class WorkLogRowsTest {
   }
 
   @Test
+  fun `an opened edit and an opened read list their files, and the diff stands on its own file`() {
+    val diff = j3.agents.FileDiff("/w/src/a.kt", "one\ntwo\nthree\n", "one\n2\nthree\nfour\n")
+    fun files(item: TranscriptItem.ToolCall, counts: (j3.agents.FileDiff) -> Pair<Int, Int>? = ::lineCounts) = openedStep(listOf(item), item.key, "/w", "/h", counts)!!
+    val edit = TranscriptItem.ToolCall("t1-tool-9", "Edit", "edit", ToolStatus.DONE, diff = diff)
+    val opened = files(edit)
+    assertEquals(listOf(OpenedFile("src/a.kt", 2, 1, true)), opened.files)
+    assertEquals(0, opened.moreFiles)
+    assertEquals(listOf("Copy command", "Edit", null, null, null), listOf(opened.copyLabel, opened.command, opened.output, opened.note, opened.description))
+    // The same file said from the folder and in full is one file. Another file has no counts.
+    assertEquals(listOf(OpenedFile("src/a.kt", 2, 1, true), OpenedFile("/etc/hosts", null, null, false)), files(edit.copy(paths = listOf("src/a.kt", "/etc/hosts"))).files)
+    // Counts that are not known, and no line of a kind.
+    assertEquals(OpenedFile("src/a.kt", null, null, true), files(edit) { null }.files.single())
+    assertEquals(OpenedFile("src/a.kt", 3, null, true), files(edit) { 3 to 0 }.files.single())
+    for (kind in listOf("read", "delete", "move")) {
+      val item = TranscriptItem.ToolCall("t1-tool-8", "x", kind, ToolStatus.DONE, paths = listOf("/h/notes.md", "/w/b\u00AD.kt"))
+      assertEquals(listOf("~/notes.md", "b⟨U+00AD⟩.kt"), files(item).files.map { it.path }, kind)
+    }
+  }
+
+  @Test
+  fun `an opened step lists at most fifty files and counts the rest, and the file of its diff is always one of them`() {
+    val paths = (1..60).map { "/w/f$it.kt" }
+    val read = TranscriptItem.ToolCall("t1-tool-9", "Read", "read", ToolStatus.DONE, paths = paths)
+    val opened = openedStep(listOf(read), "t1-tool-9", "/w")!!
+    assertEquals(Triple(50, 10, "f1.kt"), Triple(opened.files.size, opened.moreFiles, opened.files.first().path))
+    val edit = read.copy(kind = "edit", diff = j3.agents.FileDiff("/w/f60.kt", "a\n", "b\n"))
+    val changed = openedStep(listOf(edit), "t1-tool-9", "/w")!!
+    assertEquals(Triple(50, 10, OpenedFile("f60.kt", 1, 1, true)), Triple(changed.files.size, changed.moreFiles, changed.files.first()))
+  }
+
+  @Test
+  fun `an opened command says what it is for, and lists no file`() {
+    val command = run("1", "ls").copy(description = "Look\u00AD here", paths = listOf("/w/a"))
+    val opened = openedStep(listOf(command), "t1-tool-1", "/w")!!
+    assertEquals(listOf("Look⟨U+00AD⟩ here", emptyList<OpenedFile>(), 0), listOf(opened.description, opened.files, opened.moreFiles))
+    assertNull(openedStep(listOf(run("1", "ls")), "t1-tool-1")!!.description)
+    assertNull(openedStep(listOf(command.copy(kind = "read")), "t1-tool-1")!!.description)
+    assertEquals(emptyList<OpenedFile>() to null, openedStep(items, "t1-th1")!!.let { it.files to it.description })
+  }
+
+  @Test
   fun `a diff is counted once`() {
     val counts = LineCounts()
     val diff = j3.agents.FileDiff("a", "one\n", "one\ntwo\n")

@@ -96,13 +96,57 @@ private fun path(rows: List<WorkRow>, itemKey: String): List<String>? {
 fun childrenShown(row: WorkRow.Agent, open: Boolean): List<WorkRow> = if (open) row.children else outsideFold(row.children)
 
 /** A step opened in place, and what its Copy links put on the clipboard: the whole text, not the piece that is drawn. */
-data class OpenedStep(val detail: StepDetail, val copyLabel: String, val command: String, val output: String?, val note: String? = null)
+data class OpenedStep(
+  val detail: StepDetail, val copyLabel: String, val command: String, val output: String?, val note: String? = null,
+  /** For a command: what the agent says that it is for. */
+  val description: String? = null,
+  /** For a read and a change of files: the files, at most [OPENED_FILES], and how many [moreFiles] there are. */
+  val files: List<OpenedFile> = emptyList(), val moreFiles: Int = 0,
+)
 
-/** What the step [key] of [items] shows when opened; null when it is neither a tool call nor a thought. */
-fun openedStep(items: List<TranscriptItem>, key: String): OpenedStep? = when (val item = items.firstOrNull { it.key == key }) {
+/** A file of an opened step: its whole [path] from the top of the folder. The file of the step's [diff] has the lines that it [added] and [removed]. */
+data class OpenedFile(val path: String, val added: Int?, val removed: Int?, val diff: Boolean)
+
+/** The most files that an opened step lists. */
+private const val OPENED_FILES = 50
+
+/** Of a call that names more paths than this, the paths after them are counted and not looked at. */
+private const val OPENED_PATHS = 1_000
+
+/** The most characters of a path that an opened step draws. */
+private const val OPENED_PATH = 4_096
+
+/**
+ * The files of [tool], each one once, and how many more there are. The file of its diff stands in its place among
+ * them. It is the first one when its place is after the files that are listed.
+ */
+private fun openedFiles(tool: TranscriptItem.ToolCall, workDir: String?, home: String, counts: (FileDiff) -> Pair<Int, Int>?): Pair<List<OpenedFile>, Int> {
+  val changed = tool.diff?.let { shownPath(it.path, workDir, home) }
+  val paths = tool.paths.take(OPENED_PATHS).mapTo(LinkedHashSet()) { shownPath(it, workDir, home) }
+  if (changed != null) paths += changed
+  val late = changed != null && paths.indexOf(changed) >= OPENED_FILES
+  val listed = (if (late) listOf(changed!!) + (paths - changed) else paths.toList()).take(OPENED_FILES)
+  val lines = tool.diff?.let(counts)
+  val files = listed.map { path ->
+    val own = path == changed
+    OpenedFile(plain(visible(path.take(OPENED_PATH)), OPENED_PATH, oneLine = true), lines?.first?.takeIf { own && it > 0 }, lines?.second?.takeIf { own && it > 0 }, own)
+  }
+  return files to paths.size - listed.size + (tool.paths.size - OPENED_PATHS).coerceAtLeast(0)
+}
+
+/**
+ * What the step [key] of [items] shows when opened; null when it is neither a tool call nor a thought. The files are
+ * said from [workDir] and [home], as [shownPath] says them, and [counts] gives the lines of a diff.
+ */
+fun openedStep(
+  items: List<TranscriptItem>, key: String, workDir: String? = null, home: String = "", counts: (FileDiff) -> Pair<Int, Int>? = ::lineCounts,
+): OpenedStep? = when (val item = items.firstOrNull { it.key == key }) {
   is TranscriptItem.ToolCall -> {
     val permission = items.lastOrNull { it is TranscriptItem.Permission && it.resolved && it.toolCallKey == key } as? TranscriptItem.Permission
-    OpenedStep(stepDetail(item, permission), "Copy command", item.title, item.output?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT })
+    val kind = stepKind(item.kind)
+    val (files, more) = if (kind == StepKind.READ || kind == StepKind.EDIT) openedFiles(item, workDir, home, counts) else emptyList<OpenedFile>() to 0
+    OpenedStep(stepDetail(item, permission), "Copy command", item.title, item.output?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT },
+               description = item.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) }, files = files, moreFiles = more)
   }
   is TranscriptItem.Thought -> OpenedStep(StepDetail(plain(item.text, 8_000, oneLine = false), null, 0, ""), "Copy", item.text, null)
   else -> null
@@ -173,7 +217,7 @@ internal fun devRowKey(row: WorkRow): String = when (row) {
 private class LogContext(
   val block: ChatBlock.Activity, val toggled: MutableMap<String, Boolean>, val onOpenDiff: (FileDiff) -> Unit,
   val item: @Composable (TranscriptItem) -> Unit,
-  val workDir: String? = null, val onOpenFile: ((java.nio.file.Path) -> Unit)? = null,
+  val workDir: String? = null, val onOpenFile: ((java.nio.file.Path) -> Unit)? = null, val counts: (FileDiff) -> Pair<Int, Int>? = ::lineCounts,
 )
 
 /**
@@ -221,7 +265,7 @@ internal fun WorkLogView(
   }
   val dim = JewelTheme.globalColors.text.info
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
-  val context = LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile)
+  val context = LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile, counts::of)
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
     val steps = stepCount(log.second)
     val head = turnHead(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
@@ -396,7 +440,9 @@ private fun StepView(line: StepLine, context: LogContext) {
     if (stands != null) EvidenceCardView(stands.first, command, stands.second, Modifier.padding(start = LOG_INDENT, top = 2.dp, bottom = 2.dp)) { context.toggled[line.key] = true }
   }
   if (!open) return
-  val opened = remember(context.block.steps, line.key) { openedStep(context.block.steps, line.key) } ?: return
+  val opened = remember(context.block.steps, line.key, context.workDir) {
+    openedStep(context.block.steps, line.key, context.workDir, System.getProperty("user.home").orEmpty(), context.counts)
+  } ?: return
   val colors = JewelTheme.globalColors
   val dim = colors.text.info
   Column(

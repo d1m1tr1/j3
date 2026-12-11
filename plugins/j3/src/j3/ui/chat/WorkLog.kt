@@ -413,7 +413,7 @@ fun workLog(
     return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode, evidence = evidence,
                     quiet = if (kind == StepKind.COMMAND && end == StepEnd.RUNNING && !waiting) j3.ui.quietNote(tool.startedAt, tool.outputAt, now) else null,
                     time = time.orEmpty(), path = path?.let { filePath(shownPath(it, workDir, home)) }, others = others, outside = outside,
-                    description = tool.description?.takeIf { kind == StepKind.COMMAND }?.let { plain(visible(it.take(TITLE_LOOKED_AT)), DESCRIPTION_LIMIT, oneLine = true) })
+                    description = tool.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) })
   }
 
   fun rows(container: String?, depth: Int): List<WorkRow> {
@@ -486,7 +486,7 @@ fun workLog(
   return head to rows
 }
 
-private fun stepKind(kind: String): StepKind = when (kind) {
+internal fun stepKind(kind: String): StepKind = when (kind) {
   "execute" -> StepKind.COMMAND
   "read" -> StepKind.READ
   "edit", "delete", "move" -> StepKind.EDIT
@@ -565,6 +565,9 @@ private fun failedIn(row: WorkRow): Int = when (row) {
   is WorkRow.Agents -> row.agents.sumOf { failedIn(it) }
   else -> 0
 }
+
+/** What a command is for, as the rows show it: one line with each character visible. */
+internal fun shownDescription(text: String): String = plain(visible(text.take(TITLE_LOOKED_AT)), DESCRIPTION_LIMIT, oneLine = true)
 
 /** [shown] as [StepLine.path] has it: each character visible, in one line. Of a path longer than [TARGET_LIMIT] the end stays, after `…`. */
 private fun filePath(shown: String): String {

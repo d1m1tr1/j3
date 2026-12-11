@@ -153,4 +153,40 @@ class WorkLogWordsTest {
     // One time is not known: no sum is said.
     assertEquals(RowWords(RowIcon.TERMINAL, "Ran 2 commands"), group(tool("1", "ls"), tool("2", "ls", ms = null)))
   }
+
+  // --- an opened group (Task 6) ----------------------------------------------------------------------------------------
+
+  private fun opened(vararg items: TranscriptItem) = openedLines(rows(*items).single() as WorkRow.Group)
+
+  @Test
+  fun `an opened group of commands says what each one is for, the command and its time`() {
+    val lines = opened(
+      tool("1", "git clone --depth 1 https://example.com/acme/adapter.git", ms = 9_000, description = "Fetch the adapter's source"),
+      tool("2", "ls ~/XcodeProjects | rg -i adapter", ms = 200, description = "Look for a local copy"),
+      tool("3", "mkdir -p /tmp/j3-spike/work", ms = 100, description = "Make a scratch folder"),
+      tool("4", "cd .."),
+    )
+    assertEquals(
+      listOf(
+        OpenedLine("t1-tool-1", "Fetch the adapter's source", "git clone --depth 1 https://example.com/acme/adapter.git", "", "9.0s", null),
+        OpenedLine("t1-tool-2", "Look for a local copy", "ls ~/XcodeProjects | rg -i adapter", "", "0.2s", null),
+        OpenedLine("t1-tool-3", "Make a scratch folder", "mkdir -p /tmp/j3-spike/work", "", "0.1s", null),
+        // One with no description shows the command only.
+        OpenedLine("t1-tool-4", "", "cd ..", "", "0.3s", null),
+      ),
+      lines,
+    )
+  }
+
+  @Test
+  fun `an opened group of reads, of searches and of thoughts has one line for each`() {
+    val reads = opened(tool("1", "Read", "read", paths = listOf("$dir/docs/notes.md", "$dir/a")), tool("2", "Read", "read", paths = listOf("/etc/hosts")), tool("3", "Read something", "read"))
+    assertEquals(
+      listOf(Triple("docs/notes.md", "and 1 more", "docs/notes.md"), Triple("/etc/hosts", "", "/etc/hosts"), Triple("something", "", null)),
+      reads.map { Triple(it.mono, it.rest, it.tip) },
+    )
+    assertEquals(listOf("one", "two"), opened(tool("1", "one", "search"), tool("2", "two", "search")).map { it.mono })
+    val thoughts = opened(TranscriptItem.Thought("t1-th1", "Hm.\nMore."), TranscriptItem.Thought("t1-th2", "So."))
+    assertEquals(listOf(OpenedLine("t1-th1", "", "", "Hm.", "", null), OpenedLine("t1-th2", "", "", "So.", "", null)), thoughts)
+  }
 }

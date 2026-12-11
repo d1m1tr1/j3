@@ -38,6 +38,16 @@ class FindInThreadTest {
   }
 
   @Test
+  fun `a command is found by what it is for, and a call that does not show its description is not`() {
+    val look = TranscriptItem.ToolCall("t1-tool-1", "ls ~/XcodeProjects | rg -i adapter", "execute", ToolStatus.DONE, description = "Look for a local copy")
+    assertEquals(listOf(FindMatch("t1-tool-1", 1)), findInThread(listOf(look), "local copy"))
+    assertEquals(listOf(FindMatch("t1-tool-1", 1)), findInThread(listOf(look), "adapter"))
+    // The title of a subagent is its description: it counts once.
+    val agent = TranscriptItem.ToolCall("t1-tool-2", "Check the parser", "think", ToolStatus.DONE, toolName = "Agent", description = "Check the parser")
+    assertEquals(listOf(FindMatch("t1-tool-2", 1)), findInThread(listOf(agent), "parser"))
+  }
+
+  @Test
   fun `notices are searched and what a permission offers is not`() {
     assertEquals(listOf(FindMatch("t1-n1", 1)), findInThread(items, "stopped"))
     assertEquals(emptyList<FindMatch>(), findInThread(items, "allow share"))
