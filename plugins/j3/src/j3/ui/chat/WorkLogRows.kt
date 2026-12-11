@@ -344,8 +344,14 @@ private fun Rows(rows: List<WorkRow>, context: LogContext, modifier: Modifier = 
 
 @Composable
 private fun WorkRowView(row: WorkRow, context: LogContext) {
+  DevShown(workRowKey(row)) { WorkRowDrawn(row, context) }
+}
+
+/** Draws [content] as under the pointer when a dev run asks for it by its [key] ([WorkLogDev.shown]). */
+@Composable
+private fun DevShown(key: String, content: @Composable () -> Unit) {
   val shown by WorkLogDev.shown.collectAsState()
-  if (workRowKey(row) in shown) CompositionLocalProvider(LocalShown provides Shown(hovered = true)) { WorkRowDrawn(row, context) } else WorkRowDrawn(row, context)
+  if (key in shown) CompositionLocalProvider(LocalShown provides Shown(hovered = true), content = content) else content()
 }
 
 @Composable
@@ -376,9 +382,12 @@ private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
     is WorkRow.Agent -> {
       val open = rowOpen(toggled, row.line.key, row.forcedOpen)
       WorkLine(agentWords(row, context.narrow), open, context) { toggled[row.line.key] = !open }
-      val children = childrenShown(row, open)
+      val allKey = answerKey(row)
+      val all = toggled[allKey] == true
+      val opened = if (open) remember(row, all) { openedAgent(row, all) } else null
+      val children = opened?.children ?: childrenShown(row, open = false)
       if (children.isNotEmpty()) Rows(children, context.inset(), Modifier.padding(start = WORDS_EDGE.dp))
-      if (open) row.card?.result?.let { AgentAnswer(it, row.line.key, toggled) }
+      if (opened?.answer != null) DevShown(allKey) { AgentAnswer(opened, all, row.line.key) { toggled[allKey] = !all } }
     }
   }
 }
@@ -529,21 +538,37 @@ private fun tailOf(words: RowWords, mono: String, rest: String, colors: TailColo
   words.removed?.let { part("−$it", SpanStyle(color = colors.removed)) }
 }
 
-/** What the subagent [key] answered, drawn as Markdown and folded to its first lines. */
+/**
+ * The answer of an [opened] subagent, whose call is [key]: small Markdown at the edge of the words of its row. The line
+ * under it is always [QuietRowLook.HEIGHT] high. It has the link [onAll] to all of the answer, or back to its first
+ * lines, when there is [OpenedAgent.more]. After it stand the actions of an answer ([agentRowOffer]), clear until the
+ * pointer is over the answer or the keyboard is in it.
+ */
 @Composable
-private fun AgentAnswer(result: String, key: String, toggled: MutableMap<String, Boolean>) {
-  val all = toggled["result:$key"] == true
-  val folded = remember(result) { foldedResult(result) }
-  val whole = remember(result) { drawnResult(result, RESULT_DRAWN) }
-  Column(Modifier.padding(start = WORDS_EDGE.dp, top = 2.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-    MarkdownMessage(if (all || !folded.more) whole.first else folded.text)
-    if ((all || !folded.more) && whole.second) Text("The rest is not drawn here. Copy has all of it.", color = shadeColor(J3Palette.quiet), fontSize = 12.sp)
+private fun AgentAnswer(opened: OpenedAgent, all: Boolean, key: String, onAll: () -> Unit) {
+  val answer = opened.answer ?: return
+  val whole = opened.whole ?: return
+  val source = remember { MutableInteractionSource() }
+  val under by source.collectIsHoveredAsState()
+  val hovered = LocalShown.current?.hovered ?: under
+  var focused by remember { mutableStateOf(false) }
+  val sendTo = LocalSendTo.current != null && whole.isNotBlank()
+  val offer = agentRowOffer(hovered = true, focused = true, sendTo = sendTo)
+  val shown = agentRowOffer(hovered, focused, sendTo).isNotEmpty()
+  Column(Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus }.padding(start = WORDS_EDGE.dp, top = 6.dp)) {
+    MarkdownMessage(answer, note = true)
+    if (opened.cut) Text("The rest is not drawn here. Copy has all of it.", color = shadeColor(J3Palette.quiet), fontSize = QuietRowLook.SMALL.sp, modifier = Modifier.padding(top = 4.dp))
     DisableSelection {
-      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (folded.more) Text(if (all) "Show less" else "Show all", color = shadeColor(J3Palette.link), fontSize = 12.sp, modifier = Modifier.clickable { toggled["result:$key"] = !all })
-        CopyButton({ result })
-        // What a check or a subagent answered can go to another thread, through the user's own send there.
-        SendLinks(result, key)
+      Row(Modifier.height(QuietRowLook.HEIGHT.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (opened.more) {
+          Text(if (all) "Show less" else "Show all", color = shadeColor(J3Palette.link), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false,
+               modifier = Modifier.clickable(role = Role.Button, onClick = onAll))
+        }
+        Row(Modifier.alpha(if (shown) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (RowAction.COPY in offer) CopyButton({ whole }, iconOnly = true)
+          // What a check or a subagent answered can go to another thread, through the user's own send there.
+          if (RowAction.SEND in offer) SendButtons(whole, key)
+        }
       }
     }
   }

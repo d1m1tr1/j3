@@ -4614,7 +4614,7 @@ internal class DevCommands : ProjectActivity {
    * `worklog-shots`: the pictures of board `WorkLog` in J3 Light and J3 Dark, as
    * `dev-frame-worklog-<scene>-<light|dark>.png`. The first thread plays `worklog-clear`: `running` (no row opened),
    * `commands` (the first group opened), `step` (the first command of it opened, and the file that was written),
-   * `check` (the first check opened), `hover` (the first group and the first note
+   * `check` (the first check opened), `answer` (all of its answer, drawn as under the pointer), `hover` (the first group and the first note
    * drawn as under the pointer) and `narrow` (a tab of 400). The second thread plays `worklog`: `approval` (its last
    * command waits) and `done` (after the answer). Once in J3 Light the keys are pressed ([workLogKeys]). The theme and the width are put back. The line says the pictures,
    * the width of the narrow tab and the rows of both threads.
@@ -4633,7 +4633,8 @@ internal class DevCommands : ProjectActivity {
     val (group, steps) = rows.filterIsInstance<j3.ui.chat.WorkRow.Group>().first().let { it.key to it.steps }
     val wrote = rows.filterIsInstance<j3.ui.chat.WorkRow.Step>().first { it.line.kind == j3.ui.chat.StepKind.EDIT }.line.key
     val note = rows.filterIsInstance<j3.ui.chat.WorkRow.Say>().first().item.key
-    val check = rows.flatMap { row -> if (row is j3.ui.chat.WorkRow.Agents) row.agents else listOfNotNull(row as? j3.ui.chat.WorkRow.Agent) }.minBy { it.line.key }.line.key
+    val first = rows.flatMap { row -> if (row is j3.ui.chat.WorkRow.Agents) row.agents else listOfNotNull(row as? j3.ui.chat.WorkRow.Agent) }.minBy { it.line.key }
+    val (check, answer) = first.line.key to j3.ui.chat.answerKey(first)
     val approval = workLogPlayed(project)
     val laf = com.intellij.ide.ui.LafManager.getInstance()
     val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
@@ -4668,6 +4669,7 @@ internal class DevCommands : ProjectActivity {
         scene("commands", name, open = setOf(group))
         scene("step", name, open = setOf(group, steps.first().key, wrote))
         scene("check", name, open = setOf(check))
+        scene("answer", name, open = setOf(check, answer), shown = setOf(answer))
         scene("hover", name, shown = setOf(group, note))
         withContext(Dispatchers.EDT) {
           val tab = frontTab(project) ?: return@withContext

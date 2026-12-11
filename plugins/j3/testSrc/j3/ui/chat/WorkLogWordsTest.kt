@@ -333,6 +333,32 @@ class WorkLogWordsTest {
     assertNull(openedAgent(agent(check(kind = null, output = "ok")), all = true).answer)
   }
 
+  @Test
+  fun `the first check of the board opens to its two steps and the start of its answer, and the one in the background to no answer`() = j3.agents.agentTest { background ->
+    val c = j3.agents.replay.ReplayAgent.connect(background)
+    c.start(java.nio.file.Path.of("/tmp"))
+    val reducer = j3.threads.TranscriptReducer(1)
+    val items = LinkedHashMap<String, TranscriptItem>()
+    c.prompt("worklog-clear").collect { event ->
+      if (event is j3.agents.AgentEvent.PermissionAsked) c.answerPermission(event.requestId, "allow")
+      reducer.apply(event)?.let { items[it.key] = it }
+    }
+    c.close()
+    val all = workLog(items.values.toList(), "/tmp", "/Users/me", System.currentTimeMillis(), running = false).second
+    val checks = (all.filterIsInstance<WorkRow.Agents>().single()).agents.sortedBy { it.line.target }
+    assertEquals(listOf("Codex review of 1cd3e8c7af", "Codex review of 9f2ab11c03"), checks.map { it.line.target })
+    val first = openedAgent(checks[0], all = false)
+    val steps = first.children.sumOf { if (it is WorkRow.Group) it.steps.size else 1 }
+    assertEquals(listOf(2, 6, true, false), listOf(steps, first.answer!!.lines().size, first.more, first.cut))
+    assertEquals(14, openedAgent(checks[0], all = true).answer!!.lines().size)
+    val second = openedAgent(checks[1], all = true)
+    assertEquals(listOf(null, null, false), listOf(second.answer, second.whole, second.more))
+    // `Show all` of an answer has a key that is the key of no row.
+    val known = keys(all)
+    for (check in checks) assertFalse(answerKey(check) in known, answerKey(check))
+    assertEquals("result:${checks[0].line.key}", answerKey(checks[0]))
+  }
+
   // --- the icons and the keys (Task 10) --------------------------------------------------------------------------------
 
   @Test

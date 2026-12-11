@@ -169,6 +169,9 @@ fun agentsWords(row: WorkRow.Agents): RowWords = RowWords(RowIcon.AGENT, row.tit
  */
 data class OpenedAgent(val children: List<WorkRow>, val answer: String?, val more: Boolean, val cut: Boolean, val whole: String?)
 
+/** The key under which all of the answer of the subagent [row] is shown. It is the key of no row ([workRowKey]). */
+fun answerKey(row: WorkRow.Agent): String = "result:${row.line.key}"
+
 /** What the subagent [row] shows when it is open, with [all] of its answer or the first lines of it. */
 fun openedAgent(row: WorkRow.Agent, all: Boolean): OpenedAgent {
   val whole = row.card?.result ?: return OpenedAgent(row.children, null, more = false, cut = false, whole = null)
