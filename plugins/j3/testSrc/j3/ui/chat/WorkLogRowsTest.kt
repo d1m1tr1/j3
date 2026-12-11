@@ -72,17 +72,20 @@ class WorkLogRowsTest {
     fun files(item: TranscriptItem.ToolCall, counts: (j3.agents.FileDiff) -> Pair<Int, Int>? = ::lineCounts) = openedStep(listOf(item), item.key, "/w", "/h", counts)!!
     val edit = TranscriptItem.ToolCall("t1-tool-9", "Edit", "edit", ToolStatus.DONE, diff = diff)
     val opened = files(edit)
-    assertEquals(listOf(OpenedFile("src/a.kt", 2, 1, true)), opened.files)
+    val changed = OpenedFile("src/a.kt", 2, 1, true, whole = "/w/src/a.kt")
+    assertEquals(listOf(changed), opened.files)
     assertEquals(0, opened.moreFiles)
-    assertEquals(listOf("Copy command", "Edit", null, null, null), listOf(opened.copyLabel, opened.command, opened.output, opened.note, opened.description))
+    assertEquals(listOf("Copy", "Edit", null, null, null), listOf(opened.copyLabel, opened.command, opened.output, opened.note, opened.description))
     // The same file said from the folder and in full is one file. Another file has no counts.
-    assertEquals(listOf(OpenedFile("src/a.kt", 2, 1, true), OpenedFile("/etc/hosts", null, null, false)), files(edit.copy(paths = listOf("src/a.kt", "/etc/hosts"))).files)
+    assertEquals(listOf(changed.copy(whole = "src/a.kt"), OpenedFile("/etc/hosts", null, null, false)), files(edit.copy(paths = listOf("src/a.kt", "/etc/hosts"))).files)
     // Counts that are not known, and no line of a kind.
-    assertEquals(OpenedFile("src/a.kt", null, null, true), files(edit) { null }.files.single())
-    assertEquals(OpenedFile("src/a.kt", 3, null, true), files(edit) { 3 to 0 }.files.single())
+    assertEquals(changed.copy(added = null, removed = null), files(edit) { null }.files.single())
+    assertEquals(changed.copy(added = 3, removed = null), files(edit) { 3 to 0 }.files.single())
     for (kind in listOf("read", "delete", "move")) {
       val item = TranscriptItem.ToolCall("t1-tool-8", "x", kind, ToolStatus.DONE, paths = listOf("/h/notes.md", "/w/b\u00AD.kt"))
       assertEquals(listOf("~/notes.md", "b⟨U+00AD⟩.kt"), files(item).files.map { it.path }, kind)
+      // Copy has the path as the agent gave it.
+      assertEquals(listOf("/h/notes.md", "/w/b\u00AD.kt"), files(item).files.map { it.whole }, kind)
     }
   }
 
@@ -94,7 +97,45 @@ class WorkLogRowsTest {
     assertEquals(Triple(50, 10, "f1.kt"), Triple(opened.files.size, opened.moreFiles, opened.files.first().path))
     val edit = read.copy(kind = "edit", diff = j3.agents.FileDiff("/w/f60.kt", "a\n", "b\n"))
     val changed = openedStep(listOf(edit), "t1-tool-9", "/w")!!
-    assertEquals(Triple(50, 10, OpenedFile("f60.kt", 1, 1, true)), Triple(changed.files.size, changed.moreFiles, changed.files.first()))
+    assertEquals(Triple(50, 10, OpenedFile("f60.kt", 1, 1, true, whole = "/w/f60.kt")), Triple(changed.files.size, changed.moreFiles, changed.files.first()))
+  }
+
+  /** The box of the one step [item], and what is done with its request. */
+  private fun box(item: TranscriptItem.ToolCall, permission: TranscriptItem.Permission? = null): StepBox? =
+    stepBox(openedStep(listOfNotNull(item, permission), item.key, "/w", "/h")!!)
+
+  @Test
+  fun `an opened file step has no box that only says its title again`() {
+    fun file(title: String, kind: String = "edit", output: String? = null, vararg paths: String = arrayOf("/w/docs/a.md")) =
+      TranscriptItem.ToolCall("t1-tool-9", title, kind, ToolStatus.DONE, output, paths = paths.toList(), startedAt = 1, endedAt = 5)
+    for (title in listOf("Write docs/a.md", "Edit `/w/docs/a.md`", "`Edit docs/a.md`", "Write a.md", "Edit", "Read File", "docs/a.md")) assertNull(box(file(title)), title)
+    assertNull(box(file("Edit docs/a.md, b.kt", paths = arrayOf("docs/a.md", "/w/b.kt"))))
+    // The title says more than the file: the box keeps it.
+    for (title in listOf("Read docs/a.md (10 - 50)", "Move docs/a.md to b.md", "Edit c.md")) assertEquals(StepBox(title, "Copy"), box(file(title)), title)
+    // No line names the file: the box is all that the row opens.
+    assertEquals(StepBox("Read something", "Copy"), box(file("Read something", "read", paths = emptyArray())))
+  }
+
+  @Test
+  fun `an opened file step keeps its box for an output, a note and the words of a choice, and offers no command to copy`() {
+    val edit = TranscriptItem.ToolCall("t1-tool-9", "Write docs/a.md", "edit", ToolStatus.FAILED, "No space left", paths = listOf("docs/a.md"))
+    assertEquals(StepBox(null, null), box(edit))
+    val large = edit.copy(output = null, diff = j3.agents.FileDiff("docs/a.md", null, null, tooLarge = true))
+    assertEquals(StepBox(null, null), box(large))
+    // The row says `allowed`. Of a choice that stands for more, it does not say the words.
+    val done = edit.copy(status = ToolStatus.DONE, output = null)
+    val choices = allow + PermissionChoice("always", "Always allow writes", true, once = false)
+    fun answer(id: String) = TranscriptItem.Permission("perm-9", "t1-tool-9", "Write?", choices, id, true)
+    assertNull(box(done, answer("allow")))
+    assertEquals(StepBox(null, null), box(done, answer("always")))
+  }
+
+  @Test
+  fun `only a command has a command to copy`() {
+    assertEquals(StepBox("ls", "Copy command"), box(run("1", "ls")))
+    assertEquals(StepBox("grep -rn a", "Copy"), box(run("1", "grep -rn a").copy(kind = "search")))
+    assertEquals(StepBox("Hand back", "Copy"), box(run("1", "Hand back").copy(kind = "other")))
+    assertEquals(StepBox("Hm.\nLong thought.", "Copy"), stepBox(openedStep(items, "t1-th1")!!))
   }
 
   @Test

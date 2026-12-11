@@ -660,8 +660,11 @@ private fun staysOut(row: WorkRow): Boolean = when (row) {
   else -> false
 }
 
+/** The note of a request whose answer holds for more than one time. The words of the choice are in the opened step. */
+internal const val ALLOWED_ALWAYS = "allowed · always"
+
 /** What became of a request, as the note on its step. */
-private fun permissionNote(item: TranscriptItem.Permission): String {
+internal fun permissionNote(item: TranscriptItem.Permission): String {
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
   // A rule's answer says so: refused by the project's rule, or allowed by the user's own allow rule.
   item.rule?.takeIf { item.resolved && (it.kind != j3.permissions.rules.RuleKind.ALLOW || item.automatic) }?.let { j3.permissions.rules.ruleNote(it) }?.let { return it }
@@ -673,7 +676,7 @@ private fun permissionNote(item: TranscriptItem.Permission): String {
     item.automatic -> "rejected automatically" + (item.mode?.let { " · ${it.label}" } ?: "")
     !chosen.allows -> "rejected by you"
     chosen.once -> "allowed"
-    else -> "allowed · always"
+    else -> ALLOWED_ALWAYS
   }
 }
 
@@ -733,7 +736,7 @@ private fun homeShort(command: String, home: String): String {
 }
 
 /** [title] without one of [words] in front of it: agents name a step "Read src/a.kt", and the line says "Read" itself. */
-private fun dropWord(title: String, vararg words: String): String {
+internal fun dropWord(title: String, vararg words: String): String {
   for (word in words) if (title.length > word.length && title.startsWith(word, ignoreCase = true) && title[word.length] == ' ') return title.substring(word.length + 1)
   return title
 }

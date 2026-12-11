@@ -135,10 +135,30 @@ data class OpenedStep(
   val description: String? = null,
   /** For a read and a change of files: the files, at most [OPENED_FILES], and how many [moreFiles] there are. */
   val files: List<OpenedFile> = emptyList(), val moreFiles: Int = 0,
+  /** Whether the title says something that the lines of the files do not. */
+  val titled: Boolean = true,
+  /** Whether the end of the step has the words of a choice of the user. Its row has only [ALLOWED_ALWAYS]. */
+  val choice: Boolean = false,
 )
 
-/** A file of an opened step: its whole [path] from the top of the folder. The file of the step's [diff] has the lines that it [added] and [removed]. */
-data class OpenedFile(val path: String, val added: Int?, val removed: Int?, val diff: Boolean)
+/**
+ * A file of an opened step: its whole [path] from the top of the folder. The file of the step's [diff] has the lines that
+ * it [added] and [removed]. [whole] is the path as the agent gave it, for Copy.
+ */
+data class OpenedFile(val path: String, val added: Int?, val removed: Int?, val diff: Boolean, val whole: String = path)
+
+/**
+ * The box of an opened step. [title] is the command, the thought or the name of the step. It is null when the lines of the
+ * files say it. [copy] is the name of the button that copies it, and null with no title.
+ */
+data class StepBox(val title: String?, val copy: String?)
+
+/** The box of [opened]. It is null when the box has nothing to say: the lines of the files and the row say it all. */
+fun stepBox(opened: OpenedStep): StepBox? {
+  val title = opened.detail.command.takeIf { opened.titled }
+  if (title == null && opened.detail.output == null && opened.note == null && !opened.choice) return null
+  return StepBox(title, opened.copyLabel.takeIf { title != null })
+}
 
 /** The most files that an opened step lists. */
 private const val OPENED_FILES = 50
@@ -155,16 +175,30 @@ private const val OPENED_PATH = 4_096
  */
 private fun openedFiles(tool: TranscriptItem.ToolCall, workDir: String?, home: String, counts: (FileDiff) -> Pair<Int, Int>?): Pair<List<OpenedFile>, Int> {
   val changed = tool.diff?.let { shownPath(it.path, workDir, home) }
-  val paths = tool.paths.take(OPENED_PATHS).mapTo(LinkedHashSet()) { shownPath(it, workDir, home) }
-  if (changed != null) paths += changed
+  val given = LinkedHashMap<String, String>()
+  for (path in tool.paths.take(OPENED_PATHS) + listOfNotNull(tool.diff?.path)) given.putIfAbsent(shownPath(path, workDir, home), path)
+  val paths = given.keys
   val late = changed != null && paths.indexOf(changed) >= OPENED_FILES
   val listed = (if (late) listOf(changed!!) + (paths - changed) else paths.toList()).take(OPENED_FILES)
   val lines = tool.diff?.let(counts)
   val files = listed.map { path ->
     val own = path == changed
-    OpenedFile(plain(visible(path.take(OPENED_PATH)), OPENED_PATH, oneLine = true), lines?.first?.takeIf { own && it > 0 }, lines?.second?.takeIf { own && it > 0 }, own)
+    OpenedFile(plain(visible(path.take(OPENED_PATH)), OPENED_PATH, oneLine = true), lines?.first?.takeIf { own && it > 0 }, lines?.second?.takeIf { own && it > 0 }, own, given.getValue(path))
   }
   return files to paths.size - listed.size + (tool.paths.size - OPENED_PATHS).coerceAtLeast(0)
+}
+
+/**
+ * Whether the lines of [files] say all of [title]: after its first word it has only their paths or names, as in
+ * `Write docs/a.md`. A title with more, such as the lines that were read, is not said by them.
+ */
+private fun saidByFiles(title: String, files: List<OpenedFile>, workDir: String?, home: String): Boolean {
+  if (files.isEmpty() || title.length > OPENED_PATH) return false
+  val rest = dropWord(title.trim().trim('`') + " ", "Read", "Edit", "Write", "Delete", "Move").trim()
+  if (rest.isEmpty() || rest.equals("file", ignoreCase = true)) return true
+  val paths = files.mapTo(HashSet()) { shownPath(it.whole, workDir, home) }
+  val names = paths.mapTo(HashSet()) { fileName(it) }
+  return rest.split(", ").all { part -> part.trim('`').let { it in names || shownPath(it, workDir, home) in paths } }
 }
 
 /**
@@ -178,8 +212,9 @@ fun openedStep(
     val permission = items.lastOrNull { it is TranscriptItem.Permission && it.resolved && it.toolCallKey == key } as? TranscriptItem.Permission
     val kind = stepKind(item.kind)
     val (files, more) = if (kind == StepKind.READ || kind == StepKind.EDIT) openedFiles(item, workDir, home, counts) else emptyList<OpenedFile>() to 0
-    OpenedStep(stepDetail(item, permission), "Copy command", item.title, item.output?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT },
-               description = item.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) }, files = files, moreFiles = more)
+    OpenedStep(stepDetail(item, permission), if (kind == StepKind.COMMAND) "Copy command" else "Copy", item.title, item.output?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT },
+               description = item.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) }, files = files, moreFiles = more,
+               titled = !saidByFiles(item.title, files, workDir, home), choice = permission?.let { permissionNote(it) } == ALLOWED_ALWAYS)
   }
   is TranscriptItem.Thought -> OpenedStep(StepDetail(plain(item.text, 8_000, oneLine = false), null, 0, ""), "Copy", item.text, null)
   else -> null
@@ -636,7 +671,8 @@ private fun StepView(line: StepLine, context: LogContext) {
 
 /**
  * The whole of an open step, [start] in from the edge of its row: its files with their lines and the diff, and then the box
- * with what it is for, the command, its output, how it ended and what can be copied.
+ * with what it is for, the command, its output, how it ended and what can be copied. A step whose files and row say it all
+ * has no box ([stepBox]).
  */
 @Composable
 private fun StepBody(line: StepLine, context: LogContext, start: Int) {
@@ -644,10 +680,11 @@ private fun StepBody(line: StepLine, context: LogContext, start: Int) {
     openedStep(context.block.steps, line.key, context.workDir, System.getProperty("user.home").orEmpty(), context.counts)
   } ?: return
   val dim = JewelTheme.globalColors.text.info
-  if (opened.files.isNotEmpty()) Column(Modifier.padding(start = start.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+  if (opened.files.isNotEmpty()) Column(Modifier.padding(start = start.dp, bottom = 4.dp)) {
     for (file in opened.files) FileLine(file, context, context.width - start, if (file.diff) diffOf(line, context) else null)
     if (opened.moreFiles > 0) Text("and ${opened.moreFiles} more", color = dim, fontSize = QuietRowLook.SMALL.sp)
   }
+  val box = stepBox(opened) ?: return
   Column(
     Modifier.padding(start = start.dp, bottom = 4.dp).fillMaxWidth().background(shadeColor(J3Palette.window), RoundedCornerShape(6.dp))
       .border(1.dp, themeColor(ThemeKeys.HOVER, J3Palette.hover), RoundedCornerShape(6.dp)).padding(10.dp),
@@ -655,7 +692,7 @@ private fun StepBody(line: StepLine, context: LogContext, start: Int) {
   ) {
     opened.description?.let { Text(it, fontSize = QuietRowLook.NAME.sp) }
     // A thought is the agent's own text: drawn as markdown. A command is a command.
-    if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else Text(opened.detail.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else box.title?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
     opened.note?.let { Text(it, color = dim, fontSize = 12.sp) }
     opened.detail.output?.let { output ->
       // The lines shown are the last ones: what is left out is above them.
@@ -666,32 +703,47 @@ private fun StepBody(line: StepLine, context: LogContext, start: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(opened.detail.footer, color = dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
       DisableSelection {
-        CopyButton({ opened.command }, label = opened.copyLabel)
+        box.copy?.let { CopyButton({ opened.command }, label = it) }
         opened.output?.let { output -> CopyButton({ output }, label = "Copy output") }
       }
     }
   }
 }
 
-/** A file of an open step in [width] dp: its path, whole in the tooltip, the lines that were added and removed, and `Diff`. */
+/**
+ * A file of an open step in [width] dp: its path, whole in the tooltip, the lines that were added and removed, and `Diff`.
+ * `Copy path` after them is clear until the pointer or the keyboard is on the line.
+ */
 @Composable
 private fun FileLine(file: OpenedFile, context: LogContext, width: Int, diff: FileDiff?) {
   val style = JewelTheme.defaultTextStyle.copy(fontFamily = FontFamily.Monospace, fontSize = QuietRowLook.SMALL.sp)
   val density = LocalDensity.current
+  val source = remember { MutableInteractionSource() }
+  val under by source.collectIsHoveredAsState()
+  val hovered = LocalShown.current?.hovered ?: under
+  var focused by remember { mutableStateOf(false) }
   // Each letter of a monospace font is as wide as the next one, so the room is a count of letters.
   val shown = remember(file, width, style, density) {
     val letter = context.measurer.measure("0".repeat(10), style, maxLines = 1, softWrap = false).size.width / 10f
-    cutPath(file.path, ((with(density) { (if (file.diff) width - FILE_FACTS else width).dp.toPx() }) / letter).toInt())
+    val room = width - NOTE_ACTION - FILE_GAP - if (file.diff) FILE_FACTS else 0
+    cutPath(file.path, ((with(density) { room.dp.toPx() }) / letter).toInt())
   }
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+  Row(
+    Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus },
+    horizontalArrangement = Arrangement.spacedBy(FILE_GAP.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
     Tooltip(tooltip = { Text(file.path) }, modifier = Modifier.weight(1f, fill = false)) {
       Text(shown, style = style, color = shadeColor(J3Palette.dim), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
     file.added?.let { Text("+$it", color = shadeColor(J3Palette.green), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false) }
     file.removed?.let { Text("−$it", color = shadeColor(J3Palette.red), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false) }
     if (diff != null) DiffLink { context.onOpenDiff(diff) }
+    DisableSelection { CopyButton({ file.whole }, Modifier.alpha(if (hovered || focused) 1f else 0f), label = "Copy path", iconOnly = true, size = NOTE_ACTION.dp) }
   }
 }
 
 /** The room beside the path of a file for its lines and `Diff`, in dp. */
 private const val FILE_FACTS = 110
+
+/** The room between the parts of the line of a file, in dp. */
+private const val FILE_GAP = 6
