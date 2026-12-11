@@ -679,8 +679,9 @@ class GitCliTest {
   fun `a command that ends while something holds its errors open still says how it ended`() = j3.withTempHome { home ->
     val dir = Files.createDirectories(home.resolve("errors"))
     // The command ends at once. What it started holds the errors open, and not the output. No read waits for it.
+    // It ends before the first look: on a busy machine a look can see what it started, and that is another case.
     val started = System.currentTimeMillis()
-    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 3 >/dev/null & exit 1"), timeoutSeconds = 30, readerWaitMs = 300)
+    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 3 >/dev/null & exit 1"), timeoutSeconds = 30, readerWaitMs = 300, firstLookMs = 2_000)
     assertTrue(System.currentTimeMillis() - started < 2_000)
     assertFalse(run.ok)
     assertEquals(1, run.exit)
