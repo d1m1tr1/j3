@@ -901,7 +901,7 @@ internal class FilesTab(
     rows = wanted
     filling = true
     try {
-      if (before == null || shape != builtAs || !putSteps(before, wanted, shownAs)) buildAnew(wanted, shownAs, query, first = before == null, other = shape != builtAs)
+      if (before == null || shape != builtAs || !putSteps(before, wanted, shownAs)) buildAnew(before, wanted, shownAs, query, other = shape != builtAs)
       builtAs = shape
     }
     finally {
@@ -923,40 +923,30 @@ internal class FilesTab(
   private fun putSteps(before: List<Pair<FilesRoot, List<FileNode>>>, wanted: List<Pair<FilesRoot, List<FileNode>>>, show: FilesShow): Boolean {
     val all = before.zip(wanted).map { (was, now) -> treeSteps(was.second, now.second) ?: return false }
     if (all.sumOf { it.rows } > TreeHand.REBUILD_OVER) return false
+    val places = wanted.map { it.first.place }
     for ((index, steps) in all.withIndex()) {
       val (root, nodes) = wanted[index]
       val top = if (wanted.size == 1) treeRoot else treeRoot.getChildAt(index) as DefaultMutableTreeNode
-      // A short list is all open: so are the folders that come into it.
-      val come = if (show == FilesShow.ALL) emptySet() else steps.steps.filterIsInstance<TreeStep.Put>().flatMapTo(HashSet()) { folderKeys(it.nodes, root) }
+      val had = before[index].second
       // The thread in front can call the folder by another name.
       val row = TopRow(rootRow(root.name, root.folder, System.getProperty("user.home")), root.place)
       if (top.userObject != row) {
         top.userObject = row
         model.nodeChanged(top)
       }
-      hand.apply(top, steps.steps, { Entry(root.place, it) }) { open -> openAfter(open, nodes, root.place) + come + topsOpen(open) }
+      hand.apply(top, steps.steps, { Entry(root.place, it) }) { open ->
+        (if (show == FilesShow.ALL) openAfter(open, nodes, root.place) else openInShortList(open, had, nodes, root.place)) + topsOpen(open, places, had.isNotEmpty())
+      }
     }
     return true
-  }
-
-  /** The rows of the folders themselves that are open: the one folder always, a project among several when it was opened. */
-  private fun topsOpen(open: Set<RowKey>): Set<RowKey> =
-    if (roots.size == 1) setOf(RowKey(roots[0].place, RowKey.TOP, true)) else open.filterTo(HashSet()) { it.path == RowKey.TOP }
-
-  private fun folderKeys(nodes: List<FileNode>, root: FilesRoot): Set<RowKey> {
-    val found = HashSet<RowKey>()
-    fun look(nodes: List<FileNode>) {
-      for (node in nodes) if (node.folder) { found += RowKey(root.place, node.path, true); look(node.children) }
-    }
-    look(nodes)
-    return found
   }
 
   /**
    * Builds the tree anew from [wanted]: the first rows of a folder, what the filter finds, another entry of the switch
    * ([other]), or a change too large for steps. What was open, the picked row and the first row on screen are put back.
    */
-  private fun buildAnew(wanted: List<Pair<FilesRoot, List<FileNode>>>, show: FilesShow, query: String, first: Boolean, other: Boolean) {
+  private fun buildAnew(before: List<Pair<FilesRoot, List<FileNode>>>?, wanted: List<Pair<FilesRoot, List<FileNode>>>, show: FilesShow, query: String, other: Boolean) {
+    val first = before == null
     val home = System.getProperty("user.home")
     val now = hand.place()
     // A list that the user comes back to is as it was left: of a folder, and of an entry of the switch. A short list is all open.
@@ -964,8 +954,12 @@ internal class FilesTab(
     val place = left ?: if (other) now.copy(top = null) else now
     // What was picked in the list that goes, in what the filter found for one, stays picked and in sight.
     val picked = now.picked?.takeIf { other && !it.folder }
-    val open = HashSet(topsOpen(place.open))
-    for ((root, nodes) in wanted) open += if (show != FilesShow.ALL || query.isNotEmpty()) folderKeys(nodes, root) else openAfter(place.open, nodes, root.place)
+    val open = HashSet(topsOpen(place.open, wanted.map { it.first.place }, had = !first && before.orEmpty().any { it.second.isNotEmpty() }))
+    for ((index, of) in wanted.withIndex()) {
+      val (root, nodes) = of
+      // Another list than the one before has nothing in it yet that the user closed.
+      open += if (show == FilesShow.ALL) openAfter(place.open, nodes, root.place) else openInShortList(place.open, if (other || before == null) emptyList() else before[index].second, nodes, root.place)
+    }
     if (picked != null) open += withFoldersAbove(setOf(picked.path.substringBeforeLast('/', ""))).map { RowKey(picked.root, it, true) }
     treesBuilt++
     hand.rebuild(place.copy(picked = picked ?: place.picked), open) {

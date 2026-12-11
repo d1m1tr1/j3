@@ -111,6 +111,26 @@ class TreeStepsTest {
     assertEquals(emptySet<RowKey>(), openAfter(open("a/b/c"), split, "another"))
   }
 
+  @Test
+  fun `in a short list a folder that comes is open, and one that the user closed stays closed`() {
+    fun key(path: String) = RowKey("r", path, true)
+    val before = tree("a/x.kt", "b/x.kt", "b/y.kt")
+    val after = tree("a/x.kt", "b/x.kt", "c/x.kt")
+    assertEquals(setOf(key("a"), key("c")), openInShortList(setOf(key("a")), before, after, "r"))
+    assertEquals(setOf(key("a"), key("b")), openInShortList(emptySet(), emptyList(), before, "r"))
+  }
+
+  @Test
+  fun `the row of the one folder stays closed when the user closed it, and is open when it had nothing to show`() {
+    val top = RowKey("r", RowKey.TOP, true)
+    assertEquals(setOf(top), topsOpen(setOf(top, RowKey("r", "a", true)), listOf("r"), had = true))
+    assertEquals(emptySet<RowKey>(), topsOpen(emptySet(), listOf("r"), had = true))
+    assertEquals(setOf(top), topsOpen(emptySet(), listOf("r"), had = false))
+    // Of several, a project is closed until it is opened.
+    assertEquals(emptySet<RowKey>(), topsOpen(emptySet(), listOf("r", "s"), had = false))
+    assertEquals(setOf(top), topsOpen(setOf(top, RowKey("r", "a", true)), listOf("r", "s"), had = false))
+  }
+
   // With a tree of Swing.
 
   private class Row(override val key: RowKey) : TreeRow

@@ -114,6 +114,24 @@ fun openAfter(open: Set<RowKey>, after: List<FileNode>, root: String): Set<RowKe
   return found
 }
 
+/** The keys of every folder among [nodes], rows of [root]. */
+fun folderKeys(nodes: List<FileNode>, root: String): Set<RowKey> {
+  val found = HashSet<RowKey>()
+  fun look(nodes: List<FileNode>) {
+    for (node in nodes) if (node.folder) { found += RowKey(root, node.path, true); look(node.children) }
+  }
+  look(nodes)
+  return found
+}
+
+/** The folders that are open in a short list, as Changed is: each of them, until the user closed it. A folder that comes into the list is open. */
+fun openInShortList(open: Set<RowKey>, before: List<FileNode>, after: List<FileNode>, root: String): Set<RowKey> =
+  openAfter(open, after, root) + (folderKeys(after, root) - folderKeys(before, root))
+
+/** The rows of the shown folders at [places] themselves that are open when [open] were. [had] says that the tree had rows below the one folder. */
+fun topsOpen(open: Set<RowKey>, places: List<String>, had: Boolean): Set<RowKey> =
+  if (places.size == 1 && !had) setOf(RowKey(places[0], RowKey.TOP, true)) else open.filterTo(HashSet()) { it.path == RowKey.TOP }
+
 /**
  * Puts changes into a tree whose nodes hold [TreeRow]s, and keeps the place of the user: the open folders, the picked
  * row, and the first row on screen at its very pixel. A selection that it makes is told to the listeners of the tree
