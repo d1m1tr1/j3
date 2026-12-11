@@ -54,6 +54,24 @@ internal class FilesTree(model: TreeModel, private val testRow: (Any?) -> Boolea
         }
       }
     }.addTo(this)
+    // Rows that come or go move the row under the pointer: it is found again with the next move of the pointer.
+    model.addTreeModelListener(object : javax.swing.event.TreeModelListener {
+      override fun treeNodesChanged(e: javax.swing.event.TreeModelEvent) = forget()
+      override fun treeNodesInserted(e: javax.swing.event.TreeModelEvent) = forget()
+      override fun treeNodesRemoved(e: javax.swing.event.TreeModelEvent) = forget()
+      override fun treeStructureChanged(e: javax.swing.event.TreeModelEvent) = forget()
+    })
+    addTreeExpansionListener(object : javax.swing.event.TreeExpansionListener {
+      override fun treeExpanded(event: javax.swing.event.TreeExpansionEvent) = forget()
+      override fun treeCollapsed(event: javax.swing.event.TreeExpansionEvent) = forget()
+    })
+  }
+
+  /** The row under the pointer is not known any more. */
+  private fun forget() {
+    if (hovered < 0) return
+    TreeUtil.repaintRow(this, hovered)
+    hovered = -1
   }
 
   /** The ground of [row] as the board draws it. */
@@ -102,6 +120,8 @@ internal class FilesTree(model: TreeModel, private val testRow: (Any?) -> Boolea
     val rows = g.create()
     try {
       ui?.paint(rows, this)
+      // What the tree says when it has no rows: the platform's own tree draws it after its rows.
+      emptyText.paint(this, rows)
     }
     finally {
       rows.dispose()

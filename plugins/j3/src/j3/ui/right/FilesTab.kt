@@ -356,7 +356,7 @@ internal class FilesTab(
   /** The one folder that is shown; null when there is none, or several. */
   private val root: FilesRoot? get() = roots.singleOrNull()
 
-  private val treeScroll = JBScrollPane(tree).apply { border = JBUI.Borders.empty(0, 6) }
+  private val treeScroll = JBScrollPane(tree).apply { border = JBUI.Borders.empty() }
 
   /** Before the first read ends, and after it ended with nothing (board `FilesStates`). */
   private val reading = ReadingView(rendererLeft(2)) { reload() }.apply { isVisible = false }
@@ -1045,10 +1045,11 @@ internal class FilesTab(
     val row = tree.getClosestRowForLocation(point.x, point.y).takeIf { it >= 0 } ?: return null
     val bounds = tree.getRowBounds(row) ?: return null
     if (point.y < bounds.y || point.y >= bounds.y + bounds.height) return null
-    val handle = com.intellij.util.ui.JBUI.scale(FilesLook.HANDLE)
+    // The mark of a folder is the platform's: it opens and closes the folder there itself.
+    fun onMark() = onFolderMark(point.x, point.y, bounds.x, bounds.y, bounds.height) { JBUI.scale(it) }
     return when (val shown = (tree.getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
-      is Entry -> (shown.place to shown.node.path).takeIf { j3.ui.rowTakesClick(shown.node.folder, point.x, bounds.x, handle) }
-      is TopRow -> (shown.place to null).takeIf { j3.ui.rowTakesClick(true, point.x, bounds.x, handle) }
+      is Entry -> (shown.place to shown.node.path).takeIf { !shown.node.folder || !onMark() }
+      is TopRow -> (shown.place to null).takeIf { !onMark() }
       else -> null
     }
   }

@@ -80,4 +80,23 @@ class FilesRowsTest {
     assertEquals(24, FilesLook.ROW)
     assertEquals(FilesLook.MARK + FilesLook.GAP, FilesLook.HANDLE)
   }
+
+  @Test
+  fun `a name that is only Test or Tests before its ending is a file of tests too`() {
+    assertTrue(isTestFile("Test.kt"))
+    assertTrue(isTestFile("src/Tests.swift"))
+  }
+
+  @Test
+  fun `only the mark of a folder is the platform's to open and close it, not the gap after it nor above and below it`() {
+    // The picture of the row starts at 46; the mark stands from 28 to 40, and 14 high in the middle of a row of 24.
+    val left = 46
+    assertTrue(onFolderMark(x = 28, y = 12, labelLeft = left, rowTop = 0, rowHeight = 24))
+    assertTrue(onFolderMark(x = 39, y = 5, labelLeft = left, rowTop = 0, rowHeight = 24))
+    assertFalse(onFolderMark(x = 41, y = 12, labelLeft = left, rowTop = 0, rowHeight = 24))
+    assertFalse(onFolderMark(x = 27, y = 12, labelLeft = left, rowTop = 0, rowHeight = 24))
+    assertFalse(onFolderMark(x = 30, y = 2, labelLeft = left, rowTop = 0, rowHeight = 24))
+    assertFalse(onFolderMark(x = 30, y = 22, labelLeft = left, rowTop = 0, rowHeight = 24))
+    assertTrue(onFolderMark(x = 30, y = 112, labelLeft = left, rowTop = 100, rowHeight = 24))
+  }
 }

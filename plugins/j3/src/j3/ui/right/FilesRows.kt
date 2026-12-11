@@ -44,8 +44,7 @@ fun isTestFile(path: String): Boolean {
   if (dot <= 0 || name.substring(dot + 1).lowercase() !in CODE_ENDINGS) return false
   if (path.split('/').dropLast(1).any { it in TEST_FOLDERS }) return true
   val stem = name.substring(0, dot)
-  return name.startsWith("test_") || stem.endsWith("_test") || stem.endsWith(".test") || stem.endsWith(".spec") ||
-         (stem.length > 4 && stem.endsWith("Test")) || (stem.length > 5 && stem.endsWith("Tests"))
+  return name.startsWith("test_") || stem.endsWith("_test") || stem.endsWith(".test") || stem.endsWith(".spec") || stem.endsWith("Test") || stem.endsWith("Tests")
 }
 
 /** The ground of a row. */
@@ -85,3 +84,16 @@ fun rowTip(status: FileStatus?, link: String?): String? = when {
 /** What a screen reader hears for the row of [node]: the name, its status, and that it is a file of tests. */
 fun rowSaid(node: FileNode): String =
   listOfNotNull(node.name, node.status?.word(), "test file".takeIf { !node.folder && isTestFile(node.path) }).joinToString(", ")
+
+/**
+ * Whether a press at [x], [y] of the tree is on the mark of a folder, whose picture starts at [labelLeft], in a
+ * row from [rowTop] that is [rowHeight] high: the platform opens and closes the folder there. Sizes are on screen.
+ */
+fun onFolderMark(x: Int, y: Int, labelLeft: Int, rowTop: Int, rowHeight: Int, scale: (Int) -> Int = { it }): Boolean {
+  val high = scale(MARK_HIGH)
+  val top = rowTop + (rowHeight - high) / 2
+  return x >= labelLeft - scale(FilesLook.HANDLE) && x < labelLeft - scale(FilesLook.GAP) && y >= top && y < top + high
+}
+
+/** How high the place is where the platform takes a press on the mark of a folder. */
+private const val MARK_HIGH = 14
