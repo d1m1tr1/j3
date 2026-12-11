@@ -257,12 +257,22 @@ data class ThreadRow(
  */
 data class SubagentRow(val key: String, val task: String, val status: ThreadStatus, val word: String, val time: String)
 
-/** `3 subagents` while the thread has them, `3 subagents ran` afterwards. Null when it had none. */
+/**
+ * `3 subagents` for the subagents of a turn that runs, `3 subagents running` for those that run in the background,
+ * and `3 subagents ran` afterwards. Null when the thread had none.
+ */
 fun subagentsText(thread: J3Thread): String? {
+  val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
   val now = if (kept(thread)) thread.subagents.size else 0
-  val count = if (now > 0) now else thread.subagentsRan
+  val behind = if (thread.state == ThreadState.SETTLED) 0 else thread.backgroundAgents
+  val (count, word) = when {
+    live && now > 0 -> now to ""
+    behind > 0 -> behind to " running"
+    now > 0 -> now to ""
+    else -> thread.subagentsRan to " ran"
+  }
   if (count <= 0) return null
-  return "$count ${if (count == 1) "subagent" else "subagents"}" + if (now > 0) "" else " ran"
+  return "$count ${if (count == 1) "subagent" else "subagents"}$word"
 }
 
 private const val TASK_SHOWN = 120

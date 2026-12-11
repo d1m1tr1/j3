@@ -1229,6 +1229,26 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `while a background subagent runs the row says how many run, and after the end how many ran`() {
+    fun said(thread: J3Thread) = threadsPanelState(listOf(thread), nowMs = now).groups.single().rows.single().let { it.status to it.subtitle }
+    // The turn had one subagent, and it still runs in the background.
+    val one = behind().copy(subagentsRan = 1, branch = "main")
+    assertEquals(ThreadStatus.WORKING to "1 subagent running · main", said(one))
+    assertEquals("1 subagent ran · main", said(one.copy(backgroundAgents = 0)).second)
+    // Those that run are counted, not all that the turn had.
+    assertEquals("2 subagents running", said(behind(agents = 2).copy(subagentsRan = 3)).second)
+    // One of the turn failed and stays in the list: what still runs is said.
+    val failed = sub("k1", j3.threads.SubagentState.FAILED, endedAt = 2_000)
+    assertEquals("1 subagent running", said(behind().copy(subagents = listOf(failed, sub("k2", j3.threads.SubagentState.DONE, endedAt = 2_000)))).second)
+    // A new turn that has no subagent of its own yet.
+    val next = thread("A", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = 0, backgroundAgents = 1)
+    assertEquals("1 subagent running", said(next).second)
+    // The subagents of a turn that runs are counted as before. A settled thread runs nothing.
+    assertEquals("1 subagent", said(next.copy(subagents = listOf(sub("k1", j3.threads.SubagentState.RUNNING)))).second)
+    assertEquals("1 subagent ran", said(one.copy(state = ThreadState.SETTLED, branch = null)).second)
+  }
+
+  @Test
   fun `a subagent's task is one line of plain text`() {
     val thread = thread("A", "/x/alpha", ThreadState.WORKING).copy(subagents = listOf(sub("k1", j3.threads.SubagentState.RUNNING, task = "Fix\nthe \u202Ebuild " + "x".repeat(500))))
     val task = threadsPanelState(listOf(thread)).groups.single().rows.single().children.single().task
