@@ -3284,10 +3284,37 @@ class ThreadSession(
     return NotesNote(note, if (!thread.notesTold) null else if (due == NOTES_DUE_SUMMARY) j3.threads.NOTES_AFTER_SUMMARY else j3.threads.NOTES_AFTER_RESUME)
   }
 
-  suspend fun stop() {
+  /**
+   * The user's press of Stop. While a subagent runs, the Stop ends it with the turn: then [confirm] is asked first, with
+   * the words of [stopQuestion]. A press while the question is open does nothing more. A yes stops the turn that the
+   * question was about, and no later one.
+   */
+  suspend fun stopAsUser(confirm: suspend (question: String) -> Boolean) {
+    if (stopAsking.get()) return
+    val turn = synchronized(gate) { turnNumber.takeIf { workerActive && running.get() && !stopRequested } }
+    val question = if (turn == null) null else stopQuestion(runningSubagents(store.transcript(threadId), subagentTurn, followedTasks))
+    if (question == null) return stop()
+    if (!stopAsking.compareAndSet(false, true)) return
+    try {
+      if (confirm(question)) stop(turn)
+    }
+    finally {
+      stopAsking.set(false)
+    }
+  }
+
+  /** Whether the question of [stopAsUser] is open. */
+  private val stopAsking = AtomicBoolean(false)
+
+  suspend fun stop() = stop(null)
+
+  /** Stops the turn that runs. With [only] it stops nothing when that turn is over. */
+  private suspend fun stop(only: Long?) {
+    if (only != null && synchronized(gate) { turnNumber != only || !running.get() }) return
     // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
     talk.stopped(threadId)
     val turn = synchronized(gate) {
+      if (only != null && turnNumber != only) return
       stops++
       if (!workerActive) return
       // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.

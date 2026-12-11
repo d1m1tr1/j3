@@ -504,6 +504,14 @@ private class ReplaySession(
             playLater(client, step.steps)
           }
         }
+        is ReplayStep.Hold -> {
+          val until = System.nanoTime() + step.ms * 1_000_000
+          while (System.nanoTime() < until) {
+            if (cancelled) return false
+            echoSteered()
+            delay(50)
+          }
+        }
         is ReplayStep.PlanReview -> {
           if (mode != "plan") {
             emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("No plan to review: this thread is not in Plan mode."))))

@@ -56,6 +56,9 @@ internal sealed interface ReplayStep {
    */
   data class Later(val afterMs: Long, val steps: List<ReplayStep>) : ReplayStep
 
+  /** Keeps the turn open for [ms] with no word of the agent, as Claude's adapter does while a subagent runs. A steered message is answered meanwhile. */
+  data class Hold(val ms: Long) : ReplayStep
+
   /** Asks the user a question and waits. Then says what it was told, or plays [unanswered]. */
   @OptIn(UnstableApi::class)
   data class Question(val message: String, val schema: ElicitationSchema, val unanswered: List<ReplayStep>) : ReplayStep
@@ -98,6 +101,7 @@ internal object ReplayScenarios {
     "background-two" -> backgroundTwo
     "subagent" -> subagentBehind
     "subagent-mix" -> subagentMix
+    "subagent-held" -> subagentHeld
     "subagent-card" -> subagentCard
     "wake" -> wake
     "wake-ask" -> wakeAsk
@@ -387,6 +391,9 @@ internal object ReplayScenarios {
 
   /** The agent starts a subagent in the background and ends its turn. Then the subagent takes a step, with no prompt. It never ends. */
   val subagentBehind: List<ReplayStep> = backgroundAgent() + message("started", 1) + ReplayStep.Later(300, backgroundAgentStep())
+
+  /** The agent starts a subagent in the background, and its turn stays open for two minutes. */
+  val subagentHeld: List<ReplayStep> = backgroundAgent() + message("I wait for the subagent.", 1) + ReplayStep.Hold(120_000) + message("It did not end.", 2)
 
   /** As [subagentBehind], with a sort of subagent: its row in the work log is a card. */
   val subagentCard: List<ReplayStep> = backgroundAgent("general-purpose") + message("started", 1) + ReplayStep.Later(300, backgroundAgentStep())

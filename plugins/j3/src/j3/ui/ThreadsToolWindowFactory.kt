@@ -988,9 +988,9 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   private fun newThread() = newThreadIn(projectFilter.value)
 
-  /** A turn of the thread is stopped as the Stop button stops it. */
+  /** A turn of the thread is stopped as the Stop button stops it: with the question first while a subagent runs. */
   fun stop(threadId: String) {
-    scope.launch { if (sessions.store.get(threadId) != null) sessions.get(threadId).stop() }
+    scope.launch { if (sessions.store.get(threadId) != null) sessions.get(threadId).stopAsUser { question -> j3.sessions.askToStop(project, question) } }
   }
 
   /**

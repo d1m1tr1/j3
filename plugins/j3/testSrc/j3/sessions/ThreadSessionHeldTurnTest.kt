@@ -527,4 +527,65 @@ class ThreadSessionHeldTurnTest {
       }
     }
   }
+
+  @Test
+  fun `the user's stop asks first while a subagent runs, and stops the turn only after a yes`() = withTempHome {
+    agentTest { background ->
+      val cases = listOf(OPEN_SUBAGENT to "This also stops 1 subagent: Check the parser.", subagentEvents() to "This also stops 1 subagent: Wait and say ok.",
+                         OPEN_SUBAGENT + subagentEvents() to "This also stops 2 subagents.")
+      for ((opening, question) in cases) {
+        val f = held(background, opening)
+        val asked = ArrayList<String>()
+        f.session.stopAsUser { asked += it; false }
+        assertEquals(listOf(question), asked)
+        assertEquals(0, f.agent.cancels.get())
+        assertEquals(ThreadState.WORKING, f.store.get(f.id)?.state)
+        f.session.stopAsUser { asked += it; true }
+        assertEquals(2, asked.size)
+        f.awaitIdle()
+        assertEquals(1, f.agent.cancels.get())
+      }
+    }
+  }
+
+  @Test
+  fun `the user's stop asks nothing with no subagent`() = withTempHome {
+    agentTest { background ->
+      val f = held(background, emptyList())
+      f.session.stopAsUser { error("nothing is asked") }
+      f.awaitIdle()
+      assertEquals(1, f.agent.cancels.get())
+      // With no turn it does nothing.
+      f.session.stopAsUser { error("nothing is asked") }
+    }
+  }
+
+  @Test
+  fun `a yes stops the turn that still runs, also when its subagent ended, and never a later turn`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      f.session.stopAsUser {
+        f.agent.say(AgentEvent.ToolCallUpdated("sub-1", ToolStatus.DONE, null, "fine", null, toolName = "Agent"))
+        f.await("the subagent is over") { f.store.transcript(f.id).any { it is TranscriptItem.ToolCall && it.status == ToolStatus.DONE } }
+        // A second press while the question is open asks nothing more, and stops nothing.
+        f.session.stopAsUser { error("asked twice") }
+        assertEquals(0, f.agent.cancels.get())
+        true
+      }
+      f.awaitIdle()
+      assertEquals(1, f.agent.cancels.get())
+
+      val g = held(background)
+      g.session.stopAsUser {
+        g.agent.end()
+        g.awaitIdle()
+        g.session.submit("first")
+        g.await("the next turn runs") { g.agent.prompts.size == 2 && g.store.transcript(g.id).count { it is TranscriptItem.AgentMessage } == 2 }
+        true
+      }
+      assertEquals(0, g.agent.cancels.get())
+      assertEquals(ThreadState.WORKING, g.store.get(g.id)?.state)
+      assertEquals(emptyList<String>(), g.notices())
+    }
+  }
 }

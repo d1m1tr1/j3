@@ -274,6 +274,8 @@ class ChatViewModel(
    * for a view that does not ask. Asked once after each turn that ended, off the UI thread, for the suggested next message.
    */
   private val uncommitted: ((workDir: String) -> Boolean?)? = null,
+  /** Asks the user the question of a Stop that also stops subagents ([j3.sessions.stopQuestion]). True stops. */
+  private val confirmStop: suspend (question: String) -> Boolean = { true },
   /** Reads the end of the output file of a background task ([j3.sessions.readTail]). Reads the disk: called on [Dispatchers.IO] only. */
   private val readOutput: (outputPath: String, taskId: String, sessionId: String?) -> j3.sessions.TailRead = { path, task, session -> j3.sessions.readTail(path, task, session) },
 ) {
@@ -1576,7 +1578,7 @@ class ChatViewModel(
   }
 
   fun stop() {
-    scope.launch { session.stop() }
+    scope.launch { session.stopAsUser(confirmStop) }
   }
 
   /** Answers the request [permissionKey] as it was drawn at [seenRevision]: see [j3.sessions.answerRequest]. */
