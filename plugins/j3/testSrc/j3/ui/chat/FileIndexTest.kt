@@ -183,5 +183,9 @@ class FileIndexTest {
     }
     assertEquals(Names.Found(listOf("a.txt"), cut = false), shut(plain.resolve("shut")) { folderNames(plain, 10) })
     assertEquals(Names.Failed, shut(plain) { folderNames(plain, 10) })
+    // The folder above refuses: whether there is a folder is not known, and that is not "nothing in it".
+    val above = Files.createDirectories(dir.resolve("above/in")).parent
+    write(above, "in/c.txt")
+    assertEquals(Names.Failed, shut(above) { folderNames(above.resolve("in"), 10) })
   }
 }

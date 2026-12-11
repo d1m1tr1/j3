@@ -35,7 +35,7 @@ internal class FilesWindowFactory : ToolWindowFactory, DumbAware {
       conversationOf = { threadId -> j3.sessions.ThreadSessions.getInstance().store.transcriptInMemory(threadId) },
       works = { folder ->
         val sessions = j3.sessions.ThreadSessions.getInstance()
-        j3.changes.worksIn(folder, sessions.store.list(), sessions.followingIn(), project.service<j3.ui.panel.ThreadTerminals>().foldersOnScreen())
+        j3.changes.worksIn(folder, sessions.store.list(), sessions.followingIn(), project.service<j3.ui.panel.ThreadTerminals>().foldersAtWork())
       },
     )
     com.intellij.openapi.util.Disposer.register(files) { scope.cancel() }

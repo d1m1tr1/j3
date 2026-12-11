@@ -122,10 +122,17 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** Every owner with a terminal, in the order each first opened one. */
   fun owners(): List<String> = book.threads().toList()
 
-  /** The folders that the open terminals were started in, while the Terminal window is on screen; none while it is not. A thread can work in another folder by now. On the UI thread. */
-  fun foldersOnScreen(): Set<String> =
-    if (com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.isVisible != true) emptySet()
-    else book.threads().flatMapTo(HashSet()) { owner -> book.of(owner).map { it.widget.folder } }
+  /** The folders in which commands that j3 runs itself ([runCommand]) have not ended, by the id of their terminals. Written on any thread. */
+  private val commandFolders = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+  /**
+   * The folders where a terminal can write now: of each command that j3 runs itself and that has not ended, and while
+   * the Terminal window is on screen of every open terminal, by the folder it was started in. A thread can work in
+   * another folder by now. On the UI thread.
+   */
+  fun foldersAtWork(): Set<String> =
+    if (com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.isVisible != true) commandFolders.values.toSet()
+    else commandFolders.values.toSet() + book.threads().flatMapTo(HashSet()) { owner -> book.of(owner).map { it.widget.folder } }
 
   /** Whose terminal [id] is. */
   fun ownerOf(id: Int): String? = book.ownerOf(id)
@@ -245,8 +252,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         handed = true
         entry.widget.closing = { ending.closed() }
         val goneSaid = java.util.concurrent.atomic.AtomicBoolean()
+        commandFolders[entry.id] = folder
         fun processGone() {
           if (!goneSaid.compareAndSet(false, true)) return
+          commandFolders.remove(entry.id)
           // What the command wrote is there now. Its folder by the name that was asked for, as the windows know it.
           j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.COMMAND_ENDED)
           gone()

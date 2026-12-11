@@ -2778,7 +2778,25 @@ internal class DevCommands : ProjectActivity {
     }
     delay(1500)
     val seen = ui { tab.hasRowForDev("outside.txt") }
-    LOG.info("j3 dev files-keep: start=[$start] afterChange=[$afterChange] newDeletedTracked=$rows secondThread=[$second] closedFolderOpen=$closed outside=$unseen->$seen trees=${ui { tab.treesBuilt } - built}")
+    val trees = ui { tab.treesBuilt }
+    // A folder that was closed in Changed is closed when the user comes back from another folder.
+    val right = project.service<j3.ui.panel.ThreadPanelController>().right
+    ui { right.show(two.id, j3.ui.right.FilesShow.CHANGED) }
+    delay(1500)
+    fun short() = tab.describe().substringBefore(" roots=")
+    val changedOpen = ui { "${short()} src=${tab.hasOpenForDev("src")}" }
+    ui { tab.placeForDev(open = emptyList(), closed = listOf("src"), picked = null, top = null) }
+    delay(500)
+    val changedClosed = ui { tab.hasOpenForDev("src") }
+    val away = sessions.store.create(J3Paths.home().resolve("dev-repo/docs").toString(), AgentDefinitions.replay.id, null, "Files: another folder")
+    rememberDevThread(away.id)
+    ui { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(away.id), true) }
+    delay(2000)
+    val there = ui { tab.describe() }.substringBefore(" links=")
+    ui { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(two.id), true) }
+    delay(2000)
+    val back = "before=[$changedOpen] closed=${!changedClosed} away=[$there] after=[${ui { "${short()} src=${tab.hasOpenForDev("src")}" }}] rowThere=${ui { tab.hasRowForDev("src/part-1.kt") }}"
+    LOG.info("j3 dev files-keep: start=[$start] afterChange=[$afterChange] newDeletedTracked=$rows secondThread=[$second] closedFolderOpen=$closed outside=$unseen->$seen changedAfterBack=[$back] trees=${trees - built}")
   }
 
   /** `files-terminal`: a command typed into a terminal of j3 makes a file. j3 is not told of it. The line says after how many seconds Files had its row: 31 at most. */

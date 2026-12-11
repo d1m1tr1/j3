@@ -116,8 +116,8 @@ class TreeStepsTest {
     fun key(path: String) = RowKey("r", path, true)
     val before = tree("a/x.kt", "b/x.kt", "b/y.kt")
     val after = tree("a/x.kt", "b/x.kt", "c/x.kt")
-    assertEquals(setOf(key("a"), key("c")), openInShortList(setOf(key("a")), before, after, "r"))
-    assertEquals(setOf(key("a"), key("b")), openInShortList(emptySet(), emptyList(), before, "r"))
+    assertEquals(setOf(key("a"), key("c")), openInShortList(setOf(key("a")), folderKeys(before, "r"), after, "r"))
+    assertEquals(setOf(key("a"), key("b")), openInShortList(emptySet(), emptySet(), before, "r"))
   }
 
   @Test

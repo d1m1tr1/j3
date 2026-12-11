@@ -24,7 +24,8 @@ sealed interface Names {
  * lists a tracked file also when it is gone from the disk. Reads the disk and may start git: not for the UI thread.
  */
 fun folderNames(folder: Path, limit: Int): Names {
-  if (!Files.isDirectory(folder)) return Names.Found(emptyList(), cut = false)
+  // A folder that the disk does not speak of is not an empty one.
+  if (!Files.isDirectory(folder)) return if (Files.exists(folder) || Files.notExists(folder)) Names.Found(emptyList(), cut = false) else Names.Failed
   // Only the top of a checkout is asked: git would answer for whatever repository surrounds any other folder.
   if (Files.exists(folder.resolve(".git"))) {
     try {

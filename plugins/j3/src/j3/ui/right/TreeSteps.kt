@@ -91,8 +91,11 @@ fun treeSteps(before: List<FileNode>, after: List<FileNode>): TreeSteps? {
   return if (level(emptyList(), before, after)) TreeSteps(steps, rows) else null
 }
 
-/** Where the user is in the tree: what is open, what is picked, and the first row on screen with the pixels of it that are hidden. */
-data class TreePlace(val open: Set<RowKey>, val picked: RowKey?, val top: RowKey?, val hidden: Int)
+/**
+ * Where the user is in the tree: what is open, what is picked, and the first row on screen with the pixels of it that
+ * are hidden. [folders] are the folders that the tree had, open or closed: it is there for a place that is kept.
+ */
+data class TreePlace(val open: Set<RowKey>, val picked: RowKey?, val top: RowKey?, val hidden: Int, val folders: Set<RowKey> = emptySet())
 
 /**
  * The keys of the folders among [after], rows of [root], that are open when [open] were: a folder that was open, and
@@ -124,9 +127,9 @@ fun folderKeys(nodes: List<FileNode>, root: String): Set<RowKey> {
   return found
 }
 
-/** The folders that are open in a short list, as Changed is: each of them, until the user closed it. A folder that comes into the list is open. */
-fun openInShortList(open: Set<RowKey>, before: List<FileNode>, after: List<FileNode>, root: String): Set<RowKey> =
-  openAfter(open, after, root) + (folderKeys(after, root) - folderKeys(before, root))
+/** The folders that are open in a short list, as Changed is: each of them, until the user closed it. A folder that is not among [before], the folders that the list had, is open. */
+fun openInShortList(open: Set<RowKey>, before: Set<RowKey>, after: List<FileNode>, root: String): Set<RowKey> =
+  openAfter(open, after, root) + (folderKeys(after, root) - before)
 
 /** The rows of the shown folders at [places] themselves that are open when [open] were. [had] says that the tree had rows below the one folder. */
 fun topsOpen(open: Set<RowKey>, places: List<String>, had: Boolean): Set<RowKey> =
