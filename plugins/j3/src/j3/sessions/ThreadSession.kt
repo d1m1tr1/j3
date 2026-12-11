@@ -675,7 +675,8 @@ class ThreadSession(
     val token = synchronized(gate) {
       retired = false
       if ((!ownDue && ownAside.isEmpty()) || workerActive) return
-      held = pending.isNotEmpty()
+      // A message that is on its way to the agent can come back: it waits as the others do.
+      held = pending.isNotEmpty() || giving != null
       claim()
     }
     launchWorker(token, held)
