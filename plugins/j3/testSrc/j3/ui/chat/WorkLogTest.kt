@@ -19,10 +19,11 @@ class WorkLogTest {
   private fun tool(
     id: String, title: String, kind: String, status: ToolStatus = ToolStatus.DONE, ms: Long? = 300, paths: List<String> = emptyList(),
     parent: String? = null, diff: FileDiff? = null, exit: Int? = null, interrupted: Boolean = false, toolName: String? = null, output: String? = null,
+    description: String? = null,
   ) = TranscriptItem.ToolCall(
     "t1-tool-$id", title, kind, status, output, diff, paths, startedAt = ms?.let { 1_000 },
     endedAt = ms?.takeIf { status == ToolStatus.DONE || status == ToolStatus.FAILED }?.let { 1_000 + it },
-    parent = parent?.let { "t1-tool-$it" }, toolName = toolName, exitCode = exit, interrupted = interrupted,
+    parent = parent?.let { "t1-tool-$it" }, toolName = toolName, exitCode = exit, interrupted = interrupted, description = description,
   )
 
   private fun perm(id: String, chosen: String?, resolved: Boolean = true, automatic: Boolean = false, mode: PermissionMode? = null) =
@@ -119,6 +120,51 @@ class WorkLogTest {
     assertEquals("", line(tool("1", "ls", "execute", ms = null)).meta)
     assertEquals("", line(tool("1", "ls", "execute", ToolStatus.RUNNING, ms = null), running = true).meta)
     assertEquals("", line(TranscriptItem.ToolCall("t1-tool-1", "ls", "execute", ToolStatus.DONE, startedAt = 9, endedAt = 3)).meta)
+  }
+
+  @Test
+  fun `a step has its time alone beside its meta, and none while it waits for the user`() {
+    assertEquals("ok · 0.3s" to "0.3s", line(tool("1", "ls", "execute", exit = 0)).let { it.meta to it.time })
+    assertEquals("exit 1 · 12s" to "12s", line(tool("1", "ls", "execute", ToolStatus.FAILED, ms = 12_000, exit = 1)).let { it.meta to it.time })
+    assertEquals("12s", line(tool("1", "ls", "execute", ToolStatus.FAILED, ms = 12_000, interrupted = true)).time)
+    val running = (log(tool("1", "ls", "execute", ToolStatus.RUNNING), running = true, now = 25_000).second.single() as WorkRow.Step).line
+    assertEquals("0:24", running.time)
+    assertEquals("", line(tool("1", "git push", "execute", ToolStatus.PENDING), perm("1", null, resolved = false), running = true).time)
+    assertEquals("", line(tool("1", "git push", "execute"), perm("1", "reject")).time)
+    assertEquals("", line(tool("1", "ls", "execute", ms = null)).time)
+    assertEquals("", line(TranscriptItem.Thought("t1-th1", "Looking.")).time)
+  }
+
+  @Test
+  fun `a read and an edit carry the path of their first file and the count of the others`() {
+    val read = line(tool("1", "Read", "read", paths = listOf("$dir/docs/notes.md", "/etc/hosts", "$dir/b.kt")))
+    assertEquals(listOf("docs/notes.md", 2, 1, "docs/notes.md +2, 1 outside"), listOf(read.path, read.others, read.outside, read.target))
+    val edit = line(tool("1", "Edit", "edit", diff = FileDiff("$dir/a.kt", "x", "y")))
+    assertEquals(listOf("a.kt", 0, 0), listOf(edit.path, edit.others, edit.outside))
+    assertEquals("src/a⟨U+200B⟩.kt", line(tool("1", "Read", "read", paths = listOf("$dir/src/a\u200B.kt"))).path)
+    // No file is named, and a command that names files is no read.
+    assertNull(line(tool("1", "Read something", "read")).path)
+    assertEquals(null to 0, line(tool("1", "cat a b", "execute", paths = listOf("$dir/a", "$dir/b"))).let { it.path to it.others })
+    // Of a path too long to show the end stays: there is the name of the file.
+    val long = line(tool("1", "Read", "read", paths = listOf("$dir/" + "folder/".repeat(100) + "Clone.kt"))).path!!
+    assertTrue(long.startsWith("…") && long.endsWith("folder/Clone.kt") && long.length == 161, long)
+    val huge = line(tool("1", "Read", "read", paths = listOf("/" + "a/".repeat(1_000_000) + "b.kt"))).path!!
+    assertTrue(huge.endsWith("/b.kt") && huge.length == 161, huge)
+  }
+
+  @Test
+  fun `a command carries what it is for, and no other step does`() {
+    assertEquals("Look for a local copy", line(tool("1", "ls", "execute", description = "Look for a local copy")).description)
+    assertEquals("Look⟨U+00AD⟩ here", line(tool("1", "ls", "execute", description = "Look\u00AD here")).description)
+    assertNull(line(tool("1", "ls", "execute")).description)
+    assertNull(line(tool("1", "Read", "read", paths = listOf("$dir/a"), description = "Read it")).description)
+  }
+
+  @Test
+  fun `each step opens but the answer of a request whose call is not in the turn`() {
+    assertTrue(line(tool("1", "ls", "execute")).opens)
+    assertTrue(line(TranscriptItem.Thought("t1-th1", "Looking.")).opens)
+    assertFalse(line(perm("ghost", "reject")).opens)
   }
 
   @Test

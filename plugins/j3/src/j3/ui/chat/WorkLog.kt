@@ -25,6 +25,16 @@ data class StepLine(
   val evidence: j3.actions.ProjectCommand? = null,
   /** `no output for 5m`, for a command that runs and has said nothing for that long; null otherwise. */
   val quiet: String? = null,
+  /** The time alone: how long an ended step took, or the clock of one that runs. Empty when it is not known, and while the call waits for the user. */
+  val time: String = "",
+  /** For a read and an edit: the first file, as [shownPath] gives it. Of a long path the end is kept, where the name is. Null when no file is named. */
+  val path: String? = null,
+  /** For a read and an edit: how many more files it names, and how many of them are not in the folder. */
+  val others: Int = 0, val outside: Int = 0,
+  /** For a command: what the agent says that it is for, in one line. Null when it says nothing. */
+  val description: String? = null,
+  /** Whether a click has something to show. False only for the answer of a request whose call is not in the turn. */
+  val opens: Boolean = true,
 )
 
 /** A row of the work log. */
@@ -231,6 +241,7 @@ private const val TARGET_LIMIT = 160
 
 /** How much of a tool title a row looks at: more than it shows, so the cut is made by [plain]. */
 private const val TITLE_LOOKED_AT = 4 * TARGET_LIMIT
+private const val DESCRIPTION_LIMIT = 200
 private const val DETAIL_LIMIT = 8_000
 private const val TAIL_LINES = 12
 private const val TAIL_SCAN = 262_144
@@ -334,14 +345,14 @@ fun workLog(
     // A line break of any kind is a line break here: the row shows it as one mark.
     val start = visible(unwrapped(tool.title).take(TITLE_LOOKED_AT).replace("\r\n", "\n").replace('\r', '\n'), tabs = true)
     val title = plain(start, TARGET_LIMIT, oneLine = true)
-    val path = tool.paths.firstOrNull() ?: tool.diff?.path
+    val path = (tool.paths.firstOrNull() ?: tool.diff?.path).takeIf { kind == StepKind.READ || kind == StepKind.EDIT }
+    // The other files are counted, and the ones that are not in the folder are said not to be.
+    val others = if (path != null) (tool.paths.size - 1).coerceAtLeast(0) else 0
+    val outside = if (path != null) tool.paths.drop(1).take(OTHER_PATHS).count { isOutside(shownPath(it, workDir, home)) } else 0
     val named = when (kind) {
       StepKind.COMMAND -> plain(homeShort(dropWord(start, "Run"), home), TARGET_LIMIT, oneLine = true)
       StepKind.READ, StepKind.EDIT ->
         if (path != null) {
-          // The other files are counted, and the ones that are not in the folder are said not to be.
-          val others = tool.paths.size - 1
-          val outside = tool.paths.drop(1).take(OTHER_PATHS).count { isOutside(shownPath(it, workDir, home)) }
           plain(visible(shownPath(path, workDir, home).take(TITLE_LOOKED_AT)), TARGET_LIMIT, oneLine = true) + (if (others > 0) " +$others" else "") + (if (outside > 0) ", $outside outside" else "")
         }
         else plain(dropWord(start, "Read", "Edit", "Write", "Delete", "Move"), TARGET_LIMIT, oneLine = true)
@@ -379,16 +390,17 @@ fun workLog(
     }
     val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) tool.endedAt - tool.startedAt else null
     if (took != null) spent[tool.key] = took
+    val time = when (end) {
+      StepEnd.DONE, StepEnd.FAILED, StepEnd.INTERRUPTED -> took?.let { span(it) }
+      // The clock of a call that waits for the user would count the user's time, not the call's.
+      StepEnd.RUNNING -> tool.startedAt?.takeIf { !waiting && !review }?.let { clock(((now - it) / 1000).coerceAtLeast(0)) }
+      StepEnd.REJECTED -> null
+    }
     val meta = listOfNotNull(
       // `ok` only for a command that ended: one that was cut off did not end well, whatever code it left.
       tool.exitCode?.let { code -> if (code != 0) "exit $code" else "ok".takeIf { end == StepEnd.DONE } },
       "interrupted".takeIf { end == StepEnd.INTERRUPTED && kind != StepKind.AGENT },
-      when (end) {
-        StepEnd.DONE, StepEnd.FAILED, StepEnd.INTERRUPTED -> took?.let { span(it) }
-        // The clock of a call that waits for the user would count the user's time, not the call's.
-        StepEnd.RUNNING -> tool.startedAt?.takeIf { !waiting && !review }?.let { clock(((now - it) / 1000).coerceAtLeast(0)) }
-        StepEnd.REJECTED -> null
-      },
+      time,
     ).joinToString(" · ")
     val note = when {
       waiting -> "needs you"
@@ -401,7 +413,9 @@ fun workLog(
     // or still waits to be allowed, ran nothing.
     val evidence = if (kind != StepKind.COMMAND || declared.isEmpty() || end == StepEnd.REJECTED || waiting || neverAllowed(permission)) null else declaredFor(tool, declared)
     return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode, evidence = evidence,
-                    quiet = if (kind == StepKind.COMMAND && end == StepEnd.RUNNING && !waiting) j3.ui.quietNote(tool.startedAt, tool.outputAt, now) else null)
+                    quiet = if (kind == StepKind.COMMAND && end == StepEnd.RUNNING && !waiting) j3.ui.quietNote(tool.startedAt, tool.outputAt, now) else null,
+                    time = time.orEmpty(), path = path?.let { filePath(shownPath(it, workDir, home)) }, others = others, outside = outside,
+                    description = tool.description?.takeIf { kind == StepKind.COMMAND }?.let { plain(visible(it.take(TITLE_LOOKED_AT)), DESCRIPTION_LIMIT, oneLine = true) })
   }
 
   fun rows(container: String?, depth: Int): List<WorkRow> {
@@ -436,7 +450,7 @@ fun workLog(
             val refused = item.choices.firstOrNull { it.id == item.chosenId }?.allows == false
             out += WorkRow.Step(StepLine(
               item.key, StepKind.OTHER, if (refused) StepEnd.REJECTED else StepEnd.DONE, if (refused) "Rejected" else "Asked",
-              plain(item.title, TARGET_LIMIT, oneLine = true), "", permissionNote(item), null, null, false,
+              plain(item.title, TARGET_LIMIT, oneLine = true), "", permissionNote(item), null, null, false, opens = false,
             ))
           }
           else -> {}
@@ -565,6 +579,14 @@ private fun failedIn(row: WorkRow): Int = when (row) {
   is WorkRow.Agent -> (if (row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED) 1 else 0) + row.children.sumOf { failedIn(it) }
   is WorkRow.Agents -> row.agents.sumOf { failedIn(it) }
   else -> 0
+}
+
+/** [shown] as [StepLine.path] has it: each character visible, in one line. Of a path longer than [TARGET_LIMIT] the end stays, after `…`. */
+private fun filePath(shown: String): String {
+  val text = plain(visible(shown.takeLast(TITLE_LOOKED_AT)), Int.MAX_VALUE, oneLine = true)
+  if (shown.length <= TITLE_LOOKED_AT && text.length <= TARGET_LIMIT) return text
+  val end = text.takeLast(TARGET_LIMIT)
+  return "…" + if (Character.isLowSurrogate(end[0])) end.drop(1) else end
 }
 
 /** Whether a path as [shownPath] gives it is not in the thread's folder. */
