@@ -114,7 +114,7 @@ fun documentsOf(items: List<TranscriptItem>, workDir: String? = null): List<Turn
   val inTurn = HashMap<String, Int>()
   var turn = 0
   for (item in items) {
-    if (item is TranscriptItem.UserMessage && !item.steer) {
+    if (j3.ui.chat.startsTurn(item)) {
       turn++
       inTurn.clear()
     }

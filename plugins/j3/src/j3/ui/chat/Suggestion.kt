@@ -74,7 +74,7 @@ fun suggestionsFor(state: SuggestionInput): List<String> {
  * after the turn (null when it was not asked or did not say: then nothing is suggested for it). Reads no disk.
  */
 fun suggestionInput(thread: j3.threads.J3Thread, items: List<j3.threads.TranscriptItem>, running: Boolean, requests: Int, uncommitted: Boolean?): SuggestionInput {
-  val last = items.indexOfLast { it is j3.threads.TranscriptItem.UserMessage && !it.steer }
+  val last = items.indexOfLast { startsTurn(it) }
   val turn = if (last < 0) items else items.subList(last, items.size)
   val draft = planDrafts(items).lastOrNull()
   val planning = thread.permissionMode == j3.permissions.PermissionMode.PLAN && threadPlan(items)?.let { it.draft == null } == true

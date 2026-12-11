@@ -2,7 +2,9 @@ package j3.ui.chat
 
 import j3.actions.ProjectActions
 import j3.actions.ProjectScript
+import j3.agents.ToolStatus
 import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -15,6 +17,60 @@ class ThreadBarTest {
     assertEquals(0, turnOf(listOf(TranscriptItem.Notice("n", "hello", false))))
     assertEquals(2, turnOf(listOf(user(1), TranscriptItem.AgentMessage("t1-a", "ok"), user(2))))
     assertEquals(2, turnOf(listOf(user(1), user(9, steer = true), TranscriptItem.AgentMessage("t1-a", "ok"), user(2))))
+  }
+
+  @Test
+  fun `a message from another thread starts a turn for each reader that counts turns`() {
+    val notes = "/w/notes.md"
+    fun call(key: String, kind: String, title: String, status: ToolStatus = ToolStatus.DONE, tool: String? = null, subject: String? = null, paths: List<String> = emptyList(), output: String? = null) =
+      TranscriptItem.ToolCall(key, title, kind, status, output, startedAt = 1_000, endedAt = if (status == ToolStatus.DONE) 2_000 else null, paths = paths, exitCode = if (status == ToolStatus.DONE) 0 else null,
+                              toolName = tool, subject = subject, answered = if (output != null) true else null, command = title.takeIf { kind == "execute" })
+    val other = TranscriptItem.FromThread("t2-u", "other", "Tidy routes", "claude", "Which file?")
+    val scripts = listOf(ProjectScript("Test", "make test", kind = j3.actions.CommandKind.TEST))
+    val items = listOf(
+      user(1), other,
+      call("t2-a", "edit", "Write", paths = listOf(notes)), call("t2-b", "edit", "Write", paths = listOf("/w/docs/plan.md")), call("t2-c", "execute", "make test"),
+      call("t2-d", "think", "Review", tool = "Agent", subject = "codex:codex-rescue", output = "## Findings\n\n1. one\n"),
+      TranscriptItem.AgentMessage("t2-m", "See https://claude.ai/artifact/r1 and shots/a.png"),
+    )
+    val thread = j3.threads.J3Thread("id", "T", "/x", "claude", null, j3.threads.ThreadState.IDLE, null, 0, 0)
+    val facts = j3.artifacts.artifactFacts("id", "T", items, scripts, null, null, { false }, 0, "/w")
+    assertAll(
+      { assertEquals(2, evidenceRows(items, scripts, 9_000, live = false).single { it.evidence != null }.turn, "the result of a declared command") },
+      { assertEquals(2, j3.threads.notesChangedIn(items, notes), "the notes") },
+      { assertEquals(listOf(2, 2), j3.threads.documentsOf(items).map { it.turn }, "the documents") },
+      { assertEquals(2, j3.sessions.turnOfItem(items, "t2-m"), "a quoted message") },
+      { assertEquals(listOf(2), j3.artifacts.artifactPages(items, listOf("claude.ai")).pages.map { it.turn }, "a page") },
+      { assertEquals(listOf(2), j3.artifacts.picturesOf(items, "/w").map { it.turn }, "a picture") },
+      { assertEquals(listOf(2), facts.checks.map { it.turn }, "a check") },
+      { assertEquals("t2-u", j3.artifacts.turnKey(items, 2), "Show in Thread") },
+      { assertEquals(1, rewindOffer(thread, items, "t1-u", null, scratch = false)?.laterTurns, "the later turns of a rewind") },
+    )
+  }
+
+  @Test
+  fun `the turn of a message from another thread begins at that message`() {
+    val other = TranscriptItem.FromThread("t2-u", "other", "Tidy routes", "claude", "Which file?")
+    val open = TranscriptItem.ToolCall("t1-x", "make test", "execute", ToolStatus.RUNNING, startedAt = 1_000)
+    val failed = TranscriptItem.ToolCall("t1-y", "npm test", "execute", ToolStatus.FAILED)
+    val skill = TranscriptItem.ToolCall("t1-s", "Load skill: my-skill", "other", ToolStatus.DONE, toolName = "Skill", subject = "my-skill")
+    val question = TranscriptItem.Question("t1-q", "Which one?", emptyList())
+    val steps = TranscriptItem.Plan("t1-p", listOf(j3.agents.PlanEntry("One", false)))
+    fun thread(state: j3.threads.ThreadState) = j3.threads.J3Thread("id", "T", "/x", "claude", null, state, null, 0, 0)
+    val working = thread(j3.threads.ThreadState.WORKING)
+    val ended = TranscriptItem.UserMessage("t1-u", "go", seconds = 3)
+    val items = listOf(user(1), steps, skill, question, failed, open, other)
+    assertAll(
+      { assertEquals(null, j3.ui.threadNow(working, items), "a command that an earlier turn left open") },
+      { assertEquals(emptyList<String>(), j3.threads.skillsOfTurn(items), "the skills") },
+      { assertEquals(null, openQuestion(items, turnRunning = true), "a question that an earlier turn left open") },
+      { assertEquals(false, suggestionInput(thread(j3.threads.ThreadState.IDLE), items - open, running = false, requests = 0, uncommitted = null).testsFailed, "the tests of an earlier turn") },
+      { assertEquals(null, j3.ui.details.now(working, items, 9_000)?.progress, "the task list of an earlier turn") },
+      { assertEquals("first", j3.sessions.answerOfTurn(listOf(user(1), TranscriptItem.AgentMessage("t1-m", "first"), other, TranscriptItem.AgentMessage("t2-m", "second")), 1), "the answer of the turn before") },
+      { assertEquals("first", j3.talk.lastAnswer(listOf(ended, TranscriptItem.AgentMessage("t1-m", "first"), other, TranscriptItem.AgentMessage("t2-m", "second"))), "the answer of a review") },
+      { assertEquals(null, j3.talk.answerOffer(j3.talk.Asked("a", "id", sinceTurn = 1), listOf(ended, other, TranscriptItem.AgentMessage("t2-m", "second"), ended.copy(key = "t3-u"), TranscriptItem.AgentMessage("t3-m", "third"))), "the answer of a turn that was not asked for") },
+      { assertEquals(j3.changes.TurnSnapshot.None, j3.changes.turnSnapshot(listOf(ended.copy(checkpoint = 4), other), turnRuns = false), "the snapshot of an earlier turn") },
+    )
   }
 
   @Test

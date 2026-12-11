@@ -35,7 +35,7 @@ fun artifactFacts(
   val turnAt = HashMap<String, Int>()
   var turn = 0
   for (item in items) {
-    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    if (j3.ui.chat.startsTurn(item)) turn++
     turnAt[item.key] = turn
   }
   val plans = j3.ui.chat.planDrafts(items).mapNotNull { draft ->
@@ -72,7 +72,7 @@ fun artifactFacts(
 fun turnKey(items: List<TranscriptItem>, turn: Int): String? {
   if (turn <= 0) return null
   var at = 0
-  for (item in items) if (item is TranscriptItem.UserMessage && !item.steer && ++at == turn) return item.key
+  for (item in items) if (j3.ui.chat.startsTurn(item) && ++at == turn) return item.key
   return null
 }
 

@@ -257,7 +257,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     if (item is TranscriptItem.UserMessage || item is TranscriptItem.FromThread) {
       closeRun()
       // A steered message is part of the turn it went into; that turn's duration is on the message that started it.
-      if (item !is TranscriptItem.UserMessage || !item.steer) {
+      if (startsTurn(item)) {
         closeAside()
         closeTurn()
         turnSeconds = (item as? TranscriptItem.UserMessage)?.seconds

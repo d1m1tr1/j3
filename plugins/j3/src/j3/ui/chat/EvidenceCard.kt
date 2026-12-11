@@ -142,7 +142,7 @@ fun evidenceRows(items: List<TranscriptItem>, scripts: List<ProjectScript>, nowM
   var turn = 0
   val turns = turnOf(items)
   for (item in items) {
-    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    if (startsTurn(item)) turn++
     if (item !is TranscriptItem.ToolCall || item.key in asking) continue
     val command = declaredFor(item, scripts) ?: continue
     // A call left open by a turn that is over was stopped with it.

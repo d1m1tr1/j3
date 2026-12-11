@@ -295,6 +295,17 @@ class DetailsStateTest {
   }
 
   @Test
+  fun `a subagent runs, and one that ended says its turn, after a message from another thread`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "plan it"),
+      call("t1-a", null, ToolStatus.DONE, 0, 9_000, "fine", true),
+      TranscriptItem.FromThread("t2-u", "other", "Tidy routes", "claude", "Which file?"),
+      call("t2-a", null, ToolStatus.RUNNING, 380_000),
+    )
+    assertEquals(listOf(Triple("t2-a", "2m", Tone.RUNNING), Triple("t1-a", "turn 1", Tone.QUIET)), agentRows(items, nowMs = 500_000, live = true).map { Triple(it.key, it.fact, it.tone) })
+  }
+
+  @Test
   fun `P5 - a subagent is named by its task, by its kind when it has none`() {
     val items = listOf(
       TranscriptItem.UserMessage("t1-u", "go"),

@@ -21,7 +21,7 @@ fun answerOfTurn(items: List<TranscriptItem>, turn: Int): String? = ofTurn(items
 private fun ofTurn(items: List<TranscriptItem>, turn: Int): List<TranscriptItem> {
   val from = items.indexOfFirst { it.key == "t$turn-u" && it is TranscriptItem.UserMessage }
   if (from < 0) return emptyList()
-  val next = (from + 1 until items.size).firstOrNull { (items[it] as? TranscriptItem.UserMessage)?.steer == false } ?: items.size
+  val next = (from + 1 until items.size).firstOrNull { j3.ui.chat.startsTurn(items[it]) } ?: items.size
   return items.subList(from, next)
 }
 

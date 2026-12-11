@@ -203,7 +203,7 @@ fun questionLines(item: TranscriptItem.Question, turnRunning: Boolean, asCard: B
 
 /** Where the newest turn starts: after the last message that started one. A steered message starts none. */
 private fun newestTurn(items: List<TranscriptItem>): List<TranscriptItem> =
-  items.drop(items.indexOfLast { it is TranscriptItem.UserMessage && !it.steer } + 1)
+  items.drop(items.indexOfLast { startsTurn(it) } + 1)
 
 /** True when the item with [key] belongs to the turn that runs now. Only such a question can still be answered. */
 fun inRunningTurn(items: List<TranscriptItem>, key: String, turnRunning: Boolean): Boolean =

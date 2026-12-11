@@ -76,11 +76,11 @@ fun moreLinks(text: String, hosts: List<String>): Int = boundedLinks(text, hosts
 
 private val LINK_WORDS = Regex("\\[([^\\]\\n]{1,300})]\\(\\s*<?(https://[^\\s)>]+)")
 
-/** The turn each item stands in, counted from 1 by the user's messages. */
+/** The turn each item stands in, counted from 1 by the messages that started one. */
 private fun turns(items: List<TranscriptItem>): List<Int> {
   var turn = 0
   return items.map { item ->
-    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    if (j3.ui.chat.startsTurn(item)) turn++
     turn
   }
 }

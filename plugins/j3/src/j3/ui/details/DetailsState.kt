@@ -479,7 +479,7 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
   val rows = ArrayList<Pair<Int, AgentRow>>()
   var turn = 0
   for (item in items) {
-    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    if (j3.ui.chat.startsTurn(item)) turn++
     if (item !is TranscriptItem.ToolCall || (item.toolName !in SUBAGENT_TOOLS && item.key !in parents)) continue
     val kind = item.subject?.takeIf { item.toolName in SUBAGENT_TOOLS && it.isNotBlank() }
     val ref = kind?.let { pluginOf(it.trim()) }
@@ -529,7 +529,7 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
   val turn = j3.ui.chat.turnOf(items)
   if (turn == 0) return null
-  val from = items.indexOfLast { it is TranscriptItem.UserMessage && !it.steer }
+  val from = items.indexOfLast { j3.ui.chat.startsTurn(it) }
   // The task list of the last turn, as the agent last said it.
   val plan = (from + 1 until items.size).mapNotNull { items[it] as? TranscriptItem.Plan }.lastOrNull()
   val progress = plan?.let { taskProgress(it.entries) }

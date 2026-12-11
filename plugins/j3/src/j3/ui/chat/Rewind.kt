@@ -35,7 +35,7 @@ fun rewindOffer(
   val message = shown.getOrNull(at) as? TranscriptItem.UserMessage ?: return null
   // A steered message is in the middle of a turn, and a turn goes as a whole.
   if (message.steer) return null
-  val later = shown.drop(at + 1).count { it is TranscriptItem.UserMessage && !it.steer }
+  val later = shown.drop(at + 1).count { startsTurn(it) }
   val whyNot = when {
     scratch -> "Not for a thread without a project: it has no snapshots"
     thread.worktreePath == null && thread.baseCommit == null -> "This thread's folder is not a git repository, so it has no snapshots"

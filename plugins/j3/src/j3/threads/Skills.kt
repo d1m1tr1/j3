@@ -27,7 +27,7 @@ fun skillName(call: TranscriptItem.ToolCall): String? {
  * the last message that started one: a message steered into a turn starts none.
  */
 fun skillsOfTurn(items: List<TranscriptItem>): List<String> {
-  val from = items.indexOfLast { it is TranscriptItem.UserMessage && !it.steer }
+  val from = items.indexOfLast { j3.ui.chat.startsTurn(it) }
   val names = LinkedHashSet<String>()
   for (at in from + 1 until items.size) (items[at] as? TranscriptItem.ToolCall)?.let { skillName(it) }?.let { names += it }
   return names.toList()

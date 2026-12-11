@@ -104,7 +104,7 @@ fun withQuotes(quotes: List<ThreadQuote>, text: String): String {
 fun turnOfItem(items: List<TranscriptItem>, key: String): Int {
   var turn = 0
   for (item in items) {
-    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    if (j3.ui.chat.startsTurn(item)) turn++
     if (item.key == key) return turn
   }
   return 0

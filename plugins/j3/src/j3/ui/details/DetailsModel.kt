@@ -127,7 +127,15 @@ internal class DetailsModel(
     )
     val messages = HashMap<Int, String>()
     var turn = 0
-    for (item in items) if (item is TranscriptItem.UserMessage && !item.steer) messages[++turn] = item.text.take(400)
+    for (item in items) {
+      if (!j3.ui.chat.startsTurn(item)) continue
+      turn++
+      when (item) {
+        is TranscriptItem.UserMessage -> messages[turn] = item.text.take(400)
+        is TranscriptItem.FromThread -> messages[turn] = item.text.take(400)
+        else -> {}
+      }
+    }
     val card = needsYou(shown, items, nowMs)
     val place = ask.space?.let { space -> SpacePlace(space.name, if (state.scratch) "" else alsoIn(shown.projectPath, space.id, space.all)) }
     return quietFacts(DetailsFacts(

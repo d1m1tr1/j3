@@ -67,7 +67,7 @@ private fun answerAfter(items: List<TranscriptItem>, start: Int): String? {
   val out = StringBuilder()
   for (k in start + 1 until items.size) {
     val item = items[k]
-    if (item is TranscriptItem.UserMessage && !item.steer) break
+    if (j3.ui.chat.startsTurn(item)) break
     if (item !is TranscriptItem.AgentMessage) continue
     val text = item.text.trim()
     if (text.isEmpty()) continue
@@ -133,8 +133,8 @@ fun answerOffer(asked: Asked?, toItems: List<TranscriptItem>?): String? {
   var turn = 0L
   for (k in items.indices) {
     val item = items[k]
-    if (item !is TranscriptItem.UserMessage || item.steer) continue
-    if (++turn == wanted) return if (item.seconds == null) null else answerAfter(items, k)
+    if (!j3.ui.chat.startsTurn(item)) continue
+    if (++turn == wanted) return if ((item as? TranscriptItem.UserMessage)?.seconds == null) null else answerAfter(items, k)
   }
   return null
 }

@@ -56,6 +56,16 @@ class DetailsModelTest {
   }
 
   @Test
+  fun `a snapshot says the message of its turn, also after a message from another thread`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    val shown = thread("a", project)
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.FromThread("t2-u", "other", "Tidy routes", "claude", "Which file?"), TranscriptItem.UserMessage("t3-u", "add the test"))
+    val taken = j3.ui.panel.SnapshotsSection(listOf(3, 2).map { j3.ui.panel.SnapshotRow(it, "", "", label = "before turn $it", age = "1m") })
+    val facts = model(listOf(shown), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(shown, null, null)!!.copy(snapshots = taken), emptyList(), null, null))
+    assertEquals(listOf("before “add the test”", "before “Which file?”"), facts.snapshots!!.rows.map { it.what })
+  }
+
+  @Test
   fun `a file that the agent named in two ways is one document, as its latest turn wrote it`() = inFolder { root ->
     val project = Files.createDirectories(root.resolve("project"))
     Files.createDirectories(project.resolve("docs"))

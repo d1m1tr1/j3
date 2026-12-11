@@ -79,7 +79,7 @@ fun threadNow(thread: J3Thread, items: List<TranscriptItem>): ThreadNow? {
   }
   if (thread.state != ThreadState.WORKING) return null
   thread.subagents.firstOrNull { it.state == SubagentState.RUNNING && checkOf(it) != null }?.let { sub -> return ThreadNow.ForCheck(checkOf(sub)!!.agent, sub.startedAt) }
-  val from = items.indexOfLast { it is TranscriptItem.UserMessage && !it.steer }
+  val from = items.indexOfLast { j3.ui.chat.startsTurn(it) }
   // What became of the request for each call of the turn: a command that was refused, or whose request ended with
   // no answer, does not run, whatever the agent leaves its call as.
   val asked = HashMap<String, TranscriptItem.Permission>()

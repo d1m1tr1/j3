@@ -44,9 +44,10 @@ sealed interface TurnSnapshot {
  */
 fun turnSnapshot(items: List<TranscriptItem>, turnRuns: Boolean): TurnSnapshot {
   val shown = visibleItems(items)
-  val at = shown.indexOfLast { it is TranscriptItem.UserMessage && !it.steer }
-  if (at < 0) return TurnSnapshot.None
-  (shown[at] as TranscriptItem.UserMessage).checkpoint?.let { return TurnSnapshot.Taken(it) }
+  val at = shown.indexOfLast { j3.ui.chat.startsTurn(it) }
+  // A message of another thread's agent keeps no number of a snapshot: an earlier turn's is not its own.
+  val message = shown.getOrNull(at) as? TranscriptItem.UserMessage ?: return TurnSnapshot.None
+  message.checkpoint?.let { return TurnSnapshot.Taken(it) }
   // What j3 itself writes before the agent starts: notices about the worktree, and the question about the setup scripts.
   // The lines of a background command are j3's own also: a command of an earlier turn can end at any moment.
   val agentSilent = shown.subList(at + 1, shown.size).all {

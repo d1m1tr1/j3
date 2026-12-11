@@ -257,7 +257,7 @@ fun notesChangedIn(items: List<TranscriptItem>, notes: String): Int? {
   var turn = 0
   var last: Int? = null
   for (item in items) {
-    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    if (j3.ui.chat.startsTurn(item)) turn++
     val call = item as? TranscriptItem.ToolCall ?: continue
     // Only an edit that was done: one that failed, was refused or still runs changed nothing.
     if (call.kind == "edit" && call.status == j3.agents.ToolStatus.DONE && (call.paths.any { it == notes } || call.diff?.path == notes)) last = turn
