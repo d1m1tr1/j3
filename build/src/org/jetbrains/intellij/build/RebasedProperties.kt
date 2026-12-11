@@ -346,6 +346,7 @@ fun j3Version(communityHome: Path): String {
  * The `Info.plist` of the j3 bundle, from the one the platform writes for every product. Finder shows the [version] of
  * j3. `CFBundleVersion` stays the number of the build. The line that Finder shows
  * in Get Info names j3 and keeps the copyright of the platform. The bundle does not claim every kind of document.
+ * The questions of macOS about private folders say who asks and that the user can refuse ([withPrivacyTexts]).
  * Fails when the platform's template no longer has what is rewritten here.
  */
 fun j3InfoPlist(platformInfoPlist: String, version: String): String {
@@ -357,17 +358,51 @@ fun j3InfoPlist(platformInfoPlist: String, version: String): String {
   val withInfo = infoString.replace(shortVersion.replace(platformInfoPlist) { it.groupValues[1] + version + it.groupValues[2] }) { it.groupValues[1] + info + it.groupValues[2] }
   val allDocuments = Regex("\\s*<dict>(?:(?!</?dict>).)*<string>All documents</string>(?:(?!</?dict>).)*</dict>", RegexOption.DOT_MATCHES_ALL)
   check(allDocuments.containsMatchIn(withInfo)) { "Info.plist has no \"All documents\" type" }
-  return allDocuments.replace(withInfo, "")
+  return withPrivacyTexts(allDocuments.replace(withInfo, ""))
+}
+
+/** What macOS says when a command wants to look into a private folder, a volume, Music or Photos. */
+private const val LOOKS_HERE = "A command that an agent or you started in j3 wants to look here. Most work does not need it: you can refuse."
+
+/** The questions that a command which walks the disk brings up, and that the platform's template has. */
+private val LOOK_QUESTIONS = listOf(
+  "NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription", "NSDownloadsFolderUsageDescription",
+  "NSNetworkVolumesUsageDescription", "NSRemovableVolumesUsageDescription",
+)
+
+/** The same for Music and Photos: the platform's template does not have them. */
+private val ADDED_LOOK_QUESTIONS = listOf("NSAppleMusicUsageDescription", "NSPhotoLibraryUsageDescription")
+
+/** Questions of another kind that the template has. Their texts keep their meaning and name j3 as the one that asks. */
+private val OTHER_QUESTIONS = listOf("NSCameraUsageDescription", "NSMicrophoneUsageDescription")
+
+/**
+ * [plist] with j3's texts for the privacy questions of macOS. The questions about folders, volumes, Music and Photos
+ * get one text. The others say `j3` in place of `An application in j3`. Fails when a question is no longer there.
+ */
+private fun withPrivacyTexts(plist: String): String {
+  fun entry(key: String) = Regex("(<key>$key</key>\\s*<string>)[^<]*(</string>)")
+  for (key in LOOK_QUESTIONS + OTHER_QUESTIONS) check(entry(key).containsMatchIn(plist)) { "Info.plist has no $key" }
+  var texts = Regex("(<key>NS\\w+UsageDescription</key>\\s*<string>)An application in j3 ").replace(plist) { "${it.groupValues[1]}j3 " }
+  for (key in LOOK_QUESTIONS) texts = entry(key).replace(texts) { it.groupValues[1] + LOOKS_HERE + it.groupValues[2] }
+  for (key in ADDED_LOOK_QUESTIONS) {
+    texts = if (entry(key).containsMatchIn(texts)) entry(key).replace(texts) { it.groupValues[1] + LOOKS_HERE + it.groupValues[2] }
+    else texts.replaceFirst("<key>${LOOK_QUESTIONS.first()}</key>", "<key>$key</key>\n    <string>$LOOKS_HERE</string>\n    <key>${LOOK_QUESTIONS.first()}</key>")
+  }
+  return texts
 }
 
 /**
- * An `InfoPlist.strings` of the j3 bundle, from the one the platform writes: without its own line for Get Info, so
- * the line of `Info.plist` ([j3InfoPlist]) is shown in every language. Fails when the file has no such line.
+ * An `InfoPlist.strings` of the j3 bundle, from the one the platform writes: without its own line for Get Info and
+ * without its privacy questions, so the texts of `Info.plist` ([j3InfoPlist]) are shown in every language. Fails when
+ * the file has no such lines.
  */
 fun j3InfoPlistStrings(platformStrings: String): String {
-  val line = Regex("^CFBundleGetInfoString\\s*=.*\\R+", RegexOption.MULTILINE)
-  check(line.containsMatchIn(platformStrings)) { "InfoPlist.strings has no CFBundleGetInfoString" }
-  return line.replace(platformStrings, "")
+  fun lines(key: String) = Regex("^$key\\s*=.*(?:\\R+|\\z)", RegexOption.MULTILINE)
+  for (key in LOOK_QUESTIONS + OTHER_QUESTIONS + "CFBundleGetInfoString") check(lines(key).containsMatchIn(platformStrings)) { "InfoPlist.strings has no $key" }
+  val left = lines("NS\\w+UsageDescription").replace(lines("CFBundleGetInfoString").replace(platformStrings, ""), "")
+  // The platform's files have no other text. A file with nothing in it is not valid, one with a comment is.
+  return left.ifBlank { "/* The texts are in Info.plist. */\n" }
 }
 
 inline fun ideaCommunityLinuxCustomizer(

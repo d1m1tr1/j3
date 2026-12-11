@@ -26,8 +26,32 @@ class J3InfoPlistTest {
       <string>263.7307</string>
       <key>CFBundleVersion</key>
       <string>IC-263.7307.12</string>
+      <key>NSCameraUsageDescription</key>
+      <string>An application in j3 requests access to the device's camera.</string>
+      <key>NSMicrophoneUsageDescription</key>
+      <string>An application in j3 requests access to the device's microphone.</string>
+      <key>NSDesktopFolderUsageDescription</key>
+      <string>An application in j3 requests access to the user's Desktop folder.</string>
+      <key>NSDocumentsFolderUsageDescription</key>
+      <string>An application in j3 requests access to the user's Documents folder.</string>
+      <key>NSDownloadsFolderUsageDescription</key>
+      <string>An application in j3 requests access to the user's Downloads folder.</string>
+      <key>NSNetworkVolumesUsageDescription</key>
+      <string>An application in j3 requests access to files on a network volume.</string>
+      <key>NSRemovableVolumesUsageDescription</key>
+      <string>An application in j3 requests access to files on a removable volume.</string>
+      <key>NSAppleEventsUsageDescription</key>
+      <string>An application in j3 requests the ability to send Apple events.</string>
+      <key>NSLocalNetworkUsageDescription</key>
+      <string>j3's features, such as SSH and database connectivity, require permissions for accessing the local network.</string>
     </dict>
   """.trimIndent()
+
+  private val look = "A command that an agent or you started in j3 wants to look here. Most work does not need it: you can refuse."
+  private val lookKeys = listOf(
+    "NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription", "NSDownloadsFolderUsageDescription",
+    "NSNetworkVolumesUsageDescription", "NSRemovableVolumesUsageDescription",
+  )
 
   private fun value(plist: String, key: String) = Regex("<key>$key</key>\\s*<string>([^<]*)</string>").find(plist)?.groupValues?.get(1)
 
@@ -44,6 +68,55 @@ class J3InfoPlistTest {
   fun `a template without what is rewritten fails the build`() {
     for (gone in listOf("CFBundleShortVersionString", "CFBundleGetInfoString", "All documents")) {
       assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace(gone, "Other"), "0.1.2") }, gone)
+    }
+  }
+
+  @Test
+  fun `the questions about folders, volumes, Music and Photos say who asks and that the user can refuse`() {
+    val plist = j3InfoPlist(platform, "0.1.2")
+    for (key in lookKeys + "NSAppleMusicUsageDescription" + "NSPhotoLibraryUsageDescription") {
+      assertEquals(look, value(plist, key), key)
+      assertEquals(1, Regex("<key>$key</key>").findAll(plist).count(), key)
+    }
+    // Still one dictionary, with the added lines in it.
+    assertTrue(plist.trimEnd().endsWith("</dict>"))
+    assertEquals(Regex("<dict>").findAll(plist).count(), Regex("</dict>").findAll(plist).count())
+  }
+
+  @Test
+  fun `the other questions keep their meaning, with j3 as the one that asks`() {
+    val plist = j3InfoPlist(platform, "0.1.2")
+    assertEquals("j3 requests access to the device's camera.", value(plist, "NSCameraUsageDescription"))
+    assertEquals("j3 requests access to the device's microphone.", value(plist, "NSMicrophoneUsageDescription"))
+    assertEquals("j3 requests the ability to send Apple events.", value(plist, "NSAppleEventsUsageDescription"))
+    assertEquals("j3's features, such as SSH and database connectivity, require permissions for accessing the local network.", value(plist, "NSLocalNetworkUsageDescription"))
+    assertFalse("An application in" in plist)
+  }
+
+  @Test
+  fun `a question for Music that the platform has by now is written over and is there once`() {
+    val with = platform.replace("<key>CFBundleVersion</key>", "<key>NSAppleMusicUsageDescription</key>\n<string>The platform's.</string>\n<key>CFBundleVersion</key>")
+    val plist = j3InfoPlist(with, "0.1.2")
+    assertEquals(look, value(plist, "NSAppleMusicUsageDescription"))
+    assertEquals(1, Regex("NSAppleMusicUsageDescription").findAll(plist).count())
+  }
+
+  @Test
+  fun `a template without a question fails the build`() {
+    for (gone in lookKeys + "NSCameraUsageDescription" + "NSMicrophoneUsageDescription") {
+      val error = assertThrows(IllegalStateException::class.java, { j3InfoPlist(platform.replace(gone, "Other"), "0.1.2") }, gone)
+      assertTrue(gone in error.message!!)
+    }
+  }
+
+  @Test
+  fun `no language keeps a question or the Get Info line of its own`() {
+    val strings = "CFBundleGetInfoString = \"j3 263\";\n\n" + (lookKeys + "NSCameraUsageDescription" + "NSMicrophoneUsageDescription").joinToString("\n") { "$it = \"j3 のアプリケーション\";" } + "\nCFBundleName = \"j3\";\n"
+    assertEquals("CFBundleName = \"j3\";\n", j3InfoPlistStrings(strings))
+    // The last line of a file may have no end of line. An empty file is no file of texts for macOS: a comment makes it one.
+    assertEquals("/* The texts are in Info.plist. */\n", j3InfoPlistStrings(strings.substringBefore("\nCFBundleName")))
+    for (gone in lookKeys + "NSCameraUsageDescription" + "CFBundleGetInfoString") {
+      assertThrows(IllegalStateException::class.java, { j3InfoPlistStrings(strings.replace(gone, "Other")) }, gone)
     }
   }
 
