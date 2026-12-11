@@ -161,4 +161,46 @@ class FilesMenuTest {
     assertEquals("It is another kind of file now.", outsideRefusal(RowKind.FILE, exists = true, link = false, folder = true))
     assertEquals("It is another kind of file now.", outsideRefusal(RowKind.FOLDER, exists = true, link = false, folder = false))
   }
+
+  @Test
+  fun `Show Changes is dim with no thread, before the changes are read, and for a file with no changes`() {
+    val change = FileChange("a.kt", ChangeKind.MODIFIED, 1, 0, binary = false, committed = false)
+    val base = facts().copy(change = change)
+    assertNull(changesOffer(base))
+    assertEquals("Open a thread to see its changes.", changesOffer(base.copy(thread = false)))
+    assertEquals("The changes are being read.", changesOffer(base.copy(changesKnown = false)))
+    assertEquals("This file has no changes.", changesOffer(base.copy(change = null)))
+    assertEquals("This file has no changes.", filesMenu(file(), base.copy(change = null)).first { it.act == FileAct.CHANGES }.why)
+  }
+
+  @Test
+  fun `the scope that Changes shows stays when it has the file, and a committed change is not in Uncommitted`() {
+    val uncommitted = FileChange("a.kt", ChangeKind.MODIFIED, 1, 0, binary = false, committed = false)
+    val committed = uncommitted.copy(committed = true)
+    assertEquals(ChangeScope.SINCE_START, scopeFor(committed, ChangeScope.SINCE_START))
+    assertEquals(ChangeScope.SINCE_START, scopeFor(uncommitted, ChangeScope.SINCE_START))
+    assertEquals(ChangeScope.UNCOMMITTED, scopeFor(uncommitted, ChangeScope.UNCOMMITTED))
+    assertEquals(ChangeScope.SINCE_START, scopeFor(committed, ChangeScope.UNCOMMITTED))
+    assertEquals(ChangeScope.BRANCH, scopeFor(committed, ChangeScope.BRANCH))
+    assertEquals(ChangeScope.BRANCH, scopeFor(uncommitted, ChangeScope.BRANCH))
+    // What this turn changed is not known from memory: Since start has every change of the thread.
+    assertEquals(ChangeScope.SINCE_START, scopeFor(committed, ChangeScope.THIS_TURN))
+    assertEquals(ChangeScope.SINCE_START, scopeFor(uncommitted, ChangeScope.THIS_TURN))
+  }
+
+  @Test
+  fun `the change of a row is found by its path, also in another repository of the place`() {
+    val changes = listOf(FileChange("api/src/a.kt", ChangeKind.ADDED, 1, 0, binary = false, committed = false), FileChange("b.kt", ChangeKind.MODIFIED, 1, 0, binary = false, committed = false))
+    assertEquals("api/src/a.kt", changeOf("api/src/a.kt", changes)?.path)
+    assertNull(changeOf("api/src", changes))
+    assertNull(changeOf("c.kt", changes))
+  }
+
+  @Test
+  fun `History says when Git has not read the folder yet, and when the file is not in Git`() {
+    assertNull(filesMenu(file(), facts()).first { it.act == FileAct.HISTORY }.why)
+    assertEquals("Git has not read this folder yet.", filesMenu(file(), facts().copy(history = false)).first { it.act == FileAct.HISTORY }.why)
+    val untracked = FileChange("internal/pricing/feed.go", ChangeKind.ADDED, 1, 0, binary = false, committed = false, untracked = true)
+    assertEquals("This file is not in Git.", filesMenu(file(), facts().copy(change = untracked)).first { it.act == FileAct.HISTORY }.why)
+  }
 }

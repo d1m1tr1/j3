@@ -83,6 +83,30 @@ internal suspend fun filesShots(project: Project, start: suspend () -> String, f
     ui { window?.stretchWidth(width - tab.width) }
     delay(500)
   }
+  // Show Changes and History of a changed file, as their entries do.
+  val changed = ui { tab.actForDev(j3.ui.right.FileAct.CHANGES, "internal/pricing/feed.go") }
+  delay(2500)
+  val changes = ui {
+    val window = ToolWindowManager.getInstance(project).getToolWindow("Changes")
+    val changesTab = window?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+    "visible=${window?.isVisible} tabs=${com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.map { it.name }} rows=${changesTab?.describeRows()}"
+  }
+  // The Git log of a new repository is read a while after it is attached: asked again for up to 40 s.
+  var history = false
+  var waited = 0
+  while (waited < 40) {
+    history = ui { tab.actForDev(j3.ui.right.FileAct.HISTORY, "internal/pricing/feed.go") }
+    delay(2000)
+    waited += 2
+    if (ui { ToolWindowManager.getInstance(project).getToolWindow(com.intellij.openapi.wm.ToolWindowId.VCS)?.isVisible == true }) break
+  }
+  delay(1500)
+  val log = ui {
+    val window = ToolWindowManager.getInstance(project).getToolWindow(com.intellij.openapi.wm.ToolWindowId.VCS)
+    "visible=${window?.isVisible} contents=${window?.contentManager?.contents?.map { it.displayName }} line='${tab.describe().substringAfter("status=")}'"
+  }
+  ui { drawWithPopups(project, "files-history") }
+  said += "changes=[$changed $changes] history=[$history after ${waited}s $log]"
   // The app at 120 %: rows, marks and grounds still fit.
   val settings = com.intellij.ide.ui.UISettings.getInstance()
   val scale = settings.ideScale

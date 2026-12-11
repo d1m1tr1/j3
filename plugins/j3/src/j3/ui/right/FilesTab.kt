@@ -287,8 +287,10 @@ internal class FilesTab(
     override fun picked(): FileTarget? = targetOf((tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject)
 
     override fun facts(target: FileTarget): MenuFacts = MenuFacts(
-      repository = inRepository && target.root == root, thread = target.root.threadId != null, change = null, changesKnown = builtKnown,
+      repository = inRepository && target.root == root, thread = target.root.threadId != null,
+      change = if (target.root == root) changeOf(target.path, changes(target.root)) else null, changesKnown = builtKnown,
       ownTab = false, clipboard = false, built = BUILT_ACTS,
+      history = target.kind != RowKind.FILE || !inRepository || historyKnown(target),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
     )
 
@@ -1107,6 +1109,15 @@ internal class FilesTab(
     return said
   }
 
+  /** For a dev run: does [act] on the row of the file at [path], as its entry in the menu does. Says whether there was a row. */
+  internal fun actForDev(act: FileAct, path: String): Boolean {
+    val place = root?.place ?: return false
+    val node = hand.find(RowKey(place, path, false)) ?: return false
+    val target = targetOf(node.userObject) ?: return false
+    act(act, target)
+    return true
+  }
+
   /** For a dev run: the tree takes the focus, or gives it to the tab in front. */
   internal fun focusForDev(inTree: Boolean) {
     if (inTree) tree.requestFocusInWindow()
@@ -1225,6 +1236,25 @@ internal class FilesTab(
     }
   }
 
+  /** Whether Git has read the folder of [target], so that its history can be shown. It reads the roots in memory, as the platform asks it on the UI thread. */
+  private fun historyKnown(target: FileTarget): Boolean = runCatching {
+    project.getService(com.intellij.vcs.log.VcsLogFileHistoryProvider::class.java)
+      ?.canShowFileHistory(listOf(com.intellij.vcsUtil.VcsUtil.getFilePath(Path.of(target.root.folder, target.path).toString(), false)), null) == true
+  }.getOrDefault(false)
+
+  /** Opens the Git log of the file of [target] in the window Version Control. Its real path is looked at off the UI thread first. */
+  private fun showHistory(target: FileTarget, at: FilesRoot) {
+    scope.launch {
+      val real = withContext(Dispatchers.IO) { insideFolder(Path.of(at.folder), target.path)?.takeIf { it.relative == target.path }?.file?.toString() }
+      if (at !in roots) return@launch
+      if (real == null) return@launch say("${target.path} is gone, or it is not inside the folder.")
+      val provider = project.getService(com.intellij.vcs.log.VcsLogFileHistoryProvider::class.java)
+      val paths = listOf(com.intellij.vcsUtil.VcsUtil.getFilePath(real, false))
+      if (provider == null || !provider.canShowFileHistory(paths, null)) return@launch say(WHY_GIT_NOT_READ)
+      provider.showFileHistory(paths, null)
+    }
+  }
+
   /** Does [act] on [target], when its folder is still shown. */
   private fun act(act: FileAct, target: FileTarget) {
     val at = target.root.takeIf { it in roots } ?: return say("The folder of that row is not shown any more.")
@@ -1243,6 +1273,12 @@ internal class FilesTab(
       FileAct.TERMINAL -> openTerminal(baseOf(target), at)
       FileAct.EXPAND_BELOW -> hand.find(RowKey(at.place, if (target.kind == RowKind.TOP) RowKey.TOP else target.path, true))?.let { expandBelow(it) }
       FileAct.RELOAD -> reload()
+      FileAct.CHANGES -> {
+        val threadId = at.threadId ?: return say(WHY_NO_THREAD_CHANGES)
+        val change = changeOf(target.path, changes(at)) ?: return say(WHY_NO_CHANGES)
+        project.getService(j3.ui.panel.ThreadPanelController::class.java)?.showChangeOfFile(threadId, target.path, change)
+      }
+      FileAct.HISTORY -> showHistory(target, at)
       else -> {}
     }
   }
@@ -1392,6 +1428,7 @@ internal class FilesTab(
     val BUILT_ACTS = setOf(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
+      FileAct.CHANGES, FileAct.HISTORY,
     )
 
     /** Expand all opens this many rows at most. */

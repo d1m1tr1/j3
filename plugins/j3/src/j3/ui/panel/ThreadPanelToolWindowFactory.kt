@@ -1082,6 +1082,16 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
   }
 
+  /**
+   * Shows [change], the change of the file [path] of the thread [threadId], in Changes, from the menu of Files: in
+   * the scope that Changes shows when that scope has the file ([j3.ui.right.scopeFor]), else in Since start.
+   */
+  fun showChangeOfFile(threadId: String, path: String, change: j3.changes.FileChange) {
+    val scope = j3.ui.right.scopeFor(change, right.choiceOf(threadId).scope)
+    right.choose(threadId) { it.copy(scope = scope) }
+    showChange(threadId, path) {}
+  }
+
   private suspend fun readFolder(threadId: String?, reads: Long): FolderFacts? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     return withContext(Dispatchers.IO) {

@@ -20,6 +20,8 @@ data class MenuFacts(
   val built: Set<FileAct>,
   /** Whether a terminal can open for the thread: false for a settled one. */
   val terminal: Boolean = true,
+  /** Whether Git has read the folder, so that the history of a file can be shown. */
+  val history: Boolean = true,
 )
 
 /** One entry. [why] is why it cannot be used; null for one that can. [icon] is a file of `icons/j3/menu`. */
@@ -98,6 +100,8 @@ fun filesMenu(target: FileTarget, facts: MenuFacts, fileManager: String = "Finde
     FileAct.CUT, FileAct.RENAME, FileAct.TRASH -> WHY_TOP_STAYS.takeIf { target.kind == RowKind.TOP }
     FileAct.PASTE -> WHY_NO_FILES_TO_PASTE.takeIf { !facts.clipboard }
     FileAct.TERMINAL -> WHY_SETTLED.takeIf { !facts.terminal }
+    FileAct.CHANGES -> changesOffer(facts)
+    FileAct.HISTORY -> if (facts.change?.untracked == true) WHY_NOT_IN_GIT else WHY_GIT_NOT_READ.takeIf { !facts.history }
     else -> null
   }
   fun entry(act: FileAct, lineAbove: Boolean): FileEntry? {
@@ -183,3 +187,30 @@ fun outsideRefusal(kind: RowKind, exists: Boolean, link: Boolean, folder: Boolea
   (kind == RowKind.FOLDER || kind == RowKind.TOP) != folder -> "It is another kind of file now."
   else -> null
 }
+
+const val WHY_NO_CHANGES = "This file has no changes."
+const val WHY_NO_THREAD_CHANGES = "Open a thread to see its changes."
+const val WHY_CHANGES_READING = "The changes are being read."
+const val WHY_GIT_NOT_READ = "Git has not read this folder yet."
+const val WHY_NOT_IN_GIT = "This file is not in Git."
+
+/** Why Show Changes is dim for a file with [facts]; null when it can be used. */
+fun changesOffer(facts: MenuFacts): String? = when {
+  !facts.thread -> WHY_NO_THREAD_CHANGES
+  !facts.changesKnown -> WHY_CHANGES_READING
+  facts.change == null -> WHY_NO_CHANGES
+  else -> null
+}
+
+/**
+ * The scope in which Changes shows [change], when it shows [shown] now: the scope stays when it has the file. A
+ * committed change is not in Uncommitted, and what this turn changed is not known from memory: then Since start.
+ */
+fun scopeFor(change: FileChange, shown: ChangeScope): ChangeScope = when (shown) {
+  ChangeScope.UNCOMMITTED -> if (change.committed) ChangeScope.SINCE_START else shown
+  ChangeScope.THIS_TURN -> ChangeScope.SINCE_START
+  else -> shown
+}
+
+/** The change of the file at [path] among [changes]; null for none. */
+fun changeOf(path: String, changes: List<FileChange>): FileChange? = changes.firstOrNull { it.path == path }
