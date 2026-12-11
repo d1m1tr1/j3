@@ -1,0 +1,88 @@
+package j3.ui.chat
+
+import j3.ui.RowFact
+
+/** The icon of a row of the work log. [DOT] is for a step that has no picture of its own. */
+enum class RowIcon { TERMINAL, FILE, EYE, AGENT, DOT }
+
+/**
+ * What one row of the work log says. After the [icon] stand the [words], then the dim tail: [mono] in a monospace
+ * font, [rest], and the lines [added] and [removed]. [fact] stands at the right, in the colour of [tone].
+ */
+data class RowWords(
+  val icon: RowIcon, val words: String, val mono: String = "", val rest: String = "", val added: Int? = null, val removed: Int? = null,
+  /** How a subagent stands. It is in the tail after [rest], in the normal colour of the text. It is red when [stateBad]. */
+  val state: String = "", val stateBad: Boolean = false,
+  val fact: String = "", val tone: RowFact = RowFact.QUIET,
+  /** The words have the normal colour of the text: the row runs. */
+  val strong: Boolean = false,
+  /** The tooltip of the row. */
+  val tip: String? = null,
+  /** A line under the row: a note that has no room in it, or the reason of a failure. It is red when [underBad]. */
+  val under: String? = null, val underBad: Boolean = false,
+  /** A line under the row of a command that says nothing for long: `no output for 5m`. */
+  val quiet: String? = null,
+  /** The row offers the diff of its step. */
+  val diff: Boolean = false,
+  /** A click on the row opens something. */
+  val opens: Boolean = true,
+  /** The mark of a known plugin, which can stand in place of the icon. */
+  val mark: String? = null,
+)
+
+/** The last part of [path]. A `/` at its end is not looked at. The folder `/` is itself. */
+fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+
+/** The parts of a fact that are not empty, with ` · ` between them. */
+private fun factOf(vararg parts: String?): String = parts.filterNot { it.isNullOrEmpty() }.joinToString(" · ")
+
+/** Whether [note] says that something went wrong. */
+private fun badNote(note: String): Boolean = note.startsWith("rejected") || note.endsWith("failed")
+
+/** The note in the fact and the note under the row: one of the two, or none. A [narrow] row has no room for it in the fact. */
+private fun placed(note: String?, narrow: Boolean): Pair<String?, String?> = if (narrow || noteOnOwnLine(note)) null to note else note to null
+
+/**
+ * What the row of one step says. The fact is a short note, the exit code when it is not 0, and the time. In a
+ * [narrow] row each note is a line under the row.
+ */
+fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
+  val (beside, under) = placed(line.note, narrow)
+  val file = line.kind == StepKind.READ || line.kind == StepKind.EDIT
+  return RowWords(
+    icon = when (line.kind) {
+      StepKind.COMMAND -> RowIcon.TERMINAL
+      StepKind.EDIT -> RowIcon.FILE
+      StepKind.READ, StepKind.SEARCH -> RowIcon.EYE
+      StepKind.AGENT -> RowIcon.AGENT
+      StepKind.THOUGHT, StepKind.SKILL, StepKind.OTHER -> RowIcon.DOT
+    },
+    words = line.verb,
+    mono = when (line.kind) {
+      StepKind.READ, StepKind.EDIT -> line.path?.let { fileName(it) } ?: line.target
+      StepKind.COMMAND, StepKind.SEARCH -> line.target
+      StepKind.THOUGHT, StepKind.AGENT, StepKind.SKILL, StepKind.OTHER -> ""
+    },
+    rest = when (line.kind) {
+      StepKind.READ, StepKind.EDIT -> othersSaid(line)
+      StepKind.COMMAND, StepKind.SEARCH -> ""
+      // A tool that j3 does not know is named by the agent. That name is in the words, and the target is empty.
+      StepKind.THOUGHT, StepKind.AGENT, StepKind.SKILL, StepKind.OTHER -> line.target
+    },
+    added = line.added?.takeIf { it > 0 }, removed = line.removed?.takeIf { it > 0 },
+    fact = factOf(beside, line.exitCode?.takeIf { it != 0 }?.let { "exit $it" }, line.time),
+    tone = when {
+      line.note == "needs you" -> RowFact.ASK
+      line.end == StepEnd.FAILED || line.end == StepEnd.REJECTED -> RowFact.FAILED
+      else -> RowFact.QUIET
+    },
+    strong = line.end == StepEnd.RUNNING,
+    tip = line.path.takeIf { file },
+    under = under, underBad = under != null && badNote(under),
+    quiet = line.quiet, diff = line.canOpenDiff, opens = line.opens,
+  )
+}
+
+/** `and 2 more, 1 outside` for the files that [line] names after its first one. Empty when there is none. */
+private fun othersSaid(line: StepLine): String =
+  if (line.others == 0) "" else "and ${line.others} more" + if (line.outside > 0) ", ${line.outside} outside" else ""
