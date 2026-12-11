@@ -287,10 +287,12 @@ internal class FilesTab(
     override fun picked(): FileTarget? = targetOf((tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject)
 
     override fun facts(target: FileTarget): MenuFacts = MenuFacts(
-      repository = inRepository && target.root == root, thread = target.root.threadId != null,
+      // A repository by the list of the row's own folder, with or without a thread: History needs no thread.
+      repository = listed?.get(target.root.place)?.inRepository == true, thread = target.root.threadId != null,
       change = if (target.root == root) changeOf(target.path, changes(target.root)) else null, changesKnown = builtKnown,
       ownTab = false, clipboard = false, built = BUILT_ACTS,
-      history = target.kind != RowKind.FILE || !inRepository || historyKnown(target),
+      history = target.kind != RowKind.FILE || historyKnown(target),
+      changesProblem = target.root == root && thread?.sinceStart?.problem != null,
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
     )
 
@@ -1276,7 +1278,7 @@ internal class FilesTab(
       FileAct.CHANGES -> {
         val threadId = at.threadId ?: return say(WHY_NO_THREAD_CHANGES)
         val change = changeOf(target.path, changes(at)) ?: return say(WHY_NO_CHANGES)
-        project.getService(j3.ui.panel.ThreadPanelController::class.java)?.showChangeOfFile(threadId, target.path, change)
+        project.getService(j3.ui.panel.ThreadPanelController::class.java)?.showChangeOfFile(threadId, at.folder, target.path, change)
       }
       FileAct.HISTORY -> showHistory(target, at)
       else -> {}

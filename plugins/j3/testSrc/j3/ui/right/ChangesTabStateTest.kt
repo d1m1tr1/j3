@@ -118,6 +118,14 @@ class ChangesTabStateTest {
   }
 
   @Test
+  fun `a file asked for from the menu of Files is shown in the scope it was asked in`() {
+    val controller = RightPanelController()
+    controller.choose("A") { it.copy(scope = ChangeScope.UNCOMMITTED) }
+    controller.showFile("A", "src/b.kt", null, ChangeScope.UNCOMMITTED)
+    assertEquals(ChangesChoice(ChangeScope.UNCOMMITTED, "src/b.kt"), controller.choiceOf("A"))
+  }
+
+  @Test
   fun `every line about a push names the branch, the remote and its address`() {
     val target = j3.git.PushTarget("origin", "https://github.com/o/r.git", "j3/work")
     assertNull(pushLine(j3.git.PushState.Idle))

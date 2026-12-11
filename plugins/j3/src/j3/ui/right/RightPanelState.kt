@@ -20,11 +20,11 @@ class RightPanelController(
 
   /**
    * Brings Changes up for a file of [threadId] asked for from elsewhere: [path] relative to the thread's folder,
-   * measured since the thread started. With no [path], [notice] says why the file is not shown.
+   * in [scope], since the thread started unless asked otherwise. With no [path], [notice] says why the file is not shown.
    */
-  fun showFile(threadId: String, path: String?, notice: String?) {
+  fun showFile(threadId: String, path: String?, notice: String?, scope: ChangeScope = ChangeScope.SINCE_START) {
     // The group of the file is opened: the file is in sight.
-    choose(threadId) { it.copy(scope = ChangeScope.SINCE_START, selected = path ?: it.selected, notice = notice, collapsed = path?.let { asked -> groupOf(asked) }?.let { group -> it.collapsed - group } ?: it.collapsed) }
+    choose(threadId) { it.copy(scope = scope, selected = path ?: it.selected, notice = notice, collapsed = path?.let { asked -> groupOf(asked) }?.let { group -> it.collapsed - group } ?: it.collapsed) }
     showChanges()
   }
 

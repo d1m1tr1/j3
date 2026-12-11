@@ -22,6 +22,8 @@ data class MenuFacts(
   val terminal: Boolean = true,
   /** Whether Git has read the folder, so that the history of a file can be shown. */
   val history: Boolean = true,
+  /** Whether the last read of the changes failed: then nothing is known of them. */
+  val changesProblem: Boolean = false,
 )
 
 /** One entry. [why] is why it cannot be used; null for one that can. [icon] is a file of `icons/j3/menu`. */
@@ -191,12 +193,14 @@ fun outsideRefusal(kind: RowKind, exists: Boolean, link: Boolean, folder: Boolea
 const val WHY_NO_CHANGES = "This file has no changes."
 const val WHY_NO_THREAD_CHANGES = "Open a thread to see its changes."
 const val WHY_CHANGES_READING = "The changes are being read."
+const val WHY_CHANGES_FAILED = "The changes could not be read."
 const val WHY_GIT_NOT_READ = "Git has not read this folder yet."
 const val WHY_NOT_IN_GIT = "This file is not in Git."
 
 /** Why Show Changes is dim for a file with [facts]; null when it can be used. */
 fun changesOffer(facts: MenuFacts): String? = when {
   !facts.thread -> WHY_NO_THREAD_CHANGES
+  facts.changesProblem -> WHY_CHANGES_FAILED
   !facts.changesKnown -> WHY_CHANGES_READING
   facts.change == null -> WHY_NO_CHANGES
   else -> null
@@ -214,3 +218,15 @@ fun scopeFor(change: FileChange, shown: ChangeScope): ChangeScope = when (shown)
 
 /** The change of the file at [path] among [changes]; null for none. */
 fun changeOf(path: String, changes: List<FileChange>): FileChange? = changes.firstOrNull { it.path == path }
+
+/**
+ * Why the diff of [path] is not shown for a row of [folder], when the thread works in [workDir] now and [path]
+ * resolves inside it to [resolved] (null: not inside). The folder and the file must be those the menu saw: a path
+ * that became a link leads to another file. Null when it can be shown.
+ */
+fun changeTargetRefusal(workDir: String, folder: String, resolved: String?, path: String): String? = when {
+  workDir.trimEnd('/') != folder.trimEnd('/') -> "The thread works in another folder now."
+  resolved == null -> "$path is not inside the thread's folder, so it is not shown."
+  resolved != path -> "$path is a link now: its diff is not shown."
+  else -> null
+}

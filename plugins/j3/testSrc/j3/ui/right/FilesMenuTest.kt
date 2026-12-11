@@ -203,4 +203,17 @@ class FilesMenuTest {
     val untracked = FileChange("internal/pricing/feed.go", ChangeKind.ADDED, 1, 0, binary = false, committed = false, untracked = true)
     assertEquals("This file is not in Git.", filesMenu(file(), facts().copy(change = untracked)).first { it.act == FileAct.HISTORY }.why)
   }
+
+  @Test
+  fun `changes that could not be read are not "no changes"`() {
+    assertEquals("The changes could not be read.", changesOffer(facts().copy(change = null, changesProblem = true)))
+  }
+
+  @Test
+  fun `the diff of a row is shown only for the folder and the file the menu saw`() {
+    assertNull(changeTargetRefusal("/w/shop/", "/w/shop", "a/b.kt", "a/b.kt"))
+    assertEquals("The thread works in another folder now.", changeTargetRefusal("/trees/shop/fix", "/w/shop", "a/b.kt", "a/b.kt"))
+    assertEquals("a/b.kt is not inside the thread's folder, so it is not shown.", changeTargetRefusal("/w/shop", "/w/shop", null, "a/b.kt"))
+    assertEquals("a/b.kt is a link now: its diff is not shown.", changeTargetRefusal("/w/shop", "/w/shop", "a/c.kt", "a/b.kt"))
+  }
 }

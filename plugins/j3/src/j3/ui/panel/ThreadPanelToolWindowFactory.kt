@@ -1083,13 +1083,20 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   /**
-   * Shows [change], the change of the file [path] of the thread [threadId], in Changes, from the menu of Files: in
+   * Shows [change], the change of the file [path] of the thread [threadId] in [folder], in Changes, from the menu of Files: in
    * the scope that Changes shows when that scope has the file ([j3.ui.right.scopeFor]), else in Since start.
    */
-  fun showChangeOfFile(threadId: String, path: String, change: j3.changes.FileChange) {
-    val scope = j3.ui.right.scopeFor(change, right.choiceOf(threadId).scope)
-    right.choose(threadId) { it.copy(scope = scope) }
-    showChange(threadId, path) {}
+  fun showChangeOfFile(threadId: String, folder: String, path: String, change: j3.changes.FileChange) {
+    val wanted = j3.ui.right.scopeFor(change, right.choiceOf(threadId).scope)
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      // The folder and the file the menu saw: another worktree now, or a file that became a link, shows nothing.
+      val resolved = j3.ui.right.insideFolder(java.nio.file.Path.of(thread.workDir), path)?.relative
+      val refusal = j3.ui.right.changeTargetRefusal(thread.workDir, folder, resolved, path)
+      right.showFile(thread.id, if (refusal == null) path else null, refusal, wanted)
+      refresh()
+      if (refusal == null) openDiffTab(thread.id)
+    }
   }
 
   private suspend fun readFolder(threadId: String?, reads: Long): FolderFacts? {
