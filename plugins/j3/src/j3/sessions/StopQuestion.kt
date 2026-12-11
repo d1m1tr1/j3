@@ -26,5 +26,6 @@ fun stopQuestion(tasks: List<String>): String? = when (tasks.size) {
 
 /** Asks the user the [question] of [stopQuestion]. True for `Stop`. `Keep Working` has the focus, and Esc is the same answer. */
 internal suspend fun askToStop(project: Project?, question: String): Boolean = withContext(Dispatchers.EDT) {
-  Messages.showDialog(project?.takeIf { !it.isDisposed }, question, STOP_TITLE, arrayOf("Keep Working", "Stop"), 0, null) == 1
+  // The focus is named: without a name the platform gives it to the button that is not the default.
+  Messages.showDialog(project?.takeIf { !it.isDisposed }, question, STOP_TITLE, null, arrayOf("Keep Working", "Stop"), 0, 0, null) == 1
 }
