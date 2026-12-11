@@ -494,6 +494,46 @@ class ReplayAgentTest {
     c.close()
   }
 
+  @Test
+  fun `the scenario of the clear work log runs the board's commands in order, and waits for a push at its end`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("worklog-clear").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
+    val started = events.filterIsInstance<AgentEvent.ToolCallStarted>()
+    val build = "./bazel.cmd test //plugins/j3:j3-tests_test"
+    assertEquals(
+      listOf(
+        "git clone --depth 1 https://example.com/acme/adapter.git", "ls ~/XcodeProjects | rg -i adapter", "mkdir -p /tmp/j3-spike/work",
+        "python3 tools/read.py", "ls docs", "cd platform", "./tools/rg.cmd -n wake", "./tools/rg.cmd -n ended", "git add docs",
+        "f=$(ls docs | head -1)", "cd ..", build, "git push origin j3/main",
+      ),
+      started.filter { it.kind == "execute" && it.parent == null }.map { it.command },
+    )
+    // Two checks. The first has two steps and an answer of more than six lines. The second runs in the background.
+    val checks = started.filter { it.toolName == "Agent" }
+    assertEquals(listOf("Codex review of 1cd3e8c7af", "Codex review of 9f2ab11c03"), checks.map { it.title })
+    assertEquals(listOf("codex:codex-rescue", "codex:codex-rescue"), checks.map { it.subject })
+    assertEquals(2, started.count { it.parent == checks[0].id })
+    fun ended(id: String) = events.filterIsInstance<AgentEvent.ToolCallUpdated>().last { it.id == id }
+    val answer = ended(checks[0].id).output!!
+    assertEquals(4, j3.threads.findingsCount(answer))
+    assertEquals(14, answer.lines().size)
+    assertTrue(j3.threads.isLaunchReceipt(ended(checks[1].id).output))
+    assertEquals(listOf(j3.threads.BackgroundKind.SUBAGENT), events.filterIsInstance<AgentEvent.ToolCallUpdated>().mapNotNull { it.background }.map { it.kind })
+    // A new file of 150 lines.
+    val wrote = events.filterIsInstance<AgentEvent.ToolCallUpdated>().mapNotNull { it.diff }.single()
+    assertEquals(listOf(true, null, 150), listOf(wrote.path.endsWith("/docs/superpowers/specs/2026-12-10-j3-background-work-design.md"), wrote.before, wrote.after!!.trimEnd().lines().size))
+    // The last command of the turn still runs when the agent asks. The answer ends the turn.
+    val asked = events.indexOfFirst { it is AgentEvent.PermissionAsked }
+    assertEquals("git push origin j3/main", (events[asked] as AgentEvent.PermissionAsked).title)
+    val buildId = started.single { it.command == build }.id
+    assertTrue(events.take(asked).none { it is AgentEvent.ToolCallUpdated && it.id == buildId && it.status == ToolStatus.DONE })
+    val said = events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text }
+    assertTrue(said.startsWith("The trial ran in both modes; now I read what the adapter sent when the command started, ended, and woke the agent."), said)
+    assertTrue(said.endsWith("Codex found one more real gap in the folder fix. I fix that first, then hand the spec to a planner.Done."), said)
+    c.close()
+  }
+
   /** Takes each own turn of [c] as it opens and puts its events in one list, in the order in which they come. */
   private fun kotlinx.coroutines.CoroutineScope.ownEvents(c: AgentConnection): java.util.concurrent.CopyOnWriteArrayList<AgentEvent> {
     val events = java.util.concurrent.CopyOnWriteArrayList<AgentEvent>()

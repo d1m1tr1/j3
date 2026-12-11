@@ -90,6 +90,7 @@ internal object ReplayScenarios {
     "two-questions" -> twoQuestions
     "subagents" -> subagents
     "worklog" -> workLog
+    "worklog-clear" -> workLogClear
     "evidence" -> evidence
     "waiting" -> waiting
     "background" -> background
@@ -860,9 +861,12 @@ internal object ReplayScenarios {
     ToolCallId(id), title, kind, ToolCallStatus.PENDING, locations = listOfNotNull(location?.let { ToolCallLocation(it) }),
   ))
 
-  /** A command that the agent runs, said as real agents say it: the command itself in what it hands to its tool, whatever the call is titled. */
-  private fun ran(id: String, command: String, title: String = command) = ReplayStep.Send(SessionUpdate.ToolCall(
-    ToolCallId(id), title, ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("command", command) },
+  /**
+   * A command that the agent runs, said as real agents say it: the command itself in what it hands to its tool,
+   * whatever the call is titled. [description] is what the command is for, as Claude says it beside the command.
+   */
+  private fun ran(id: String, command: String, title: String = command, description: String? = null) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId(id), title, ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("command", command); description?.let { put("description", it) } },
   ))
 
   private fun stepDone(id: String, output: String? = null) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(
@@ -907,6 +911,94 @@ internal object ReplayScenarios {
     step("wl-push", "git push origin j3/main", ToolKind.EXECUTE),
     ReplayStep.Ask("wl-push", "git push origin j3/main", allowed = listOf(stepDone("wl-push")) + workLogEnd, refused = listOf(failed("wl-push")) + workLogEnd),
   )
+
+  /** What the first check of [workLogClear] answers: a list of findings, and more lines after it. */
+  private val CLEAR_ANSWER = """
+    ## Findings
+
+    1. **Important.** The filter of Changes still drops a file of a linked folder.
+    2. A test name says the old rule.
+    3. One KDoc line is longer than the rule allows.
+    4. A constant has no use.
+
+    I read the whole commit and the two files that it calls.
+    The first finding loses a file from the list, so fix it before the next task.
+    The second and the third are words only.
+    The fourth is safe to remove.
+    The tests of the commit cover the new rule.
+    No test covers a folder that is a link.
+    I changed no file.
+  """.trimIndent()
+
+  /** The receipt of the second check of [workLogClear], as board `WorkLog` has it. */
+  private const val CLEAR_RECEIPT =
+    "Async agent launched successfully. (This tool result is internal metadata \u2014 never quote or paste any part of it, including the agentId below, into a " +
+    "user-facing reply.) agentId: a652b17993da6ae42 (internal ID - do not mention to user. Use SendMessage with to: 'a652b17993da6ae42', summary: " +
+    "'<5-10 word recap>' to continue this agent.) The agent is working in the background. You will be notified automatically when it completes. Do\u2026"
+
+  /** The call with which Claude hands a check to Codex: the tool `Agent`, with the sort of subagent in its input. */
+  private fun codexCheck(id: String, title: String, inBackground: Boolean = false) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId(id), title, ToolKind.THINK, ToolCallStatus.IN_PROGRESS,
+    rawInput = buildJsonObject {
+      put("description", title)
+      put("subagent_type", "codex:codex-rescue")
+      if (inBackground) put("run_in_background", true)
+    },
+    _meta = claudeMeta("Agent"),
+  ))
+
+  private fun ranAndDone(id: String, command: String, description: String? = null) = listOf(ran(id, command, description = description), stepDone(id))
+
+  private val clearEnd: List<ReplayStep> = listOf(stepDone("wc-suite", "ok")) + message("Done.", 1)
+
+  /**
+   * The work log of board `WorkLog`, and what the board leaves out: a second check that runs in the background. At
+   * its end a command still runs and the agent asks for a push: that holds the turn open. Each answer ends the turn.
+   */
+  val workLogClear: List<ReplayStep> =
+    ranAndDone("wc-fetch", "git clone --depth 1 https://example.com/acme/adapter.git", "Fetch the adapter's source") +
+    ranAndDone("wc-look", "ls ~/XcodeProjects | rg -i adapter", "Look for a local copy") +
+    ranAndDone("wc-make", "mkdir -p /tmp/j3-spike/work", "Make a scratch folder") +
+    message("The trial ran in both modes; now I read what the adapter sent when the command started, ended, and woke the agent.", 3) +
+    listOf("python3 tools/read.py", "ls docs", "cd platform", "./tools/rg.cmd -n wake", "./tools/rg.cmd -n ended", "git add docs")
+      .flatMapIndexed { at, command -> ranAndDone("wc-read-$at", command) } +
+    listOf(
+      codexCheck("wc-check-1", "Codex review of 1cd3e8c7af"),
+      child("wc-check-1-show", "wc-check-1", "git show --stat 1cd3e8c7af", ToolKind.EXECUTE, "Bash"),
+      childDone("wc-check-1-show", "wc-check-1", ToolCallContent.Content(ContentBlock.Text(" src/Changes.kt | 4 ++--\n 1 file changed"))),
+      child("wc-check-1-run", "wc-check-1", "codex-companion review --read-only", ToolKind.EXECUTE, "Bash"),
+      childDone("wc-check-1-run", "wc-check-1", ToolCallContent.Content(ContentBlock.Text("review finished"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        ToolCallId("wc-check-1"), status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(CLEAR_ANSWER))), _meta = claudeMeta("Agent"),
+      )),
+      codexCheck("wc-check-2", "Codex review of 9f2ab11c03", inBackground = true),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("wc-check-2"), _meta = buildJsonObject {
+        putJsonObject("claudeCode") {
+          put("toolName", "Agent")
+          putJsonObject("toolResponse") { put("isAsync", true); put("status", "async_launched"); put("agentId", "a652b17993da6ae42") }
+        }
+      })),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        ToolCallId("wc-check-2"), status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(CLEAR_RECEIPT))), _meta = claudeMeta("Agent"),
+      )),
+    ) +
+    ranAndDone("wc-first", "f=$(ls docs | head -1)") + ranAndDone("wc-up", "cd ..") +
+    listOf(
+      step("wc-write", "Write $CLEAR_SPEC", ToolKind.EDIT, CLEAR_SPEC),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+        ToolCallId("wc-write"), status = ToolCallStatus.COMPLETED,
+        content = listOf(ToolCallContent.Diff(CLEAR_SPEC, newText = (1..150).joinToString("\n", postfix = "\n") { "Line $it of the spec." }, oldText = null)),
+      )),
+    ) +
+    message("Codex found one more real gap in the folder fix. I fix that first, then hand the spec to a planner.", 2) +
+    listOf(
+      ran("wc-suite", EVIDENCE_TEST),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("wc-suite"), status = ToolCallStatus.IN_PROGRESS)),
+      ran("wc-push", "git push origin j3/main"),
+      ReplayStep.Ask("wc-push", "git push origin j3/main", allowed = listOf(stepDone("wc-push")) + clearEnd, refused = listOf(failed("wc-push")) + clearEnd),
+    )
+
+  private const val CLEAR_SPEC = "docs/superpowers/specs/2026-12-10-j3-background-work-design.md"
 
   private const val EVIDENCE_TEST = "./bazel.cmd test //plugins/j3:j3-tests_test"
 

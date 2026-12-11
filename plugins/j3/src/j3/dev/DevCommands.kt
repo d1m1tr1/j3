@@ -389,6 +389,7 @@ internal class DevCommands : ProjectActivity {
           "worklog" -> workLog(project)
           "worklog-find" -> workLogThread?.let { j3.ui.chat.FindRequests.open(it, "j3-tests_test"); delay(1500); LOG.info("j3 dev worklog-find: asked") }
           "worklog-done" -> workLogDone()
+          "worklog-shots" -> LOG.info("j3 dev worklog-shots: " + workLogShots(project))
           "worklog-subagents" -> workLogSubagents(project)
           "plugin-check" -> pluginCheck(project)
           "plugin-check-done" -> pluginCheckDone()
@@ -4570,6 +4571,12 @@ internal class DevCommands : ProjectActivity {
    * it; `worklog-done` allows the last command, so the turn ends and folds.
    */
   private suspend fun workLog(project: Project) {
+    val id = workLogPlayed(project)
+    LOG.info("j3 dev worklog: ${logShape(id)}")
+  }
+
+  /** The thread of [workLog], at its last request. It writes no line to the log. */
+  private suspend fun workLogPlayed(project: Project): String {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
     rememberDevThread(thread.id)
@@ -4585,17 +4592,111 @@ internal class DevCommands : ProjectActivity {
     session.answer(push.key, push.choices.first { !it.allows }.id, push.revision)
     while (open().let { it == null || it.key == push.key }) delay(20)
     delay(1500)
-    LOG.info("j3 dev worklog: ${logShape(thread.id)}")
+    return thread.id
   }
 
   private suspend fun workLogDone() {
     val id = workLogThread ?: return LOG.info("j3 dev worklog-done: run worklog first")
+    workLogAllowed(id)
+    LOG.info("j3 dev worklog-done: subagentsRan=${ThreadSessions.getInstance().store.get(id)?.subagentsRan} ${logShape(id)}")
+  }
+
+  /** Allows the request that the thread [id] waits for, and waits for the end of the turn. */
+  private suspend fun workLogAllowed(id: String) {
     val sessions = ThreadSessions.getInstance()
     val open = sessions.store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
     if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id, open.revision)
     while (sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
     delay(1500)
-    LOG.info("j3 dev worklog-done: subagentsRan=${sessions.store.get(id)?.subagentsRan} ${logShape(id)}")
+  }
+
+  /**
+   * `worklog-shots`: the pictures of board `WorkLog` in J3 Light and J3 Dark, as
+   * `dev-frame-worklog-<scene>-<light|dark>.png`. The first thread plays `worklog-clear`: `running` (no row opened),
+   * `commands` (the first group opened), `check` (the first check opened), `hover` (the first group and the first note
+   * drawn as under the pointer) and `narrow` (a tab of 400). The second thread plays `worklog`: `approval` (its last
+   * command waits) and `done` (after the answer). The theme and the width are put back. The line says the pictures,
+   * the width of the narrow tab and the rows of both threads.
+   */
+  private suspend fun workLogShots(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val clear = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "A clear work log")
+    rememberDevThread(clear.id)
+    showThread(project, clear.id)
+    sessions.get(clear.id).start("worklog-clear")
+    withTimeoutOrNull(20_000) { while (store.get(clear.id)?.state != ThreadState.WAITING) delay(20) } ?: return "the scenario did not come to its request"
+    val rows = j3.ui.chat.workLog(
+      j3.threads.visibleItems(store.transcript(clear.id)).filter { it !is TranscriptItem.UserMessage }, store.get(clear.id)?.workDir, "", 0, running = true,
+    ).second
+    val group = rows.filterIsInstance<j3.ui.chat.WorkRow.Group>().first().key
+    val note = rows.filterIsInstance<j3.ui.chat.WorkRow.Say>().first().item.key
+    val check = rows.flatMap { row -> if (row is j3.ui.chat.WorkRow.Agents) row.agents else listOfNotNull(row as? j3.ui.chat.WorkRow.Agent) }.minBy { it.line.key }.line.key
+    val approval = workLogPlayed(project)
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val threads = ToolWindowManager.getInstance(project).getToolWindow("Threads") as? com.intellij.openapi.wm.ex.ToolWindowEx
+    var widthBefore: Int? = null
+    var narrow: Int? = null
+    val pictures = ArrayList<String>()
+    suspend fun theme(id: String) {
+      withContext(Dispatchers.EDT) { laf.installedThemes.firstOrNull { it.id == id }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() } }
+      delay(3500)
+    }
+    suspend fun shot(scene: String, theme: String) {
+      frame(project, "worklog-$scene-$theme", quiet = true, logs = false)
+      pictures += "dev-frame-worklog-$scene-$theme.png"
+    }
+    // The scene of the first thread with [open] opened and [shown] as under the pointer, from the top of its work.
+    suspend fun scene(name: String, theme: String, open: Set<String> = emptySet(), shown: Set<String> = emptySet()) {
+      j3.ui.chat.WorkLogDev.open.value = clear.id to open
+      j3.ui.chat.WorkLogDev.shown.value = shown
+      delay(500)
+      openWorkAt(clear.id, note)
+      shot(name, theme)
+    }
+    suspend fun widthBack() = withContext(Dispatchers.EDT) { frontTab(project)?.let { tab -> widthBefore?.let { threads?.stretchWidth(tab.width - it) } } }
+    val themes = listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")
+    try {
+      for ((id, name) in themes) {
+        theme(id)
+        showThread(project, clear.id)
+        scene("running", name)
+        scene("commands", name, open = setOf(group))
+        scene("check", name, open = setOf(check))
+        scene("hover", name, shown = setOf(group, note))
+        withContext(Dispatchers.EDT) {
+          val tab = frontTab(project) ?: return@withContext
+          widthBefore = widthBefore ?: tab.width
+          threads?.show()
+          threads?.stretchWidth(tab.width - 400)
+        }
+        delay(1500)
+        narrow = withContext(Dispatchers.EDT) { frontTab(project)?.width }
+        scene("narrow", name)
+        widthBack()
+        delay(500)
+        showThread(project, approval)
+        shot("approval", name)
+      }
+      val rowsAsked = logShape(approval)
+      workLogAllowed(approval)
+      for ((id, name) in themes.reversed()) {
+        theme(id)
+        showThread(project, approval)
+        shot("done", name)
+      }
+      return "pictures=$pictures narrow=$narrow clear=${logShape(clear.id)} approval=$rowsAsked done=${logShape(approval)} theme=${before?.id}"
+    }
+    finally {
+      j3.ui.chat.WorkLogDev.open.value = null
+      j3.ui.chat.WorkLogDev.shown.value = emptySet()
+      // Also for a command that was cancelled: the width and the theme of the dev home are put back.
+      withContext(kotlinx.coroutines.NonCancellable) {
+        widthBack()
+        withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+      }
+    }
   }
 
   /** What the thread list says of the thread [id] about checks: its third line, the marks, and who checked it. */

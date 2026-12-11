@@ -58,6 +58,7 @@ class DevWatchTest {
     assertEquals(300_000L, devLimitMs("own-turn-real-supervised"))
     assertEquals(60_000L, devLimitMs("subagents"))
     assertEquals(240_000L, devLimitMs("subagents-shots"))
+    assertEquals(300_000L, devLimitMs("worklog-shots"))
     // The start of the agent, the subagent of 20 seconds and the last answer, each with its own limit.
     assertEquals(420_000L, devLimitMs("subagents-real"))
     // `net-watch` has its seconds and a minute more.

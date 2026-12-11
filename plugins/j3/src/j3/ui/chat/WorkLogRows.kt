@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.font.FontStyle
 import j3.ui.J3Palette
+import j3.ui.LocalShown
+import j3.ui.Shown
 import j3.ui.ThemeKeys
 import j3.ui.shadeColor
 import j3.ui.themeColor
@@ -146,6 +150,26 @@ internal class LineCounts {
   }
 }
 
+/**
+ * What a dev run does with the work log of a thread. [open] is the id of the thread and the keys of the rows to open:
+ * the rows of the value before are closed again. [shown] are the keys of the rows that are drawn as under the pointer.
+ */
+internal object WorkLogDev {
+  val open = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Set<String>>?>(null)
+  val shown = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
+}
+
+/** The key by which a dev run names [row]: that of its item, its line or its group. */
+internal fun devRowKey(row: WorkRow): String = when (row) {
+  is WorkRow.Say -> row.item.key
+  is WorkRow.Ask -> row.item.key
+  is WorkRow.Plan -> row.item.key
+  is WorkRow.Step -> row.line.key
+  is WorkRow.Agent -> row.line.key
+  is WorkRow.Group -> row.key
+  is WorkRow.Agents -> row.key
+}
+
 private class LogContext(
   val block: ChatBlock.Activity, val toggled: MutableMap<String, Boolean>, val onOpenDiff: (FileDiff) -> Unit,
   val item: @Composable (TranscriptItem) -> Unit,
@@ -224,6 +248,12 @@ internal fun WorkLogView(
 
 @Composable
 private fun WorkRowView(row: WorkRow, context: LogContext) {
+  val shown by WorkLogDev.shown.collectAsState()
+  if (devRowKey(row) in shown) CompositionLocalProvider(LocalShown provides Shown(hovered = true)) { WorkRowDrawn(row, context) } else WorkRowDrawn(row, context)
+}
+
+@Composable
+private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
   val toggled = context.toggled
   when (row) {
     is WorkRow.Say -> Box(Modifier.padding(vertical = 6.dp)) { context.item(row.item) }
@@ -461,7 +491,8 @@ private val LOG_GAP = 10.dp
 @Composable
 private fun LineRow(label: String, labelColor: Color, onClick: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
   val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
+  val under by source.collectIsHoveredAsState()
+  val hovered = LocalShown.current?.hovered ?: under
   Row(
     Modifier.fillMaxWidth().heightIn(min = 20.dp)
       .background(if (hovered) themeColor(ThemeKeys.HOVER, J3Palette.hover).copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(5.dp))

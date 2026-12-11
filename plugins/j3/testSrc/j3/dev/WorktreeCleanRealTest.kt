@@ -19,7 +19,7 @@ class WorktreeCleanRealTest {
       assertNotNull(devOnlyProblem(command, "/Users/u/elsewhere", "/Users/u", same), command)
     }
     // The commands of the background work make threads and pictures, and one of them sends a prompt to a real agent.
-    for (command in listOf("background", "background-shots", "background-real", "own-turn", "own-turn-shots", "own-turn-real", "own-turn-real-supervised", "subagents", "subagents-shots", "subagents-real")) {
+    for (command in listOf("background", "background-shots", "background-real", "own-turn", "own-turn-shots", "own-turn-real", "own-turn-real-supervised", "subagents", "subagents-shots", "subagents-real", "worklog-shots")) {
       assertNull(devOnlyProblem(command, "/Users/u/.j3-dev", "/Users/u", same), command)
       assertEquals("the j3 home is the user's .j3", devOnlyProblem(command, "/Users/u/.j3", "/Users/u", same), command)
       assertNotNull(devOnlyProblem(command, null, "/Users/u", same), command)

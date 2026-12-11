@@ -40,7 +40,8 @@ internal suspend fun watched(scope: CoroutineScope, name: String, limitMs: Long,
  * `net-watch` has its seconds and a minute more. The pictures of the background work take longer than a minute, and
  * the real run of a background command waits for the command to end. The pictures of an own turn are of two themes,
  * and a real run of an own turn waits for the command of the agent and for the turn that its end causes. The real run
- * of a subagent waits for the start of the agent, for the subagent and for the last answer.
+ * of a subagent waits for the start of the agent, for the subagent and for the last answer. The pictures of the
+ * work log are seven in each theme.
  */
 internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: when (command) {
   "background-shots" -> 180_000L
@@ -48,6 +49,7 @@ internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let {
   "own-turn-shots" -> 180_000L
   "pictures" -> 180_000L
   "subagents-shots" -> 240_000L
+  "worklog-shots" -> 300_000L
   "subagents-real" -> 420_000L
   "own-turn-real", "own-turn-real-supervised" -> 300_000L
   else -> 60_000L

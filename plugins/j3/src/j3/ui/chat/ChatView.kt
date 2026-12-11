@@ -254,6 +254,15 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     val growth = state.items.size to ((last as? TranscriptItem.AgentMessage)?.text?.length ?: 0)
     // Whether the user opened or closed an activity by hand; until they do, it is open exactly while it is running.
     val toggled = remember { mutableStateMapOf<String, Boolean>() }
+    // For a dev run: the rows of the work log that it opens in this thread, and closes again.
+    LaunchedEffect(model.threadId) {
+      var opened = emptySet<String>()
+      WorkLogDev.open.collect { asked ->
+        opened.forEach { toggled.remove(it) }
+        opened = asked?.takeIf { it.first == model.threadId }?.second.orEmpty()
+        opened.forEach { toggled[it] = true }
+      }
+    }
     var follow by remember { mutableStateOf(true) }
     // The running turn's clock. Counted here, once a second, and only while a turn runs.
     var elapsed by remember { mutableStateOf<Long?>(null) }
@@ -874,7 +883,8 @@ private fun RulesSentLine(sent: j3.permissions.rules.SentRules) {
 @Composable
 private fun AgentMessageRow(item: TranscriptItem.AgentMessage) {
   val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
+  val under by source.collectIsHoveredAsState()
+  val hovered = j3.ui.LocalShown.current?.hovered ?: under
   var focused by remember { mutableStateOf(false) }
   val sendTo = LocalSendTo.current != null && item.text.isNotBlank()
   val shown = agentRowOffer(hovered, focused, sendTo).isNotEmpty()
