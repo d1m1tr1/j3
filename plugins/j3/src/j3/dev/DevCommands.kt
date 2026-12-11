@@ -222,6 +222,7 @@ internal class DevCommands : ProjectActivity {
           "subagents" -> LOG.info("j3 dev subagents: " + subagentsBehindDev(project))
           "subagents-shots" -> LOG.info("j3 dev subagents-shots: " + subagentsShots(project))
           "subagents-real" -> LOG.info("j3 dev subagents-real: " + subagentsReal(project))
+          "about-shots" -> LOG.info("j3 dev about-shots: " + aboutShots(project))
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
           "pictures" -> LOG.info("j3 dev pictures: " + pictures(project))

@@ -544,7 +544,7 @@ internal class J3AboutDialog(private val project: Project?) : com.intellij.opena
     val info = ApplicationInfo.getInstance()
     val home = J3Paths.home()
     return panel {
-      for ((name, text) in aboutLines(info.fullVersion, buildShown(info.build.asString()), home.toString())) {
+      for ((name, text) in aboutLines(j3.J3Version.shown, buildShown(info.build.asString()), home.toString())) {
         row("$name:") { text(text, 70) }
       }
       row {

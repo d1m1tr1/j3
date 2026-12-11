@@ -156,8 +156,7 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
     val threads = j3.sessions.ThreadSessions.getInstance().store.list()
     val open = openIds()
     val rows = workspaceRows(workspaces, threads, open, System.currentTimeMillis(), j3.threads.Scratch::isScratch, registered = j3.projects.J3Projects().list())
-    val version = com.intellij.openapi.application.ApplicationInfo.getInstance().fullVersion
-    val note = listOfNotNull("j3 $version", workingNote(threads)).joinToString(" · ")
+    val note = listOfNotNull("j3 ${j3.J3Version.shown}", workingNote(threads)).joinToString(" · ")
     ApplicationManager.getApplication().invokeLater({ show(rows, note) }, com.intellij.openapi.application.ModalityState.any())
   }
 

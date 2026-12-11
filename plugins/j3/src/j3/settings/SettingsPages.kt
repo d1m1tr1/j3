@@ -341,10 +341,11 @@ fun editedAgents(agents: List<CustomAgent>, entry: CustomAgent): List<CustomAgen
  */
 fun buildShown(build: String): String = build.replaceFirst(Regex("^[A-Za-z]+-"), "")
 
-/** The lines of the About page. */
+/** The lines of the About page: the [version] of j3 ([j3.J3Version]), and the [build] of the platform under it. */
 fun aboutLines(version: String, build: String, home: String): List<Pair<String, String>> = listOf(
-  // A build that was not packaged has no version, only the places where one is filled in.
-  "Version" to if ("__" in version) build else "$version ($build)",
+  // The platform's version stands in when j3's cannot be read. A build that was not packaged has none, only the places where one is filled in.
+  "Version" to if ("__" in version) build else version,
+  "Build" to build,
   "Data" to home,
   "Built on" to "IntelliJ Platform, Compose Multiplatform and Jewel (Apache License 2.0), Agent Client Protocol Kotlin SDK (Apache License 2.0).",
   "Agents" to "Claude Code and Codex are their makers' programs under their makers' terms. j3 starts them on this machine and is not part of them.",

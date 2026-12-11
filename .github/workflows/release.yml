@@ -1,6 +1,7 @@
 name: Release
 # Builds j3 for macOS (Apple Silicon, on a Mac), Linux (x64) and Windows (x64) and puts the images on a draft release.
-# The text of the release is .github/release-notes/<version>.md. The run fails at its start when that file is not there.
+# The text of the release is .github/release-notes/<version>.md. The run fails at its start when that file is not there,
+# or when plugins/j3/resources/j3/version.txt says another version than the tag.
 # It runs only for a pushed version tag (v1.2.3) or when started by hand, because one build takes hours.
 on:
   push:
@@ -48,6 +49,19 @@ jobs:
             echo "no release notes: add $path and tag again"; exit 1
           fi
           if ! grep -q '[^[:space:]]' notes.md; then echo "$path is empty"; exit 1; fi
+      # The app says the version of this file, in About, in Workspaces and in Finder. It must be the version of the tag.
+      - name: The app says this version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          version: ${{ steps.version.outputs.version }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          path="plugins/j3/resources/j3/version.txt"
+          if ! said="$(gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA")"; then
+            echo "cannot read $path"; exit 1
+          fi
+          if [ "$said" != "$version" ]; then echo "$path says $said, the tag says $version"; exit 1; fi
 
   # Linux and Windows are built on Linux, inside the repository's Docker image. macOS is built on a Mac (below).
   distributions:

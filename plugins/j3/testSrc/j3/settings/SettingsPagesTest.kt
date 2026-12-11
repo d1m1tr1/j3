@@ -417,8 +417,9 @@ class SettingsPagesTest {
     assertEquals(SettingsPage.NOTIFICATIONS, SettingsPage.ofId("j3.settings.notifications"))
     assertNull(SettingsPage.ofId("j3.settings.about"))
     val about = aboutLines("1.0", "J3-263.1", "/Users/me/.j3")
-    assertEquals("Version" to "1.0 (J3-263.1)", about[0])
-    assertEquals("Data" to "/Users/me/.j3", about[1])
+    assertEquals("Version" to "1.0", about[0])
+    assertEquals("Build" to "J3-263.1", about[1])
+    assertEquals("Data" to "/Users/me/.j3", about[2])
     assertEquals("Version" to "J3-263.1", aboutLines("__MAJOR_VERSION__.__MINOR_VERSION__", "J3-263.1", "/h")[0])
   }
 
@@ -456,7 +457,7 @@ class SettingsPagesTest {
 
   @Test
   fun `About shows the number of the build without the letters of another product before it`() {
-    assertEquals("Version" to "1.0 (263.7307.12)", aboutLines("1.0", buildShown("IC-263.7307.12"), "/h")[0])
+    assertEquals(listOf("Version" to "1.0", "Build" to "263.7307.12"), aboutLines("1.0", buildShown("IC-263.7307.12"), "/h").take(2))
     assertEquals("263.7307.SNAPSHOT", buildShown("IC-263.7307.SNAPSHOT"))
     // A number that has no letters before it is shown as it is.
     assertEquals("263.1", buildShown("263.1"))

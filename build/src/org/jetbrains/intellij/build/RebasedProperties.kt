@@ -311,7 +311,7 @@ inline fun ideaCommunityMacCustomizer(
   // j3: runs after the platform has written Info.plist from its template
   copyAdditionalFiles { targetDir, _, _ ->
     val infoPlist = targetDir.resolve("Info.plist")
-    Files.writeString(infoPlist, j3InfoPlist(Files.readString(infoPlist)))
+    Files.writeString(infoPlist, j3InfoPlist(Files.readString(infoPlist), j3Version(projectHome)))
     // macOS takes the line of Get Info from these files before Info.plist, in the language of the user
     Files.newDirectoryStream(targetDir.resolve("Resources"), "*.lproj").use { languages ->
       for (strings in languages.map { it.resolve("InfoPlist.strings") }.filter { Files.isRegularFile(it) }) {
@@ -332,17 +332,29 @@ inline fun ideaCommunityMacCustomizer(
 }
 
 /**
- * The `Info.plist` of the j3 bundle, from the one the platform writes for every product. The line that Finder shows
+ * The version of j3: the one line of the file that the app shows its version from. [communityHome] is the root of the
+ * repository. Fails when the file holds no version.
+ */
+fun j3Version(communityHome: Path): String {
+  val file = communityHome.resolve("plugins/j3/resources/j3/version.txt")
+  val version = Files.readString(file).trim()
+  check(Regex("\\d+(\\.\\d+){1,3}").matches(version)) { "$file holds no version" }
+  return version
+}
+
+/**
+ * The `Info.plist` of the j3 bundle, from the one the platform writes for every product. Finder shows the [version] of
+ * j3. `CFBundleVersion` stays the number of the build. The line that Finder shows
  * in Get Info names j3 and keeps the copyright of the platform. The bundle does not claim every kind of document.
  * Fails when the platform's template no longer has what is rewritten here.
  */
-fun j3InfoPlist(platformInfoPlist: String): String {
-  val version = Regex("<key>CFBundleShortVersionString</key>\\s*<string>([^<]*)</string>").find(platformInfoPlist)?.groupValues?.get(1)
-                ?: error("Info.plist has no CFBundleShortVersionString")
+fun j3InfoPlist(platformInfoPlist: String, version: String): String {
+  val shortVersion = Regex("(<key>CFBundleShortVersionString</key>\\s*<string>)[^<]*(</string>)")
+  check(shortVersion.containsMatchIn(platformInfoPlist)) { "Info.plist has no CFBundleShortVersionString" }
   val infoString = Regex("(<key>CFBundleGetInfoString</key>\\s*<string>)[^<]*(</string>)")
   check(infoString.containsMatchIn(platformInfoPlist)) { "Info.plist has no CFBundleGetInfoString" }
   val info = "j3 $version. Built on the IntelliJ Platform, Copyright JetBrains s.r.o. and contributors; see LICENSE.txt and NOTICE.txt."
-  val withInfo = infoString.replace(platformInfoPlist) { it.groupValues[1] + info + it.groupValues[2] }
+  val withInfo = infoString.replace(shortVersion.replace(platformInfoPlist) { it.groupValues[1] + version + it.groupValues[2] }) { it.groupValues[1] + info + it.groupValues[2] }
   val allDocuments = Regex("\\s*<dict>(?:(?!</?dict>).)*<string>All documents</string>(?:(?!</?dict>).)*</dict>", RegexOption.DOT_MATCHES_ALL)
   check(allDocuments.containsMatchIn(withInfo)) { "Info.plist has no \"All documents\" type" }
   return allDocuments.replace(withInfo, "")
