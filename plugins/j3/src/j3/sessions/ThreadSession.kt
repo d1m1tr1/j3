@@ -38,6 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
@@ -540,6 +541,15 @@ class ThreadSession(
   private val ownAside = ArrayDeque<Pair<AgentConnection, OwnTurn>>()
 
   /**
+   * Set while the agent is asked to take a message that left the queue ([giveToTurn]). The message can come back as
+   * the first one, so no next message is picked meanwhile. Completed when the message has its place. Guarded by [gate].
+   */
+  private var giving: CompletableDeferred<Unit>? = null
+
+  /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Guarded by [gate]. */
+  private var stops = 0
+
+  /**
    * Set when the agent opened a turn by itself while the session was claimed. Cleared when a worker asks the
    * connection and finds no such turn. Guarded by [gate].
    */
@@ -648,7 +658,13 @@ class ThreadSession(
   }
 
   /** The first step of [retire], for the caller's own thread: from here on no message is taken, steered or sent now. */
-  fun refuseWork() = synchronized(gate) { retired = true }
+  fun refuseWork() {
+    synchronized(gate) {
+      retired = true
+      // Nothing is picked from here on, so the worker has no message to wait for.
+      giving?.complete(Unit)
+    }
+  }
 
   /**
    * Takes back [retire]: the deletion failed, and the thread is in use again. A turn that the agent opened by itself
@@ -860,6 +876,20 @@ class ThreadSession(
       onDropped()
       return@launch
     }
+    intoTurn(message, onAccepted) {
+      // The agent does not have it: only then is it safe to send it the ordinary way.
+      // A message that is refused is told to its sender by [submit] itself.
+      val submitted = submit(message, onAccepted, onDropped, onWaiting)
+      if (submitted?.waiting == true) onWaiting()
+    }
+  }
+
+  /**
+   * Asks the agent to take [message] into the turn it is in. The message is written as steered when the agent has it
+   * or may have it, and [onAccepted] is called. Else [notTaken] is called with what the agent said, and nothing was
+   * sent or written. One of the two always happens, and never both. No lock is held while the agent is asked.
+   */
+  private suspend fun intoTurn(message: Message, onAccepted: () -> Unit, notTaken: (SteerOutcome) -> Unit) {
     val connection = connection
     // The turn the message is meant for, counted before the agent is asked: the answer can come after that turn.
     val turn = nextTurn(store.transcript(threadId)) - 1
@@ -878,11 +908,8 @@ class ThreadSession(
       SteerOutcome.UNKNOWN
     }
     if (outcome == SteerOutcome.NO_RUNNING_TURN || outcome == SteerOutcome.UNSUPPORTED) {
-      // The agent does not have it: only then is it safe to send it the ordinary way.
-      // A message that is refused is told to its sender by [submit] itself.
-      val submitted = submit(message, onAccepted, onDropped, onWaiting)
-      if (submitted?.waiting == true) onWaiting()
-      return@launch
+      notTaken(outcome)
+      return
     }
     try {
       onAccepted()
@@ -906,7 +933,7 @@ class ThreadSession(
       store.flush(threadId)
     }
     // A cancellation that was held back for the record above.
-    ensureActive()
+    currentCoroutineContext().ensureActive()
   }
 
   /**
@@ -927,30 +954,115 @@ class ThreadSession(
   }
 
   /**
-   * Sends a queued message now instead of at the end of the turn: the running turn is stopped first, the way the Stop
-   * button would, so nothing the agent was waiting on is answered for the user. Does nothing if the message is no
-   * longer waiting, so pressing it twice sends once.
+   * Sends a queued message now instead of at the end of the turn. While a subagent of the thread runs, the message
+   * goes into the running turn and nothing is stopped ([giveToTurn]): a stop would end the subagent with the turn. A
+   * message that cannot go into the turn waits first in the queue, and the conversation says so once. With no
+   * subagent the running turn is stopped first, the way the Stop button would, so nothing the agent was waiting on is
+   * answered for the user. Does nothing if the message is no longer waiting, so pressing it twice sends once.
    */
   fun sendNow(id: String): Job = scope.launch {
-    var token: Long? = null
-    var stopTurn = -1L
-    synchronized(gate) {
-      if (retired) return@launch
-      val index = pending.indexOfFirst { it.message.id == id }
-      if (index < 0) return@launch
-      pending.addFirst(pending.removeAt(index))
-      publishQueued()
-      if (workerActive) {
-        preempt = true
-        stopRequested = true
-        stopTurn = turnNumber
+    while (true) {
+      // Asked of the store before the gate: the store answers under a lock of its own.
+      val held = subagentsRun()
+      var token: Long? = null
+      var stopTurn: Long? = null
+      var given: Given? = null
+      var stays = false
+      val before = synchronized(gate) {
+        if (retired) return@launch
+        val index = pending.indexOfFirst { it.message.id == id }
+        if (index < 0) return@launch
+        givingNow()?.let { return@synchronized it }
+        val next = pending.removeAt(index)
+        when {
+          !workerActive -> token = claim()
+          // A turn that is being stopped already takes its subagents with it: the message goes after it, as ever.
+          held && running.get() && !stopRequested && !next.immediate ->
+            if (_canSteer.value && next.message.from == null) given = Given(next, stops, CompletableDeferred()).also { giving = it.over } else stays = true
+          else -> {
+            preempt = true
+            stopRequested = true
+            stopTurn = turnNumber
+          }
+        }
+        if (given == null) pending.addFirst(next)
+        publishQueued()
+        null
       }
-      else {
-        token = claim()
+      if (before != null) {
+        // Another message is on its way to the agent: what happens to this one is decided after it.
+        before.await()
+        continue
       }
+      given?.let { return@launch giveToTurn(it) }
+      if (stays) return@launch sayItWaits(id)
+      folderWait?.complete(Unit)
+      token?.let { work(it) } ?: stopTurn?.let { cancelTurn(it) }
+      return@launch
     }
-    folderWait?.complete(Unit)
-    token?.let { work(it) } ?: cancelTurn(stopTurn)
+  }
+
+  /** A message that left the queue for the running turn: [next], the number of Stops before it ([stops]), and [over], completed when it has its place. */
+  private class Given(val next: Pending, val stops: Int, val over: CompletableDeferred<Unit>)
+
+  /**
+   * Gives a message that left the queue to the agent, into the running turn. A message that the agent does not have
+   * is the first of the queue again, and goes by the ordinary rule: behind a turn that runs, or at once with nothing
+   * running. After a Stop it waits for the user, as each waiting message does.
+   */
+  private suspend fun giveToTurn(given: Given) {
+    val next = given.next
+    val message = next.message.let { Message(it.text, it.attachments, it.selections, it.selectionsFolder, it.runCard, it.quotes) }
+    var token: Long? = null
+    var waits = false
+    // Whether the message has its place: at the agent, or in the queue.
+    var placed = false
+    fun comesBack(outcome: SteerOutcome) = synchronized(gate) {
+      placed = true
+      pending.addFirst(next)
+      publishQueued()
+      if (giving === given.over) giving = null
+      if (!workerActive && !retired && stops == given.stops) token = claim()
+      waits = outcome == SteerOutcome.UNSUPPORTED && workerActive && token == null && stops == given.stops
+    }
+    try {
+      // A settled thread takes no message, and a message of pieces of other projects only is not sent: both wait.
+      if (!takesMessage(store.get(threadId)) || onlyOtherProjects(message)) comesBack(SteerOutcome.UNSUPPORTED)
+      else intoTurn(message, { placed = true; handedOver(next) }, ::comesBack)
+    }
+    finally {
+      // The thread could not be read: the agent was not asked.
+      if (!placed) comesBack(SteerOutcome.NO_RUNNING_TURN)
+      synchronized(gate) { if (giving === given.over) giving = null }
+      given.over.complete(Unit)
+      token?.let { launchWorker(it) }
+    }
+    if (waits) sayItWaits(next.message.id)
+  }
+
+  /** The message that is on its way to the agent now; null when none is, and for a thread that is being deleted. Call under [gate]. */
+  private fun givingNow(): CompletableDeferred<Unit>? = giving?.takeIf { !it.isCompleted }
+
+  /** The agent has the message [next], or may have it: whoever sent it is told. */
+  private fun handedOver(next: Pending) {
+    // A message that carries the result of a card: the card is sent for good only now, when the agent has it.
+    next.message.runCard?.let { j3.threads.RunYourselfCards.of(store).handedToAgent(threadId, it.card, it.run) }
+    next.onAccepted()
+  }
+
+  /** Says once in the conversation why the message [id] was not sent now. */
+  private fun sayItWaits(id: String) {
+    val key = "waits-$id"
+    if (store.transcript(threadId).any { it.key == key }) return
+    store.append(threadId, TranscriptItem.Notice(key, SEND_NOW_WAITS, isError = false))
+    store.flush(threadId)
+  }
+
+  /** Whether a subagent of the thread runs: one in the background that this session follows, or one that the running turn waits for. */
+  private fun subagentsRun(): Boolean {
+    if (runningAgents() > 0) return true
+    val turn = subagentTurn?.takeIf { running.get() } ?: return false
+    return j3.threads.subagentsOf(store.transcript(threadId), turn).any { it.state == j3.threads.SubagentState.RUNNING || it.state == j3.threads.SubagentState.WAITING }
   }
 
   /**
@@ -969,6 +1081,9 @@ class ThreadSession(
       while (true) {
         if (!first) betweenTurns?.invoke()
         first = false
+        // A message that the agent is asked to take can come back as the next one to send. It is asked only while a
+        // turn runs, so no other message is on its way after this wait.
+        while (true) (synchronized(gate) { givingNow() } ?: break).await()
         val nowWaiting = ArrayList<() -> Unit>()
         var own: OwnTurn? = null
         var ownAgent: AgentConnection? = null
@@ -1068,9 +1183,7 @@ class ThreadSession(
           }
           lastEndedNormally = runTurn(next.message, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted) {
             accepted = true
-            // A message that carries the result of a card: the card is sent for good only now, when the agent has it.
-            next.message.runCard?.let { j3.threads.RunYourselfCards.of(store).handedToAgent(threadId, it.card, it.run) }
-            next.onAccepted()
+            handedOver(next)
           }
         }
         finally {
@@ -3096,6 +3209,7 @@ class ThreadSession(
     // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
     talk.stopped(threadId)
     val turn = synchronized(gate) {
+      stops++
       if (!workerActive) return
       // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.
       stopRequested = true
@@ -4179,6 +4293,8 @@ class ThreadSession(
 
     /** How many ended background subagents of a connection keep the reducer of their steps. */
     const val ENDED_STEPS_MAX = 20
+    /** Why `Send now` left a message in the queue. */
+    const val SEND_NOW_WAITS = "The message waits: sending it now would stop a running subagent. Press Stop to stop the turn."
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */
     private const val SKIPPED_NAMED = 5

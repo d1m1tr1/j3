@@ -1,0 +1,358 @@
+package j3.sessions
+
+import j3.agents.AgentConnection
+import j3.agents.AgentDefinition
+import j3.agents.AgentEvent
+import j3.agents.Message
+import j3.agents.SessionInfo
+import j3.agents.SteerOutcome
+import j3.agents.ToolStatus
+import j3.agents.agentTest
+import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+/** A subagent that the agent waits for: its call stays open. */
+internal val OPEN_SUBAGENT: List<AgentEvent> = listOf(
+  AgentEvent.ToolCallStarted("sub-1", "Task", "think", toolName = "Agent"),
+  AgentEvent.ToolCallUpdated("sub-1", ToolStatus.RUNNING, "Check the parser", null, null, toolName = "Agent"),
+)
+
+/**
+ * An agent whose prompt `first` gives [opening] and stays open, as Claude's adapter holds a prompt while a subagent
+ * runs. A test sends more events with [say] and ends the turn with [end]. Each other prompt is answered at once.
+ */
+internal class HeldAgent(private val canSteer: Boolean, private val opening: List<AgentEvent>) : AgentConnection {
+  private val more = Channel<AgentEvent>(Channel.UNLIMITED)
+  val prompts = CopyOnWriteArrayList<String>()
+  val steered = CopyOnWriteArrayList<String>()
+  val cancels = AtomicInteger()
+
+  /** What the agent answers to a steered message. */
+  @Volatile var onSteer: suspend (String) -> SteerOutcome = { SteerOutcome.INJECTED }
+
+  fun say(vararg events: AgentEvent) {
+    for (event in events) more.trySend(event)
+  }
+
+  fun end(reason: String = "end_turn") = say(AgentEvent.TurnEnded(reason))
+
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s-1", emptyList(), null, canSteer = canSteer)
+  override fun prompt(text: String): Flow<AgentEvent> = flow {
+    prompts += text
+    if (text != "first") {
+      emit(AgentEvent.MessageChunk("answer to $text"))
+      emit(AgentEvent.TurnEnded("end_turn"))
+      return@flow
+    }
+    for (event in opening) emit(event)
+    while (true) {
+      val event = more.receive()
+      emit(event)
+      if (event is AgentEvent.TurnEnded || event is AgentEvent.Failed) break
+    }
+  }
+
+  override suspend fun steer(message: Message): SteerOutcome {
+    steered += message.text
+    return onSteer(message.text)
+  }
+  override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+  override suspend fun selectModel(modelId: String) {}
+  override suspend fun selectEffort(effortId: String) {}
+  override suspend fun selectMode(modeId: String) = true
+  override suspend fun cancel() {
+    cancels.incrementAndGet()
+    end("cancelled")
+  }
+  override fun close() {
+    more.close()
+  }
+}
+
+/** A turn that subagents hold open: what `Send now` does there (spec of part 39, section 1). */
+class ThreadSessionHeldTurnTest {
+  internal class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, private val made: List<HeldAgent>) {
+    val agent: HeldAgent get() = made.last()
+    fun users() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text to it.steer }
+    fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+    fun waiting() = session.queued.value.map { it.text }
+    suspend fun await(what: String, condition: () -> Boolean) = withTimeout(10_000) {
+      try {
+        while (!condition()) delay(5)
+      }
+      catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+        throw AssertionError("Waited too long for: $what. Users ${users()}, waiting ${waiting()}, notices ${notices()}", e)
+      }
+    }
+
+    suspend fun awaitIdle() = await("the session is idle") { !session.busy && store.get(id)?.state == ThreadState.IDLE }
+  }
+
+  private val events = CopyOnWriteArrayList<String>()
+
+  /** A session whose turn `first` runs and has read [opening]. */
+  private suspend fun held(background: CoroutineScope, opening: List<AgentEvent> = OPEN_SUBAGENT, canSteer: Boolean = true): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", "held", null, "New thread").id
+    val made = CopyOnWriteArrayList<HeldAgent>()
+    val definition = AgentDefinition("held", "Held") { HeldAgent(canSteer, opening + AgentEvent.MessageChunk("I wait")).also { made += it } }
+    val session = ThreadSession(id, store, definition, background, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+    val f = Fixture(store, id, session, made)
+    session.submit("first")
+    f.await("the turn runs") { store.transcript(id).any { it is TranscriptItem.AgentMessage } }
+    return f
+  }
+
+  /** A message that waits behind the turn, and writes what is called of it in [events]. */
+  private fun Fixture.waits(text: String): String =
+    session.submit(Message(text), onAccepted = { events += "accepted $text" }, onDropped = { events += "dropped $text" }, onWaiting = { events += "waiting $text" })!!.message.id
+
+  @Test
+  fun `send now while a subagent runs gives the message to the running turn and stops nothing`() = withTempHome {
+    agentTest { background ->
+      for (opening in listOf(OPEN_SUBAGENT, subagentEvents())) {
+        events.clear()
+        val f = held(background, opening)
+        val id = f.waits("second")
+        f.session.sendNow(id).join()
+        assertEquals(listOf("second"), f.agent.steered.toList())
+        assertEquals(0, f.agent.cancels.get())
+        assertEquals(listOf("first" to false, "second" to true), f.users())
+        assertEquals(emptyList<String>(), f.waiting())
+        assertEquals(ThreadState.WORKING, f.store.get(f.id)?.state)
+        assertEquals(listOf("accepted second"), events.toList())
+        f.agent.end()
+        f.awaitIdle()
+        // The agent was prompted once: nothing went out a second time.
+        assertEquals(listOf("first"), f.agent.prompts.toList())
+        assertEquals(2, f.users().size)
+        assertEquals(emptyList<String>(), f.notices())
+      }
+    }
+  }
+
+  @Test
+  fun `send now pressed twice while a subagent runs gives the message once`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      val answer = CompletableDeferred<SteerOutcome>()
+      f.agent.onSteer = { answer.await() }
+      val id = f.waits("second")
+      val one = f.session.sendNow(id)
+      f.await("the agent is asked") { f.agent.steered.size == 1 }
+      // It left the queue before the agent was asked.
+      assertEquals(emptyList<String>(), f.waiting())
+      val two = f.session.sendNow(id)
+      two.join()
+      answer.complete(SteerOutcome.INJECTED)
+      one.join()
+      assertEquals(listOf("second"), f.agent.steered.toList())
+      assertEquals(listOf("first" to false, "second" to true), f.users())
+      assertEquals(listOf("accepted second"), events.toList())
+      assertEquals(0, f.agent.cancels.get())
+    }
+  }
+
+  @Test
+  fun `a message for a turn that just ended goes first, once, by the ordinary way`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      // The turn ends while the agent is asked, and another message waits before this one.
+      f.waits("third")
+      val id = f.waits("second")
+      f.agent.onSteer = {
+        f.agent.end()
+        f.await("the turn is over") { f.store.get(f.id)?.state == ThreadState.IDLE }
+        SteerOutcome.NO_RUNNING_TURN
+      }
+      f.session.sendNow(id).join()
+      f.await("both are answered") { f.agent.prompts.size == 3 }
+      f.awaitIdle()
+      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(listOf("first" to false, "second" to false, "third" to false), f.users())
+      assertEquals(listOf("accepted second", "accepted third"), events.toList())
+      assertEquals(0, f.agent.cancels.get())
+      assertEquals(emptyList<String>(), f.notices())
+    }
+  }
+
+  @Test
+  fun `a message whose turn is over for the agent only waits first in the queue for the end of the turn`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      f.waits("third")
+      val id = f.waits("second")
+      f.agent.onSteer = { SteerOutcome.NO_RUNNING_TURN }
+      f.session.sendNow(id).join()
+      assertEquals(listOf("second", "third"), f.waiting())
+      assertEquals(listOf("first" to false), f.users())
+      assertEquals(0, f.agent.cancels.get())
+      f.agent.end()
+      f.await("both are answered") { f.agent.prompts.size == 3 }
+      f.awaitIdle()
+      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(listOf("accepted second", "accepted third"), events.toList())
+    }
+  }
+
+  @Test
+  fun `a message that the agent may have is written with the warning and is not sent again`() = withTempHome {
+    agentTest { background ->
+      for (answer in listOf<suspend (String) -> SteerOutcome>({ SteerOutcome.UNKNOWN }, { error("the wire broke") }, { kotlinx.coroutines.awaitCancellation() })) {
+        events.clear()
+        val f = held(background)
+        f.session.steerTimeoutMs = 200
+        f.agent.onSteer = answer
+        f.session.sendNow(f.waits("second")).join()
+        assertEquals(listOf("first" to false, "second" to true), f.users())
+        assertEquals(listOf("The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it."), f.notices())
+        assertEquals(listOf("accepted second"), events.toList())
+        f.agent.end()
+        f.awaitIdle()
+        assertEquals(listOf("first"), f.agent.prompts.toList())
+        assertEquals(emptyList<String>(), f.waiting())
+      }
+    }
+  }
+
+  @Test
+  fun `a message that cannot go into the turn waits first in the queue, stops nothing, and says so once`() = withTempHome {
+    agentTest { background ->
+      for (announced in listOf(false, true)) {
+        events.clear()
+        val f = held(background, canSteer = announced)
+        f.agent.onSteer = { SteerOutcome.UNSUPPORTED }
+        f.waits("third")
+        val id = f.waits("second")
+        f.session.sendNow(id).join()
+        f.session.sendNow(id).join()
+        assertEquals(listOf("second", "third"), f.waiting())
+        assertEquals(0, f.agent.cancels.get())
+        assertEquals(listOf("The message waits: sending it now would stop a running subagent. Press Stop to stop the turn."), f.notices())
+        assertEquals(emptyList<String>(), events.toList())
+        f.agent.end()
+        f.await("both are answered") { f.agent.prompts.size == 3 }
+        f.awaitIdle()
+        assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      }
+    }
+  }
+
+  @Test
+  fun `a message of another thread's agent is not given to the turn as the user's`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      assertEquals(true, f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = { events += "dropped" }))
+      f.session.sendNow(f.session.queued.value.single().id).join()
+      assertEquals(listOf("Which file?"), f.waiting())
+      assertEquals(emptyList<String>(), f.agent.steered.toList())
+      assertEquals(0, f.agent.cancels.get())
+      assertEquals(1, f.notices().size)
+    }
+  }
+
+  @Test
+  fun `send now with no subagent stops the turn as before`() = withTempHome {
+    agentTest { background ->
+      val ended = OPEN_SUBAGENT + AgentEvent.ToolCallUpdated("sub-1", ToolStatus.DONE, null, "fine", null, toolName = "Agent")
+      for (opening in listOf(emptyList(), ended)) {
+        events.clear()
+        val f = held(background, opening)
+        f.session.sendNow(f.waits("second")).join()
+        f.await("it is answered") { f.agent.prompts.size == 2 }
+        f.awaitIdle()
+        assertEquals(1, f.agent.cancels.get())
+        assertEquals(emptyList<String>(), f.agent.steered.toList())
+        assertEquals(listOf("first" to false, "second" to false), f.users())
+        assertEquals(listOf("accepted second"), events.toList())
+      }
+    }
+  }
+
+  @Test
+  fun `a stop while the agent is asked keeps the message that it did not take, and it waits for the user`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      val id = f.waits("second")
+      f.agent.onSteer = {
+        f.session.stop()
+        f.await("the turn is over") { f.store.get(f.id)?.state == ThreadState.IDLE }
+        SteerOutcome.NO_RUNNING_TURN
+      }
+      f.session.sendNow(id).join()
+      f.awaitIdle()
+      delay(100)
+      assertEquals(listOf("second"), f.waiting())
+      assertEquals(listOf("first"), f.agent.prompts.toList())
+      assertEquals(emptyList<String>(), events.toList())
+      // The user sends it: once.
+      f.session.sendNow(id).join()
+      f.awaitIdle()
+      assertEquals(listOf("first", "second"), f.agent.prompts.toList())
+      assertEquals(listOf("accepted second"), events.toList())
+    }
+  }
+
+  @Test
+  fun `a session that is taken out of use while the agent is asked keeps the message and starts no turn`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      val id = f.waits("second")
+      val answer = CompletableDeferred<SteerOutcome>()
+      f.agent.onSteer = { answer.await() }
+      val sending = f.session.sendNow(id)
+      f.await("the agent is asked") { f.agent.steered.size == 1 }
+      // It does not wait for the answer.
+      assertTrue(f.session.retire(5_000))
+      answer.complete(SteerOutcome.NO_RUNNING_TURN)
+      sending.join()
+      assertEquals(listOf("second"), f.waiting())
+      assertEquals(listOf("first"), f.agent.prompts.toList())
+    }
+  }
+
+  @Test
+  fun `the end of the turn, a stop and the agent's answer in the same moment send a message once or keep it`() = withTempHome {
+    agentTest { background ->
+      repeat(40) { round ->
+        events.clear()
+        val f = held(background)
+        val id = f.waits("second")
+        // What an agent with no turn says.
+        val over = java.util.concurrent.atomic.AtomicBoolean()
+        f.agent.onSteer = { if (over.get()) SteerOutcome.NO_RUNNING_TURN else SteerOutcome.INJECTED }
+        val sending = f.session.sendNow(id)
+        when (round % 3) {
+          0 -> { over.set(true); f.agent.end() }
+          1 -> { over.set(true); f.agent.say(AgentEvent.ToolCallUpdated("sub-1", ToolStatus.DONE, null, "fine", null, toolName = "Agent")); f.agent.end() }
+          else -> { over.set(true); f.session.stop() }
+        }
+        sending.join()
+        f.awaitIdle()
+        delay(20)
+        f.awaitIdle()
+        val said = f.users().count { it.first == "second" }
+        val kept = f.waiting().count { it == "second" }
+        assertEquals(1, said + kept, "round $round: ${f.users()}, ${f.waiting()}")
+        assertEquals(said, f.agent.prompts.count { it == "second" } + f.users().count { it == "second" to true }, "round $round")
+        assertEquals(said, events.count { it == "accepted second" }, "round $round")
+        assertTrue(events.none { it.startsWith("dropped") }, "round $round")
+      }
+    }
+  }
+}
