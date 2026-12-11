@@ -8,7 +8,9 @@ import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.notesAgain
 import j3.threads.notesFirst
+import j3.threads.isMac
 import j3.threads.notesTemplate
+import j3.threads.stayNote
 import j3.withTempHome
 import kotlinx.coroutines.CoroutineScope
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -28,6 +30,9 @@ class ThreadSessionNotesTest {
     return Fixture(store, id, session, sent)
   }
 
+  private val mac = isMac(System.getProperty("os.name"))
+  private val stay = stayNote(inProject = true, mac = mac)
+
   private fun notices(f: Fixture) = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
 
   @Test
@@ -38,7 +43,7 @@ class ThreadSessionNotesTest {
       assertFalse(Files.exists(notes))
       f.session.send("markdown")
       assertEquals(notesTemplate(), Files.readString(notes))
-      assertEquals(listOf(notesFirst(notes.toString()) + "\n\nmarkdown"), f.sent.toList())
+      assertEquals(listOf(notesFirst(notes.toString()) + "\n\n$stay\n\nmarkdown"), f.sent.toList())
       assertTrue(f.store.get(f.id)!!.notesTold)
       // The message is kept and shown as the user wrote it, and the agent heard it as that.
       assertEquals("markdown", (f.store.transcript(f.id).first() as TranscriptItem.UserMessage).text)
@@ -67,7 +72,7 @@ class ThreadSessionNotesTest {
       assertEquals("/compact", f.sent.last())
       assertEquals(NOTES_DUE_SUMMARY, f.store.get(f.id)!!.notesDue)
       f.session.send("markdown")
-      assertEquals(notesAgain(notes) + "\n\nmarkdown", f.sent.last())
+      assertEquals(notesAgain(notes) + "\n\n$stay\n\nmarkdown", f.sent.last())
       assertEquals(1, notices(f).count { it == NOTES_AFTER_SUMMARY })
       assertEquals(null, f.store.get(f.id)!!.notesDue)
       f.session.send("markdown")
@@ -87,7 +92,7 @@ class ThreadSessionNotesTest {
       Files.writeString(first.store.notesFile(first.id), "## Decisions\n- a word nobody sends\n")
       val again = fixture(background, first.store, first.id)
       again.session.send("markdown")
-      assertEquals(notesAgain(notes) + "\n\nmarkdown", again.sent.single())
+      assertEquals(notesAgain(notes) + "\n\n$stay\n\nmarkdown", again.sent.single())
       assertEquals(1, notices(again).count { it == NOTES_AFTER_RESUME })
       assertTrue(again.sent.none { "nobody sends" in it })
       // A session that keeps no notes makes none and says nothing of them.
@@ -103,8 +108,40 @@ class ThreadSessionNotesTest {
       old.store.update(old.id) { it.copy(notesTold = false) }
       val later = fixture(background, old.store, old.id)
       later.session.send("markdown")
-      assertEquals(notesFirst(old.store.notesFile(old.id).toString()) + "\n\nmarkdown", later.sent.single())
+      assertEquals(notesFirst(old.store.notesFile(old.id).toString()) + "\n\n$stay\n\nmarkdown", later.sent.single())
       assertTrue(Files.exists(old.store.notesFile(old.id)))
+    }
+  }
+
+  @Test
+  fun `a thread that knows its notes from before is told once to stay in its folder, and nothing is said in the thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("markdown")
+      // As a thread of the version before: told of its notes and of nothing else.
+      f.store.update(f.id) { it.copy(stayTold = false) }
+      f.session.send("/compact")
+      assertEquals("/compact", f.sent.last())
+      assertFalse(f.store.get(f.id)!!.stayTold)
+      val said = notices(f)
+      f.session.send("markdown")
+      assertEquals("$stay\n\nmarkdown", f.sent.last())
+      assertTrue(f.store.get(f.id)!!.stayTold)
+      assertEquals(said, notices(f))
+      // What the thread shows and keeps is the message as the user wrote it.
+      assertTrue(f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().none { "[j3]" in it.text })
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+    }
+  }
+
+  @Test
+  fun `a thread with no project is told to stay in its folder`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val f = fixture(background, store, store.create(j3.threads.Scratch.newFolder(id = "abcdefgh1234").toString(), AgentDefinitions.replay.id, null, "New thread").id)
+      f.session.send("markdown")
+      assertEquals(listOf(notesFirst(store.notesFile(f.id).toString()) + "\n\n${stayNote(inProject = false, mac = mac)}\n\nmarkdown"), f.sent.toList())
     }
   }
 

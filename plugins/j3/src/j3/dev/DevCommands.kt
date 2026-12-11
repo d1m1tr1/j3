@@ -7370,6 +7370,7 @@ internal class DevCommands : ProjectActivity {
     val row = withContext(Dispatchers.IO) { j3.ui.details.notesRow(j3.threads.readNotes(notes), j3.threads.notesChangedIn(items, notes.toString()), sessions.store.get(thread.id)?.notesTold == true) }
     val word = listOf("thumbnail", "chip").joinToString(" ")
     LOG.info("j3 dev p8d notes: board[$board] before=$before madeWithHeadings=$made told=${sessions.store.get(thread.id)?.notesTold} messages=${sent.size} withPath=${sent.count { notes.toString() in it }} " +
+             "toldToStay=${sent.count { j3.threads.STAY_MARK in it }} stay='${sent.firstOrNull()?.lines()?.firstOrNull { it.startsWith(j3.threads.STAY_MARK) }}' " +
              "withNotesText=${sent.count { word in it }} row[decisions/open counted=${row.fact} kept=${row.kept}] tab[$tab] savedOnLeave=$saved " +
              "saidAfterSummary=${items.count { it is TranscriptItem.Notice && it.text == j3.threads.NOTES_AFTER_SUMMARY }} notesWordInLog=${linesInLog(word)}")
   }

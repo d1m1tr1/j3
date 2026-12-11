@@ -131,6 +131,8 @@ data class J3Thread(
   val checkedBy: List<String> = emptyList(),
   /** The agent was told where the notes of the thread are ([NOTES_FILE]): the path, never what is in them. */
   val notesTold: Boolean = false,
+  /** The agent was told to stay in its folder ([stayNote]). False for a thread of a version that did not say it: it is told once. */
+  val stayTold: Boolean = false,
   /** Why the path of the notes goes with the next message again: `summary` or `resume`. Null when it does not. */
   val notesDue: String? = null,
   /** The colour label the user gave the thread: one of [j3.ui.LABELS]; null for none. */

@@ -186,6 +186,13 @@ private class ReplaySupport(
     parameters.mcpServers.filterIsInstance<com.agentclientprotocol.model.McpServer.Stdio>().firstOrNull()?.also { server -> ReplayAgent.onTools?.invoke(server) }
 }
 
+/** [said] without what j3 says in front of it of the notes and of the folder: each is a few lines, then an empty one. */
+private fun withoutNotes(said: String): String {
+  var left = said
+  while (left.trimStart().let { it.startsWith(j3.threads.NOTES_MARK) || it.startsWith(j3.threads.STAY_MARK) }) left = left.substringAfter("\n\n", "")
+  return left
+}
+
 private class ReplaySession(
   override val sessionId: SessionId, private val modelsAsConfigOption: Boolean, private val cwd: String, private val shape: ReplayShape? = null,
   /** The stdio tool server of the session: Replay starts it, as an agent does, for a `talk:` line. */
@@ -307,14 +314,14 @@ private class ReplaySession(
     cancelled = false
     val heard = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
     // A conversation handed over by j3 comes before the message itself: the message is what picks the scenario.
-    // And so does what j3 says of the thread's notes: a few lines, then an empty one.
+    // And so does what j3 says of the thread's notes and of its folder ([withoutNotes]).
     // Quotes first: nothing a quoted line says is a line of j3's, also not the end of a conversation handed over.
     val unquoted = heard.lines().filterNot { it.startsWith(">") || it.startsWith(j3.sessions.QUOTE_START) }.joinToString("\n")
     // The project's rules stand first of all, between their two marks.
     val unruled = if (unquoted.startsWith(j3.permissions.rules.RULES_PREFACE_FIRST)) unquoted.substringAfter(j3.permissions.rules.RULES_PREFACE_LAST + "\n\n", "") else unquoted
     // A message of another thread, as j3 hands it over: its own text picks the scenario.
     val from = ReplayTalk.received(heard)
-    val prompt = from?.second ?: unruled.substringAfterLast(j3.sessions.HANDOFF_END).let { said -> if (said.trimStart().startsWith(j3.threads.NOTES_MARK)) said.substringAfter("\n\n", "") else said }
+    val prompt = from?.second ?: unruled.substringAfterLast(j3.sessions.HANDOFF_END).let(::withoutNotes)
     val seen = ReplayAgent.remembered.getOrPut(sessionId.value) { AtomicInteger() }.incrementAndGet()
     val talk = prompt.trim().lines().filter { it.isNotBlank() }
     if (talk.isNotEmpty() && (prompt.trim() == "talk-back" || talk.all { it.trim().startsWith("talk:") })) {
