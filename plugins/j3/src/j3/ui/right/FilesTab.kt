@@ -25,9 +25,9 @@ import j3.ui.J3Colors
 import j3.ui.J3Palette
 import j3.ui.chat.ComposerRequests
 import j3.ui.chat.mention
-import j3.ui.files.TypeMarkIcon
 import j3.ui.panel.ThreadPanelState
 import j3.ui.windows.J3Icons
+import j3.ui.files.pictureSaid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -408,7 +408,7 @@ internal class FilesTab(
         when (val shown = (value as? DefaultMutableTreeNode)?.userObject) {
           is TopRow -> {
             // One folder has the mark of a folder. Among several, each project has its dot, in its colour.
-            icon = if (roots.size > 1) J3Palette.projects[j3.ui.projectColor(shown.row.name)].let { Dot(com.intellij.ui.JBColor(it.light, it.dark)) } else J3Icons.of(FolderTone.OTHER)
+            icon = if (roots.size > 1) J3Palette.projects[j3.ui.projectColor(shown.row.name)].let { Dot(com.intellij.ui.JBColor(it.light, it.dark)) } else j3.ui.files.FilePictures.folder
             // The board's weight 500: the name alone is drawn with it, by a font of its own.
             font = mediumWeight(tree.font)
             append(shown.row.name, SimpleTextAttributes.REGULAR_ATTRIBUTES)
@@ -416,7 +416,7 @@ internal class FilesTab(
           }
           is Entry -> {
             val node = shown.node
-            val mark = if (node.folder) J3Icons.of(treeFolderTone(node.name)) else TypeMarkIcon(typeMark(node.name.substringAfterLast('/')))
+            val mark = if (node.folder) j3.ui.files.FilePictures.folder else j3.ui.files.FilePictures.of(node.name.substringAfterLast('/'))
             // A link has the small arrow at its mark, and says where it leads under the pointer.
             icon = if (node.link != null) j3.ui.files.LinkMarkIcon(mark) else mark
             node.link?.let { toolTipText = linkTip(it) }
@@ -741,7 +741,7 @@ internal class FilesTab(
     val drawn = (0 until minOf(tree.rowCount, 60)).mapNotNull { row ->
       when (val shown = (tree.getPathForRow(row).lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
         is Entry -> shown.node.let { node ->
-          (if (node.folder) "[${treeFolderTone(node.name).name.lowercase()}]" else typeMark(node.name.substringAfterLast('/')).text) + " " + node.name + (node.note?.let { " ($it)" } ?: "") + " " + (node.status?.name?.lowercase() ?: "plain")
+          (if (node.folder) "[folder]" else pictureSaid(node.name.substringAfterLast('/'))) + " " + node.name + (node.note?.let { " ($it)" } ?: "") + " " + (node.status?.name?.lowercase() ?: "plain")
         }
         is TopRow -> "<${shown.row.name} ${shown.row.path}>"
         else -> null

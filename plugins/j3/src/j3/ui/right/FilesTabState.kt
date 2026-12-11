@@ -119,37 +119,6 @@ fun threadFiles(items: List<TranscriptItem>, folder: String): Set<String> {
   return found
 }
 
-/** The colours of a type mark: its ground and its letters. */
-enum class MarkTone { BLUE, VIOLET, GREEN, AMBER, GREY }
-
-/** The small mark before a file's name that says its type: `M↓`, `K`, `{}`. */
-data class TypeMark(val text: String, val tone: MarkTone)
-
-/** The mark of the file named [name]. Every file has one: a type j3 has no mark for shows the start of its ending. */
-fun typeMark(name: String): TypeMark {
-  val dot = name.lastIndexOf('.')
-  // A name that only starts with a dot has no ending: `.gitignore`.
-  if (dot <= 0) return TypeMark(name.take(3).let { if (dot == 0) it else it.lowercase() }, MarkTone.GREY)
-  return when (val ending = name.substring(dot + 1).lowercase()) {
-    "md", "markdown" -> TypeMark("M↓", MarkTone.BLUE)
-    "kt" -> TypeMark("K", MarkTone.VIOLET)
-    "kts" -> TypeMark("kts", MarkTone.GREEN)
-    "json" -> TypeMark("{}", MarkTone.AMBER)
-    "" -> TypeMark(name.take(3).lowercase().trimEnd('.'), MarkTone.GREY)
-    else -> TypeMark(ending.take(3), MarkTone.GREY)
-  }
-}
-
-/**
- * The tone of the folder row of the file tree named [name], by the last of its names alone: sources blue, tests
- * green. Changes tones a folder by every name of its path ([folderTone]); the tree shows each folder as a row.
- */
-fun treeFolderTone(name: String): FolderTone = when (name.trimEnd('/').substringAfterLast('/')) {
-  "src", "main" -> FolderTone.SOURCE
-  "test", "tests", "testSrc", "__tests__" -> FolderTone.TEST
-  else -> FolderTone.OTHER
-}
-
 /** The first row of the tree: the project's name, and where its folder is. */
 data class RootRow(val name: String, val path: String)
 

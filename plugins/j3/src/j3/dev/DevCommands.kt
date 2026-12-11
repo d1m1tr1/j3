@@ -1023,7 +1023,7 @@ internal class DevCommands : ProjectActivity {
       val editor = manager.selectedEditor
       val icon = file?.let { com.intellij.util.IconUtil.getIcon(it, 0, project) }
       "front=${file?.name} editor=${editor?.javaClass?.simpleName} writable=${file?.let { !j3.ui.files.UnlockedFiles.of(project).locked(it) }} " +
-      "icon=${if (icon is j3.ui.files.TypeMarkIcon || icon.toString().contains("TypeMarkIcon")) file?.let { j3.ui.right.typeMark(it.name).text } else icon?.javaClass?.simpleName} " +
+      "icon=${if (file != null && icon == j3.ui.files.FilePictures.of(file.name)) j3.ui.files.pictureSaid(file.name) else icon?.javaClass?.simpleName} " +
       "owner=${file?.let { j3.ui.files.ownerNow(it)?.threadId == thread.id }}"
     }
     LOG.info("j3 file-tab step: opened $seen")

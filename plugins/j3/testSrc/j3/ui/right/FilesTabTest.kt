@@ -178,30 +178,6 @@ class FilesTabTest {
   }
 
   @Test
-  fun `every file has a type mark`() {
-    assertEquals(TypeMark("M↓", MarkTone.BLUE), typeMark("notes.md"))
-    assertEquals(TypeMark("M↓", MarkTone.BLUE), typeMark("README.MARKDOWN"))
-    assertEquals(TypeMark("K", MarkTone.VIOLET), typeMark("Composer.kt"))
-    assertEquals(TypeMark("kts", MarkTone.GREEN), typeMark("settings.gradle.kts"))
-    assertEquals(TypeMark("{}", MarkTone.AMBER), typeMark("j3.json"))
-    assertEquals(TypeMark(".gi", MarkTone.GREY), typeMark(".gitignore"))
-    assertEquals(TypeMark("mak", MarkTone.GREY), typeMark("Makefile"))
-    assertEquals(TypeMark("yam", MarkTone.GREY), typeMark("a.YAML"))
-    assertEquals(TypeMark("c", MarkTone.GREY), typeMark("main.c"))
-    assertEquals(TypeMark("loc", MarkTone.GREY), typeMark(".env.local"))
-    assertEquals(TypeMark("a", MarkTone.GREY), typeMark("a."))
-  }
-
-  @Test
-  fun `a folder is toned by its last name`() {
-    assertEquals(FolderTone.SOURCE, treeFolderTone("src"))
-    assertEquals(FolderTone.SOURCE, treeFolderTone("app/main"))
-    for (name in listOf("test", "tests", "testSrc", "__tests__", "plugins/j3/testSrc")) assertEquals(FolderTone.TEST, treeFolderTone(name), name)
-    assertEquals(FolderTone.OTHER, treeFolderTone("docs/superpowers"))
-    assertEquals(FolderTone.OTHER, treeFolderTone("srcs"))
-  }
-
-  @Test
   fun `the root row names the project and its folder from home`() {
     assertEquals(RootRow("j3", "~/XcodeProjects/j3"), rootRow("j3", "/Users/me/XcodeProjects/j3", "/Users/me"))
     assertEquals(RootRow("j3", "~"), rootRow("j3", "/Users/me", "/Users/me"))

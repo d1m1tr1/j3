@@ -16,7 +16,6 @@ import com.intellij.openapi.vfs.VirtualFile
 import j3.sessions.ThreadSessions
 import j3.ui.chat.ComposerRequests
 import j3.ui.chat.mention
-import j3.ui.right.typeMark
 import j3.ui.windows.J3Icons
 import j3.workspace.J3Workspace
 import java.awt.datatransfer.StringSelection
@@ -110,11 +109,11 @@ internal class CopyFilePathAction : DumbAwareAction() {
   }
 }
 
-/** The icon of a file in the j3 window is its type mark: a tab's title and the tree of Files draw the same one. */
-internal class TypeMarkIconProvider : FileIconProvider {
+/** The icon of a file in the j3 window is the picture of its type: a tab's title and the tree of Files draw the same one. */
+internal class FilePictureProvider : FileIconProvider {
   override fun getIcon(file: VirtualFile, flags: Int, project: Project?): Icon? {
     if (project == null || file.isDirectory || !file.isInLocalFileSystem || !J3Workspace.isWorkspace(project)) return null
-    return TypeMarkIcon(typeMark(file.name))
+    return FilePictures.of(file.name)
   }
 }
 

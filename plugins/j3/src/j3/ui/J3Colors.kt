@@ -205,17 +205,21 @@ object J3Palette {
   val fileModified = Shade(0x2F5BD3, 0x6E9EF2)
   val fileIgnored = Shade(0x8C8F99, 0x8B8E95)
 
-  /** The type mark of a file, by its tone: the ground, and the letters on it. */
-  val markBlueGround = Shade(0xDCE9FB, 0x24456B)
-  val markBlueText = Shade(0x1F4E8C, 0x9CC3F5)
-  val markVioletGround = Shade(0xE9E1FB, 0x3A2E5C)
+  /** The grounds of the tree of Files (board `Files`): the panel, the picked row, and a file of tests. */
+  val filesPanel = Shade(0xF7F8FA, 0x2B2D30)
+  val filesPicked = Shade(0xD6E2FA, 0x43454A)
+  val filesTest = Shade(0xEDF6EE, 0x2B392F)
+
+  /** The letters of a type that the icon set has no picture of: Go and Kotlin as the board draws them, and four more. */
+  val goLetters = Shade(0x1E88A8, 0x5FC3DE)
+  val kotlinLetters = Shade(0x7B4FD6, 0xB196F5)
+  val pythonLetters = Shade(0x255EA0, 0x8CC0F5)
+  val rustLetters = Shade(0xA33F15, 0xF2A878)
+  val rubyLetters = Shade(0xB0242A, 0xF59A9A)
+  val phpLetters = Shade(0x50559E, 0xB0B4F5)
+
+  /** The violet of a review mark and of a message to another thread. */
   val markVioletText = Shade(0x5B3FA8, 0xC3A8FA)
-  val markGreenGround = Shade(0xDDF0E0, 0x2B3D2F)
-  val markGreenText = Shade(0x2B6B3A, 0x9ED4A9)
-  val markAmberGround = Shade(0xFBEFC9, 0x4A3D1C)
-  val markAmberText = Shade(0x7A5600, 0xF2C55C)
-  val markGreyGround = Shade(0xE4E6EA, 0x393B40)
-  val markGreyText = Shade(0x4E5157, 0xB4B8BF)
 
   /** The link mark of threads that messaged each other, and the arrows of a message from another thread (board `Talk`). */
   val talkMark = Shade(0x7B4FC4, 0xA571E6)

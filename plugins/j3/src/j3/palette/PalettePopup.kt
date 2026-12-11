@@ -370,10 +370,10 @@ internal object PalettePopup {
 
   private fun java.awt.Component.locationOnScreenOrNull(): java.awt.Point? = if (isShowing) locationOnScreen else null
 
-  /** On the UI thread: the picture a row starts with that is the platform's or the Files window's: the type mark of a file (the one the Files window draws), the icon of an action. */
+  /** On the UI thread: the picture a row starts with that is the platform's or the Files window's: the picture of a file's type (the one the Files window draws), the icon of an action. */
   private fun rowIcon(item: PaletteItem): RowIcon? {
     val icon: javax.swing.Icon = when (item) {
-      is PaletteItem.FileItem -> j3.ui.files.TypeMarkIcon(j3.ui.right.typeMark(item.path.substringAfterLast('/')))
+      is PaletteItem.FileItem -> j3.ui.files.FilePictures.of(item.path.substringAfterLast('/'))
       is PaletteItem.CommandItem -> ActionManager.getInstance().getAction(item.actionId)?.templatePresentation?.icon ?: return null
       else -> return null
     }
