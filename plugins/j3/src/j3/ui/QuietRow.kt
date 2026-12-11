@@ -203,7 +203,10 @@ fun quietRowWidths(room: Int?, icon: Int, gap: Int, name: Int, tail: Int, end: I
   return QuietWidths(maxOf(room, 0), nameWidth, tailWidth, endWidth)
 }
 
-/** The line of a [QuietRow]: the icon or the mark [lead], the name, the tail and the end, in this order, at the widths of [quietRowWidths]. */
+/**
+ * The line of a [QuietRow]: the icon, the name, the tail and the end, in this order. The widths are those of
+ * [quietRowWidths]. The mark [lead] stands in place of the icon.
+ */
 @Composable
 private fun QuietLine(modifier: Modifier, icon: List<String>?, lead: (@Composable () -> Unit)?, ink: Color, parts: @Composable () -> Unit) {
   val policy = remember {
