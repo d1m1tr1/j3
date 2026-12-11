@@ -177,3 +177,36 @@ fun openedAgent(row: WorkRow.Agent, all: Boolean): OpenedAgent {
   val (drawn, cut) = drawnResult(whole, RESULT_DRAWN)
   return OpenedAgent(row.children, drawn, folded.more, cut, whole)
 }
+
+/** Room in the tail that is not used, in pixels: a text can be a little wider than it was measured. */
+private const val TAIL_SPARE = 4
+
+/**
+ * The room for the tail of a quiet row that is [row] wide, when its words are [name] wide and its end is [end] wide. All
+ * are in pixels. It is what [j3.ui.quietRowWidths] leaves for the tail, less [TAIL_SPARE].
+ */
+fun tailRoom(row: Int, name: Int, end: Int, pad: Int, icon: Int, gap: Int): Int =
+  (j3.ui.quietRowWidths(row - 2 * pad, icon, gap, name, tail = Int.MAX_VALUE, end = end, tailMin = 0).tail - TAIL_SPARE).coerceAtLeast(0)
+
+/**
+ * The tail of a subagent: what it does ([rest]) and how it stands ([state]), each after a ` · `. When it does not fit,
+ * [rest] is cut at its end, and then it goes. The state is never cut here. A tail with no state is cut by the row.
+ */
+fun fittedRest(rest: String, state: String, fits: (String) -> Boolean): String {
+  if (state.isEmpty()) return if (rest.isEmpty()) "" else "· $rest"
+  fun tail(rest: String) = if (rest.isEmpty() || rest == "…") "· $state" else "· $rest · $state"
+  return tail(j3.ui.right.cutEnd(rest) { fits(tail(it)) })
+}
+
+/** The tail of a file row as it fits: the [name] of the file, and the [rest], which counts the other files. */
+data class FittedFile(val name: String, val rest: String)
+
+/**
+ * The tail of a file row: [name], [rest] and the line [counts]. When they do not fit, [rest] goes. Then [name] is cut in
+ * its middle. The counts stay whole.
+ */
+fun fittedFile(name: String, rest: String, counts: String, fits: (String) -> Boolean): FittedFile {
+  fun said(name: String, rest: String) = listOf(name, rest, counts).filter { it.isNotEmpty() }.joinToString(" ")
+  if (fits(said(name, rest))) return FittedFile(name, rest)
+  return FittedFile(j3.ui.details.middleCut(name, 0) { if (fits(said(it, ""))) 0 else 1 }, "")
+}

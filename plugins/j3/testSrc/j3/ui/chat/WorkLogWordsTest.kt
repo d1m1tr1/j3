@@ -380,4 +380,41 @@ class WorkLogWordsTest {
     assertEquals("t1-tool-1", workRowKey(rows(tool("1", "ls")).single()))
     assertEquals("group:t1-tool-1", workRowKey(rows(tool("1", "ls"), tool("2", "ls")).single()))
   }
+
+  // --- a narrow row (Task 11) ------------------------------------------------------------------------------------------
+
+  private fun atMost(n: Int): (String) -> Boolean = { it.length <= n }
+
+  @Test
+  fun `the tail of a subagent gives way at its description, and its state stays whole`() {
+    val said = "Codex review of 1cd3e8c7af"
+    assertEquals("· Codex review of 1cd3e8c7af · running", fittedRest(said, "running", atMost(40)))
+    assertEquals("· Codex revie… · running", fittedRest(said, "running", atMost(24)))
+    for (n in listOf(10, 5)) assertEquals("· running", fittedRest(said, "running", atMost(n)))
+    assertEquals("· running", fittedRest("", "running", atMost(40)))
+    // With no state the row itself cuts the tail. With neither there is no tail.
+    assertEquals("· Codex review of 1cd3e8c7af", fittedRest(said, "", atMost(5)))
+    assertEquals("", fittedRest("", "", atMost(5)))
+  }
+
+  @Test
+  fun `the tail of a file gives way at the other files, and then in the middle of its name`() {
+    val name = "2026-12-10-j3-background-work-design.md"
+    assertEquals(FittedFile(name, "and 2 more"), fittedFile(name, "and 2 more", "+150", atMost(60)))
+    assertEquals(FittedFile(name, ""), fittedFile(name, "and 2 more", "+150", atMost(45)))
+    val cut = fittedFile(name, "and 2 more", "+150", atMost(25))
+    assertEquals(FittedFile("2026-12-10…design.md", ""), cut)
+    assertEquals(25, "${cut.name} +150".length)
+    assertEquals(FittedFile("a.md", ""), fittedFile("a.md", "", "", atMost(4)))
+    // Not even the counts fit: the mark of a cut name stays.
+    assertEquals(FittedFile("…", ""), fittedFile(name, "", "+150", atMost(2)))
+  }
+
+  @Test
+  fun `the room of the tail is what a quiet row gives it, less a little`() {
+    assertEquals(144, tailRoom(344, name = 80, end = 60, pad = 8, icon = 16, gap = 8))
+    assertEquals(0, tailRoom(100, name = 80, end = 60, pad = 8, icon = 16, gap = 8))
+    // With no end there is no gap before it.
+    assertEquals(212, tailRoom(344, name = 80, end = 0, pad = 8, icon = 16, gap = 8))
+  }
 }
