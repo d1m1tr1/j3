@@ -197,4 +197,100 @@ class WorkLogWordsTest {
     val thoughts = opened(TranscriptItem.Thought("t1-th1", "Hm.\nMore."), TranscriptItem.Thought("t1-th2", "So."))
     assertEquals(listOf(OpenedLine("t1-th1", "", "", "Hm.", "", null), OpenedLine("t1-th2", "", "", "So.", "", null)), thoughts)
   }
+
+  // --- a subagent and a check (Task 8) -----------------------------------------------------------------------------------
+
+  /** The receipt of board `WorkLog`. */
+  private val receipt =
+    "Async agent launched successfully. (This tool result is internal metadata \u2014 never quote or paste any part of it, including the agentId below, into a " +
+    "user-facing reply.) agentId: a652b17993da6ae42 (internal ID - do not mention to user. Use SendMessage with to: 'a652b17993da6ae42', summary: " +
+    "'<5-10 word recap>' to continue this agent.) The agent is working in the background. You will be notified automatically when it completes. Do\u2026"
+
+  private val findings = "## Findings\n\n1. One\n2. Two\n3. Three\n4. Four"
+
+  private fun check(
+    status: ToolStatus = ToolStatus.DONE, ms: Long = 73_000, output: String? = null, kind: String? = "codex:codex-rescue", answered: Boolean? = true, id: String = "a",
+  ) = TranscriptItem.ToolCall(
+    "t1-tool-$id", "Codex review of 1cd3e8c7af", "think", status, output, startedAt = 1_000,
+    endedAt = (1_000 + ms).takeIf { status == ToolStatus.DONE || status == ToolStatus.FAILED }, toolName = "Agent", subject = kind, answered = answered,
+  )
+
+  private fun child(id: String, status: ToolStatus = ToolStatus.DONE) =
+    TranscriptItem.ToolCall("t1-tool-$id", "make $id", "execute", status, startedAt = 1_000, endedAt = 1_300, parent = "t1-tool-a", toolName = "Bash")
+
+  private fun agent(vararg items: TranscriptItem, running: Boolean = false, now: Long = 12_000, behind: Map<String, BackgroundRow> = emptyMap()) =
+    workLog(items.toList(), dir, "/Users/me", now, running, behind = behind).second.first { it is WorkRow.Agent } as WorkRow.Agent
+
+  private val behindRuns = mapOf(
+    "t1-tool-a" to BackgroundRow("a652b17993da6ae42", "x", 2_000, j3.threads.BackgroundState.RUNNING, null, null, "", "s", j3.threads.BackgroundKind.SUBAGENT, "t1-tool-a"),
+  )
+
+  @Test
+  fun `a check is one line with who checks, what, how it stands and its time`() {
+    assertEquals(
+      RowWords(
+        RowIcon.AGENT, "Codex check", rest = "Codex review of 1cd3e8c7af", state = "running", fact = "11s", strong = true,
+        tip = "Codex review of 1cd3e8c7af", mark = "Cx",
+      ),
+      agentWords(agent(check(ToolStatus.RUNNING), running = true)),
+    )
+    assertEquals(
+      RowWords(
+        RowIcon.AGENT, "Codex check", rest = "Codex review of 1cd3e8c7af", state = "4 findings", fact = "1m 13s",
+        tip = "Codex review of 1cd3e8c7af · 2 steps", mark = "Cx",
+      ),
+      agentWords(agent(check(output = findings), child("s1"), child("s2"))),
+    )
+    assertEquals("Codex review of 1cd3e8c7af · 1 step", agentWords(agent(check(), child("s1"))).tip)
+  }
+
+  @Test
+  fun `a subagent is named by its kind, and one without a kind is a subagent`() {
+    assertEquals("Explore" to null, agentWords(agent(check(kind = "Explore"))).let { it.words to it.mark })
+    val plain = agentWords(agent(check(kind = null)))
+    assertEquals(listOf("Subagent", null, "done", "1m 13s"), listOf(plain.words, plain.mark, plain.state, plain.fact))
+  }
+
+  @Test
+  fun `a check that failed says why under its row, and one with failed steps says how many`() {
+    val failed = agentWords(agent(check(ToolStatus.FAILED, output = "No such model")))
+    assertEquals(listOf("failed", true, "No such model", true), listOf(failed.state, failed.stateBad, failed.under, failed.underBad))
+    val holes = agentWords(agent(check(ms = 240_000), child("s1", ToolStatus.FAILED), child("s2", ToolStatus.FAILED)))
+    assertEquals(listOf("2 failed · 4m 0s", RowFact.FAILED, false, null), listOf(holes.fact, holes.tone, holes.stateBad, holes.under))
+    // In a narrow row the note stands under it.
+    val narrow = agentWords(agent(check(ms = 240_000), child("s1", ToolStatus.FAILED), child("s2", ToolStatus.FAILED)), narrow = true)
+    assertEquals(listOf("4m 0s", "2 failed", true), listOf(narrow.fact, narrow.under, narrow.underBad))
+  }
+
+  @Test
+  fun `a check that waits or was refused says so, and a long note does not hide why a check failed`() {
+    val asking = agentWords(agent(check(ToolStatus.PENDING), perm("a", null, resolved = false), running = true))
+    assertEquals(listOf("needs you", RowFact.ASK), listOf(asking.fact, asking.tone))
+    val refused = agentWords(agent(check(ToolStatus.FAILED), perm("a", "reject")))
+    assertEquals(listOf("rejected", true, "rejected by you", RowFact.FAILED), listOf(refused.state, refused.stateBad, refused.fact, refused.tone))
+    val broke = agentWords(agent(check(ToolStatus.FAILED, output = "No such model"), perm("a", "allow", automatic = true, mode = PermissionMode.AUTO)))
+    assertEquals("No such model · allowed automatically · Auto" to "1m 13s", broke.under to broke.fact)
+  }
+
+  @Test
+  fun `the receipt of a check in the background is in no word of its row`() {
+    for (answered in listOf(true, false, null)) {
+      val row = agent(check(output = receipt, answered = answered), behind = behindRuns)
+      val words = agentWords(row)
+      assertEquals(listOf("running in the background", "10s", true), listOf(words.state, words.fact, words.strong), "$answered")
+      for (text in listOf(words.words, words.rest, words.under, words.tip)) assertFalse(text.orEmpty().contains("Async agent launched"), "$answered $text")
+      assertNull(row.card!!.result)
+    }
+    assertEquals("It did not say why.", agentWords(agent(check(ToolStatus.FAILED, output = receipt))).under)
+  }
+
+  @Test
+  fun `several subagents are one line that counts them, strong while one of them runs`() {
+    fun group(vararg items: TranscriptItem, behind: Map<String, BackgroundRow> = emptyMap()) =
+      agentsWords(workLog(items.toList(), dir, "/Users/me", 12_000, true, behind = behind).second.single() as WorkRow.Agents)
+    val ended = arrayOf(check(), check(id = "b"))
+    assertEquals(RowWords(RowIcon.AGENT, "3 subagents · 1 running", strong = true), group(*ended, check(ToolStatus.RUNNING, id = "c")))
+    assertEquals(RowWords(RowIcon.AGENT, "2 subagents"), group(*ended))
+    assertTrue(group(*ended, behind = behindRuns).strong)
+  }
 }

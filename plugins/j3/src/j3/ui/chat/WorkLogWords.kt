@@ -110,3 +110,28 @@ fun openedLines(row: WorkRow.Group): List<OpenedLine> = row.steps.map { line ->
   val words = stepWords(line)
   OpenedLine(line.key, line.description.orEmpty(), line.path ?: words.mono, words.rest, line.time, line.path)
 }
+
+/**
+ * What the row of a subagent or of a check says: who it is, what it does, how it stands, and at the right a short
+ * note and its time. Why it failed is a line under the row. So is a long note, and in a [narrow] row each note. The
+ * tooltip has what it does and the count of its steps.
+ */
+fun agentWords(row: WorkRow.Agent, narrow: Boolean = false): RowWords {
+  val note = row.line.note
+  val (beside, below) = placed(note, narrow)
+  val failure = row.card?.failure
+  val steps = if (row.steps == 1) "1 step" else "${row.steps} steps"
+  return RowWords(
+    icon = RowIcon.AGENT, words = row.card?.title ?: "Subagent", rest = row.line.target,
+    state = row.state, stateBad = row.state == "failed" || row.state == "rejected",
+    fact = factOf(beside, row.time),
+    tone = if (note == "needs you") RowFact.ASK else if (note != null && badNote(note)) RowFact.FAILED else RowFact.QUIET,
+    strong = runs(row),
+    tip = factOf(row.line.target, steps.takeIf { row.steps > 0 }).ifEmpty { null },
+    under = factOf(failure, below).ifEmpty { null }, underBad = failure != null || (below != null && badNote(below)),
+    mark = row.card?.mark,
+  )
+}
+
+/** What the one line of several subagents says. [WorkRow.Agents.title] counts them. */
+fun agentsWords(row: WorkRow.Agents): RowWords = RowWords(RowIcon.AGENT, row.title, strong = row.agents.any { runs(it) })
