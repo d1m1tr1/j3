@@ -210,6 +210,13 @@ private data class TopRow(val row: RootRow, val place: String) : TreeRow {
 /** A row below it: a file or a folder of the folder at [place]. It names no thread: another one can come to the front in that folder. */
 private data class Entry(val place: String, val node: FileNode) : TreeRow {
   override val key: RowKey get() = RowKey(place, node.path, node.folder)
+
+  /** Whether the row is a file of tests: asked at each paint, so made once. */
+  val test: Boolean by lazy { !node.folder && isTestFile(node.path) }
+
+  /** What is said under the pointer, and what a screen reader hears after the name: made once for the row. */
+  val tip: String? by lazy { rowTip(node.status, node.link) }
+  val saidAfter: String? by lazy { rowSaid(node).removePrefix(node.name).removePrefix(", ").ifEmpty { null } }
 }
 
 /** The dot of a project, in its colour, before its name. */
@@ -265,7 +272,7 @@ internal class FilesTab(
   private val pillRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(J3Colors.line), JBUI.Borders.empty(6, 10)); isOpaque = false; add(tabs) }
   private val treeRoot = DefaultMutableTreeNode()
   private val model = DefaultTreeModel(treeRoot)
-  private val tree = Tree(model).apply {
+  private val tree = FilesTree(model) { shown -> (shown as? Entry)?.test == true }.apply {
     isRootVisible = true
     showsRootHandles = true
     selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
@@ -275,18 +282,6 @@ internal class FilesTab(
   }
   private val hand = TreeHand(tree, model)
   private val status = plainText().apply { foreground = J3Colors.dim; border = JBUI.Borders.empty(0, 12, 4, 12) }
-  private val legend = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(10), 0)).apply {
-    border = JBUI.Borders.empty(4, 2, 8, 12)
-    isOpaque = false
-    for ((word, colour) in listOf("added" to J3Colors.fileAdded, "modified" to J3Colors.fileModified, "ignored" to J3Colors.fileIgnored)) {
-      add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0)).apply {
-        isOpaque = false
-        add(JBLabel("■").apply { foreground = colour; font = JBUI.Fonts.label(12f) })
-        add(JBLabel(word).apply { foreground = J3Colors.dim; font = JBUI.Fonts.label(12f) })
-      })
-    }
-  }
-
   /** One list at a time for the window, whatever the number of folders. */
   private val oneAtATime = kotlinx.coroutines.sync.Mutex()
 
@@ -316,6 +311,9 @@ internal class FilesTab(
   /** The folders that are shown, and the thread in front when the one folder is its. */
   private var roots: List<FilesRoot> = emptyList()
   private var thread: ThreadPanelState? = null
+
+  /** Whether the one folder shown is in a repository, with a thread in front: as the tree was last built. */
+  private var inRepository = false
 
   /** What was read of each folder that is shown, by its place; null before the first of them was. */
   private var listed: Map<String, FolderList>? = null
@@ -361,7 +359,7 @@ internal class FilesTab(
   private val treeScroll = JBScrollPane(tree).apply { border = JBUI.Borders.empty(0, 6) }
 
   /** Before the first read ends, and after it ended with nothing (board `FilesStates`). */
-  private val reading = ReadingView(24) { reload() }.apply { isVisible = false }
+  private val reading = ReadingView(rendererLeft(2)) { reload() }.apply { isVisible = false }
 
   /** When the read of the folders shown now began: the reading state shows once it ran [READING_SHOWN_AFTER_MS]. */
   private var readingSince = System.currentTimeMillis()
@@ -400,33 +398,41 @@ internal class FilesTab(
   private var filling = false
 
   init {
-    tree.rowHeight = JBUI.scale(22)
+    tree.rowHeight = JBUI.scale(FilesLook.ROW)
+    tree.font = JBUI.Fonts.label(FilesLook.NAME_SP.toFloat())
     tree.cellRenderer = object : ColoredTreeCellRenderer() {
+      /** What a screen reader hears after the name of the row: its status, and that it is a file of tests. */
+      private var said: String? = null
+
+      override fun getIconToolTipText(): String? = said
+
       override fun customizeCellRenderer(tree: JTree, value: Any?, selected: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean) {
+        // The tree draws the grounds itself: a row is drawn as one that is not picked, in the colours of its ground.
+        mySelected = false
         font = tree.font
+        ipad = JBUI.emptyInsets()
+        iconTextGap = JBUI.scale(FilesLook.GAP)
         toolTipText = null
+        said = null
         when (val shown = (value as? DefaultMutableTreeNode)?.userObject) {
           is TopRow -> {
-            // One folder has the mark of a folder. Among several, each project has its dot, in its colour.
+            // One folder has the picture of a folder. Among several, each project has its dot, in its colour.
             icon = if (roots.size > 1) J3Palette.projects[j3.ui.projectColor(shown.row.name)].let { Dot(com.intellij.ui.JBColor(it.light, it.dark)) } else j3.ui.files.FilePictures.folder
-            // The board's weight 500: the name alone is drawn with it, by a font of its own.
-            font = mediumWeight(tree.font)
-            append(shown.row.name, SimpleTextAttributes.REGULAR_ATTRIBUTES)
+            // The board's weight 600: the name alone is drawn with it, by a font of its own.
+            font = strongWeight(tree.font)
+            append(shown.row.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.text))
             append("  " + shown.row.path, SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, J3Colors.dim))
           }
           is Entry -> {
             val node = shown.node
             val mark = if (node.folder) j3.ui.files.FilePictures.folder else j3.ui.files.FilePictures.of(node.name.substringAfterLast('/'))
-            // A link has the small arrow at its mark, and says where it leads under the pointer.
+            // A link has the small arrow at its picture.
             icon = if (node.link != null) j3.ui.files.LinkMarkIcon(mark) else mark
-            node.link?.let { toolTipText = linkTip(it) }
-            val colour = when (node.status) {
-              FileStatus.ADDED -> J3Colors.fileAdded
-              FileStatus.MODIFIED -> J3Colors.fileModified
-              FileStatus.IGNORED -> J3Colors.fileIgnored
-              null -> null
-            }
-            append(node.name, if (colour == null || selected) SimpleTextAttributes.REGULAR_ATTRIBUTES else SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, colour))
+            // Under the pointer: added, modified, ignored, and where a link leads. A screen reader hears it after the name.
+            toolTipText = shown.tip
+            said = shown.saidAfter
+            val shade = nameShade(node.status, (tree as FilesTree).groundOf(row))
+            append(node.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, com.intellij.ui.JBColor(shade.light, shade.dark)))
             // The branch of a repository, or the count of its files: dim, after the name.
             node.note?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)) }
           }
@@ -444,13 +450,8 @@ internal class FilesTab(
       add(reading, BorderLayout.NORTH)
       add(treeScroll, BorderLayout.CENTER)
     }, BorderLayout.CENTER)
-    add(JPanel(BorderLayout()).apply {
-      isOpaque = false
-      add(status, BorderLayout.NORTH)
-      add(legend, BorderLayout.CENTER)
-    }, BorderLayout.SOUTH)
+    add(status, BorderLayout.SOUTH)
     status.isVisible = false
-    legend.isVisible = false
 
     filter.document.addDocumentListener(object : DocumentAdapter() {
       override fun textChanged(e: DocumentEvent) {
@@ -488,8 +489,6 @@ internal class FilesTab(
     tree.addMouseMotionListener(rowClick)
     // Our single click opens and closes a folder: the tree's own double click would turn it back.
     tree.toggleClickCount = 0
-    // The row under the pointer is lit along its whole width: it is one target.
-    com.intellij.ui.hover.TreeHoverListener.DEFAULT.addTo(tree)
     tree.registerKeyboardAction({ selectedEntry()?.takeIf { !it.node.folder }?.let { open(it.node.path, preview = false, rootOf(it.place)) } }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
     tree.addMouseListener(object : PopupHandler() {
       override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
@@ -748,7 +747,7 @@ internal class FilesTab(
       }
     }
     return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.paths.size }} links=${listed?.values?.flatMap { it.links.keys }} " +
-           "rows=${tree.rowCount} shown=$drawn selected=${root?.let { choices.fileOf(it.key) }} filter=${filterRow.isVisible} legend=${legend.isVisible} status='${status.text}'"
+           "rows=${tree.rowCount} shown=$drawn selected=${root?.let { choices.fileOf(it.key) }} filter=${filterRow.isVisible} status='${status.text}'"
   }
 
   private fun say(text: String) {
@@ -787,7 +786,7 @@ internal class FilesTab(
       roots = wanted
     }
     else {
-      // Nothing of the place that was shown stays: its files, its filter, the entries of its switch and its legend go.
+      // Nothing of the place that was shown stays: its files, its filter and the entries of its switch go.
       keepWhere()
       // Each folder is followed anew, also one that was among several: it is listed because it is shown, with its own share of the cap.
       for (follower in followers) follower.stop()
@@ -803,7 +802,7 @@ internal class FilesTab(
       built = null
       shows = emptyList()
       tabs.show(emptyList(), -1)
-      legend.isVisible = false
+      inRepository = false
       filling = true
       try {
         filter.text = ""
@@ -864,7 +863,7 @@ internal class FilesTab(
     builtKnown = changesKnown
     built = keys
     val one = root?.let { read[it.place] }
-    // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
+    // Changes are known for the folder of a thread only: a project with no thread in front has no Changed.
     val repository = root?.threadId != null && one?.inRepository == true
     val words = (if (one != null) showTabs(if (repository) changedCount(one.paths, changes(root!!)) else null, touchedIn(root!!).let { mine -> one.paths.any { it in mine } }) else showTabs(null, false))
       // Until the changes are read, Changed counts «…», never 0.
@@ -876,7 +875,7 @@ internal class FilesTab(
     showReadState()
     pillRow.revalidate()
     pillRow.repaint()
-    legend.isVisible = repository
+    inRepository = repository
     if (shownAs == FilesShow.CHANGED && !changesKnown) {
       // Nothing is known of the changes yet, or while another thread comes to the front, and the reading state says so. An
       // empty list now would take away the place of the user in this one.
@@ -1036,7 +1035,7 @@ internal class FilesTab(
   internal fun seenForDev(): String = hand.place().let { "picked=${it.picked?.path} top=${it.top?.path} hidden=${it.hidden} open=${it.open.map { key -> key.path }.sorted()}" }
 
   /** For a dev run: the row the tree has as hovered. */
-  internal fun hoveredForDev(): Int = com.intellij.ui.hover.TreeHoverListener.getHoveredRow(tree)
+  internal fun hoveredForDev(): Int = tree.hovered
 
   /**
    * The row of the file tree under [point], along the whole row's width, as its folder's place and its path (null for
@@ -1046,7 +1045,7 @@ internal class FilesTab(
     val row = tree.getClosestRowForLocation(point.x, point.y).takeIf { it >= 0 } ?: return null
     val bounds = tree.getRowBounds(row) ?: return null
     if (point.y < bounds.y || point.y >= bounds.y + bounds.height) return null
-    val handle = com.intellij.util.ui.JBUI.scale(TREE_HANDLE)
+    val handle = com.intellij.util.ui.JBUI.scale(FilesLook.HANDLE)
     return when (val shown = (tree.getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
       is Entry -> (shown.place to shown.node.path).takeIf { j3.ui.rowTakesClick(shown.node.folder, point.x, bounds.x, handle) }
       is TopRow -> (shown.place to null).takeIf { j3.ui.rowTakesClick(true, point.x, bounds.x, handle) }
@@ -1244,6 +1243,3 @@ internal class FilesTab(
     const val TOUCHED_EVERY_MS = 2_000L
   }
 }
-
-/** How wide a folder's handle is, left of its label: the tree's own to open and close. */
-private const val TREE_HANDLE = 20

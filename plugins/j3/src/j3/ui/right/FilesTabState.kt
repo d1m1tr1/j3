@@ -157,6 +157,10 @@ fun linkTip(target: String): String {
 fun mediumWeight(font: java.awt.Font): java.awt.Font =
   font.deriveFont(java.awt.Font.PLAIN).deriveFont(mapOf(java.awt.font.TextAttribute.WEIGHT to java.awt.font.TextAttribute.WEIGHT_MEDIUM))
 
+/** [font] at the weight that the boards call 600. A set of letters without that weight draws the next it has. */
+fun strongWeight(font: java.awt.Font): java.awt.Font =
+  font.deriveFont(java.awt.Font.PLAIN).deriveFont(mapOf(java.awt.font.TextAttribute.WEIGHT to java.awt.font.TextAttribute.WEIGHT_SEMIBOLD))
+
 private class Folder(var ignored: Boolean = false) {
   val folders = java.util.TreeMap<String, Folder>()
   val files = java.util.TreeSet<String>()

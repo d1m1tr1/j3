@@ -33,7 +33,7 @@ internal class ReadingView(private val indent: Int, retry: () -> Unit) : JPanel(
     layout = BoxLayout(this, BoxLayout.Y_AXIS)
     isOpaque = false
     alignmentX = LEFT_ALIGNMENT
-    add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; alignmentX = LEFT_ALIGNMENT; border = JBUI.Borders.empty(3, 10, 0, 10); add(top) })
+    add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; alignmentX = LEFT_ALIGNMENT; border = JBUI.Borders.empty(3, rendererLeft(1), 0, 10); add(top) })
     add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; alignmentX = LEFT_ALIGNMENT; border = JBUI.Borders.empty(6, indent, 4, 10); add(words) })
     add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; alignmentX = LEFT_ALIGNMENT; border = JBUI.Borders.empty(0, indent, 4, 10); add(again) })
     for (shape in shapes) add(shape)
@@ -47,7 +47,7 @@ internal class ReadingView(private val indent: Int, retry: () -> Unit) : JPanel(
   fun show(shown: ListShown, root: RootRow? = null) {
     top.parent.isVisible = root != null
     if (root != null) {
-      top.icon = j3.ui.windows.J3Icons.of(FolderTone.OTHER)
+      top.icon = j3.ui.files.FilePictures.folder
       top.text = "<html>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(root.name)}&nbsp;&nbsp;<font color='#${Integer.toHexString(J3Colors.dim.rgb and 0xFFFFFF).padStart(6, '0')}'>" +
                  "${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(root.path)}</font></html>"
     }
