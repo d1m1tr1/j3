@@ -4723,13 +4723,15 @@ internal class DevCommands : ProjectActivity {
     devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
     val repository = devRepository()
     if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, no thread was made"
-    withContext(Dispatchers.IO) { p8dCommandsFile(repository) }
+    val declared = java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME)
+    val declaredBefore = withContext(Dispatchers.IO) { if (Files.exists(declared)) Files.readAllBytes(declared) else null }
     val sessions = ThreadSessions.getInstance()
     val store = sessions.store
     val laf = com.intellij.ide.ui.LafManager.getInstance()
     val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
     val pictures = ArrayList<String>()
     try {
+      withContext(Dispatchers.IO) { p8dCommandsFile(repository) }
       val id = p7lThread(project, "The other rows").id
       sessions.get(id).start("worklog-parts")
       withTimeoutOrNull(20_000) { while (store.get(id)?.state != ThreadState.WAITING) delay(20) } ?: return "the scenario did not come to its request"
@@ -4753,10 +4755,10 @@ internal class DevCommands : ProjectActivity {
     }
     finally {
       j3.ui.chat.WorkLogDev.open.value = null
-      // Also for a command that was cancelled: the theme of the dev home and the repository are put back.
+      // Also for a command that was cancelled: the theme of the dev home is put back, and then the file of the repository.
       withContext(kotlinx.coroutines.NonCancellable) {
-        withContext(Dispatchers.IO) { Files.deleteIfExists(java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME)) }
         withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+        withContext(Dispatchers.IO) { if (declaredBefore != null) Files.write(declared, declaredBefore) else Files.deleteIfExists(declared) }
       }
     }
   }
