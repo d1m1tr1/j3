@@ -90,6 +90,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The folders in which agents run: those of the open sessions, and those that were let go and have not ended. */
   fun runningIn(): List<String> = sessions.all().mapNotNull { it.connectionFolder } + ending.folders()
 
+  /** The folders of the agents that follow a background command or a subagent. Makes no session. */
+  fun followingIn(): Set<String> = sessions.all().filter { it.followedTasks.isNotEmpty() }.mapNotNullTo(HashSet()) { it.connectionFolder }
+
   /** The ends of the agents that were let go, have not ended, and were started in a folder that [same] accepts. */
   fun endingIn(same: (folder: String) -> Boolean): List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> = ending.endsIn(same)
 

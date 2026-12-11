@@ -91,4 +91,20 @@ class FolderAsksTest {
     assertEquals(2001, asks.of("/w/shop/backend"))
     assertEquals(0, asks.of("/w/other"))
   }
+
+  @Test
+  fun `an agent or a command of j3 works in a folder`() {
+    fun at(state: ThreadState, folder: String = "/w/shop", agents: Int = 0) = thread(state).copy(projectPath = folder, backgroundAgents = agents)
+    fun works(vararg threads: J3Thread, commands: Set<String> = emptySet(), terminals: Set<String> = emptySet()) = worksIn("/w/shop", threads.toList(), commands, terminals)
+    assertTrue(works(at(ThreadState.IDLE), at(ThreadState.WORKING)))
+    assertTrue(works(at(ThreadState.WAITING)))
+    assertTrue(works(at(ThreadState.IDLE, agents = 1)))
+    assertTrue(works(at(ThreadState.IDLE), commands = setOf("/w/shop")))
+    assertTrue(works(terminals = setOf("/w/shop/backend")))
+    assertFalse(works())
+    assertFalse(works(at(ThreadState.IDLE), at(ThreadState.SETTLED)))
+    assertFalse(works(at(ThreadState.WORKING, "/w/shop-2"), commands = setOf("/w/x"), terminals = setOf("/w/y")))
+    // A thread with a worktree works there, and not in the folder of the project.
+    assertFalse(works(at(ThreadState.WORKING).copy(worktreePath = "/trees/shop/fix")))
+  }
 }

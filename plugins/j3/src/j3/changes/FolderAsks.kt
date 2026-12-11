@@ -45,6 +45,14 @@ fun concerns(asked: String, shown: String): Boolean {
 }
 
 /**
+ * Whether an agent or a command of j3 works in [folder]: a turn runs or waits there, a subagent runs in the background,
+ * or the folder is among [commands], the folders of background commands, or among [terminals], those of the open
+ * terminals on screen. What the user types into a terminal tells j3 nothing. Reads what is given and nothing else.
+ */
+internal fun worksIn(folder: String, threads: List<J3Thread>, commands: Set<String>, terminals: Set<String>): Boolean =
+  threads.any { (works(it.state) || it.backgroundAgents > 0) && concerns(it.workDir, folder) } || (commands + terminals).any { concerns(it, folder) }
+
+/**
  * The one place that knows that the files of a folder can have changed. Agents' calls and turns ask through
  * [j3.threads.ThreadStore], and j3 asks where it writes into a folder itself. Whoever lists a folder follows
  * [counts] and lists it again when [of] went up. Asks come from any thread, and none is lost.

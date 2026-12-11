@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.awt.BorderLayout
 import java.awt.Cursor
@@ -198,11 +199,10 @@ internal suspend fun openPlaced(
 /** How often the place of a tab is looked for in its text when the text changed under the look. */
 private const val PLACE_LOOKS = 3
 
-/** What is shown of a folder: its [list], the files that the thread [touched], and when it was read. */
-private data class Listed(val list: FolderList, val touched: Set<String>, val readAt: Long)
+private val LOG = com.intellij.openapi.diagnostic.logger<FilesTab>()
 
-/** What the window lists: the folders, and what is known of each when it was asked for. */
-private data class ListKey(val roots: List<FilesRoot>, val reads: Long, val repos: List<j3.repos.Repo>)
+/** What is shown of a folder: its [list], and when it was read. */
+private data class Listed(val list: FolderList, val readAt: Long)
 
 /** The first row of a folder of the tree. */
 private data class TopRow(val row: RootRow, val root: FilesRoot)
@@ -247,6 +247,10 @@ internal class FilesTab(
   private val place: StateFlow<j3.repos.Place?> = MutableStateFlow(null),
   /** The projects of j3, in their order. Off the UI thread. */
   private val projects: () -> List<String> = { emptyList() },
+  /** The conversation of the thread with this id as it is in memory, the very list; null when it is not. Another one means that it changed. */
+  private val conversationOf: (threadId: String) -> Any? = { null },
+  /** Whether an agent or a command of j3 works in this folder now. On the UI thread. */
+  private val works: (folder: String) -> Boolean = { false },
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val filter = JBTextField().apply { emptyText.text = "Go to file" }
@@ -280,7 +284,17 @@ internal class FilesTab(
     }
   }
 
-  private val listWanted = MutableStateFlow<ListKey?>(null)
+  /** One list at a time for the window, whatever the number of folders. */
+  private val oneAtATime = kotlinx.coroutines.sync.Mutex()
+
+  /** The folders that are listed now: those that are shown, while the window is on screen. */
+  private var followers: List<Follower> = emptyList()
+
+  /** The files that the thread in front touched, with the folder they were read for. */
+  private var touched: Pair<FilesRoot, Set<String>>? = null
+
+  /** Wakes the reader of [touched]: something of the thread in front can have changed. */
+  private val touchedWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
   /** How many lists of the folders began, and how often the tree was built anew: what a dev run counts. On the UI thread. */
   internal var listsMade = 0
@@ -327,13 +341,10 @@ internal class FilesTab(
   /** The one folder that is shown; null when there is none, or several. */
   private val root: FilesRoot? get() = roots.singleOrNull()
 
-  /** Goes up when this window changed the folder itself: the folder is listed again. */
-  private var ownReads = 0L
-
   private val treeScroll = JBScrollPane(tree).apply { border = JBUI.Borders.empty(0, 6) }
 
   /** Before the first read ends, and after it ended with nothing (board `FilesStates`). */
-  private val reading = ReadingView(24) { project.getService(j3.ui.panel.ThreadPanelController::class.java)?.refresh(); ownReads++; render() }.apply { isVisible = false }
+  private val reading = ReadingView(24) { reload() }.apply { isVisible = false }
 
   /** When the read of the folders shown now began: the reading state shows once it ran [READING_SHOWN_AFTER_MS]. */
   private var readingSince = System.currentTimeMillis()
@@ -484,35 +495,152 @@ internal class FilesTab(
         render()
       }
     }
+    scope.launch { j3.changes.FolderAsks.getInstance().counts.collect { for (follower in followers) follower.lookAtAsks() } }
+    scope.launch { followTouched() }
     scope.launch {
-      listWanted.collectLatest { key ->
-        if (key == null) return@collectLatest
-        listsMade++
-        // Interruptible: a place that the window leaves stops the git command that lists for it.
-        val read = runInterruptible(Dispatchers.IO) { key.roots.associate { it.key to list(it, key) } }
-        // Asked for by a place that the window has left since.
-        if (listWanted.value != key) return@collectLatest
-        take(read)
-        showRows()
-        showReadState()
-        showLine()
+      while (true) {
+        kotlinx.coroutines.delay(SLOW_LOOK_MS)
+        for (follower in followers) if (works(follower.root.folder)) follower.ask(j3.changes.AskWhy.SLOW_LOOK)
+      }
+    }
+    // What was done in another app while j3 was behind it.
+    com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(this)
+      .subscribe(com.intellij.openapi.application.ApplicationActivationListener.TOPIC, object : com.intellij.openapi.application.ApplicationActivationListener {
+        override fun applicationActivated(ideFrame: com.intellij.openapi.wm.IdeFrame) {
+          for (follower in followers) follower.ask(j3.changes.AskWhy.WINDOW_BACK)
+        }
+      })
+  }
+
+  /**
+   * Follows one folder that is shown: lists it when it is asked for ([ListTurns]), with the repositories [repos] of its
+   * place. An ask is counted before the list that answers it begins, so one that comes while git runs gives one more
+   * list. The job ends when the panel leaves the folder or is hidden: that stops git, and nothing of it is drawn.
+   */
+  private inner class Follower(val root: FilesRoot, var repos: List<j3.repos.Repo>) {
+    private val turns = ListTurns()
+    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** How often the folder was asked for when that was last looked at. */
+    private var asks = j3.changes.FolderAsks.getInstance().of(root.folder)
+    private val job = scope.launch { follow() }
+
+    init {
+      ask(j3.changes.AskWhy.SHOWN, atOnce = true)
+    }
+
+    /** [why] says what makes the files be listed, to whoever reads the code of the caller. */
+    @Suppress("UNUSED_PARAMETER")
+    fun ask(why: j3.changes.AskWhy, atOnce: Boolean = false) {
+      turns.asked(clock(), atOnce)
+      wake.trySend(Unit)
+    }
+
+    /** Looks whether somebody said that files of the folder can have changed. */
+    fun lookAtAsks() {
+      val now = j3.changes.FolderAsks.getInstance().of(root.folder)
+      if (now == asks) return
+      asks = now
+      ask(j3.changes.AskWhy.CALL_ENDED)
+    }
+
+    fun stop() = job.cancel()
+
+    private suspend fun follow() {
+      while (true) {
+        val at = turns.startsAt()
+        val wait = at?.let { it - clock() }
+        when {
+          wait == null -> wake.receive()
+          wait > 0 -> kotlinx.coroutines.withTimeoutOrNull(wait) { wake.receive() }
+          else -> oneAtATime.withLock { listNow() }
+        }
+      }
+    }
+
+    private suspend fun listNow() {
+      turns.started(clock())
+      listsMade++
+      val repos = repos
+      // Several folders share the cap of one.
+      val limit = (FILES_LIMIT / roots.size.coerceAtLeast(1)).coerceAtLeast(2_000)
+      try {
+        // Interruptible: a folder that the window leaves stops the git command that lists it.
+        take(root, runInterruptible(Dispatchers.IO) { readFolderList(root.folder, repos, limit) })
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      }
+      catch (e: Exception) {
+        // Whatever went wrong: the folder is still followed, and the line says that it was not read.
+        LOG.warn("j3: a folder was not listed", e)
+        take(root, FolderRead.Failed(e.javaClass.simpleName))
+      }
+      finally {
+        turns.ended(clock())
       }
     }
   }
 
-  /** Reads one folder and what the thread touched in it. Several folders share the cap of one. Off the UI thread. */
-  private fun list(root: FilesRoot, key: ListKey): Pair<FolderRead, Set<String>> =
-    readFolderList(root.folder, key.repos, (FILES_LIMIT / key.roots.size).coerceAtLeast(2_000)) to root.threadId?.let { touchedOf(it, root.folder) }.orEmpty()
+  private fun clock(): Long = System.nanoTime() / 1_000_000
 
-  /** Takes what was read: a list that failed leaves the rows that are there, and the line under the tree says so. */
-  private fun take(read: Map<String, Pair<FolderRead, Set<String>>>) {
-    val now = System.currentTimeMillis()
-    val before = listed.orEmpty()
-    failed = read.filterValues { (of, _) -> of is FolderRead.Failed }.keys
-    listed = read.mapNotNull { (key, of) ->
-      val (found, touched) = of
-      ((found as? FolderRead.Listed)?.let { Listed(it.list, touched, now) } ?: before[key])?.let { key to it }
-    }.toMap()
+  /** Follows the folders that are shown, each with its repositories; none while the window is hidden. */
+  private fun follow(repos: List<j3.repos.Repo>) {
+    val wanted = if (onScreen.value) roots else emptyList()
+    val before = followers
+    val stay = before.filter { it.root in wanted }
+    for (gone in before - stay.toSet()) gone.stop()
+    followers = wanted.map { root ->
+      val follower = stay.firstOrNull { it.root == root } ?: return@map Follower(root, repos)
+      val others = reposBelow(root.folder, follower.repos) != reposBelow(root.folder, repos)
+      follower.repos = repos
+      if (others) follower.ask(j3.changes.AskWhy.REPOSITORIES)
+      follower
+    }
+  }
+
+  /** `Reload from Disk`: the folders are listed again now, and their changes are read. */
+  fun reload() {
+    project.getService(j3.ui.panel.ThreadPanelController::class.java)?.refresh()
+    for (follower in followers) follower.ask(j3.changes.AskWhy.RELOAD, atOnce = true)
+  }
+
+  /** Takes what was read of [root]: a list that failed leaves the rows that are there, and the line under the tree says so. */
+  private fun take(root: FilesRoot, read: FolderRead) {
+    // The window has left the folder since.
+    if (root !in roots) return
+    val before = listed?.get(root.key)
+    failed = if (read is FolderRead.Failed) failed + root.key else failed - root.key
+    if (read is FolderRead.Listed) listed = listed.orEmpty() + (root.key to Listed(read.list, System.currentTimeMillis()))
+    else if (listed == null) listed = emptyMap()
+    // The same list as before is the tree that is there.
+    if (changesRows(before?.list, read)) showRows()
+    showReadState()
+    showLine()
+  }
+
+  private fun touchedIn(root: FilesRoot): Set<String> = touched?.takeIf { it.first == root }?.second.orEmpty()
+
+  /**
+   * Keeps [touched] with the conversation of the thread in front: read again when that is another one than the one
+   * that was read, every [TOUCHED_EVERY_MS] at most. The conversation grows with each word, the files of the folder do not.
+   */
+  private suspend fun followTouched() {
+    var readOf: Pair<FilesRoot, Any?>? = null
+    for (woken in touchedWake) {
+      val root = root?.takeIf { onScreen.value } ?: continue
+      val id = root.threadId ?: continue
+      val conversation = conversationOf(id)
+      val before = readOf
+      if (before != null && before.first == root && before.second === conversation) continue
+      readOf = root to conversation
+      val found = withContext(Dispatchers.IO) { touchedOf(id, root.folder) }
+      if (found != touchedIn(root)) {
+        touched = root to found
+        if (listed != null) showRows()
+      }
+      kotlinx.coroutines.delay(TOUCHED_EVERY_MS)
+    }
   }
 
   override fun dispose() {
@@ -659,11 +787,10 @@ internal class FilesTab(
     tree.showsRootHandles = true
     pillRow.isVisible = roots.isNotEmpty()
     (place.value as? j3.repos.Place.Thread)?.let { threadRepos = it.threadId to it.repos }
-    val work = if (roots.isEmpty() || !isShowing) null else ListKey(roots, (thread?.folderReads ?: 0) + ownReads, placeRepos(place.value, about, threadRepos))
-    // Set also when there is nothing to read: a read that is on its way for what the window has left is dropped.
-    listWanted.value = work
-    // The colours follow the changes, also when the list of files is the same; so do the switch and the selection.
-    if (work != null && listed != null) showRows()
+    follow(placeRepos(place.value, about, threadRepos))
+    touchedWake.trySend(Unit)
+    // The colours follow the changes, and no list is made for them; so do the switch and the selection.
+    if (onScreen.value && listed != null) showRows()
     showReadState()
   }
 
@@ -677,7 +804,7 @@ internal class FilesTab(
   /** The paths of [root] that the switch lists now. */
   private fun shownOf(root: FilesRoot): List<String> {
     val read = listed?.get(root.key) ?: return emptyList()
-    return shownPaths(showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL, read.list.paths, changes(root), read.touched)
+    return shownPaths(showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL, read.list.paths, changes(root), touchedIn(root))
   }
 
   /** Puts the switch and the files on screen, as a tree or as what the filter finds. The tree is left alone when its rows are the same. */
@@ -688,7 +815,7 @@ internal class FilesTab(
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
-      read[root.key]?.let { TreeKey(it.list.paths, it.list.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched, it.list.notes, it.list.repos, it.list.links) }
+      read[root.key]?.let { TreeKey(it.list.paths, it.list.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.list.notes, it.list.repos, it.list.links) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
     // The tree is the same; whether the changes are read may not be: the count and the state follow it.
@@ -702,7 +829,7 @@ internal class FilesTab(
     val one = root?.let { read[it.key] }
     // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
     val repository = root?.threadId != null && one?.list?.inRepository == true
-    val words = (if (one != null) showTabs(if (repository) changedCount(one.list.paths, changes(root!!)) else null, one.list.paths.any { it in one.touched }) else showTabs(null, false))
+    val words = (if (one != null) showTabs(if (repository) changedCount(one.list.paths, changes(root!!)) else null, touchedIn(root!!).let { mine -> one.list.paths.any { it in mine } }) else showTabs(null, false))
       // Until the changes are read, Changed counts «…», never 0.
       .map { (show, word) -> show to if (show == FilesShow.CHANGED && !changesKnown) word.copy(countText = countShown(word.count, readEnded = false)) else word }
     // A choice that has no entry any more is All again.
@@ -716,7 +843,7 @@ internal class FilesTab(
     val wanted = roots.map { root ->
       val of = read[root.key]?.list
       val changes = changes(root)
-      val paths = if (of == null) emptyList() else shownPaths(shownAs, of.paths, changes, read.getValue(root.key).touched)
+      val paths = if (of == null) emptyList() else shownPaths(shownAs, of.paths, changes, touchedIn(root))
       root to when {
         of == null -> emptyList()
         query.isNotEmpty() -> filteredFiles(paths, query, changes, links = of.links)
@@ -986,15 +1113,16 @@ internal class FilesTab(
       return
     }
     scope.launch {
-      val refusal = withContext(Dispatchers.IO) { createNewFile(Path.of(now.folder), target.relative) }
+      // Asked where it is written: the window can have left the folder when the write ends.
+      val refusal = withContext(Dispatchers.IO) {
+        try { createNewFile(Path.of(now.folder), target.relative) } finally { j3.changes.FolderAsks.getInstance().ask(now.folder, j3.changes.AskWhy.J3_WROTE) }
+      }
       if (now !in roots) return@launch
       if (refusal != null) {
         say(refusal)
         return@launch
       }
-      ownReads++
       choices.pickFile(now.key, target.relative)
-      render()
       edit(target.relative, now)
     }
   }
@@ -1005,6 +1133,12 @@ internal class FilesTab(
 
     /** How long the line under the tree keeps what was just said. */
     const val SAID_MS = 8_000
+
+    /** How often the folders are listed while an agent or a command of j3 works in them, whatever it says. */
+    const val SLOW_LOOK_MS = 30_000L
+
+    /** How often the files that the thread touched are read at most. */
+    const val TOUCHED_EVERY_MS = 2_000L
   }
 }
 

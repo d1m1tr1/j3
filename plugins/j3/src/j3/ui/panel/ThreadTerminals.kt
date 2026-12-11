@@ -122,6 +122,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** Every owner with a terminal, in the order each first opened one. */
   fun owners(): List<String> = book.threads().toList()
 
+  /** The folders of the owners that have a terminal, while the Terminal window is on screen; none while it is not. On the UI thread. */
+  fun foldersOnScreen(): Set<String> =
+    if (com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.isVisible != true) emptySet()
+    else book.threads().mapNotNullTo(HashSet()) { ownerFolder(it) }
+
   /** Whose terminal [id] is. */
   fun ownerOf(id: Int): String? = book.ownerOf(id)
 

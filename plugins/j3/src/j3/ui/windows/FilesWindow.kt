@@ -32,6 +32,11 @@ internal class FilesWindowFactory : ToolWindowFactory, DumbAware {
       },
       place = follow.view.map { it?.place }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, follow.view.value?.place),
       projects = { j3.projects.J3Projects().list() },
+      conversationOf = { threadId -> j3.sessions.ThreadSessions.getInstance().store.transcriptInMemory(threadId) },
+      works = { folder ->
+        val sessions = j3.sessions.ThreadSessions.getInstance()
+        j3.changes.worksIn(folder, sessions.store.list(), sessions.followingIn(), project.service<j3.ui.panel.ThreadTerminals>().foldersOnScreen())
+      },
     )
     com.intellij.openapi.util.Disposer.register(files) { scope.cancel() }
     // Beside the title, dim: where the user is, as the Git log says it.
