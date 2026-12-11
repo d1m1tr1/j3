@@ -207,7 +207,7 @@ class ThreadSessionContinueTest {
       val file = java.nio.file.Files.writeString(home.toRealPath().resolve("note.txt"), "x")
       val held = kotlinx.coroutines.CompletableDeferred<Unit>()
       session.submit(j3.agents.Message("Inspect this private file", listOf(j3.agents.Attachment(file.toString(), "note.txt", j3.agents.AttachmentKind.FILE))), onWaiting = { held.complete(Unit) })
-      kotlinx.coroutines.withTimeout(10_000) { while (store.transcript(id).none { it is TranscriptItem.Notice } || store.get(id)!!.state == j3.threads.ThreadState.WORKING) kotlinx.coroutines.delay(20) }
+      kotlinx.coroutines.withTimeout(10_000) { while (store.transcript(id).none { it is TranscriptItem.Notice } || store.get(id)!!.state == j3.threads.ThreadState.WORKING || session.busy) kotlinx.coroutines.delay(20) }
       assertTrue(prompts.isEmpty() && store.transcript(id).none { it is TranscriptItem.UserMessage })
       assertNull(store.get(id)!!.firstPrompt)
       session.queued.value.forEach { session.removeQueued(it.id) }
