@@ -124,3 +124,27 @@ fun subagentListState(row: BackgroundRow, now: Long, newest: String?): String {
  * follows when the box is at its end ([atEnd]). A move of the end by a new step keeps what was.
  */
 fun followAfterScroll(following: Boolean, atEnd: Boolean, byUser: Boolean): Boolean = if (byUser) atEnd else following
+
+/** The tick of the clock that the steps of a subagent are worked out again on: each second while it [running], never after. */
+fun subagentClock(running: Boolean, now: Long): Long = if (running) now / 1000 else 0
+
+/** Where the box of the steps goes after it changed: to its end, to its top, or nowhere. */
+enum class BoxMove { END, TOP, STAY }
+
+/**
+ * Where the box of the steps goes. While the subagent runs and the box [following] it goes to the newest step. When
+ * the subagent just [ended] it goes to the top, where its answer is now. Else it stays where the user left it.
+ */
+fun boxMove(following: Boolean, running: Boolean, ended: Boolean): BoxMove = when {
+  ended -> BoxMove.TOP
+  running && following -> BoxMove.END
+  else -> BoxMove.STAY
+}
+
+/** The answer of a subagent as the window shows it: folded, or [all] of it up to [RESULT_DRAWN] characters, as [openedAgent] does in the work log. */
+fun shownAnswer(answer: String, all: Boolean): OpenedAgent {
+  val folded = foldedResult(answer)
+  if (folded.more && !all) return OpenedAgent(emptyList(), folded.text, more = true, cut = false, whole = answer)
+  val (drawn, cut) = drawnResult(answer, RESULT_DRAWN)
+  return OpenedAgent(emptyList(), drawn, folded.more, cut, answer)
+}

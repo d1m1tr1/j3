@@ -287,7 +287,9 @@ private fun SubagentList(agents: List<BackgroundBlock>, state: ChatState, work: 
 @Composable
 private fun SubagentListRow(block: BackgroundBlock, row: BackgroundRow, state: ChatState, work: List<j3.threads.TranscriptItem>, now: Long, home: String,
                             behind: Map<String, BackgroundRow>, onOpen: () -> Unit) {
-  val newest = remember(work, row, now / DETAILS_TICK_MS) { subagentOf(work, row.toolKey, state.workDir, home, now, behind, counts = { null })?.let { newestStep(it.children) } }
+  // Its own work is taken out of the thread once per change of the thread, not on each tick of the clock.
+  val own = remember(work, row.toolKey) { subagentWork(work, row.toolKey) }
+  val newest = remember(own, row, subagentClock(block.running, now)) { subagentOf(own, row.toolKey, state.workDir, home, now, behind, counts = { null })?.let { newestStep(it.children) } }
   val read = if (row.state == BackgroundState.RUNNING && !block.running) row.copy(state = BackgroundState.GONE) else row
   j3.ui.QuietRow(
     icon = null, name = block.command, tail = "", fact = subagentListState(read, now, newest),
@@ -309,8 +311,10 @@ private fun SubagentPanel(
   val link = shadeColor(J3Palette.link)
   val home = remember { System.getProperty("user.home").orEmpty() }
   val behind = subagentsBehind(state.background, state.followed)
-  val agent = remember(work, row, state.workDir, behind, now / DETAILS_TICK_MS) { subagentOf(work, row.toolKey, state.workDir, home, now, behind) }
+  // Its own work is taken out of the thread once per change of the thread; the clock moves it only while it runs.
   val steps = remember(work, row.toolKey) { subagentWork(work, row.toolKey) }
+  val counts = remember { LineCounts() }
+  val agent = remember(steps, row, state.workDir, behind, subagentClock(block.running, now)) { subagentOf(steps, row.toolKey, state.workDir, home, now, behind, counts = counts::of) }
   val answer = if (block.running) null else remember(work, row.toolKey) { subagentAnswer(work, row.toolKey) }
   val toggled = remember { mutableStateMapOf<String, Boolean>() }
   Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -331,8 +335,16 @@ private fun SubagentPanel(
       following = followAfterScroll(following, moved.first >= moved.second, moved.third)
     }
   }
-  // While it runs the newest step is in view; when it ended its answer, at the top, is.
-  LaunchedEffect(scroll.maxValue, following, block.running) { if (following && block.running) scroll.scrollTo(scroll.maxValue) }
+  // While it runs the newest step is in view; when it ends its answer, at the top, is.
+  var wasRunning by remember { mutableStateOf(block.running) }
+  LaunchedEffect(scroll.maxValue, following, block.running) {
+    when (boxMove(following, block.running, ended = wasRunning && !block.running)) {
+      BoxMove.END -> scroll.scrollTo(scroll.maxValue)
+      BoxMove.TOP -> scroll.scrollTo(0)
+      BoxMove.STAY -> {}
+    }
+    wasRunning = block.running
+  }
   val small = RoundedCornerShape(8.dp)
   Column(
     Modifier.fillMaxWidth().clip(small).background(shadeColor(J3Palette.panel), small).border(1.dp, shadeColor(J3Palette.line), small)
@@ -340,10 +352,11 @@ private fun SubagentPanel(
   ) {
     if (answer != null) {
       var all by remember { mutableStateOf(false) }
-      val folded = remember(answer) { foldedResult(answer) }
+      val shownNow = remember(answer, all) { shownAnswer(answer, all) }
       Text("Its answer", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
-      SelectionContainer { MarkdownMessage(if (all || !folded.more) drawnResult(answer, RESULT_DRAWN).first else folded.text, note = true) }
-      if (folded.more) LinkText(if (all) "Show less" else "Show all", link) { all = !all }
+      SelectionContainer { MarkdownMessage(shownNow.answer.orEmpty(), note = true) }
+      if (shownNow.cut) Text("The rest is not drawn here. Copy has all of it.", color = shadeColor(J3Palette.quiet), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+      if (shownNow.more) LinkText(if (all) "Show less" else "Show all", link) { all = !all }
       Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(shadeColor(J3Palette.line)))
     }
     val children = agent?.children.orEmpty()

@@ -108,4 +108,32 @@ class SubagentViewTest {
     assertEquals(SubagentPage.List, subagentPage(listOf("a", "b"), opened = "c"))
     assertEquals(SubagentPage.None, subagentPage(emptyList(), opened = null))
   }
+
+  @Test
+  fun `Codex on the #28 commit - the clock moves the work of a subagent only while it runs`() {
+    assertEquals(61L, subagentClock(running = true, now = 61_500))
+    assertEquals(0L, subagentClock(running = false, now = 61_500))
+    assertEquals(0L, subagentClock(running = false, now = 99_000))
+  }
+
+  @Test
+  fun `Codex on the #28 commit - the box goes to its answer when the subagent ends, and to the newest step while it follows`() {
+    assertEquals(BoxMove.END, boxMove(following = true, running = true, ended = false))
+    assertEquals(BoxMove.STAY, boxMove(following = false, running = true, ended = false))
+    assertEquals(BoxMove.TOP, boxMove(following = true, running = false, ended = true))
+    assertEquals(BoxMove.TOP, boxMove(following = false, running = false, ended = true))
+    assertEquals(BoxMove.STAY, boxMove(following = true, running = false, ended = false))
+  }
+
+  @Test
+  fun `Codex on the #28 commit - an answer longer than is drawn says so when it is shown all`() {
+    val long = "x".repeat(RESULT_DRAWN + 10)
+    val all = shownAnswer(long, all = true)
+    assertEquals(RESULT_DRAWN, all.answer!!.length)
+    assertTrue(all.cut)
+    assertEquals(long, all.whole)
+    val folded = shownAnswer("a\nb\nc\nd\ne\nf\ng\nh", all = false)
+    assertTrue(folded.more)
+    assertFalse(folded.cut)
+  }
 }
