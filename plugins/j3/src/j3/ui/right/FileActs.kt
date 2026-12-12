@@ -1,0 +1,570 @@
+package j3.ui.right
+
+import j3.checkpoints.FolderOps
+import j3.checkpoints.NativeFolders
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.channels.SeekableByteChannel
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileSystem
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFileAttributes
+
+/**
+ * A row as it lies on the disk now: the real folder it is in ([parent], held by its file key [parentKey]) below the
+ * real top [root] of its folder, and its own [name], which is not followed.
+ */
+data class OnDisk(val root: Path, val parent: Path, val name: String, val kind: RowKind, val parentKey: Any?) {
+  val file: Path get() = parent.resolve(name)
+
+  /** The path from the folder's top, with `/` between the names. */
+  val relative: String get() = names(root, file).joinToString("/")
+}
+
+/** A folder that something goes into, as it lies on the disk now: its real path below the real top [root], and its file key. */
+data class Into(val root: Path, val folder: Path, val key: Any?) {
+  /** The path from the folder's top; empty for the top. */
+  val relative: String get() = names(root, folder).joinToString("/")
+}
+
+/** What a look at a row gave. */
+sealed interface Look {
+  data class Found(val at: OnDisk) : Look
+
+  /** Nothing is done, and [reason] is the line under the tree. */
+  data class Refused(val reason: String) : Look
+}
+
+/** What a look at the folder that something goes into gave. */
+sealed interface IntoLook {
+  data class Found(val into: Into) : IntoLook
+
+  /** Nothing is done, and [reason] is the line under the tree. */
+  data class Refused(val reason: String) : IntoLook
+}
+
+private val NOFOLLOW = LinkOption.NOFOLLOW_LINKS
+
+/** The names of [path] below [root]; none for [root] itself. */
+private fun names(root: Path, path: Path): List<String> = if (path == root) emptyList() else root.relativize(path).map { it.toString() }
+
+/** What lies at [path] itself, no link followed: with the mode where the system has one. */
+private fun attributes(path: Path): BasicFileAttributes = try {
+  Files.readAttributes(path, PosixFileAttributes::class.java, NOFOLLOW)
+}
+catch (_: UnsupportedOperationException) {
+  Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW)
+}
+
+private fun kindOf(seen: BasicFileAttributes): RowKind = when {
+  seen.isSymbolicLink -> RowKind.LINK
+  seen.isDirectory -> RowKind.FOLDER
+  else -> RowKind.FILE
+}
+
+/** Whether two file keys name one file. Keys of two file systems of the app are told by their words. */
+private fun sameKey(a: Any?, b: Any?): Boolean = a != null && b != null && a.toString() == b.toString()
+
+/** The folder that [names] lead to below [top], each one looked at with no link followed; null when one is not a folder now. */
+private fun walkFolders(top: Path, names: List<String>): Path? {
+  var at = top
+  for (name in names) {
+    at = at.resolve(name)
+    if (!attributes(at).isDirectory) return null
+  }
+  return at
+}
+
+private fun notOneName(names: List<String>) = names.any { it.isEmpty() || it == "." || it == ".." }
+
+/**
+ * Looks at [target] again, right before an act: the folders on the way are found inside its folder with no link
+ * followed, the last name is taken as it is, and it must be the kind the menu saw. A link in the last place is the
+ * thing acted on, never what it leads to. `.git` and the top row are refused. Reads the disk: not for the UI thread.
+ */
+internal fun lookAgain(target: FileTarget): Look = placeAgain(Path.of(target.root.folder), target.path, target.kind)
+
+private fun placeAgain(folder: Path, path: String, kind: RowKind): Look {
+  if (path.isEmpty() || kind == RowKind.TOP) return Look.Refused(WHY_TOP_STAYS)
+  if (touchesGit(path)) return Look.Refused(WHY_GIT)
+  val names = path.split('/')
+  if (notOneName(names)) return Look.Refused("$path is not inside the folder.")
+  val top = try { folder.toRealPath() } catch (_: IOException) { return Look.Refused("The folder is gone.") }
+  return try {
+    val parent = walkFolders(top, names.dropLast(1)) ?: return Look.Refused("$path is not inside the folder.")
+    val parentKey = attributes(parent).fileKey()
+    val now = kindOf(attributes(parent.resolve(names.last())))
+    when {
+      now == kind -> Look.Found(OnDisk(top, parent, names.last(), kind, parentKey))
+      now == RowKind.LINK -> Look.Refused("$path: It is a link now.")
+      else -> Look.Refused("$path: It is another kind of file now.")
+    }
+  }
+  catch (_: NoSuchFileException) {
+    Look.Refused("$path: It is gone.")
+  }
+  catch (_: IOException) {
+    Look.Refused("j3 could not look at $path.")
+  }
+}
+
+/**
+ * Looks at the folder [base] of [folder] (empty for the top) that something goes into: each folder on the way and
+ * the folder itself are found with no link followed. `.git` is refused. Reads the disk: not for the UI thread.
+ */
+internal fun intoAgain(folder: Path, base: String): IntoLook {
+  val names = if (base.isEmpty()) emptyList() else base.split('/')
+  if (touchesGit(base)) return IntoLook.Refused(WHY_GIT)
+  if (notOneName(names)) return IntoLook.Refused("$base is not inside the folder.")
+  val shown = base.ifEmpty { folder.fileName?.toString() ?: base }
+  return try {
+    val top = folder.toRealPath()
+    val at = walkFolders(top, names) ?: return IntoLook.Refused("$shown is not a folder inside the folder now.")
+    IntoLook.Found(Into(top, at, attributes(at).fileKey()))
+  }
+  catch (_: NoSuchFileException) {
+    IntoLook.Refused("$shown is gone.")
+  }
+  catch (_: IOException) {
+    IntoLook.Refused("j3 could not look at $shown.")
+  }
+}
+
+/** The longest name that the disks j3 knows can hold, in bytes of UTF-8. */
+const val NAME_BYTES = 255
+
+/** [name] with the number [n] before its last ending (call 16): `plan 2.md`, `a.tar 2.gz`, `.gitignore 2`. A folder has it at the end: `docs 2`. */
+fun numbered(name: String, folder: Boolean, n: Int): String {
+  val dot = if (folder) -1 else name.lastIndexOf('.')
+  return if (dot <= 0) "$name $n" else "${name.substring(0, dot)} $n${name.substring(dot)}"
+}
+
+/**
+ * The names to try for [name]: the name itself, then the numbers after the one it has (`plan 2.md` goes on with
+ * `plan 3.md`). A name longer than [NAME_BYTES] is not tried, and the names end there.
+ */
+fun namesToTry(name: String, folder: Boolean): Sequence<String> = sequence {
+  yield(name)
+  val dot = if (folder) -1 else name.lastIndexOf('.')
+  val stem = if (dot <= 0) name else name.substring(0, dot)
+  val ending = if (dot <= 0) "" else name.substring(dot)
+  val own = Regex("^(.+) (\\d{1,6})$").matchEntire(stem)?.takeIf { it.groupValues[2].toInt() >= 2 }
+  val base = own?.groupValues?.get(1) ?: stem
+  val start = own?.groupValues?.get(2)?.toInt()?.plus(1) ?: 2
+  for (n in start until start + 10_000) {
+    val next = "$base $n$ending"
+    if (next.toByteArray(Charsets.UTF_8).size > NAME_BYTES) return@sequence
+    yield(next)
+  }
+}
+
+/**
+ * How an act ended. [done] and [left] are paths from the folder's top, or for a copy the copied name and the paths
+ * below it. [reason] says what went wrong; null when all was done. [made] is the new path from the top of the folder
+ * it went into; null when nothing was made.
+ */
+data class ActEnd(val done: List<String>, val left: List<String>, val reason: String?, val made: String? = null)
+
+/** A name in a folder that is held by its file key: the folder must still be that folder when the act is done. */
+data class Spot(val folder: Path, val key: Any?, val name: String)
+
+/** How a rename ended when it did not fail: done, two disks, or a disk that cannot rename in one step. */
+enum class Moved { DONE, OTHER_DISK, NOT_HERE }
+
+/** Moves a name to a name that is free. Fails with [FileAlreadyExistsException] when it is taken, in one step. */
+internal fun interface ExclusiveRename {
+  fun move(from: Spot, to: Spot): Moved
+
+  companion object {
+    /** The system's own call ([NativeFolders.renameExclusive]), and the JDK's move where the system has none. */
+    val System: ExclusiveRename = ExclusiveRename { from, to ->
+      when (NativeFolders.renameExclusive(from.folder, from.key, from.name, to.folder, to.key, to.name)) {
+        NativeFolders.Renamed.DONE -> Moved.DONE
+        NativeFolders.Renamed.OTHER_DISK -> Moved.OTHER_DISK
+        NativeFolders.Renamed.NOT_HERE -> Moved.NOT_HERE
+        null -> jdkMove(from, to)
+      }
+    }
+
+    /** A system with no known calls, as Windows: the JDK's move with no option refuses a taken name there in one step. */
+    private fun jdkMove(from: Spot, to: Spot): Moved {
+      for (spot in listOf(from, to)) {
+        val seen = attributes(spot.folder)
+        if (!seen.isDirectory || (spot.key != null && !sameKey(seen.fileKey(), spot.key))) throw IOException("${spot.folder.fileName} is not the folder it was")
+      }
+      if (Files.getFileStore(from.folder) != Files.getFileStore(to.folder)) return Moved.OTHER_DISK
+      Files.move(from.folder.resolve(from.name), to.folder.resolve(to.name), NOFOLLOW)
+      return Moved.DONE
+    }
+  }
+}
+
+/** Why [name] cannot be the name of a moved or copied file; null when it can. */
+private fun nameRefusal(name: String): String? = when {
+  name.isEmpty() || name == "." || name == ".." || '/' in name || name.any { it.isISOControl() } -> "$name is not the name of one file."
+  name.equals(".git", ignoreCase = true) -> WHY_GIT
+  name.toByteArray(Charsets.UTF_8).size > NAME_BYTES -> "The name is too long."
+  else -> null
+}
+
+/** Whether [place] is [folder] or lies below it, by the file keys of [place] and the folders above it: another case of a name or a link changes nothing. */
+private fun inside(folder: Path, place: Path): Boolean {
+  val key = attributes(folder).fileKey() ?: return place.toRealPath().startsWith(folder.toRealPath())
+  var at: Path? = place
+  while (at != null) {
+    val now = try { Files.readAttributes(at, BasicFileAttributes::class.java).fileKey() } catch (_: IOException) { null }
+    if (sameKey(now, key)) return true
+    at = at.parent
+  }
+  return false
+}
+
+/**
+ * Whether [folder] is a repository or holds one: a `.git` at any depth, a folder or the file of a worktree or a
+ * submodule. Links are not entered. Null when that is not known: a folder could not be read, or there are more
+ * than [limit] entries. Reads the disk: not for the UI thread.
+ */
+internal fun holdsRepository(folder: Path, limit: Int = 200_000): Boolean? {
+  var count = 0
+  var found = false
+  var failed = false
+  Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
+    private fun look(path: Path): FileVisitResult {
+      if (path != folder && path.fileName.toString().equals(".git", ignoreCase = true)) found = true
+      if (++count > limit) failed = true
+      return if (found || failed) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+    }
+
+    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes) = look(dir)
+    override fun visitFile(file: Path, attrs: BasicFileAttributes) = look(file)
+    override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+      failed = true
+      return FileVisitResult.TERMINATE
+    }
+  })
+  return if (found) true else if (failed) null else false
+}
+
+/**
+ * The one engine of the acts of Files that change the disk. Nothing is ever written over: each name is made with a
+ * call that refuses a taken one, in a folder that is held open and must be the folder that was looked at. Nothing is
+ * erased: a move to another disk is a whole copy, and then the old one goes to [trash]. A link is moved or copied as
+ * a link and never entered. Reads and writes the disk: not for the UI thread.
+ */
+internal class FileActs(
+  private val trash: (Path) -> Unit,
+  private val rename: ExclusiveRename = ExclusiveRename.System,
+  /** Runs after each file of a copy is written, with the file it was copied from: for tests of a file that changes meanwhile. */
+  private val afterCopy: (Path) -> Unit = {},
+) {
+  /**
+   * Moves [from] to [name] in [into]. A taken name, also one taken a moment ago, refuses. A repository, or a folder
+   * that holds one, is not moved (call 13), and a folder does not go into itself.
+   */
+  fun move(from: OnDisk, into: Into, name: String): ActEnd {
+    val label = from.relative
+    fun refused(reason: String) = ActEnd(emptyList(), listOf(label), reason)
+    nameRefusal(name)?.let { return refused(it) }
+    try {
+      if (from.kind == RowKind.FOLDER) {
+        when (holdsRepository(from.file)) {
+          true -> return refused("$label is a repository, or holds one: j3 does not move it.")
+          null -> return refused("j3 could not look at all of $label, so it is not moved.")
+          false -> {}
+        }
+        if (inside(from.file, into.folder)) return refused("$label cannot go into itself.")
+      }
+    }
+    catch (_: IOException) {
+      return refused("j3 could not look at $label.")
+    }
+    val made = (names(into.root, into.folder) + name).joinToString("/")
+    val how = try {
+      rename.move(Spot(from.parent, from.parentKey, from.name), Spot(into.folder, into.key, name))
+    }
+    catch (_: FileAlreadyExistsException) {
+      return refused("$name is already there. Nothing was done.")
+    }
+    catch (_: NoSuchFileException) {
+      return refused("$label is gone. Nothing was done.")
+    }
+    catch (e: IOException) {
+      return refused("$label could not be moved: ${e.message}. Nothing was done.")
+    }
+    return when (how) {
+      Moved.DONE -> ActEnd(listOf(label), emptyList(), null, made)
+      Moved.OTHER_DISK, Moved.NOT_HERE -> moveByCopy(from, into, name, label)
+    }
+  }
+
+  /** A move that the disk cannot do in one step: a whole copy, a look at the old one, and then the old one to the Trash. */
+  private fun moveByCopy(from: OnDisk, into: Into, name: String, label: String): ActEnd {
+    val before = try { attributes(from.file) } catch (_: IOException) { return ActEnd(emptyList(), listOf(label), "$label is gone. Nothing was done.") }
+    val copied = copyWhole(from.file, from.kind, into, sequenceOf(name), label)
+    val made = copied.made ?: return ActEnd(emptyList(), listOf(label), copied.reason)
+    if (copied.left.isNotEmpty() || copied.changed.isNotEmpty()) {
+      val why = if (copied.left.isNotEmpty()) copied.reason else "Some of it changed while it was copied."
+      return ActEnd(emptyList(), listOf(label), "$label was copied to $made only in part, so the old one stays. $why", made)
+    }
+    val now = try { attributes(from.file) } catch (_: IOException) { null }
+    val same = now != null && sameKey(now.fileKey(), before.fileKey()) && kindOf(now) == from.kind &&
+               (from.kind != RowKind.FILE || now.size() == before.size() && now.lastModifiedTime() == before.lastModifiedTime())
+    if (!same) return ActEnd(listOf(made), listOf(label), "$label changed while it was copied to $made, so the old one stays.", made)
+    val stays = "$label was copied to $made, but the old one could not be moved to the Trash. Both are there."
+    try {
+      trash(from.file)
+    }
+    catch (_: Exception) {
+      return ActEnd(listOf(made), listOf(label), stays, made)
+    }
+    // The Trash can say nothing and do nothing: the old one is looked at with no link followed.
+    if (Files.exists(from.file, NOFOLLOW)) return ActEnd(listOf(made), listOf(label), stays, made)
+    return ActEnd(listOf(label), emptyList(), null, made)
+  }
+
+  /**
+   * Copies [from], which must still be of [kind], into [into] under the first free name of [names]. Each file is made
+   * new, and each folder too; the mode and the time are kept; a link is made as a link; what cannot be read and what
+   * is no file, folder or link (a pipe) is left out and named. A folder does not go into itself.
+   */
+  fun copy(from: Path, kind: RowKind, into: Into, names: Sequence<String>): ActEnd {
+    val label = from.fileName?.toString() ?: from.toString()
+    val copied = copyWhole(from, kind, into, names, label)
+    return ActEnd(if (copied.made != null) listOf(label) else emptyList(), copied.left.ifEmpty { if (copied.made == null) listOf(label) else emptyList() }, copied.reason, copied.made)
+  }
+
+  private class Copied(val made: String?, val left: List<String>, val changed: List<String>, val reason: String?)
+
+  private class Tally {
+    val left = ArrayList<String>()
+    val changed = ArrayList<String>()
+  }
+
+  /** A file of a copy that is left out. */
+  private class Skip : IOException()
+
+  private fun copyWhole(from: Path, kind: RowKind, into: Into, names: Sequence<String>, label: String): Copied {
+    fun none(reason: String) = Copied(null, listOf(label), emptyList(), reason)
+    val seen = try { attributes(from) } catch (_: NoSuchFileException) { return none("$label is gone.") } catch (_: IOException) { return none("j3 could not look at $label.") }
+    if (kindOf(seen) != kind) return none("$label is another kind of file now.")
+    try {
+      if (kind == RowKind.FOLDER && inside(from, into.folder)) return none("A folder cannot go into itself.")
+    }
+    catch (_: IOException) {
+      return none("j3 could not look at $label.")
+    }
+    val tally = Tally()
+    return try {
+      openDest(into).use { dest ->
+        for (name in names) {
+          if (nameRefusal(name) != null) continue
+          try {
+            place(from, seen, dest, name, label, tally)
+          }
+          catch (_: FileAlreadyExistsException) {
+            continue
+          }
+          val made = (names(into.root, into.folder) + name).joinToString("/")
+          val reason = when (tally.left.size) {
+            0 -> null
+            1 -> "${tally.left[0]} was not copied whole."
+            else -> "${tally.left.size} files were not copied whole."
+          }
+          return@use Copied(made, tally.left.toList(), tally.changed.toList(), reason)
+        }
+        none("There is no free name for $label in ${into.relative.ifEmpty { into.folder.fileName?.toString() ?: "the folder" }}.")
+      }
+    }
+    catch (_: Skip) {
+      none("$label is not a file, a folder or a link.")
+    }
+    catch (e: IOException) {
+      none("$label could not be copied: ${e.message ?: "the disk refused"}.")
+    }
+  }
+
+  /**
+   * Copies [from], seen as [seen], to [name] in [dest]. Fails with [FileAlreadyExistsException] only when [name]
+   * itself is taken, before anything is made; what goes wrong below it is put in [tally].
+   */
+  private fun place(from: Path, seen: BasicFileAttributes, dest: Dest, name: String, label: String, tally: Tally) {
+    when {
+      seen.isSymbolicLink -> dest.link(name, Files.readSymbolicLink(from))
+      seen.isDirectory -> {
+        val listed = Files.newDirectoryStream(from).use { stream -> stream.map { it.fileName.toString() }.sorted() }
+        dest.folder(name).use { inner ->
+          for (child in listed) {
+            val path = from.resolve(child)
+            val below = "$label/$child"
+            try {
+              place(path, attributes(path), inner, child, below, tally)
+            }
+            catch (_: IOException) {
+              tally.left += below
+            }
+          }
+        }
+        dest.keep(name, seen)
+        val after = try { attributes(from) } catch (_: IOException) { null }
+        if (after?.lastModifiedTime() != seen.lastModifiedTime()) tally.changed += label
+      }
+      seen.isRegularFile -> {
+        // The old one is opened first: a file that cannot be read makes nothing.
+        FileChannel.open(from, StandardOpenOption.READ, NOFOLLOW).use { input ->
+          dest.file(name).use { output ->
+            try {
+              val buffer = ByteBuffer.allocate(64 * 1024)
+              while (input.read(buffer) >= 0) {
+                buffer.flip()
+                while (buffer.hasRemaining()) output.write(buffer)
+                buffer.clear()
+              }
+            }
+            catch (_: IOException) {
+              // The new file is there, but not whole: it is named, and a move keeps the old one.
+              tally.left += label
+              return
+            }
+          }
+        }
+        afterCopy(from)
+        dest.keep(name, seen)
+        val after = try { attributes(from) } catch (_: IOException) { null }
+        if (after == null || after.size() != seen.size() || after.lastModifiedTime() != seen.lastModifiedTime() || !sameKey(after.fileKey(), seen.fileKey())) tally.changed += label
+      }
+      else -> throw Skip()
+    }
+  }
+
+  /** Where a copy writes: one folder, held open, in which names are made and never replaced. */
+  private interface Dest : AutoCloseable {
+    /** A new file at [name]; [FileAlreadyExistsException] when it is taken. */
+    fun file(name: String): SeekableByteChannel
+
+    /** A new folder at [name], held open; [FileAlreadyExistsException] when it is taken. */
+    fun folder(name: String): Dest
+
+    /** A new link at [name] that names [target]. */
+    fun link(name: String, target: Path)
+
+    /** Gives [name] the mode and the time of [seen]. */
+    fun keep(name: String, seen: BasicFileAttributes)
+
+    override fun close()
+  }
+
+  /** The folder of [into], held open; it must be the folder that was looked at. */
+  private fun openDest(into: Into): Dest {
+    val ops = NativeFolders.open(into.root, Files.readAttributes(into.root, BasicFileAttributes::class.java).fileKey()) ?: return PathDest(into.folder, into.key)
+    try {
+      val files = j3.checkpoints.jdkFileSystem()
+      val stream = Files.newDirectoryStream(files.getPath(into.folder.toString()))
+      val held = stream as? SecureDirectoryStream<Path>
+      if (held == null) {
+        stream.close()
+        ops.close()
+        return PathDest(into.folder, into.key)
+      }
+      if (!sameKey(held.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey(), into.key)) {
+        held.close()
+        throw IOException("${into.folder.fileName} is not the folder it was")
+      }
+      return HeldDest(held, ops, names(into.root, into.folder), files, owner = true)
+    }
+    catch (e: Exception) {
+      ops.close()
+      throw e
+    }
+  }
+
+  /** A folder held open by the system: each name is made in it, and a folder below it is opened from it with no link followed. */
+  private class HeldDest(
+    private val held: SecureDirectoryStream<Path>, private val ops: FolderOps, private val names: List<String>, private val files: FileSystem, private val owner: Boolean,
+  ) : Dest {
+    private fun key(): Any? = held.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()
+
+    override fun file(name: String): SeekableByteChannel =
+      held.newByteChannel(files.getPath(name), setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, NOFOLLOW))
+
+    override fun folder(name: String): Dest {
+      ops.makeFolder(names, name, key())
+      val inner = held.newDirectoryStream(files.getPath(name), NOFOLLOW)
+      val secure = inner as? SecureDirectoryStream<Path> ?: run {
+        inner.close()
+        throw IOException("$name could not be held open")
+      }
+      return HeldDest(secure, ops, names + name, files, owner = false)
+    }
+
+    override fun link(name: String, target: Path) = ops.makeLink(names, name, target.toString(), key())
+
+    override fun keep(name: String, seen: BasicFileAttributes) {
+      if (seen.isSymbolicLink) return
+      try {
+        val posix = held.getFileAttributeView(files.getPath(name), PosixFileAttributeView::class.java, NOFOLLOW)
+        if (posix != null) {
+          posix.setTimes(seen.lastModifiedTime(), null, null)
+          (seen as? PosixFileAttributes)?.let { posix.setPermissions(it.permissions()) }
+        }
+        else held.getFileAttributeView(files.getPath(name), BasicFileAttributeView::class.java, NOFOLLOW)?.setTimes(seen.lastModifiedTime(), null, null)
+      }
+      catch (_: IOException) {
+        // The bytes are copied; a mode or a time that the disk does not take is not a reason to stop.
+      }
+    }
+
+    override fun close() {
+      held.close()
+      if (owner) ops.close()
+    }
+  }
+
+  /** A system that cannot hold a folder open: each name is made by its path, with the folder looked at first. */
+  private class PathDest(private val folder: Path, private val key: Any?) : Dest {
+    private fun stillThere() {
+      val seen = attributes(folder)
+      if (!seen.isDirectory || (key != null && !sameKey(seen.fileKey(), key))) throw IOException("${folder.fileName} is not the folder it was")
+    }
+
+    override fun file(name: String): SeekableByteChannel {
+      stillThere()
+      return Files.newByteChannel(folder.resolve(name), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, NOFOLLOW)
+    }
+
+    override fun folder(name: String): Dest {
+      stillThere()
+      val made = Files.createDirectory(folder.resolve(name))
+      return PathDest(made, attributes(made).fileKey())
+    }
+
+    override fun link(name: String, target: Path) {
+      stillThere()
+      Files.createSymbolicLink(folder.resolve(name), target)
+    }
+
+    override fun keep(name: String, seen: BasicFileAttributes) {
+      if (seen.isSymbolicLink) return
+      try {
+        val at = folder.resolve(name)
+        if (attributes(at).isSymbolicLink) return
+        Files.getFileAttributeView(at, BasicFileAttributeView::class.java, NOFOLLOW).setTimes(seen.lastModifiedTime(), null, null)
+        (seen as? PosixFileAttributes)?.let { Files.getFileAttributeView(at, PosixFileAttributeView::class.java, NOFOLLOW)?.setPermissions(it.permissions()) }
+      }
+      catch (_: IOException) {
+      }
+    }
+
+    override fun close() {}
+  }
+}
