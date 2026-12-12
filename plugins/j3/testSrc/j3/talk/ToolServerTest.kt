@@ -345,9 +345,8 @@ class ToolServerTest {
     val clients = List(CONNECTIONS_MAX) { Client(path) }
     try {
       clients.last().ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""")
-      Client(path).use { extra ->
-        assertThrows<Exception> { extra.ask("""{"jsonrpc":"2.0","id":2,"method":"ping"}""") }
-      }
+      // Closed at once: the server can close the extra connection before its secret is written, or after.
+      assertThrows<Exception> { Client(path).use { extra -> extra.ask("""{"jsonrpc":"2.0","id":2,"method":"ping"}""") } }
     }
     finally {
       clients.forEach { it.close() }
