@@ -82,9 +82,26 @@ private fun walkFolders(top: Path, names: List<String>): Path? {
   for (name in names) {
     at = at.resolve(name)
     if (!attributes(at).isDirectory) return null
+    betweenSteps?.invoke(name)
   }
   return at
 }
+
+const val UNSAFE_SYSTEM = "On this system j3 cannot act on files without a risk to them. Nothing was done."
+
+/**
+ * Whether [names] lead from [top] to the folder that [key] names, each folder opened from the one above it with no
+ * link followed ([j3.checkpoints.FolderOps.isFolder]). A look by path follows a folder that became a link a moment
+ * ago; this one does not. Fails with [IOException] on a system that cannot hold a folder open: there j3 does not act.
+ */
+private fun stillInside(top: Path, names: List<String>, key: Any?): Boolean {
+  val held = NativeFolders.open(top, Files.readAttributes(top, BasicFileAttributes::class.java).fileKey()) ?: throw IOException(UNSAFE_SYSTEM)
+  return held.use { it.isFolder(names, key) }
+}
+
+/** A seam for tests: runs after each folder on the way was looked at, with its name. */
+@Volatile
+internal var betweenSteps: ((String) -> Unit)? = null
 
 private fun notOneName(names: List<String>) = names.any { it.isEmpty() || it == "." || it == ".." }
 
@@ -104,6 +121,7 @@ private fun placeAgain(folder: Path, path: String, kind: RowKind): Look {
   return try {
     val parent = walkFolders(top, names.dropLast(1)) ?: return Look.Refused("$path is not inside the folder.")
     val parentKey = attributes(parent).fileKey()
+    if (!stillInside(top, names.dropLast(1), parentKey)) return Look.Refused("$path is not inside the folder.")
     val now = kindOf(attributes(parent.resolve(names.last())))
     when {
       now == kind -> Look.Found(OnDisk(top, parent, names.last(), kind, parentKey))
@@ -114,8 +132,8 @@ private fun placeAgain(folder: Path, path: String, kind: RowKind): Look {
   catch (_: NoSuchFileException) {
     Look.Refused("$path: It is gone.")
   }
-  catch (_: IOException) {
-    Look.Refused("j3 could not look at $path.")
+  catch (e: IOException) {
+    Look.Refused(if (e.message == UNSAFE_SYSTEM) UNSAFE_SYSTEM else "j3 could not look at $path.")
   }
 }
 
@@ -131,13 +149,15 @@ internal fun intoAgain(folder: Path, base: String): IntoLook {
   return try {
     val top = folder.toRealPath()
     val at = walkFolders(top, names) ?: return IntoLook.Refused("$shown is not a folder inside the folder now.")
-    IntoLook.Found(Into(top, at, attributes(at).fileKey()))
+    val key = attributes(at).fileKey()
+    if (!stillInside(top, names, key)) return IntoLook.Refused("$shown is not a folder inside the folder now.")
+    IntoLook.Found(Into(top, at, key))
   }
   catch (_: NoSuchFileException) {
     IntoLook.Refused("$shown is gone.")
   }
-  catch (_: IOException) {
-    IntoLook.Refused("j3 could not look at $shown.")
+  catch (e: IOException) {
+    IntoLook.Refused(if (e.message == UNSAFE_SYSTEM) UNSAFE_SYSTEM else "j3 could not look at $shown.")
   }
 }
 
@@ -187,25 +207,15 @@ internal fun interface ExclusiveRename {
   fun move(from: Spot, to: Spot): Moved
 
   companion object {
-    /** The system's own call ([NativeFolders.renameExclusive]), and the JDK's move where the system has none. */
+    /** The system's own call ([NativeFolders.renameExclusive]). A system without it refuses ([UNSAFE_SYSTEM]). */
     val System: ExclusiveRename = ExclusiveRename { from, to ->
       when (NativeFolders.renameExclusive(from.folder, from.key, from.name, to.folder, to.key, to.name)) {
         NativeFolders.Renamed.DONE -> Moved.DONE
         NativeFolders.Renamed.OTHER_DISK -> Moved.OTHER_DISK
         NativeFolders.Renamed.NOT_HERE -> Moved.NOT_HERE
-        null -> jdkMove(from, to)
+        // A system with no known calls, as Windows: the JDK cannot rename there without a look first, so j3 does not.
+        null -> throw IOException(UNSAFE_SYSTEM)
       }
-    }
-
-    /** A system with no known calls, as Windows: the JDK's move with no option refuses a taken name there in one step. */
-    private fun jdkMove(from: Spot, to: Spot): Moved {
-      for (spot in listOf(from, to)) {
-        val seen = attributes(spot.folder)
-        if (!seen.isDirectory || (spot.key != null && !sameKey(seen.fileKey(), spot.key))) throw IOException("${spot.folder.fileName} is not the folder it was")
-      }
-      if (Files.getFileStore(from.folder) != Files.getFileStore(to.folder)) return Moved.OTHER_DISK
-      Files.move(from.folder.resolve(from.name), to.folder.resolve(to.name), NOFOLLOW)
-      return Moved.DONE
     }
   }
 }
@@ -318,6 +328,9 @@ internal class FileActs(
 
   /** A move that the disk cannot do in one step: a whole copy, a look at the old one, and then the old one to the Trash. */
   private fun moveByCopy(from: OnDisk, into: Into, name: String, label: String): ActEnd {
+    // The folder of the old one is held by its key: one that is a link now leads elsewhere, and nothing there is copied or put in the Trash.
+    fun inPlace(): Boolean = try { stillInside(from.root, names(from.root, from.parent), from.parentKey) } catch (_: IOException) { false }
+    if (!inPlace()) return ActEnd(emptyList(), listOf(label), "$label is not where it was. Nothing was done.")
     val before = try { attributes(from.file) } catch (_: IOException) { return ActEnd(emptyList(), listOf(label), "$label is gone. Nothing was done.") }
     val copied = copyWhole(from.file, from.kind, into, sequenceOf(name), label)
     val made = copied.made ?: return ActEnd(emptyList(), listOf(label), copied.reason)
@@ -326,8 +339,10 @@ internal class FileActs(
       return ActEnd(emptyList(), listOf(label), "$label was copied to $made only in part, so the old one stays. $why", made)
     }
     val now = try { attributes(from.file) } catch (_: IOException) { null }
-    val same = now != null && sameKey(now.fileKey(), before.fileKey()) && kindOf(now) == from.kind &&
-               (from.kind != RowKind.FILE || now.size() == before.size() && now.lastModifiedTime() == before.lastModifiedTime())
+    // Every file, folder and link that was copied is looked at again: one that changed after its copy keeps the old one.
+    val same = inPlace() && now != null && sameKey(now.fileKey(), before.fileKey()) && kindOf(now) == from.kind &&
+               (from.kind != RowKind.FILE || now.size() == before.size() && now.lastModifiedTime() == before.lastModifiedTime()) &&
+               copied.stamps.all { (path, stamp) -> stampOf(path) == stamp }
     if (!same) return ActEnd(listOf(made), listOf(label), "$label changed while it was copied to $made, so the old one stays.", made)
     val stays = "$label was copied to $made, but the old one could not be moved to the Trash. Both are there."
     try {
@@ -349,14 +364,38 @@ internal class FileActs(
   fun copy(from: Path, kind: RowKind, into: Into, names: Sequence<String>): ActEnd {
     val label = from.fileName?.toString() ?: from.toString()
     val copied = copyWhole(from, kind, into, names, label)
-    return ActEnd(if (copied.made != null) listOf(label) else emptyList(), copied.left.ifEmpty { if (copied.made == null) listOf(label) else emptyList() }, copied.reason, copied.made)
+    if (copied.made == null) return ActEnd(emptyList(), listOf(label), copied.reason)
+    // A file that changed while it was copied can be copied half old, half new: it is named with what was not copied whole.
+    val left = (copied.left + copied.changed.filter { it !in copied.left }).sorted()
+    val reason = copied.reason ?: when (left.size) {
+      0 -> null
+      1 -> "${left[0]} changed while it was copied."
+      else -> "${left.size} files changed while they were copied."
+    }
+    return ActEnd(listOf(label), left, reason, copied.made)
   }
 
-  private class Copied(val made: String?, val left: List<String>, val changed: List<String>, val reason: String?)
+  private class Copied(val made: String?, val left: List<String>, val changed: List<String>, val reason: String?, val stamps: List<Pair<Path, String>> = emptyList())
 
   private class Tally {
     val left = ArrayList<String>()
     val changed = ArrayList<String>()
+
+    /** What each copied file, folder and link was, by its path, to be looked at again before the old one goes. */
+    val stamps = ArrayList<Pair<Path, String>>()
+  }
+
+  /** What lies at [path] now, in words that differ when it changed: a file by its key, size and time, a folder by its key and names, a link by where it leads. */
+  private fun stampOf(path: Path): String? = try {
+    val seen = attributes(path)
+    when {
+      seen.isSymbolicLink -> "link ${Files.readSymbolicLink(path)}"
+      seen.isDirectory -> "folder ${seen.fileKey()} " + Files.newDirectoryStream(path).use { stream -> stream.map { it.fileName.toString() }.sorted().joinToString("/") }
+      else -> "file ${seen.fileKey()} ${seen.size()} ${seen.lastModifiedTime().toMillis()}"
+    }
+  }
+  catch (_: IOException) {
+    null
   }
 
   /** A file of a copy that is left out. */
@@ -389,7 +428,7 @@ internal class FileActs(
             1 -> "${tally.left[0]} was not copied whole."
             else -> "${tally.left.size} files were not copied whole."
           }
-          return@use Copied(made, tally.left.toList(), tally.changed.toList(), reason)
+          return@use Copied(made, tally.left.toList(), tally.changed.toList(), reason, tally.stamps.toList())
         }
         none("There is no free name for $label in ${into.relative.ifEmpty { into.folder.fileName?.toString() ?: "the folder" }}.")
       }
@@ -408,9 +447,14 @@ internal class FileActs(
    */
   private fun place(from: Path, seen: BasicFileAttributes, dest: Dest, name: String, label: String, tally: Tally) {
     when {
-      seen.isSymbolicLink -> dest.link(name, Files.readSymbolicLink(from))
+      seen.isSymbolicLink -> {
+        val target = Files.readSymbolicLink(from)
+        dest.link(name, target)
+        tally.stamps += from to "link $target"
+      }
       seen.isDirectory -> {
         val listed = Files.newDirectoryStream(from).use { stream -> stream.map { it.fileName.toString() }.sorted() }
+        tally.stamps += from to "folder ${seen.fileKey()} " + listed.joinToString("/")
         dest.folder(name).use { inner ->
           for (child in listed) {
             val path = from.resolve(child)
@@ -430,8 +474,10 @@ internal class FileActs(
       seen.isRegularFile -> {
         // The old one is opened first: a file that cannot be read makes nothing.
         FileChannel.open(from, StandardOpenOption.READ, NOFOLLOW).use { input ->
-          dest.file(name).use { output ->
-            try {
+          val output = dest.file(name)
+          // From here the new file is there: what fails names it, also a close that fails, and a move keeps the old one.
+          try {
+            output.use {
               val buffer = ByteBuffer.allocate(64 * 1024)
               while (input.read(buffer) >= 0) {
                 buffer.flip()
@@ -439,13 +485,13 @@ internal class FileActs(
                 buffer.clear()
               }
             }
-            catch (_: IOException) {
-              // The new file is there, but not whole: it is named, and a move keeps the old one.
-              tally.left += label
-              return
-            }
+          }
+          catch (_: IOException) {
+            tally.left += label
+            return
           }
         }
+        tally.stamps += from to "file ${seen.fileKey()} ${seen.size()} ${seen.lastModifiedTime().toMillis()}"
         afterCopy(from)
         dest.keep(name, seen)
         val after = try { attributes(from) } catch (_: IOException) { null }
@@ -474,15 +520,15 @@ internal class FileActs(
 
   /** The folder of [into], held open; it must be the folder that was looked at. */
   private fun openDest(into: Into): Dest {
-    val ops = NativeFolders.open(into.root, Files.readAttributes(into.root, BasicFileAttributes::class.java).fileKey()) ?: return PathDest(into.folder, into.key)
+    // A system that cannot hold a folder open could be led out of it by a link that comes meanwhile: j3 does not copy there.
+    val ops = NativeFolders.open(into.root, Files.readAttributes(into.root, BasicFileAttributes::class.java).fileKey()) ?: throw IOException(UNSAFE_SYSTEM)
     try {
       val files = j3.checkpoints.jdkFileSystem()
       val stream = Files.newDirectoryStream(files.getPath(into.folder.toString()))
       val held = stream as? SecureDirectoryStream<Path>
       if (held == null) {
         stream.close()
-        ops.close()
-        return PathDest(into.folder, into.key)
+        throw IOException(UNSAFE_SYSTEM)
       }
       if (!sameKey(held.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey(), into.key)) {
         held.close()
@@ -536,43 +582,5 @@ internal class FileActs(
       held.close()
       if (owner) ops.close()
     }
-  }
-
-  /** A system that cannot hold a folder open: each name is made by its path, with the folder looked at first. */
-  private class PathDest(private val folder: Path, private val key: Any?) : Dest {
-    private fun stillThere() {
-      val seen = attributes(folder)
-      if (!seen.isDirectory || (key != null && !sameKey(seen.fileKey(), key))) throw IOException("${folder.fileName} is not the folder it was")
-    }
-
-    override fun file(name: String): SeekableByteChannel {
-      stillThere()
-      return Files.newByteChannel(folder.resolve(name), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, NOFOLLOW)
-    }
-
-    override fun folder(name: String): Dest {
-      stillThere()
-      val made = Files.createDirectory(folder.resolve(name))
-      return PathDest(made, attributes(made).fileKey())
-    }
-
-    override fun link(name: String, target: Path) {
-      stillThere()
-      Files.createSymbolicLink(folder.resolve(name), target)
-    }
-
-    override fun keep(name: String, seen: BasicFileAttributes) {
-      if (seen.isSymbolicLink) return
-      try {
-        val at = folder.resolve(name)
-        if (attributes(at).isSymbolicLink) return
-        Files.getFileAttributeView(at, BasicFileAttributeView::class.java, NOFOLLOW).setTimes(seen.lastModifiedTime(), null, null)
-        (seen as? PosixFileAttributes)?.let { Files.getFileAttributeView(at, PosixFileAttributeView::class.java, NOFOLLOW)?.setPermissions(it.permissions()) }
-      }
-      catch (_: IOException) {
-      }
-    }
-
-    override fun close() {}
   }
 }

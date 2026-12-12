@@ -341,4 +341,69 @@ class FileActsTest {
     assertNotNull(end.reason)
     assertNull(end.made)
   }
+
+  // Codex on the engine
+
+  @Test
+  fun `a folder on the way that becomes a link while it is looked at is refused`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val outside = Files.createDirectories(dir.toRealPath().resolve("outside/deep"))
+    Files.writeString(outside.resolve("b.kt"), "out")
+    betweenSteps = { step ->
+      if (step == "src") {
+        Files.move(folder.resolve("src"), folder.resolve("src-old"))
+        Files.createSymbolicLink(folder.resolve("src"), outside.parent)
+      }
+    }
+    try {
+      assertTrue(lookAgain(target(folder, "src/deep/b.kt", RowKind.FILE)) is Look.Refused)
+    }
+    finally {
+      betweenSteps = null
+    }
+    assertEquals("out", Files.readString(outside.resolve("b.kt")))
+  }
+
+  @Test
+  fun `the folder of a move that became a link to another place after the copy keeps what is there`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val outside = Files.createDirectories(dir.toRealPath().resolve("outside"))
+    Files.writeString(outside.resolve("a.kt"), "not yours")
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    val from = found(folder, "src/a.kt", RowKind.FILE)
+    val acts = FileActs(trash = bin.trash, rename = { _, _ ->
+      Files.move(folder.resolve("src"), folder.resolve("src-old"))
+      Files.createSymbolicLink(folder.resolve("src"), outside)
+      Moved.OTHER_DISK
+    })
+    val end = acts.move(from, into(folder), "a2.kt")
+    assertNotNull(end.reason)
+    assertEquals(emptyList<Path>(), bin.given)
+    assertEquals("not yours", Files.readString(outside.resolve("a.kt")))
+    assertEquals("a", Files.readString(folder.resolve("src-old/a.kt")))
+  }
+
+  @Test
+  fun `a file copied early that changes while a later one is copied keeps the old folder`(@TempDir dir: Path) {
+    val folder = work(dir)
+    Files.writeString(folder.resolve("src/deep/a.kt"), "early")
+    Files.writeString(folder.resolve("src/deep/z.kt"), "late")
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    val acts = FileActs(trash = bin.trash, rename = { _, _ -> Moved.OTHER_DISK }, afterCopy = { file ->
+      if (file.fileName.toString() == "z.kt") Files.writeString(file.resolveSibling("a.kt"), "changed later, and longer")
+    })
+    val end = acts.move(found(folder, "src/deep", RowKind.FOLDER), into(folder), "moved")
+    assertNotNull(end.reason)
+    assertEquals(emptyList<Path>(), bin.given)
+    assertEquals("changed later, and longer", Files.readString(folder.resolve("src/deep/a.kt")))
+  }
+
+  @Test
+  fun `a file that changed while it was copied is named in what a copy left`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val acts = FileActs(trash = { error("no Trash here") }, afterCopy = { file -> if (file.fileName.toString() == "b.kt") Files.writeString(file, "changed meanwhile") })
+    val end = acts.copy(folder.resolve("src"), RowKind.FOLDER, into(folder), namesToTry("src", folder = true))
+    assertEquals(listOf("src/deep/b.kt"), end.left)
+    assertNotNull(end.reason)
+  }
 }

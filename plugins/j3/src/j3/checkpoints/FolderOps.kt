@@ -28,6 +28,12 @@ internal interface FolderOps : AutoCloseable {
 
   /** As [makeFolder], for a link that names [target]. */
   fun makeLink(parent: List<String>, name: String, target: String, parentKey: Any?, lastMoment: (() -> Unit)? = null)
+
+  /**
+   * Whether the names [parent] lead from the held folder, each opened from the one above it with no link followed,
+   * to the folder that [key] names. False when one of them is a link now, is gone, or is another folder.
+   */
+  fun isFolder(parent: List<String>, key: Any?): Boolean
 }
 
 /** [FolderOps] through the system's own calls (`openat`, `mkdirat`, `symlinkat`), on macOS and Linux. */
@@ -46,8 +52,8 @@ internal object NativeFolders {
   /** What differs between the systems: the flags for opening a folder without following a link, and how an open folder is told from another. */
   private class Calls(
     val libc: LibC, val openFolder: Int, val sameFolder: (fd: Int, key: Any) -> Boolean,
-    /** A rename from a name in one open folder to a name in another; [exclusive] refuses a taken name. */
-    val rename: (from: Int, fromName: ByteArray, to: Int, toName: ByteArray, exclusive: Boolean) -> Int,
+    /** A rename from a name in one open folder to a name in another that refuses a taken name. */
+    val rename: (from: Int, fromName: ByteArray, to: Int, toName: ByteArray) -> Int,
     /** The errors that say this disk or system cannot rename so. */
     val notHere: Set<Int>,
   )
@@ -55,8 +61,6 @@ internal object NativeFolders {
   private const val ENOENT = 2
   private const val EEXIST = 17
   private const val EXDEV = 18
-  private const val ENOTEMPTY_MAC = 66
-  private const val ENOTEMPTY_LINUX = 39
 
   /** A seam for tests: the calls count as ones that could not be loaded. */
   @Volatile internal var notLoaded = false
@@ -80,7 +84,7 @@ internal object NativeFolders {
             java.lang.Long.toUnsignedString(stat.getLong(8)) == wanted.groupValues[2]
           },
             // RENAME_EXCL. ENOTSUP: a file system that cannot do it.
-            rename = { from, fromName, to, toName, exclusive -> libc.renameatx_np(from, fromName, to, toName, if (exclusive) 0x4 else 0) }, notHere = setOf(45))
+            rename = { from, fromName, to, toName -> libc.renameatx_np(from, fromName, to, toName, 0x4) }, notHere = setOf(45))
         }
         os.startsWith("Linux") && arch in setOf("amd64", "x86_64", "aarch64", "arm64") -> {
           val libc = Native.load("c", LibC::class.java)
@@ -88,7 +92,7 @@ internal object NativeFolders {
           // The name of an open file there leads to the file itself, wherever its path leads by now.
           Calls(libc, flags, sameFolder = { fd, key -> Files.readAttributes(Path.of("/proc/self/fd/$fd"), BasicFileAttributes::class.java).fileKey() == key },
                 // RENAME_NOREPLACE. EINVAL: a file system that cannot do it; ENOSYS: a system that has no such call.
-                rename = { from, fromName, to, toName, exclusive -> libc.renameat2(from, fromName, to, toName, if (exclusive) 0x1 else 0) }, notHere = setOf(22, 38))
+                rename = { from, fromName, to, toName -> libc.renameat2(from, fromName, to, toName, 0x1) }, notHere = setOf(22, 38))
         }
         else -> null
       }
@@ -133,7 +137,7 @@ internal object NativeFolders {
    * Renames [fromName] in [fromFolder] to [toName] in [toFolder], in one step of the system that refuses a taken
    * name: what lies at [toName], also a thing that came there a moment ago, is never replaced. Each folder is opened
    * with no link followed and must be the folder that its key ([fromKey], [toKey]) names; else nothing is done. A
-   * link at [fromName] is renamed as a link. A change of case alone on a disk that ignores case is done too.
+   * link at [fromName] is renamed as a link. A change of case alone is done where the disk does it in this step.
    * [lastMoment] runs when both folders are open, just before the rename: for tests. Fails with
    * [java.nio.file.FileAlreadyExistsException] when [toName] is taken. Null on a system the calls are not known for.
    */
@@ -146,17 +150,11 @@ internal object NativeFolders {
       val to = openHeld(system, toFolder, toKey)
       try {
         lastMoment?.invoke()
-        val done = try { system.rename(from, bytes(fromName), to, bytes(toName), true) } catch (_: UnsatisfiedLinkError) { throw IOException("this system cannot rename a file in one step") }
+        val done = try { system.rename(from, bytes(fromName), to, bytes(toName)) } catch (_: UnsatisfiedLinkError) { throw IOException("this system cannot rename a file in one step") }
         if (done == 0) return Renamed.DONE
-        var error = Native.getLastError()
-        if (error == EEXIST && fromName != toName && fromName.equals(toName, ignoreCase = true) && sameFile(fromFolder.resolve(fromName), toFolder.resolve(toName)) &&
-            try { system.sameFolder(to, fromKey!!) } catch (_: Exception) { false }) {
-          // A disk that ignores case and did not do it in the step above: the new name is the file's own, so a plain rename only changes the case.
-          if (system.rename(from, bytes(fromName), to, bytes(toName), false) == 0) return Renamed.DONE
-          error = Native.getLastError()
-        }
-        return when (error) {
-          EEXIST, ENOTEMPTY_MAC, ENOTEMPTY_LINUX -> throw java.nio.file.FileAlreadyExistsException(toName)
+        // No rename here ever replaces: a disk that ignores case does a change of case alone in the step above (APFS), or refuses it as taken.
+        return when (val error = Native.getLastError()) {
+          EEXIST -> throw java.nio.file.FileAlreadyExistsException(toName)
           EXDEV -> Renamed.OTHER_DISK
           ENOENT -> throw java.nio.file.NoSuchFileException(fromName)
           in system.notHere -> Renamed.NOT_HERE
@@ -184,13 +182,6 @@ internal object NativeFolders {
     return fd
   }
 
-  private fun sameFile(a: Path, b: Path): Boolean = try {
-    val nofollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
-    Files.readAttributes(a, BasicFileAttributes::class.java, nofollow).fileKey()?.let { it == Files.readAttributes(b, BasicFileAttributes::class.java, nofollow).fileKey() } == true
-  }
-  catch (_: IOException) {
-    false
-  }
 
   private fun bytes(text: String): ByteArray {
     if ('\u0000' in text) throw IOException("a name holds a character no name can hold")
@@ -212,6 +203,24 @@ internal object NativeFolders {
 
     override fun makeLink(parent: List<String>, name: String, target: String, parentKey: Any?, lastMoment: (() -> Unit)?) =
       inFolder(parent, name, parentKey, lastMoment) { folder -> system.libc.symlinkat(bytes(target), folder, bytes(name)) }
+
+    override fun isFolder(parent: List<String>, key: Any?): Boolean {
+      if (closed || key == null) return false
+      for (part in parent) if (part.isEmpty() || part == "." || part == ".." || '/' in part) return false
+      var folder = root
+      try {
+        for (part in parent) {
+          val next = system.libc.openat(folder, bytes(part), system.openFolder)
+          if (next < 0) return false
+          if (folder != root) system.libc.close(folder)
+          folder = next
+        }
+        return try { system.sameFolder(folder, key) } catch (_: Exception) { false }
+      }
+      finally {
+        if (folder != root) system.libc.close(folder)
+      }
+    }
 
     private fun inFolder(parent: List<String>, name: String, parentKey: Any?, lastMoment: (() -> Unit)?, make: (Int) -> Int) {
       if (closed) throw IOException("the folder is not held any more")
