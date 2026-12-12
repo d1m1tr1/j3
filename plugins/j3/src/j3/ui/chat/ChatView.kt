@@ -236,6 +236,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   var closeFind by remember { mutableStateOf(0) }
   // The dialog of the background work: opened by `Details`, and by a dev run for its thread.
   var detailsOpen by remember { mutableStateOf(false) }
+  // The row that the window of the background work asked the conversation to show ([wanted] takes it).
+  var revealAsked by remember { mutableStateOf<String?>(null) }
   val detailsFocus = remember { FocusRequester() }
   val detailsDev by BackgroundDev.open.collectAsState()
   Column(
@@ -316,6 +318,12 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     // A line asked for from outside (a subagent in the thread list). It waits here until the conversation has it.
     var wanted by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(revealAsked) {
+      revealAsked?.let {
+        wanted = it
+        revealAsked = null
+      }
+    }
     LaunchedEffect(wanted, state.blocks) { wanted?.let { if (reveal(it)) wanted = null } }
     fun take(request: FindRequest) {
       if (request.itemKey != null) {
@@ -472,7 +480,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   if (detailsOpen || detailsDev == model.threadId) {
     val scope = rememberCoroutineScope()
     val stopOf = { taskId: String -> stopLook(state.running, state.queued.isNotEmpty(), state.stopping[taskId], System.currentTimeMillis()) }
-    BackgroundDetails(state, model, paneSize, stopOf, onStop = { model.stopBackground(listOf(it)) }) {
+    BackgroundDetails(state, model, paneSize, stopOf, onStop = { model.stopBackground(listOf(it)) }, onReveal = { revealAsked = it },
+                      look = StepsLook(onOpenDiff, tab.openFile) { ItemView(it, model, onOpenDiff) }) {
       detailsOpen = false
       BackgroundDev.open.compareAndSet(model.threadId, null)
       // The focus goes back to `Details`. The line can be gone by now: then there is no button to take it.

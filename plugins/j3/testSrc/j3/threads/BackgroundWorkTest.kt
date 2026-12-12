@@ -213,6 +213,15 @@ class BackgroundWorkTest {
   }
 
   @Test
+  fun `#28 - the item of a subagent keeps the model that the agent named, and the row of the chat has it`() {
+    val agent = TranscriptItem.ToolCall("t1-tool-toolu_017W", "Wait and say ok", "think", ToolStatus.DONE, startedAt = 1_000, endedAt = 5_000, toolName = "Agent")
+    val item = backgroundItem(agent, BackgroundStart(TRIAL_AGENT, TRIAL_AGENT_PATH, BackgroundKind.SUBAGENT, model = "claude-fable-5-2"), "s-1", now = 9_000, callId = "toolu_017W")
+    assertEquals("claude-fable-5-2", item.model)
+    assertEquals(listOf("claude-fable-5-2"), j3.ui.chat.backgroundRows(listOf(item)).map { it.model })
+    assertNull(backgroundItem(call(), start, "s-1", now = 9_000).model)
+  }
+
+  @Test
   fun `the item of a subagent has the description of the call, the kind and the id of the call`() {
     val agent = TranscriptItem.ToolCall("t1-tool-toolu_017W", "Wait and say ok", "think", ToolStatus.DONE, startedAt = 1_000, endedAt = 5_000, toolName = "Agent")
     val item = backgroundItem(agent, BackgroundStart(TRIAL_AGENT, TRIAL_AGENT_PATH, BackgroundKind.SUBAGENT), "s-1", now = 9_000, callId = "toolu_017W")

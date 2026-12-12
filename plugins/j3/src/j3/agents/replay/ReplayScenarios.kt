@@ -103,6 +103,9 @@ internal object ReplayScenarios {
     "subagent-mix" -> subagentMix
     "subagent-held" -> subagentHeld
     "subagent-card" -> subagentCard
+    "subagent-steps" -> subagentSteps
+    "subagent-done" -> subagentDone
+    "subagent-three" -> subagentThree
     "wake" -> wake
     "wake-ask" -> wakeAsk
     "wake-quiet" -> wakeQuiet
@@ -409,6 +412,102 @@ internal object ReplayScenarios {
     backgroundCommand("bg-1", "./gradlew test --tests 'app.*'", "bii5195wh") +
     backgroundAgent() +
     message("The suite and a subagent are running in the background.", 2)
+
+  /**
+   * The start of a background subagent [id] with the agent's id [agentId], as [backgroundAgent] has it, and with the
+   * model that the agent names (`subagent.jsonl` line 22 has `resolvedModel`).
+   */
+  private fun namedAgent(id: String, agentId: String, title: String, model: String?): List<ReplayStep> {
+    val call = ToolCallId(id)
+    val receipt = "Async agent launched successfully. (This tool result is internal metadata.)\nagentId: $agentId (internal ID - do not mention to user.)\n" +
+                  "The agent is working in the background. You will be notified automatically when it completes.\n"
+    val input = buildJsonObject { put("description", title); put("prompt", "Work on it."); put("run_in_background", true) }
+    return listOf(
+      ReplayStep.Send(SessionUpdate.ToolCall(call, "Task", ToolKind.THINK, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = claudeMeta("Agent"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(call, title = title, rawInput = input, content = listOf(ToolCallContent.Content(ContentBlock.Text("Work on it."))), _meta = claudeMeta("Agent"))),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(call, _meta = buildJsonObject {
+        putJsonObject("claudeCode") {
+          put("toolName", "Agent")
+          putJsonObject("toolResponse") {
+            put("isAsync", true); put("status", "async_launched"); put("agentId", agentId); put("description", title)
+            model?.let { put("resolvedModel", it) }
+          }
+        }
+      })),
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(call, status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(receipt))), _meta = claudeMeta("Agent"))),
+    )
+  }
+
+  /** A step of the subagent of the call [parent] that ends at once: the call with its input, and its end. */
+  private fun agentStep(id: String, parent: String, title: String, kind: ToolKind, tool: String, input: kotlinx.serialization.json.JsonObject,
+                        location: String? = null, end: List<ToolCallContent> = emptyList()): List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId(id), title, kind, ToolCallStatus.PENDING, rawInput = input, locations = listOfNotNull(location?.let { ToolCallLocation(it) }), _meta = claudeMeta(tool, parent),
+    )),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.COMPLETED, content = end.takeIf { it.isNotEmpty() }, _meta = claudeMeta(tool, parent))),
+  )
+
+  /** The steps of the subagent of board `SubagentView`, frame 1: it reads, searches, runs, edits, and runs a command that does not end. */
+  private fun builderSteps(parent: String, ending: Boolean): List<ReplayStep> =
+    agentStep("$parent-read", parent, "Read AcpAgentConnection.kt", ToolKind.READ, "Read", buildJsonObject { put("file_path", "src/AcpAgentConnection.kt") }, "src/AcpAgentConnection.kt") +
+    agentStep("$parent-grep", parent, "selectModel in sessions", ToolKind.SEARCH, "Grep", buildJsonObject { put("pattern", "selectModel") }) +
+    agentStep("$parent-test", parent, "./bazel.cmd test //plugins/j3:j3-tests_test --test_filter=ModelPickerTest", ToolKind.EXECUTE, "Bash",
+              buildJsonObject { put("command", "./bazel.cmd test //plugins/j3:j3-tests_test --test_filter=ModelPickerTest") }) +
+    agentStep("$parent-edit", parent, "Edit ChatViewModel.kt", ToolKind.EDIT, "Edit", buildJsonObject { put("file_path", "src/ChatViewModel.kt") }, "src/ChatViewModel.kt",
+              listOf(ToolCallContent.Diff("src/ChatViewModel.kt", newText = "a\nb\nc\nd\n", oldText = "a\nx\n"))) +
+    listOf(ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId("$parent-dev"), "./tools/dev-app.sh new-thread codex picker-open", ToolKind.EXECUTE, ToolCallStatus.PENDING,
+      rawInput = buildJsonObject { put("command", "./tools/dev-app.sh new-thread codex picker-open") }, _meta = claudeMeta("Bash", parent),
+    ))) +
+    if (!ending) emptyList() else listOf(ReplayStep.Later(ENDS_AFTER_MS, listOf(
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("$parent-dev"), status = ToolCallStatus.COMPLETED, _meta = claudeMeta("Bash", parent))),
+    ) + handBack(parent, BUILDER_ANSWER) + reported(BUILDER_ID)))
+
+  /** The last step of a subagent: it hands back [answer] (`subagent.jsonl` line 31), as Claude's subagent does. */
+  private fun handBack(parent: String, answer: String): List<ReplayStep> =
+    agentStep("$parent-back", parent, "SubagentHandback", ToolKind.OTHER, "SubagentHandback", buildJsonObject { put("message", answer) },
+              end = listOf(ToolCallContent.Content(ContentBlock.Text("{\"success\":true,\"message\":\"Report delivered to your caller.\"}"))))
+
+  /** The mark with which the agent says that it took the report of the subagent [agentId] (`subagent.jsonl` line 37): the subagent is over. */
+  private fun reported(agentId: String) = ReplayStep.Send(SessionUpdate.UsageUpdate(40_000, 1_000_000, _meta = buildJsonObject {
+    putJsonObject("_claude/origin") { put("kind", "peer"); put("from", agentId); put("handback", true) }
+  }))
+
+  /** How long after its steps a subagent of these scenarios ends: the window of the background work is open by then. */
+  private const val ENDS_AFTER_MS = 5_000L
+
+  private const val BUILDER_ID = "a1b2c3d4e5f6a7b8c"
+
+  private const val BUILDER_ANSWER =
+    "Reproduced with Claude, Codex and Antigravity, no prompt sent. Cause: the picker shows the kept list only while the agent has not started, " +
+    "and Codex gives its models as a config option, so the start must read that option.\n\n" +
+    "Fixed in `ChatViewModel.kt`: the start reads the option, and the kept list stays until the agent lists its own.\n\n" +
+    "- ModelPickerTest: a pick before the start lands\n- ChatViewModelTest: the list of Codex after its start\n- Suite: 5418 of 5418\n\n" +
+    "Not done: the picture of the picker in J3 Dark."
+
+  /** One background subagent at work (board `SubagentView`, frame 1): its steps come after the turn ended, and the last one runs. */
+  val subagentSteps: List<ReplayStep> =
+    namedAgent("builder", "a1b2c3d4e5f6a7b8c", "Fix model pick at thread start (#24)", "claude-opus-5-5") + message("A builder runs in the background.", 1) +
+    ReplayStep.Later(300, builderSteps("builder", ending = false))
+
+  /** As [subagentSteps], and the subagent ends with its answer (frame 2). */
+  val subagentDone: List<ReplayStep> =
+    namedAgent("builder", "a1b2c3d4e5f6a7b8c", "Fix model pick at thread start (#24)", "claude-opus-5-5") + message("A builder runs in the background.", 1) +
+    ReplayStep.Later(300, builderSteps("builder", ending = true))
+
+  /** Three subagents: two at work and one that ended (frame 3). */
+  val subagentThree: List<ReplayStep> =
+    namedAgent("builder", "a1b2c3d4e5f6a7b8c", "Fix model pick at thread start (#24)", "claude-opus-5-5") +
+    namedAgent("compare", "b1b2c3d4e5f6a7b8c", "Compare T3 Code with j3", null) +
+    namedAgent("audit", "c1b2c3d4e5f6a7b8c", "Audit path gaps", null) +
+    message("Three subagents run in the background.", 1) +
+    ReplayStep.Later(300, builderSteps("builder", ending = false) +
+      listOf(ReplayStep.Send(SessionUpdate.ToolCall(
+        ToolCallId("compare-read"), "Read probe.ts", ToolKind.READ, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("file_path", "probe.ts") },
+        locations = listOf(ToolCallLocation("probe.ts")), _meta = claudeMeta("Read", "compare"),
+      ))) +
+      agentStep("audit-read", "audit", "Read PathRules.kt", ToolKind.READ, "Read", buildJsonObject { put("file_path", "PathRules.kt") }, "PathRules.kt") +
+      listOf(ReplayStep.Later(ENDS_AFTER_MS, handBack("audit", "No gap found: each path is resolved at the moment of use.") + reported("c1b2c3d4e5f6a7b8c"))))
 
   private const val WAKE_COMMAND = "echo woke > woke.txt"
 

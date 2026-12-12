@@ -222,6 +222,7 @@ internal class DevCommands : ProjectActivity {
           "subagents" -> LOG.info("j3 dev subagents: " + subagentsBehindDev(project))
           "subagents-shots" -> LOG.info("j3 dev subagents-shots: " + subagentsShots(project))
           "subagents-real" -> LOG.info("j3 dev subagents-real: " + subagentsReal(project))
+          "subagent-view" -> LOG.info("j3 dev subagent-view: " + subagentViewShots(project))
           "about-shots" -> LOG.info("j3 dev about-shots: " + aboutShots(project))
           "held-turn" -> LOG.info("j3 dev held-turn: " + heldTurnDev(project, ::rememberDevThread) { showThread(project, it) })
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
@@ -7040,6 +7041,51 @@ internal class DevCommands : ProjectActivity {
     delay(1000)
     val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
     return "pictures=$pictures afterClose[state=$state count=${store.get(first)?.backgroundAgents} status=${shownStatus(first)} line=${lineWordsOf(first) != null}] theme=${before?.id}"
+  }
+
+  /**
+   * `subagent-view` (#28): the window `Background work` of board `SubagentView`, in J3 Light and J3 Dark, as
+   * `dev-frame-subagent-view-<running|ended|three>-<light|dark>.png`. Three Replay threads: one subagent at work, one
+   * that ended with its answer, and three subagents. The theme is put back. The line says what each window holds.
+   */
+  private suspend fun subagentViewShots(project: Project): String {
+    val store = ThreadSessions.getInstance().store
+    fun steps(id: String) = store.transcript(id).count { it is TranscriptItem.ToolCall && it.parent != null }
+    fun states(id: String) = store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state }
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    val said = ArrayList<String>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        // Fresh threads for each theme: a subagent that ended before the window showed it has no place in it.
+        for ((shot, scenario, count) in listOf(Triple("running", "subagent-steps", 1), Triple("ended", "subagent-done", 1), Triple("three", "subagent-three", 3))) {
+          val id = backgroundReplay(project, scenario, count, scenario)
+          // As the user in j3: a window that opens while j3 is left closes at once.
+          withContext(Dispatchers.EDT) { j3.ui.LeaveApp.getInstance().cameBack() }
+          j3.ui.chat.BackgroundDev.open.value = id
+          if (shot == "running") withTimeoutOrNull(10_000) { while (steps(id) < 5) delay(50) }
+          else withTimeoutOrNull(20_000) { while ("finished" !in states(id)) delay(50) }
+          delay(2000)
+          frame(project, "subagent-view-$shot-$name", quiet = true, logs = false)
+          pictures += "dev-frame-subagent-view-$shot-$name.png"
+          said += "$shot-$name[steps=${steps(id)} states=${states(id)}]"
+          j3.ui.chat.BackgroundDev.open.value = null
+          delay(300)
+        }
+      }
+    }
+    finally {
+      j3.ui.chat.BackgroundDev.open.value = null
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) {
+        if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
+      }
+    }
+    return "pictures=${pictures.size} $said"
   }
 
   /**

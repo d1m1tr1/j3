@@ -174,6 +174,9 @@ private val AGENT_ID = Regex("[A-Za-z0-9_-]{1,64}")
 /** The most characters of the output path of a subagent. */
 private const val AGENT_PATH_MAX = 1024
 
+/** The most characters of the name of the model of a subagent. */
+private const val AGENT_MODEL_MAX = 100
+
 /**
  * The background subagent that a tool call started. The answer of the tool is read first: `isAsync` is the boolean
  * `true` and `agentId` is a text of an id. The path is `outputFile` when it is an absolute path of at most 1024
@@ -185,7 +188,10 @@ internal fun subagentStart(meta: JsonElement?, contentText: String?): j3.threads
   val id = (response?.get("agentId") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { AGENT_ID.matches(it) }
   if (response != null && id != null) {
     val path = (response["outputFile"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.startsWith("/") && it.length <= AGENT_PATH_MAX }.orEmpty()
-    return j3.threads.BackgroundStart(id, path, j3.threads.BackgroundKind.SUBAGENT)
+    // The model it runs, as the agent names it (`subagent.jsonl` line 22): a short plain text, or nothing.
+    val model = (response["resolvedModel"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+      ?.takeIf { it.isNotEmpty() && it.length <= AGENT_MODEL_MAX && it.none { c -> c.isISOControl() } }
+    return j3.threads.BackgroundStart(id, path, j3.threads.BackgroundKind.SUBAGENT, model)
   }
   return if (claudeMeta(meta, "toolName") in j3.threads.SUBAGENT_TOOLS) j3.threads.parseSubagentStart(contentText) else null
 }
@@ -344,6 +350,25 @@ internal fun toolDescription(rawInput: JsonElement?): String? {
   val end = if (line.length > DESCRIPTION_KEPT && Character.isHighSurrogate(line[DESCRIPTION_KEPT - 1])) DESCRIPTION_KEPT - 1 else DESCRIPTION_KEPT
   return line.take(end).takeIf { it.isNotEmpty() }
 }
+
+/** The most characters of the answer of a subagent that are kept. */
+private const val REPORT_KEPT = 100_000
+
+/**
+ * The answer that a subagent hands back: the text under `message` in the raw input of a call of the tool
+ * `SubagentHandback` (trial of 2026-12-10, `subagent.jsonl` line 31). At most [REPORT_KEPT] characters. Null for
+ * another tool, and for a message that is no text or is blank.
+ */
+internal fun handbackReport(toolName: String?, rawInput: JsonElement?): String? {
+  if (toolName != HANDBACK_TOOL) return null
+  val message = ((rawInput as? JsonObject)?.get("message") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+  if (message.isBlank()) return null
+  val end = if (message.length > REPORT_KEPT && Character.isHighSurrogate(message[REPORT_KEPT - 1])) REPORT_KEPT - 1 else REPORT_KEPT
+  return message.take(end)
+}
+
+/** The tool by which a subagent of Claude's hands back its answer. */
+private const val HANDBACK_TOOL = "SubagentHandback"
 
 private val SUBJECT_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 
@@ -1524,7 +1549,7 @@ class AcpAgentConnection(
         id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
         toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
         subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
-        description = toolDescription(update.rawInput),
+        description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
       )
       val code = exitCode(update.rawOutput)
       val asked = backgroundAsked(update.rawInput, update._meta)
@@ -1540,7 +1565,7 @@ class AcpAgentConnection(
                                  paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
                                  toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
                                  exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
-                                 description = toolDescription(update.rawInput),
+                                 description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
                                  backgroundAsked = backgroundAsked(update.rawInput, update._meta),
                                  background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)))
     )

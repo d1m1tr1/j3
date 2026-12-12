@@ -486,6 +486,11 @@ private class ReplaySession(
       when (step) {
         is ReplayStep.Send -> client.notify(absolute(step.update))
         is ReplayStep.Ask -> playLater(client, if (asks(client, step)) step.allowed else step.refused)
+        // Later still: after the steps before it, in order.
+        is ReplayStep.Later -> {
+          delay(step.afterMs)
+          playLater(client, step.steps)
+        }
         else -> {}
       }
     }

@@ -55,10 +55,9 @@ class BackgroundDetailsTest {
   }
 
   @Test
-  fun `the head of a block names its kind, and a subagent has words in the place of an output`() {
+  fun `the head of a block names its kind`() {
     assertEquals("Command", blockHead(j3.threads.BackgroundKind.COMMAND))
     assertEquals("Subagent", blockHead(j3.threads.BackgroundKind.SUBAGENT))
-    assertEquals("Its steps are in the conversation, under its row.", SUBAGENT_STEPS)
   }
 
   @Test

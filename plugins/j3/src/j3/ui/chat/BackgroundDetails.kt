@@ -3,6 +3,10 @@ package j3.ui.chat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -65,9 +69,6 @@ const val DETAILS_TITLE = "Background work"
  */
 data class BackgroundBlock(val taskId: String, val command: String, val state: String, val running: Boolean, val kind: j3.threads.BackgroundKind = j3.threads.BackgroundKind.COMMAND)
 
-/** What the block of a subagent says in the place of an output. */
-const val SUBAGENT_STEPS = "Its steps are in the conversation, under its row."
-
 /** The head of a block of the dialog, for its [kind]. */
 fun blockHead(kind: j3.threads.BackgroundKind): String = when (kind) {
   j3.threads.BackgroundKind.COMMAND -> "Command"
@@ -127,10 +128,29 @@ internal object BackgroundDev {
 /** How often the dialog reads the output of a running command, and counts its time, in milliseconds. */
 private const val DETAILS_TICK_MS = 1_000L
 
+/** The link of the window that shows the subagent's row in the conversation. */
+const val OPEN_IN_CONVERSATION = "Open in the conversation"
+
+/** The link of the window that goes back from one subagent to the list of them. */
+const val ALL_SUBAGENTS = "All subagents"
+
+/** What the window says under the steps of a subagent while it follows the newest step. */
+const val FOLLOWS_NEWEST = "Follows the newest step · scroll up to stop following"
+
+/** The most height of the box of the steps of a subagent, in dp (board `SubagentView`). */
+private const val STEPS_BOX_MAX = 360
+
+/** How the work log draws the rows of a subagent: what a row needs from the chat. */
+internal class StepsLook(
+  val onOpenDiff: (j3.agents.FileDiff) -> Unit, val onOpenFile: ((java.nio.file.Path) -> Unit)?, val item: @Composable (j3.threads.TranscriptItem) -> Unit,
+)
+
 /**
  * The dialog `Background work`, as the board `Background` draws it in frame 4: a veil over the chat pane, which is
  * [pane] pixels large, and a card in its middle. The card has a block for each command of [detailsBlocks]: a head
  * with the state and `Stop`, the command on the code ground, and the end of the output in a box of at most 240 dp.
+ * A subagent is drawn as the board `SubagentView` draws it: one alone with its steps, two or more as a list first
+ * ([subagentPage]). [onReveal] shows the row of a call in the conversation. [look] draws the rows of the steps.
  *
  * The output of a running command is read each second for as long as the dialog is open ([ChatViewModel.outputTail],
  * off the UI thread). The output of a command that ended is read once more. The focus goes to the cross when the
@@ -138,7 +158,10 @@ private const val DETAILS_TICK_MS = 1_000L
  * [stopOf] and [onStop] are for the `Stop` of one task.
  */
 @Composable
-internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: IntSize, stopOf: (String) -> StopLook, onStop: (String) -> Unit, onClose: () -> Unit) {
+internal fun BackgroundDetails(
+  state: ChatState, model: ChatViewModel, pane: IntSize, stopOf: (String) -> StopLook, onStop: (String) -> Unit,
+  onReveal: (String) -> Unit = {}, look: StepsLook? = null, onClose: () -> Unit,
+) {
   // The ids that the dialog showed, for as long as it is open.
   val shown = remember { arrayOf(emptyList<String>()) }
   var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -151,6 +174,14 @@ internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: Int
   val (all, blocks) = detailsBlocks(shown[0], state.background, state.followed, now)
   shown[0] = all
   val tails = remember { mutableStateMapOf<String, TailRead>() }
+  // The subagent that the user opened from the list; it is of this thread, as the dialog is.
+  var opened by remember { mutableStateOf<String?>(null) }
+  val agents = blocks.filter { it.kind == j3.threads.BackgroundKind.SUBAGENT }
+  val page = subagentPage(agents.map { it.taskId }, opened)
+  val openedId = (page as? SubagentPage.Opened)?.taskId
+  val openedRow = openedId?.let { id -> state.background.lastOrNull { it.taskId == id } }
+  // The work of the turns, with what a cut hides taken out: the steps of the subagents are in it.
+  val work = remember(state.blocks) { state.blocks.filterIsInstance<ChatBlock.Activity>().flatMap { it.steps } }
   val (paneWidth, paneHeight) = with(LocalDensity.current) { pane.width.toDp() to pane.height.toDp() }
   Popup(
     alignment = Alignment.TopStart, onDismissRequest = onClose, properties = PopupProperties(focusable = true),
@@ -158,6 +189,7 @@ internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: Int
   ) {
     j3.ui.CloseWhenAppLeft(onClose)
     val dim = JewelTheme.globalColors.text.info
+    val link = shadeColor(J3Palette.link)
     val cross = remember { FocusRequester() }
     LaunchedEffect(Unit) { cross.requestFocus() }
     Box(
@@ -165,25 +197,42 @@ internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: Int
         .pointerInput(Unit) { detectTapGestures { onClose() } },
       contentAlignment = Alignment.Center,
     ) {
-      val shape = RoundedCornerShape(14.dp)
+      val shape = RoundedCornerShape(12.dp)
       Column(
-        Modifier.width(minOf(560.dp, (paneWidth - 32.dp).coerceAtLeast(0.dp))).heightIn(max = (paneHeight - 32.dp).coerceAtLeast(0.dp))
+        Modifier.width(minOf(620.dp, (paneWidth - 32.dp).coerceAtLeast(0.dp))).heightIn(max = (paneHeight - 32.dp).coerceAtLeast(0.dp))
           .shadow(24.dp, shape).background(JewelTheme.globalColors.panelBackground, shape).border(1.dp, shadeColor(J3Palette.strongLine), shape)
           // A press on the card is not a press on the veil.
           .pointerInput(Unit) { detectTapGestures { } }
           .semantics { paneTitle = DETAILS_TITLE }
-          .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+          .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (agents.size > 1 && openedId != null) LinkText("‹ $ALL_SUBAGENTS", link) { opened = null }
           Text(DETAILS_TITLE, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+          if (openedRow != null) LinkText(OPEN_IN_CONVERSATION, link) {
+            onReveal(openedRow.toolKey)
+            onClose()
+          }
           IconBox("Close", onClick = onClose, modifier = Modifier.focusRequester(cross), ink = dim) { ink -> crossGlyph(ink) }
         }
+        // One subagent of several fills the card; with one alone the commands stand under it.
+        val commandsShown = !(agents.size > 1 && openedId != null)
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          for (block in blocks) {
+          when (page) {
+            SubagentPage.None -> {}
+            SubagentPage.List -> SubagentList(agents, state, work, now) { opened = it }
+            is SubagentPage.Opened -> {
+              val block = agents.first { it.taskId == page.taskId }
+              if (openedRow != null) androidx.compose.runtime.key(block.taskId) {
+                SubagentPanel(block, openedRow, state, work, now, look, stopOf(block.taskId)) { onStop(block.taskId) }
+              }
+            }
+          }
+          if (commandsShown) for (block in blocks) {
+            if (block.kind != j3.threads.BackgroundKind.COMMAND) continue
             androidx.compose.runtime.key(block.taskId) {
-              // Only a command has an output to read. The output file of a subagent is its whole record.
-              if (block.kind == j3.threads.BackgroundKind.COMMAND) LaunchedEffect(block.running) {
+              LaunchedEffect(block.running) {
                 // A command that ended is read once more: its last lines are there now.
                 do {
                   tails[block.taskId] = model.outputTail(block.taskId)
@@ -199,32 +248,141 @@ internal fun BackgroundDetails(state: ChatState, model: ChatViewModel, pane: Int
   }
 }
 
+/** A quiet link of the window. */
+@Composable
+private fun LinkText(text: String, color: Color, onClick: () -> Unit) {
+  Text(text, color = color, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick))
+}
+
+/** The mark of a subagent: the dashed circle while it runs, a check when it finished, a cross when it failed or stopped. */
+@Composable
+private fun SubagentMark(row: BackgroundRow, running: Boolean, size: Int = 14) {
+  val faint = shadeColor(J3Palette.quiet)
+  Canvas(Modifier.size(size.dp)) {
+    when {
+      running -> dashedCircleGlyph(faint)
+      row.state == BackgroundState.FINISHED -> checkGlyph(faint)
+      else -> crossGlyph(faint)
+    }
+  }
+}
+
 /**
- * One task of the dialog: the head, the command, and the output or the words in its place. Null [tail]: not read
- * yet. A subagent has the dashed circle, its description in the text font, and [SUBAGENT_STEPS] with no output box.
+ * The list of the subagents of the window (board `SubagentView`, frame 3): each with its mark, its description and,
+ * at the right, how it stands and its newest step. A press opens one ([onOpen]).
+ */
+@Composable
+private fun SubagentList(agents: List<BackgroundBlock>, state: ChatState, work: List<j3.threads.TranscriptItem>, now: Long, onOpen: (String) -> Unit) {
+  val home = remember { System.getProperty("user.home").orEmpty() }
+  val behind = subagentsBehind(state.background, state.followed)
+  Column(Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), RoundedCornerShape(10.dp)).padding(horizontal = 6.dp, vertical = 6.dp)) {
+    for (block in agents) {
+      val row = state.background.lastOrNull { it.taskId == block.taskId } ?: continue
+      androidx.compose.runtime.key(block.taskId) { SubagentListRow(block, row, state, work, now, home, behind) { onOpen(block.taskId) } }
+    }
+  }
+}
+
+/** One row of [SubagentList]. */
+@Composable
+private fun SubagentListRow(block: BackgroundBlock, row: BackgroundRow, state: ChatState, work: List<j3.threads.TranscriptItem>, now: Long, home: String,
+                            behind: Map<String, BackgroundRow>, onOpen: () -> Unit) {
+  val newest = remember(work, row, now / DETAILS_TICK_MS) { subagentOf(work, row.toolKey, state.workDir, home, now, behind, counts = { null })?.let { newestStep(it.children) } }
+  val read = if (row.state == BackgroundState.RUNNING && !block.running) row.copy(state = BackgroundState.GONE) else row
+  j3.ui.QuietRow(
+    icon = null, name = block.command, tail = "", fact = subagentListState(read, now, newest),
+    lead = { SubagentMark(row, block.running) }, onClick = onOpen,
+  )
+}
+
+/**
+ * One subagent (board `SubagentView`, frames 1 and 2): its head, and a box with its steps as the work log draws them.
+ * While it runs the box follows the newest step until the user scrolls up ([followAfterScroll]). When it ended its
+ * answer stands over the steps, and the actions of an answer under the box.
+ */
+@Composable
+private fun SubagentPanel(
+  block: BackgroundBlock, row: BackgroundRow, state: ChatState, work: List<j3.threads.TranscriptItem>, now: Long, look: StepsLook?,
+  stop: StopLook, onStop: () -> Unit,
+) {
+  val dim = shadeColor(J3Palette.dim)
+  val link = shadeColor(J3Palette.link)
+  val home = remember { System.getProperty("user.home").orEmpty() }
+  val behind = subagentsBehind(state.background, state.followed)
+  val agent = remember(work, row, state.workDir, behind, now / DETAILS_TICK_MS) { subagentOf(work, row.toolKey, state.workDir, home, now, behind) }
+  val steps = remember(work, row.toolKey) { subagentWork(work, row.toolKey) }
+  val answer = if (block.running) null else remember(work, row.toolKey) { subagentAnswer(work, row.toolKey) }
+  val toggled = remember { mutableStateMapOf<String, Boolean>() }
+  Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    SubagentMark(row, block.running)
+    Column(Modifier.weight(1f)) {
+      Text(block.command, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      Text(subagentLine(row.model, agent?.steps ?: 0) { id -> state.models.firstOrNull { it.id == id }?.label }, color = dim, fontSize = 12.sp, maxLines = 1,
+           overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+    Text(block.state, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+    if (block.running) WordButton(stop.text, stopName(0, 1), onStop, enabled = stop.enabled, tip = stop.tip)
+  }
+  val scroll = rememberScrollState()
+  var following by remember { mutableStateOf(true) }
+  // A move by the user decides whether the box follows; a new step that moves the end does not.
+  LaunchedEffect(scroll) {
+    androidx.compose.runtime.snapshotFlow { Triple(scroll.value, scroll.maxValue, scroll.isScrollInProgress) }.collect { moved ->
+      following = followAfterScroll(following, moved.first >= moved.second, moved.third)
+    }
+  }
+  // While it runs the newest step is in view; when it ended its answer, at the top, is.
+  LaunchedEffect(scroll.maxValue, following, block.running) { if (following && block.running) scroll.scrollTo(scroll.maxValue) }
+  val small = RoundedCornerShape(8.dp)
+  Column(
+    Modifier.fillMaxWidth().clip(small).background(shadeColor(J3Palette.panel), small).border(1.dp, shadeColor(J3Palette.line), small)
+      .heightIn(max = STEPS_BOX_MAX.dp).verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 6.dp),
+  ) {
+    if (answer != null) {
+      var all by remember { mutableStateOf(false) }
+      val folded = remember(answer) { foldedResult(answer) }
+      Text("Its answer", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+      SelectionContainer { MarkdownMessage(if (all || !folded.more) drawnResult(answer, RESULT_DRAWN).first else folded.text, note = true) }
+      if (folded.more) LinkText(if (all) "Show less" else "Show all", link) { all = !all }
+      Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(shadeColor(J3Palette.line)))
+    }
+    val children = agent?.children.orEmpty()
+    if (children.isEmpty()) Text("No steps yet.", color = dim, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+    else if (look != null) StepRows(children, steps, toggled, state.workDir, look.onOpenDiff, look.onOpenFile, look.item)
+  }
+  Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    when {
+      answer != null -> {
+        DisableSelection { CopyButton({ answer }) }
+        SendLinks(answer, row.toolKey)
+      }
+      !block.running -> {}
+      following -> Text(FOLLOWS_NEWEST, color = dim, fontSize = 12.sp)
+      else -> {
+        Text("Scrolled up ·", color = dim, fontSize = 12.sp)
+        LinkText("Newest", link) { following = true }
+      }
+    }
+  }
+}
+
+/**
+ * One command of the dialog: the head, the command, and the output or the words in its place. Null [tail]: not
+ * read yet.
  */
 @Composable
 private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, onStop: () -> Unit) {
   val dim = JewelTheme.globalColors.text.info
   val small = RoundedCornerShape(8.dp)
-  val subagent = block.kind == j3.threads.BackgroundKind.SUBAGENT
   Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-    Canvas(Modifier.size(14.dp)) { if (subagent) dashedCircleGlyph(dim) else terminalGlyph(dim) }
+    Canvas(Modifier.size(14.dp)) { terminalGlyph(dim) }
     Text(blockHead(block.kind), fontSize = 14.sp, maxLines = 1, softWrap = false)
     Spacer(Modifier.weight(1f))
     Text(block.state, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
-    if (block.running) WordButton(stop.text, if (subagent) stopName(0, 1) else stopName(1, 0), onStop, enabled = stop.enabled, tip = stop.tip)
+    if (block.running) WordButton(stop.text, stopName(1, 0), onStop, enabled = stop.enabled, tip = stop.tip)
   }
   Box(Modifier.fillMaxWidth().background(shadeColor(J3Palette.inlineCode), small).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp)) {
-    SelectionContainer {
-      // A command is code. The description of a subagent is text.
-      if (subagent) Text(block.command, fontSize = 13.sp, maxLines = 1, softWrap = false)
-      else Text(block.command, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
-    }
-  }
-  if (subagent) {
-    Text(SUBAGENT_STEPS, color = dim, fontSize = 12.sp)
-    return
+    SelectionContainer { Text(block.command, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false) }
   }
   val scroll = rememberScrollState()
   val text = (tail as? TailRead.Text)?.text

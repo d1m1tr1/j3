@@ -275,6 +275,8 @@ sealed interface TranscriptItem {
     val command: String? = null,
     /** What the call is for, as the agent said it first, in one line. Null when it said none, and for a call saved before j3 kept it. */
     val description: String? = null,
+    /** For the call by which a subagent hands back its answer: that answer ([j3.agents.acp.handbackReport]). Null for any other call. */
+    val report: String? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")
@@ -406,6 +408,8 @@ sealed interface TranscriptItem {
     override val key: String, val taskId: String, val toolKey: String, val command: String, val outputPath: String, val startedAt: Long,
     val state: String = "running", val exit: Int? = null, val endedAt: Long? = null, val sessionId: String? = null,
     val kind: String = "command", val callId: String? = null,
+    /** The model of a subagent, when the agent named it at the start ([BackgroundStart.model]); null for a command and when it named none. */
+    val model: String? = null,
   ) : TranscriptItem
 
   /**

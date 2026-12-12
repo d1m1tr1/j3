@@ -262,6 +262,13 @@ internal fun DrawScope.terminalGlyph(ink: Color) {
   stroke24(ink, 13f, 15f, 17f, 15f, 1.7f)
 }
 
+/** A check: a subagent that finished, as the board `SubagentView` draws it in frame 2. */
+internal fun DrawScope.checkGlyph(ink: Color) {
+  val unit = size.width / 24f
+  val path = androidx.compose.ui.graphics.Path().apply { moveTo(5 * unit, 12.5f * unit); lineTo(10 * unit, 17.5f * unit); lineTo(19 * unit, 7 * unit) }
+  drawPath(path, ink, style = androidx.compose.ui.graphics.drawscope.Stroke(1.8f * unit, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+}
+
 /** A dashed circle: a subagent that runs in the background, as the board `Background` draws it in frame 2. */
 internal fun DrawScope.dashedCircleGlyph(ink: Color) {
   val unit = size.width / 24f

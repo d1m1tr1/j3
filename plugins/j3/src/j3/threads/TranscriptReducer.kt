@@ -95,7 +95,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
         TranscriptItem.ToolCall(
           toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
           startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = named(event.toolName, event.subject),
-          answered = false, command = event.command, description = event.description,
+          answered = false, command = event.command, description = event.description, report = event.report,
         )
       }
       else {
@@ -106,6 +106,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
           subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
           command = laterCommand(before.command, event.command), description = before.description ?: event.description,
+          report = event.report ?: before.report,
         )
       }
       call.also { toolCalls[event.id] = it }
@@ -145,6 +146,8 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
         // no longer known: it is the empty command, which a project's rules ask about and no allow rule covers.
         command = laterCommand(before.command, event.command),
         description = before.description ?: event.description,
+        // The newest answer that a subagent handed back with this call.
+        report = event.report ?: before.report,
       ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.PermissionAsked -> {

@@ -127,6 +127,31 @@ class AcpToolMetaTest {
   }
 
   @Test
+  fun `#28 - the model of a background subagent is read from the answer of the tool, when it is a plain short text`() {
+    // `subagent.jsonl` line 22 has `resolvedModel`.
+    assertEquals("claude-fable-5-2", subagentStart(response(""""isAsync":true,"agentId":"a1","resolvedModel":"claude-fable-5-2""""), null)?.model)
+    for (bad in listOf("7", "\"\"", "\"  \"", "\"${"m".repeat(101)}\"", "\"a\\u0007b\"", "null")) {
+      assertNull(subagentStart(response(""""isAsync":true,"agentId":"a1","resolvedModel":$bad"""), null)?.model, bad)
+    }
+    assertNull(subagentStart(launched, null)?.model)
+    // The receipt names no model.
+    assertNull(subagentStart(json("""{"claudeCode":{"toolName":"Agent"}}"""), TRIAL_RECEIPT)?.model)
+  }
+
+  @Test
+  fun `#28 - the answer of a subagent is the message of its hand-back, and nothing else`() {
+    // `subagent.jsonl` line 31.
+    assertEquals("ok", handbackReport("SubagentHandback", json("""{"message":"ok"}""")))
+    assertNull(handbackReport("Bash", json("""{"message":"ok"}""")))
+    assertNull(handbackReport(null, json("""{"message":"ok"}""")))
+    assertNull(handbackReport("SubagentHandback", json("""{"message":7}""")))
+    assertNull(handbackReport("SubagentHandback", json("""{"message":"  "}""")))
+    assertNull(handbackReport("SubagentHandback", json("{}")))
+    assertNull(handbackReport("SubagentHandback", null))
+    assertEquals(100_000, handbackReport("SubagentHandback", json("""{"message":"${"x".repeat(100_001)}"}"""))?.length)
+  }
+
+  @Test
   fun `an answer of the tool that names no subagent gives no start`() {
     for (fields in listOf(""""isAsync":true""", """"isAsync":true,"agentId":7""", """"isAsync":true,"agentId":"${"x".repeat(65)}"""", """"isAsync":true,"agentId":"a b"""",
                           """"isAsync":true,"agentId":""""", """"isAsync":"true","agentId":"a1"""", """"isAsync":false,"agentId":"a1"""", """"agentId":"a1"""")) {

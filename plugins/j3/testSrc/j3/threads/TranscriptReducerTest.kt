@@ -28,6 +28,16 @@ class TranscriptReducerTest {
   }
 
   @Test
+  fun `#28 - a call keeps the answer that a subagent hands back, and a later update without one keeps it`() {
+    val r = TranscriptReducer(1)
+    fun said(event: AgentEvent) = (r.apply(event) as TranscriptItem.ToolCall).report
+    assertEquals("ok", said(AgentEvent.ToolCallStarted("1", "SubagentHandback", "other", toolName = "SubagentHandback", parent = "a", report = "ok")))
+    assertEquals("ok", said(AgentEvent.ToolCallUpdated("1", ToolStatus.DONE, null, "{\"success\":true}", null)))
+    assertEquals("better", said(AgentEvent.ToolCallUpdated("1", null, null, null, null, report = "better")))
+    assertNull(said(AgentEvent.ToolCallStarted("2", "ls", "execute")))
+  }
+
+  @Test
   fun `a call keeps the first description that the agent gives it`() {
     val r = TranscriptReducer(1)
     fun said(event: AgentEvent) = (r.apply(event) as TranscriptItem.ToolCall).description

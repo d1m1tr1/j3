@@ -8,9 +8,10 @@ fun backgroundKind(word: String?): BackgroundKind = BackgroundKind.entries.first
 
 /**
  * Work that the agent started in the background: the agent's id of the task, the file that gets its output, and
- * the [kind] of the work. A subagent can have an empty [outputPath].
+ * the [kind] of the work. A subagent can have an empty [outputPath]. [model] is the model of a subagent, when the
+ * agent named it at the start; text of the agent, shown and never used.
  */
-data class BackgroundStart(val taskId: String, val outputPath: String, val kind: BackgroundKind = BackgroundKind.COMMAND)
+data class BackgroundStart(val taskId: String, val outputPath: String, val kind: BackgroundKind = BackgroundKind.COMMAND, val model: String? = null)
 
 /** The words with which the agent's tool for subagents says that a subagent now runs in the background. */
 const val LAUNCH_RECEIPT = "Async agent launched successfully"
@@ -150,6 +151,7 @@ fun backgroundItem(call: TranscriptItem.ToolCall, start: BackgroundStart, sessio
   TranscriptItem.Background(
     backgroundKey(call.key), start.taskId, call.key, shownCommand(call.command, call.title), start.outputPath,
     startedAt = call.endedAt ?: now, sessionId = sessionId, kind = start.kind.word, callId = callId.takeIf { start.kind == BackgroundKind.SUBAGENT },
+    model = start.model.takeIf { start.kind == BackgroundKind.SUBAGENT },
   )
 
 /**
