@@ -56,7 +56,8 @@ class TrashQuestionTest {
 
   @Test
   fun `facts that are not there yet say what is not known`() {
-    assertEquals("j3 could not count the files in it yet. You can put them back from the Trash.", trashQuestion(unknownFacts("docs", RowKind.FOLDER, busy = false)).body.removePrefix("The folder. "))
+    assertEquals("The folder. j3 could not count the files in it yet. j3 could not tell which of them are in Git. You can put them back from the Trash.", trashQuestion(unknownFacts("docs", RowKind.FOLDER, busy = false)).body)
+    assertEquals("The file. j3 could not tell whether it is in Git. You can put it back from the Trash.", trashQuestion(unknownFacts("a.go", RowKind.FILE, busy = false)).body)
   }
 
   private fun work(dir: Path): Path {
@@ -128,9 +129,9 @@ class TrashQuestionTest {
   @Test
   fun `a Trash that says nothing and does nothing is told`(@TempDir dir: Path) {
     val folder = work(dir)
-    assertEquals("docs could not be moved to the Trash. Nothing was done.", moveToTrash(target(folder, "docs", RowKind.FOLDER)) { })
+    assertEquals("docs could not be moved to the Trash. Nothing was done.", moveToTrash(target(folder, "docs", RowKind.FOLDER), trash = { }))
     assertTrue(Files.isDirectory(folder.resolve("docs")))
-    assertEquals("docs could not be moved to the Trash. Nothing was done.", moveToTrash(target(folder, "docs", RowKind.FOLDER)) { throw IOException("no Trash") })
+    assertEquals("docs could not be moved to the Trash. Nothing was done.", moveToTrash(target(folder, "docs", RowKind.FOLDER), trash = { throw IOException("no Trash") }))
   }
 
   @Test
@@ -150,5 +151,55 @@ class TrashQuestionTest {
     assertEquals("", repositoryFor("vendor/libx", listOf("", "vendor/lib"), topIsRepository = true))
     assertEquals("", repositoryFor("a.c", emptyList(), topIsRepository = true))
     assertNull(repositoryFor("a.c", emptyList(), topIsRepository = false))
+  }
+
+  @Test
+  fun `a bare repository is not moved to the Trash, nor the folder that holds one`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val bare = Files.createDirectories(folder.resolve("docs/mirror.git"))
+    Files.writeString(bare.resolve("HEAD"), "ref: refs/heads/main\n")
+    Files.createDirectories(bare.resolve("objects"))
+    Files.createDirectories(bare.resolve("refs"))
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    assertNotNull(moveToTrash(target(folder, "docs/mirror.git", RowKind.FOLDER), bin.trash))
+    assertNotNull(moveToTrash(target(folder, "docs", RowKind.FOLDER), bin.trash))
+    assertEquals(emptyList<Path>(), bin.given)
+  }
+
+  @Test
+  fun `a count that could not read all of the folder says so`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val locked = Files.createDirectories(folder.resolve("docs/locked"))
+    Files.writeString(locked.resolve("x"), "x")
+    Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("---------"))
+    try {
+      val facts = readTrashFacts(found(folder, "docs", RowKind.FOLDER), repository = null, busy = false)
+      assertTrue(facts.countFailed)
+      assertEquals("The folder. j3 could not count all the files in it. You can put them back from the Trash.", trashQuestion(facts).body)
+    }
+    finally {
+      Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+    }
+  }
+
+  @Test
+  fun `what the question said is compared with what is there after the answer`() {
+    val shown = TrashFacts("docs", RowKind.FOLDER, 2, listOf("plan.md"), 0, true, false)
+    assertTrue(sameFacts(shown, shown.copy(busy = true)))
+    assertFalse(sameFacts(shown, shown.copy(files = 3)))
+    assertFalse(sameFacts(shown, shown.copy(notInGit = listOf("new.md", "plan.md"))))
+    // What the question did not know is not compared.
+    assertTrue(sameFacts(unknownFacts("docs", RowKind.FOLDER, false), shown))
+  }
+
+  @Test
+  fun `a row that another file took the place of is not moved to the Trash`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    val seen = Files.readAttributes(folder.resolve("docs/plan.md"), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+    Files.move(folder.resolve("docs/plan.md"), folder.resolve("docs/old.md"))
+    Files.writeString(folder.resolve("docs/plan.md"), "another")
+    assertNotNull(moveToTrash(target(folder, "docs/plan.md", RowKind.FILE), bin.trash, seen))
+    assertEquals(emptyList<Path>(), bin.given)
   }
 }

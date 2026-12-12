@@ -252,6 +252,8 @@ internal fun holdsRepository(folder: Path, limit: Int = 200_000): Boolean? {
   Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
     private fun look(path: Path): FileVisitResult {
       if (path != folder && path.fileName.toString().equals(".git", ignoreCase = true)) found = true
+      // A bare repository has no .git: its HEAD, objects and refs lie in it.
+      if (Files.isRegularFile(path.resolve("HEAD"), NOFOLLOW) && Files.isDirectory(path.resolve("objects"), NOFOLLOW) && Files.isDirectory(path.resolve("refs"), NOFOLLOW)) found = true
       if (++count > limit) failed = true
       return if (found || failed) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
     }

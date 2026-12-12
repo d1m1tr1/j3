@@ -1456,19 +1456,27 @@ internal class FilesTab(
         val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.")
         var done = false
         try {
+          val repository = { repositoryFor(target.path, repos, java.nio.file.Files.exists(Path.of(at.folder, ".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS))?.let { Path.of(at.folder, it).toString() } }
+          // What the row is now, by its key: the yes is for this file, not for one that takes its place.
+          val seen = scope.async(Dispatchers.IO) { keyOf(target) }
           val read = scope.async(Dispatchers.IO) {
             when (val look = lookAgain(target)) {
               is Look.Refused -> look.reason
-              is Look.Found -> readTrashFacts(look.at, repositoryFor(target.path, repos, java.nio.file.Files.exists(Path.of(at.folder, ".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS))?.let { Path.of(at.folder, it).toString() }, busy)
+              is Look.Found -> readTrashFacts(look.at, repository(), busy)
             }
           }
           val facts = kotlinx.coroutines.withTimeoutOrNull(2_000) { read.await() } ?: unknownFacts(name, target.kind, busy)
           if (facts is String) return@launch say(facts)
           if (at !in roots) return@launch
           if (!askQuestion(trashQuestion(facts as TrashFacts))) return@launch
+          if (at !in roots) return@launch
+          val seenKey = seen.await()
           val refusal = withContext(Dispatchers.IO) {
             try {
-              moveToTrash(target, ::systemTrash)
+              // What goes must be what the question said: a file that came or went meanwhile asks again.
+              val now = (lookAgain(target) as? Look.Found)?.let { readTrashFacts(it.at, repository(), busy) }
+              if (now != null && !sameFacts(facts, now)) "$name changed while the question was open. Nothing was done: ask again."
+              else moveToTrash(target, ::systemTrash, seenKey)
             }
             finally {
               Path.of(real).parent?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }

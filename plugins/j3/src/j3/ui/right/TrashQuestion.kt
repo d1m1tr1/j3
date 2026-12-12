@@ -20,6 +20,8 @@ const val COUNT_LIMIT = 10_000
 data class TrashFacts(
   val name: String, val kind: RowKind, val files: Int?, val notInGit: List<String>?, val notInGitMore: Int, val repository: Boolean, val busy: Boolean,
   val known: Boolean = true,
+  /** Whether a part of the folder could not be read for the count. */
+  val countFailed: Boolean = false,
 )
 
 /** The words of a question: its title, its text and the word of the button that acts. */
@@ -42,11 +44,13 @@ fun trashQuestion(facts: TrashFacts): Question {
     facts.kind == RowKind.LINK -> parts += "The link, not what it leads to."
     !folder -> parts += "The file."
     !facts.known -> parts += listOf("The folder.", "j3 could not count the files in it yet.")
+    facts.countFailed -> parts += listOf("The folder.", "j3 could not count all the files in it.")
     facts.files == null -> parts += "The folder and more than ${"%,d".format(java.util.Locale.ROOT, COUNT_LIMIT)} files in it."
     facts.files == 0 -> parts += listOf("The folder.", "There is nothing in it.")
     facts.files == 1 -> parts += "The folder and the 1 file in it."
     else -> parts += "The folder and the ${facts.files} files in it."
   }
+  if (!facts.known && facts.kind != RowKind.LINK) parts += if (folder) "j3 could not tell which of them are in Git." else "j3 could not tell whether it is in Git."
   if (facts.known && facts.repository && facts.kind != RowKind.LINK) {
     val notInGit = facts.notInGit
     when {
@@ -71,25 +75,38 @@ fun trashQuestion(facts: TrashFacts): Question {
  * the row (null for none). Files that git ignores count as not in Git. Reads the disk and runs git: not for the UI thread.
  */
 internal fun readTrashFacts(at: OnDisk, repository: String?, busy: Boolean): TrashFacts {
+  var countFailed = false
   val files: Int? = if (at.kind != RowKind.FOLDER) 1 else {
     var count = 0
+    var files = 0
     var over = false
+    var failed = false
     try {
       Files.walkFileTree(at.file, object : SimpleFileVisitor<Path>() {
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-          if (++count > COUNT_LIMIT) over = true
+          if (++files > COUNT_LIMIT) over = true
           return if (over) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
         }
 
-        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+          // Folders count toward the limit too: a tree of empty folders ends the walk as well.
+          if (++count > COUNT_LIMIT * 4) over = true
+          return if (over) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+        }
+
+        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+          failed = true
+          return FileVisitResult.CONTINUE
+        }
       })
     }
     catch (_: IOException) {
       over = true
     }
-    if (over) null else count
+    countFailed = failed
+    if (over) null else files
   }
-  if (repository == null) return TrashFacts(at.name, at.kind, files, emptyList(), 0, repository = false, busy = busy)
+  if (repository == null) return TrashFacts(at.name, at.kind, files, emptyList(), 0, repository = false, busy = busy, countFailed = countFailed)
   val notInGit: List<String>? = try {
     val top = Path.of(repository).toRealPath()
     val relative = top.relativize(at.file).joinToString("/")
@@ -104,7 +121,7 @@ internal fun readTrashFacts(at: OnDisk, repository: String?, busy: Boolean): Tra
   catch (_: IOException) {
     null
   }
-  return TrashFacts(at.name, at.kind, files, notInGit?.take(3), (notInGit?.size ?: 0) - (notInGit?.take(3)?.size ?: 0), repository = true, busy = busy)
+  return TrashFacts(at.name, at.kind, files, notInGit?.take(3), (notInGit?.size ?: 0) - (notInGit?.take(3)?.size ?: 0), repository = true, busy = busy, countFailed = countFailed)
 }
 
 /**
@@ -112,10 +129,22 @@ internal fun readTrashFacts(at: OnDisk, repository: String?, busy: Boolean): Tra
  * is refused (call 13), and afterwards it is looked at with no link followed. Null when it is in the Trash; else
  * the line under the tree. Reads the disk: not for the UI thread.
  */
-internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit): String? {
+/**
+ * Whether what is there after the answer is what the question said: the count, and what is not in Git. What the
+ * question did not know is not compared. False asks again: the user said yes to what was said.
+ */
+fun sameFacts(shown: TrashFacts, now: TrashFacts): Boolean =
+  !shown.known || shown.files == now.files && shown.notInGit == now.notInGit && shown.notInGitMore == now.notInGitMore && shown.countFailed == now.countFailed
+
+internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit, fromKey: Any? = null): String? {
   val at = when (val look = lookAgain(target)) {
     is Look.Refused -> return look.reason
     is Look.Found -> look.at
+  }
+  // The file the question was about, by its key: one that took its place meanwhile is not moved.
+  if (fromKey != null) {
+    val now = try { Files.readAttributes(at.file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: IOException) { null }
+    if (now?.toString() != fromKey.toString()) return "${target.path} is another file now. Nothing was done."
   }
   if (at.kind == RowKind.FOLDER) {
     when (try { holdsRepository(at.file) } catch (_: IOException) { null }) {
@@ -125,6 +154,9 @@ internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit): String? {
     }
   }
   val failed = "${target.path} could not be moved to the Trash. Nothing was done."
+  // The look for a repository takes a while: the folders on the way are looked at once more, with no link followed, right before the Trash.
+  val again = lookAgain(target) as? Look.Found ?: return failed
+  if (again.at.parent != at.parent || again.at.parentKey?.toString() != at.parentKey?.toString()) return failed
   try {
     trash(at.file)
   }
