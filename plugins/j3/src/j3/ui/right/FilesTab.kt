@@ -1147,6 +1147,55 @@ internal class FilesTab(
     return true
   }
 
+  /**
+   * For a dev run: the question before [act] (the Trash or Roll Back) on the row at [path], with the facts read as
+   * the act reads them, shown without a wait so a frame can draw it. Nothing acts on its answer: close it. Null when
+   * there is no row or the facts could not be read.
+   */
+  internal suspend fun questionForDev(act: FileAct, path: String, folder: Boolean): com.intellij.openapi.ui.DialogWrapper? {
+    val at = root ?: return null
+    val node = hand.find(RowKey(at.place, path, folder)) ?: return null
+    val target = targetOf(node.userObject) ?: return null
+    val busy = works(at.folder)
+    val repos = listed?.get(at.place)?.repos?.map { it.first }.orEmpty()
+    val question = withContext(Dispatchers.IO) {
+      val look = lookAgain(target) as? Look.Found ?: return@withContext null
+      val repo = repositoryFor(target.path, repos, java.nio.file.Files.exists(look.at.root.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+      when (act) {
+        FileAct.TRASH -> trashQuestion(readTrashFacts(look.at, repo?.let { look.at.root.resolve(it).toString() }, busy))
+        FileAct.ROLL_BACK -> repo?.let { j3.git.readRollBack(look.at.root.resolve(it).toString(), if (it.isEmpty()) path else path.removePrefix("$it/")) }
+          ?.takeIf { it.inCommit && it.differs }?.let { rollBackQuestion(path.substringAfterLast('/'), busy) }
+        else -> null
+      }
+    } ?: return null
+    return questionDialog(question, modal = false).also { it.show() }
+  }
+
+  /**
+   * For a dev run: the row of the file at [path] is pale as a cut one, or no row is for null. The system's clipboard
+   * is not touched: it is the user's too.
+   */
+  internal fun cutForDev(path: String?) {
+    if (path == null) return endCut()
+    val at = root ?: return
+    val target = hand.find(RowKey(at.place, path, false))?.let { targetOf(it.userObject) } ?: return
+    standingCut = CutMark(++cuts, target)
+    tree.repaint()
+  }
+
+  /** For a dev run: opens the field of Rename on the row of the file at [path], and types [typed] into it. Says its text, what is picked and its refusal. */
+  internal fun renameForDev(path: String, typed: String?): String {
+    val at = root ?: return "no folder"
+    val target = hand.find(RowKey(at.place, path, false))?.let { targetOf(it.userObject) } ?: return "no row"
+    if (renaming?.target != target) startRename(target, at)
+    val field = renaming ?: return "no field"
+    typed?.let { field.field.text = it }
+    return "text=${field.field.text} picked=${field.field.selectedText} refusal=${field.refusal()} shown=${field.said.isVisible}"
+  }
+
+  /** For a dev run: closes the field of Rename with no rename. */
+  internal fun endRenameForDev() = closeRename()
+
   /** For a dev run: the tree takes the focus, or gives it to the tab in front. */
   internal fun focusForDev(inTree: Boolean) {
     if (inTree) tree.requestFocusInWindow()
@@ -1561,8 +1610,11 @@ internal class FilesTab(
    * Shows [question] as j3's other questions do ([j3.ui.chat.askRewind] is the model). Cancel has the focus first and
    * is the default: Backspace and then Enter lose nothing. True for the button that acts.
    */
-  private fun askQuestion(question: Question): Boolean {
-    val dialog = object : com.intellij.openapi.ui.DialogWrapper(project, true) {
+  private fun askQuestion(question: Question): Boolean = questionDialog(question, modal = true).showAndGet()
+
+  /** The dialog of [question]; a dev run shows it with no [modal] wait, to draw it. */
+  private fun questionDialog(question: Question, modal: Boolean): com.intellij.openapi.ui.DialogWrapper =
+    object : com.intellij.openapi.ui.DialogWrapper(project, true, if (modal) com.intellij.openapi.ui.DialogWrapper.IdeModalityType.IDE else com.intellij.openapi.ui.DialogWrapper.IdeModalityType.MODELESS) {
       init {
         title = question.title
         setOKButtonText(question.button)
@@ -1582,8 +1634,6 @@ internal class FilesTab(
         "${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(question.body)}</body></html>",
       )
     }
-    return dialog.showAndGet()
-  }
 
   /**
    * Saves each document of a file at or below [paths] with changes that are not on the disk. False when one of them

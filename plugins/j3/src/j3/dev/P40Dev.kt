@@ -39,7 +39,10 @@ internal fun boardChanges(folder: Path) {
  * `files-shots` (part 40, board `Files`): the tree of the board in the dev repository, drawn in J3 Light and J3 Dark
  * (`dev-frame-files-<scene>-<light|dark>.png`): `tree` with a picked row, a row under the pointer and tests, the
  * focus in the tree; `nofocus` the same with the focus in the tab; `new` the menu of a file with `New` open; `paths`
- * with `Copy Path` open; `folder` the menu of a folder; `narrow` the panel 240 wide; `large` the app at 120 %.
+ * with `Copy Path` open; `folder` the menu of a folder; `narrow` the panel 240 wide; `large` the app at 120 %;
+ * `trash` the question before the Trash of `docs` and `rollback` the question before Roll Back of `feed.go`, each
+ * closed with Cancel, so nothing is moved or put back; `rename` the field of Rename beside a file that was cut, and
+ * `taken` the same with a name that is taken.
  * [start] makes the thread on the dev repository after [boardFiles] and sends it one turn. Says the rows of the menus.
  */
 internal suspend fun filesShots(project: Project, start: suspend () -> String, filesTab: suspend () -> FilesTab?, frame: suspend (String) -> Unit): String {
@@ -82,6 +85,31 @@ internal suspend fun filesShots(project: Project, start: suspend () -> String, f
     frame("files-narrow-$theme")
     ui { window?.stretchWidth(width - tab.width) }
     delay(500)
+    // Frame 3 and the question of Roll Back: shown with no wait and closed with Cancel. Nothing acts on them.
+    for ((name, act, path) in listOf(Triple("trash", j3.ui.right.FileAct.TRASH, "docs"), Triple("rollback", j3.ui.right.FileAct.ROLL_BACK, "internal/pricing/feed.go"))) {
+      scene()
+      val asked = withContext(Dispatchers.EDT) { tab.questionForDev(act, path, folder = name == "trash") }
+      delay(900)
+      val drawn = ui { drawWithPopups(project, "files-$name-$theme") }
+      if (theme == "light") said += "$name=${asked?.title} $name-windows=$drawn"
+      ui { asked?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+      delay(400)
+    }
+    // Frame 4: the field of Rename with the part before the ending picked, then with a taken name, beside a file that was cut.
+    scene()
+    ui { tab.cutForDev("internal/pricing/book.go") }
+    val picked = ui { tab.renameForDev("internal/pricing/feed.go", typed = null) }
+    delay(700)
+    frame("files-rename-$theme")
+    val taken = ui { tab.renameForDev("internal/pricing/feed.go", typed = "feed_test.go") }
+    delay(700)
+    frame("files-taken-$theme")
+    if (theme == "light") said += "rename=[$picked] taken=[$taken]"
+    ui {
+      tab.endRenameForDev()
+      tab.cutForDev(null)
+    }
+    delay(400)
   }
   // Open, as its entry does: the row is looked at again, then the tab opens.
   ui { tab.actForDev(j3.ui.right.FileAct.OPEN, "internal/pricing/book.go") }
