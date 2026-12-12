@@ -426,10 +426,12 @@ class AcpAgentConnection(
   @Volatile
   private var canSteer = false
 
-  /** Set when the agent's models are a config option; the id to set it by. */
+  /** Set when the agent's models are a config option; the id to set it by. A later config update can change it. */
+  @Volatile
   private var modelConfigId: SessionConfigId? = null
 
-  /** Set when the agent offers reasoning effort as a config option. */
+  /** Set when the agent offers reasoning effort as a config option. A later config update can change it. */
+  @Volatile
   private var effortConfigId: SessionConfigId? = null
 
   /** Guards the writes of [turn], and [own], [ownWaiting], [settledCalls], [backgroundCalls] and [closed]. */
@@ -1393,20 +1395,17 @@ class AcpAgentConnection(
         if (model != null) choices(model) else before?.models, if (model != null) model.currentValue.value else before?.currentModelId,
         if (effort != null) choices(effort) else before?.efforts, if (effort != null) effort.currentValue.value else before?.currentEffortId,
       )
-      // A change of the current choice alone is not a new list: j3's own pick comes back that way.
-      if (before != null && before.models == now.models && before.efforts == now.efforts) {
-        lastListed = now
-        return@synchronized null
-      }
       lastListed = now
-      // A pick goes by the option only where the session takes options: the library refuses one that it did not announce at the start.
+      // Where a pick goes follows the update also when the lists are the same: the option may have a new id.
+      // It goes by the option only where the session takes options: the library refuses one that it did not announce at the start.
       val takesOptions = session?.configOptionsSupported == true
       if (model != null && takesOptions) {
         modelConfigId = model.id
         startedWithList = false
       }
       if (effort != null && takesOptions) effortConfigId = effort.id
-      now
+      // A change of the current choice alone is not a new list: j3's own pick comes back that way.
+      if (before != null && before.models == now.models && before.efforts == now.efforts) null else now
     }
   }
 

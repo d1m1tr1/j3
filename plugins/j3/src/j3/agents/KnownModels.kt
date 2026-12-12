@@ -63,8 +63,8 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   fun put(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String? = null) {
     val known = Known(plain(models), plain(efforts))
     synchronized(lock) {
-      // A file that cannot be read is no entries: it is replaced whole.
-      val kept = read() ?: Kept()
+      // A file that is no list of this kind is no entries: it is replaced whole. One that cannot be read now is left as it is.
+      val kept = readForWrite() ?: return
       if (command != null) {
         ofCommands[agentId] = command.toList() to known
         // Kept for the next run too, under the fingerprint of the command: a list of another command takes its place.
@@ -90,7 +90,7 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   /** Notes a check of the models of the built-in agent [agentId] at [at], with its [version], and whether it [listedNone]. */
   fun checked(agentId: String, at: Long, version: String?, listedNone: Boolean) {
     synchronized(lock) {
-      val kept = read() ?: Kept()
+      val kept = readForWrite() ?: return
       val entry = (kept.agents[agentId] ?: Entry()).copy(checkedAt = at, checkedVersion = version?.take(MAX_CHARS), checkedNone = listedNone)
       write(kept.copy(agents = kept.agents + (agentId to entry)))
     }
@@ -136,6 +136,23 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   }
   catch (_: Exception) {
     null
+  }
+
+  /**
+   * The file as it is, before a write: no entries when there is none, or when it is no list of this kind (too large,
+   * or not its form). Null when it is there but cannot be read now: then nothing is written over it.
+   */
+  private fun readForWrite(): Kept? {
+    if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return Kept()
+    val bytes = try {
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return Kept()
+      Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(MAX_BYTES + 1) }
+    }
+    catch (_: java.io.IOException) {
+      return null
+    }
+    if (bytes.size > MAX_BYTES) return Kept()
+    return try { json.decodeFromString(Kept.serializer(), bytes.decodeToString()) } catch (_: Exception) { Kept() }
   }
 
   /** Written beside the file and moved into its place: the whole file is replaced, and what stood at its place is not written through. */

@@ -3206,13 +3206,16 @@ class ThreadSession(
    * list, and it is kept for threads of this agent that have not started. Off the UI thread: it writes a small file.
    */
   private suspend fun modelsListed(from: AgentConnection, listed: j3.agents.ModelsListed) {
-    if (connection !== from) return
-    listed.models?.let { _models.value = it }
-    listed.efforts?.let { _efforts.value = it }
-    val models = _models.value
-    val efforts = _efforts.value
+    // In one step with a drop of the connection: the lists of one that was dropped are not shown, and its agent is the one kept with them.
+    val taken = synchronized(gate) {
+      if (connection !== from) return
+      listed.models?.let { _models.value = it }
+      listed.efforts?.let { _efforts.value = it }
+      Triple(agent.id, agent.custom?.command, _models.value to _efforts.value)
+    }
+    val (agentId, command, lists) = taken
     knownModels?.let { known ->
-      withContext(Dispatchers.IO) { try { known.put(agent.id, agent.custom?.command, models, efforts, listed.currentModelId) } catch (_: Exception) {} }
+      withContext(Dispatchers.IO) { try { known.put(agentId, command, lists.first, lists.second, listed.currentModelId) } catch (_: Exception) {} }
     }
   }
 

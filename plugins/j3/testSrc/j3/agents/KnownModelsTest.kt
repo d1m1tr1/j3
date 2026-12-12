@@ -169,4 +169,20 @@ class KnownModelsTest {
     assertEquals(ModelCheckMark(2_000L, null, listedNone = true), KnownModels(file).lastCheck("antigravity"))
     assertNull(KnownModels(file).of("antigravity", null))
   }
+
+  @Test
+  fun `a file that is there but cannot be read now is not written over by a list or by the mark of a check`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    KnownModels(file).put("claude", null, models, efforts)
+    val before = Files.readString(file)
+    Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("---------"))
+    try {
+      KnownModels(file).put("codex", null, models, efforts)
+      KnownModels(file).checked("codex", 1L, null, listedNone = false)
+    }
+    finally {
+      Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+    }
+    assertEquals(before, Files.readString(file))
+  }
 }
