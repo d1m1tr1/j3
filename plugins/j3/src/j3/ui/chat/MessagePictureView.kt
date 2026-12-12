@@ -2,6 +2,7 @@ package j3.ui.chat
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -72,16 +73,30 @@ private val MESSAGE_PICTURE_READS = Dispatchers.IO.limitedParallelism(2)
 
 /**
  * The picture of the file [path] as the disk has it now, for the row that has [key]: the kept one while the file is
- * the file it was read from, else a new read. A file that is gone or changed loses its kept picture. Off the UI thread.
+ * the file it was read from, else a new read. A file that is gone or changed loses its kept picture. A file outside
+ * j3's folder [home] is never read here ([readsByItself]). Off the UI thread.
  */
-internal fun currentMessagePicture(key: String, path: String, count: Int, scale: Float): ShownPicture? {
+internal fun currentMessagePicture(key: String, path: String, count: Int, scale: Float, home: java.nio.file.Path? = j3Home()): ShownPicture? {
+  // A file outside j3's folder is not asked about: what Read once read in this run is shown, else nothing.
+  if (!readsByItself(path, home)) return MessagePictureStore.get(key)
   val now = messagePictureStamp(path)
   val kept = MessagePictureStore.get(key)
   if (kept != null && keptPictureGood(kept.stamp, now)) return kept
   MessagePictureStore.remove(key)
   if (now == null) return null
   // The stamp that is kept is of the bytes that were read: a file that changed during the read is read again.
-  val (read, stamp) = steadyRead({ messagePictureStamp(path) }) { loadMessagePicture(path, count, scale) } ?: return null
+  // Read strictly below j3's folder: no link is followed out of it.
+  val (read, stamp) = steadyRead({ messagePictureStamp(path) }) { loadMessagePicture(path, count, scale, listOfNotNull(home)) } ?: return null
+  return ShownPicture(read.image.toComposeImageBitmap(), read.shown, stamp).also { MessagePictureStore.put(key, it) }
+}
+
+/**
+ * The picture of the file [path] outside j3's folder, read once because the user pressed Read once: as the picture
+ * tab reads it, below [roots] or through no link at all. It is kept for the row that has [key] for this run of j3.
+ * Null for a file that is gone, too large, behind a link or no picture. Off the UI thread.
+ */
+internal fun readMessagePictureOnce(key: String, path: String, count: Int, scale: Float, roots: List<java.nio.file.Path> = j3.ui.files.trustedRoots()): ShownPicture? {
+  val (read, stamp) = steadyRead({ messagePictureStamp(path) }) { loadMessagePicture(path, count, scale, roots) } ?: return null
   return ShownPicture(read.image.toComposeImageBitmap(), read.shown, stamp).also { MessagePictureStore.put(key, it) }
 }
 
@@ -151,10 +166,51 @@ private fun SentPicture(attachment: Attachment, count: Int) {
     }
     picture
   }
-  if (shown == null) {
-    AttachmentName(attachment.name)
+  // A file outside j3's folder is not read by itself: its name, and Read once.
+  val outside = remember(attachment.path) { !readsByItself(attachment.path) }
+  var once by remember(key) { mutableStateOf<ShownPicture?>(null) }
+  var failed by remember(key) { mutableStateOf(false) }
+  val reads = androidx.compose.runtime.rememberCoroutineScope()
+  val picture = once ?: shown
+  if (picture == null) {
+    if (!outside) AttachmentName(attachment.name)
+    else OutsidePicture(attachment, failed) {
+      reads.launch {
+        val read = withContext(MESSAGE_PICTURE_READS) { readMessagePictureOnce(key, attachment.path, count, scale) }
+        if (read == null) failed = true else once = read
+      }
+    }
     return
   }
+  SentPictureImage(attachment, picture)
+}
+
+/**
+ * A picture under a sent message whose file lies outside j3's folder, before it is read: its name, dim, and Read
+ * once, which reads it one time. After a read that [failed]: its name and that it cannot be read.
+ */
+@Composable
+private fun OutsidePicture(attachment: Attachment, failed: Boolean, onRead: () -> Unit) {
+  val colors = JewelTheme.globalColors
+  val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
+  androidx.compose.foundation.layout.Row(
+    Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    androidx.compose.foundation.Canvas(Modifier.size(14.dp)) { pictureGlyph(colors.text.info) }
+    Text(attachment.name, color = colors.text.info, maxLines = 1)
+    Text("·", color = colors.text.info)
+    if (failed) Text("cannot be read", color = colors.text.info, maxLines = 1)
+    else Tooltip(tooltip = { Text(outsideTip(attachment.path, System.getProperty("user.home").orEmpty())) }) {
+      Text("Read once", color = link, maxLines = 1, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+           modifier = Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button, onClick = onRead))
+    }
+  }
+}
+
+/** The picture [shown] of a sent message: a press, Enter or Space opens it in the picture tab. */
+@Composable
+private fun SentPictureImage(attachment: Attachment, shown: ShownPicture) {
   val open = LocalOpenPicture.current
   var focused by remember { mutableStateOf(false) }
   val shape = RoundedCornerShape(10.dp)

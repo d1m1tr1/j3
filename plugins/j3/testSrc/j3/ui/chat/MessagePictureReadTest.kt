@@ -13,6 +13,15 @@ import java.nio.file.Path
 import javax.imageio.ImageIO
 
 class MessagePictureReadTest {
+  companion object {
+    /** The drawing library starts a thread of its own with its first picture, and keeps it: started before any test, it is no leak of one. */
+    @JvmStatic
+    @org.junit.jupiter.api.BeforeAll
+    fun drawingLibraryStarted() {
+      decodePicture(ByteArrayOutputStream().also { ImageIO.write(BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB), "png", it) }.toByteArray())
+    }
+  }
+
   @TempDir
   lateinit var dir: Path
 
@@ -95,6 +104,34 @@ class MessagePictureReadTest {
     Files.createSymbolicLink(linked, folder)
     assertNull(loadMessagePicture(linked.resolve("shot.png").toString(), 1, 1f, roots))
     assertNotNull(loadMessagePicture(file.toString(), 2, 2f, roots))
+  }
+
+  @Test
+  fun `a picture outside j3's folder is not read by itself, Read once reads it, and the read is kept`() {
+    val home = Files.createDirectories(dir.resolve("home"))
+    val outside = Files.createDirectories(dir.resolve("Desktop")).resolve("shot.png").also { Files.write(it, picture(480, 200)) }
+    val key = messagePictureKey(outside.toString() + "#outside", 1, 1f)
+    assertNull(currentMessagePicture(key, outside.toString(), 1, 1f, home))
+    val once = readMessagePictureOnce(key, outside.toString(), 1, 1f, listOf(dir))
+    assertEquals(PictureBox(240, 100), once?.shown)
+    // The kept picture is shown again with no question to the disk: the file that is gone does not take it away.
+    Files.delete(outside)
+    assertEquals(once, currentMessagePicture(key, outside.toString(), 1, 1f, home))
+    // A file that is gone or no picture: Read once gives nothing.
+    assertNull(readMessagePictureOnce(messagePictureKey(outside.toString() + "#gone", 1, 1f), outside.toString(), 1, 1f, listOf(dir)))
+  }
+
+  @Test
+  fun `a picture in j3's folder is read by itself, and not through a link`() {
+    val home = Files.createDirectories(dir.resolve("home"))
+    val folder = Files.createDirectories(home.resolve("threads/t1/attachments/copied-1-1"))
+    val copy = folder.resolve("shot.png").also { Files.write(it, picture(480, 200)) }
+    assertEquals(PictureBox(240, 100), currentMessagePicture(messagePictureKey(copy.toString() + "#inside", 1, 1f), copy.toString(), 1, 1f, home)?.shown)
+    val elsewhere = Files.createDirectories(dir.resolve("Desktop"))
+    Files.write(elsewhere.resolve("other.png"), picture(480, 200))
+    val linked = home.resolve("threads/t1/attachments/linked")
+    Files.createSymbolicLink(linked, elsewhere)
+    assertNull(currentMessagePicture(messagePictureKey("linked#inside", 1, 1f), linked.resolve("other.png").toString(), 1, 1f, home))
   }
 
   @Test

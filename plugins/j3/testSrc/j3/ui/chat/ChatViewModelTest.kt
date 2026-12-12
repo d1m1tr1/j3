@@ -950,6 +950,27 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the chips of a draft from outside j3's folder are not read by themselves, and Read once reads them`() = withTempHome { _ ->
+    val outside = java.nio.file.Files.createTempDirectory("j3-outside")
+    try {
+      agentTest { background ->
+        val f = fixture(background)
+        val shot = outside.resolve("shot.png").also { javax.imageio.ImageIO.write(java.awt.image.BufferedImage(40, 30, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", it.toFile()) }
+        val old = j3.agents.Attachment(shot.toString(), "shot.png", j3.agents.AttachmentKind.IMAGE, "image/png")
+        assertEquals(emptyMap<String, AttachmentFacts>(), f.model.facts(listOf(old)))
+        assertNull(f.model.thumbnail(old, 48, 34))
+        assertEquals(AttachmentFacts(java.nio.file.Files.size(shot), 40, 30, null, null), f.model.readOnce(old))
+        assertTrue(f.model.thumbnail(old, 48, 34, once = true) != null)
+        java.nio.file.Files.delete(shot)
+        assertNull(f.model.readOnce(old))
+      }
+    }
+    finally {
+      outside.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `a pasted image and a long pasted text are kept as files in the thread's own folder`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background)

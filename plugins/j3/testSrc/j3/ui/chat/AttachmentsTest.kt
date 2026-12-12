@@ -93,6 +93,36 @@ class AttachmentsTest {
     assertEquals(ChipText("trace.log", "not copied"), attachmentChip(plain("/x/trace.log"), null, pasted = false, copied = false))
   }
 
+  @Test
+  fun `only a path below j3's folder is read by itself`() {
+    val home = Path.of("/h/.j3")
+    assertEquals(true, readsByItself("/h/.j3/threads/t1/attachments/copied-1-1/shot.png", home))
+    assertEquals(false, readsByItself("/h/Desktop/shot.png", home))
+    assertEquals(false, readsByItself("/h/.j3/../Desktop/shot.png", home))
+    assertEquals(false, readsByItself("/h/.j3-dev/shot.png", home))
+    assertEquals(false, readsByItself("/h/.j3", home))
+    assertEquals(false, readsByItself("threads/t1/shot.png", home))
+    assertEquals(false, readsByItself("", home))
+    assertEquals(false, readsByItself("\u0000", home))
+    assertEquals(false, readsByItself("/h/.j3/shot.png", null))
+  }
+
+  @Test
+  fun `the chip of a file outside j3's folder says that it is not read, and after Read once what was found`() {
+    val chip = ChipText("shot.png", "PNG")
+    assertEquals("Outside j3 · not read", outsideDetail(chip, read = false, facts = null))
+    assertEquals("Cannot be read", outsideDetail(chip, read = true, facts = null))
+    assertEquals("PNG", outsideDetail(chip, read = true, facts = AttachmentFacts(3, null, null, null, null)))
+  }
+
+  @Test
+  fun `the tip of a picture outside j3 names its folder, the home as a tilde`() {
+    assertEquals("In ~/Desktop, outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("/Users/me/Desktop/shot.png", "/Users/me"))
+    assertEquals("In /Volumes/Work/shots, outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("/Volumes/Work/shots/a.png", "/Users/me"))
+    assertEquals("In /Users/meg, outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("/Users/meg/a.png", "/Users/me"))
+    assertEquals("Outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("\u0000", "/Users/me"))
+  }
+
   private val folder = java.nio.file.Path.of("/h/drafts/t1/attachments")
   private fun image(path: String, mime: String? = "image/png") = Attachment(path, path.substringAfterLast('/'), AttachmentKind.IMAGE, mime)
   private fun plain(path: String) = Attachment(path, path.substringAfterLast('/'), AttachmentKind.FILE)

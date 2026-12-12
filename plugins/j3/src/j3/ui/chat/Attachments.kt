@@ -108,6 +108,42 @@ fun copyAttached(source: Path, folder: Path, cap: Long): Path? {
   }
 }
 
+/** j3's own folder, as the attachments know it; null when it cannot be named (a test with no home of its own). */
+fun j3Home(): Path? = try { j3.J3Paths.home().toAbsolutePath().normalize() } catch (_: Exception) { null }
+
+/**
+ * Whether j3 reads the file at [path] by itself, to show it: only when the path, made normal, lies below j3's own
+ * folder [home]. A file of an old thread that lies anywhere else, on the Desktop say, is read only when the user
+ * presses Read once: else macOS can ask the user to let j3 in with nothing done. Asks nothing of the disk.
+ */
+fun readsByItself(path: String, home: Path? = j3Home()): Boolean {
+  if (home == null || path.isEmpty()) return false
+  val file = try { Path.of(path) } catch (_: Exception) { return false }
+  if (!file.isAbsolute) return false
+  val normal = file.normalize()
+  val root = home.toAbsolutePath().normalize()
+  return normal != root && normal.startsWith(root)
+}
+
+/** The second line of a chip whose file lies outside j3's folder: what was found, once it was [read]; else that it is not read. */
+fun outsideDetail(chip: ChipText, read: Boolean, facts: AttachmentFacts?): String = when {
+  facts != null -> chip.detail
+  read -> "Cannot be read"
+  else -> "Outside j3 · not read"
+}
+
+/** The tooltip of a picture outside j3's folder: the folder it lies in, the home of the user [userHome] as `~`. */
+fun outsideTip(path: String, userHome: String): String {
+  val tail = "outside j3. j3 reads it only when you press, and keeps no copy."
+  val folder = try { Path.of(path).parent?.toString() } catch (_: Exception) { null } ?: return tail.replaceFirstChar { it.uppercase() }
+  val shown = when {
+    userHome.isNotEmpty() && folder == userHome -> "~"
+    userHome.isNotEmpty() && folder.startsWith("$userHome/") -> "~" + folder.removePrefix(userHome)
+    else -> folder
+  }
+  return "In $shown, $tail"
+}
+
 private val PASTED_NAME = Regex("pasted-\\d+-\\d+\\.(png|txt)")
 
 /**

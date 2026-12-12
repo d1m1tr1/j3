@@ -720,7 +720,9 @@ fun Composer(
                         // The lines as they are selected at the press, read off the UI thread: nothing is taken, and the selection stays live.
                         sendText = live.key.let { pressed -> { model.liveSelectionText(pressed) } }) { model.dismissSelection() }
         }
-        for (attachment in attachments) AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
+        for (attachment in attachments) {
+          AttachmentChip(attachment, facts[attachment.path], model, onRead = { read -> if (read != null) facts = facts + (attachment.path to read) }) { attachments = attachments - attachment }
+        }
       }
     }
     (refusal ?: state.notStarted)?.let { Text(it, color = colors.text.warning) }
@@ -1198,22 +1200,28 @@ private fun SelectionChip(
  * read all of it, any other file with its name and size. Each can be taken out again.
  */
 @Composable
-private fun AttachmentChip(attachment: Attachment, facts: AttachmentFacts?, model: ChatViewModel, onRemove: () -> Unit) {
+private fun AttachmentChip(attachment: Attachment, facts: AttachmentFacts?, model: ChatViewModel, onRead: (AttachmentFacts?) -> Unit, onRemove: () -> Unit) {
   val pasted = isPasted(attachment, model.attachmentsFolder)
-  val chip = attachmentChip(attachment, facts, pasted)
+  // A file of an old draft that lies outside j3's folder is not read by itself: the chip offers Read once.
+  val outside = remember(attachment.path) { !readsByItself(attachment.path) }
+  var read by remember(attachment.path) { mutableStateOf(false) }
+  val chip = attachmentChip(attachment, facts, pasted, copied = !outside).let { if (outside) it.copy(detail = outsideDetail(it, read, facts)) else it }
   val picture = attachment.kind == j3.agents.AttachmentKind.IMAGE
   val text = pasted && !picture
   val dim = JewelTheme.globalColors.text.info
   val shape = RoundedCornerShape(8.dp)
   var viewing by remember(attachment.path) { mutableStateOf(false) }
+  val reads = androidx.compose.runtime.rememberCoroutineScope()
+  // Known from the attach in this run, or read once: the file may be read for its small picture too.
+  val readable = !outside || read || facts != null
   Row(
     Modifier.widthIn(max = 360.dp).background(j3.ui.themeColor(j3.ui.ThemeKeys.PANEL, j3.ui.J3Palette.panel), shape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), shape)
       .padding(start = if (picture) 4.dp else 8.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     if (picture) {
-      val small by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, attachment.path) {
-        value = model.thumbnail(attachment, THUMB_WIDTH * 2, THUMB_HEIGHT * 2)?.toComposeImageBitmap()
+      val small by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, attachment.path, readable) {
+        value = if (readable) model.thumbnail(attachment, THUMB_WIDTH * 2, THUMB_HEIGHT * 2, once = outside)?.toComposeImageBitmap() else null
       }
       Box(Modifier.size(THUMB_WIDTH.dp, THUMB_HEIGHT.dp).clip(RoundedCornerShape(5.dp)).background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover)), contentAlignment = Alignment.Center) {
         // The picture of "a picture" until the file is read, and for one that cannot be read.
@@ -1230,6 +1238,15 @@ private fun AttachmentChip(attachment: Attachment, facts: AttachmentFacts?, mode
       }
     }
     if (text) IconBox("View pasted text", onClick = { viewing = true }, size = 22.dp) { ink -> eyeGlyph(ink) }
+    if (!readable) {
+      PillButton("Read once", primary = false, tip = outsideTip(attachment.path, System.getProperty("user.home").orEmpty()), horizontal = 8.dp, vertical = 2.dp, fontSize = 12.sp) {
+        reads.launch {
+          val found = model.readOnce(attachment)
+          read = true
+          onRead(found)
+        }
+      }
+    }
     IconBox(if (picture) "Remove image" else if (text) "Remove pasted text" else "Remove file", onClick = onRemove, size = 22.dp) { ink -> crossGlyph(ink) }
     if (viewing) PastedTextPopup(attachment, model) { viewing = false }
   }
