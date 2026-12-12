@@ -1195,6 +1195,54 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `before the first thread of an agent the picker looks for its models, and fills in when the check ends`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val checks = j3.agents.ModelChecks(background, kept, version = { null }, folder = { home.resolve("model-check") }, check = { _, _ ->
+        gate.await()
+        j3.agents.Known(listOf(j3.agents.ModelChoice("gpt-6.2-sol", "GPT-6.2 Sol")), listOf(j3.agents.ModelChoice("high", "High")), current = "gpt-6.2-sol")
+      })
+      val codex = AgentDefinition("codex", "Codex") { error("never started") }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "codex", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, codex, background), "Codex", emptyList(), background, agents = listOf(codex), known = kept, checks = checks)
+      val looking = model.await { it.modelsNote == ModelsNote.LOOKING }
+      assertEquals(emptyList<j3.agents.ModelChoice>() to emptyList<j3.agents.ModelChoice>(), looking.models to looking.efforts)
+      gate.complete(Unit)
+      val filled = model.await { it.models.isNotEmpty() }
+      assertEquals(listOf("GPT-6.2 Sol") to listOf("High"), filled.models.map { it.label } to filled.efforts.map { it.label })
+      assertEquals(null, filled.modelsNote)
+    }
+  }
+
+  @Test
+  fun `an agent that j3 does not check says why its list comes later, and a pick that left the list is named over the box`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      val checks = j3.agents.ModelChecks(background, kept, version = { null }, folder = { home.resolve("model-check") }, check = { _, _ -> error("never checked") })
+      val agy = AgentDefinition("antigravity", "Antigravity") { error("never started") }
+      val codex = AgentDefinition("codex", "Codex") { error("never started") }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "antigravity", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, agy, background), "Antigravity", emptyList(), background, agents = listOf(agy, codex), known = kept, checks = checks)
+      assertEquals(ModelsNote.NOT_CHECKED, model.await { it.modelsNote == ModelsNote.NOT_CHECKED }.modelsNote)
+      assertTrue(model.state.value.modelsLeaveHistory)
+      // Codex: a pick from its list before, and a newer list without it.
+      kept.put("codex", null, listOf(j3.agents.ModelChoice("gpt-6.2-astra", "GPT-6.2 Astra"), j3.agents.ModelChoice("gpt-6.2-sol", "GPT-6.2 Sol")), emptyList(), current = "gpt-6.2-sol")
+      kept.checked("codex", System.currentTimeMillis(), null, listedNone = false)
+      model.setAgent("codex")
+      model.await { it.agentName == "Codex" && it.models.isNotEmpty() }
+      model.selectModel("gpt-6.2-astra")
+      model.await { it.modelId == "gpt-6.2-astra" }
+      kept.put("codex", null, listOf(j3.agents.ModelChoice("gpt-6.2-sol", "GPT-6.2 Sol")), emptyList(), current = "gpt-6.2-sol")
+      model.pickerOpened()
+      val gone = model.await { it.gonePick != null }
+      assertEquals(GonePick("gpt-6.2-astra", "GPT-6.2 Astra", "GPT-6.2 Sol"), gone.gonePick)
+    }
+  }
+
+  @Test
   fun `a kept list is of the command it was listed with - an agent set up anew under the same id has none`() = withTempHome { home ->
     agentTest { background ->
       val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))

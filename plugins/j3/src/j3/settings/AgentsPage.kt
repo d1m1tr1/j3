@@ -468,6 +468,8 @@ internal class J3AgentsConfigurable(
             // Checked with what the field holds now; held only when the dialog is accepted.
             statesService.held = withProgramOf(model.edited.programs, row.id, typed)
             states.refresh(row.id, anew = true, handshake = true)
+            // Its models too, at once (part 46): only of an agent whose check leaves no history.
+            j3.sessions.ThreadSessions.getInstance().modelChecks.request(row.id, again = true)
           },
           // With the program that is stored: the terminal is the user's own, and a held edit is not theirs yet.
           signIn = signIn?.let { id -> { SignInTerminal.open(project, component, id, row.name) } },

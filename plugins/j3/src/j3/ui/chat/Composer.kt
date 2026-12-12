@@ -655,6 +655,8 @@ fun Composer(
   val boxShape = RoundedCornerShape(boxLook.radius.dp)
   // The outline is the accent while the caret is in the prompt, as the boards draw the box.
   var boxFocused by remember { mutableStateOf(false) }
+  // A pick that the newest list lacks, said before anything is sent (part 46).
+  state.gonePick?.let { GoneLine(goneLine(it, state.agentName)) }
   // The skills `$` offers, over the box as their board draws them.
   if (skillMenu) SkillsMenu(skills.map { skillRow(it, state.usedSkills) }, selected, trigger?.query.orEmpty()) { pick(it) }
   // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.

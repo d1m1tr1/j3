@@ -1,0 +1,79 @@
+package j3.dev
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.intellij.openapi.application.EDT
+import j3.J3Paths
+import j3.agents.AgentState
+import j3.agents.ModelChoice
+import j3.permissions.PermissionMode
+import j3.settings.AgentCheck
+import j3.ui.chat.ChatState
+import j3.ui.chat.GonePick
+import j3.ui.chat.ModelsNote
+import j3.ui.chat.NewThreadChoices
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import javax.imageio.ImageIO
+
+/**
+ * `model-shots` (part 46): the picker of a new thread in the states of board `ModelAtStart`, drawn off screen from
+ * made-up states in J3 Light and J3 Dark (`dev-frame-model-start-<light|dark>.png`): 1 looking and filled, 2 no
+ * models, 3 a pick no longer offered with the line over the box, 4 Claude Code then Codex. No thread, no agent.
+ */
+internal suspend fun modelShotsDev(): String {
+  val agents = listOf("claude" to "Claude Code", "codex" to "Codex", "antigravity" to "Antigravity")
+  // Each agent as one that runs and is signed in: the picker lists them as the board does.
+  val checks = agents.associate { it.first to (AgentCheck.Known(AgentState(true, "1", true, "")) as AgentCheck) }
+  val codex = listOf("gpt-6.2-sol" to "GPT-6.2 Sol", "gpt-6.2-astra" to "GPT-6.2 Astra", "gpt-6.1-terra" to "GPT-6.1 Terra", "gpt-6.1-sol" to "GPT-6.1 Sol", "gpt-6-astra" to "GPT-6 Astra")
+    .map { ModelChoice(it.first, it.second) }
+  val claude = listOf("default" to "Default (recommended)", "opus" to "Opus 5.5", "fable" to "Fable 5.2", "sonnet" to "Sonnet 5.5").map { ModelChoice(it.first, it.second) }
+  val levels = listOf("low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "Xhigh").map { ModelChoice(it.first, it.second) }
+  fun state(agentId: String, models: List<ModelChoice>, modelId: String?, efforts: List<ModelChoice>, note: ModelsNote? = null, gone: GonePick? = null): ChatState {
+    val name = agents.first { it.first == agentId }.second
+    return ChatState(
+      "New thread", emptyList(), emptyList(), running = false, canSend = true, models = models, modelId = modelId, agentName = name,
+      permissionMode = PermissionMode.SUPERVISED, permissionModes = listOf(PermissionMode.SUPERVISED), efforts = efforts, effortId = efforts.getOrNull(2)?.id,
+      newThread = NewThreadChoices(emptyList(), null, false, false, emptyList(), null, agents, agentId, locked = false),
+      modelsNote = note, gonePick = gone,
+    )
+  }
+  val gone = GonePick("gpt-6.2-astra", "GPT-6.2 Astra", "GPT-6.2 Sol")
+  val scenes = listOf(
+    "1 looking" to state("codex", emptyList(), null, emptyList(), ModelsNote.LOOKING),
+    "1 filled" to state("codex", codex, "gpt-6.2-sol", levels),
+    "2 none" to state("antigravity", emptyList(), null, emptyList(), ModelsNote.NONE),
+    "3 gone" to state("codex", codex.filter { it.id != gone.id }, gone.id, levels, gone = gone),
+    "4 before" to state("claude", claude, "opus", levels),
+    "4 after" to state("codex", codex, "gpt-6.2-sol", levels),
+  )
+  val sizes = ArrayList<String>()
+  inBothThemes { theme ->
+    val pictures = withContext(Dispatchers.EDT) {
+      scenes.map { (name, scene) ->
+        StatesSheet.compose(330, 700) {
+          Box(Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.window)).padding(12.dp)) {
+            j3.ui.chat.PickerSections(scene, checks, onAgent = {}, onModel = {}, onEffort = {}, onSetUp = {})
+          }
+        }
+      }
+    }
+    val line = withContext(Dispatchers.EDT) {
+      StatesSheet.compose(600, 120) {
+        Column(Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.window)).padding(12.dp).width(560.dp)) {
+          j3.ui.chat.GoneLine(j3.ui.chat.goneLine(gone, "Codex"))
+        }
+      }
+    }
+    val sheet = StatesSheet.stack(listOf(StatesSheet.beside(pictures.take(2)), pictures[2], StatesSheet.beside(listOf(pictures[3], line)), StatesSheet.beside(pictures.drop(4))),
+                                  listOf("1 · The list is not known yet", "2 · The agent lists no models", "3 · A pick that the agent no longer offers", "4 · The agent changes before the first message"))
+    ImageIO.write(sheet, "png", J3Paths.home().resolve("dev-frame-model-start-$theme.png").toFile())
+    sizes += "$theme=${sheet.width}x${sheet.height}"
+  }
+  return "pictures=$sizes"
+}

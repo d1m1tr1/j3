@@ -151,6 +151,12 @@ data class ChatState(
   val recent: List<Pair<StartCard, String>> = emptyList(),
   /** [models] and [efforts] are what the agent listed the last time it ran: its session has not started and listed none. */
   val modelsKept: Boolean = false,
+  /** What the Model section says while it has no list (part 46); null when it has one. */
+  val modelsNote: ModelsNote? = null,
+  /** A check of the thread's agent before its start was seen to leave a conversation in its history. */
+  val modelsLeaveHistory: Boolean = false,
+  /** The pick that the newest list lacks, said over the box before sending; null when there is none. */
+  val gonePick: GonePick? = null,
   /** The skills `$` offers: what the setup scan found for the thread's agent in its folder. None for an agent j3 reads no skills of. */
   val skillsOffered: List<j3.setup.SetupSkill> = emptyList(),
   /** j3 can read the skills of the thread's agent: the empty box names `$ skills`. */
@@ -261,6 +267,8 @@ class ChatViewModel(
   private val cloneTabs: j3.projects.CloneTabs = j3.projects.CloneTabs(),
   /** What each agent listed the last time it ran; null for a view that shows none of it. */
   private val known: j3.agents.KnownModels? = null,
+  /** The checks of the agents' models before their first thread (part 46); null for a view that asks for none. */
+  private val checks: j3.agents.ModelChecks? = null,
   /** What is selected in the files of the threads, and what the user pinned of it. */
   private val selections: j3.ui.files.LiveSelections = j3.ui.files.LiveSelections.shared,
   /** The quoted blocks that wait in the boxes of the threads. */
@@ -452,7 +460,7 @@ class ChatViewModel(
   @Volatile private var knownNow: KnownOf? = null
 
   /** What was kept for the agent [agentId] as it was set up with [command] (null for a built-in agent). */
-  private class KnownOf(val agentId: String, val command: List<String>?, val known: j3.agents.Known?)
+  private class KnownOf(val agentId: String, val command: List<String>?, val known: j3.agents.Known?, val mark: j3.agents.ModelCheckMark? = null)
 
   // The first steps of a project that has had no thread yet. Declared before the listeners below, which read them.
   /** Whether the block is drawn: decided off the UI thread with [rowFacts]. */
@@ -1529,12 +1537,18 @@ class ChatViewModel(
   /** A seam for tests: removes one review comment from its file. */
   internal var removeOne: (String) -> Unit = { comments.remove(threadId, it) }
 
-  /** Reads what the thread's agent listed the last time it ran. It reads a small file: on [rowQueue]. */
-  private fun loadKnown() {
+  /**
+   * Reads what the thread's agent listed the last time it ran, and the mark of its last check. With [ask], a thread
+   * with no message asks for a check of its agent's models (part 46): it runs when one is due. It reads a small file: on [rowQueue].
+   */
+  private fun loadKnown(ask: Boolean = true) {
     val kept = known ?: return
     val thread = store.get(threadId) ?: return
     val command = allAgents().firstOrNull { it.id == thread.agentId }?.custom?.command
-    knownNow = KnownOf(thread.agentId, command, try { kept.of(thread.agentId, command) } catch (_: Exception) { null })
+    val mark = if (command != null) null else try { kept.lastCheck(thread.agentId) } catch (_: Exception) { null }
+    knownNow = KnownOf(thread.agentId, command, try { kept.of(thread.agentId, command) } catch (_: Exception) { null }, mark)
+    // A custom agent is never checked; a thread that has a message, or whose agent runs, needs no check.
+    if (ask && command == null && session.promptCapabilities.value == null && !hasMessages(thread, store.transcript(threadId))) checks?.request(thread.agentId)
   }
 
   /** The picker opened: what the agent listed last may be newer than what this view read. Off the caller's thread. */
@@ -1919,7 +1933,16 @@ class ChatViewModel(
     // Nor the list of the same id as it was set up before: an agent the user added is its command.
     val kept = knownNow?.takeIf { thread != null && it.agentId == thread.agentId && it.command == agent?.custom?.command && session.promptCapabilities.value == null }?.known
     val (models, modelsKept) = shownChoices(session.models.value, kept?.models)
-    val (efforts, effortsKept) = shownChoices(session.efforts.value, kept?.efforts.takeIf { session.models.value.isEmpty() })
+    val (shownEfforts, effortsKept) = shownChoices(session.efforts.value, kept?.efforts.takeIf { session.models.value.isEmpty() })
+    // Part 46: what the Model section says while it has no list, and a pick that the newest list lacks.
+    val started = session.promptCapabilities.value != null
+    val ofThread = knownNow?.takeIf { thread != null && it.agentId == thread.agentId && it.command == agent?.custom?.command }
+    val checking = thread != null && checks?.running?.value?.contains(thread.agentId) == true
+    val note = if (thread == null) null else modelsNote(models, started, checking, j3.agents.checksModels(thread.agentId) && checks != null,
+                                                        listedNone = ofThread?.mark?.listedNone == true && ofThread.known?.models.isNullOrEmpty())
+    // No efforts while the models are looked for: the board draws none until the list is there.
+    val efforts = if (note == ModelsNote.LOOKING) emptyList() else shownEfforts
+    val gonePicked = if (thread == null) null else gonePick(thread.modelId, models, started, ofThread?.known?.dropped.orEmpty(), ofThread?.known?.current, agentName)
     val row = if (thread == null || facts == null) null else newThreadChoices(
       thread, hasMessages(thread, all), look.projects, facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
@@ -1967,6 +1990,9 @@ class ChatViewModel(
       missingAgent = missing,
       models = models,
       modelsKept = modelsKept || effortsKept,
+      modelsNote = note,
+      modelsLeaveHistory = thread != null && j3.agents.checkLeavesHistory(thread.agentId),
+      gonePick = gonePicked,
       modelId = thread?.modelId,
       agentName = agent?.name ?: if (missing != null) thread!!.agentId else agentName,
       permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
@@ -2057,6 +2083,8 @@ class ChatViewModel(
     if (readSkills != null) scope.launch {
       store.revision.map { store.get(threadId)?.let { it.agentId to it.workDir } }.distinctUntilChanged().collect { if (it != null) readSkillsAgain() }
     }
+    // A check of an agent's models began or ended: the Model section says so, and shows what it found.
+    checks?.let { c -> scope.launch { c.running.collect { launch(rowQueue) { loadKnown(ask = false); refresh() } } } }
     if (agentsChanged != null) scope.launch {
       agentsChanged.collect {
         refresh()

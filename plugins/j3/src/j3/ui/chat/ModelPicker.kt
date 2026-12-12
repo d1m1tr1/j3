@@ -1,5 +1,6 @@
 package j3.ui.chat
 
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -280,7 +281,23 @@ internal fun PickerSections(
     }
     PickerLabel("Model")
     val kept = if (state.modelsKept && state.models.isNotEmpty()) keptLine(state.agentName) else null
-    if (state.models.isEmpty()) Text(MODELS_LATER, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+    val gone = state.gonePick
+    if (state.models.isEmpty()) {
+      // Never an empty, silent section (part 46): while it is looked for, when the agent lists none, and why it comes later.
+      val note = state.modelsNote ?: ModelsNote.LATER
+      val words = modelsNoteText(note, state.agentName, state.modelsLeaveHistory)
+      Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (note == ModelsNote.LOOKING) {
+          LookingRing()
+          Box(Modifier.width(7.dp))
+        }
+        Text(words, color = dim, fontSize = 12.sp)
+      }
+      // The agent's own default runs: the row says so, chosen, and it cannot be picked away.
+      if (note == ModelsNote.NONE) PickerRow(agentDefault(state.agentName), true, enabled = false, onPick = {}) {
+        Text("✓", color = shadeColor(J3Palette.onSelection), fontSize = 12.sp, maxLines = 1, softWrap = false)
+      }
+    }
     else {
       // The search is of this agent's list: another agent starts with none.
       val search = androidx.compose.runtime.key(state.agentName) { rememberTextFieldState() }
@@ -293,6 +310,10 @@ internal fun PickerSections(
       val found = if (searched) filterModels(state.models, search.text.toString()) else state.models
       if (found.isEmpty()) Text("No model matches.", color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
       Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+        // The pick that the newest list lacks stays at the top, dim and marked, and chosen.
+        if (gone != null) PickerRow(gone.label, true, quiet = true, dimChosen = true, enabled = false, after = NO_LONGER_OFFERED, onPick = {}) {
+          Text("✓", color = shadeColor(J3Palette.onSelection), fontSize = 12.sp, maxLines = 1, softWrap = false)
+        }
         for (choice in found) {
           val chosen = choice.id == state.modelId
           PickerRow(choice.label, chosen, onPick = { onModel(choice.id) }) {
@@ -314,8 +335,44 @@ internal fun PickerSections(
     if (seenAs != null) {
       val models = state.models.map { it.label + if (it.id == state.modelId) " ✓" else "" }
       val efforts = state.efforts.map { it.label + if (it.id == state.effortId) " ✓" else "" }
-      androidx.compose.runtime.SideEffect { PickerSeen.at[seenAs] = PickerSeen.Said(agents, models, kept, efforts, note) }
+      val modelNote = if (state.models.isEmpty()) modelsNoteText(state.modelsNote ?: ModelsNote.LATER, state.agentName, state.modelsLeaveHistory) else null
+      val shownModels = listOfNotNull(gone?.let { "${it.label} · $NO_LONGER_OFFERED ✓" }) + models
+      androidx.compose.runtime.SideEffect { PickerSeen.at[seenAs] = PickerSeen.Said(agents, shownModels, kept ?: modelNote, efforts, note) }
     }
+  }
+}
+
+/** The words after a pick that the newest list lacks. */
+const val NO_LONGER_OFFERED = "no longer offered"
+
+/** The ring beside `Looking for the models of …`: a quiet line with an arc of the accent that turns. */
+@Composable
+private fun LookingRing() {
+  val turn by androidx.compose.animation.core.rememberInfiniteTransition(label = "looking").animateFloat(
+    0f, 360f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.LinearEasing)), label = "turn",
+  )
+  val line = shadeColor(J3Palette.strongLine)
+  val accent = shadeColor(J3Palette.accent)
+  androidx.compose.foundation.Canvas(Modifier.size(10.dp)) {
+    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+    drawCircle(line, style = stroke)
+    drawArc(accent, turn - 90f, 90f, useCenter = false, style = stroke)
+  }
+}
+
+/**
+ * The line over the box for a pick that the newest list lacks (board `ModelAtStart`, state 3): an amber dot and
+ * what runs instead, on the ground of the panel with a quiet line round it.
+ */
+@Composable
+internal fun GoneLine(text: String) {
+  val shape = RoundedCornerShape(6.dp)
+  Row(
+    Modifier.fillMaxWidth().background(shadeColor(J3Palette.panel), shape).border(1.dp, shadeColor(J3Palette.line), shape).padding(horizontal = 10.dp, vertical = 6.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text("●", color = shadeColor(J3Palette.amber), fontSize = 12.sp)
+    Text(text, color = shadeColor(J3Palette.text), fontSize = 12.sp, modifier = Modifier.weight(1f))
   }
 }
 
@@ -332,7 +389,12 @@ private fun PickerLabel(title: String, first: Boolean = false) {
 /** A row of the picker: the [label] at the left, [right] at the right, the chosen row filled. [quiet] draws the label dim. */
 @Composable
 private fun PickerRow(
-  label: String, selected: Boolean, quiet: Boolean = false, enabled: Boolean = true, mark: j3.settings.AgentMark? = null, onPick: () -> Unit, right: @Composable () -> Unit,
+  label: String, selected: Boolean, quiet: Boolean = false, enabled: Boolean = true, mark: j3.settings.AgentMark? = null,
+  /** Draws the label dim also on the chosen row. */
+  dimChosen: Boolean = false,
+  /** Words after the label, in amber: ` · no longer offered`. */
+  after: String? = null,
+  onPick: () -> Unit, right: @Composable () -> Unit,
 ) {
   val shape = RoundedCornerShape(4.dp)
   Row(
@@ -346,7 +408,14 @@ private fun PickerRow(
         Text(it.letter, color = Color(0xFF000000 or it.fore), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
       }
     }
-    Text(label, color = if (quiet && !selected) shadeColor(J3Palette.boxDim) else shadeColor(J3Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    val ink = if (quiet && (!selected || dimChosen)) shadeColor(J3Palette.boxDim) else shadeColor(J3Palette.text)
+    if (after == null) Text(label, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    else Text(androidx.compose.ui.text.buildAnnotatedString {
+      append(label)
+      pushStyle(androidx.compose.ui.text.SpanStyle(color = shadeColor(J3Palette.amber), fontSize = 12.sp))
+      append(" · $after")
+      pop()
+    }, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     right()
   }
 }
@@ -354,3 +423,46 @@ private fun PickerRow(
 /** The letter mark of an agent in the picker: the catalogue's for an agent of it, else j3's plain one. */
 fun pickerMark(id: String, name: String): j3.settings.AgentMark =
   j3.agents.AGENT_CATALOG.firstOrNull { it.id == id }?.let { j3.agents.catalogMark(it) } ?: j3.settings.agentMark(id, name)
+
+/**
+ * What the Model section says while it has no list (part 46): [LOOKING] while j3 checks the agent, [NONE] when the
+ * agent answered with no model, [NOT_CHECKED] for an agent that j3 does not check before its start, [LATER] when
+ * the check failed or has not run.
+ */
+enum class ModelsNote { LOOKING, NONE, NOT_CHECKED, LATER }
+
+/** The line of the Model section for [models]; null when there is a list. [started]: the thread's agent runs. [checkable]: j3 checks this agent's models. */
+fun modelsNote(models: List<ModelChoice>, started: Boolean, checking: Boolean, checkable: Boolean, listedNone: Boolean): ModelsNote? = when {
+  models.isNotEmpty() -> null
+  checking -> ModelsNote.LOOKING
+  started || listedNone -> ModelsNote.NONE
+  !checkable -> ModelsNote.NOT_CHECKED
+  else -> ModelsNote.LATER
+}
+
+/** The words of [note] for the agent [agentName]; [leavesHistory]: a check of it was seen to leave a conversation. */
+fun modelsNoteText(note: ModelsNote, agentName: String, leavesHistory: Boolean): String = when (note) {
+  ModelsNote.LOOKING -> "Looking for the models of $agentName…"
+  ModelsNote.NONE -> "$agentName lists no models here."
+  ModelsNote.NOT_CHECKED -> "Listed once $agentName has started. A check before that ${if (leavesHistory) "would" else "could"} leave a conversation in its history."
+  ModelsNote.LATER -> MODELS_LATER
+}
+
+/** The row of an agent that lists no models: its own default runs. */
+fun agentDefault(agentName: String): String = "$agentName's default"
+
+/** A pick that the newest list lacks: its [id], its [label] as it was listed, and what runs [instead]. */
+data class GonePick(val id: String, val label: String, val instead: String)
+
+/**
+ * The pick [modelId] when the newest list [models] lacks it, before the agent has [started] (after that the thread
+ * says what runs). Its name comes from [dropped]; what runs instead is the agent's own model [current], else its default.
+ */
+fun gonePick(modelId: String?, models: List<ModelChoice>, started: Boolean, dropped: List<ModelChoice>, current: String?, agentName: String): GonePick? {
+  if (modelId == null || started || models.isEmpty() || models.any { it.id == modelId }) return null
+  val label = dropped.firstOrNull { it.id == modelId }?.label ?: modelId
+  return GonePick(modelId, label, models.firstOrNull { it.id == current }?.label ?: agentDefault(agentName))
+}
+
+/** The line over the box for [gone]. */
+fun goneLine(gone: GonePick, agentName: String): String = "${gone.label} is no longer offered by $agentName. It will run ${gone.instead}."

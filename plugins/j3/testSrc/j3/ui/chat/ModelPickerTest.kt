@@ -97,4 +97,49 @@ class ModelPickerTest {
     assertEquals(false, modelsSearched(8))
     assertEquals(true, modelsSearched(9))
   }
+
+  private val sol = ModelChoice("gpt-6.2-sol", "GPT-6.2 Sol")
+  private val terra = ModelChoice("gpt-6.1-terra", "GPT-6.1 Terra")
+
+  @Test
+  fun `the model section says what is known of the list, and is never empty and silent`() {
+    // A list: no line.
+    assertEquals(null, modelsNote(listOf(sol), started = false, checking = true, checkable = true, listedNone = false))
+    // Looked for now.
+    assertEquals(ModelsNote.LOOKING, modelsNote(emptyList(), started = false, checking = true, checkable = true, listedNone = false))
+    // The agent answered with none: at its start, or in a check.
+    assertEquals(ModelsNote.NONE, modelsNote(emptyList(), started = true, checking = false, checkable = false, listedNone = false))
+    assertEquals(ModelsNote.NONE, modelsNote(emptyList(), started = false, checking = false, checkable = true, listedNone = true))
+    // Not checked before its start: such a check would leave history.
+    assertEquals(ModelsNote.NOT_CHECKED, modelsNote(emptyList(), started = false, checking = false, checkable = false, listedNone = false))
+    // Checkable, but the check failed or has not run: listed at the start.
+    assertEquals(ModelsNote.LATER, modelsNote(emptyList(), started = false, checking = false, checkable = true, listedNone = false))
+  }
+
+  @Test
+  fun `the lines of the model section name the agent`() {
+    assertEquals("Looking for the models of Codex…", modelsNoteText(ModelsNote.LOOKING, "Codex", leavesHistory = false))
+    assertEquals("Antigravity lists no models here.", modelsNoteText(ModelsNote.NONE, "Antigravity", leavesHistory = true))
+    assertEquals("Antigravity's default", agentDefault("Antigravity"))
+    assertEquals("Listed once Antigravity has started. A check before that would leave a conversation in its history.",
+                 modelsNoteText(ModelsNote.NOT_CHECKED, "Antigravity", leavesHistory = true))
+    assertEquals("Listed once Gemini CLI has started. A check before that could leave a conversation in its history.",
+                 modelsNoteText(ModelsNote.NOT_CHECKED, "Gemini CLI", leavesHistory = false))
+    assertEquals(MODELS_LATER, modelsNoteText(ModelsNote.LATER, "Codex", leavesHistory = false))
+  }
+
+  @Test
+  fun `a pick that the newest list lacks is named before sending, with what runs instead`() {
+    val astra = ModelChoice("gpt-6.2-astra", "GPT-6.2 Astra")
+    val gone = gonePick("gpt-6.2-astra", listOf(sol, terra), started = false, dropped = listOf(astra), current = "gpt-6.2-sol", agentName = "Codex")
+    assertEquals(GonePick("gpt-6.2-astra", "GPT-6.2 Astra", "GPT-6.2 Sol"), gone)
+    assertEquals("GPT-6.2 Astra is no longer offered by Codex. It will run GPT-6.2 Sol.", goneLine(gone!!, "Codex"))
+    // No name kept, no own model known: the id, and the agent's default.
+    assertEquals(GonePick("x-1", "x-1", "Codex's default"), gonePick("x-1", listOf(sol), started = false, dropped = emptyList(), current = null, agentName = "Codex"))
+    // Offered, nothing picked, no list yet, or started (the thread says then what runs): no line.
+    assertEquals(null, gonePick("gpt-6.2-sol", listOf(sol), started = false, dropped = emptyList(), current = null, agentName = "Codex"))
+    assertEquals(null, gonePick(null, listOf(sol), started = false, dropped = emptyList(), current = null, agentName = "Codex"))
+    assertEquals(null, gonePick("x-1", emptyList(), started = false, dropped = emptyList(), current = null, agentName = "Codex"))
+    assertEquals(null, gonePick("x-1", listOf(sol), started = true, dropped = emptyList(), current = null, agentName = "Codex"))
+  }
 }

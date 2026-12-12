@@ -38,6 +38,17 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** What each agent listed the last time it ran, for the picker of a thread that has not started. */
   val knownModels = j3.agents.KnownModels()
 
+  /**
+   * The checks of the agents' models before their first thread (part 46): a session with no prompt in one fixed
+   * folder of the j3 home, at most once a day per agent, again on a new version of the agent and on Check Again.
+   */
+  val modelChecks = j3.agents.ModelChecks(
+    scope, knownModels,
+    version = { id -> j3.settings.AgentStatesService.getInstance().states.clis.value[id]?.version },
+    folder = { j3.J3Paths.home().resolve("model-check") },
+    check = { id, folder -> AgentDefinitions.byId(id)?.let { definition -> j3.agents.checkModels({ s -> definition.connect(s) }, scope, folder) } },
+  )
+
   private val ending = EndingAgents()
 
   /** The agents' messaging tools of every thread (plan phase 11 section 7c): the sockets, the counts, the cards. */

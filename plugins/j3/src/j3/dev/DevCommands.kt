@@ -430,6 +430,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev probe: " + states.joinToString("; ") { (agent, state) -> "${agent.id}=[${j3.agents.agentStateLine(state)}] $state" })
           }
           "agent-start" -> agentStartCommand()
+          "model-shots" -> LOG.info("j3 dev model-shots: ${modelShotsDev()}")
           "model-start" -> {
             val repository = devRepository()
             J3Projects().add(repository)
