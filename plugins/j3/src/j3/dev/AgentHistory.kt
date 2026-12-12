@@ -59,7 +59,7 @@ internal fun lookAt(places: List<HistoryPlace>, markers: List<String>): HistoryL
         val path = place.path
         shared += path.toString()
         try {
-          if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) continue
+          if (!there(path)) continue
           val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
           files[path.toString()] = Seen(attributes.size(), attributes.lastModifiedTime().toMillis())
           for (marker in markers) counts["$path $marker"] = countIn(path, marker.toByteArray())
@@ -70,7 +70,14 @@ internal fun lookAt(places: List<HistoryPlace>, markers: List<String>): HistoryL
       }
       is HistoryPlace.Named -> {
         if (markers.isEmpty()) continue
-        if (!Files.exists(place.path, LinkOption.NOFOLLOW_LINKS)) continue
+        val present = try {
+          there(place.path)
+        }
+        catch (_: IOException) {
+          unread += place.path.toString()
+          continue
+        }
+        if (!present) continue
         val names = ArrayList<String>()
         val folder = HashMap<String, Seen>()
         val failed = ArrayList<String>()
@@ -96,8 +103,8 @@ internal fun lookAt(places: List<HistoryPlace>, markers: List<String>): HistoryL
 
 /** Each file under [root], at any depth, into [files]; each folder or file that cannot be read into [unread]. A link is not followed. */
 private fun tree(root: Path, files: MutableMap<String, Seen>, unread: MutableList<String>, names: MutableList<String>? = null) {
-  if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return
   try {
+    if (!there(root)) return
     Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
       override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
         if (dir != root) names?.add(dir.fileName.toString())
@@ -124,6 +131,16 @@ private fun tree(root: Path, files: MutableMap<String, Seen>, unread: MutableLis
   catch (_: Exception) {
     unread += root.toString()
   }
+}
+
+/**
+ * Whether [path] is there. False only when it is known not to be there; it throws when that cannot be known (a folder
+ * above it that cannot be searched, for one). A link is not followed.
+ */
+private fun there(path: Path): Boolean = when {
+  Files.exists(path, LinkOption.NOFOLLOW_LINKS) -> true
+  Files.notExists(path, LinkOption.NOFOLLOW_LINKS) -> false
+  else -> throw IOException("It cannot be known whether $path is there.")
 }
 
 /** The output of [command]; null when it did not end in 60 s or ended with an error. */

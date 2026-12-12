@@ -44,6 +44,24 @@ class AgentHistoryTest {
   }
 
   @Test
+  fun `a place under a folder that cannot be searched fails the check and is not taken as absent`(@TempDir dir: Path) {
+    val locked = dir.resolve("locked")
+    Files.createDirectories(locked.resolve("projects"))
+    Files.createDirectories(locked.resolve("named"))
+    Files.writeString(locked.resolve("history.jsonl"), "x")
+    val places = listOf(HistoryPlace.Tree(locked.resolve("projects")), HistoryPlace.Shared(locked.resolve("history.jsonl")), HistoryPlace.Named(locked.resolve("named")))
+    Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"))
+    try {
+      val look = lookAt(places, listOf("abc-session"))
+      assertEquals(places.map { (it as? HistoryPlace.Tree)?.path ?: (it as? HistoryPlace.Shared)?.path ?: (it as HistoryPlace.Named).path }.map { it.toString() }, look.unread)
+      assertFalse(historyLeft(look, look).clean)
+    }
+    finally {
+      Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"))
+    }
+  }
+
+  @Test
   fun `a place that is not there is no file, and its coming is history`(@TempDir dir: Path) {
     val tree = dir.resolve("absent")
     val places = listOf(HistoryPlace.Tree(tree), HistoryPlace.Shared(dir.resolve("history.jsonl")))

@@ -87,6 +87,7 @@ internal suspend fun modelAtStartDev(project: Project, repository: String, remem
     val id = open(agentId)
     val session = sessions.get(id)
     var line = "$agentId:"
+    var processesEnded = false
     try {
       val source = kept(agentId)
       val before1 = picker(id)
@@ -130,7 +131,8 @@ internal suspend fun modelAtStartDev(project: Project, repository: String, remem
         }
         AcpWireTap.inbound = null
         AcpWireTap.outbound = null
-        line += " processesEnded=${endedOk.first && endedOk.second.isEmpty()}" + (if (endedOk.second.isEmpty()) "" else " stillRunning=${endedOk.second}")
+        processesEnded = endedOk.first && endedOk.second.isEmpty()
+        line += " processesEnded=$processesEnded" + (if (endedOk.second.isEmpty()) "" else " stillRunning=${endedOk.second}")
       }
     }
     val sessionId = store.get(id)?.sessionId
@@ -139,7 +141,8 @@ internal suspend fun modelAtStartDev(project: Project, repository: String, remem
     val file = J3Paths.home().resolve("model-start-wire-$agentId.txt")
     withContext(Dispatchers.IO) { Files.write(file, wire.toList()) }
     line += " sessionId=$sessionId wireLines=${wire.size} wire=$file history=" +
-            (if (verdict.clean) "nothing left" else "left=${verdict.left} unread=${verdict.unread}") +
+            // A process of the agent that still runs can still write: then nothing is said to be left or not.
+            (if (!processesEnded) "unknown (its processes still run)" else if (verdict.clean) "nothing left" else "left=${verdict.left} unread=${verdict.unread}") +
             " places=${places.size} filesBefore=${before.files.size} filesAfter=${afterLook.files.size} counts=${afterLook.counts.entries.joinToString { "${it.key.substringAfterLast('/')}=${it.value}" }}"
     lines += line
   }
