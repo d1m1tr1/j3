@@ -508,6 +508,17 @@ internal class FilesTab(
     }
     tree.addMouseListener(rowClick)
     tree.addMouseMotionListener(rowClick)
+    // The field of Rename follows its row when the tree changes, and closes when the row goes.
+    model.addTreeModelListener(object : javax.swing.event.TreeModelListener {
+      override fun treeNodesChanged(e: javax.swing.event.TreeModelEvent) = followLater()
+      override fun treeNodesInserted(e: javax.swing.event.TreeModelEvent) = followLater()
+      override fun treeNodesRemoved(e: javax.swing.event.TreeModelEvent) = followLater()
+      override fun treeStructureChanged(e: javax.swing.event.TreeModelEvent) = followLater()
+    })
+    tree.addTreeExpansionListener(object : javax.swing.event.TreeExpansionListener {
+      override fun treeExpanded(event: javax.swing.event.TreeExpansionEvent) = followLater()
+      override fun treeCollapsed(event: javax.swing.event.TreeExpansionEvent) = followLater()
+    })
     // Our single click opens and closes a folder: the tree's own double click would turn it back.
     tree.toggleClickCount = 0
     // Enter, F4, Cmd+N and the others: the same acts as the menu's, while the tree itself has the focus.
@@ -1262,6 +1273,111 @@ internal class FilesTab(
     }
   }
 
+  /** [followRename] once the tree has its new rows. */
+  private fun followLater() {
+    if (renaming != null) com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater { followRename() }
+  }
+
+  /** The field of Rename in place that is open; null for none. */
+  private var renaming: RenameField? = null
+
+  /** The names in the folder of [path] of [at], as the list has them: the files and the folders. */
+  private fun namesBeside(path: String, at: FilesRoot): Set<String> {
+    val above = path.substringBeforeLast('/', "")
+    val start = if (above.isEmpty()) "" else "$above/"
+    val listed = listed?.get(at.place)?.paths.orEmpty() + kept.madeIn(at.place)
+    return listed.filter { it.startsWith(start) }.mapTo(HashSet()) { it.removePrefix(start).substringBefore('/') }
+  }
+
+  /** Where the field of Rename stands over the row at [path] of the tree: over the name, 20 high, to the right edge less the side. */
+  private fun fieldBounds(path: TreePath): java.awt.Rectangle? {
+    val row = tree.getPathBounds(path) ?: return null
+    // The text of the field stands where the name was: its border and its inner space are to the left of it.
+    val x = row.x + JBUI.scale(FilesLook.PICTURE + FilesLook.GAP) - JBUI.scale(6)
+    val right = tree.visibleRect.let { it.x + it.width } - JBUI.scale(FilesLook.SIDE + 2)
+    val high = JBUI.scale(20)
+    return java.awt.Rectangle(x, row.y + (row.height - high) / 2, (right - x).coerceAtLeast(JBUI.scale(60)), high)
+  }
+
+  /** Opens the field of Rename in the row of [target] (board frame 4). */
+  private fun startRename(target: FileTarget, at: FilesRoot) {
+    closeRename()
+    val node = hand.find(RowKey(at.place, target.path, target.kind == RowKind.FOLDER)) ?: return say("${target.path} is not in the tree now.")
+    val path = TreePath(node.path)
+    tree.scrollPathToVisible(path)
+    val bounds = fieldBounds(path) ?: return
+    // A Mac and Windows take a name in another case as the same name; the disk decides at the rename in every case.
+    val ignoresCase = com.intellij.openapi.util.SystemInfo.isMac || com.intellij.openapi.util.SystemInfo.isWindows
+    val field = RenameField(tree, target, namesBeside(target.path, at), ignoresCase, keep = { name -> closeRename(); renameTo(target, at, name) }, leave = {
+      closeRename()
+      tree.requestFocusInWindow()
+    })
+    renaming = field
+    field.open(bounds)
+  }
+
+  private fun closeRename() {
+    val field = renaming ?: return
+    renaming = null
+    field.remove()
+  }
+
+  /** The field follows its row when the tree changes; a row that is gone or out of sight closes it, and the line says so. */
+  private fun followRename() {
+    val field = renaming ?: return
+    val target = field.target
+    val node = hand.find(RowKey(target.root.place, target.path, target.kind == RowKind.FOLDER))
+    val path = node?.let { TreePath(it.path) }
+    val bounds = path?.takeIf { target.root in roots && tree.isVisible(it) }?.let { fieldBounds(it) }
+    if (bounds == null) {
+      closeRename()
+      say("${target.path} is not in the tree any more: it is not renamed.")
+      return
+    }
+    if (bounds != field.field.bounds) field.place(bounds)
+  }
+
+  /**
+   * Renames the row of [target] to [name] on the disk, in its own folder. The text of its open tabs is saved first,
+   * and a text that cannot be saved ends it. The row is looked at again, the rename refuses a taken name in one
+   * step, and the tabs open again at the new path. The panel lists the folder again.
+   */
+  private fun renameTo(target: FileTarget, at: FilesRoot, name: String) {
+    scope.launch {
+      val top = withContext(Dispatchers.IO) { runCatching { Path.of(at.folder).toRealPath() }.getOrNull() } ?: return@launch say("The folder is gone.")
+      if (at !in roots) return@launch
+      val oldPath = top.resolve(target.path).toString()
+      val tabs = j3.ui.files.MovedTabs.take(project, oldPath) ?: return@launch say("${target.path} has changes that could not be saved: it is not renamed.")
+      val newPath = renamedPath(target.path, name)
+      val (end, found) = withContext(Dispatchers.IO) {
+        try {
+          val end = when (val look = lookAgain(target)) {
+            is Look.Refused -> ActEnd(emptyList(), listOf(target.path), look.reason)
+            is Look.Found -> FileActs(trash = { throw java.io.IOException("a rename does not use the Trash") }).rename(look.at, name)
+          }
+          // The platform is told of the old path and the new one, and the moved files of the tabs are found at their new place.
+          val local = LocalFileSystem.getInstance()
+          local.refreshAndFindFileByNioFile(top.resolve(target.path).parent ?: top)?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+          val found = if (end.reason != null) emptyMap() else tabs.paths.mapNotNull { open ->
+            j3.ui.files.movedPath(open, oldPath, top.resolve(newPath).toString())?.let { moved -> local.refreshAndFindFileByNioFile(Path.of(moved))?.let { open to it } }
+          }.toMap()
+          end to found
+        }
+        finally {
+          j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+        }
+      }
+      if (end.reason == null) tabs.reopen(found)
+      if (at !in roots) return@launch
+      if (end.reason != null) return@launch say(end.reason)
+      if (target.kind != RowKind.FOLDER) {
+        choices.pickFile(at.key, newPath)
+        reveals.opened(at.key, newPath)
+      }
+      say("Renamed to $name.")
+    }
+  }
+
   /** Does [act] on [target], when its folder is still shown. */
   private fun act(act: FileAct, target: FileTarget) {
     val at = target.root.takeIf { it in roots } ?: return say("The folder of that row is not shown any more.")
@@ -1286,6 +1402,7 @@ internal class FilesTab(
         project.getService(j3.ui.panel.ThreadPanelController::class.java)?.showChangeOfFile(threadId, at.folder, target.path, change)
       }
       FileAct.HISTORY -> showHistory(target, at)
+      FileAct.RENAME -> if (target.kind != RowKind.TOP) startRename(target, at)
       else -> {}
     }
   }
@@ -1435,7 +1552,7 @@ internal class FilesTab(
     val BUILT_ACTS = setOf(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
-      FileAct.CHANGES, FileAct.HISTORY,
+      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME,
     )
 
     /** Expand all opens this many rows at most. */

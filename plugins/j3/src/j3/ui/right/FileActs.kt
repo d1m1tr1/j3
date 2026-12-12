@@ -272,7 +272,15 @@ internal class FileActs(
    * Moves [from] to [name] in [into]. A taken name, also one taken a moment ago, refuses. A repository, or a folder
    * that holds one, is not moved (call 13), and a folder does not go into itself.
    */
-  fun move(from: OnDisk, into: Into, name: String): ActEnd {
+  fun move(from: OnDisk, into: Into, name: String): ActEnd = move(from, into, name, byCopy = true)
+
+  /**
+   * Renames [from] to [name] in its own folder, as [move] does. A disk that cannot rename it in one step refuses:
+   * a rename never copies, and puts nothing in the Trash.
+   */
+  fun rename(from: OnDisk, name: String): ActEnd = move(from, Into(from.root, from.parent, from.parentKey), name, byCopy = false)
+
+  private fun move(from: OnDisk, into: Into, name: String, byCopy: Boolean): ActEnd {
     val label = from.relative
     fun refused(reason: String) = ActEnd(emptyList(), listOf(label), reason)
     nameRefusal(name)?.let { return refused(it) }
@@ -304,7 +312,7 @@ internal class FileActs(
     }
     return when (how) {
       Moved.DONE -> ActEnd(listOf(label), emptyList(), null, made)
-      Moved.OTHER_DISK, Moved.NOT_HERE -> moveByCopy(from, into, name, label)
+      Moved.OTHER_DISK, Moved.NOT_HERE -> if (byCopy) moveByCopy(from, into, name, label) else refused("This disk cannot rename $label in one step. Nothing was done.")
     }
   }
 
