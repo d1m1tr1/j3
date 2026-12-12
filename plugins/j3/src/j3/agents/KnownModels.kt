@@ -143,9 +143,15 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
    * or not its form). Null when it is there but cannot be read now: then nothing is written over it.
    */
   private fun readForWrite(): Kept? {
-    if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return Kept()
     val bytes = try {
-      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return Kept()
+      // Only a file known to be absent is none: one whose state cannot be read now is not written over.
+      val attributes = try {
+        Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      }
+      catch (_: java.nio.file.NoSuchFileException) {
+        return Kept()
+      }
+      if (!attributes.isRegularFile) return Kept()
       Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(MAX_BYTES + 1) }
     }
     catch (_: java.io.IOException) {
