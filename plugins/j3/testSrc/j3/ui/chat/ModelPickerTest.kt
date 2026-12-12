@@ -140,6 +140,10 @@ class ModelPickerTest {
     assertEquals(null, gonePick("gpt-6.2-sol", listOf(sol), started = false, dropped = emptyList(), current = null, agentName = "Codex"))
     assertEquals(null, gonePick(null, listOf(sol), started = false, dropped = emptyList(), current = null, agentName = "Codex"))
     assertEquals(null, gonePick("x-1", emptyList(), started = false, dropped = emptyList(), current = null, agentName = "Codex"))
+    // Codex on bcbf119: a check found that the agent lists no model any more. The pick is gone, and its default runs.
+    assertEquals(GonePick("x-1", "X One", "Codex's default"),
+                 gonePick("x-1", emptyList(), started = false, dropped = listOf(ModelChoice("x-1", "X One")), current = null, agentName = "Codex", listedNone = true))
+    assertEquals(null, gonePick("x-1", emptyList(), started = true, dropped = emptyList(), current = null, agentName = "Codex", listedNone = true))
     assertEquals(null, gonePick("x-1", listOf(sol), started = true, dropped = emptyList(), current = null, agentName = "Codex"))
   }
 }

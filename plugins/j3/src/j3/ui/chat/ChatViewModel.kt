@@ -1938,11 +1938,11 @@ class ChatViewModel(
     val started = session.promptCapabilities.value != null
     val ofThread = knownNow?.takeIf { thread != null && it.agentId == thread.agentId && it.command == agent?.custom?.command }
     val checking = thread != null && checks?.running?.value?.contains(thread.agentId) == true
-    val note = if (thread == null) null else modelsNote(models, started, checking, j3.agents.checksModels(thread.agentId) && checks != null,
-                                                        listedNone = ofThread?.mark?.listedNone == true && ofThread.known?.models.isNullOrEmpty())
+    val listedNone = ofThread?.mark?.listedNone == true && ofThread.known?.models.isNullOrEmpty()
+    val note = if (thread == null) null else modelsNote(models, started, checking, j3.agents.checksModels(thread.agentId) && checks != null, listedNone = listedNone)
     // No efforts while the models are looked for: the board draws none until the list is there.
     val efforts = if (note == ModelsNote.LOOKING) emptyList() else shownEfforts
-    val gonePicked = if (thread == null) null else gonePick(thread.modelId, models, started, ofThread?.known?.dropped.orEmpty(), ofThread?.known?.current, agentName)
+    val gonePicked = if (thread == null) null else gonePick(thread.modelId, models, started, ofThread?.known?.dropped.orEmpty(), ofThread?.known?.current, agent?.name ?: agentName, listedNone = listedNone && models.isEmpty())
     val row = if (thread == null || facts == null) null else newThreadChoices(
       thread, hasMessages(thread, all), look.projects, facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },

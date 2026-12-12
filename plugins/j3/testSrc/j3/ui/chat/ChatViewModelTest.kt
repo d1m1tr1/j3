@@ -1239,6 +1239,11 @@ class ChatViewModelTest {
       model.pickerOpened()
       val gone = model.await { it.gonePick != null }
       assertEquals(GonePick("gpt-6.2-astra", "GPT-6.2 Astra", "GPT-6.2 Sol"), gone.gonePick)
+      // Codex on bcbf119: a check found that Codex lists no model now. The pick is still named, and its default runs.
+      kept.put("codex", null, emptyList(), emptyList())
+      kept.checked("codex", System.currentTimeMillis(), null, listedNone = true)
+      model.pickerOpened()
+      assertEquals(GonePick("gpt-6.2-astra", "GPT-6.2 Astra", "Codex's default"), model.await { it.gonePick?.instead == "Codex's default" }.gonePick)
     }
   }
 

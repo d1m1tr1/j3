@@ -138,6 +138,25 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   }
 
   /**
+   * The version of the vendor's program of [agentId], found as [cli] finds it: run with `--version` alone, for
+   * [limitMs] at most. Null for an agent with no such program, for one that is not there or cannot be started, and
+   * for one that printed no version in time.
+   */
+  suspend fun version(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = 5_000): String? = withContext(Dispatchers.IO) {
+    val name = j3.settings.cliName(agentId) ?: return@withContext null
+    val path = located ?: resolveCommand(name, env["PATH"] ?: System.getenv("PATH")) ?: return@withContext null
+    if (j3.settings.programProblem(path) != null) return@withContext null
+    val folder = Files.createTempDirectory("j3-probe")
+    try {
+      printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }
+    }
+    finally {
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      try { folder.deleteRecursively() } catch (_: Exception) {}
+    }
+  }
+
+  /**
    * What [helpArgv] of [command] prints (`agy acp --help`, `gemini --help`), its errors with it (a usage often goes there), as [cli] runs `--version`: in an
    * empty folder, sent nothing, for [limitMs] at most, the first 64 KiB. Only [offersAcp] reads it; nothing of it is
    * kept or logged. Null for a program that did not start or did not answer in time.

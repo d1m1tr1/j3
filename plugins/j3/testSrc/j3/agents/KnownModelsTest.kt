@@ -156,6 +156,16 @@ class KnownModelsTest {
   }
 
   @Test
+  fun `Codex on bcbf119 - a list that became empty keeps the names of the models that left it`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    KnownModels(file).put("codex", null, models, efforts)
+    KnownModels(file).put("codex", null, emptyList(), emptyList())
+    val known = KnownModels(file).of("codex", null)!!
+    assertEquals(emptyList<ModelChoice>(), known.models)
+    assertEquals(models.map { it.id }.toSet(), known.dropped.map { it.id }.toSet())
+  }
+
+  @Test
   fun `a check of the models is noted with its time and the agent's version, and one that found none is told apart`() = withTempHome { home ->
     val file = home.resolve("agent-models.json")
     assertNull(KnownModels(file).lastCheck("codex"))

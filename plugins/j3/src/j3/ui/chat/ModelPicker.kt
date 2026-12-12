@@ -457,9 +457,10 @@ data class GonePick(val id: String, val label: String, val instead: String)
 /**
  * The pick [modelId] when the newest list [models] lacks it, before the agent has [started] (after that the thread
  * says what runs). Its name comes from [dropped]; what runs instead is the agent's own model [current], else its default.
+ * An empty list lacks nothing, unless a check found that the agent lists no model now ([listedNone]).
  */
-fun gonePick(modelId: String?, models: List<ModelChoice>, started: Boolean, dropped: List<ModelChoice>, current: String?, agentName: String): GonePick? {
-  if (modelId == null || started || models.isEmpty() || models.any { it.id == modelId }) return null
+fun gonePick(modelId: String?, models: List<ModelChoice>, started: Boolean, dropped: List<ModelChoice>, current: String?, agentName: String, listedNone: Boolean = false): GonePick? {
+  if (modelId == null || started || (models.isEmpty() && !listedNone) || models.any { it.id == modelId }) return null
   val label = dropped.firstOrNull { it.id == modelId }?.label ?: modelId
   return GonePick(modelId, label, models.firstOrNull { it.id == current }?.label ?: agentDefault(agentName))
 }

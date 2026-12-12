@@ -150,7 +150,7 @@ class ModelCheckTest {
       checks.request("claude")
       withTimeout(10_000) { while (kept.lastCheck("claude") == null) delay(10) }
       assertEquals(j3.agents.ModelCheckMark(7L, null, listedNone = true), kept.lastCheck("claude"))
-      assertNull(kept.of("claude", null))
+      assertEquals(emptyList<ModelChoice>(), kept.of("claude", null)?.models.orEmpty())
     }
   }
 }

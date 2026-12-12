@@ -105,7 +105,8 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   fun of(agentId: String, command: List<String>?): Known? = synchronized(lock) {
     val known = if (command != null) ofCommands[agentId]?.takeIf { it.first == command }?.second ?: keptOfCommand(agentId, command)
                 else read()?.agents?.get(agentId)?.let { entry -> known(entry.models, entry.efforts, entry.current, entry.dropped) }
-    known?.takeIf { it.models.isNotEmpty() || it.efforts.isNotEmpty() }
+    // An empty list is kept while it names models that left it: a pick of one is still named.
+    known?.takeIf { it.models.isNotEmpty() || it.efforts.isNotEmpty() || it.dropped.isNotEmpty() }
   }
 
   /**

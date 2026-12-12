@@ -99,6 +99,19 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `Codex on bcbf119 - the version of the stored program is asked with --version only, never --help`(@TempDir dir: Path) {
+    val asked = dir.resolve("asked")
+    val claude = program(dir.resolve("bin"), "claude", "#!/bin/sh\necho \"$1\" >> '$asked'\n[ \"$1\" = --version ] && echo 2.4.1\n")
+    val version = runBlocking { withTimeout(30_000) { AgentProbe().version("claude", mapOf("PATH" to "/usr/bin:/bin"), claude.toString()) } }
+    assertEquals("2.4.1", version)
+    assertEquals(listOf("--version"), Files.readAllLines(asked))
+    // No program of its own, none found, or one that has gone: no version.
+    assertEquals(null, runBlocking { AgentProbe().version("replay", mapOf("PATH" to "/usr/bin:/bin"), null) })
+    assertEquals(null, runBlocking { AgentProbe().version("claude", mapOf("PATH" to dir.resolve("empty").toString()), null) })
+    assertEquals(null, runBlocking { AgentProbe().version("claude", mapOf("PATH" to "/usr/bin:/bin"), dir.resolve("gone/claude").toString()) })
+  }
+
+  @Test
   fun `a program that does not answer in time is stopped with what it started, and is found with no version`(@TempDir dir: Path) {
     val pids = dir.resolve("pids")
     val slow = program(dir.resolve("bin"), "claude", "#!/bin/sh\necho $$ >> '$pids'\nsleep 60 &\necho $! >> '$pids'\nwait\n")
