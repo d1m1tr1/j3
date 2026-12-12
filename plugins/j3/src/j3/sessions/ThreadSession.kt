@@ -3198,8 +3198,8 @@ class ThreadSession(
     if (this.connection === connection) applyMode(connection, atStart = false)
   }
 
-  /** For the dev commands: starts the thread's agent as its first turn would, and sends nothing. True when it started. */
-  internal suspend fun startForDev(): Boolean = connect(TranscriptReducer(nextTurn(store.transcript(threadId)))) != null
+  /** For the dev commands: starts the thread's agent as its first turn would, and sends nothing. The connection, or null when it did not start. */
+  internal suspend fun startForDev(): AgentConnection? = connect(TranscriptReducer(nextTurn(store.transcript(threadId))))
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
   suspend fun selectModel(modelId: String, forAgent: String? = null) {

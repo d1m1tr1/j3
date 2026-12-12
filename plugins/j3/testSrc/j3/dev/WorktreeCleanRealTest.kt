@@ -24,6 +24,10 @@ class WorktreeCleanRealTest {
       assertEquals("the j3 home is the user's .j3", devOnlyProblem(command, "/Users/u/.j3", "/Users/u", same), command)
       assertNotNull(devOnlyProblem(command, null, "/Users/u", same), command)
     }
+    // Codex on bdd3f5b9e61b: `model-start` starts the real agents and makes threads of its own.
+    assertEquals("the j3 home is the user's .j3", devOnlyProblem("model-start", "/Users/u/.j3", "/Users/u", same))
+    assertNotNull(devOnlyProblem("model-start", null, "/Users/u", same))
+    assertNull(devOnlyProblem("model-start", "/Users/u/.j3-dev", "/Users/u", same))
     // Codex on 45bcd8a335: the Copy pictures make a thread and draw every Copy button another way.
     assertEquals("the j3 home is the user's .j3", devOnlyProblem("m6-copy", "/Users/u/.j3", "/Users/u", same))
     assertNotNull(devOnlyProblem("m6-copy", null, "/Users/u", same))

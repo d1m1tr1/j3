@@ -111,6 +111,7 @@ fun startAgentProcess(
         val bounded = BoundedLines(reader, lineMaxBytes, Long.MAX_VALUE, Int.MAX_VALUE)
         while (true) {
           val line = bounded.next() ?: break
+          AcpWireTap.inbound?.invoke(line)
           send(normaliseIncoming(line))
         }
         if (bounded.gaveUp) {
@@ -130,6 +131,7 @@ fun startAgentProcess(
   val writer = process.outputStream.bufferedWriter()
   return StdioTransport(scope, Dispatchers.IO, lines, { line ->
     withContext(Dispatchers.IO) {
+      AcpWireTap.outbound?.invoke(line)
       writer.write(line)
       writer.write("\n")
       writer.flush()
@@ -500,3 +502,12 @@ internal const val OWN_ENDED_BY_EXIT = "exit"
 
 /** What the start of a [ProcessAgentConnection] that was closed before its process started fails with. */
 internal const val CLOSED_BEFORE_START = "The agent was closed before it started."
+
+/**
+ * For the dev commands only: each line that an agent writes ([inbound]) and that j3 writes to it ([outbound]), while
+ * set. Null in the app. An outbound line can hold the secret of the tools: a tap keeps no word of it but its method.
+ */
+internal object AcpWireTap {
+  @Volatile var inbound: ((String) -> Unit)? = null
+  @Volatile var outbound: ((String) -> Unit)? = null
+}
