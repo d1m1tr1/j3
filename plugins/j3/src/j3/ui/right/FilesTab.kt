@@ -291,7 +291,7 @@ internal class FilesTab(
       // A repository by the list of the row's own folder, with or without a thread: History needs no thread.
       repository = listed?.get(target.root.place)?.inRepository == true, thread = target.root.threadId != null,
       change = if (target.root == root) changeOf(target.path, changes(target.root)) else null, changesKnown = builtKnown,
-      ownTab = false, clipboard = false, built = BUILT_ACTS,
+      ownTab = false, clipboard = com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(), built = BUILT_ACTS,
       history = target.kind != RowKind.FILE || historyKnown(target),
       changesProblem = target.root == root && (thread?.sinceStart?.problem != null || (thread?.repoChanges.orEmpty() + thread?.others.orEmpty()).any { it.changes?.problem != null }),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
@@ -454,7 +454,11 @@ internal class FilesTab(
             toolTipText = shown.tip
             said = shown.saidAfter
             val shade = nameShade(node.status, (tree as FilesTree).groundOf(row))
-            append(node.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, com.intellij.ui.JBColor(shade.light, shade.dark)))
+            // A row that was cut is pale until it is pasted (board frame 4).
+            val cut = standingCut?.target?.let { it.root.place == shown.place && it.path == node.path } == true
+            if (cut) icon = icon?.let { com.intellij.openapi.util.IconLoader.getTransparentIcon(it, 0.5f) }
+            val nameColour: java.awt.Color = com.intellij.ui.JBColor(shade.light, shade.dark).let { if (cut) com.intellij.ui.ColorUtil.withAlpha(it, 0.5) else it }
+            append(node.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, nameColour))
             // The branch of a repository, or the count of its files: dim, after the name.
             node.note?.takeIf { it.isNotEmpty() }?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)) }
           }
@@ -524,6 +528,16 @@ internal class FilesTab(
     tree.toggleClickCount = 0
     // Enter, F4, Cmd+N and the others: the same acts as the menu's, while the tree itself has the focus.
     acts.registerKeys(BUILT_ACTS)
+    // Esc ends a cut while the tree itself has the focus; with no cut it does what it did.
+    object : WindowKeyAction() {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        e.presentation.isEnabled = tree.isFocusOwner && standingCut != null
+      }
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = endCut()
+    }.registerCustomShortcutSet(com.intellij.openapi.actionSystem.CustomShortcutSet(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0)), tree)
+    // Another copy, here or in another app, ends the cut.
+    CopyPasteManager.getInstance().addContentChangedListener({ _, now -> if (standingCut != null && (now as? FilesTransferable)?.cut != standingCut) endCut() }, this)
     tree.addMouseListener(object : PopupHandler() {
       override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
         val path = tree.getClosestPathForLocation(x, y) ?: return
@@ -1274,6 +1288,141 @@ internal class FilesTab(
     }
   }
 
+  /** The cut of this window that stands: its row is pale, and a paste moves it. Null for none. */
+  private var standingCut: CutMark? = null
+  private var cutKey: kotlinx.coroutines.Deferred<Any?>? = null
+  private var cuts = 0L
+
+  /** Whether an act that changes files runs: one at a time in the panel. */
+  private var acting = false
+
+  private fun endCut() {
+    if (standingCut == null) return
+    standingCut = null
+    tree.repaint()
+  }
+
+  /** Puts the file of [target] on the system's clipboard, as a copy or, with [cut], as a cut that a paste in j3 moves. */
+  private fun copyFiles(target: FileTarget, at: FilesRoot, cut: Boolean) {
+    val file = if (target.path.isEmpty()) Path.of(at.folder) else Path.of(at.folder, target.path)
+    val name = target.path.ifEmpty { at.name }.substringAfterLast('/')
+    if (cut) {
+      cutRefusal(target, listed?.get(at.place)?.repos?.map { it.first }.orEmpty())?.let { return say(it) }
+      val mark = CutMark(++cuts, target)
+      standingCut = mark
+      // What the row is now on the disk: a paste moves it only while it is still that file.
+      cutKey = scope.async(Dispatchers.IO) { keyOf(target) }
+      CopyPasteManager.getInstance().setContents(FilesTransferable(listOf(file), mark))
+      tree.repaint()
+      say("Cut $name: paste it where it goes.")
+    }
+    else {
+      endCut()
+      CopyPasteManager.getInstance().setContents(FilesTransferable(listOf(file), null))
+      say("Copied $name.")
+    }
+  }
+
+  /**
+   * Pastes the files of the clipboard into the folder of the row of [into]. A cut of this window moves its row;
+   * other files are copied, with a number where the name is taken. Nothing is written over. The clipboard is read
+   * here, and its files are touched off the UI thread.
+   */
+  private fun paste(into: FileTarget, at: FilesRoot) {
+    if (acting) return say("Another act on files is under way.")
+    val contents = CopyPasteManager.getInstance().contents
+    val files = contents?.let { com.intellij.ide.dnd.FileCopyPasteUtil.getFiles(it) }
+    val cut = runCatching { contents?.takeIf { it.isDataFlavorSupported(CUT_FLAVOR) }?.getTransferData(CUT_FLAVOR) as? CutMark }.getOrNull()
+    val plan = pastePlan(files, cut, standingCut, into)
+    // A paste ends the cut, also one that does nothing.
+    if (cut != null && cut == standingCut) endCut()
+    val base = pasteBase(into)
+    when (plan) {
+      is PastePlan.Not -> say(plan.reason)
+      is PastePlan.Copy -> {
+        // A file with changes in an open tab that are not on the disk is saved before it is copied.
+        val documents = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+        val sources = plan.files.map { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(it.toString()) }
+        for (document in documents.unsavedDocuments) {
+          val file = documents.getFile(document) ?: continue
+          if (sources.any { j3.ui.files.movedPath(file.path, it, it) != null }) documents.saveDocument(document)
+        }
+        runAct(at, plan.files.firstOrNull()?.fileName?.toString() ?: "", "Copying", FileAct.COPY, emptyList()) {
+        val place = when (val look = intoAgain(Path.of(at.folder), base)) {
+          is IntoLook.Refused -> return@runAct ActEnd(emptyList(), plan.files.map { it.fileName.toString() }, look.reason)
+          is IntoLook.Found -> look.into
+        }
+        val acts = FileActs(trash = ::systemTrash)
+        val ends = plan.files.map { file ->
+          val kind = runCatching { java.nio.file.Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.getOrNull()
+            ?.let { if (it.isSymbolicLink) RowKind.LINK else if (it.isDirectory) RowKind.FOLDER else RowKind.FILE }
+          if (kind == null) ActEnd(emptyList(), listOf(file.fileName.toString()), "${file.fileName} is gone.")
+          else acts.copy(file, kind, place, namesToTry(file.fileName.toString(), kind == RowKind.FOLDER))
+        }
+        ActEnd(ends.flatMap { it.done }, ends.flatMap { it.left }, ends.firstNotNullOfOrNull { it.reason }, ends.lastOrNull { it.made != null }?.made)
+      }
+      }
+      is PastePlan.Move -> {
+        val from = plan.target
+        val oldPath = Path.of(from.root.folder, from.path).toString()
+        val seen = cutKey
+        runAct(at, from.path.substringAfterLast('/'), "Moving", FileAct.CUT, listOf(from.root.folder), tabsOf = oldPath) {
+          val seenKey = seen?.let { kotlinx.coroutines.runBlocking { it.await() } }
+          val look = lookAgain(from)
+          (look as? Look.Found)?.let { found -> changedSince(seenKey, found.at, "moved") }?.let { return@runAct ActEnd(emptyList(), listOf(from.path), it) }
+          val place = intoAgain(Path.of(at.folder), base)
+          when {
+            look is Look.Refused -> ActEnd(emptyList(), listOf(from.path), look.reason)
+            place is IntoLook.Refused -> ActEnd(emptyList(), listOf(from.path), place.reason)
+            else -> FileActs(trash = ::systemTrash).move((look as Look.Found).at, (place as IntoLook.Found).into, look.at.name)
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Runs [work] off the UI thread as the one act on files of the panel, and says how it ended ([actLine]). The text of
+   * open tabs at [tabsOf] is saved first, and they follow a move. After 500 ms the line says that it runs. The
+   * folder of [at] and the folders [others] are listed again.
+   */
+  private fun runAct(at: FilesRoot, name: String, doing: String, act: FileAct, others: List<String>, tabsOf: String? = null, work: () -> ActEnd) {
+    if (acting) return say("Another act on files is under way.")
+    acting = true
+    scope.launch {
+      val slow = launch {
+        kotlinx.coroutines.delay(500)
+        if (at in roots) say("$doing $name…")
+      }
+      try {
+        val real = tabsOf?.let { path -> withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(path).parent.toRealPath().resolve(Path.of(path).fileName).toString()) }.getOrNull() } }
+        val tabs = if (real != null) j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.") else null
+        val (end, found) = withContext(Dispatchers.IO) {
+          try {
+            val end = work()
+            val local = LocalFileSystem.getInstance()
+            val made = end.made?.let { Path.of(at.folder).toRealPath().resolve(it) }
+            val found = if (tabs == null || real == null || made == null || end.left.isNotEmpty()) emptyMap() else tabs.paths.mapNotNull { open ->
+              j3.ui.files.movedPath(open, real, com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(made.toString()))?.let { moved -> local.refreshAndFindFileByNioFile(Path.of(moved))?.let { open to it } }
+            }.toMap()
+            if (real != null) Path.of(real).parent?.let { local.refreshAndFindFileByNioFile(it) }?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+            end to found
+          }
+          finally {
+            for (folder in (others + at.folder).distinct()) j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.J3_WROTE)
+          }
+        }
+        if (end.made != null && end.left.isEmpty()) tabs?.reopen(found) else tabs?.putBack()
+        slow.cancel()
+        if (at in roots) say(actLine(act, end))
+      }
+      finally {
+        slow.cancel()
+        acting = false
+      }
+    }
+  }
+
   /** [followRename] once the tree has its new rows. */
   private fun followLater() {
     if (renaming != null) com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater { followRename() }
@@ -1408,6 +1557,9 @@ internal class FilesTab(
       }
       FileAct.HISTORY -> showHistory(target, at)
       FileAct.RENAME -> if (target.kind != RowKind.TOP) startRename(target, at)
+      FileAct.COPY -> copyFiles(target, at, cut = false)
+      FileAct.CUT -> copyFiles(target, at, cut = true)
+      FileAct.PASTE -> paste(target, at)
       else -> {}
     }
   }
@@ -1557,7 +1709,7 @@ internal class FilesTab(
     val BUILT_ACTS = setOf(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
-      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME,
+      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE,
     )
 
     /** Expand all opens this many rows at most. */

@@ -46,14 +46,14 @@ internal fun keyOf(target: FileTarget): Any? = (lookAgain(target) as? Look.Found
 }
 
 /** Why the row [at] is not the file whose key was [seen] when the field opened; null when it is. Reads the disk. */
-internal fun changedSince(seen: Any?, at: OnDisk): String? {
+internal fun changedSince(seen: Any?, at: OnDisk, act: String = "renamed"): String? {
   val now = try {
     java.nio.file.Files.readAttributes(at.file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
   }
   catch (_: java.io.IOException) {
     null
   }
-  return if (seen != null && now != null && seen.toString() == now.toString()) null else "${at.relative} is another file now: it is not renamed."
+  return if (seen != null && now != null && seen.toString() == now.toString()) null else "${at.relative} is another file now: it is not $act."
 }
 
 /** How much of [name] is picked when the field opens: the part before the ending; the whole name of a folder and of a name with no ending. */
