@@ -216,4 +216,34 @@ class FilesMenuTest {
     assertEquals("a/b.kt is not inside the thread's folder, so it is not shown.", changeTargetRefusal("/w/shop", "/w/shop", null, "a/b.kt"))
     assertEquals("a/b.kt is a link now: its diff is not shown.", changeTargetRefusal("/w/shop", "/w/shop", "a/c.kt", "a/b.kt"))
   }
+
+  @Test
+  fun `Roll Back is dim for a file that is not in Git, and for one with no change`() {
+    fun why(change: FileChange?, known: Boolean = true, whole: Boolean = true) =
+      filesMenu(file(), facts().copy(change = change, changesKnown = known, listWhole = whole)).first { it.act == FileAct.ROLL_BACK }.why
+    assertEquals(WHY_NOT_IN_GIT, why(FileChange("internal/pricing/feed.go", ChangeKind.ADDED, 1, 0, binary = false, committed = false, untracked = true)))
+    assertEquals(WHY_NOT_IN_GIT, why(FileChange("internal/pricing/feed.go", ChangeKind.ADDED, 1, 0, binary = false, committed = false)))
+    assertEquals(j3.git.ROLL_BACK_SAME, why(null))
+    assertNull(why(null, whole = false))
+    assertNull(why(null, known = false))
+    assertNull(why(FileChange("internal/pricing/feed.go", ChangeKind.MODIFIED, 1, 0, binary = false, committed = false)))
+  }
+
+  @Test
+  fun `the question before Roll Back names the file and says what is lost`() {
+    assertEquals(Question("Roll back feed.go?", "Its changes since the last commit are lost. They do not go to the Trash.", "Roll Back"), rollBackQuestion("feed.go", busy = false))
+    assertEquals("Its changes since the last commit are lost. They do not go to the Trash. An agent is working in this folder.", rollBackQuestion("feed.go", busy = true).body)
+  }
+  @Test
+  fun `a file with no change is known to be as committed only when the whole list of its own repository was read`() {
+    val whole = j3.changes.ThreadChanges(emptyList(), null)
+    assertTrue(rollBackListWhole("a/feed.go", whole, listOf("vendor/lib")))
+    assertFalse(rollBackListWhole("a/feed.go", null, emptyList()))
+    assertFalse(rollBackListWhole("a/feed.go", whole.copy(problem = "git failed"), emptyList()))
+    assertFalse(rollBackListWhole("a/feed.go", whole.copy(notListed = 3), emptyList()))
+    assertFalse(rollBackListWhole("a/feed.go", whole.copy(unnamed = 1), emptyList()))
+    // A file of a repository inside the folder is not in the list since the start: the read of Git decides.
+    assertFalse(rollBackListWhole("vendor/lib/x.go", whole, listOf("vendor/lib")))
+    assertTrue(rollBackListWhole("vendor/library.go", whole, listOf("vendor/lib")))
+  }
 }

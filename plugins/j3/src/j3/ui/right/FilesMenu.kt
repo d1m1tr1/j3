@@ -24,6 +24,8 @@ data class MenuFacts(
   val history: Boolean = true,
   /** Whether the last read of the changes failed: then nothing is known of them. */
   val changesProblem: Boolean = false,
+  /** Whether the list of the changes was not cut: then a file that is not in it has no change. */
+  val listWhole: Boolean = true,
 )
 
 /** One entry. [why] is why it cannot be used; null for one that can. [icon] is a file of `icons/j3/menu`. */
@@ -104,6 +106,7 @@ fun filesMenu(target: FileTarget, facts: MenuFacts, fileManager: String = "Finde
     FileAct.TERMINAL -> WHY_SETTLED.takeIf { !facts.terminal }
     FileAct.CHANGES -> changesOffer(facts)
     FileAct.HISTORY -> if (facts.change?.untracked == true) WHY_NOT_IN_GIT else WHY_GIT_NOT_READ.takeIf { !facts.history }
+    FileAct.ROLL_BACK -> j3.git.rollBackOffer(facts.change, facts.changesKnown && !facts.changesProblem, facts.listWhole)
     else -> null
   }
   fun entry(act: FileAct, lineAbove: Boolean): FileEntry? {
@@ -230,3 +233,12 @@ fun changeTargetRefusal(workDir: String, folder: String, resolved: String?, path
   resolved != path -> "$path is a link now: its diff is not shown."
   else -> null
 }
+
+/**
+ * Whether a file at [path] that is not among the changes since the start has none, so that Roll Back is dim from
+ * memory: the list [sinceStart] was read, did not fail and names every file, and no repository of [repos] (paths
+ * from the folder's top) inside the folder holds the file. Otherwise the read of Git decides.
+ */
+fun rollBackListWhole(path: String, sinceStart: j3.changes.ThreadChanges?, repos: List<String>): Boolean =
+  sinceStart != null && sinceStart.problem == null && sinceStart.notListed == 0 && sinceStart.unnamed == 0 &&
+  repos.none { it.isNotEmpty() && (path == it || path.startsWith("$it/")) }

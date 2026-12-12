@@ -294,6 +294,7 @@ internal class FilesTab(
       ownTab = false, clipboard = com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(), built = BUILT_ACTS,
       history = target.kind != RowKind.FILE || historyKnown(target),
       changesProblem = target.root == root && (thread?.sinceStart?.problem != null || (thread?.repoChanges.orEmpty() + thread?.others.orEmpty()).any { it.changes?.problem != null }),
+      listWhole = target.root == root && rollBackListWhole(target.path, thread?.sinceStart, listed?.get(target.root.place)?.repos?.map { it.first }.orEmpty()),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
     )
 
@@ -1497,6 +1498,63 @@ internal class FilesTab(
   }
 
   /**
+   * Asks before the file of [target] goes back to the last commit, and puts it back after a yes. Its open tabs are
+   * saved first, so the question is about what is on the disk, and they are only read until it ended. The facts
+   * are read in the deepest repository that holds the file; the file must still be what they saw when it acts.
+   */
+  private fun askRollBack(target: FileTarget, at: FilesRoot) {
+    if (acting) return say("Another act on files is under way.")
+    acting = true
+    val name = target.path.substringAfterLast('/')
+    val busy = works(at.folder)
+    val repos = listed?.get(at.place)?.repos?.map { it.first }.orEmpty()
+    scope.launch {
+      try {
+        val real = withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(at.folder).toRealPath().resolve(target.path).toString()) }.getOrNull() }
+          ?: return@launch say("The folder is gone.")
+        val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.")
+        try {
+          val read: Any = withContext(Dispatchers.IO) {
+            when (val look = lookAgain(target)) {
+              is Look.Refused -> look.reason
+              is Look.Found -> {
+                // The real top that the look found, so the repository is named with no link.
+                val repo = repositoryFor(target.path, repos, java.nio.file.Files.exists(look.at.root.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                if (repo == null) "$name is not in a repository."
+                else j3.git.readRollBack(look.at.root.resolve(repo).toString(), if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/")) ?: "j3 could not read $name in Git."
+              }
+            }
+          }
+          if (at !in roots) return@launch
+          val facts = read as? j3.git.RollBackFacts ?: return@launch say(read as String)
+          if (!facts.inCommit) return@launch say(j3.git.ROLL_BACK_NOT_IN_GIT)
+          if (!facts.differs) return@launch say(j3.git.ROLL_BACK_SAME)
+          if (!askQuestion(rollBackQuestion(name, busy))) return@launch
+          // The panel shows another folder now: the yes was for a view that is gone.
+          if (at !in roots) return@launch say("The folder changed while the question was open: nothing was done.")
+          val refusal = withContext(Dispatchers.IO) {
+            try {
+              j3.git.rollBack(facts)
+            }
+            finally {
+              LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(real))?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, it) }
+              j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+            }
+          }
+          if (at in roots) say(refusal ?: "Rolled back $name.")
+        }
+        finally {
+          // The file stays where it is: what was unlocked for editing is so again.
+          tabs.putBack()
+        }
+      }
+      finally {
+        acting = false
+      }
+    }
+  }
+
+  /**
    * Shows [question] as j3's other questions do ([j3.ui.chat.askRewind] is the model). Cancel has the focus first and
    * is the default: Backspace and then Enter lose nothing. True for the button that acts.
    */
@@ -1693,6 +1751,7 @@ internal class FilesTab(
       FileAct.CUT -> copyFiles(target, at, cut = true)
       FileAct.PASTE -> paste(target, at)
       FileAct.TRASH -> if (target.kind != RowKind.TOP) askTrash(target, at)
+      FileAct.ROLL_BACK -> if (!folderRow) askRollBack(target, at)
       else -> {}
     }
   }
@@ -1842,7 +1901,7 @@ internal class FilesTab(
     val BUILT_ACTS = setOf(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
-      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH,
+      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK,
     )
 
     /** Expand all opens this many rows at most. */
