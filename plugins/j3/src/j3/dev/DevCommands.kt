@@ -430,6 +430,12 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev probe: " + states.joinToString("; ") { (agent, state) -> "${agent.id}=[${j3.agents.agentStateLine(state)}] $state" })
           }
           "agent-start" -> agentStartCommand()
+          "model-start" -> {
+            val repository = devRepository()
+            J3Projects().add(repository)
+            withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+            for (line in modelAtStartDev(project, repository, ::rememberDevThread)) LOG.info("j3 dev model-start: $line")
+          }
           "markdown" -> say(project, "markdown")
           "markdown-all" -> codeColours(say(project, "markdown-all"))
           "find" -> {

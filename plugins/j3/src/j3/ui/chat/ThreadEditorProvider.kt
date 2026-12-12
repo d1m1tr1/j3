@@ -50,6 +50,10 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
   internal fun removeQueuedForDev(id: String) = model.removeQueued(id)
   internal fun dismissRunForDev(key: String) = model.dismissRun(key)
 
+  /** For the dev commands: a pick of the model [id] and a choice of the agent [id] in the picker of this tab, as a click makes them. */
+  internal fun selectModelForDev(id: String) = model.selectModel(id)
+  internal fun setAgentForDev(id: String) = model.setAgent(id)
+
   override fun getComponent(): JComponent = component
   override fun getPreferredFocusedComponent(): JComponent = component
   override fun getName(): String = "Thread"
