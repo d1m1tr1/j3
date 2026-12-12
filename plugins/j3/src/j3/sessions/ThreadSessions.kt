@@ -44,7 +44,11 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
    */
   val modelChecks = j3.agents.ModelChecks(
     scope, knownModels,
-    version = { id -> j3.settings.AgentStatesService.getInstance().states.clis.value[id]?.version },
+    // As found by a page or a picker in this run, else asked of the program now (`--version`): after a restart nothing was found yet.
+    version = { id ->
+      j3.settings.AgentStatesService.getInstance().states.clis.value[id]?.version
+      ?: j3.agents.AgentProbe().cli(id, j3.agents.agentEnv(), j3.settings.programOf(j3.settings.J3SettingsService.getInstance().values.value.agentPrograms, id))?.version
+    },
     folder = { j3.J3Paths.home().resolve("model-check") },
     check = { id, folder -> AgentDefinitions.byId(id)?.let { definition -> j3.agents.checkModels({ s -> definition.connect(s) }, scope, folder) } },
   )

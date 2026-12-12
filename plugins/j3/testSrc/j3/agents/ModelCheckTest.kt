@@ -126,14 +126,31 @@ class ModelCheckTest {
   }
 
   @Test
-  fun `a check that found no model is noted as such`() = withTempHome { home ->
+  fun `the version of the agent is asked when a check is asked for, also when nothing knew it before`() = withTempHome { home ->
     agentTest { background ->
       val kept = KnownModels(home.resolve("agent-models.json"))
+      kept.put("codex", null, listOf(ModelChoice("old", "Old")), emptyList())
+      kept.checked("codex", 1_000L, "1.0", listedNone = false)
+      val runs = AtomicInteger()
+      val checks = ModelChecks(background, kept, version = { kotlinx.coroutines.delay(10); "2.0" }, now = { 2_000L }, folder = { home.resolve("model-check") },
+                               check = { _, _ -> runs.incrementAndGet(); Known(listOf(ModelChoice("new", "New")), emptyList()) })
+      checks.request("codex")?.join()
+      assertEquals(1, runs.get())
+      assertEquals("2.0", kept.lastCheck("codex")?.version)
+    }
+  }
+
+  @Test
+  fun `a check that found no model is noted as such, and the list kept before is gone`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      kept.put("claude", null, listOf(ModelChoice("old", "Old")), listOf(ModelChoice("low", "Low")))
       val checks = ModelChecks(background, kept, version = { null }, now = { 7L }, folder = { home.resolve("model-check") },
                                check = { _, _ -> Known(emptyList(), emptyList()) })
       checks.request("claude")
       withTimeout(10_000) { while (kept.lastCheck("claude") == null) delay(10) }
       assertEquals(j3.agents.ModelCheckMark(7L, null, listedNone = true), kept.lastCheck("claude"))
+      assertNull(kept.of("claude", null))
     }
   }
 }

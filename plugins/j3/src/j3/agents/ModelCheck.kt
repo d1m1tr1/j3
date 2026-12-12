@@ -101,7 +101,9 @@ suspend fun checkModels(
  * [folder], one fixed folder: an agent may note each folder it was started in. Off the UI thread.
  */
 class ModelChecks(
-  private val scope: CoroutineScope, private val known: KnownModels, private val version: (String) -> String?, private val now: () -> Long = System::currentTimeMillis,
+  private val scope: CoroutineScope, private val known: KnownModels,
+  /** The version of the agent's program now; it may run the program with `--version`, off the UI thread. */
+  private val version: suspend (String) -> String?, private val now: () -> Long = System::currentTimeMillis,
   private val folder: () -> Path, private val check: suspend (String, Path) -> Known?,
 ) {
   private val _running = MutableStateFlow<Set<String>>(emptySet())
@@ -126,7 +128,8 @@ class ModelChecks(
         if (!modelCheckDue(last, agentVersion, at, again)) return@launch
         val place = ready(folder()) ?: return@launch
         val found = check(agentId, place) ?: return@launch
-        if (found.models.isNotEmpty() || found.efforts.isNotEmpty()) known.put(agentId, null, found.models, found.efforts, found.current)
+        // What the agent answered is its list now, also none: a list kept before is not offered any more.
+        known.put(agentId, null, found.models, found.efforts, found.current)
         known.checked(agentId, at, agentVersion, listedNone = found.models.isEmpty())
       }
       finally {
