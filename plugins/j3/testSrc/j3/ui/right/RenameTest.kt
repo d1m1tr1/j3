@@ -78,4 +78,19 @@ class RenameTest {
     assertNotNull(end.reason)
     assertEquals(listOf("a.md"), Files.list(folder).use { s -> s.map { it.fileName.toString() }.toList() })
   }
+
+  @Test
+  fun `a file that another took the place of while the field was open is not renamed`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.toRealPath().resolve("work"))
+    Files.writeString(folder.resolve("a.md"), "seen")
+    val target = FileTarget(FilesRoot("k", null, "p", "work", folder.toString()), "a.md", RowKind.FILE, false)
+    val seen = keyOf(target)
+    assertNotNull(seen)
+    assertNull(changedSince(seen, (lookAgain(target) as Look.Found).at))
+    Files.move(folder.resolve("a.md"), folder.resolve("old.md"))
+    Files.writeString(folder.resolve("a.md"), "another")
+    assertEquals("a.md is another file now: it is not renamed.", changedSince(seen, (lookAgain(target) as Look.Found).at))
+    // A key that could not be read is no "same".
+    assertNotNull(changedSince(null, (lookAgain(target) as Look.Found).at))
+  }
 }

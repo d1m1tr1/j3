@@ -31,6 +31,7 @@ import j3.ui.files.pictureSaid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1306,11 +1307,12 @@ internal class FilesTab(
     val path = TreePath(node.path)
     tree.scrollPathToVisible(path)
     val bounds = fieldBounds(path) ?: return
-    // A Mac and Windows take a name in another case as the same name; the disk decides at the rename in every case.
-    val ignoresCase = com.intellij.openapi.util.SystemInfo.isMac || com.intellij.openapi.util.SystemInfo.isWindows
-    val field = RenameField(tree, target, namesBeside(target.path, at), ignoresCase, keep = { name -> closeRename(); renameTo(target, at, name) }, leave = {
+    // Whether a disk takes a name in another case as the same is not asked here: the rename refuses a taken name on the disk.
+    // What the row is now on the disk, to tell it at the rename from a file that took its place meanwhile.
+    val seen = scope.async(Dispatchers.IO) { keyOf(target) }
+    val field = RenameField(tree, target, namesBeside(target.path, at), ignoresCase = false, keep = { name -> closeRename(); renameTo(target, at, name, seen) }, leave = { byKey ->
       closeRename()
-      tree.requestFocusInWindow()
+      if (byKey) tree.requestFocusInWindow()
     })
     renaming = field
     field.open(bounds)
@@ -1342,24 +1344,27 @@ internal class FilesTab(
    * and a text that cannot be saved ends it. The row is looked at again, the rename refuses a taken name in one
    * step, and the tabs open again at the new path. The panel lists the folder again.
    */
-  private fun renameTo(target: FileTarget, at: FilesRoot, name: String) {
+  private fun renameTo(target: FileTarget, at: FilesRoot, name: String, seen: kotlinx.coroutines.Deferred<Any?>) {
     scope.launch {
       val top = withContext(Dispatchers.IO) { runCatching { Path.of(at.folder).toRealPath() }.getOrNull() } ?: return@launch say("The folder is gone.")
       if (at !in roots) return@launch
-      val oldPath = top.resolve(target.path).toString()
+      // The paths of the platform's files have / on every system.
+      val oldPath = com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(top.resolve(target.path).toString())
+      val seenKey = seen.await()
       val tabs = j3.ui.files.MovedTabs.take(project, oldPath) ?: return@launch say("${target.path} has changes that could not be saved: it is not renamed.")
       val newPath = renamedPath(target.path, name)
       val (end, found) = withContext(Dispatchers.IO) {
         try {
           val end = when (val look = lookAgain(target)) {
             is Look.Refused -> ActEnd(emptyList(), listOf(target.path), look.reason)
-            is Look.Found -> FileActs(trash = { throw java.io.IOException("a rename does not use the Trash") }).rename(look.at, name)
+            is Look.Found -> changedSince(seenKey, look.at)?.let { ActEnd(emptyList(), listOf(target.path), it) }
+              ?: FileActs(trash = { throw java.io.IOException("a rename does not use the Trash") }).rename(look.at, name)
           }
           // The platform is told of the old path and the new one, and the moved files of the tabs are found at their new place.
           val local = LocalFileSystem.getInstance()
           local.refreshAndFindFileByNioFile(top.resolve(target.path).parent ?: top)?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }
           val found = if (end.reason != null) emptyMap() else tabs.paths.mapNotNull { open ->
-            j3.ui.files.movedPath(open, oldPath, top.resolve(newPath).toString())?.let { moved -> local.refreshAndFindFileByNioFile(Path.of(moved))?.let { open to it } }
+            j3.ui.files.movedPath(open, oldPath, com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(top.resolve(newPath).toString()))?.let { moved -> local.refreshAndFindFileByNioFile(Path.of(moved))?.let { open to it } }
           }.toMap()
           end to found
         }
@@ -1367,7 +1372,7 @@ internal class FilesTab(
           j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
         }
       }
-      if (end.reason == null) tabs.reopen(found)
+      if (end.reason == null) tabs.reopen(found) else tabs.putBack()
       if (at !in roots) return@launch
       if (end.reason != null) return@launch say(end.reason)
       if (target.kind != RowKind.FOLDER) {

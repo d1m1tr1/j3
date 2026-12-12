@@ -23,7 +23,7 @@ internal fun movedPath(open: String, from: String, to: String): String? = when {
  * whom the tab was opened for. The platform closes the old tabs when it sees that their files are gone. Made and
  * used on the UI thread.
  */
-internal class MovedTabs private constructor(private val project: Project, private val tabs: List<Tab>) {
+internal class MovedTabs private constructor(private val project: Project, private val tabs: List<Tab>, private val locked: List<VirtualFile>) {
   private class Tab(
     val window: EditorWindow, val index: Int, val file: VirtualFile, val pinned: Boolean, val preview: Boolean, val selected: Boolean, val line: Int?,
     val unlocked: Boolean, val owner: Owner?,
@@ -43,6 +43,9 @@ internal class MovedTabs private constructor(private val project: Project, priva
         if (documents.isDocumentUnsaved(document)) return null
       }
       val unlocked = UnlockedFiles.of(project).unlocked.files()
+      // Until the files are at their new place they are only read: a word typed now would go with the old tab, unsaved.
+      val locked = unlocked.filter { movedPath(it.path, path, path) != null }
+      for (file in locked) UnlockedFiles.of(project).unlocked.closed(file)
       val tabs = ArrayList<Tab>()
       for (window in FileEditorManagerEx.getInstanceEx(project).windows) {
         for ((index, file) in window.fileList.withIndex()) {
@@ -52,8 +55,13 @@ internal class MovedTabs private constructor(private val project: Project, priva
           tabs += Tab(window, index, file, window.isFilePinned(file), composite?.isPreview == true, window.selectedFile == file, line, file in unlocked, file.getUserData(OWNER))
         }
       }
-      return MovedTabs(project, tabs)
+      return MovedTabs(project, tabs, locked)
     }
+  }
+
+  /** The act did not happen: the files that were unlocked for editing are so again. On the UI thread. */
+  fun putBack() {
+    for (file in locked) if (file.isValid) UnlockedFiles.of(project).unlock(file)
   }
 
   /** The paths of the files of the tabs, to be found at their new place off the UI thread. */

@@ -40,6 +40,22 @@ fun renameRefusal(now: String, typed: String, there: Set<String>, ignoresCase: B
   else -> null
 }
 
+/** The file key of the row of [target] as it is now; null when it cannot be read. Reads the disk: not for the UI thread. */
+internal fun keyOf(target: FileTarget): Any? = (lookAgain(target) as? Look.Found)?.at?.let { at ->
+  try { java.nio.file.Files.readAttributes(at.file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: java.io.IOException) { null }
+}
+
+/** Why the row [at] is not the file whose key was [seen] when the field opened; null when it is. Reads the disk. */
+internal fun changedSince(seen: Any?, at: OnDisk): String? {
+  val now = try {
+    java.nio.file.Files.readAttributes(at.file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+  }
+  catch (_: java.io.IOException) {
+    null
+  }
+  return if (seen != null && now != null && seen.toString() == now.toString()) null else "${at.relative} is another file now: it is not renamed."
+}
+
 /** How much of [name] is picked when the field opens: the part before the ending; the whole name of a folder and of a name with no ending. */
 fun pickedPart(name: String, folder: Boolean): Int {
   val dot = if (folder) -1 else name.lastIndexOf('.')
@@ -64,7 +80,8 @@ internal class RenameField(
   private val there: Set<String>,
   private val ignoresCase: Boolean,
   private val keep: (String) -> Unit,
-  private val leave: () -> Unit,
+  /** Leaves with no rename; true for Esc, false for a click elsewhere. */
+  private val leave: (byKey: Boolean) -> Unit,
 ) {
   private val now = renamedName(target.path)
   private var ended = false
@@ -93,11 +110,11 @@ internal class RenameField(
       override fun textChanged(e: javax.swing.event.DocumentEvent) = showRefusal()
     })
     field.registerKeyboardAction({ enter() }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
-    field.registerKeyboardAction({ end() }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED)
+    field.registerKeyboardAction({ end(byKey = true) }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED)
     field.addFocusListener(object : FocusAdapter() {
       override fun focusLost(e: FocusEvent) {
         // A click elsewhere leaves; a window of the system that takes the focus a moment does not.
-        if (!e.isTemporary) end()
+        if (!e.isTemporary) end(byKey = false)
       }
     })
   }
@@ -114,17 +131,17 @@ internal class RenameField(
 
   private fun enter() {
     val typed = field.text
-    if (typed == now) return end()
+    if (typed == now) return end(byKey = true)
     if (refusal() != null) return showRefusal()
     ended = true
     keep(typed)
   }
 
   /** Leaves the field: nothing is renamed. */
-  fun end() {
+  fun end(byKey: Boolean) {
     if (ended) return
     ended = true
-    leave()
+    leave(byKey)
   }
 
   /** Puts the field at [bounds] of the tree, and the refusal under it. */
