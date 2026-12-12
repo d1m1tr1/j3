@@ -8,8 +8,14 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
-/** What an agent listed when one of its sessions last started: its models and its effort levels, by id and name. */
-data class Known(val models: List<ModelChoice>, val efforts: List<ModelChoice>)
+/**
+ * What an agent listed when one of its sessions last started: its models and its effort levels, by id and name.
+ * [current] is the model the agent chose itself then. [dropped] are the models that left its list, with their names.
+ */
+data class Known(val models: List<ModelChoice>, val efforts: List<ModelChoice>, val current: String? = null, val dropped: List<ModelChoice> = emptyList())
+
+/** The last check of an agent's models ([j3.agents.ModelCheck]): when, with which version of the agent, and whether it listed no model. */
+data class ModelCheckMark(val at: Long, val version: String?, val listedNone: Boolean)
 
 /**
  * What each agent listed the last time it ran, for the picker of a thread whose agent has not started. One entry
@@ -22,8 +28,15 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   @Serializable
   private data class Choice(val id: String, val label: String)
 
+  /**
+   * Of a built-in agent: its lists, its own model ([current]), the models that left its list ([dropped], newest first),
+   * and its last check ([checkedAt], [checkedVersion], [checkedNone]).
+   */
   @Serializable
-  private data class Entry(val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList())
+  private data class Entry(
+    val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList(), val current: String? = null, val dropped: List<Choice> = emptyList(),
+    val checkedAt: Long? = null, val checkedVersion: String? = null, val checkedNone: Boolean = false,
+  )
 
   /** Of an agent the user added: which command it listed this with ([command], a fingerprint and no word of the command), and the list. */
   @Serializable
@@ -36,7 +49,9 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   private fun fingerprint(command: List<String>): String =
     java.security.MessageDigest.getInstance("SHA-256").digest(command.joinToString("\u0000") { "${it.length}:$it" }.toByteArray()).joinToString("") { "%02x".format(it) }
 
-  private fun known(models: List<Choice>, efforts: List<Choice>) = Known(plain(models.map { ModelChoice(it.id, it.label) }), plain(efforts.map { ModelChoice(it.id, it.label) }))
+  private fun known(models: List<Choice>, efforts: List<Choice>, current: String? = null, dropped: List<Choice> = emptyList()) =
+    Known(plain(models.map { ModelChoice(it.id, it.label) }), plain(efforts.map { ModelChoice(it.id, it.label) }), current?.takeIf { it.isNotBlank() && it.length <= MAX_CHARS },
+          plain(dropped.map { ModelChoice(it.id, it.label) }))
 
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
@@ -45,7 +60,7 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   private val ofCommands = HashMap<String, Pair<List<String>, Known>>()
 
   /** Keeps what the agent [agentId] listed. [command] is the command of an agent the user added; null for a built-in agent. */
-  fun put(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>) {
+  fun put(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String? = null) {
     val known = Known(plain(models), plain(efforts))
     synchronized(lock) {
       // A file that cannot be read is no entries: it is replaced whole.
@@ -59,17 +74,37 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
         else ownerOnly(file)
         return
       }
-      val entry = Entry(known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) })
+      val before = kept.agents[agentId]
+      val ids = known.models.map { it.id }.toSet()
+      // The names of the models that left the list: a pick of one is named, not shown as an id.
+      val left = before?.models.orEmpty().filter { it.id !in ids }
+      val dropped = (left + before?.dropped.orEmpty()).filter { it.id !in ids }.distinctBy { it.id }.take(MAX_DROPPED)
+      val entry = (before ?: Entry()).copy(models = known.models.map { Choice(it.id, it.label) }, efforts = known.efforts.map { Choice(it.id, it.label) },
+                                           current = current ?: before?.current?.takeIf { it in ids }, dropped = dropped)
       // Unchanged: nothing to write, but a file that others could read is the user's alone from here on, as above.
-      if (kept.agents[agentId] == entry) return ownerOnly(file)
+      if (before == entry) return ownerOnly(file)
       write(kept.copy(agents = kept.agents + (agentId to entry)))
     }
+  }
+
+  /** Notes a check of the models of the built-in agent [agentId] at [at], with its [version], and whether it [listedNone]. */
+  fun checked(agentId: String, at: Long, version: String?, listedNone: Boolean) {
+    synchronized(lock) {
+      val kept = read() ?: Kept()
+      val entry = (kept.agents[agentId] ?: Entry()).copy(checkedAt = at, checkedVersion = version?.take(MAX_CHARS), checkedNone = listedNone)
+      write(kept.copy(agents = kept.agents + (agentId to entry)))
+    }
+  }
+
+  /** The last check of the models of [agentId]; null when there was none or the file cannot be read. */
+  fun lastCheck(agentId: String): ModelCheckMark? = synchronized(lock) {
+    read()?.agents?.get(agentId)?.let { entry -> entry.checkedAt?.let { ModelCheckMark(it, entry.checkedVersion, entry.checkedNone) } }
   }
 
   /** What [agentId] listed last; null when nothing is kept, the file cannot be read, or [command] is not the one it was listed with. */
   fun of(agentId: String, command: List<String>?): Known? = synchronized(lock) {
     val known = if (command != null) ofCommands[agentId]?.takeIf { it.first == command }?.second ?: keptOfCommand(agentId, command)
-                else read()?.agents?.get(agentId)?.let { entry -> known(entry.models, entry.efforts) }
+                else read()?.agents?.get(agentId)?.let { entry -> known(entry.models, entry.efforts, entry.current, entry.dropped) }
     known?.takeIf { it.models.isNotEmpty() || it.efforts.isNotEmpty() }
   }
 
@@ -138,5 +173,8 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
     const val MAX_CHOICES = 200
     const val MAX_CHARS = 200
     const val MAX_BYTES = 1_000_000
+
+    /** How many models that left a list keep their names. */
+    const val MAX_DROPPED = 50
   }
 }

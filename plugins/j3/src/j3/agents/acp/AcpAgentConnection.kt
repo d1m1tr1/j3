@@ -987,6 +987,18 @@ class AcpAgentConnection(
 
   override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = announced.receiveAsFlow()
 
+  /** The lists of models and efforts that config updates brought, for [modelAnnouncements]. Only the newest are kept. */
+  private val listed = kotlinx.coroutines.channels.Channel<j3.agents.ModelsListed>(4, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+
+  override val modelAnnouncements: Flow<j3.agents.ModelsListed> = listed.receiveAsFlow()
+
+  /** What the agent listed last, at the start or in an update: an update that repeats it is no news. Guarded by [modeRecord]. */
+  private var lastListed: j3.agents.ModelsListed? = null
+
+  /** The start took the models from a model list, not from an option: an option merely called "model" does not replace it. */
+  @Volatile
+  private var startedWithList = false
+
   /** Set when the running turn is being cancelled: a question that comes after that is not shown. */
   @Volatile
   private var turnCancelled = false
@@ -1061,13 +1073,16 @@ class AcpAgentConnection(
     val hasModelList = session.modelsSupported && session.availableModels.isNotEmpty()
     val modelOption = if (hasModelList) selects(session).firstOrNull { it.category == SessionConfigOptionCategory.MODEL }
                       else selectOption(session, SessionConfigOptionCategory.MODEL, "model")
+    startedWithList = modelOption == null && hasModelList
     if (modelOption == null && hasModelList) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
+      synchronized(modeRecord) { lastListed = j3.agents.ModelsListed(models, session.currentModel.value.value, efforts, effort?.currentValue?.value) }
       return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session), currentModeId(session), modeNames(session))
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
     val model = modelOption
     modelConfigId = model?.id
+    synchronized(modeRecord) { lastListed = j3.agents.ModelsListed(choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value) }
     return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session), currentModeId(session), modeNames(session))
   }
 
@@ -1199,7 +1214,7 @@ class AcpAgentConnection(
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
       session.prompt(content).collect { event ->
         when (event) {
-          is Event.SessionUpdateEvent -> for (mapped in map(event.update)) {
+          is Event.SessionUpdateEvent -> for (mapped in map(event.update).also { modelsAnnounced(event.update)?.let { news -> listed.trySend(news) } }) {
             send(mapped)
             noteToolCall(mapped)
           }
@@ -1356,6 +1371,46 @@ class AcpAgentConnection(
   }
 
   /**
+   * What a config update says of the models and the effort levels, when that is news: the option of the models as
+   * the start took it (by its id), else one the agent marks as the model one, and when the start had no model list,
+   * one called "model"; the effort option the same way. An option that now holds the models is the one a pick
+   * goes to from then on. Null for any other update, and for lists that are the same as the last ones.
+   */
+  @OptIn(UnstableApi::class)
+  internal fun modelsAnnounced(update: SessionUpdate): j3.agents.ModelsListed? {
+    if (update !is SessionUpdate.ConfigOptionUpdate) return null
+    val selects = update.configOptions.filterIsInstance<SessionConfigOption.Select>()
+    val model = modelConfigId?.let { id -> selects.firstOrNull { it.id == id } }
+                ?: selects.firstOrNull { it.category == SessionConfigOptionCategory.MODEL }
+                ?: selects.firstOrNull { it.id.value == "model" }.takeIf { !startedWithList }
+    val effort = effortConfigId?.let { id -> selects.firstOrNull { it.id == id } }
+                 ?: selects.firstOrNull { it.category == SessionConfigOptionCategory.THOUGHT_LEVEL }
+                 ?: selects.firstOrNull { it.id.value == "effort" }
+    if (model == null && effort == null) return null
+    return synchronized(modeRecord) {
+      val before = lastListed
+      val now = j3.agents.ModelsListed(
+        if (model != null) choices(model) else before?.models, if (model != null) model.currentValue.value else before?.currentModelId,
+        if (effort != null) choices(effort) else before?.efforts, if (effort != null) effort.currentValue.value else before?.currentEffortId,
+      )
+      // A change of the current choice alone is not a new list: j3's own pick comes back that way.
+      if (before != null && before.models == now.models && before.efforts == now.efforts) {
+        lastListed = now
+        return@synchronized null
+      }
+      lastListed = now
+      // A pick goes by the option only where the session takes options: the library refuses one that it did not announce at the start.
+      val takesOptions = session?.configOptionsSupported == true
+      if (model != null && takesOptions) {
+        modelConfigId = model.id
+        startedWithList = false
+      }
+      if (effort != null && takesOptions) effortConfigId = effort.id
+      now
+    }
+  }
+
+  /**
    * The mode an update of the agent's says the session is in now, when that is news: a mode update, or a change of
    * the config option that holds the mode. Null for any other update and for a mode that is already known.
    */
@@ -1378,6 +1433,7 @@ class AcpAgentConnection(
    */
   internal suspend fun notified(notification: SessionUpdate) {
     modeAnnounced(notification)?.let { announced.trySend(it) }
+    modelsAnnounced(notification)?.let { listed.trySend(it) }
     ownTurnUpdate(notification)
     if (notification !is SessionUpdate.AvailableCommandsUpdate) return
     // One at a time with the start of a turn, so a list is passed on once and never after a newer one.

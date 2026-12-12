@@ -29,7 +29,8 @@ class KnownModelsTest {
     assertNull(again.of("other", null))
     // One entry per agent: a newer list replaces the one before.
     again.put("claude", null, listOf(ModelChoice("sonnet-5-5", "Sonnet 5.5")), emptyList())
-    assertEquals(Known(listOf(ModelChoice("sonnet-5-5", "Sonnet 5.5")), emptyList()), KnownModels(file).of("claude", null))
+    assertEquals(listOf(ModelChoice("sonnet-5-5", "Sonnet 5.5")), KnownModels(file).of("claude", null)?.models)
+    assertEquals(emptyList<ModelChoice>(), KnownModels(file).of("claude", null)?.efforts)
     assertEquals(Known(listOf(ModelChoice("g", "GPT")), emptyList()), KnownModels(file).of("codex", null))
   }
 
@@ -120,7 +121,52 @@ class KnownModelsTest {
       assertNull(kept.of("replay", null))
       session.send("count")
       assertTrue(session.models.value.isNotEmpty())
-      assertEquals(Known(session.models.value, session.efforts.value), kept.of("replay", null))
+      assertEquals(session.models.value, kept.of("replay", null)?.models)
+      assertEquals(session.efforts.value, kept.of("replay", null)?.efforts)
     }
+  }
+
+  @Test
+  fun `a session keeps the list that its agent settles on after the start, with the agent's own model`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      val store = ThreadStore()
+      val id = store.create("/tmp", "later", null, "New thread").id
+      val later = AgentDefinition("later", "Later") { scope -> j3.agents.replay.ReplayAgent.connect(scope, shape = j3.agents.replay.ReplayShape.ONE_MODEL_THEN_LIST) }
+      val session = ThreadSession(id, store, later, background, knownModels = kept)
+      session.send("count")
+      kotlinx.coroutines.withTimeout(10_000) { while (session.models.value.size < 2) kotlinx.coroutines.delay(20) }
+      assertEquals(listOf(j3.agents.replay.ReplayAgent.FAST, j3.agents.replay.ReplayAgent.SLOW), session.models.value.map { it.id })
+      val known = kotlinx.coroutines.withTimeout(10_000) { var k = kept.of("later", null); while (k?.models?.size != 2) { kotlinx.coroutines.delay(20); k = kept.of("later", null) }; k }
+      assertEquals(j3.agents.replay.ReplayAgent.FAST, known.current)
+    }
+  }
+
+  @Test
+  fun `a model that leaves the list keeps its name, and the agent's own model is kept`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    KnownModels(file).put("codex", null, models, efforts, current = "opus-5-5")
+    KnownModels(file).put("codex", null, models.drop(1), efforts, current = "opus-5-5")
+    val known = KnownModels(file).of("codex", null)!!
+    assertEquals("opus-5-5", known.current)
+    assertEquals(listOf(ModelChoice("fable-5-2", "Fable 5.2")), known.dropped)
+    // Back in the list: no longer among those that left.
+    KnownModels(file).put("codex", null, models, efforts)
+    assertEquals(emptyList<ModelChoice>(), KnownModels(file).of("codex", null)!!.dropped)
+  }
+
+  @Test
+  fun `a check of the models is noted with its time and the agent's version, and one that found none is told apart`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    assertNull(KnownModels(file).lastCheck("codex"))
+    KnownModels(file).put("codex", null, models, efforts)
+    KnownModels(file).checked("codex", 1_000L, "0.175.0", listedNone = false)
+    assertEquals(ModelCheckMark(1_000L, "0.175.0", listedNone = false), KnownModels(file).lastCheck("codex"))
+    // A newer list keeps the mark of the check.
+    KnownModels(file).put("codex", null, models.take(1), efforts)
+    assertEquals(ModelCheckMark(1_000L, "0.175.0", listedNone = false), KnownModels(file).lastCheck("codex"))
+    KnownModels(file).checked("antigravity", 2_000L, null, listedNone = true)
+    assertEquals(ModelCheckMark(2_000L, null, listedNone = true), KnownModels(file).lastCheck("antigravity"))
+    assertNull(KnownModels(file).of("antigravity", null))
   }
 }

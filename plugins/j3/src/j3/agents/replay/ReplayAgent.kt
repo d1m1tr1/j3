@@ -82,7 +82,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * decoded by the same [AcpAgentConnection] that talks to real agents.
  */
 /** A shape an agent can have, which Replay then plays: what such an agent does not offer, or how it fails. */
-enum class ReplayShape { NO_MODES, NO_MODELS, NO_USAGE, NO_RESUME, UNKNOWN_OPTION_KIND, EXIT_DURING_INITIALIZE, AUTH_REQUIRED, AUTH_REQUIRED_AT_START }
+enum class ReplayShape { NO_MODES, NO_MODELS, NO_USAGE, NO_RESUME, UNKNOWN_OPTION_KIND, EXIT_DURING_INITIALIZE, AUTH_REQUIRED, AUTH_REQUIRED_AT_START, ONE_MODEL_THEN_LIST }
 
 object ReplayAgent {
   /** Sessions this agent still "remembers": session id to the number of prompts it has seen. Lives as long as the app. */
@@ -218,6 +218,11 @@ private class ReplaySession(
       AvailableCommand("clear", "Start over with an empty conversation"),
       AvailableCommand("usage", "Show what this account has used"),
     )))
+    if (shape == ReplayShape.ONE_MODEL_THEN_LIST) {
+      kotlinx.coroutines.delay(200)
+      offered = modelInfos
+      currentCoroutineContext().client.notify(SessionUpdate.ConfigOptionUpdate(configOptions))
+    }
   }
 
   @Volatile
@@ -253,7 +258,14 @@ private class ReplaySession(
 
   private val modelInfos = listOf(ModelInfo(ModelId(ReplayAgent.FAST), "Replay Fast"), ModelInfo(ModelId(ReplayAgent.SLOW), "Replay Slow"))
 
-  override val availableModels: List<ModelInfo> = if (modelsAsConfigOption || shape == ReplayShape.NO_MODELS) emptyList() else modelInfos
+  /** As an agent that lists one model at `session/new` and its whole list a moment later ([ReplayShape.ONE_MODEL_THEN_LIST]). */
+  private val asOption = modelsAsConfigOption || shape == ReplayShape.ONE_MODEL_THEN_LIST
+
+  /** The models the option offers now: one of them until [postInitialize] has sent the whole list, for that shape. */
+  @Volatile
+  private var offered: List<ModelInfo> = if (shape == ReplayShape.ONE_MODEL_THEN_LIST) modelInfos.take(1) else modelInfos
+
+  override val availableModels: List<ModelInfo> = if (asOption || shape == ReplayShape.NO_MODELS) emptyList() else modelInfos
 
   override val defaultModel: ModelId = ModelId(ReplayAgent.FAST)
 
@@ -263,13 +275,13 @@ private class ReplaySession(
   }
 
   override val configOptions: List<SessionConfigOption>
-    get() = if (!modelsAsConfigOption || shape == ReplayShape.NO_MODELS) emptyList() else listOf(
+    get() = if (!asOption || shape == ReplayShape.NO_MODELS) emptyList() else listOf(
       SessionConfigOption.Select(
         id = SessionConfigId("model"),
         name = "Model",
         category = SessionConfigOptionCategory.MODEL,
         currentValue = SessionConfigValueId(model),
-        options = SessionConfigSelectOptions.Flat(modelInfos.map { SessionConfigSelectOption(SessionConfigValueId(it.modelId.value), it.name) }),
+        options = SessionConfigSelectOptions.Flat(offered.map { SessionConfigSelectOption(SessionConfigValueId(it.modelId.value), it.name) }),
       ),
       SessionConfigOption.Select(
         id = SessionConfigId("effort"),

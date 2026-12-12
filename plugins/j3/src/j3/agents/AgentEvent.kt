@@ -267,6 +267,12 @@ class AgentTools(
 }
 
 /**
+ * What the agent said of its models and its effort levels after its session started: a config update. A null list
+ * was not named in the update. The current ids are the agent's own choice at that moment.
+ */
+data class ModelsListed(val models: List<ModelChoice>?, val currentModelId: String?, val efforts: List<ModelChoice>?, val currentEffortId: String?)
+
+/**
  * A turn that the agent starts by itself, with no prompt. The connection opens it at the first content update or
  * request that comes while no prompt is open.
  */
@@ -381,6 +387,12 @@ interface AgentConnection {
    * [prompt]. One collector at a time.
    */
   val modeAnnouncements: Flow<AgentEvent.ModeChanged> get() = kotlinx.coroutines.flow.emptyFlow()
+
+  /**
+   * The lists of models and effort levels that the agent sent after its start, in a config update, when they differ
+   * from what it listed before. In a turn and between turns. One collector at a time.
+   */
+  val modelAnnouncements: Flow<ModelsListed> get() = kotlinx.coroutines.flow.emptyFlow()
 
   /**
    * One value each time an own turn opens: a turn that the agent starts with no prompt. The turn is then ready for

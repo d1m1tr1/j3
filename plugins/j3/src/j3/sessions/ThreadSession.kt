@@ -393,6 +393,9 @@ class ThreadSession(
   /** Listens to what the current connection says about the agent's mode between turns. Ends with the connection. */
   @Volatile private var announcements: Job? = null
 
+  /** Collects the lists of models that the agent sends after its start: the newest is shown and kept. */
+  @Volatile private var listings: Job? = null
+
   /** Listens for the turns that the agent of the current connection starts by itself. Ends with the connection. */
   @Volatile private var ownSignals: Job? = null
 
@@ -3198,6 +3201,21 @@ class ThreadSession(
     if (this.connection === connection) applyMode(connection, atStart = false)
   }
 
+  /**
+   * The agent of [from] listed its models or its efforts anew after its start (part 46): the picker shows the newest
+   * list, and it is kept for threads of this agent that have not started. Off the UI thread: it writes a small file.
+   */
+  private suspend fun modelsListed(from: AgentConnection, listed: j3.agents.ModelsListed) {
+    if (connection !== from) return
+    listed.models?.let { _models.value = it }
+    listed.efforts?.let { _efforts.value = it }
+    val models = _models.value
+    val efforts = _efforts.value
+    knownModels?.let { known ->
+      withContext(Dispatchers.IO) { try { known.put(agent.id, agent.custom?.command, models, efforts, listed.currentModelId) } catch (_: Exception) {} }
+    }
+  }
+
   /** For the dev commands: starts the thread's agent as its first turn would, and sends nothing. The connection, or null when it did not start. */
   internal suspend fun startForDev(): AgentConnection? = connect(TranscriptReducer(nextTurn(store.transcript(threadId))))
 
@@ -3797,7 +3815,7 @@ class ThreadSession(
       if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
       _models.value = info.models
       // Kept for the picker of a thread of this agent that has not started. Ids and names only.
-      knownModels?.let { known -> try { known.put(agent.id, agent.custom?.command, info.models, info.efforts) } catch (_: Exception) {} }
+      knownModels?.let { known -> try { known.put(agent.id, agent.custom?.command, info.models, info.efforts, info.currentModelId) } catch (_: Exception) {} }
       _promptCapabilities.value = info.prompt
       _canSteer.value = info.canSteer
       // An agent the user added is known by the modes this session offers. They are kept with the session.
@@ -3861,6 +3879,7 @@ class ThreadSession(
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
+      listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }
       ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
       ownSignals = scope.launch { fresh.ownTurnSignals.collect { ownTurnOpened() } }
       // The events and the numbers of the connection before this one are over.
@@ -4289,6 +4308,8 @@ class ThreadSession(
   private fun dropConnection() {
     announcements?.cancel()
     announcements = null
+    listings?.cancel()
+    listings = null
     ownSignals?.cancel()
     ownSignals = null
     agentStepsJob?.cancel()
