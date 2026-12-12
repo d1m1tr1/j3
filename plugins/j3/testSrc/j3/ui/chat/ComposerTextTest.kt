@@ -49,6 +49,14 @@ class ComposerTextTest {
   }
 
   @Test
+  fun `two copies of one file are one attachment when a box and a message meet`() {
+    val first = j3.agents.Attachment("/h/threads/t/attachments/copied-1-1/shot.png", "shot.png", j3.agents.AttachmentKind.IMAGE, "image/png", source = "/x/shot.png")
+    val second = first.copy(path = "/h/threads/t/attachments/copied-2-1/shot.png")
+    assertEquals(listOf(first), editedDraft(Draft("", listOf(first)), QueuedMessage("q", "look", listOf(second))).attachments)
+    assertEquals(listOf(second), backInBox(Draft("", listOf(first)), Draft("look", listOf(second))).attachments)
+  }
+
+  @Test
   fun `a queued message with files says so`() {
     val log = j3.agents.Attachment("/x/error.log", "error.log", j3.agents.AttachmentKind.FILE)
     assertEquals("Queued: look · error.log", queuedLabel(QueuedMessage("q", "look", listOf(log))))

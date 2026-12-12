@@ -833,20 +833,91 @@ class ChatViewModelTest {
       assertEquals(listOf("shot.png", "error.log"), added.attachments.map { it.name })
       assertEquals("gone.txt was not found.", added.refusal)
       // What the chips say: the bytes of each, and nothing more for a picture that is none and a file that is no pasted text.
-      assertEquals(mapOf(image.toString() to AttachmentFacts(3, null, null, null, null), log.toString() to AttachmentFacts(4, null, null, null, null)), added.facts)
+      val (shotCopy, logCopy) = added.attachments.map { java.nio.file.Path.of(it.path) }
+      assertEquals(mapOf(shotCopy.toString() to AttachmentFacts(3, null, null, null, null), logCopy.toString() to AttachmentFacts(4, null, null, null, null)), added.facts)
       assertEquals(added.facts, f.model.facts(added.attachments))
       assertEquals(null, f.model.sendProblem(added.attachments))
       f.model.send("attached", added.attachments)
       val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
-      assertEquals("text, image image/png 3 bytes, file error.log ${log.toUri()}", done.items.filterIsInstance<TranscriptItem.AgentMessage>().single().text)
+      assertEquals("text, image image/png 3 bytes, file error.log ${logCopy.toUri()}", done.items.filterIsInstance<TranscriptItem.AgentMessage>().single().text)
       assertEquals(added.attachments, done.items.filterIsInstance<TranscriptItem.UserMessage>().single().attachments)
       // Attachments alone are a message.
       f.model.send("", added.attachments.take(1))
       f.model.await { s -> s.items.count { it is TranscriptItem.UserMessage } == 2 }
       f.model.stop()
       f.model.await { !it.running }
-      java.nio.file.Files.delete(log)
+      java.nio.file.Files.delete(logCopy)
       assertEquals("error.log is no longer there.", f.model.sendProblem(added.attachments))
+    }
+  }
+
+  @Test
+  fun `an attached file is copied into the thread's own folder, and the agent gets the copy`() = withTempHome { home ->
+    val outside = java.nio.file.Files.createTempDirectory("j3-outside")
+    try {
+      agentTest { background ->
+        val f = fixture(background)
+        val folder = home.resolve("threads").resolve(f.id).resolve("attachments")
+        val image = outside.resolve("shot.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3)) }
+        val log = outside.resolve("error.log").also { java.nio.file.Files.writeString(it, "boom") }
+        val added = f.model.attach(listOf(image, log), emptyList())
+        assertEquals(null, added.refusal)
+        for ((attachment, first) in added.attachments.zip(listOf(image, log))) {
+          val copy = java.nio.file.Path.of(attachment.path)
+          assertEquals(folder, copy.parent.parent)
+          assertTrue(Regex("copied-\\d+-\\d+").matches(copy.parent.fileName.toString()), copy.toString())
+          assertEquals(first.fileName, copy.fileName)
+          assertEquals(first.toString(), attachment.source)
+          assertTrue(java.nio.file.Files.readAllBytes(first).contentEquals(java.nio.file.Files.readAllBytes(copy)))
+        }
+        val logCopy = java.nio.file.Path.of(added.attachments[1].path)
+        // The first files change or go: the copies are what is sent, with the bytes they had when they were attached.
+        java.nio.file.Files.write(image, byteArrayOf(9, 9, 9, 9))
+        java.nio.file.Files.delete(log)
+        assertEquals(null, f.model.sendProblem(added.attachments))
+        f.model.send("attached", added.attachments)
+        val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+        assertEquals("text, image image/png 3 bytes, file error.log ${logCopy.toUri()}", done.items.filterIsInstance<TranscriptItem.AgentMessage>().single().text)
+        assertEquals(added.attachments, done.items.filterIsInstance<TranscriptItem.UserMessage>().single().attachments)
+        fun copies() = java.nio.file.Files.list(folder).use { it.count() }
+        assertEquals(2L, copies())
+        // The same file again: refused by its first place, and no second copy is made.
+        assertEquals("shot.png is already attached.", f.model.attach(listOf(image), added.attachments).refusal)
+        assertEquals(2L, copies())
+        // A link: what it leads to is copied, under the link's name.
+        val link = java.nio.file.Files.createSymbolicLink(outside.resolve("link.png"), image)
+        val linked = f.model.attach(listOf(link), emptyList()).attachments.single()
+        assertEquals("link.png", java.nio.file.Path.of(linked.path).fileName.toString())
+        assertTrue(byteArrayOf(9, 9, 9, 9).contentEquals(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(linked.path))))
+        assertTrue(!java.nio.file.Files.isSymbolicLink(java.nio.file.Path.of(linked.path)))
+        // A paste lies in the thread's own folder already: it is not copied again.
+        val pasted = f.model.savePastedText("line\n".repeat(30))!!
+        assertEquals(pasted.toString(), f.model.attach(listOf(pasted), emptyList()).attachments.single().path)
+        // A file over 50 MB goes as a link to where it is, as before: it is not copied.
+        val huge = outside.resolve("trace.log").also { java.io.RandomAccessFile(it.toFile(), "rw").use { file -> file.setLength(50L * 1024 * 1024 + 1) } }
+        val big = f.model.attach(listOf(huge), emptyList()).attachments.single()
+        assertEquals(huge.toString(), big.path)
+        assertEquals(null, big.source)
+        assertEquals(4L, copies())
+        // A folder that cannot be written: nothing is attached, and the user is told.
+        val blocked = f.model.let { model ->
+          java.nio.file.Files.walk(folder).sorted(Comparator.reverseOrder()).forEach { java.nio.file.Files.delete(it) }
+          java.nio.file.Files.writeString(folder, "not a folder")
+          model.attach(listOf(image), emptyList())
+        }
+        assertEquals(emptyList<j3.agents.Attachment>(), blocked.attachments)
+        assertEquals("shot.png could not be copied into the thread, so it was not attached.", blocked.refusal)
+        java.nio.file.Files.delete(folder)
+        // A thread that was deleted gets no copy, and no folder back.
+        f.store.delete(f.id)
+        val gone = f.model.attach(listOf(image), emptyList())
+        assertEquals(emptyList<j3.agents.Attachment>(), gone.attachments)
+        assertEquals("shot.png was not attached: the thread was deleted.", gone.refusal)
+        assertFalse(java.nio.file.Files.exists(home.resolve("threads").resolve(f.id)))
+      }
+    }
+    finally {
+      outside.toFile().deleteRecursively()
     }
   }
 

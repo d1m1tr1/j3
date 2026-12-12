@@ -30,7 +30,8 @@ fun checkAttachment(file: Path, already: List<Attachment>, capabilities: PromptC
     Files.isDirectory(path) -> "$name is a folder. Attach the files in it one by one."
     !Files.isRegularFile(path) -> "$name was not found."
     !Files.isReadable(path) -> "$name cannot be read."
-    already.any { it.path == path.toString() } -> "$name is already attached."
+    // A file that j3 copied is named by its copy and by the place it came from.
+    already.any { it.path == path.toString() || it.source == path.toString() } -> "$name is already attached."
     mime != null && !capabilities.images -> "This agent does not take images, so $name was not attached."
     mime == null && !capabilities.files -> "This agent does not take files, so $name was not attached."
     mime != null && already.count { it.kind == AttachmentKind.IMAGE } >= MAX_IMAGES -> "A message can carry at most $MAX_IMAGES images."
@@ -53,9 +54,13 @@ data class ChipText(val title: String, val detail: String)
 /**
  * The chip of an attachment. A picture: `Pasted image` or the file's name, and `PNG · 1280×720 · 214 KB`. A text
  * that was pasted ([pasted], see [isPasted]): `Pasted text · 42 lines`, and its first line that says something. Any
- * other file: its name, and its size. What [facts] do not know is left out.
+ * other file: its name, and its size. What [facts] do not know is left out. A file that was not [copied] into the
+ * thread says so.
  */
-fun attachmentChip(a: Attachment, facts: AttachmentFacts?, pasted: Boolean): ChipText = when {
+fun attachmentChip(a: Attachment, facts: AttachmentFacts?, pasted: Boolean, copied: Boolean = true): ChipText =
+  chipOf(a, facts, pasted).let { if (copied) it else it.copy(detail = listOf(it.detail, "not copied").filter { part -> part.isNotEmpty() }.joinToString(" · ")) }
+
+private fun chipOf(a: Attachment, facts: AttachmentFacts?, pasted: Boolean): ChipText = when {
   a.kind == AttachmentKind.IMAGE -> ChipText(
     if (pasted) "Pasted image" else a.name,
     listOfNotNull(
@@ -66,6 +71,41 @@ fun attachmentChip(a: Attachment, facts: AttachmentFacts?, pasted: Boolean): Chi
   )
   pasted -> ChipText("Pasted text" + (facts?.lines?.let { " · $it ${if (it == 1) "line" else "lines"}" } ?: ""), facts?.firstLine.orEmpty())
   else -> ChipText(a.name, facts?.bytes?.let { sizeText(it) }.orEmpty())
+}
+
+/** The most bytes of a file that is no image that j3 copies into the thread. A larger file goes as a link to where it is, as before. */
+const val MAX_COPY_BYTES = 50L * 1024 * 1024
+
+/**
+ * Copies the file [source] into [folder], under the same name, and returns the copy. A link is copied as what it leads
+ * to: the user picked it. Null when the file has more than [cap] bytes by the time it is read: the half-made copy is
+ * removed. Throws when it cannot be read or written, also then with no copy left. Not for the UI thread.
+ */
+fun copyAttached(source: Path, folder: Path, cap: Long): Path? {
+  val copy = folder.resolve(source.fileName.toString())
+  var whole = false
+  try {
+    Files.newInputStream(source).use { input ->
+      // A copy is never written over: the folder is new for each copy.
+      Files.newOutputStream(copy, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE).use { output ->
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+          val read = input.read(buffer)
+          if (read < 0) break
+          total += read
+          // A file that grew since it was looked at is not copied past the cap.
+          if (total > cap) return null
+          output.write(buffer, 0, read)
+        }
+      }
+    }
+    whole = true
+    return copy
+  }
+  finally {
+    if (!whole) try { Files.deleteIfExists(copy) } catch (_: java.io.IOException) {}
+  }
 }
 
 private val PASTED_NAME = Regex("pasted-\\d+-\\d+\\.(png|txt)")

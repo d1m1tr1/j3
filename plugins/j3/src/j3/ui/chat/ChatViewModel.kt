@@ -1156,7 +1156,8 @@ class ChatViewModel(
     val facts = HashMap<String, AttachmentFacts>()
     var refusal: String? = null
     for (file in files) {
-      when (val check = try { checkAttachment(file, already + added, takes) } catch (e: Exception) { AttachCheck.Refused("${file.fileName} cannot be read.") }) {
+      val checked = try { checkAttachment(file, already + added, takes) } catch (e: Exception) { AttachCheck.Refused("${file.fileName} cannot be read.") }
+      when (val check = if (checked is AttachCheck.Ok) kept(checked.attachment) else checked) {
         is AttachCheck.Ok -> {
           added += check.attachment
           runCatching { readFacts(check.attachment) }.getOrNull()?.let { facts[check.attachment.path] = it }
@@ -1165,6 +1166,36 @@ class ChatViewModel(
       }
     }
     Attached(added, facts, refusal)
+  }
+
+  /**
+   * [a] as it is kept: copied into the thread's own folder of attachments, so that j3 never reads the first place
+   * again. A file in that folder already (a paste) stays. A file that is no image and is over [MAX_COPY_BYTES] goes
+   * as a link to where it is, as before. Each copy has a folder of its own and keeps the file's name. A thread that
+   * was deleted gets no copy and no folder back. Not for the UI thread.
+   */
+  private fun kept(a: Attachment): AttachCheck {
+    val file = Path.of(a.path)
+    val own = drafts.attachmentsFolder(threadId).toAbsolutePath().normalize()
+    if (file.startsWith(own)) return AttachCheck.Ok(a)
+    val notCopied = AttachCheck.Refused("${a.name} could not be copied into the thread, so it was not attached.")
+    val image = a.kind == j3.agents.AttachmentKind.IMAGE
+    if (!image && (try { Files.size(file) } catch (_: Exception) { return notCopied }) > MAX_COPY_BYTES) return AttachCheck.Ok(a)
+    var folder: Path? = null
+    var known = false
+    // The folder is made while the store holds the thread; the bytes are copied after, outside its lock.
+    store.ifExists(threadId) {
+      known = true
+      folder = try { Files.createDirectories(own.resolve("copied-${System.currentTimeMillis()}-${pasteNumber.incrementAndGet()}")) } catch (_: java.io.IOException) { null }
+    }
+    if (!known) return AttachCheck.Refused("${a.name} was not attached: the thread was deleted.")
+    val into = folder ?: return notCopied
+    val copy = try { copyAttached(file, into, if (image) j3.agents.MAX_IMAGE_BYTES else MAX_COPY_BYTES) } catch (_: Exception) { null }
+    if (copy == null) {
+      try { Files.deleteIfExists(into) } catch (_: java.io.IOException) {}
+      return notCopied
+    }
+    return AttachCheck.Ok(a.copy(path = copy.toString(), source = a.path))
   }
 
   /** What the chips of [attachments] say about their files, by path. A file that is gone has no entry. */

@@ -122,7 +122,7 @@ fun queuedLabel(message: QueuedMessage): String {
 
 /**
  * The box after a queued message was taken back into it: what was in the [box] stays in front, a blank line between,
- * and the message's files join the ones already attached.
+ * and the message's files join the ones already attached. Two copies of one file are one.
  */
 fun editedDraft(box: Draft, queued: QueuedMessage): Draft = Draft(
   text = when {
@@ -130,7 +130,7 @@ fun editedDraft(box: Draft, queued: QueuedMessage): Draft = Draft(
     queued.text.isBlank() -> box.text
     else -> box.text.trimEnd() + "\n\n" + queued.text
   },
-  attachments = (box.attachments + queued.attachments).distinctBy { it.path },
+  attachments = (box.attachments + queued.attachments).distinctBy { it.source ?: it.path },
 )
 
 /**
@@ -143,7 +143,7 @@ fun backInBox(box: Draft, back: Draft): Draft = Draft(
     back.text.isBlank() -> box.text
     else -> back.text.trimEnd() + "\n\n" + box.text
   },
-  attachments = (back.attachments + box.attachments).distinctBy { it.path },
+  attachments = (back.attachments + box.attachments).distinctBy { it.source ?: it.path },
 )
 
 /** What a paste holds that is not for the text: files copied in a file manager, or a picture. Null when it is text. */

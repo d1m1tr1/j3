@@ -147,9 +147,13 @@ enum class AttachmentKind {
   @SerialName("file") FILE,
 }
 
-/** A file the user attached to a message. [path] is where it is on disk; its bytes are read when the message is sent. */
+/**
+ * A file the user attached to a message. [path] is where it is on disk; its bytes are read when the message is sent.
+ * A file that j3 copied into the thread when it was attached has [path] of the copy and [source] of the place the
+ * user took it from. [source] is never read: it only tells that the same file is attached again.
+ */
 @Serializable
-data class Attachment(val path: String, val name: String, val kind: AttachmentKind, val mimeType: String? = null)
+data class Attachment(val path: String, val name: String, val kind: AttachmentKind, val mimeType: String? = null, val source: String? = null)
 
 /**
  * What the user sends: text and the files attached to it. [selections] is what was selected in files and goes with

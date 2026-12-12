@@ -68,6 +68,31 @@ class AttachmentsTest {
     assertEquals("error.log is already attached.", refusal(checkAttachment(dir.resolve("src/../error.log"), already, all)))
   }
 
+  @Test
+  fun `a file that was copied into the thread is already attached by its first place too`() {
+    val log = file("error.log")
+    val already = listOf(Attachment("/h/threads/t1/attachments/copied-1-1/error.log", "error.log", AttachmentKind.FILE, source = log.toString()))
+    assertEquals("error.log is already attached.", refusal(checkAttachment(log, already, all)))
+  }
+
+  @Test
+  fun `a copy has the bytes and the name of its file, and a file over the cap leaves no copy`() {
+    val shot = file("shot.png", 100).also { Files.write(it, ByteArray(100) { n -> n.toByte() }) }
+    val folder = Files.createDirectories(dir.resolve("t1/attachments/copied-1-1"))
+    val copy = copyAttached(shot, folder, cap = 100)
+    assertEquals(folder.resolve("shot.png"), copy)
+    org.junit.jupiter.api.Assertions.assertArrayEquals(Files.readAllBytes(shot), Files.readAllBytes(copy!!))
+    val other = Files.createDirectories(dir.resolve("t1/attachments/copied-1-2"))
+    assertNull(copyAttached(file("big.bin", 101), other, cap = 100))
+    assertEquals(false, Files.exists(other.resolve("big.bin")))
+  }
+
+  @Test
+  fun `the chip of a file that is not copied says so`() {
+    assertEquals(ChipText("trace.log", "120.0 MB · not copied"), attachmentChip(plain("/x/trace.log"), AttachmentFacts(120L * 1024 * 1024, null, null, null, null), pasted = false, copied = false))
+    assertEquals(ChipText("trace.log", "not copied"), attachmentChip(plain("/x/trace.log"), null, pasted = false, copied = false))
+  }
+
   private val folder = java.nio.file.Path.of("/h/drafts/t1/attachments")
   private fun image(path: String, mime: String? = "image/png") = Attachment(path, path.substringAfterLast('/'), AttachmentKind.IMAGE, mime)
   private fun plain(path: String) = Attachment(path, path.substringAfterLast('/'), AttachmentKind.FILE)
