@@ -406,4 +406,17 @@ class FileActsTest {
     assertEquals(listOf("src/deep/b.kt"), end.left)
     assertNotNull(end.reason)
   }
+
+  @Test
+  fun `a move of a file that another took the place of after the look is refused`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val from = found(folder, "src/a.kt", RowKind.FILE)
+    val seen = Files.readAttributes(folder.resolve("src/a.kt"), java.nio.file.attribute.BasicFileAttributes::class.java, nofollow).fileKey()
+    Files.move(folder.resolve("src/a.kt"), folder.resolve("src/old.kt"))
+    Files.writeString(folder.resolve("src/a.kt"), "another")
+    val end = FileActs(trash = { error("no Trash here") }).move(from, into(folder), "a.kt", seen)
+    assertNotNull(end.reason)
+    assertEquals("another", Files.readString(folder.resolve("src/a.kt")))
+    assertFalse(Files.exists(folder.resolve("a.kt"), nofollow))
+  }
 }

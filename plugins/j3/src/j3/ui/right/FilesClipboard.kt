@@ -11,9 +11,12 @@ data class CutMark(val id: Long, val target: FileTarget)
 /** The flavour of a cut: an object of this app alone, so a cut never leaves it. Finder takes the files as a copy. */
 internal val CUT_FLAVOR: DataFlavor = DataFlavor(DataFlavor.javaJVMLocalObjectMimeType + ";class=" + CutMark::class.java.name, "j3 cut", CutMark::class.java.classLoader)
 
+/** The flavour of a copy made in j3: the row it was, as an object of this app alone. */
+internal val SOURCE_FLAVOR: DataFlavor = DataFlavor(DataFlavor.javaJVMLocalObjectMimeType + ";class=" + FileTarget::class.java.name, "j3 copy", FileTarget::class.java.classLoader)
+
 /** Files for the system's clipboard: a list of files, their paths as text, and [cut] for j3 alone. */
-internal class FilesTransferable(val files: List<Path>, val cut: CutMark?) : Transferable {
-  private val flavors = listOfNotNull(DataFlavor.javaFileListFlavor, DataFlavor.stringFlavor, CUT_FLAVOR.takeIf { cut != null })
+internal class FilesTransferable(val files: List<Path>, val cut: CutMark?, val source: FileTarget? = null) : Transferable {
+  private val flavors = listOfNotNull(DataFlavor.javaFileListFlavor, DataFlavor.stringFlavor, CUT_FLAVOR.takeIf { cut != null }, SOURCE_FLAVOR.takeIf { source != null })
 
   override fun getTransferDataFlavors(): Array<DataFlavor> = flavors.toTypedArray()
 
@@ -23,6 +26,7 @@ internal class FilesTransferable(val files: List<Path>, val cut: CutMark?) : Tra
     flavor == DataFlavor.javaFileListFlavor -> files.map { it.toFile() }
     flavor == DataFlavor.stringFlavor -> files.joinToString("\n") { it.toString() }
     flavor == CUT_FLAVOR && cut != null -> cut
+    flavor == SOURCE_FLAVOR && source != null -> source
     else -> throw UnsupportedFlavorException(flavor)
   }
 }

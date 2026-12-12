@@ -282,15 +282,15 @@ internal class FileActs(
    * Moves [from] to [name] in [into]. A taken name, also one taken a moment ago, refuses. A repository, or a folder
    * that holds one, is not moved (call 13), and a folder does not go into itself.
    */
-  fun move(from: OnDisk, into: Into, name: String): ActEnd = move(from, into, name, byCopy = true)
+  fun move(from: OnDisk, into: Into, name: String, fromKey: Any? = null): ActEnd = move(from, into, name, byCopy = true, fromKey = fromKey)
 
   /**
    * Renames [from] to [name] in its own folder, as [move] does. A disk that cannot rename it in one step refuses:
    * a rename never copies, and puts nothing in the Trash.
    */
-  fun rename(from: OnDisk, name: String): ActEnd = move(from, Into(from.root, from.parent, from.parentKey), name, byCopy = false)
+  fun rename(from: OnDisk, name: String, fromKey: Any? = null): ActEnd = move(from, Into(from.root, from.parent, from.parentKey), name, byCopy = false, fromKey = fromKey)
 
-  private fun move(from: OnDisk, into: Into, name: String, byCopy: Boolean): ActEnd {
+  private fun move(from: OnDisk, into: Into, name: String, byCopy: Boolean, fromKey: Any?): ActEnd {
     val label = from.relative
     fun refused(reason: String) = ActEnd(emptyList(), listOf(label), reason)
     nameRefusal(name)?.let { return refused(it) }
@@ -306,6 +306,11 @@ internal class FileActs(
     }
     catch (_: IOException) {
       return refused("j3 could not look at $label.")
+    }
+    // The file the caller saw, by its key: one that took its place during the look above is not moved.
+    if (fromKey != null) {
+      val now = try { attributes(from.file).fileKey() } catch (_: IOException) { null }
+      if (!sameKey(now, fromKey)) return refused("$label is another file now. Nothing was done.")
     }
     val made = (names(into.root, into.folder) + name).joinToString("/")
     val how = try {

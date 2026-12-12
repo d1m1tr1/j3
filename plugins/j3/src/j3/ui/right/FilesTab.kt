@@ -1306,6 +1306,8 @@ internal class FilesTab(
   private fun copyFiles(target: FileTarget, at: FilesRoot, cut: Boolean) {
     val file = if (target.path.isEmpty()) Path.of(at.folder) else Path.of(at.folder, target.path)
     val name = target.path.ifEmpty { at.name }.substringAfterLast('/')
+    // Finder takes the file as the disk has it: changes in an open tab are saved first, and a save that fails stops it.
+    if (!savedBelow(listOf(file))) return say("$name has changes that could not be saved: nothing was put on the clipboard.")
     if (cut) {
       cutRefusal(target, listed?.get(at.place)?.repos?.map { it.first }.orEmpty())?.let { return say(it) }
       val mark = CutMark(++cuts, target)
@@ -1318,7 +1320,7 @@ internal class FilesTab(
     }
     else {
       endCut()
-      CopyPasteManager.getInstance().setContents(FilesTransferable(listOf(file), null))
+      CopyPasteManager.getInstance().setContents(FilesTransferable(listOf(file), null, target))
       say("Copied $name.")
     }
   }
@@ -1340,19 +1342,24 @@ internal class FilesTab(
     when (plan) {
       is PastePlan.Not -> say(plan.reason)
       is PastePlan.Copy -> {
-        // A file with changes in an open tab that are not on the disk is saved before it is copied.
-        val documents = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
-        val sources = plan.files.map { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(it.toString()) }
-        for (document in documents.unsavedDocuments) {
-          val file = documents.getFile(document) ?: continue
-          if (sources.any { j3.ui.files.movedPath(file.path, it, it) != null }) documents.saveDocument(document)
-        }
+        // A file with changes in an open tab that are not on the disk is saved before it is copied; a save that fails stops it.
+        if (!savedBelow(plan.files)) return say("A file has changes that could not be saved: nothing was pasted.")
+        // A copy made in j3 is of the row it was: one that is gone, is another kind now or lies behind a link now is not copied.
+        val source = runCatching { contents?.takeIf { it.isDataFlavorSupported(SOURCE_FLAVOR) }?.getTransferData(SOURCE_FLAVOR) as? FileTarget }.getOrNull()
+          ?.takeIf { plan.files.size == 1 }
         runAct(at, plan.files.firstOrNull()?.fileName?.toString() ?: "", "Copying", FileAct.COPY, emptyList()) {
         val place = when (val look = intoAgain(Path.of(at.folder), base)) {
           is IntoLook.Refused -> return@runAct ActEnd(emptyList(), plan.files.map { it.fileName.toString() }, look.reason)
           is IntoLook.Found -> look.into
         }
         val acts = FileActs(trash = ::systemTrash)
+        if (source != null && source.kind != RowKind.TOP) {
+          val end = when (val look = lookAgain(source)) {
+            is Look.Refused -> ActEnd(emptyList(), listOf(source.path), look.reason)
+            is Look.Found -> acts.copy(look.at.file, look.at.kind, place, namesToTry(look.at.name, look.at.kind == RowKind.FOLDER))
+          }
+          return@runAct end
+        }
         val ends = plan.files.map { file ->
           val kind = runCatching { java.nio.file.Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.getOrNull()
             ?.let { if (it.isSymbolicLink) RowKind.LINK else if (it.isDirectory) RowKind.FOLDER else RowKind.FILE }
@@ -1366,15 +1373,22 @@ internal class FilesTab(
         val from = plan.target
         val oldPath = Path.of(from.root.folder, from.path).toString()
         val seen = cutKey
-        runAct(at, from.path.substringAfterLast('/'), "Moving", FileAct.CUT, listOf(from.root.folder), tabsOf = oldPath) {
+        // The row must be the file that was cut before its tabs are saved: a save into a file that took its place would write over it.
+        val check = {
           val seenKey = seen?.let { kotlinx.coroutines.runBlocking { it.await() } }
+          when (val look = lookAgain(from)) {
+            is Look.Refused -> look.reason
+            is Look.Found -> changedSince(seenKey, look.at, "moved")
+          }
+        }
+        runAct(at, from.path.substringAfterLast('/'), "Moving", FileAct.CUT, listOf(from.root.folder), tabsOf = oldPath, check = check) {
           val look = lookAgain(from)
-          (look as? Look.Found)?.let { found -> changedSince(seenKey, found.at, "moved") }?.let { return@runAct ActEnd(emptyList(), listOf(from.path), it) }
           val place = intoAgain(Path.of(at.folder), base)
           when {
             look is Look.Refused -> ActEnd(emptyList(), listOf(from.path), look.reason)
             place is IntoLook.Refused -> ActEnd(emptyList(), listOf(from.path), place.reason)
-            else -> FileActs(trash = ::systemTrash).move((look as Look.Found).at, (place as IntoLook.Found).into, look.at.name)
+            // The save can give the file a new key: the key after it is the one the move holds to.
+            else -> FileActs(trash = ::systemTrash).move((look as Look.Found).at, (place as IntoLook.Found).into, look.at.name, keyOf(from))
           }
         }
       }
@@ -1386,7 +1400,7 @@ internal class FilesTab(
    * open tabs at [tabsOf] is saved first, and they follow a move. After 500 ms the line says that it runs. The
    * folder of [at] and the folders [others] are listed again.
    */
-  private fun runAct(at: FilesRoot, name: String, doing: String, act: FileAct, others: List<String>, tabsOf: String? = null, work: () -> ActEnd) {
+  private fun runAct(at: FilesRoot, name: String, doing: String, act: FileAct, others: List<String>, tabsOf: String? = null, check: (() -> String?)? = null, work: () -> ActEnd) {
     if (acting) return say("Another act on files is under way.")
     acting = true
     scope.launch {
@@ -1395,6 +1409,7 @@ internal class FilesTab(
         if (at in roots) say("$doing $name…")
       }
       try {
+        check?.let { withContext(Dispatchers.IO) { it() } }?.let { return@launch say(it) }
         val real = tabsOf?.let { path -> withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(path).parent.toRealPath().resolve(Path.of(path).fileName).toString()) }.getOrNull() } }
         val tabs = if (real != null) j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.") else null
         val (end, found) = withContext(Dispatchers.IO) {
@@ -1501,6 +1516,22 @@ internal class FilesTab(
     return dialog.showAndGet()
   }
 
+  /**
+   * Saves each document of a file at or below [paths] with changes that are not on the disk. False when one of them
+   * is still not saved then. On the UI thread.
+   */
+  private fun savedBelow(paths: List<Path>): Boolean {
+    val documents = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+    val sources = paths.map { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(it.toString()) }
+    for (document in documents.unsavedDocuments) {
+      val file = documents.getFile(document) ?: continue
+      if (sources.none { j3.ui.files.movedPath(file.path, it, it) != null }) continue
+      documents.saveDocument(document)
+      if (documents.isDocumentUnsaved(document)) return false
+    }
+    return true
+  }
+
   /** [followRename] once the tree has its new rows. */
   private fun followLater() {
     if (renaming != null) com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater { followRename() }
@@ -1572,20 +1603,35 @@ internal class FilesTab(
    * step, and the tabs open again at the new path. The panel lists the folder again.
    */
   private fun renameTo(target: FileTarget, at: FilesRoot, name: String, seen: kotlinx.coroutines.Deferred<Any?>) {
+    if (acting) return say("Another act on files is under way.")
+    acting = true
     scope.launch {
-      val top = withContext(Dispatchers.IO) { runCatching { Path.of(at.folder).toRealPath() }.getOrNull() } ?: return@launch say("The folder is gone.")
-      if (at !in roots) return@launch
+      try {
+        renameNow(target, at, name, seen)
+      }
+      finally {
+        acting = false
+      }
+    }
+  }
+
+  private suspend fun renameNow(target: FileTarget, at: FilesRoot, name: String, seen: kotlinx.coroutines.Deferred<Any?>) {
+    run {
+      val top = withContext(Dispatchers.IO) { runCatching { Path.of(at.folder).toRealPath() }.getOrNull() } ?: return say("The folder is gone.")
+      if (at !in roots) return
       // The paths of the platform's files have / on every system.
       val oldPath = com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(top.resolve(target.path).toString())
       val seenKey = seen.await()
-      val tabs = j3.ui.files.MovedTabs.take(project, oldPath) ?: return@launch say("${target.path} has changes that could not be saved: it is not renamed.")
+      // The row must be the file the field opened on before its tabs are saved: a save into a file that took its place would write over it.
+      withContext(Dispatchers.IO) { (lookAgain(target) as? Look.Found)?.let { changedSince(seenKey, it.at) } }?.let { return say(it) }
+      val tabs = j3.ui.files.MovedTabs.take(project, oldPath) ?: return say("${target.path} has changes that could not be saved: it is not renamed.")
       val newPath = renamedPath(target.path, name)
       val (end, found) = withContext(Dispatchers.IO) {
         try {
           val end = when (val look = lookAgain(target)) {
             is Look.Refused -> ActEnd(emptyList(), listOf(target.path), look.reason)
-            is Look.Found -> changedSince(seenKey, look.at)?.let { ActEnd(emptyList(), listOf(target.path), it) }
-              ?: FileActs(trash = { throw java.io.IOException("a rename does not use the Trash") }).rename(look.at, name)
+            // The save can give the file a new key: the key after it is the one the rename holds to.
+            is Look.Found -> FileActs(trash = { throw java.io.IOException("a rename does not use the Trash") }).rename(look.at, name, keyOf(target))
           }
           // The platform is told of the old path and the new one, and the moved files of the tabs are found at their new place.
           val local = LocalFileSystem.getInstance()
@@ -1600,8 +1646,8 @@ internal class FilesTab(
         }
       }
       if (end.reason == null) tabs.reopen(found) else tabs.putBack()
-      if (at !in roots) return@launch
-      if (end.reason != null) return@launch say(end.reason)
+      if (at !in roots) return
+      if (end.reason != null) return say(end.reason)
       if (target.kind != RowKind.FOLDER) {
         choices.pickFile(at.key, newPath)
         reveals.opened(at.key, newPath)

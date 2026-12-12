@@ -137,4 +137,13 @@ class FilesClipboardTest {
     Files.createDirectories(folder.resolve("docs/plan.md"))
     assertTrue(lookAgain(FileTarget(root, "docs/plan.md", RowKind.FILE, false)) is Look.Refused)
   }
+
+  @Test
+  fun `a copy in j3 carries its row for j3 alone`() {
+    val source = row(shop, "a.txt")
+    val copied = FilesTransferable(listOf(Path.of("/w/shop/a.txt")), null, source)
+    assertEquals(source, copied.getTransferData(SOURCE_FLAVOR))
+    assertEquals(DataFlavor.javaJVMLocalObjectMimeType, SOURCE_FLAVOR.mimeType.substringBefore(';'))
+    assertFalse(FilesTransferable(listOf(Path.of("/w/shop/a.txt")), null).isDataFlavorSupported(SOURCE_FLAVOR))
+  }
 }
