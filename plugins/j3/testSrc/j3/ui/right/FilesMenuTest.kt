@@ -222,7 +222,7 @@ class FilesMenuTest {
     fun why(change: FileChange?, known: Boolean = true, whole: Boolean = true) =
       filesMenu(file(), facts().copy(change = change, changesKnown = known, listWhole = whole)).first { it.act == FileAct.ROLL_BACK }.why
     assertEquals(WHY_NOT_IN_GIT, why(FileChange("internal/pricing/feed.go", ChangeKind.ADDED, 1, 0, binary = false, committed = false, untracked = true)))
-    assertEquals(WHY_NOT_IN_GIT, why(FileChange("internal/pricing/feed.go", ChangeKind.ADDED, 1, 0, binary = false, committed = false)))
+    assertNull(why(FileChange("internal/pricing/feed.go", ChangeKind.ADDED, 1, 0, binary = false, committed = false)))
     assertEquals(j3.git.ROLL_BACK_SAME, why(null))
     assertNull(why(null, whole = false))
     assertNull(why(null, known = false))

@@ -1,6 +1,5 @@
 package j3.git
 
-import j3.changes.ChangeKind
 import j3.changes.FileChange
 import java.io.IOException
 import java.nio.file.Files
@@ -21,7 +20,8 @@ const val ROLL_BACK_SAME = "This file is as it is in the last commit."
  */
 fun rollBackOffer(change: FileChange?, changesKnown: Boolean, listWhole: Boolean): String? = when {
   change == null -> ROLL_BACK_SAME.takeIf { changesKnown && listWhole }
-  change.untracked || change.kind == ChangeKind.ADDED && !change.committed -> ROLL_BACK_NOT_IN_GIT
+  // An added file can have been committed since and changed again: only one that no commit has is known to be not in Git.
+  change.untracked -> ROLL_BACK_NOT_IN_GIT
   change.committed -> ROLL_BACK_SAME
   else -> null
 }
@@ -106,6 +106,7 @@ private fun readIn(top: Path, path: String): RollBackFacts? {
   val file = placed(top, path) ?: return null
   val onDisk = try { stamp(file) } catch (_: IOException) { return null }
   if (onDisk == "folder" || onDisk == "other") return null
+  afterStamp?.invoke()
   val shown = showGit(dir, "rev-parse", "--show-toplevel", extraEnvironment = env)
   if (!shown.ok || shown.output.isEmpty()) return null
   val shownTop = try { Path.of(shown.output).toRealPath() } catch (_: IOException) { return null }
@@ -131,8 +132,16 @@ private fun readIn(top: Path, path: String): RollBackFacts? {
   val disk = showGit(dir, "diff", "--no-ext-diff", "--no-textconv", "--quiet", commit, "--", path, extraEnvironment = env)
   if (staged.exit !in setOf(0, 1) || disk.exit !in setOf(0, 1)) return null
   val differs = staged.exit == 1 || disk.exit == 1 || index.stdout.isEmpty() || onDisk == "gone"
+  // A write while git read: the answers may be about another text than the one seen. The file and its entry are looked at last again.
+  val indexAfter = showGit(dir, "ls-files", "-s", "-z", "--", path, extraEnvironment = env)
+  if (!indexAfter.ok || !indexAfter.stdout.contentEquals(index.stdout)) return null
+  if ((try { stamp(file) } catch (_: IOException) { return null }) != onDisk) return null
   return RollBackFacts(dir, path, inCommit = true, differs = differs, seen = "$commit\n${index.stdout.decodeToString()}\n$onDisk")
 }
+
+/** A seam for tests: runs right after the file was first looked at in a read. */
+@Volatile
+internal var afterStamp: (() -> Unit)? = null
 
 /** The commit that [facts] saw; null for none. */
 private fun commitOf(facts: RollBackFacts): String? = facts.seen.lineSequence().first().takeIf { it.length >= 40 && it.all { c -> c.isLetterOrDigit() } }

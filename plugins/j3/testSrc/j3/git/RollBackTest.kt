@@ -36,7 +36,6 @@ class RollBackTest {
   @Test
   fun `the rule of the dim entry, from memory`() {
     assertEquals(ROLL_BACK_NOT_IN_GIT, rollBackOffer(change(ChangeKind.ADDED, untracked = true), true, true))
-    assertEquals(ROLL_BACK_NOT_IN_GIT, rollBackOffer(change(ChangeKind.ADDED), true, true))
     assertNull(rollBackOffer(change(ChangeKind.ADDED, committed = true).copy(committed = false, kind = ChangeKind.MODIFIED), true, true))
     assertEquals(ROLL_BACK_SAME, rollBackOffer(null, changesKnown = true, listWhole = true))
     assertNull(rollBackOffer(null, changesKnown = false, listWhole = true))
@@ -254,5 +253,27 @@ class RollBackTest {
     Files.writeString(repo.resolve("other.go"), "a file again\n")
     assertNull(readRollBack(repo.toString(), "other.go"))
     assertTrue(git(repo, "ls-files", "-s").contains("other.go/staged.txt"))
+  }
+  @Test
+  fun `a write while the act reads Git keeps its bytes`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    val file = repo.resolve("src/feed.go")
+    Files.writeString(file, "two\n")
+    val facts = readRollBack(repo.toString(), "src/feed.go")!!
+    afterStamp = { Files.writeString(file, "written by an agent meanwhile\n") }
+    try {
+      assertNotNull(rollBack(facts))
+    }
+    finally {
+      afterStamp = null
+    }
+    assertEquals("written by an agent meanwhile\n", Files.readString(file))
+  }
+
+  @Test
+  fun `only a file that no commit has is dim as not in Git, from memory`() {
+    // Added since the start, then committed and changed again: the last commit has it, and the read of Git decides.
+    assertNull(rollBackOffer(change(ChangeKind.ADDED), true, true))
+    assertEquals(ROLL_BACK_NOT_IN_GIT, rollBackOffer(change(ChangeKind.ADDED, untracked = true), true, true))
   }
 }

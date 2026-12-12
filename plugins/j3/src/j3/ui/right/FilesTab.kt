@@ -1512,6 +1512,9 @@ internal class FilesTab(
       try {
         val real = withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(at.folder).toRealPath().resolve(target.path).toString()) }.getOrNull() }
           ?: return@launch say("The folder is gone.")
+        // A text is saved only into the file that the menu saw: a row that is gone, a link or another kind now is not written to.
+        (withContext(Dispatchers.IO) { lookAgain(target) } as? Look.Refused)?.let { return@launch say(it.reason) }
+        if (at !in roots) return@launch
         val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.")
         try {
           val read: Any = withContext(Dispatchers.IO) {
