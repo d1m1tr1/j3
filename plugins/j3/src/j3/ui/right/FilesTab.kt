@@ -1423,6 +1423,84 @@ internal class FilesTab(
     }
   }
 
+  /**
+   * Asks before the row of [target] goes to the Trash (board frame 3), and moves it there after a yes. The text of
+   * its open tabs is saved first, so the question is about what is on the disk. The question comes when its facts
+   * are read, or after 2 s with what is not known said. The row is looked at again after the answer.
+   */
+  private fun askTrash(target: FileTarget, at: FilesRoot) {
+    if (acting) return say("Another act on files is under way.")
+    acting = true
+    val name = target.path.substringAfterLast('/')
+    val busy = works(at.folder)
+    val repos = listed?.get(at.place)?.repos?.map { it.first }.orEmpty()
+    scope.launch {
+      try {
+        val real = withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(at.folder).toRealPath().resolve(target.path).toString()) }.getOrNull() }
+          ?: return@launch say("The folder is gone.")
+        val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.")
+        var done = false
+        try {
+          val read = scope.async(Dispatchers.IO) {
+            when (val look = lookAgain(target)) {
+              is Look.Refused -> look.reason
+              is Look.Found -> readTrashFacts(look.at, repositoryFor(target.path, repos, java.nio.file.Files.exists(Path.of(at.folder, ".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS))?.let { Path.of(at.folder, it).toString() }, busy)
+            }
+          }
+          val facts = kotlinx.coroutines.withTimeoutOrNull(2_000) { read.await() } ?: unknownFacts(name, target.kind, busy)
+          if (facts is String) return@launch say(facts)
+          if (at !in roots) return@launch
+          if (!askQuestion(trashQuestion(facts as TrashFacts))) return@launch
+          val refusal = withContext(Dispatchers.IO) {
+            try {
+              moveToTrash(target, ::systemTrash)
+            }
+            finally {
+              Path.of(real).parent?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+              j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+            }
+          }
+          done = refusal == null
+          if (at in roots) say(refusal ?: "Moved $name to the Trash.")
+        }
+        finally {
+          if (!done) tabs.putBack()
+        }
+      }
+      finally {
+        acting = false
+      }
+    }
+  }
+
+  /**
+   * Shows [question] as j3's other questions do ([j3.ui.chat.askRewind] is the model). Cancel has the focus first and
+   * is the default: Backspace and then Enter lose nothing. True for the button that acts.
+   */
+  private fun askQuestion(question: Question): Boolean {
+    val dialog = object : com.intellij.openapi.ui.DialogWrapper(project, true) {
+      init {
+        title = question.title
+        setOKButtonText(question.button)
+        init()
+      }
+
+      override fun createActions(): Array<javax.swing.Action> {
+        okAction.putValue(DEFAULT_ACTION, null)
+        cancelAction.putValue(DEFAULT_ACTION, true)
+        return arrayOf(cancelAction, okAction)
+      }
+
+      override fun getPreferredFocusedComponent(): JComponent? = getButton(cancelAction)
+
+      override fun createCenterPanel(): JComponent = com.intellij.ui.components.JBLabel(
+        "<html><body style='width: 300px'><b>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(question.title)}</b><br><br>" +
+        "${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(question.body)}</body></html>",
+      )
+    }
+    return dialog.showAndGet()
+  }
+
   /** [followRename] once the tree has its new rows. */
   private fun followLater() {
     if (renaming != null) com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater { followRename() }
@@ -1560,6 +1638,7 @@ internal class FilesTab(
       FileAct.COPY -> copyFiles(target, at, cut = false)
       FileAct.CUT -> copyFiles(target, at, cut = true)
       FileAct.PASTE -> paste(target, at)
+      FileAct.TRASH -> if (target.kind != RowKind.TOP) askTrash(target, at)
       else -> {}
     }
   }
@@ -1709,7 +1788,7 @@ internal class FilesTab(
     val BUILT_ACTS = setOf(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
-      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE,
+      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH,
     )
 
     /** Expand all opens this many rows at most. */

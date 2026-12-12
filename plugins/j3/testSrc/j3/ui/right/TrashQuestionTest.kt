@@ -1,0 +1,154 @@
+package j3.ui.right
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+
+class TrashQuestionTest {
+  private fun folder(files: Int?, notInGit: List<String>? = emptyList(), more: Int = 0, repository: Boolean = true, busy: Boolean = false) =
+    TrashFacts("docs", RowKind.FOLDER, files, notInGit, more, repository, busy)
+
+  @Test
+  fun `the words of the board`() {
+    val asked = trashQuestion(folder(2, listOf("plan.md")))
+    assertEquals("Move docs to the Trash?", asked.title)
+    assertEquals("The folder and the 2 files in it. 1 of them is not in Git: plan.md. You can put them back from the Trash.", asked.body)
+    assertEquals("Move to Trash", asked.button)
+  }
+
+  @Test
+  fun `a file in Git, and one that is not`() {
+    assertEquals("The file. You can put it back from the Trash.", trashQuestion(TrashFacts("feed.go", RowKind.FILE, 1, emptyList(), 0, true, false)).body)
+    assertEquals("The file. It is not in Git. You can put it back from the Trash.", trashQuestion(TrashFacts("new.go", RowKind.FILE, 1, listOf("new.go"), 0, true, false)).body)
+    assertEquals("Move feed.go to the Trash?", trashQuestion(TrashFacts("feed.go", RowKind.FILE, 1, emptyList(), 0, true, false)).title)
+  }
+
+  @Test
+  fun `a folder with 0, 1 and 2 files`() {
+    assertEquals("The folder. There is nothing in it. You can put it back from the Trash.", trashQuestion(folder(0)).body)
+    assertEquals("The folder and the 1 file in it. You can put them back from the Trash.", trashQuestion(folder(1)).body)
+    assertEquals("The folder and the 2 files in it. You can put them back from the Trash.", trashQuestion(folder(2)).body)
+  }
+
+  @Test
+  fun `three names at most, then a count`() {
+    assertEquals("The folder and the 5 files in it. 3 of them are not in Git: a, b and c. You can put them back from the Trash.", trashQuestion(folder(5, listOf("a", "b", "c"))).body)
+    assertEquals("The folder and the 5 files in it. 4 of them are not in Git: a, b, c and 1 more. You can put them back from the Trash.", trashQuestion(folder(5, listOf("a", "b", "c"), 1)).body)
+    assertEquals("The folder and the 20 files in it. 12 of them are not in Git: a, b, c and 9 more. You can put them back from the Trash.", trashQuestion(folder(20, listOf("a", "b", "c"), 9)).body)
+  }
+
+  @Test
+  fun `many files, git that failed, no repository, a link, an agent at work`() {
+    assertEquals("The folder and more than 10,000 files in it. You can put them back from the Trash.", trashQuestion(folder(null)).body)
+    assertEquals("The folder and the 2 files in it. j3 could not tell which of them are in Git. You can put them back from the Trash.", trashQuestion(folder(2, null)).body)
+    assertEquals("The folder and the 2 files in it. You can put them back from the Trash.", trashQuestion(folder(2, null, repository = false)).body)
+    assertEquals("The link, not what it leads to. You can put it back from the Trash.", trashQuestion(TrashFacts("ln", RowKind.LINK, 1, emptyList(), 0, true, false)).body)
+    assertEquals("The folder and the 2 files in it. An agent is working in this folder. You can put them back from the Trash.", trashQuestion(folder(2, busy = true)).body)
+  }
+
+  @Test
+  fun `facts that are not there yet say what is not known`() {
+    assertEquals("j3 could not count the files in it yet. You can put them back from the Trash.", trashQuestion(unknownFacts("docs", RowKind.FOLDER, busy = false)).body.removePrefix("The folder. "))
+  }
+
+  private fun work(dir: Path): Path {
+    val folder = Files.createDirectories(dir.toRealPath().resolve("work"))
+    Files.createDirectories(folder.resolve("docs/deep"))
+    Files.writeString(folder.resolve("docs/plan.md"), "p")
+    Files.writeString(folder.resolve("docs/deep/a.md"), "a")
+    return folder
+  }
+
+  private fun found(folder: Path, path: String, kind: RowKind) = (lookAgain(FileTarget(FilesRoot("k", null, "p", "work", folder.toString()), path, kind, false)) as Look.Found).at
+
+  @Test
+  fun `the files of a folder are counted with no link entered`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val outside = Files.createDirectories(dir.toRealPath().resolve("outside"))
+    Files.writeString(outside.resolve("x"), "x")
+    Files.createSymbolicLink(folder.resolve("docs/out"), outside)
+    val facts = readTrashFacts(found(folder, "docs", RowKind.FOLDER), repository = null, busy = false)
+    assertEquals(3, facts.files)
+    assertFalse(facts.repository)
+  }
+
+  @Test
+  fun `what git does not know is named, in the repository that holds the row`(@TempDir dir: Path) {
+    val folder = work(dir)
+    fun git(vararg args: String) = assertEquals(0, ProcessBuilder(listOf("git", "-c", "user.email=t@t", "-c", "user.name=t") + args).directory(folder.toFile()).redirectErrorStream(true).start().waitFor())
+    git("init", "-q")
+    git("add", "docs/deep/a.md")
+    git("commit", "-q", "-m", "one")
+    val facts = readTrashFacts(found(folder, "docs", RowKind.FOLDER), repository = folder.toString(), busy = true)
+    assertEquals(listOf("plan.md"), facts.notInGit)
+    assertTrue(facts.repository)
+    assertTrue(facts.busy)
+  }
+
+  private class Bin(private val bin: Path) {
+    val given = ArrayList<Path>()
+    val trash: (Path) -> Unit = { path ->
+      given.add(path)
+      Files.move(path, bin.resolve("${given.size}-${path.fileName}"), LinkOption.NOFOLLOW_LINKS)
+    }
+  }
+
+  private fun target(folder: Path, path: String, kind: RowKind) = FileTarget(FilesRoot("k", null, "p", "work", folder.toString()), path, kind, false)
+
+  @Test
+  fun `a folder that is a file now when the answer comes is not moved`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    val asked = target(folder, "docs", RowKind.FOLDER)
+    Files.move(folder.resolve("docs"), folder.resolve("docs-old"))
+    Files.writeString(folder.resolve("docs"), "a file now")
+    assertNotNull(moveToTrash(asked, bin.trash))
+    assertEquals(emptyList<Path>(), bin.given)
+    assertEquals("a file now", Files.readString(folder.resolve("docs")))
+  }
+
+  @Test
+  fun `a link that leads nowhere goes to the Trash as a link`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    Files.createSymbolicLink(folder.resolve("ln"), dir.resolve("nowhere"))
+    assertNull(moveToTrash(target(folder, "ln", RowKind.LINK), bin.trash))
+    assertEquals(listOf(folder.resolve("ln")), bin.given)
+    assertFalse(Files.exists(folder.resolve("ln"), LinkOption.NOFOLLOW_LINKS))
+  }
+
+  @Test
+  fun `a Trash that says nothing and does nothing is told`(@TempDir dir: Path) {
+    val folder = work(dir)
+    assertEquals("docs could not be moved to the Trash. Nothing was done.", moveToTrash(target(folder, "docs", RowKind.FOLDER)) { })
+    assertTrue(Files.isDirectory(folder.resolve("docs")))
+    assertEquals("docs could not be moved to the Trash. Nothing was done.", moveToTrash(target(folder, "docs", RowKind.FOLDER)) { throw IOException("no Trash") })
+  }
+
+  @Test
+  fun `git and a repository take no Trash`(@TempDir dir: Path) {
+    val folder = work(dir)
+    Files.createDirectories(folder.resolve(".git"))
+    Files.createDirectories(folder.resolve("docs/inner/.git"))
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    assertEquals(WHY_GIT, moveToTrash(target(folder, ".git", RowKind.FOLDER), bin.trash))
+    assertNotNull(moveToTrash(target(folder, "docs", RowKind.FOLDER), bin.trash))
+    assertEquals(emptyList<Path>(), bin.given)
+  }
+
+  @Test
+  fun `the deepest repository that holds the row`() {
+    assertEquals("vendor/lib", repositoryFor("vendor/lib/a.c", listOf("", "vendor/lib"), topIsRepository = true))
+    assertEquals("", repositoryFor("vendor/libx", listOf("", "vendor/lib"), topIsRepository = true))
+    assertEquals("", repositoryFor("a.c", emptyList(), topIsRepository = true))
+    assertNull(repositoryFor("a.c", emptyList(), topIsRepository = false))
+  }
+}

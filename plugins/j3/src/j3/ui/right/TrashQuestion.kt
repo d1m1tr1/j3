@@ -1,0 +1,142 @@
+package j3.ui.right
+
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+
+/** How many files of a folder are counted for the question at most. */
+const val COUNT_LIMIT = 10_000
+
+/**
+ * What is known of what goes to the Trash. [files] is null when there are more than [COUNT_LIMIT]. [notInGit] is
+ * null when git did not say; it holds at most three names, and [notInGitMore] counts the others. [repository]
+ * says whether the row is in one. [known] is false while the facts were not read yet: the question then says what
+ * it does not know.
+ */
+data class TrashFacts(
+  val name: String, val kind: RowKind, val files: Int?, val notInGit: List<String>?, val notInGitMore: Int, val repository: Boolean, val busy: Boolean,
+  val known: Boolean = true,
+)
+
+/** The words of a question: its title, its text and the word of the button that acts. */
+data class Question(val title: String, val body: String, val button: String)
+
+/** The facts of a row that were not read in time. */
+fun unknownFacts(name: String, kind: RowKind, busy: Boolean): TrashFacts = TrashFacts(name, kind, null, null, 0, repository = false, busy = busy, known = false)
+
+private fun names(shown: List<String>, more: Int): String = when {
+  more > 0 -> shown.joinToString(", ") + " and $more more"
+  shown.size <= 1 -> shown.joinToString()
+  else -> shown.dropLast(1).joinToString(", ") + " and " + shown.last()
+}
+
+/** The question before the Trash (board `Files`, frame 3): what goes, which of it is not in Git, an agent at work, and that it can be put back. */
+fun trashQuestion(facts: TrashFacts): Question {
+  val folder = facts.kind == RowKind.FOLDER
+  val parts = ArrayList<String>()
+  when {
+    facts.kind == RowKind.LINK -> parts += "The link, not what it leads to."
+    !folder -> parts += "The file."
+    !facts.known -> parts += listOf("The folder.", "j3 could not count the files in it yet.")
+    facts.files == null -> parts += "The folder and more than ${"%,d".format(java.util.Locale.ROOT, COUNT_LIMIT)} files in it."
+    facts.files == 0 -> parts += listOf("The folder.", "There is nothing in it.")
+    facts.files == 1 -> parts += "The folder and the 1 file in it."
+    else -> parts += "The folder and the ${facts.files} files in it."
+  }
+  if (facts.known && facts.repository && facts.kind != RowKind.LINK) {
+    val notInGit = facts.notInGit
+    when {
+      notInGit == null -> parts += if (folder) "j3 could not tell which of them are in Git." else "j3 could not tell whether it is in Git."
+      notInGit.isEmpty() -> {}
+      !folder -> parts += "It is not in Git."
+      else -> {
+        val count = notInGit.size + facts.notInGitMore
+        parts += "$count of them ${if (count == 1) "is" else "are"} not in Git: ${names(notInGit, facts.notInGitMore)}."
+      }
+    }
+  }
+  if (facts.busy) parts += "An agent is working in this folder."
+  val many = folder && (facts.files == null || facts.files > 0)
+  parts += if (many) "You can put them back from the Trash." else "You can put it back from the Trash."
+  return Question("Move ${facts.name} to the Trash?", parts.joinToString(" "), "Move to Trash")
+}
+
+/**
+ * Reads what the question says of the row [at]: the files of a folder, counted with no link entered and up to
+ * [COUNT_LIMIT], and which of them git does not know in [repository], the top of the deepest repository that holds
+ * the row (null for none). Files that git ignores count as not in Git. Reads the disk and runs git: not for the UI thread.
+ */
+internal fun readTrashFacts(at: OnDisk, repository: String?, busy: Boolean): TrashFacts {
+  val files: Int? = if (at.kind != RowKind.FOLDER) 1 else {
+    var count = 0
+    var over = false
+    try {
+      Files.walkFileTree(at.file, object : SimpleFileVisitor<Path>() {
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+          if (++count > COUNT_LIMIT) over = true
+          return if (over) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+        }
+
+        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+      })
+    }
+    catch (_: IOException) {
+      over = true
+    }
+    if (over) null else count
+  }
+  if (repository == null) return TrashFacts(at.name, at.kind, files, emptyList(), 0, repository = false, busy = busy)
+  val notInGit: List<String>? = try {
+    val top = Path.of(repository).toRealPath()
+    val relative = top.relativize(at.file).joinToString("/")
+    if (relative.isEmpty() || relative.startsWith("..")) null
+    else {
+      val run = j3.git.showGit(top.toString(), "ls-files", "--others", "-z", "--", relative, extraEnvironment = mapOf("GIT_LITERAL_PATHSPECS" to "1"))
+      if (!run.ok) null
+      else String(run.stdout, Charsets.UTF_8).split('\u0000').filter { it.isNotEmpty() }
+        .map { if (at.kind == RowKind.FOLDER) it.removePrefix("$relative/") else it.substringAfterLast('/') }.sorted()
+    }
+  }
+  catch (_: IOException) {
+    null
+  }
+  return TrashFacts(at.name, at.kind, files, notInGit?.take(3), (notInGit?.size ?: 0) - (notInGit?.take(3)?.size ?: 0), repository = true, busy = busy)
+}
+
+/**
+ * Moves the row of [target] to [trash] after a yes: it is looked at again, a repository or a folder that holds one
+ * is refused (call 13), and afterwards it is looked at with no link followed. Null when it is in the Trash; else
+ * the line under the tree. Reads the disk: not for the UI thread.
+ */
+internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit): String? {
+  val at = when (val look = lookAgain(target)) {
+    is Look.Refused -> return look.reason
+    is Look.Found -> look.at
+  }
+  if (at.kind == RowKind.FOLDER) {
+    when (try { holdsRepository(at.file) } catch (_: IOException) { null }) {
+      true -> return "${target.path} is a repository, or holds one: j3 does not move it to the Trash."
+      null -> return "j3 could not look at all of ${target.path}, so it is not moved to the Trash."
+      false -> {}
+    }
+  }
+  val failed = "${target.path} could not be moved to the Trash. Nothing was done."
+  try {
+    trash(at.file)
+  }
+  catch (_: Exception) {
+    return failed
+  }
+  return if (Files.exists(at.file, LinkOption.NOFOLLOW_LINKS)) failed else null
+}
+
+/**
+ * The deepest repository that holds the row at [path], as a path from the folder's top ("" for the top), among
+ * [repos], the repositories of the folder; with none of them, the top when [topIsRepository]. Null for none.
+ */
+fun repositoryFor(path: String, repos: List<String>, topIsRepository: Boolean): String? =
+  repos.filter { it.isEmpty() || path == it || path.startsWith("$it/") }.maxByOrNull { it.length } ?: "".takeIf { topIsRepository }
