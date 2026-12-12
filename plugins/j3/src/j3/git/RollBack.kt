@@ -14,12 +14,12 @@ const val ROLL_BACK_NOT_IN_GIT = "This file is not in Git."
 const val ROLL_BACK_SAME = "This file is as it is in the last commit."
 
 /**
- * Why Roll Back is dim for a file with [change], from memory alone; null when it can be tried and the read of
- * `HEAD` decides. [changesKnown] says whether the changes were read; [listWhole] whether their list was not cut.
- * The colours are about the start of the thread, not the last commit: a green file can be in Git.
+ * Why Roll Back is dim for a file with [change], its change since the start of the thread, from memory alone; null
+ * when it can be tried and the read of `HEAD` decides. The colours are about the start of the thread, not the last
+ * commit: a green file can be in Git, and a file with no change since the start can differ from a commit made since.
  */
-fun rollBackOffer(change: FileChange?, changesKnown: Boolean, listWhole: Boolean): String? = when {
-  change == null -> ROLL_BACK_SAME.takeIf { changesKnown && listWhole }
+fun rollBackOffer(change: FileChange?): String? = when {
+  change == null -> null
   // An added file can have been committed since and changed again: only one that no commit has is known to be not in Git.
   change.untracked -> ROLL_BACK_NOT_IN_GIT
   change.committed -> ROLL_BACK_SAME

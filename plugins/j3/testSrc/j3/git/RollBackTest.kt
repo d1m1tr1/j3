@@ -35,13 +35,10 @@ class RollBackTest {
 
   @Test
   fun `the rule of the dim entry, from memory`() {
-    assertEquals(ROLL_BACK_NOT_IN_GIT, rollBackOffer(change(ChangeKind.ADDED, untracked = true), true, true))
-    assertNull(rollBackOffer(change(ChangeKind.ADDED, committed = true).copy(committed = false, kind = ChangeKind.MODIFIED), true, true))
-    assertEquals(ROLL_BACK_SAME, rollBackOffer(null, changesKnown = true, listWhole = true))
-    assertNull(rollBackOffer(null, changesKnown = false, listWhole = true))
-    assertNull(rollBackOffer(null, changesKnown = true, listWhole = false))
-    assertEquals(ROLL_BACK_SAME, rollBackOffer(change(ChangeKind.MODIFIED, committed = true), true, true))
-    assertNull(rollBackOffer(change(ChangeKind.MODIFIED), true, true))
+    assertEquals(ROLL_BACK_NOT_IN_GIT, rollBackOffer(change(ChangeKind.ADDED, untracked = true)))
+    assertNull(rollBackOffer(change(ChangeKind.ADDED, committed = true).copy(committed = false, kind = ChangeKind.MODIFIED)))
+    assertEquals(ROLL_BACK_SAME, rollBackOffer(change(ChangeKind.MODIFIED, committed = true)))
+    assertNull(rollBackOffer(change(ChangeKind.MODIFIED)))
   }
 
   @Test
@@ -273,7 +270,11 @@ class RollBackTest {
   @Test
   fun `only a file that no commit has is dim as not in Git, from memory`() {
     // Added since the start, then committed and changed again: the last commit has it, and the read of Git decides.
-    assertNull(rollBackOffer(change(ChangeKind.ADDED), true, true))
-    assertEquals(ROLL_BACK_NOT_IN_GIT, rollBackOffer(change(ChangeKind.ADDED, untracked = true), true, true))
+    assertNull(rollBackOffer(change(ChangeKind.ADDED)))
+    assertEquals(ROLL_BACK_NOT_IN_GIT, rollBackOffer(change(ChangeKind.ADDED, untracked = true)))
+  }
+  @Test
+  fun `a file with no change since the start is not dim, as a commit since can differ from it and the read of Git decides`() {
+    assertNull(rollBackOffer(null))
   }
 }

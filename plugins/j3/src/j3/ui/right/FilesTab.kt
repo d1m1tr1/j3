@@ -294,7 +294,6 @@ internal class FilesTab(
       ownTab = false, clipboard = com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(), built = BUILT_ACTS,
       history = target.kind != RowKind.FILE || historyKnown(target),
       changesProblem = target.root == root && (thread?.sinceStart?.problem != null || (thread?.repoChanges.orEmpty() + thread?.others.orEmpty()).any { it.changes?.problem != null }),
-      listWhole = target.root == root && rollBackListWhole(target.path, thread?.sinceStart, listed?.get(target.root.place)?.repos?.map { it.first }.orEmpty()),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
     )
 
@@ -1503,6 +1502,9 @@ internal class FilesTab(
       try {
         val real = withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(at.folder).toRealPath().resolve(target.path).toString()) }.getOrNull() }
           ?: return@launch say("The folder is gone.")
+        // A text is saved only into the row that the menu saw: a row that is gone, a link or another kind now is not written to.
+        (withContext(Dispatchers.IO) { lookAgain(target) } as? Look.Refused)?.let { return@launch say(it.reason) }
+        if (at !in roots) return@launch
         val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.")
         var done = false
         try {
@@ -1742,7 +1744,12 @@ internal class FilesTab(
       val oldPath = com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(top.resolve(target.path).toString())
       val seenKey = seen.await()
       // The row must be the file the field opened on before its tabs are saved: a save into a file that took its place would write over it.
-      withContext(Dispatchers.IO) { (lookAgain(target) as? Look.Found)?.let { changedSince(seenKey, it.at) } }?.let { return say(it) }
+      withContext(Dispatchers.IO) {
+        when (val look = lookAgain(target)) {
+          is Look.Refused -> look.reason
+          is Look.Found -> changedSince(seenKey, look.at)
+        }
+      }?.let { return say(it) }
       val tabs = j3.ui.files.MovedTabs.take(project, oldPath) ?: return say("${target.path} has changes that could not be saved: it is not renamed.")
       val newPath = renamedPath(target.path, name)
       val (end, found) = withContext(Dispatchers.IO) {
