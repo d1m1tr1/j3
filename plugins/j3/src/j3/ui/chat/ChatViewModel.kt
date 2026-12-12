@@ -1170,14 +1170,17 @@ class ChatViewModel(
 
   /**
    * [a] as it is kept: copied into the thread's own folder of attachments, so that j3 never reads the first place
-   * again. A file in that folder already (a paste) stays. A file that is no image and is over [MAX_COPY_BYTES] goes
+   * again. A plain file in that folder already (a paste) stays; a link there is copied as any link. A file that is no image and is over [MAX_COPY_BYTES] goes
    * as a link to where it is, as before. Each copy has a folder of its own and keeps the file's name. A thread that
    * was deleted gets no copy and no folder back. Not for the UI thread.
    */
+  /** A seam for tests: runs after the bytes of an attached file were copied, before the copy is taken. */
+  internal var afterCopy: (() -> Unit)? = null
+
   private fun kept(a: Attachment): AttachCheck {
     val file = Path.of(a.path)
     val own = drafts.attachmentsFolder(threadId).toAbsolutePath().normalize()
-    if (file.startsWith(own)) return AttachCheck.Ok(a)
+    if (file.startsWith(own) && ownFile(file, own)) return AttachCheck.Ok(a)
     val notCopied = AttachCheck.Refused("${a.name} could not be copied into the thread, so it was not attached.")
     val image = a.kind == j3.agents.AttachmentKind.IMAGE
     if (!image && (try { Files.size(file) } catch (_: Exception) { return notCopied }) > MAX_COPY_BYTES) return AttachCheck.Ok(a)
@@ -1195,7 +1198,20 @@ class ChatViewModel(
       try { Files.deleteIfExists(into) } catch (_: java.io.IOException) {}
       return notCopied
     }
+    afterCopy?.invoke()
+    // A thread deleted while the bytes were copied took the copy with its folder: the copy is taken only while the store holds the thread.
+    var still = false
+    store.ifExists(threadId) { still = Files.isRegularFile(copy, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+    if (!still) return AttachCheck.Refused("${a.name} was not attached: the thread was deleted.")
     return AttachCheck.Ok(a.copy(path = copy.toString(), source = a.path))
+  }
+
+  /** Whether [file] below the thread's own folder [own] is a plain file there, with no link on the way down to it from [own]. */
+  private fun ownFile(file: Path, own: Path): Boolean = try {
+    Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) && own.toRealPath().resolve(own.relativize(file)) == file.toRealPath()
+  }
+  catch (_: Exception) {
+    false
   }
 
   /** What the chips of [attachments] say about their files, by path. A file that is gone has no entry. */

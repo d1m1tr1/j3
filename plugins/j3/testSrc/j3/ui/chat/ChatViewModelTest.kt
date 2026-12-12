@@ -922,6 +922,34 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a link in the thread's own folder is copied, and a thread deleted while a file is copied gets nothing`() = withTempHome { home ->
+    val outside = java.nio.file.Files.createTempDirectory("j3-outside")
+    try {
+      agentTest { background ->
+        val f = fixture(background)
+        val folder = java.nio.file.Files.createDirectories(home.resolve("threads").resolve(f.id).resolve("attachments"))
+        val image = outside.resolve("shot.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3)) }
+        // A link that lies in the thread's own folder leads out of it: what it leads to is copied, as for any link.
+        val link = java.nio.file.Files.createSymbolicLink(folder.resolve("pasted-1-1.png"), image)
+        val linked = f.model.attach(listOf(link), emptyList()).attachments.single()
+        assertTrue(linked.path != link.toString(), linked.path)
+        assertFalse(java.nio.file.Files.isSymbolicLink(java.nio.file.Path.of(linked.path)))
+        // A folder of it that is a link leads out of it too.
+        val sub = java.nio.file.Files.createSymbolicLink(folder.resolve("sub"), outside)
+        assertTrue(f.model.attach(listOf(sub.resolve("shot.png")), emptyList()).attachments.single().path.let { java.nio.file.Path.of(it).parent.fileName.toString().startsWith("copied-") })
+        // The thread is deleted after the bytes were copied: nothing is attached, and the user is told.
+        f.model.afterCopy = { f.store.delete(f.id) }
+        val gone = f.model.attach(listOf(image), emptyList())
+        assertEquals(emptyList<j3.agents.Attachment>(), gone.attachments)
+        assertEquals("shot.png was not attached: the thread was deleted.", gone.refusal)
+      }
+    }
+    finally {
+      outside.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `a pasted image and a long pasted text are kept as files in the thread's own folder`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background)
