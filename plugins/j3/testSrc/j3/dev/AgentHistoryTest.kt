@@ -127,4 +127,17 @@ class AgentHistoryTest {
       Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
     }
   }
+
+  @Test
+  fun `a database of Codex that the session makes is among the places looked at after it`(@TempDir dir: Path) {
+    val codex = Files.createDirectories(dir.resolve(".codex"))
+    Files.writeString(codex.resolve("state_5.sqlite"), "x")
+    val before = historyPlaces("codex", "/the/folder", dir, emptyMap())
+    Files.writeString(codex.resolve("state_6.sqlite-wal"), "abc-session")
+    val after = historyPlaces("codex", "/the/folder", dir, emptyMap())
+    val places = (before + after).distinct()
+    assertTrue(HistoryPlace.Shared(codex.resolve("state_6.sqlite-wal")) in places)
+    val verdict = historyLeft(lookAt(before, listOf("abc-session")), lookAt(places, listOf("abc-session")))
+    assertEquals(listOf("${codex.resolve("state_6.sqlite-wal")} names abc-session 1 times, before 0"), verdict.left)
+  }
 }

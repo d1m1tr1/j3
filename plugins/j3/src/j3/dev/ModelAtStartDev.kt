@@ -96,6 +96,11 @@ internal suspend fun modelAtStartDev(project: Project, repository: String, remem
       val pickJob = pick?.let { editor(id)?.selectModelForDev(it) }
       val pickLanded = pickJob?.let { withTimeoutOrNull(10_000) { it.join(); true } } ?: false
       val stored = store.get(id)?.modelId
+      // A pick that did not land, or landed as another model, does not show that a pick runs: the agent is not started.
+      if (pick != null && (!pickLanded || stored != pick)) {
+        pickJob?.cancel()
+        throw IllegalStateException("the pick $pick did not land before the start (landed=$pickLanded stored=$stored)")
+      }
       val startAt = System.currentTimeMillis()
       wire += "+${startAt - at}ms -- start"
       connection = withTimeoutOrNull(150_000) { session.startForDev() }
@@ -136,14 +141,26 @@ internal suspend fun modelAtStartDev(project: Project, repository: String, remem
       }
     }
     val sessionId = store.get(id)?.sessionId
-    val afterLook = withContext(Dispatchers.IO) { lookAt(places, listOfNotNull(repository, sessionId)) }
-    val verdict = historyLeft(before, afterLook)
     val file = J3Paths.home().resolve("model-start-wire-$agentId.txt")
     withContext(Dispatchers.IO) { Files.write(file, wire.toList()) }
-    line += " sessionId=$sessionId wireLines=${wire.size} wire=$file history=" +
-            // A process of the agent that still runs can still write: then nothing is said to be left or not.
-            (if (!processesEnded) "unknown (its processes still run)" else if (verdict.clean) "nothing left" else "left=${verdict.left} unread=${verdict.unread}") +
-            " places=${places.size} filesBefore=${before.files.size} filesAfter=${afterLook.files.size} counts=${afterLook.counts.entries.joinToString { "${it.key.substringAfterLast('/')}=${it.value}" }}"
+    line += " sessionId=$sessionId wireLines=${wire.size} wire=$file history="
+    // A process of the agent that still runs can still write: then the places are not looked at, and nothing is said.
+    if (!processesEnded) {
+      lines += line + "unknown (its processes still run)"
+      continue
+    }
+    // Found again: a file that the session made (a new database of Codex) is looked at too.
+    val placesAfter = try {
+      (places + withContext(Dispatchers.IO) { historyPlaces(agentId, repository) }).distinct()
+    }
+    catch (e: Exception) {
+      lines += line + "unknown (the places cannot be read after the session: ${e.javaClass.simpleName})"
+      continue
+    }
+    val afterLook = withContext(Dispatchers.IO) { lookAt(placesAfter, listOfNotNull(repository, sessionId)) }
+    val verdict = historyLeft(before, afterLook)
+    line += (if (verdict.clean) "nothing left" else "left=${verdict.left} unread=${verdict.unread}") +
+            " places=${placesAfter.size} filesBefore=${before.files.size} filesAfter=${afterLook.files.size} counts=${afterLook.counts.entries.joinToString { "${it.key.substringAfterLast('/')}=${it.value}" }}"
     lines += line
   }
 
@@ -181,11 +198,10 @@ private fun methodOf(line: String): String =
  *   `~/.gemini/antigravity-cli` (the docs name its `log/`): `conversations` and `brain` for an entry named after the
  *   session, `history.jsonl` and `conversation_summaries.db` counted.
  */
-internal fun historyPlaces(agentId: String, cwd: String): List<HistoryPlace> {
-  val home = Path.of(System.getProperty("user.home"))
+internal fun historyPlaces(agentId: String, cwd: String, home: Path = Path.of(System.getProperty("user.home")), env: Map<String, String> = System.getenv()): List<HistoryPlace> {
   return when (agentId) {
     "claude" -> {
-      val config = System.getenv("CLAUDE_CONFIG_DIR")?.let { Path.of(it) }
+      val config = env["CLAUDE_CONFIG_DIR"]?.let { Path.of(it) }
       val claude = config ?: home.resolve(".claude")
       listOf(HistoryPlace.Tree(claude.resolve("projects").resolve(cwd.replace(Regex("[^A-Za-z0-9]"), "-"))),
              HistoryPlace.Shared(claude.resolve("history.jsonl")),
@@ -193,7 +209,7 @@ internal fun historyPlaces(agentId: String, cwd: String): List<HistoryPlace> {
       listOf("todos", "session-env", "file-history", "debug", "shell-snapshots", "sessions", "plans").map { HistoryPlace.Named(claude.resolve(it)) }
     }
     "codex" -> {
-      val codex = System.getenv("CODEX_HOME")?.let { Path.of(it) } ?: home.resolve(".codex")
+      val codex = env["CODEX_HOME"]?.let { Path.of(it) } ?: home.resolve(".codex")
       val today = LocalDate.now()
       val day = codex.resolve("sessions").resolve("%04d".format(today.year)).resolve("%02d".format(today.monthValue)).resolve("%02d".format(today.dayOfMonth))
       // A home that cannot be listed throws: the check fails, and the databases are not taken as none.
