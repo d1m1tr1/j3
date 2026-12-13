@@ -7280,11 +7280,10 @@ internal class DevCommands : ProjectActivity {
 
   /**
    * `attachment-outside` (#21): an old thread whose attachment lies outside j3's folder, in J3 Light and J3 Dark. For
-   * each theme a Replay thread gets a message with a picture in `/tmp/j3-dev-outside-<theme>/` (no copy, as an old
-   * thread has it), and a draft with that picture and a log copied into the thread. The frame before Read once is
-   * `dev-frame-attachment-outside-<theme>.png`; then the picture is read once as the press does, and the frame after is
-   * `dev-frame-attachment-outside-read-<theme>.png`. The line says what was read by itself. The theme is put back, and
-   * the folders in `/tmp` are removed.
+   * each theme a Replay thread gets a message with a picture in `/private/tmp/j3-dev-outside-<theme>-<n>/` (no copy,
+   * as an old thread has it), and a draft with that picture and a log copied into the thread. The user trusts what
+   * they attach: the picture is shown where it lies (`dev-frame-attachment-outside-<theme>.png`). The theme is put
+   * back, and the folders in `/private/tmp` are removed.
    */
   private suspend fun attachmentOutside(project: Project): String {
     val sessions = ThreadSessions.getInstance()
@@ -7302,7 +7301,7 @@ internal class DevCommands : ProjectActivity {
         val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Outside")
         rememberDevThread(thread.id)
         // /tmp is a link to /private/tmp: a file outside every root is read through no link, so the real path is named.
-        val outside = java.nio.file.Path.of("/private/tmp", "j3-dev-outside-$name").also { made.add(it) }
+        val outside = java.nio.file.Path.of("/private/tmp", "j3-dev-outside-$name-${System.currentTimeMillis()}").also { made.add(it) }
         val shot = outside.resolve("screenshot.png")
         val copied = J3Paths.threads().resolve(thread.id).resolve("attachments").resolve("copied-1-1").resolve("error.log")
         withContext(Dispatchers.IO) {
@@ -7319,19 +7318,9 @@ internal class DevCommands : ProjectActivity {
         withContext(Dispatchers.IO) { j3.ui.chat.Drafts().write(thread.id, "see the shot, the log is from last night", listOf(picture, log)) }
         showThread(project, thread.id)
         delay(2500)
-        val byItself = j3.ui.chat.readsByItself(shot.toString()) to j3.ui.chat.readsByItself(copied.toString())
         frame(project, "attachment-outside-$name", quiet = true, logs = false)
-        // What the press of Read once does, for each scale a screen can have; the thread is then shown again.
-        val read = withContext(Dispatchers.IO) {
-          listOf(1f, 2f).map { scale -> j3.ui.chat.readMessagePictureOnce(j3.ui.chat.messagePictureKey(shot.toString(), 1, scale), shot.toString(), 1, scale) != null }
-        }
-        val other = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Other")
-        rememberDevThread(other.id)
-        showThread(project, other.id)
-        showThread(project, thread.id)
-        delay(2500)
-        frame(project, "attachment-outside-read-$name", quiet = true, logs = false)
-        said += "$name[sent=$sent byItself(outside,copy)=$byItself readOnce=$read pictures=dev-frame-attachment-outside-$name.png,dev-frame-attachment-outside-read-$name.png]"
+        val shown = j3.ui.chat.MessagePictureStore.size
+        said += "$name[sent=$sent inJ3Folder(outside,copy)=${j3.ui.chat.inJ3Folder(shot.toString())},${j3.ui.chat.inJ3Folder(copied.toString())} kept=$shown picture=dev-frame-attachment-outside-$name.png]"
       }
     }
     finally {
