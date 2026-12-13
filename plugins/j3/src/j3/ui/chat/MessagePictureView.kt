@@ -79,6 +79,11 @@ private val MESSAGE_PICTURE_READS = Dispatchers.IO.limitedParallelism(2)
 internal fun currentMessagePicture(key: String, path: String, count: Int, scale: Float, home: java.nio.file.Path? = j3Home()): ShownPicture? {
   // A file outside j3's folder is not asked about: what Read once read in this run is shown, else nothing.
   if (!readsByItself(path, home)) return MessagePictureStore.get(key)
+  // A link on the way, in j3's folder, leads out of it: not even its stamp is asked.
+  if (!plainBelow(path, home)) {
+    MessagePictureStore.remove(key)
+    return null
+  }
   val now = messagePictureStamp(path)
   val kept = MessagePictureStore.get(key)
   if (kept != null && keptPictureGood(kept.stamp, now)) return kept

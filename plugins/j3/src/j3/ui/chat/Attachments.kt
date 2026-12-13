@@ -127,6 +127,31 @@ fun readsByItself(path: String, home: Path? = j3Home()): Boolean {
   return normal != root && normal.startsWith(root)
 }
 
+/**
+ * [readsByItself], and the disk agrees: each part of the path below [home] is looked at itself, from the top down,
+ * and none is a link. Each look stays inside j3's folder: a link is found before anything behind it is asked. A
+ * path with two dots in it, a file that is gone and a look that fails are no. Not for the UI thread.
+ */
+fun plainBelow(path: String, home: Path? = j3Home()): Boolean {
+  if (home == null || !readsByItself(path, home)) return false
+  val file = try { Path.of(path) } catch (_: Exception) { return false }
+  // Two dots after a link lead where the link leads: only a path that is normal as written is taken.
+  if (file != file.normalize()) return false
+  val root = home.toAbsolutePath().normalize()
+  var at = root
+  for (part in root.relativize(file)) {
+    at = at.resolve(part)
+    val facts = try {
+      Files.readAttributes(at, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }
+    catch (_: Exception) {
+      return false
+    }
+    if (facts.isSymbolicLink) return false
+  }
+  return true
+}
+
 /** The second line of a chip whose file lies outside j3's folder: what was found, once it was [read]; else that it is not read. */
 fun outsideDetail(chip: ChipText, read: Boolean, facts: AttachmentFacts?): String = when {
   facts != null -> chip.detail

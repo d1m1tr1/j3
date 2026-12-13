@@ -117,6 +117,24 @@ class AttachmentsTest {
   }
 
   @Test
+  fun `a file in j3's folder is read by itself only with no link on the way down to it`() {
+    val home = Files.createDirectories(dir.resolve("home"))
+    val folder = Files.createDirectories(home.resolve("threads/t1/attachments"))
+    val file = Files.createDirectories(folder.resolve("copied-1-1")).resolve("shot.png").also { Files.write(it, ByteArray(3)) }
+    assertEquals(true, plainBelow(file.toString(), home))
+    val out = Files.createDirectories(dir.resolve("Desktop"))
+    Files.write(out.resolve("x.png"), ByteArray(3))
+    Files.createSymbolicLink(folder.resolve("linked"), out)
+    Files.createSymbolicLink(folder.resolve("link.png"), out.resolve("x.png"))
+    assertEquals(false, plainBelow(folder.resolve("linked/x.png").toString(), home))
+    assertEquals(false, plainBelow(folder.resolve("link.png").toString(), home))
+    // Two dots after a link lead where the link leads: such a path is not taken.
+    assertEquals(false, plainBelow(folder.resolve("linked/../copied-1-1/shot.png").toString(), home))
+    assertEquals(false, plainBelow(out.resolve("x.png").toString(), home))
+    assertEquals(false, plainBelow(folder.resolve("gone.png").toString(), home))
+  }
+
+  @Test
   fun `the chip of a file outside j3's folder says that it is not read, and after Read once what was found`() {
     val chip = ChipText("shot.png", "PNG")
     assertEquals("Outside j3 · not read", outsideDetail(chip, read = false, facts = null))

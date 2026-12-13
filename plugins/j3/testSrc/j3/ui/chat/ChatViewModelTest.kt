@@ -950,7 +950,7 @@ class ChatViewModelTest {
   }
 
   @Test
-  fun `the chips of a draft from outside j3's folder are not read by themselves, and Read once reads them`() = withTempHome { _ ->
+  fun `the chips of a draft from outside j3's folder are not read by themselves, and Read once reads them`() = withTempHome { home ->
     val outside = java.nio.file.Files.createTempDirectory("j3-outside")
     try {
       agentTest { background ->
@@ -961,6 +961,12 @@ class ChatViewModelTest {
         assertNull(f.model.thumbnail(old, 48, 34))
         assertEquals(AttachmentFacts(java.nio.file.Files.size(shot), 40, 30, null, null), f.model.readOnce(old))
         assertTrue(f.model.thumbnail(old, 48, 34, once = true) != null)
+        // A file in j3's folder behind a link that leads out is not read by itself either.
+        val attachments = java.nio.file.Files.createDirectories(home.resolve("threads").resolve(f.id).resolve("attachments"))
+        java.nio.file.Files.createSymbolicLink(attachments.resolve("linked"), outside)
+        val behind = old.copy(path = attachments.resolve("linked").resolve("shot.png").toString())
+        assertEquals(emptyMap<String, AttachmentFacts>(), f.model.facts(listOf(behind)))
+        assertNull(f.model.thumbnail(behind, 48, 34))
         java.nio.file.Files.delete(shot)
         assertNull(f.model.readOnce(old))
       }

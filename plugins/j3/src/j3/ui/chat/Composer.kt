@@ -720,7 +720,8 @@ fun Composer(
                         // The lines as they are selected at the press, read off the UI thread: nothing is taken, and the selection stays live.
                         sendText = live.key.let { pressed -> { model.liveSelectionText(pressed) } }) { model.dismissSelection() }
         }
-        for (attachment in attachments) {
+        // Each chip keeps its own state when one before it is taken out.
+        for (attachment in attachments) androidx.compose.runtime.key(attachment.path) {
           AttachmentChip(attachment, facts[attachment.path], model, onRead = { read -> if (read != null) facts = facts + (attachment.path to read) }) { attachments = attachments - attachment }
         }
       }
