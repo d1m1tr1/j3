@@ -1231,6 +1231,8 @@ class ChatViewModel(
 
   /** Whether [file] below the thread's own folder [own] is a plain file there, with no link on the way down to it from [own]. */
   private fun ownFile(file: Path, own: Path): Boolean = try {
+    // A folder of the thread or of its attachments that is a link leads out of the thread: nothing below it is the thread's own.
+    !Files.isSymbolicLink(own.parent) && !Files.isSymbolicLink(own) &&
     Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) && own.toRealPath().resolve(own.relativize(file)) == file.toRealPath()
   }
   catch (_: Exception) {

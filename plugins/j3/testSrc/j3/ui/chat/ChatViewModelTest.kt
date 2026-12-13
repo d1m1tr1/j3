@@ -992,6 +992,12 @@ class ChatViewModelTest {
         assertEquals(emptyList<j3.agents.Attachment>(), linked.attachments)
         assertEquals("shot.png could not be copied into the thread, so it was not attached.", linked.refusal)
         assertEquals(0L, java.nio.file.Files.list(elsewhere).use { it.count() })
+        // A file picked through that folder is not taken as the thread's own.
+        java.nio.file.Files.write(elsewhere.resolve("old.png"), byteArrayOf(4))
+        val through = f.model.attach(listOf(folder.resolve("old.png")), emptyList())
+        assertEquals(emptyList<j3.agents.Attachment>(), through.attachments)
+        assertEquals("old.png could not be copied into the thread, so it was not attached.", through.refusal)
+        java.nio.file.Files.delete(elsewhere.resolve("old.png"))
         java.nio.file.Files.delete(folder)
         // The thread goes after the first of two files was copied: the first is not kept either.
         var copies = 0
