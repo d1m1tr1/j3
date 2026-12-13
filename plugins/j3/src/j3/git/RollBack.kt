@@ -166,10 +166,16 @@ internal fun rollBack(facts: RollBackFacts, kept: (RollBackCopy) -> Unit = {}): 
     val now = readIn(top, facts.path) ?: return@oneGitAtATime "$name is not what it was in Git: nothing was done."
     if (now.seen != facts.seen) return@oneGitAtATime "$name changed while the question was open: nothing was done."
     val copy = keepCopy(top, now, commit) ?: return@oneGitAtATime "j3 could not keep a copy of $name: nothing was done."
+    afterCopy?.invoke()
+    // Looked at once more right before the restore: what changed while the copy was made is in no copy.
+    if (readIn(top, facts.path)?.seen != facts.seen) return@oneGitAtATime "$name changed while j3 kept a copy: nothing was done."
     val run = runGit(
       top.toString(), "restore", "--source=$commit", "--staged", "--worktree", "--", facts.path, extraEnvironment = environment(top), gentleStopMs = 3_000,
     )
-    if (run.ok) null.also { kept(copy) } else run.reason()
+    if (!run.ok) return@oneGitAtATime run.reason()
+    // What the roll back left, to the bytes and the mode: Undo acts only on that. Not known: no Undo.
+    readIn(top, facts.path)?.seen?.let { kept(copy.copy(after = it)) }
+    null
   }
 }
 
@@ -181,7 +187,13 @@ internal fun rollBack(facts: RollBackFacts, kept: (RollBackCopy) -> Unit = {}): 
  */
 data class RollBackCopy(
   val repository: String, val path: String, val ref: String, val commit: String, val entries: List<String>, val file: Pair<String, String>?, val head: String,
+  /** What the roll back left ([RollBackFacts.seen]): the commit, the entries of the index, and the file to its bytes and mode. */
+  val after: String? = null,
 )
+
+/** A seam for tests: runs in a roll back after the copy was kept and before the last look. */
+@Volatile
+internal var afterCopy: (() -> Unit)? = null
 
 /** A seam for tests: the copy before a roll back fails. */
 @Volatile
@@ -189,6 +201,13 @@ internal var keepFails = false
 
 /** How many copies of roll backs a repository keeps; the oldest go. */
 const val ROLL_BACK_COPIES = 50
+
+/** A seam for tests: how many copies are kept ([ROLL_BACK_COPIES]). */
+@Volatile
+internal var rollBackCopies = ROLL_BACK_COPIES
+
+/** The bits of an entry of the index that a copy of mode, blob and stage does not keep: assume-unchanged, intent to add, skip-worktree. */
+private const val SPECIAL_ENTRY = 0x8000L or 0x20000000L or 0x40000000L
 
 /** The settings of the commands that write the copy: no hooks, no file-system monitor, and j3 as who made it. */
 private fun copySettings(top: Path): Map<String, String> {
@@ -213,11 +232,18 @@ private fun keepCopy(top: Path, now: RollBackFacts, head: String): RollBackCopy?
   if (keepFails) return null
   val dir = top.toString()
   val settings = copySettings(top)
-  val parts = now.seen.split('\n', limit = 3)
-  if (parts.size < 3) return null
-  val onDisk = parts[2]
+  // "<commit>\n<entries>\n<file>": a path in the entries can hold a line break, the commit and the file cannot.
+  val onDisk = now.seen.substringAfterLast('\n')
+  val listed = now.seen.substringAfter('\n').substringBeforeLast('\n', "")
   // "<mode> <blob> <stage>\t<path>", each ended by a NUL.
-  val entries = parts[1].split('\u0000').filter { it.isNotEmpty() }.map { it.substringBefore('\t') }
+  val entries = listed.split('\u0000').filter { it.isNotEmpty() }.map { it.substringBefore('\t') }
+  // An entry that git holds in a special way would come back as an ordinary one: no copy, so no roll back.
+  if (entries.isNotEmpty()) {
+    val debug = runGit(dir, "ls-files", "--debug", "--", now.path, extraEnvironment = environment(top))
+    if (!debug.ok) return null
+    val flags = Regex("""flags: ([0-9a-f]+)""").findAll(debug.output).map { it.groupValues[1].toLong(16) }.toList()
+    if (flags.size != entries.size || flags.any { it and SPECIAL_ENTRY != 0L }) return null
+  }
   if (entries.any { entry -> entry.split(' ').let { it.size != 3 || !OBJECT.matches(it[1]) } }) return null
   val file = placed(top, now.path) ?: return null
   val kept: Pair<String, String>? = when {
@@ -245,75 +271,79 @@ private fun keepCopy(top: Path, now: RollBackFacts, head: String): RollBackCopy?
   // The empty old value: the ref must not exist yet.
   if (!runGit(dir, "update-ref", ref, commit, "", extraEnvironment = settings).ok) return null
   if (runGit(dir, "rev-parse", "--verify", "--quiet", "$ref^{commit}", extraEnvironment = settings).output != commit) return null
-  dropOldCopies(dir, settings)
+  dropOldCopies(dir, settings, keep = ref)
   return RollBackCopy(dir, now.path, ref, commit, entries, kept, head)
 }
 
-/** Lets the oldest copies go when there are more than [ROLL_BACK_COPIES]. A copy that cannot be let go stays. */
-private fun dropOldCopies(dir: String, settings: Map<String, String>) {
+/** Lets the oldest copies go when there are more than [rollBackCopies]; never [keep], the copy just made. A copy that cannot be let go stays. */
+private fun dropOldCopies(dir: String, settings: Map<String, String>, keep: String) {
   val listed = runGit(dir, "for-each-ref", "--sort=committerdate", "--format=%(refname)", "refs/j3/rollback/", extraEnvironment = settings)
   if (!listed.ok) return
-  val refs = listed.output.lines().filter { it.startsWith("refs/j3/rollback/") }
-  for (old in refs.take((refs.size - ROLL_BACK_COPIES).coerceAtLeast(0))) runGit(dir, "update-ref", "-d", old, extraEnvironment = settings)
+  val refs = listed.output.lines().filter { it.startsWith("refs/j3/rollback/") && it != keep }
+  for (old in refs.take((refs.size - (rollBackCopies - 1)).coerceAtLeast(0))) runGit(dir, "update-ref", "-d", old, extraEnvironment = settings)
 }
 
 /**
  * Puts back what [copy] kept: the entries of the index, and the file, or no file. Only when the index and the file are
- * still as the roll back left them, at the same last commit. Null when done, else the reason. The copy stays kept.
- * Runs git and writes the file: not for the UI thread.
+ * still as the roll back left them ([RollBackCopy.after]), to the bytes and the mode. Null when done, else the reason.
+ * The file is written next to its place first and looked at again; the index then changes in one step, and the file
+ * is moved into its place last. A file that cannot be moved puts the index back. The copy stays kept. Runs git and
+ * writes the file: not for the UI thread.
  */
 internal fun undoRollBack(copy: RollBackCopy): String? {
   val name = copy.path.substringAfterLast('/')
   val given = Path.of(copy.repository)
   val top = try { given.toRealPath() } catch (_: IOException) { return "The repository of $name is gone: Undo did nothing." }
   if (top != given) return "The repository of $name is not where it was: Undo did nothing."
+  val after = copy.after ?: return "j3 does not know what the roll back of $name left: Undo did nothing."
   return oneGitAtATime(top.toString()) {
     val changed = "$name changed since the roll back: Undo did nothing."
-    val now = readIn(top, copy.path) ?: return@oneGitAtATime changed
-    if (now.differs || commitOf(now) != copy.head) return@oneGitAtATime changed
+    if (readIn(top, copy.path)?.seen != after) return@oneGitAtATime changed
     val file = placed(top, copy.path) ?: return@oneGitAtATime changed
     val dir = top.toString()
     val settings = copySettings(top)
-    // The blob of the file is written next to it first: a failure leaves the file as the roll back left it.
-    val written = copy.file?.let { (mode, blob) ->
+    // The file, or the link, is made next to its place first: a failure leaves the file as the roll back left it.
+    val temp = copy.file?.let { (mode, blob) ->
       val temp = file.resolveSibling(".j3-undo-" + java.util.UUID.randomUUID())
-      if (!runGit(dir, "cat-file", "blob", blob, extraEnvironment = settings, stdoutTo = temp).ok) {
-        Files.deleteIfExists(temp)
-        return@oneGitAtATime "j3 could not read the copy of $name: Undo did nothing."
-      }
-      if (mode == "120000") {
-        val target = Files.readString(temp)
-        Files.delete(temp)
-        Triple(null, target, mode)
-      }
-      else {
-        if (mode == "100755") temp.toFile().setExecutable(true, false)
-        Triple(temp, null, mode)
-      }
-    }
-    val index = runGit(dir, "update-index", "--force-remove", "-z", "--stdin", extraEnvironment = settings, stdin = (copy.path + "\u0000").toByteArray())
-    val entries = if (copy.entries.isEmpty()) index else runGit(
-      dir, "update-index", "-z", "--index-info", extraEnvironment = settings,
-      stdin = copy.entries.joinToString("") { "$it\t${copy.path}\u0000" }.toByteArray(),
-    )
-    if (!index.ok || !entries.ok) {
-      written?.first?.let { Files.deleteIfExists(it) }
-      return@oneGitAtATime "j3 could not put back the index of $name: Undo did nothing to the file."
-    }
-    try {
-      when {
-        written == null -> Files.deleteIfExists(file)
-        written.first != null -> Files.move(written.first!!, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-        else -> {
-          Files.deleteIfExists(file)
-          Files.createSymbolicLink(file, Path.of(written.second!!))
+      val read = file.resolveSibling(".j3-undo-" + java.util.UUID.randomUUID())
+      try {
+        if (!runGit(dir, "cat-file", "blob", blob, extraEnvironment = settings, stdoutTo = read).ok) return@oneGitAtATime "j3 could not read the copy of $name: Undo did nothing."
+        if (mode == "120000") Files.createSymbolicLink(temp, Path.of(Files.readString(read)))
+        else {
+          Files.move(read, temp)
+          if (mode == "100755") temp.toFile().setExecutable(true, false)
         }
       }
+      catch (_: IOException) {
+        Files.deleteIfExists(temp)
+        return@oneGitAtATime "j3 could not write the copy of $name: Undo did nothing."
+      }
+      finally {
+        Files.deleteIfExists(read)
+      }
+      temp
+    }
+    fun drop() { temp?.let { Files.deleteIfExists(it) } }
+    // Looked at once more: a change while the copy was written is not written over.
+    if (readIn(top, copy.path)?.seen != after) return@oneGitAtATime changed.also { drop() }
+    // In one step: the entries of the path go, and those of the copy come. A path of no entries: a line of mode 0.
+    val none = "0 " + "0".repeat(copy.head.length) + "\t" + copy.path + "\u0000"
+    fun index(entries: List<String>) = runGit(
+      dir, "update-index", "-z", "--index-info", extraEnvironment = settings,
+      stdin = (none + entries.joinToString("") { "$it\t${copy.path}\u0000" }).toByteArray(),
+    ).ok
+    if (!index(copy.entries)) return@oneGitAtATime "j3 could not put back the index of $name: Undo did nothing.".also { drop() }
+    try {
+      if (temp == null) Files.deleteIfExists(file)
+      else Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
       null
     }
     catch (_: IOException) {
-      written?.first?.let { Files.deleteIfExists(it) }
-      "j3 could not write $name back: its entry in the index is back, the file is as the roll back left it."
+      drop()
+      // The entries that the roll back left: "<mode> <blob> <stage>\t<path>", each ended by a NUL.
+      val left = after.substringAfter('\n').substringBeforeLast('\n', "").split('\u0000').filter { it.isNotEmpty() }.map { it.substringBefore('\t') }
+      if (index(left)) "j3 could not write $name back: Undo did nothing."
+      else "j3 could not write $name back, and its entry in the index is as it was before the roll back."
     }
   }
 }

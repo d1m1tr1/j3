@@ -1133,10 +1133,11 @@ internal class FilesTab(
    */
   internal suspend fun rollBackForDev(path: String): String {
     val at = root ?: return "no folder"
-    val real = Path.of(at.folder).toRealPath().resolve(path).toString()
+    val top = withContext(Dispatchers.IO) { Path.of(at.folder).toRealPath() }
+    val real = top.resolve(path).toString()
     var copy: j3.git.RollBackCopy? = null
     val said = withContext(Dispatchers.IO) {
-      val facts = j3.git.readRollBack(Path.of(at.folder).toRealPath().toString(), path) ?: return@withContext "no facts"
+      val facts = j3.git.readRollBack(top.toString(), path) ?: return@withContext "no facts"
       j3.git.rollBack(facts) { copy = it }.also {
         LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(real))?.let { file -> com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, file) }
         j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)

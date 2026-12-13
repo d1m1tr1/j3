@@ -348,4 +348,83 @@ class RollBackTest {
     assertEquals("two\n", Files.readString(repo.resolve("src/feed.go")))
     assertTrue(Files.isExecutable(repo.resolve("src/feed.go")))
   }
+
+  @Test
+  fun `Codex on #45 - Undo does nothing when the file changed in a way that git does not see`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    git(repo, "config", "core.filemode", "false")
+    Files.writeString(repo.resolve("src/feed.go"), "two\n")
+    var kept: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+    repo.resolve("src/feed.go").toFile().setExecutable(true)
+    assertEquals("feed.go changed since the roll back: Undo did nothing.", undoRollBack(kept!!))
+    assertEquals("one\n", Files.readString(repo.resolve("src/feed.go")))
+  }
+
+  @Test
+  fun `Codex on #45 - a change of the index while the copy was made stops the roll back`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    Files.writeString(repo.resolve("src/feed.go"), "two\n")
+    val facts = readRollBack(repo.toString(), "src/feed.go")!!
+    afterCopy = {
+      Files.writeString(repo.resolve("src/feed.go"), "staged meanwhile\n")
+      git(repo, "add", "src/feed.go")
+    }
+    try {
+      assertEquals("feed.go changed while j3 kept a copy: nothing was done.", rollBack(facts))
+    }
+    finally {
+      afterCopy = null
+    }
+    assertEquals("staged meanwhile\n", Files.readString(repo.resolve("src/feed.go")))
+  }
+
+  @Test
+  fun `Codex on #45 - a file that git holds in a special way is not rolled back`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    git(repo, "rm", "-q", "--cached", "src/feed.go")
+    git(repo, "add", "-N", "src/feed.go")
+    val facts = readRollBack(repo.toString(), "src/feed.go")!!
+    assertEquals("j3 could not keep a copy of feed.go: nothing was done.", rollBack(facts))
+    assertEquals("one\n", Files.readString(repo.resolve("src/feed.go")))
+  }
+
+  @Test
+  fun `Codex on #45 - a link comes back as a link, and a name with a line break goes back and forth`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    Files.delete(repo.resolve("src/feed.go"))
+    Files.createSymbolicLink(repo.resolve("src/feed.go"), Path.of("../other.go"))
+    var kept: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+    assertFalse(Files.isSymbolicLink(repo.resolve("src/feed.go")))
+    assertNull(undoRollBack(kept!!))
+    assertEquals(Path.of("../other.go"), Files.readSymbolicLink(repo.resolve("src/feed.go")))
+    val odd = "src/odd\nname.go"
+    Files.writeString(repo.resolve(odd), "a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "odd")
+    Files.writeString(repo.resolve(odd), "b\n")
+    var second: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), odd)!!) { second = it })
+    assertEquals("a\n", Files.readString(repo.resolve(odd)))
+    assertNull(undoRollBack(second!!))
+    assertEquals("b\n", Files.readString(repo.resolve(odd)))
+  }
+
+  @Test
+  fun `Codex on #45 - the copy that was just made is never the one let go`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    rollBackCopies = 1
+    try {
+      for (text in listOf("two\n", "three\n")) {
+        Files.writeString(repo.resolve("src/feed.go"), text)
+        var kept: RollBackCopy? = null
+        assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+        assertEquals(kept!!.ref, git(repo, "for-each-ref", "--format=%(refname)", "refs/j3/rollback/").trim())
+      }
+    }
+    finally {
+      rollBackCopies = ROLL_BACK_COPIES
+    }
+  }
 }
