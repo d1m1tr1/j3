@@ -61,20 +61,19 @@ class FolderOpsTest {
     if (!unix()) return
     val top = dir.toRealPath()
     val a = Files.createDirectories(top.resolve("a"))
-    val outside = Files.createDirectories(top.resolve("outside"))
     Files.writeString(a.resolve("x.txt"), "x")
     val aKey = key(a)
     val b = Files.createDirectories(top.resolve("b"))
     val bKey = key(b)
-    // b is now another folder with the same name.
-    Files.delete(b)
+    // b is now another folder with the same name; the old b is kept, so its number is not reused.
+    val old = Files.move(b, top.resolve("b-old"))
     Files.createDirectories(b)
     assertThrows<IOException> { NativeFolders.renameExclusive(a, aKey, "x.txt", b, bKey, "x.txt") }
-    // b is now a link to a folder outside.
+    // b is now a link to the old b: followed, it would be the folder the key names.
     Files.delete(b)
-    Files.createSymbolicLink(b, outside)
+    Files.createSymbolicLink(b, old)
     assertThrows<IOException> { NativeFolders.renameExclusive(a, aKey, "x.txt", b, bKey, "x.txt") }
-    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+    assertEquals(emptyList<Path>(), Files.list(old).use { it.toList() })
     assertEquals("x", Files.readString(a.resolve("x.txt")))
   }
 
