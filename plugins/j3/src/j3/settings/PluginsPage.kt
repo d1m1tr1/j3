@@ -204,14 +204,15 @@ private fun PluginRowView(row: PluginRow, editable: Boolean, actions: PluginsPag
 @Composable
 internal fun PluginsPageContent(
   rows: List<PluginRow>, pending: Boolean, marketplace: Boolean, marketplaceStored: Boolean, actions: PluginsPageActions,
-  editable: Boolean = true, measured: (Int) -> Unit = {},
+  editable: Boolean = true,
+  /** Told the height the content needs, in pixels of the Compose root, whenever it changes. */
+  measured: (Int) -> Unit = {},
 ) {
   val frameLine = shadeColor(J3Palette.line)
-  val density = androidx.compose.ui.platform.LocalDensity.current.density
   val scroll = rememberScrollState()
   if (PluginsPageDev.atEnd) androidx.compose.runtime.LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
   Column(
-    Modifier.fillMaxWidth().verticalScroll(scroll).onSizeChanged { measured(kotlin.math.ceil(it.height / density).toInt()) }.padding(bottom = 4.dp),
+    Modifier.fillMaxWidth().verticalScroll(scroll).onSizeChanged { measured(it.height) }.padding(bottom = 4.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
     val frame = RoundedCornerShape(8.dp)

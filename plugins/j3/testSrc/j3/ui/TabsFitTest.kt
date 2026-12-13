@@ -52,4 +52,15 @@ class TabsFitTest {
     }
     assertEquals(java.awt.Point(0, 0), pointUnder(null, 2f))
   }
+
+  @Test fun `#12 - a settings page is as high in its panel as its pixels over the screen scale, at each zoom`() {
+    // Content of 300 points on a screen of scale 2. Swing lays its panel out at the zoom of the app.
+    for (zoom in listOf(0.8f, 1f, 1.25f, 2f)) {
+      val density = 2f * zoom
+      assertEquals(Math.round(300 * zoom), hostHeight(Math.round(300 * density), 2f), "zoom $zoom")
+    }
+    // A part of a point is a whole point more: the last line is not cut.
+    assertEquals(202, hostHeight(302, 1.5f))
+    assertEquals(100, hostHeight(100, 0f))
+  }
 }

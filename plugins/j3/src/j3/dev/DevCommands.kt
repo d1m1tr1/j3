@@ -9576,6 +9576,7 @@ internal class DevCommands : ProjectActivity {
       if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
       else when (name) {
         "settings-frame" -> p10SettingsFrame(project, command.removePrefix("settings-frame").trim())
+        "settings-zoom" -> p10SettingsZoom(project, command.removePrefix("settings-zoom").trim())
         "files-tabs" -> p10FilesTabs(project)
         "artifacts-tabs" -> p10ArtifactsTabs()
         "palette-tabs" -> p10PaletteTabs(project)
@@ -10155,6 +10156,30 @@ internal class DevCommands : ProjectActivity {
     }
     finally {
       service.change { it.copy(onLimit = before) }
+    }
+  }
+
+  /**
+   * `p10 settings-zoom <scale> <section>`: `settings-frame` with the app at the zoom [what]'s scale (1.25 is 125 %), put
+   * back after it. The picture is copied to `p10a-settings-<section>-<percent>.png`.
+   */
+  private suspend fun p10SettingsZoom(project: Project, what: String): String {
+    val zoom = what.substringBefore(' ').toFloatOrNull()?.takeIf { it in 0.5f..3f } ?: return "no scale in \"${what.take(40)}\""
+    val section = what.substringAfter(' ', "").trim()
+    val settings = com.intellij.ide.ui.UISettings.getInstance()
+    val before = settings.ideScale
+    try {
+      withContext(Dispatchers.EDT) { settings.ideScale = zoom; settings.fireUISettingsChanged() }
+      delay(3000)
+      val said = p10SettingsFrame(project, section)
+      val page = j3.settings.SettingsPage.named(section) ?: return said
+      val name = "p10a-settings-${page.name.lowercase().replace('_', '-')}"
+      val copy = "$name-${Math.round(zoom * 100)}.png"
+      Files.copy(J3Paths.home().resolve("$name.png"), J3Paths.home().resolve(copy), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      return "zoom=$zoom picture=$copy $said"
+    }
+    finally {
+      withContext(Dispatchers.EDT) { settings.ideScale = before; settings.fireUISettingsChanged() }
     }
   }
 

@@ -164,7 +164,7 @@ internal fun AgentsPageContent(
   rows: List<AgentsPageRow>, dropped: Int, actions: AgentsPageActions,
   /** The settings can be changed: false until they were read, when a change would not be kept. */
   editable: Boolean = true,
-  /** Told the height the content needs, in the points of the window, whenever it changes. */
+  /** Told the height the content needs, in pixels of the Compose root, whenever it changes. */
   measured: (Int) -> Unit = {},
   /** `Reviewer`: the choices by id (null: Automatic) and name, the one picked, and what a press picks. Null: no such row. */
   reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>? = null,
@@ -175,9 +175,8 @@ internal fun AgentsPageContent(
   pathSkip: String? = null,
 ) {
   val line = shadeColor(FRAME_LINE)
-  val density = androidx.compose.ui.platform.LocalDensity.current.density
   Column(
-    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).onSizeChanged { measured(kotlin.math.ceil(it.height / density).toInt()) }.padding(bottom = 4.dp),
+    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).onSizeChanged { measured(it.height) }.padding(bottom = 4.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
@@ -594,10 +593,14 @@ internal class J3AgentsConfigurable(
   /** How many threads of [agentId] are working now: in a turn, or waiting on the user in one. */
   private fun workingThreads(agentId: String): Int = workingByAgent()[agentId] ?: 0
 
-  /** The page is as high as its rows ([height] in the window's points), so that what is under it stands right under it. */
-  private fun fit(height: Int) {
-    AgentsPageSeen.measured = height
+  /**
+   * The page is as high as its rows, so that what is under it stands right under it. [pixels] are of the Compose root.
+   * The Compose density also holds the zoom of the app, and the panel counts the screen scale only ([j3.ui.hostHeight]).
+   */
+  private fun fit(pixels: Int) {
     val panel = component ?: return
+    val height = j3.ui.hostHeight(pixels, com.intellij.ui.scale.JBUIScale.sysScale(panel))
+    AgentsPageSeen.measured = height
     if (height <= 0 || panel.preferredSize.height == height) return
     panel.preferredSize = java.awt.Dimension(560, height)
     panel.revalidate()
