@@ -186,10 +186,10 @@ private class ReplaySupport(
     parameters.mcpServers.filterIsInstance<com.agentclientprotocol.model.McpServer.Stdio>().firstOrNull()?.also { server -> ReplayAgent.onTools?.invoke(server) }
 }
 
-/** [said] without what j3 says in front of it of the notes and of the folder: each is a few lines, then an empty one. */
+/** [said] without what j3 says in front of it of the notes: a few lines, then an empty one. */
 private fun withoutNotes(said: String): String {
   var left = said
-  while (left.trimStart().let { it.startsWith(j3.threads.NOTES_MARK) || it.startsWith(j3.threads.STAY_MARK) }) left = left.substringAfter("\n\n", "")
+  while (left.trimStart().let { it.startsWith(j3.threads.NOTES_MARK) }) left = left.substringAfter("\n\n", "")
   return left
 }
 

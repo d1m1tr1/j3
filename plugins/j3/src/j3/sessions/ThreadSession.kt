@@ -1518,7 +1518,7 @@ class ThreadSession(
         }
       }
       if (notes != null) try {
-        store.update(threadId) { it.copy(notesTold = true, stayTold = true, notesDue = null) }
+        store.update(threadId) { it.copy(notesTold = true, notesDue = null) }
         notes.said?.let { store.append(threadId, reducer.notice(it, isError = false)) }
       }
       // A write that fails does not hold the message back: it goes with the path, which is what is then kept as told.
@@ -3323,9 +3323,8 @@ class ThreadSession(
   internal fun notesPathsForTest(): List<String> = notesPaths()
 
   /**
-   * What is said to the agent with the message [text]: where the notes of the thread are, and to stay in its folder
-   * ([j3.threads.stayNote]). Null for nothing. A thread that knew its notes before j3 said the second is told that
-   * alone, once. The notes are made here when the agent was never told of them, and never touched afterwards. [anew] says the agent's session
+   * What is said to the agent with the message [text]: where the notes of the thread are. Null for nothing. The notes
+   * are made here when the agent was never told of them, and never touched afterwards. [anew] says the agent's session
    * began anew for a thread that has a history. Writes a file: called where the turn starts, off the UI thread.
    */
   private fun notesNote(text: String, anew: Boolean): NotesNote? {
@@ -3336,11 +3335,8 @@ class ThreadSession(
     val due = thread.notesDue ?: NOTES_DUE_RESUME.takeIf { anew && thread.notesTold }
     // Kept with the thread: a command of the agent's own takes nothing in front of it, and the next message does.
     if (due != null && thread.notesDue == null) store.update(threadId) { it.copy(notesDue = due) }
-    val note = j3.threads.notesFor(text, path, thread.notesTold, due != null)
-    val words = j3.threads.stayNote(inProject = !j3.threads.Scratch.isScratch(thread.projectPath), mac = j3.threads.isMac(System.getProperty("os.name").orEmpty()))
-    val stay = j3.threads.stayFor(text, thread.stayTold, due != null || anew, words)
-    if (note == null && stay == null) return null
-    return NotesNote(listOfNotNull(note, stay).joinToString("\n\n"), if (note == null || !thread.notesTold) null else if (due == NOTES_DUE_SUMMARY) j3.threads.NOTES_AFTER_SUMMARY else j3.threads.NOTES_AFTER_RESUME)
+    val note = j3.threads.notesFor(text, path, thread.notesTold, due != null) ?: return null
+    return NotesNote(note, if (!thread.notesTold) null else if (due == NOTES_DUE_SUMMARY) j3.threads.NOTES_AFTER_SUMMARY else j3.threads.NOTES_AFTER_RESUME)
   }
 
   /**
