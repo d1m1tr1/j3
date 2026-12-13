@@ -100,12 +100,14 @@ internal fun reachedWithoutLink(root: String, path: String): Boolean {
 
 /**
  * Scans the folder [project] on the disk: the repositories in it, and the submodules of each. A [j3.projects.broadFolder]
- * of [home] is scanned at its top only. Not for the UI thread.
+ * of [home] is scanned at its top only, without its submodules. Not for the UI thread.
  */
 internal fun scanProject(project: String, environment: Map<String, String> = emptyMap(), home: String = System.getProperty("user.home")): ScanResult {
   // A project at or above the home folder, or a whole disk, is looked at at its top only.
   val depth = if (j3.projects.broadFolder(project, home) != null) 0 else 2
   val found = scanFolder(project, ::listFolder, maxDepth = depth, passOver = { j3.projects.passedOver(it, project, home) })
+  // Its submodules are below its top: they are not read either.
+  if (depth == 0) return found
   return found.copy(repos = withSubmodules(found.repos, ::reachedWithoutLink) { readSubmodules(it, project, environment) })
 }
 

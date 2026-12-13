@@ -81,7 +81,7 @@ class Checkpoints(
   private val worktrees: WorktreeManager = WorktreeManager(),
   /** The most snapshots the thread has at any time. */
   private val ceiling: Int = MAX_CHECKPOINTS_AT_ALL,
-  /** The home folder: a snapshot of a folder at it, or above it, holds the tracked files only ([j3.projects.broadFolder]). */
+  /** The home folder: a folder at it, or above it, has no snapshots ([j3.projects.broadFolder]). */
   private val userHome: String = System.getProperty("user.home"),
 ) {
   private val dir = workDir.toString()
@@ -907,9 +907,7 @@ class Checkpoints(
   }
 
   private fun treeOfNow(settings: Map<String, String>): Tree? = withScratch { scratch ->
-    // A folder at or above the home folder, or a whole disk: the tracked files only, or git would go through all of it.
-    val others = if (j3.projects.broadFolder(dir, userHome) != null) emptyArray() else arrayOf("--others", "--exclude-standard")
-    val listed = git(settings, "ls-files", "-z", "--cached", *others, maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
+    val listed = git(settings, "ls-files", "-z", "--cached", "--others", "--exclude-standard", maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
     if (!listed.ok) return@withScratch null
     val root = workDir.toRealPath()
     val repositories = HashMap<Path, Boolean>()
@@ -1026,6 +1024,9 @@ class Checkpoints(
    * when it cannot, or git is not installed.
    */
   private fun <T> guarded(otherwise: T, block: (settings: Map<String, String>) -> T): T {
+    // A folder at or above the home folder, or a whole disk, has no snapshots: a snapshot without its untracked files
+    // would make a restore remove them, and one with them would go through all of it.
+    if (j3.projects.broadFolder(dir, userHome) != null) return otherwise
     if (!Files.isDirectory(workDir)) return otherwise
     return try {
       oneGitAtATime(dir) {

@@ -134,4 +134,17 @@ class FolderListTest {
     assertEquals("The files could not be read. You see them as they were at 14:02.", failedLine(at))
     assertEquals("The files could not be read.", failedLine(null))
   }
+
+  @Test
+  fun `a home folder lists no files, also of the repositories in it`(@TempDir dir: Path) {
+    // A temporary folder stands in for the home folder.
+    val home = dir.toRealPath().resolve("me")
+    val inner = repo(home.resolve("work"), "a.kt")
+    write(inner, "new.kt")
+    val repos = listOf(Repo(inner.toString(), home.toString(), "work", RepoKind.SIBLING))
+    val list = listed(readFolderList(home.toString(), repos, home = home.toString()))
+    assertEquals(emptyList<String>(), list.paths)
+    assertEquals(emptyList<Pair<String, String>>(), list.repos)
+    assertTrue("work/a.kt" in listed(readFolderList(home.toString(), repos, home = dir.resolve("other").toString())).paths)
+  }
 }

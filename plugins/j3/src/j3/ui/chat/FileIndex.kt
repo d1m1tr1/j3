@@ -43,11 +43,11 @@ fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, h
     catch (_: GitUnavailable) {
     }
   }
-  return walkedNames(folder, limit, maxFolders)
+  return walkedNames(folder, limit, maxFolders, home)
 }
 
 /** The files that a walk finds. A folder on the way that cannot be read is passed over, as git does it; when [folder] itself cannot, nothing is known. */
-private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT): Names {
+private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = System.getProperty("user.home")): Names {
   val found = ArrayList<String>()
   var failed = false
   var folders = 0
@@ -57,6 +57,8 @@ private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_
     Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
       override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
         if (dir.fileName?.toString() == ".git") return FileVisitResult.SKIP_SUBTREE
+        // `~/Library`, a guarded folder or a volume that the walk enters from outside: macOS would ask.
+        if (dir != folder && j3.projects.passedOver(dir.toString(), folder.toString(), home)) return FileVisitResult.SKIP_SUBTREE
         if (++folders > maxFolders) {
           stopped = true
           return FileVisitResult.TERMINATE
@@ -88,7 +90,7 @@ private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_
  */
 fun listFiles(folder: Path, limit: Int = 20_000, home: String = System.getProperty("user.home")): List<String> = when (val names = folderNames(folder, limit, home = home)) {
   is Names.Found -> names.paths
-  Names.Failed -> if (j3.projects.broadFolder(folder.toString(), home) != null) emptyList() else (walkedNames(folder, limit) as? Names.Found)?.paths.orEmpty()
+  Names.Failed -> if (j3.projects.broadFolder(folder.toString(), home) != null) emptyList() else (walkedNames(folder, limit, home = home) as? Names.Found)?.paths.orEmpty()
 }
 
 /**

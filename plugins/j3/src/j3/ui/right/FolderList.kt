@@ -35,10 +35,13 @@ private class GitSaidNothing : Exception() {
 /**
  * Reads [folder] with the repositories [repos] of its place: its files, what git ignores, the links, and its
  * repositories with their branches, each asked once. A git command that fails or takes too long makes the whole read
- * a failure: a list without the files of one repository would look like files that are gone. Runs git and reads the
+ * a failure: a list without the files of one repository would look like files that are gone. A
+ * [j3.projects.broadFolder] of [home] lists nothing. Runs git and reads the
  * disk: not for the UI thread.
  */
-internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILES_LIMIT): FolderRead {
+internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILES_LIMIT, home: String = System.getProperty("user.home")): FolderRead {
+  // A folder at or above the home folder, or a whole disk, lists no files: also none of the repositories in it.
+  if (j3.projects.broadFolder(folder, home) != null) return FolderRead.Listed(FolderList(folder, emptyList(), emptyList(), emptyMap(), emptyMap(), emptyList(), inRepository = false, cutAt = null))
   val top = Path.of(folder)
   val below = reposBelow(folder, repos)
   var cut = false
@@ -57,14 +60,14 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
         val head = if (!repo.initialised || branch != null) null else j3.git.showGit(at, "rev-parse", "--short", "HEAD", folder = folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
         branchNote(repo.initialised, branch, head)
       },
-      files = { at -> names(folderNames(Path.of(at), limit)) },
+      files = { at -> names(folderNames(Path.of(at), limit, home = home)) },
     )
     val all = below.map { it.second }
-    val named = withoutBlocked(withRepoFiles(names(folderNames(top, limit)), read.files), read.blocked)
+    val named = withoutBlocked(withRepoFiles(names(folderNames(top, limit, home = home)), read.files), read.blocked)
     // git lists a tracked file also when it is gone. What was just read is asked about once, for that and for the links.
     val look = lookAtPaths(top, named)
     val there = if (look.gone.isEmpty()) named else named.filter { it !in look.gone }
-    val ignored = (ignoredNames(top, IGNORED_LIMIT) as? Names.Found ?: throw GitSaidNothing()).paths
+    val ignored = (ignoredNames(top, IGNORED_LIMIT, home) as? Names.Found ?: throw GitSaidNothing()).paths
     return FolderRead.Listed(FolderList(
       folder, there.take(limit), withoutBlocked(ignored, read.blocked), look.links, read.notes, below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
       inRepository = Files.exists(top.resolve(".git")) || below.isNotEmpty(), cutAt = limit.takeIf { cut || there.size > limit },

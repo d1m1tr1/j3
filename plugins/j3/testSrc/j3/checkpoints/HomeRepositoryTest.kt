@@ -3,7 +3,7 @@ package j3.checkpoints
 import j3.worktrees.git
 import j3.worktrees.gitRepo
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
@@ -51,11 +51,13 @@ class HomeRepositoryTest {
   }
 
   @Test
-  fun `a snapshot of a folder at the home folder holds its tracked files only`() = checkpointTest { home ->
+  fun `a folder at the home folder has no snapshots, so a restore never removes an untracked file`() = checkpointTest { home ->
     val repo = settingsRepo(home)
-    val snapshot = Checkpoints("0b7f0c7e-home", repo, userHome = repo.toString()).snapshot("before turn 1")!!
-    val names = git(repo, "ls-tree", "-r", "--name-only", snapshot.commit).lines()
-    assertTrue(".zshrc" in names, names.toString())
-    assertFalse("Music/song.txt" in names, names.toString())
+    val checkpoints = Checkpoints("0b7f0c7e-home", repo, userHome = repo.toString())
+    assertNull(checkpoints.snapshot("before turn 1"))
+    assertEquals(emptyList<Checkpoint>(), checkpoints.list())
+    assertTrue(Files.exists(repo.resolve("Music/song.txt")))
+    // Elsewhere the same folder has them.
+    assertTrue(Checkpoints("0b7f0c7e-home", repo, userHome = home.resolve("other").toString()).snapshot("before turn 1") != null)
   }
 }

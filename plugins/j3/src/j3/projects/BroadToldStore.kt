@@ -15,7 +15,8 @@ import java.nio.file.StandardCopyOption
 class BroadToldStore(private val file: Path = J3Paths.home().resolve("broad-told.json")) {
   /** The paths told so far; empty when there is no file, null when it is there and cannot be read. */
   private fun read(): List<String>? {
-    if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return emptyList()
+    // Neither there nor surely gone: the disk cannot tell, so j3 does not know.
+    if (Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return emptyList()
     return try {
       Json.decodeFromString(ListSerializer(String.serializer()), Files.readString(file))
     }

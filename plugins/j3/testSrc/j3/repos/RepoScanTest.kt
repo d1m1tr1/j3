@@ -299,4 +299,14 @@ class RepoScanTest {
     val elsewhere = scanProject(home.toString(), home = dir.resolve("other").toString())
     assertEquals(listOf(RepoKind.SELF, RepoKind.SIBLING), elsewhere.repos.map { it.kind })
   }
+
+  @Test
+  fun `the submodules of a repository at the home folder are not read`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    // A temporary folder stands in for the home folder.
+    val home = dir.toRealPath().resolve("me")
+    java.nio.file.Files.createDirectories(home.resolve(".git"))
+    java.nio.file.Files.writeString(home.resolve(".gitmodules"), "[submodule \"site\"]\n\tpath = Documents/site\n")
+    assertEquals(listOf(RepoKind.SELF), scanProject(home.toString(), home = home.toString()).repos.map { it.kind })
+    assertEquals(listOf(RepoKind.SELF, RepoKind.SUBMODULE), scanProject(home.toString(), home = dir.resolve("other").toString()).repos.map { it.kind })
+  }
 }

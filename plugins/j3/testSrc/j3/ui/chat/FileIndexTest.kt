@@ -208,4 +208,13 @@ class FileIndexTest {
     val names = folderNames(folder, 100, maxFolders = 3, home = dir.resolve("other").toString())
     assertTrue(names is Names.Found && names.cut && names.paths.size < 6, names.toString())
   }
+
+  @Test
+  fun `a walk passes over a guarded folder below the folder it started in`(@TempDir dir: Path) {
+    // A temporary folder stands in for the home folder; the project is its Library.
+    val home = dir.toRealPath().resolve("me")
+    write(home, "Library/Caches/a.txt")
+    write(home, "Library/Mobile Documents/notes/b.txt")
+    assertEquals(Names.Found(listOf("Caches/a.txt"), cut = false), folderNames(home.resolve("Library"), 100, home = home.toString()))
+  }
 }

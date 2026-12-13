@@ -123,12 +123,12 @@ internal fun projectFilterGroup(controller: ThreadsController): DefaultActionGro
   return group
 }
 
-/** Keeps the thread list in step with the store and carries out what the list asks for. */
-@OptIn(FlowPreview::class)
-@Service(Service.Level.PROJECT)
 /** Whether the projects too large to be good ones were told about in this run of j3: in one window only. */
 private val BROAD_TOLD = java.util.concurrent.atomic.AtomicBoolean()
 
+/** Keeps the thread list in step with the store and carries out what the list asks for. */
+@OptIn(FlowPreview::class)
+@Service(Service.Level.PROJECT)
 internal class ThreadsController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
   /** The chooser of the top bar: picks and moves that follow the front go through it, one at a time. */
