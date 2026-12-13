@@ -95,7 +95,8 @@ fun trustAttachment(path: String) {
 
 /** The folder of an attachment at [path], as a root that a file tab trusts with links on the way to it; none for any other file. */
 fun attachedRoots(path: java.nio.file.Path): List<java.nio.file.Path> =
-  runCatching { path.toAbsolutePath().normalize() }.getOrNull()?.takeIf { it in attached }?.parent?.let { listOf(it) } ?: emptyList()
+  // A copy in j3's folder gets no root of its own: it is read strictly below j3's folder.
+  runCatching { path.toAbsolutePath().normalize() }.getOrNull()?.takeIf { it in attached && !j3.ui.chat.inJ3Folder(it.toString()) }?.parent?.let { listOf(it) } ?: emptyList()
 
 /** The folder of the attachment [path] of a sent message: the user picked the file, so it is trusted where it lies. */
 fun attachedFolder(path: String): List<java.nio.file.Path> =

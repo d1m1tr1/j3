@@ -959,6 +959,10 @@ class ChatViewModelTest {
         val old = j3.agents.Attachment(shot.toString(), "shot.png", j3.agents.AttachmentKind.IMAGE, "image/png")
         assertEquals(mapOf(shot.toString() to AttachmentFacts(java.nio.file.Files.size(shot), 40, 30, null, null)), f.model.facts(listOf(old)))
         assertTrue(f.model.thumbnail(old, 48, 34) != null)
+        // An attachment elsewhere that is itself a link is not followed.
+        val leaf = java.nio.file.Files.createSymbolicLink(outside.resolve("link.png"), shot)
+        assertEquals(emptyMap<String, AttachmentFacts>(), f.model.facts(listOf(old.copy(path = leaf.toString()))))
+        assertNull(f.model.thumbnail(old.copy(path = leaf.toString()), 48, 34))
         // A file in j3's folder behind a link that leads out is not read by itself either.
         val attachments = java.nio.file.Files.createDirectories(home.resolve("threads").resolve(f.id).resolve("attachments"))
         java.nio.file.Files.createSymbolicLink(attachments.resolve("linked"), outside)

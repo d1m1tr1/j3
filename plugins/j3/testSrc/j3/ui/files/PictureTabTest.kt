@@ -39,6 +39,13 @@ class PictureTabTest {
   }
 
   @Test
+  fun `a copy in j3's folder opened from a message gets no root of its own`() = j3.withTempHome { home ->
+    val copy = home.resolve("threads/t1/attachments/copied-1-1/shot.png")
+    trustAttachment(copy.toString())
+    assertEquals(emptyList<java.nio.file.Path>(), attachedRoots(copy))
+  }
+
+  @Test
   fun `the bar says the size, the kind and the bytes`() {
     assertEquals("1440 × 620 · PNG · 84 KB", pictureSizeLine(1440, 620, PictureType.PNG, 84 * 1024))
     assertEquals("16 × 16 · SVG · 900 B", pictureSizeLine(16, 16, PictureType.SVG, 900))

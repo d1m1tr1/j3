@@ -154,9 +154,12 @@ fun plainBelow(path: String, home: Path? = j3Home()): Boolean {
 
 /**
  * Whether the file of an attachment at [path] may be read to be shown: one in j3's folder only through no link
- * ([plainBelow]); one anywhere else, as before, since the user picked it. Not for the UI thread.
+ * ([plainBelow]); one anywhere else, as before, since the user picked it, when it is no link itself. Not for the UI thread.
  */
-fun readableAttachment(path: String, home: Path? = j3Home()): Boolean = !inJ3Folder(path, home) || plainBelow(path, home)
+fun readableAttachment(path: String, home: Path? = j3Home()): Boolean =
+  if (inJ3Folder(path, home)) plainBelow(path, home)
+  // The folder of an attachment may be reached through a link; the file itself is not followed.
+  else try { !Files.isSymbolicLink(Path.of(path)) } catch (_: Exception) { false }
 
 private val PASTED_NAME = Regex("pasted-\\d+-\\d+\\.(png|txt)")
 
