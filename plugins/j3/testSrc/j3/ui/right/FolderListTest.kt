@@ -125,6 +125,19 @@ class FolderListTest {
   }
 
   @Test
+  fun `Codex on #36 - a repository inside that has no file yet has its empty folders too`(@TempDir dir: Path) {
+    val shop = repo(dir.toRealPath().resolve("shop"), "a.txt")
+    val inner = gitRepo(shop.resolve("backend"))
+    // Its one file is gone from the disk: the list names nothing in it.
+    Files.delete(inner.resolve("README.md"))
+    Files.createDirectories(inner.resolve("empty"))
+    val repos = listOf(Repo(shop.toString(), shop.toString(), "shop", RepoKind.SELF), Repo(inner.toString(), shop.toString(), "backend", RepoKind.entries.first { it != RepoKind.SELF }))
+    val list = listed(readFolderList(shop.toString(), repos))
+    assertTrue(list.paths.none { it.startsWith("backend/") }, list.paths.toString())
+    assertEquals(listOf("backend/empty"), list.empty)
+  }
+
+  @Test
   fun `Codex on #36 - the names of a folder are read only so far`(@TempDir dir: Path) {
     val plain = Files.createDirectories(dir.toRealPath().resolve("plain"))
     for (i in 0 until 50) Files.writeString(plain.resolve("f$i.txt"), "x")

@@ -210,7 +210,8 @@ fun linksAmong(folder: Path, paths: List<String>): Map<String, String> = lookAtP
 /**
  * The empty folders of [folder] that the list does not name: git lists files, never an empty folder. [paths] are the
  * files that were listed and [ignored] what git ignores (a folder ends in `/`); [skip] are folders not to look into,
- * as the repositories that are not read. Each folder of the list is read once, and a folder that it does not name is
+ * as the repositories that are not read; [repositories] are the tops of the repositories inside that are read, which
+ * the list may not name. Each folder of the list is read once, and a folder that it does not name is
  * walked: when it holds folders only, the last ones of each chain are empty folders. A folder that holds anything
  * else, a `.git` too, is not one: git left it out for a reason. No link is followed, also not one on the way to a
  * folder of the list. At most [most] folders are read and [names] names that the list does not have are looked at;
@@ -218,7 +219,7 @@ fun linksAmong(folder: Path, paths: List<String>): Map<String, String> = lookAtP
  */
 fun emptyFolders(
   folder: Path, paths: List<String>, ignored: List<String>, skip: Set<String> = emptySet(), most: Int = EMPTY_FOLDERS_READ,
-  names: Int = EMPTY_FOLDERS_NAMES,
+  names: Int = EMPTY_FOLDERS_NAMES, repositories: Set<String> = emptySet(),
 ): List<String> {
   val known = HashSet<String>()
   known += ""
@@ -230,6 +231,10 @@ fun emptyFolders(
   for (path in paths) {
     listed += path.trimEnd('/')
     above(path.trimEnd('/'))
+  }
+  for (top in repositories) if (top.isNotEmpty() && top !in skip) {
+    known += top
+    above(top)
   }
   val left = HashSet<String>(skip)
   for (entry in ignored) {

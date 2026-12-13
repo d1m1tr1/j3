@@ -75,7 +75,7 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
       folder, there.take(limit), shown, look.links, read.notes, below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
       inRepository = Files.exists(top.resolve(".git")) || below.isNotEmpty(), cutAt = limit.takeIf { cut || there.size > limit },
       // Git lists no empty folder: they are read from the disk. A repository that is not read is not looked into.
-      empty = emptyFolders(top, there, ignored, read.blocked.mapTo(HashSet()) { it.trimEnd('/') }),
+      empty = emptyFolders(top, there, ignored, read.blocked.mapTo(HashSet()) { it.trimEnd('/') }, repositories = read.notes.keys),
     ))
   }
   catch (_: GitSaidNothing) {
