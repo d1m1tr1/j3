@@ -216,13 +216,13 @@ class TrashQuestionTest {
   }
 
   @Test
-  fun `#45 - a row on another disk than the home folder is said in the question`(@TempDir dir: Path) {
+  fun `#45 - a row that may be on another disk than the home folder is said in the question, as not known`(@TempDir dir: Path) {
     val folder = work(dir)
     assertFalse(readTrashFacts(found(folder, "docs", RowKind.FOLDER), repository = null, busy = false, sameDiskAsHome = { true }).otherDisk)
     val far = readTrashFacts(found(folder, "docs", RowKind.FOLDER), repository = null, busy = false, sameDiskAsHome = { false })
     assertTrue(far.otherDisk)
     assertEquals(
-      "The folder and the 2 files in it. It is on another disk than your home folder: if that disk has no Trash, nothing is moved. You can put them back from the Trash.",
+      "The folder and the 2 files in it. j3 could not tell that it is on the disk of your home folder: if its disk has no Trash, nothing is moved. You can put them back from the Trash.",
       trashQuestion(far).body,
     )
   }

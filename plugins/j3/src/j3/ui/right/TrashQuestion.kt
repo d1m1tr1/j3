@@ -22,7 +22,7 @@ data class TrashFacts(
   val known: Boolean = true,
   /** Whether a part of the folder could not be read for the count. */
   val countFailed: Boolean = false,
-  /** Whether the row is on another disk than the home folder: that disk can have no Trash. */
+  /** Whether j3 could not tell that the row is on the disk of the home folder: another disk can have no Trash. */
   val otherDisk: Boolean = false,
 )
 
@@ -68,7 +68,7 @@ fun trashQuestion(facts: TrashFacts): Question {
       }
     }
   }
-  if (facts.otherDisk) parts += "It is on another disk than your home folder: if that disk has no Trash, nothing is moved."
+  if (facts.otherDisk) parts += "j3 could not tell that it is on the disk of your home folder: if its disk has no Trash, nothing is moved."
   if (facts.busy) parts += "An agent is working in this folder."
   val many = folder && (facts.files == null || facts.files > 0)
   parts += if (many) "You can put them back from the Trash." else "You can put it back from the Trash."
