@@ -84,7 +84,6 @@ class ChecksTest {
     assertNull(findingsCount("1. First\n2. Second"))
     assertNull(findingsCount("I found three problems:\n\n- one\n- two\n- three"))
     // A heading, and no list under it.
-    assertNull(findingsCount("## Findings\n\nNone."))
     assertNull(findingsCount("## Findings\n\nThere are 3 findings, see above."))
     // A list in a code block is code.
     assertNull(findingsCount("## Findings\n\n```\n- one\n- two\n```"))
@@ -93,6 +92,41 @@ class ChecksTest {
     assertNull(findingsCount(""))
     // A word in passing is no heading.
     assertNull(findingsCount("My findings are these\n- one"))
+  }
+
+  @Test
+  fun `#14 - a check that says plainly that it found nothing has no findings`() {
+    // Under a heading that names findings: a line that says none, and no item.
+    assertEquals(0, findingsCount("## Findings\n\nNone."))
+    assertEquals(0, findingsCount("Read the commit.\n\n## Findings\n\nNo findings.\n\n## Notes\n\n- the tests pass"))
+    assertEquals(0, findingsCount("**Findings**\n\n_None found._\n\nI read all of it."))
+    assertEquals(0, findingsCount("Findings:\nNothing to report."))
+    // A line that says so by itself, anywhere outside code.
+    assertEquals(0, findingsCount("I read the diff and ran the tests.\n\nNo findings."))
+    assertEquals(0, findingsCount("**Findings:** none"))
+    assertEquals(0, findingsCount("Findings: None."))
+    assertEquals(0, findingsCount("No issues found."))
+    // An item that says none is no finding.
+    assertEquals(0, findingsCount("## Findings\n\n- None."))
+  }
+
+  @Test
+  fun `#14 - a none that is not plainly of the findings stays unknown, and an item is a finding`() {
+    // "None" under a heading of something else.
+    assertNull(findingsCount("## Open questions\n\nNone."))
+    // Words that say less than that.
+    assertNull(findingsCount("Looks fine to me."))
+    assertNull(findingsCount("I found no issues, but I did not run the tests."))
+    assertNull(findingsCount("## Findings\n\nNone of the changes is wrong as far as I can see."))
+    assertNull(findingsCount("No findings for the first file. The second one I could not read."))
+    // In code it is code.
+    assertNull(findingsCount("```\nNo findings.\n```"))
+    assertNull(findingsCount("## Findings\n\n```\nNone.\n```"))
+    // An item under the heading is a finding, whatever else is said.
+    assertEquals(1, findingsCount("## Findings\n\n### Critical\n\nNone.\n\n### Important\n\n- one"))
+    assertEquals(1, findingsCount("No findings.\n\n## Findings\n- one"))
+    // Too long to look through: not known.
+    assertNull(findingsCount("No findings.\n" + "x".repeat(200_000)))
   }
 
   @Test

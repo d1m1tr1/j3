@@ -53,9 +53,9 @@ class WorkLogCardsTest {
     // A call that failed with the receipt as its text does not show the receipt as the reason.
     val failed = card(agent("a", "general-purpose", ToolStatus.FAILED, output = receipt))!!
     assertEquals("It did not say why.", failed.failure)
-    // A subagent that answered is as before.
+    // A subagent that answered is as before. Its answer says plainly that it found nothing (#14).
     val answered = agent("a", "general-purpose", output = "No findings.")
-    assertEquals("done" to "4m 0s", stands(answered))
+    assertEquals("no findings" to "4m 0s", stands(answered))
     assertEquals("No findings.", card(answered)!!.result)
   }
 
@@ -121,6 +121,12 @@ class WorkLogCardsTest {
   fun `the count of findings is left out when the result has no list to count`() {
     assertEquals("done" to "4m 0s", stands(agent("a", "codex:codex-rescue", output = "Looks fine to me.")))
     assertEquals("1 finding" to "4m 0s", stands(agent("a", "codex:codex-rescue", output = "## Findings\n- one")))
+  }
+
+  @Test
+  fun `#14 - a check that says it found nothing stands as no findings`() {
+    assertEquals("no findings" to "4m 0s", stands(agent("a", "codex:codex-rescue", output = "## Findings\n\nNone.")))
+    assertEquals("done" to "4m 0s", stands(agent("a", "codex:codex-rescue", output = "## Open questions\n\nNone.")))
   }
 
   @Test

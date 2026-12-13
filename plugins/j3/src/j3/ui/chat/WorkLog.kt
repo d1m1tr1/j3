@@ -187,7 +187,7 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd)
 private fun agentState(tool: TranscriptItem.ToolCall, end: StepEnd, behind: BackgroundRow?): String = if (behind != null) backgroundCardState(behind).substringBefore(" · ") else when (end) {
   StepEnd.RUNNING -> "running"
   // Counted only in a text known to be the answer: one saved before that was known may be what was asked.
-  StepEnd.DONE -> agentResult(tool, end)?.takeIf { tool.answered == true }?.let { FindingsCounts.of(it) }?.let { if (it == 1) "1 finding" else "$it findings" } ?: "done"
+  StepEnd.DONE -> agentResult(tool, end)?.takeIf { tool.answered == true }?.let { FindingsCounts.of(it) }?.let { j3.ui.details.findingsTail(it) } ?: "done"
   StepEnd.FAILED -> "failed"
   StepEnd.REJECTED -> "rejected"
   StepEnd.INTERRUPTED -> "interrupted"

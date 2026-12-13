@@ -153,6 +153,14 @@ class ArtifactFactsTest {
   }
 
   @Test
+  fun `#14 - a check whose answer says it found nothing is a check with no findings`() {
+    val clean = items.map { if (it.key == "t5-a") check("t5-a", "I read the commit.\n\nNo findings.") else it }
+    val facts = artifactFacts("t1", "Fix paste", clean, scripts, null, null, { false }, nowMs = 0)
+    assertEquals(listOf(CheckFacts("Codex", 0, 5)), facts.checks)
+    assertEquals(listOf("Codex check" to "no findings"), artifactsOf(listOf(facts)).filter { it.mark == "Check" }.map { it.title to it.fact })
+  }
+
+  @Test
   fun `rows made for another place are not shown at this one`() {
     val a = ArtifactPlace.Thread("a", "/w/j3")
     val rows = artifactsOf(listOf(facts()))

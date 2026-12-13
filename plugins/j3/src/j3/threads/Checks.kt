@@ -93,16 +93,33 @@ private val ATX = Regex("""^ {0,3}(#{1,6})\s+(.*)$""")
 private val ITEM = Regex("""^ ?(?:[-*+]|\d{1,3}[.)]) +\S""")
 private val RULE = Regex("""^[-*_ ]+$""")
 
+/** What a line says, as words only: no marks of emphasis, no stop at the end, small letters, one space between words. */
+private fun plainWords(line: String): String =
+  line.replace("*", "").replace("_", "").trim().trimEnd('.', '!').trim().lowercase().replace(Regex("""\s+"""), " ")
+
+/** A line that says by itself, wherever it stands, that a check found nothing. */
+private val SAYS_NO_FINDINGS = setOf(
+  "no findings", "no findings found", "no findings to report", "findings: none", "findings: none found",
+  "no issues found", "no problems found", "no issues to report",
+)
+
+/** A line under a heading that names findings that says that there are none. */
+private val SAYS_NONE = SAYS_NO_FINDINGS + setOf("none", "none found", "nothing found", "nothing to report", "no issues", "no problems")
+
 /**
  * How many findings [result] lists, when that can be counted plainly: the items at the top level of the numbered or
  * bulleted lists under a heading that has "finding" in it, the headings below that one included. A heading is a
- * line of `#`s, a line that is bold as a whole, or a short line that ends with a colon. Null when there is no such
- * heading or no item under it: then no number is said. Nothing is guessed from the words of the text.
+ * line of `#`s, a line that is bold as a whole, or a short line that ends with a colon. 0 only when no item is
+ * counted and the result says so plainly: a line of its own as `No findings.` ([SAYS_NO_FINDINGS]), or under such a
+ * heading a line or an item as `None.` ([SAYS_NONE]). Text in a fence is code and says nothing. Else null: then
+ * nothing is said of the findings. Nothing else is guessed from the words of the text.
  */
 fun findingsCount(result: String): Int? {
   // A result too long to look through whole has no count: a count of its start would be a wrong number.
   if (result.length > FINDINGS_SCANNED) return null
   var count = 0
+  // A line said plainly that nothing was found.
+  var saidNone = false
   // The level of the heading whose findings are being counted; 0 outside one. A heading that is not of `#`s is level 7.
   var level = 0
   // The fence that is open, as its character and its length; a fence ends only with one of its kind that is as long.
@@ -146,9 +163,13 @@ fun findingsCount(result: String): Int? {
       }
       continue
     }
-    if (level > 0 && ITEM.containsMatchIn(line) && !RULE.matches(trimmed)) count++
+    val words = plainWords(trimmed)
+    val item = ITEM.containsMatchIn(line) && !RULE.matches(trimmed)
+    if (level > 0 && item && plainWords(trimmed.replaceFirst(Regex("""^(?:[-*+]|\d{1,3}[.)]) +"""), "")) in SAYS_NONE) saidNone = true
+    else if (level > 0 && item) count++
+    else if (words in SAYS_NO_FINDINGS || (level > 0 && words in SAYS_NONE)) saidNone = true
   }
-  return count.takeIf { it > 0 }
+  return if (count > 0) count else if (saidNone) 0 else null
 }
 
 /**
