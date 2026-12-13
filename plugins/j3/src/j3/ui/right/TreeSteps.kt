@@ -117,6 +117,20 @@ fun openAfter(open: Set<RowKey>, after: List<FileNode>, root: String): Set<RowKe
   return found
 }
 
+/**
+ * [open] with the folder [from] of [root] that j3 renamed to [to] open under its new path when it was open, and so
+ * each folder below it that was open. What was open stays: a key of a path that is gone opens nothing.
+ */
+fun openAfterRename(open: Set<RowKey>, root: String, from: String, to: String): Set<RowKey> {
+  val moved = open.mapNotNullTo(HashSet()) { key ->
+    if (key.root != root || !key.folder) null
+    else if (key.path == from) key.copy(path = to)
+    else if (key.path.startsWith("$from/")) key.copy(path = to + key.path.substring(from.length))
+    else null
+  }
+  return if (moved.isEmpty()) open else open + moved
+}
+
 /** The keys of every folder among [nodes], rows of [root]. */
 fun folderKeys(nodes: List<FileNode>, root: String): Set<RowKey> {
   val found = HashSet<RowKey>()

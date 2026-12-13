@@ -74,6 +74,46 @@ class FolderListTest {
   }
 
   @Test
+  fun `#36 - the empty folders on the disk are listed, also those made outside j3`(@TempDir dir: Path) {
+    val top = dir.toRealPath()
+    val repo = repo(top.resolve("repo"), "src/a.kt", ".gitignore")
+    Files.writeString(repo.resolve(".gitignore"), "build/\n")
+    Files.createDirectories(repo.resolve("src/empty"))
+    // A chain of empty folders: only the last one is empty.
+    Files.createDirectories(repo.resolve("docs/new/inner"))
+    // What git ignores, a link to an empty folder and a folder with a file that git does not list are no empty folder.
+    Files.createDirectories(repo.resolve("build/x"))
+    Files.createSymbolicLink(repo.resolve("lnk"), repo.resolve("src/empty"))
+    val list = listed(readFolderList(repo.toString(), emptyList()))
+    assertEquals(listOf("docs/new/inner", "src/empty"), list.empty)
+    // A folder with no git is walked: its empty folders are listed too.
+    val plain = Files.createDirectories(top.resolve("plain"))
+    write(plain, "b.txt")
+    Files.createDirectories(plain.resolve("e"))
+    assertEquals(listOf("e"), listed(readFolderList(plain.toString(), emptyList())).empty)
+  }
+
+  @Test
+  fun `#36 - a folder that holds only what is not listed is not shown as empty`(@TempDir dir: Path) {
+    val top = dir.toRealPath()
+    val repo = repo(top.resolve("repo"), "a.txt")
+    // A repository inside that is not one of the place's: git names nothing of it.
+    val inner = Files.createDirectories(repo.resolve("inner"))
+    Files.createDirectories(inner.resolve(".git"))
+    Files.createDirectories(repo.resolve("held/empty"))
+    write(repo, "held/.git")
+    assertEquals(emptyList<String>(), listed(readFolderList(repo.toString(), emptyList())).empty)
+  }
+
+  @Test
+  fun `the empty folders are looked for in at most so many folders`(@TempDir dir: Path) {
+    val plain = Files.createDirectories(dir.toRealPath().resolve("plain"))
+    for (i in 0 until 5) { write(plain, "f$i/a.txt"); Files.createDirectories(plain.resolve("f$i/e")) }
+    assertEquals(5, emptyFolders(plain, (0 until 5).map { "f$it/a.txt" }, emptyList(), most = 100).size)
+    assertTrue(emptyFolders(plain, (0 until 5).map { "f$it/a.txt" }, emptyList(), most = 3).size < 5)
+  }
+
+  @Test
   fun `git that fails is a failure, and the folder is not walked`(@TempDir dir: Path) {
     val repo = repo(dir.toRealPath().resolve("repo"), "a.txt")
     write(repo, "node_modules/x/y.js")

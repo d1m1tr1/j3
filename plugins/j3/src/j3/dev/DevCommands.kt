@@ -307,6 +307,7 @@ internal class DevCommands : ProjectActivity {
           "files-calm" -> filesCalm(project)
           "files-calm-own" -> filesCalmOwn(project)
           "files-keep" -> filesKeep(project)
+          "files-empty" -> LOG.info("j3 dev files-empty: " + filesEmpty(project))
           "files-shots" -> LOG.info("j3 dev files-shots: " + filesShots(project, start = {
             withContext(Dispatchers.IO) { boardFiles(java.nio.file.Path.of(devRepository())) }
             val thread = p7lThread(project, "Files: the board")
@@ -2750,6 +2751,61 @@ internal class DevCommands : ProjectActivity {
     delay(2500)
     val after = withContext(Dispatchers.EDT) { (tab?.listsMade ?: 0) to (tab?.treesBuilt ?: 0) }
     LOG.info("j3 dev files-calm-own: lists=${after.first - before.first} trees=${after.second - before.second} rowAfterCallMs=$waits tab=[${withContext(Dispatchers.EDT) { tab?.describe() }}]")
+  }
+
+  /**
+   * `files-empty` (#36): empty folders in Files. A folder made outside j3 while it is empty, an open folder that j3
+   * renames, an empty folder that j3 renames, and an empty folder copied and pasted into another empty one. Each part
+   * says whether its rows are there and open. The clipboard is put back afterwards.
+   */
+  private suspend fun filesEmpty(project: Project): String {
+    val one = p7lThread(project, "Files: empty folders")
+    val folder = java.nio.file.Path.of(one.projectPath)
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(folder.resolve("docs/old"))
+      Files.writeString(folder.resolve("docs/old/a.md"), "a\n")
+      Files.writeString(folder.resolve("docs/b.md"), "b\n")
+    }
+    ThreadSessions.getInstance().get(one.id).send("pwd")
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    delay(3500)
+    val tab = filesTab(project) ?: return "no window"
+    suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+    fun changedOutside() = j3.changes.FolderAsks.getInstance().ask(folder.toString(), j3.changes.AskWhy.J3_WROTE)
+    val said = ArrayList<String>()
+    // Made outside j3.
+    withContext(Dispatchers.IO) { Files.createDirectories(folder.resolve("outside")); Files.createDirectories(folder.resolve("hold")) }
+    changedOutside()
+    delay(2500)
+    said += "outside=${ui { tab.hasFolderForDev("outside") }} hold=${ui { tab.hasFolderForDev("hold") }}"
+    // An open folder that j3 renames.
+    ui { tab.placeForDev(open = listOf("docs", "docs/old"), picked = null, top = null) }
+    delay(500)
+    val wasOpen = ui { tab.hasOpenForDev("docs/old") }
+    said += "renameOpen=${ui { tab.renameFolderForDev("docs/old", "new") }}"
+    delay(3000)
+    said += "wasOpen=$wasOpen newOpen=${ui { tab.hasOpenForDev("docs/new") }} newFile=${ui { tab.hasRowForDev("docs/new/a.md") }} oldRow=${ui { tab.hasFolderForDev("docs/old") }}"
+    // An empty folder that j3 renames.
+    said += "renameEmpty=${ui { tab.renameFolderForDev("outside", "moved") }}"
+    delay(3000)
+    said += "moved=${ui { tab.hasFolderForDev("moved") }} outsideRow=${ui { tab.hasFolderForDev("outside") }}"
+    // An empty folder copied and pasted into another empty one.
+    val clipboard = com.intellij.openapi.ide.CopyPasteManager.getInstance()
+    val before = ui { runCatching { clipboard.contents }.getOrNull() }
+    try {
+      said += "copy=${ui { tab.folderActForDev(j3.ui.right.FileAct.COPY, "moved") }}"
+      delay(500)
+      said += "paste=${ui { tab.folderActForDev(j3.ui.right.FileAct.PASTE, "hold") }}"
+      delay(3000)
+      said += "pasted=${ui { tab.hasFolderForDev("hold/moved") }} hold=${ui { tab.hasFolderForDev("hold") }} movedStays=${ui { tab.hasFolderForDev("moved") }}"
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { before?.let { runCatching { clipboard.setContents(it) } } }
+    }
+    ui { tab.placeForDev(open = listOf("hold"), picked = null, top = null) }
+    delay(500)
+    frame(project, "files-empty", quiet = true)
+    return said.joinToString(" ")
   }
 
   /**

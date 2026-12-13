@@ -15,10 +15,12 @@ const val FILES_LIMIT = 20_000
  * The files of one folder as they were read. Nothing in it is of a thread. [paths] are the files that are on the
  * disk, [ignored] what git ignores, [links] the links among the paths with where each leads. [notes] and [repos] are
  * the repositories in the folder ([ReposRead], [byRepository]). [cutAt] is the count at which the list was cut; null for a whole one.
+ * [empty] are the empty folders on the disk ([emptyFolders]).
  */
 data class FolderList(
   val folder: String, val paths: List<String>, val ignored: List<String>, val links: Map<String, String>,
   val notes: Map<String, String>, val repos: List<Pair<String, String>>, val inRepository: Boolean, val cutAt: Int?,
+  val empty: List<String> = emptyList(),
 )
 
 /** How a read of a folder ended. A folder with no git is listed by a walk: that is no failure. */
@@ -68,9 +70,12 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
     val look = lookAtPaths(top, named)
     val there = if (look.gone.isEmpty()) named else named.filter { it !in look.gone }
     val ignored = (ignoredNames(top, IGNORED_LIMIT, home) as? Names.Found ?: throw GitSaidNothing()).paths
+    val shown = withoutBlocked(ignored, read.blocked)
     return FolderRead.Listed(FolderList(
-      folder, there.take(limit), withoutBlocked(ignored, read.blocked), look.links, read.notes, below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
+      folder, there.take(limit), shown, look.links, read.notes, below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
       inRepository = Files.exists(top.resolve(".git")) || below.isNotEmpty(), cutAt = limit.takeIf { cut || there.size > limit },
+      // Git lists no empty folder: they are read from the disk. What is blocked is not looked into.
+      empty = emptyFolders(top, there, ignored, read.notes.keys + read.blocked.map { it.trimEnd('/') }),
     ))
   }
   catch (_: GitSaidNothing) {

@@ -206,3 +206,77 @@ catch (_: java.nio.file.InvalidPathException) { Way.UNKNOWN }
 
 /** The links among [paths] of [folder], as [lookAtPaths] finds them. Reads the disk: not for the UI thread. */
 fun linksAmong(folder: Path, paths: List<String>): Map<String, String> = lookAtPaths(folder, paths).links
+
+/**
+ * The empty folders of [folder] that the list does not name: git lists files, never an empty folder. [paths] are the
+ * files that were listed and [ignored] what git ignores (a folder ends in `/`); [skip] are folders not to look into,
+ * as the repositories below. Each folder of the list is read once, and a folder that it does not name is walked:
+ * when it holds folders only, the last ones of each chain are empty folders. A folder that holds anything else, a
+ * `.git` too, is not one: git left it out for a reason. No link is followed. At most [most] folders are read; what was
+ * not read is not said. Paths have `/` between the names, in order. Reads the disk: not for the UI thread.
+ */
+fun emptyFolders(folder: Path, paths: List<String>, ignored: List<String>, skip: Set<String> = emptySet(), most: Int = EMPTY_FOLDERS_READ): List<String> {
+  val known = HashSet<String>()
+  known += ""
+  fun above(path: String) {
+    var at = path.substringBeforeLast('/', "")
+    while (at.isNotEmpty() && known.add(at)) at = at.substringBeforeLast('/', "")
+  }
+  for (path in paths) above(path.trimEnd('/'))
+  val left = HashSet<String>(skip)
+  for (entry in ignored) {
+    above(entry.trimEnd('/'))
+    left += entry.trimEnd('/')
+  }
+  var read = 0
+  /** The folders in [path], or null when it holds anything else or cannot be read. */
+  fun foldersIn(path: String): List<String>? {
+    if (read >= most) return null
+    read++
+    return try {
+      Files.newDirectoryStream(if (path.isEmpty()) folder else folder.resolve(path)).use { entries ->
+        val found = ArrayList<String>()
+        for (entry in entries) {
+          val name = entry.fileName.toString()
+          val attributes = Files.readAttributes(entry, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+          if (name == ".git" || !attributes.isDirectory || attributes.isSymbolicLink) return null
+          found += if (path.isEmpty()) name else "$path/$name"
+        }
+        found
+      }
+    }
+    catch (_: IOException) { null }
+    catch (_: SecurityException) { null }
+    catch (_: java.nio.file.InvalidPathException) { null }
+  }
+  /** The empty folders at the ends of [path], or null when something in it is no folder. */
+  fun walk(path: String): List<String>? {
+    val inside = foldersIn(path) ?: return null
+    if (inside.isEmpty()) return listOf(path)
+    val found = ArrayList<String>()
+    for (each in inside) found += walk(each) ?: return null
+    return found
+  }
+  val found = java.util.TreeSet<String>()
+  for (at in known.sorted()) {
+    if (read >= most) break
+    if (at in left) continue
+    val entries = try {
+      Files.newDirectoryStream(if (at.isEmpty()) folder else folder.resolve(at)).use { stream -> stream.map { it.fileName.toString() } }
+    }
+    catch (_: IOException) { continue }
+    catch (_: SecurityException) { continue }
+    read++
+    for (name in entries) {
+      val path = if (at.isEmpty()) name else "$at/$name"
+      if (name == ".git" || path in known || path in left) continue
+      val attributes = try { Files.readAttributes(folder.resolve(path), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { null }
+      if (attributes == null || !attributes.isDirectory || attributes.isSymbolicLink) continue
+      walk(path)?.let { found += it }
+    }
+  }
+  return found.toList()
+}
+
+/** How many folders [emptyFolders] reads at most. */
+const val EMPTY_FOLDERS_READ = 3_000

@@ -112,6 +112,30 @@ class TreeStepsTest {
   }
 
   @Test
+  fun `#36 - a folder that j3 renamed is open under its new path, with what was open below it`() {
+    fun open(vararg paths: String) = paths.mapTo(HashSet()) { RowKey("r", it, true) }
+    val was = open("docs", "docs/old", "docs/old/deep", "docs/older", "src") + RowKey("r", "docs/old/a.md", false) + RowKey("other", "docs/old", true)
+    assertEquals(
+      was + open("docs/new", "docs/new/deep"),
+      openAfterRename(was, "r", "docs/old", "docs/new"),
+    )
+    // A folder that was closed stays closed.
+    assertEquals(open("src"), openAfterRename(open("src"), "r", "docs/old", "docs/new"))
+  }
+
+  @Test
+  fun `#36 - a renamed folder that was open is open again in the tree`() {
+    val shown = Shown(tree("docs/old/a.md", "docs/c.md", "src/b.kt"))
+    shown.open("docs")
+    shown.open("docs/old")
+    val after = tree("docs/new/a.md", "docs/c.md", "src/b.kt")
+    shown.hand.apply(shown.top, treeSteps(shown.rows, after)!!.steps, { Row(RowKey("r", it.path, it.folder)) }) {
+      openAfter(openAfterRename(it, "r", "docs/old", "docs/new"), after, "r") + RowKey("r", RowKey.TOP, true)
+    }
+    assertEquals(listOf("/", "docs", "docs/new", "docs/new/a.md", "docs/c.md", "src"), shown.shown())
+  }
+
+  @Test
   fun `in a short list a folder that comes is open, and one that the user closed stays closed`() {
     fun key(path: String) = RowKey("r", path, true)
     val before = tree("a/x.kt", "b/x.kt", "b/y.kt")

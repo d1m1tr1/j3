@@ -931,7 +931,7 @@ internal class FilesTab(
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
-      read[root.place]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.notes + kept.madeIn(root.place).associateWith { "" }, it.repos, it.links) }
+      read[root.place]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.notes + (it.empty + kept.madeIn(root.place)).associateWith { "" }, it.repos, it.links) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
     // The tree is the same; whether the changes are read may not be: the count and the state follow it.
@@ -971,7 +971,7 @@ internal class FilesTab(
         query.isNotEmpty() -> filteredFiles(paths, query, changes, links = of.links)
         // A short list of a place with several repositories has the repository as its first level, with its count.
         shownAs != FilesShow.ALL && of.repos.isNotEmpty() -> byRepository(paths, changes, of.repos, of.links)
-        else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes + kept.madeShown(root.place, of.paths) { true }.associateWith { "" } else emptyMap(), of.links)
+        else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes + (of.empty + kept.madeShown(root.place, of.paths) { true }).associateWith { "" } else emptyMap(), of.links)
       }
     }
     // Another entry of the switch can list the same files: which folders are open is its own.
@@ -988,11 +988,25 @@ internal class FilesTab(
     try {
       if (before == null || shape != builtAs || !putSteps(before, wanted, shownAs)) buildAnew(before, wanted, shownAs, query, other = shape != builtAs)
       builtAs = shape
+      renamesShown(wanted)
     }
     finally {
       filling = false
     }
     reveal()
+  }
+
+  /** The folders that j3 renamed, as the place, the old path and the new one, until the tree has the new one: what was open of the old one is open there. */
+  private val renamedFolders = ArrayList<Triple<String, String, String>>()
+
+  /** [open] with the open folders of each folder that j3 renamed also under its new path. */
+  private fun withRenames(open: Set<RowKey>): Set<RowKey> = renamedFolders.fold(open) { all, (place, from, to) -> openAfterRename(all, place, from, to) }
+
+  /** Lets go of the renames whose new folder is among [wanted], or whose folder is not shown any more. */
+  private fun renamesShown(wanted: List<Pair<FilesRoot, List<FileNode>>>) {
+    if (renamedFolders.isEmpty()) return
+    val shown = wanted.flatMapTo(HashSet()) { (root, nodes) -> folderKeys(nodes, root.place) }
+    renamedFolders.removeAll { (place, _, to) -> RowKey(place, to, true) in shown || roots.none { it.place == place } }
   }
 
   /** What the place in the whole tree is kept under: the folder, or all of several. */
@@ -1024,7 +1038,8 @@ internal class FilesTab(
         top.userObject = row
         model.nodeChanged(top)
       }
-      hand.apply(top, steps.steps, { Entry(root.place, it) }) { open ->
+      hand.apply(top, steps.steps, { Entry(root.place, it) }) { seen ->
+        val open = withRenames(seen)
         (if (show == FilesShow.ALL) openAfter(open, nodes, root.place) else openInShortList(open, folderKeys(had, root.place), nodes, root.place)) + topsOpen(open, places, had.isNotEmpty())
       }
     }
@@ -1041,7 +1056,7 @@ internal class FilesTab(
     val now = hand.place()
     // A list that the user comes back to is as it was left: of a folder, and of an entry of the switch. A short list is all open.
     val left = if ((first || other) && query.isEmpty()) kept.where(wholePlace(), show) else null
-    val place = left ?: if (other) now.copy(top = null) else now
+    val place = (left ?: if (other) now.copy(top = null) else now).let { it.copy(open = withRenames(it.open)) }
     // What was picked in the list that goes, in what the filter found for one, stays picked and in sight.
     val picked = now.picked?.takeIf { other && !it.folder }
     // The folders that this list had when the user was last in it: one of them that is not open was closed. Another list had none.
@@ -1094,6 +1109,25 @@ internal class FilesTab(
     val x = tree.visibleRect.let { it.x + it.width } - JBUI.scale(8)
     j3.ui.postPointerMoveForDev(tree, x, bounds.y + bounds.height / 2)
     return "row=$row labelEnd=${bounds.x + bounds.width} at=$x of ${tree.width}"
+  }
+
+  /** For a dev run: whether the tree has a row for the folder at [path], in an open folder or not. */
+  internal fun hasFolderForDev(path: String): Boolean = root?.let { hand.find(RowKey(it.place, path, true)) } != null
+
+  /** For a dev run: renames the folder at [path] to [name], as Enter in the field of Rename does. False when it has no row. */
+  internal fun renameFolderForDev(path: String, name: String): Boolean {
+    val at = root ?: return false
+    val target = hand.find(RowKey(at.place, path, true))?.let { targetOf(it.userObject) } ?: return false
+    renameTo(target, at, name, scope.async(Dispatchers.IO) { keyOf(target) })
+    return true
+  }
+
+  /** For a dev run: does [act] on the row of the folder at [path], as its entry in the menu does (Copy, Paste). False when it has no row. */
+  internal fun folderActForDev(act: FileAct, path: String): Boolean {
+    val at = root ?: return false
+    val target = hand.find(RowKey(at.place, path, true))?.let { targetOf(it.userObject) } ?: return false
+    act(act, target)
+    return true
   }
 
   /** For a dev run: whether the tree has a row for the file at [path], in an open folder or not. */
@@ -1752,6 +1786,9 @@ internal class FilesTab(
       }?.let { return say(it) }
       val tabs = j3.ui.files.MovedTabs.take(project, oldPath) ?: return say("${target.path} has changes that could not be saved: it is not renamed.")
       val newPath = renamedPath(target.path, name)
+      // The tree keeps open folders by their paths: what was open of the folder is open under its new name. Held from
+      // before the rename, as the list that follows it can come first; let go when the rename failed.
+      val renamed = Triple(at.place, target.path, newPath).takeIf { target.kind == RowKind.FOLDER }?.also { renamedFolders += it }
       val (end, found) = withContext(Dispatchers.IO) {
         try {
           val end = when (val look = lookAgain(target)) {
@@ -1772,6 +1809,7 @@ internal class FilesTab(
         }
       }
       if (end.reason == null) tabs.reopen(found) else tabs.putBack()
+      if (end.reason != null) renamed?.let { renamedFolders.remove(it) }
       if (at !in roots) return
       if (end.reason != null) return say(end.reason)
       if (target.kind != RowKind.FOLDER) {
