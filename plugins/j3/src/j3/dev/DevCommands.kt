@@ -10179,7 +10179,8 @@ internal class DevCommands : ProjectActivity {
       return "zoom=$zoom picture=$copy $said"
     }
     finally {
-      withContext(Dispatchers.EDT) { settings.ideScale = before; settings.fireUISettingsChanged() }
+      // Also when the command was cancelled: the zoom of the app is put back.
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { settings.ideScale = before; settings.fireUISettingsChanged() }
     }
   }
 
