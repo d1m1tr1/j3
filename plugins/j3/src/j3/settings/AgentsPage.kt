@@ -171,6 +171,8 @@ internal fun AgentsPageContent(
   /** `Threads may message each other`, one row per project, and what a press sets. Empty: no such rows. */
   talk: List<TalkRow> = emptyList(),
   pickTalk: (TalkRow, j3.talk.Level) -> Unit = { _, _ -> },
+  /** The line about folders of the PATH that were passed over ([j3.agents.pathSkipLine]); null: no line. */
+  pathSkip: String? = null,
 ) {
   val line = shadeColor(FRAME_LINE)
   val density = androidx.compose.ui.platform.LocalDensity.current.density
@@ -190,10 +192,25 @@ internal fun AgentsPageContent(
         AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
       }
     }
+    pathSkip?.let { PathSkipLine(it) }
     Row { RowButton("Add agent…", enabled = editable, press = actions.add) }
     reviewer?.let { (choices, picked, pick) -> ReviewerRow(choices, picked, editable, pick) }
     if (talk.isNotEmpty()) TalkRows(talk, pickTalk)
   }
+}
+
+/** The line about folders of the PATH that j3 passed over, as board `PathSkip` draws it: dim, 12, with a mark of information. */
+@Composable
+private fun PathSkipLine(text: String) {
+  Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text("ⓘ", color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.width(16.dp).clearAndSetSemantics {})
+    Text(text, color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.weight(1f))
+  }
+}
+
+/** For dev runs: a PATH whose passed-over folders the page names instead of the agents' own. Only the line reads it. */
+internal object PathSkipDev {
+  @Volatile var path: String? = null
 }
 
 /** One project's `Threads may message each other`: its path, its name as shown, and its level now. */
@@ -554,7 +571,13 @@ internal class J3AgentsConfigurable(
         }
       }
       androidx.compose.runtime.LaunchedEffect(Unit) { readTalk() }
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pickTalk = { row, level ->
+      // The agents' PATH is read off the UI thread when the page opens: the login shell's answer may wait.
+      val pathSkip = androidx.compose.runtime.produceState<String?>(null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          j3.agents.pathSkipLine(j3.agents.skippedPathEntries(PathSkipDev.path ?: j3.agents.agentEnv()["PATH"], home), home)
+        }
+      }.value
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, pickTalk = { row, level ->
         talkScope.launch {
           kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.talk.TalkStore().setLevel(row.project, level) }
           readTalk()

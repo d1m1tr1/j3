@@ -51,9 +51,12 @@ class AgentDefinition(
 /**
  * The first executable file called [name] in the folders of a `PATH` string, or null. On [windows] the folders are
  * split at `;`, and [name] is tried with each extension of [pathExt] in its order (`claude.exe`, `npx.cmd`), or as it
- * is when it has one of them. Windows has no mode bits: a file there is enough.
+ * is when it has one of them. Windows has no mode bits: a file there is enough. An entry under `/Volumes` or in a
+ * guarded folder of [home] is passed over ([skippedPathEntry]); a program named by its full path is not looked for here.
  */
-fun resolveCommand(name: String, path: String?, windows: Boolean = ON_WINDOWS, pathExt: String? = if (windows) System.getenv("PATHEXT") else null): String? {
+fun resolveCommand(
+  name: String, path: String?, windows: Boolean = ON_WINDOWS, pathExt: String? = if (windows) System.getenv("PATHEXT") else null, home: String = System.getProperty("user.home"),
+): String? {
   if (path.isNullOrEmpty()) return null
   val names = if (windows) windowsNames(name, pathExt) else listOf(name)
   for (folder in path.split(if (windows) ";" else ":")) {
@@ -62,6 +65,8 @@ fun resolveCommand(name: String, path: String?, windows: Boolean = ON_WINDOWS, p
     // A relative entry means "relative to the current folder", and the agent is started in the thread's folder, not
     // in j3's: the same entry would name a different program there, possibly one the repository brought along.
     if (!entry.isAbsolute) continue
+    // A network volume or a guarded folder of the home folder: macOS would ask to let j3 in. Decided before any read.
+    if (!windows && skippedPathEntry(folder, home)) continue
     for (each in names) {
       val candidate = runCatching { entry.resolve(each) }.getOrNull() ?: continue
       if (Files.isRegularFile(candidate) && (windows || Files.isExecutable(candidate))) return candidate.toString()

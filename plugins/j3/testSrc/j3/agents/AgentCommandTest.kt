@@ -159,4 +159,15 @@ class AgentCommandTest {
     assertEquals(true, agy.learnsModes)
     assertNull(agy.custom)
   }
+
+  @Test
+  fun `a path entry in a guarded folder of the home folder is not looked in`(@TempDir dir: Path) {
+    // A temporary folder stands in for the home folder.
+    val home = dir.resolve("me")
+    program(home.resolve("Documents/bin"), "npx")
+    val wanted = program(dir.resolve("b"), "npx")
+    val path = listOf(home.resolve("Documents/bin"), dir.resolve("b")).joinToString(File.pathSeparator)
+    assertEquals(wanted.toString(), resolveCommand("npx", path, windows = false, home = home.toString()))
+    assertNull(resolveCommand("npx", home.resolve("Documents/bin").toString(), windows = false, home = home.toString()))
+  }
 }

@@ -225,6 +225,23 @@ internal class DevCommands : ProjectActivity {
           "subagent-view" -> LOG.info("j3 dev subagent-view: " + subagentViewShots(project))
           "about-shots" -> LOG.info("j3 dev about-shots: " + aboutShots(project))
           "home-project-shots" -> LOG.info("j3 dev home-project-shots: " + homeProjectShots(project))
+          "path-skip-shots" -> {
+            // Made-up entries, named by their paths only: the line reads them, and no folder of them is looked into.
+            j3.settings.PathSkipDev.path = "/usr/bin:/Volumes/tools/bin:${System.getProperty("user.home")}/Documents/bin"
+            val said = ArrayList<String>()
+            try {
+              inBothThemes { theme ->
+                said += p10SettingsFrame(project, "Agents").substringBefore(" section=")
+                withContext(Dispatchers.IO) {
+                  java.nio.file.Files.copy(J3Paths.home().resolve("p10a-settings-agents.png"), J3Paths.home().resolve("dev-frame-path-skip-$theme.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+              }
+            }
+            finally {
+              j3.settings.PathSkipDev.path = null
+            }
+            LOG.info("j3 dev path-skip-shots: $said")
+          }
           "held-turn" -> LOG.info("j3 dev held-turn: " + heldTurnDev(project, ::rememberDevThread) { showThread(project, it) })
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
