@@ -1063,6 +1063,15 @@ class ChatViewModel(
   }
 
   /**
+   * [fullDraft], for a box that is drawn. The writes of the draft that are on their way are waited for first: a box
+   * that comes back at once reads what its tab left, not an older draft from the disk.
+   */
+  suspend fun draftForBox(): Draft = withContext(Dispatchers.IO) {
+    DraftWrites.await(threadId)
+    fullDraft()
+  }
+
+  /**
    * Notes [text] and [attachments] as the draft. It reaches the disk within half a second, however fast the user
    * types: one write carries the newest draft, not one write per key.
    */

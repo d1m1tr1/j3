@@ -293,6 +293,25 @@ class DraftsTest {
   }
 
   @Test
+  fun `a box that comes back before the draft is written reads what its tab left, not what was on the disk`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.saveDraft("keep the file", listOf(shot))
+      until { f.drafts.readDraft(f.id).attachments == listOf(shot) }
+      // The chip is removed, and the tab goes away at once: the write of the removal is still on its way.
+      f.model.saveDraft("keep the file")
+      f.model.closeDraft("keep the file")
+      val read = f.model.draftForBox()
+      assertEquals(Draft("keep the file"), read)
+      assertEquals(AfterRead(Draft("keep the file"), save = false), boxAfterRead(read, Draft("keep the file")))
+      // A file attached just before the tab went away is not lost either.
+      f.model.saveDraft("keep the file", listOf(log))
+      f.model.closeDraft("keep the file", listOf(log))
+      assertEquals(Draft("keep the file", listOf(log)), f.model.draftForBox())
+    }
+  }
+
+  @Test
   fun `a draft's files copied into the thread are read back by the next view, as after a restart`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

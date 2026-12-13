@@ -445,7 +445,7 @@ fun Composer(
   // earlier, it would count as typed and the saved draft would be written over.
   val draftShown = remember(model.threadId) { kotlinx.coroutines.CompletableDeferred<Unit>() }
   LaunchedEffect(model.threadId) {
-    val draft = withContext(Dispatchers.IO) { model.fullDraft() }
+    val draft = model.draftForBox()
     val typed = input.text.toString()
     val after = boxAfterRead(draft, Draft(typed, attachments))
     // Typed or attached while the draft was being read: that is the draft now.
