@@ -111,8 +111,8 @@ private val SAYS_NONE = SAYS_NO_FINDINGS + setOf("none", "none found", "nothing 
  * bulleted lists under a heading that has "finding" in it, the headings below that one included. A heading is a
  * line of `#`s, a line that is bold as a whole, or a short line that ends with a colon. 0 only when no item is
  * counted and the result says so plainly: a line of its own as `No findings.` ([SAYS_NO_FINDINGS]), or under such a
- * heading a line or an item as `None.` ([SAYS_NONE]). Text in a fence is code and says nothing. Else null: then
- * nothing is said of the findings. Nothing else is guessed from the words of the text.
+ * heading a line or an item as `None.` ([SAYS_NONE]), with no other words under that heading. Code, in a fence or
+ * indented, says nothing. Else null: then nothing is said of the findings. Nothing else is guessed from the words.
  */
 fun findingsCount(result: String): Int? {
   // A result too long to look through whole has no count: a count of its start would be a wrong number.
@@ -120,6 +120,8 @@ fun findingsCount(result: String): Int? {
   var count = 0
   // A line said plainly that nothing was found.
   var saidNone = false
+  // A section of findings holds words that are no item and say no none: they can be a finding.
+  var prose = false
   // The level of the heading whose findings are being counted; 0 outside one. A heading that is not of `#`s is level 7.
   var level = 0
   // The fence that is open, as its character and its length; a fence ends only with one of its kind that is as long.
@@ -144,6 +146,14 @@ fun findingsCount(result: String): Int? {
       fence = mark to run
       continue
     }
+    // Four spaces in, or a tab, is code: it says nothing.
+    val code = lead >= 4 || line.startsWith('\t')
+    val words = plainWords(trimmed)
+    // A none that is bold as a whole is said, not a heading.
+    if (!code && (words in SAYS_NO_FINDINGS || (level > 0 && words in SAYS_NONE))) {
+      saidNone = true
+      continue
+    }
     val atx = ATX.find(line)
     val heading = when {
       atx != null -> atx.groupValues[1].length to atx.groupValues[2]
@@ -163,13 +173,12 @@ fun findingsCount(result: String): Int? {
       }
       continue
     }
-    val words = plainWords(trimmed)
     val item = ITEM.containsMatchIn(line) && !RULE.matches(trimmed)
     if (level > 0 && item && plainWords(trimmed.replaceFirst(Regex("""^(?:[-*+]|\d{1,3}[.)]) +"""), "")) in SAYS_NONE) saidNone = true
     else if (level > 0 && item) count++
-    else if (words in SAYS_NO_FINDINGS || (level > 0 && words in SAYS_NONE)) saidNone = true
+    else if (level > 0 && trimmed.isNotEmpty() && !RULE.matches(trimmed)) prose = true
   }
-  return if (count > 0) count else if (saidNone) 0 else null
+  return if (count > 0) count else if (saidNone && !prose) 0 else null
 }
 
 /**

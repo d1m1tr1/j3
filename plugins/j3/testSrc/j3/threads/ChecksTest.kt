@@ -99,7 +99,7 @@ class ChecksTest {
     // Under a heading that names findings: a line that says none, and no item.
     assertEquals(0, findingsCount("## Findings\n\nNone."))
     assertEquals(0, findingsCount("Read the commit.\n\n## Findings\n\nNo findings.\n\n## Notes\n\n- the tests pass"))
-    assertEquals(0, findingsCount("**Findings**\n\n_None found._\n\nI read all of it."))
+    assertEquals(0, findingsCount("**Findings**\n\n_None found._"))
     assertEquals(0, findingsCount("Findings:\nNothing to report."))
     // A line that says so by itself, anywhere outside code.
     assertEquals(0, findingsCount("I read the diff and ran the tests.\n\nNo findings."))
@@ -108,6 +108,25 @@ class ChecksTest {
     assertEquals(0, findingsCount("No issues found."))
     // An item that says none is no finding.
     assertEquals(0, findingsCount("## Findings\n\n- None."))
+  }
+
+  @Test
+  fun `Codex on #14 - a none beside other words of the findings, or in code, stays unknown`() {
+    // A finding in words, under another heading of the same findings.
+    assertNull(findingsCount("## Findings\n### Critical\nNone.\n### Important\nSaving an empty document crashes."))
+    assertNull(findingsCount("## Findings\n\nNone.\n\nBut the save may crash."))
+    assertNull(findingsCount("**Findings**\n\n_None found._\n\nOne thing I could not check."))
+    // Indented code is code.
+    assertNull(findingsCount("Example output:\n\n    No findings."))
+    assertNull(findingsCount("## Findings\n\n\tNone."))
+  }
+
+  @Test
+  fun `Codex on #14 - a none that is bold as a whole is said, not taken for a heading`() {
+    assertEquals(0, findingsCount("**No findings.**"))
+    assertEquals(0, findingsCount("## Findings\n**None.**"))
+    // A bold heading of findings after it still counts its items.
+    assertEquals(1, findingsCount("**None.**\n\n**Findings**\n- one"))
   }
 
   @Test
