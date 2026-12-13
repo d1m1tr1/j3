@@ -100,14 +100,18 @@ jobs:
           artifacts_dir: out/idea-ce/artifacts
 
   # The macOS image is built on a Mac. With the five signing secrets set, the build signs every binary, archive and
-  # bundle through the platform's own signing path (build/src/.../J3MacSigning.kt); the .dmg is then signed, notarized
-  # and stapled. Without them the image stays unsigned, as before.
+  # bundle through the platform's own signing path (build/src/.../J3MacSigning.kt), and the .dmg is then signed.
+  # Without them the image stays unsigned, as before. The image is kept as the build file signed-j3-aarch64.dmg: the
+  # job notarize (below) has Apple notarize it and staples it. A failure there is repeated with "Re-run failed jobs",
+  # which runs that job again and not this build of hours.
   macos:
     needs: version
     runs-on: macos-latest
     timeout-minutes: 340
     permissions:
       contents: read
+    outputs:
+      signed: ${{ steps.signing.outputs.on }}
     steps:
       - name: Places of the signing files
         # Fixed places, known before anything is made there: the cleanup at the end removes them whatever failed.
@@ -199,37 +203,22 @@ jobs:
           df -h "$GITHUB_WORKSPACE" | tail -1
           ./installers.cmd -Dintellij.build.target.os=current -Dintellij.build.target.arch=aarch64 -Dintellij.build.skip.build.steps=maven_artifacts -Dbuild.version="$number"
           df -h "$GITHUB_WORKSPACE" | tail -1
-      - name: Sign, notarize and staple j3-aarch64.dmg
+      - name: Sign j3-aarch64.dmg
         if: steps.signing.outputs.on == 'true'
         working-directory: out/idea-ce/artifacts
         env:
           identity: ${{ steps.keychain.outputs.identity }}
-          apple_id: ${{ secrets.APPLE_ID }}
-          team_id: ${{ secrets.APPLE_TEAM_ID }}
-          notary_password: ${{ secrets.NOTARY_PASSWORD }}
         # language=bash
         run: |
           set -euo pipefail
-          # The app the build signed, as it lies in the image: checked whole before the image is signed and sent.
+          # The app the build signed, as it lies in the image: checked whole before the image is signed.
           mnt="$RUNNER_TEMP/j3-dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" j3-aarch64.dmg > /dev/null
           trap 'hdiutil detach "$mnt" > /dev/null 2>&1 || true' EXIT
           codesign --verify --deep --strict --verbose=2 "$mnt/j3.app"
           hdiutil detach "$mnt" > /dev/null
           codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$identity" j3-aarch64.dmg
-          # notarytool takes its password as an argument or at a prompt: an argument, on this job's own machine.
-          if ! xcrun notarytool submit j3-aarch64.dmg --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password" --wait --timeout 2h --output-format json > notary.json; then
-            cat notary.json || true
-          fi
-          id="$(python3 -c 'import json; print(json.load(open("notary.json")).get("id",""))')"
-          status="$(python3 -c 'import json; print(json.load(open("notary.json")).get("status",""))')"
-          echo "notarization $id: $status"
-          if [ "$status" != "Accepted" ]; then
-            [ -n "$id" ] && xcrun notarytool log "$id" --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password" || true
-            exit 1
-          fi
-          xcrun stapler staple j3-aarch64.dmg
-          spctl --assess --type open --context context:primary-signature --verbose=2 j3-aarch64.dmg
+          codesign --verify --strict --verbose=2 j3-aarch64.dmg
       - name: Remove the temporary keychain and certificate
         # Always, also when setting it up failed half way: the places are fixed above.
         if: always()
@@ -237,13 +226,121 @@ jobs:
         run: |
           security delete-keychain "$KEYCHAIN" 2>/dev/null || true
           rm -f "$KEYCHAIN" "$P12"
+      # Not named j3…: the release takes only the files of the job notarize, which has the ticket stapled in.
+      # Kept as long as the other images: the release and a re-run of notarize need it only within that time.
+      - name: Keep the signed image for notarization
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: signed-j3-aarch64.dmg
+          if-no-files-found: 'error'
+          retention-days: 3
+          path: |
+            out/idea-ce/artifacts/j3-aarch64.dmg
+            out/idea-ce/artifacts/j3-aarch64.dmg.spdx.json
+
+  # Apple notarizes the signed image, and the ticket is stapled to it. The image is sent without a wait in the same
+  # command; Apple's id of the submission is kept, and its state is asked for with that id until Apple is done. A
+  # network fault while it waits costs one more question, not a new build. An unsigned image goes on as it is.
+  notarize:
+    needs: macos
+    runs-on: macos-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: signed-j3-aarch64.dmg
+          path: out/idea-ce/artifacts
+      - name: Notarize and staple j3-aarch64.dmg
+        if: needs.macos.outputs.signed == 'true'
+        working-directory: out/idea-ce/artifacts
+        env:
+          apple_id: ${{ secrets.APPLE_ID }}
+          team_id: ${{ secrets.APPLE_TEAM_ID }}
+          notary_password: ${{ secrets.NOTARY_PASSWORD }}
+        # language=bash
+        run: |
+          set -euo pipefail
+          test -s j3-aarch64.dmg
+          codesign --verify --strict --verbose=2 j3-aarch64.dmg
+          # The text field $2 of the JSON object in the file $1. Fails for an empty file, a broken one, no object, and
+          # a field that is missing or empty: such an answer is never taken for a result.
+          field() {
+            python3 -I -c '
+          import json, sys
+          with open(sys.argv[1]) as f:
+              d = json.load(f)
+          v = d.get(sys.argv[2]) if isinstance(d, dict) else None
+          if not isinstance(v, str) or not v.strip():
+              sys.exit(1)
+          print(v.strip())
+          ' "$1" "$2" 2> /dev/null
+          }
+          # notarytool takes its password as an argument or at a prompt: an argument, on this job's own machine.
+          notary() { xcrun notarytool "$@" --apple-id "$apple_id" --team-id "$team_id" --password "$notary_password"; }
+          # Sent without --wait. The upload is tried again only when no id came back: a second submission of the
+          # same image does no harm, a lost id does.
+          id=""
+          for try in 1 2 3; do
+            if notary submit j3-aarch64.dmg --output-format json > submit.json && id="$(field submit.json id)" \
+               && [[ "$id" =~ ^[0-9A-Fa-f-]{36}$ ]]; then
+              break
+            fi
+            id=""
+            echo "submission $try gave no id of a submission:"; cat submit.json || true; echo
+            sleep 30
+          done
+          if [ -z "$id" ]; then echo "Apple took no submission of the image."; exit 1; fi
+          echo "Apple's id of the submission: $id"
+          echo "notarization: Apple's id of the submission is $id" >> "$GITHUB_STEP_SUMMARY"
+          # Asked until Apple is done, at most 2 hours. A question that fails or gives no state is a fault of the
+          # moment: asked again 30 seconds later. Twenty of them in a row end the step: then something other than
+          # the network is wrong, such as the password.
+          deadline=$(( $(date +%s) + 7200 ))
+          faults=0
+          status=""
+          while true; do
+            if notary info "$id" --output-format json > info.json && now="$(field info.json status)"; then
+              faults=0
+              case "$now" in
+                Accepted|Invalid|Rejected) status="$now"; break ;;
+                "In Progress") ;;
+                *) echo "Apple said a state that is not known here: $now" ;;
+              esac
+            else
+              faults=$((faults + 1))
+              echo "no state of $id ($faults in a row):"; cat info.json || true; echo
+              if [ "$faults" -ge 20 ]; then echo "Apple did not answer for $id twenty times in a row."; exit 1; fi
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then echo "Apple was not done with $id after 2 hours."; exit 1; fi
+            sleep 30
+          done
+          echo "notarization $id: $status"
+          if [ "$status" != "Accepted" ]; then
+            # Apple's log says why. It is asked for three times: a network fault must not hide it.
+            for try in 1 2 3; do notary log "$id" && break; sleep 15; done || true
+            exit 1
+          fi
+          # The ticket is fetched from Apple: tried again after a fault.
+          stapled=false
+          for try in 1 2 3; do
+            if xcrun stapler staple j3-aarch64.dmg; then stapled=true; break; fi
+            sleep 30
+          done
+          if [ "$stapled" != true ]; then echo "The ticket of $id could not be stapled."; exit 1; fi
+          xcrun stapler validate j3-aarch64.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=2 j3-aarch64.dmg
       - uses: ./.github/actions/upload_ide
         with:
           name: j3-aarch64.dmg
           artifacts_dir: out/idea-ce/artifacts
 
   release:
-    needs: [version, distributions, macos]
+    needs: [version, distributions, notarize]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -251,6 +348,8 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: images
+          # The images of the release, and not the signed image that notarize took (signed-j3-aarch64.dmg).
+          pattern: j3*
           merge-multiple: true
       - name: Draft release
         env:
