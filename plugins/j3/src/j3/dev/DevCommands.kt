@@ -228,6 +228,7 @@ internal class DevCommands : ProjectActivity {
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
           "pictures" -> LOG.info("j3 dev pictures: " + pictures(project))
+          "attachment-outside" -> LOG.info("j3 dev attachment-outside: " + attachmentOutside(project))
           "own-turn-shots" -> LOG.info("j3 dev own-turn-shots: " + ownTurnShots(project))
           "own-turn-real" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = false))
           "own-turn-real-supervised" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = true))
@@ -7273,6 +7274,69 @@ internal class DevCommands : ProjectActivity {
     finally {
       // Also for a command that was cancelled: the theme of the user of the dev home is put back.
       withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    return said.joinToString(" ") + " theme=${before?.id}"
+  }
+
+  /**
+   * `attachment-outside` (#21): an old thread whose attachment lies outside j3's folder, in J3 Light and J3 Dark. For
+   * each theme a Replay thread gets a message with a picture in `/tmp/j3-dev-outside-<theme>/` (no copy, as an old
+   * thread has it), and a draft with that picture and a log copied into the thread. The frame before Read once is
+   * `dev-frame-attachment-outside-<theme>.png`; then the picture is read once as the press does, and the frame after is
+   * `dev-frame-attachment-outside-read-<theme>.png`. The line says what was read by itself. The theme is put back, and
+   * the folders in `/tmp` are removed.
+   */
+  private suspend fun attachmentOutside(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val said = ArrayList<String>()
+    val made = ArrayList<java.nio.file.Path>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) {
+          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
+        }
+        delay(3500)
+        val thread = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Outside")
+        rememberDevThread(thread.id)
+        // /tmp is a link to /private/tmp: a file outside every root is read through no link, so the real path is named.
+        val outside = java.nio.file.Path.of("/private/tmp", "j3-dev-outside-$name").also { made.add(it) }
+        val shot = outside.resolve("screenshot.png")
+        val copied = J3Paths.threads().resolve(thread.id).resolve("attachments").resolve("copied-1-1").resolve("error.log")
+        withContext(Dispatchers.IO) {
+          Files.createDirectories(outside)
+          standInPicture(shot, 960, 360, dark = name == "dark")
+          Files.createDirectories(copied.parent)
+          Files.writeString(copied, "BUILD FAILED in 41s\n")
+        }
+        val picture = j3.agents.Attachment(shot.toString(), "screenshot.png", j3.agents.AttachmentKind.IMAGE, "image/png")
+        val session = sessions.get(thread.id)
+        val sent = withTimeoutOrNull(20_000) { session.send(j3.agents.Message(j3.agents.replay.PICTURE_PROMPTS[2], listOf(picture))); true } == true
+        withTimeoutOrNull(20_000) { while (store.get(thread.id)?.state == ThreadState.WORKING) delay(100) }
+        val log = j3.agents.Attachment(copied.toString(), "error.log", j3.agents.AttachmentKind.FILE, source = "/tmp/j3-dev-outside-$name/error.log")
+        withContext(Dispatchers.IO) { j3.ui.chat.Drafts().write(thread.id, "see the shot, the log is from last night", listOf(picture, log)) }
+        showThread(project, thread.id)
+        delay(2500)
+        val byItself = j3.ui.chat.readsByItself(shot.toString()) to j3.ui.chat.readsByItself(copied.toString())
+        frame(project, "attachment-outside-$name", quiet = true, logs = false)
+        // What the press of Read once does, for each scale a screen can have; the thread is then shown again.
+        val read = withContext(Dispatchers.IO) {
+          listOf(1f, 2f).map { scale -> j3.ui.chat.readMessagePictureOnce(j3.ui.chat.messagePictureKey(shot.toString(), 1, scale), shot.toString(), 1, scale) != null }
+        }
+        val other = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Other")
+        rememberDevThread(other.id)
+        showThread(project, other.id)
+        showThread(project, thread.id)
+        delay(2500)
+        frame(project, "attachment-outside-read-$name", quiet = true, logs = false)
+        said += "$name[sent=$sent byItself(outside,copy)=$byItself readOnce=$read pictures=dev-frame-attachment-outside-$name.png,dev-frame-attachment-outside-read-$name.png]"
+      }
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { for (folder in made) runCatching { folder.toFile().deleteRecursively() } }
     }
     return said.joinToString(" ") + " theme=${before?.id}"
   }
