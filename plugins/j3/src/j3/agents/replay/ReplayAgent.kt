@@ -326,7 +326,7 @@ private class ReplaySession(
     cancelled = false
     val heard = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
     // A conversation handed over by j3 comes before the message itself: the message is what picks the scenario.
-    // And so does what j3 says of the thread's notes and of its folder ([withoutNotes]).
+    // And so does what j3 says of the thread's notes ([withoutNotes]).
     // Quotes first: nothing a quoted line says is a line of j3's, also not the end of a conversation handed over.
     val unquoted = heard.lines().filterNot { it.startsWith(">") || it.startsWith(j3.sessions.QUOTE_START) }.joinToString("\n")
     // The project's rules stand first of all, between their two marks.
