@@ -1833,6 +1833,9 @@ class ThreadSessionOwnTurnTest {
       val first = f.agent().wake()
       first.send(AgentEvent.MessageChunk("one"))
       f.await("the follower") { session.followerJob()?.isActive == true }
+      // The follower has read once while the own turn was open: it sleeps now. A follower that had not read yet
+      // would find no own turn after the end below, and end at once.
+      withTimeout(5_000) { session.followerRound() }
       first.finish()
       f.awaitIdle()
       assertTrue(session.followerJob()?.isActive == true)

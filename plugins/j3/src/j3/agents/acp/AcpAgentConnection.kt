@@ -1363,7 +1363,16 @@ class AcpAgentConnection(
     }
     dismissPendingPermissions(stopped)
     cancelPendingQuestions(stopped)
-    session?.cancel()
+    // A transport that is closed has no agent to tell: the agent went away, or the connection was closed, as the
+    // cancel was on its way. Its turn ends by that end. A cancel of the caller itself is still thrown.
+    try {
+      session?.cancel()
+    }
+    catch (_: kotlinx.coroutines.channels.ClosedSendChannelException) {
+    }
+    catch (_: kotlin.coroutines.cancellation.CancellationException) {
+      kotlinx.coroutines.currentCoroutineContext().ensureActive()
+    }
   }
 
   override fun close() {

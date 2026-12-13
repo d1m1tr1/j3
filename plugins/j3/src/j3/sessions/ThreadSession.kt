@@ -341,6 +341,11 @@ class ThreadSession(
   /** The job of the reader of Claude's record; null when none runs. For tests. */
   internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
 
+  /** One read of Claude's record by the follower that runs, done when it returns; nothing when none runs. For tests. */
+  internal suspend fun followerRound() {
+    synchronized(followLock) { follower }?.round()
+  }
+
 
   /**
    * The sweep that the session does once at its start: [sweepBackground] on [Dispatchers.IO]. A sweep that fails,

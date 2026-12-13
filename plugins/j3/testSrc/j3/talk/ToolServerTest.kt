@@ -11,6 +11,7 @@ import kotlinx.serialization.json.int
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -63,7 +64,8 @@ class ToolServerTest {
     private val writer = Channels.newOutputStream(channel)
 
     init {
-      if (secret != null) tell(secret)
+      // A connection that the server closed before the secret was written: its channel is not left open.
+      if (secret != null) try { tell(secret) } catch (e: Exception) { channel.close(); throw e }
     }
 
     /** The answer to [line]; null when the server closed the connection instead. */
@@ -341,15 +343,32 @@ class ToolServerTest {
 
   @Test
   fun `more connections than the limit are closed at once`() {
-    val path = server.open("a", SECRET)
+    // A deadline of the proof that no load reaches: a client that is late with its secret does not free a place.
+    val patient = ToolServer(home.resolve("patient"), host, proofMs = 60_000)
+    val path = patient.open("a", SECRET)
     val clients = List(CONNECTIONS_MAX) { Client(path) }
     try {
-      clients.last().ask("""{"jsonrpc":"2.0","id":1,"method":"ping"}""")
-      // Closed at once: the server can close the extra connection before its secret is written, or after.
-      assertThrows<Exception> { Client(path).use { extra -> extra.ask("""{"jsonrpc":"2.0","id":2,"method":"ping"}""") } }
+      // Each client has proved its thread: each holds its place.
+      for ((n, client) in clients.withIndex()) assertEquals("2.0", client.ask("""{"jsonrpc":"2.0","id":$n,"method":"ping"}""")["jsonrpc"]?.jsonPrimitive?.content)
+      // The connection is taken, and closed at once: the secret or the ping finds it closed, and no answer comes.
+      val extra = SocketChannel.open(StandardProtocolFamily.UNIX).apply { connect(UnixDomainSocketAddress.of(path)) }
+      extra.use {
+        val reader = BufferedReader(InputStreamReader(Channels.newInputStream(it), Charsets.UTF_8))
+        val writer = Channels.newOutputStream(it)
+        val answer = try {
+          writer.write((SECRET + "\n" + """{"jsonrpc":"2.0","id":99,"method":"ping"}""" + "\n").toByteArray())
+          writer.flush()
+          reader.readLine()
+        }
+        catch (_: IOException) {
+          null
+        }
+        assertNull(answer)
+      }
     }
     finally {
       clients.forEach { it.close() }
+      patient.close()
     }
   }
 

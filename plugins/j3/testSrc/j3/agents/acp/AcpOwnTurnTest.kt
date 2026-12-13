@@ -1358,4 +1358,13 @@ class AcpOwnTurnTest {
     assertTrue(wires.size >= 5, "$wires")
     assertEquals(wires.sorted().distinct(), wires)
   }
+
+  @Test
+  fun `#27 - a cancel on a connection whose transport is closed sends nothing and does not throw`() = agentTest { background ->
+    val c = ReplayAgent.connect(background) as AcpAgentConnection
+    c.start(Path.of("/tmp"))
+    c.close()
+    // What a Stop does when the agent went away at the same moment: the cancel finds the transport closed.
+    c.cancel()
+  }
 }
