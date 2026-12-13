@@ -77,11 +77,12 @@ fun zoomStep(percent: Int, up: Boolean): Int =
   if (up) ZOOM_STEPS.firstOrNull { it > percent } ?: ZOOM_STEPS.last() else ZOOM_STEPS.lastOrNull { it < percent } ?: ZOOM_STEPS.first()
 
 /**
- * The folders a file tab trusts as they are, links on the way to them too: the user's home and j3's projects. On
- * macOS `/var`, `/tmp` and `/etc` are links into `/private`: a project there is reached through one.
+ * The folders a file tab trusts as they are, links on the way to them too: j3's own folder and j3's projects, not the
+ * whole home folder of the user. On macOS `/var`, `/tmp` and `/etc` are links into `/private`: a project there is
+ * reached through one.
  */
 internal fun trustedRoots(): List<java.nio.file.Path> =
-  (listOfNotNull(System.getProperty("user.home")) + runCatching { j3.projects.J3Projects().list() }.getOrDefault(emptyList()))
+  (listOfNotNull(runCatching { j3.J3Paths.home().toString() }.getOrNull()) + runCatching { j3.projects.J3Projects().list() }.getOrDefault(emptyList()))
     .mapNotNull { runCatching { java.nio.file.Path.of(it).toAbsolutePath().normalize() }.getOrNull() }
 
 /**

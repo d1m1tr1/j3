@@ -9,6 +9,17 @@ import org.junit.jupiter.api.Test
 /** M.3, board `Viewers` (1): a picture in its own tab. */
 class PictureTabTest {
   @Test
+  fun `a file tab trusts j3's folder and the projects, not the whole home folder`() = j3.withTempHome { home ->
+    val project = java.nio.file.Files.createDirectories(home.resolve("code").resolve("app"))
+    j3.projects.J3Projects().add(project.toString())
+    val roots = trustedRoots()
+    assertTrue(home.toAbsolutePath().normalize() in roots, roots.toString())
+    assertTrue(project.toAbsolutePath().normalize() in roots, roots.toString())
+    assertFalse(java.nio.file.Path.of(System.getProperty("user.home")).toAbsolutePath().normalize() in roots, roots.toString())
+    assertEquals(2, roots.size, roots.toString())
+  }
+
+  @Test
   fun `the bar says the size, the kind and the bytes`() {
     assertEquals("1440 × 620 · PNG · 84 KB", pictureSizeLine(1440, 620, PictureType.PNG, 84 * 1024))
     assertEquals("16 × 16 · SVG · 900 B", pictureSizeLine(16, 16, PictureType.SVG, 900))
