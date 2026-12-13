@@ -136,6 +136,23 @@ class TreeStepsTest {
   }
 
   @Test
+  fun `Codex on #36 - what was open of a renamed folder is held from the rename, also through a list that has neither folder`() {
+    fun open(vararg paths: String) = paths.mapTo(HashSet()) { RowKey("r", it, true) }
+    assertEquals(open("docs/new", "docs/new/deep"), movedOpen(open("docs", "docs/old", "docs/old/deep", "src"), "r", "docs/old", "docs/new"))
+    val shown = Shown(tree("docs/old/a.md", "docs/c.md", "src/b.kt"))
+    shown.open("docs")
+    shown.open("docs/old")
+    val held = movedOpen(shown.hand.place().open, "r", "docs/old", "docs/new")
+    // A list read while the rename ran: the old files are gone, the new ones not yet there.
+    shown.change(tree("docs/c.md", "src/b.kt"))
+    val after = tree("docs/new/a.md", "docs/c.md", "src/b.kt")
+    shown.hand.apply(shown.top, treeSteps(shown.rows, after)!!.steps, { Row(RowKey("r", it.path, it.folder)) }) {
+      openAfter(it + held, after, "r") + RowKey("r", RowKey.TOP, true)
+    }
+    assertEquals(listOf("/", "docs", "docs/new", "docs/new/a.md", "docs/c.md", "src"), shown.shown())
+  }
+
+  @Test
   fun `in a short list a folder that comes is open, and one that the user closed stays closed`() {
     fun key(path: String) = RowKey("r", path, true)
     val before = tree("a/x.kt", "b/x.kt", "b/y.kt")

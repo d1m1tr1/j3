@@ -106,6 +106,35 @@ class FolderListTest {
   }
 
   @Test
+  fun `Codex on #36 - a folder that is a link now is not read, and a repository inside has its empty folders too`(@TempDir dir: Path) {
+    val top = dir.toRealPath()
+    val repo = repo(top.resolve("repo"), "src/a.kt")
+    // Git still lists src/a.kt; src leads elsewhere now, to a folder with an empty folder in it.
+    val elsewhere = Files.createDirectories(top.resolve("elsewhere"))
+    Files.writeString(elsewhere.resolve("a.kt"), "x")
+    Files.createDirectories(elsewhere.resolve("far"))
+    Files.delete(repo.resolve("src/a.kt"))
+    Files.delete(repo.resolve("src"))
+    Files.createSymbolicLink(repo.resolve("src"), elsewhere)
+    assertEquals(emptyList<String>(), emptyFolders(repo, listOf("src/a.kt"), emptyList()))
+    val shop = repo(top.resolve("shop"), "a.txt")
+    val inner = repo(shop.resolve("backend"), "b.txt")
+    Files.createDirectories(inner.resolve("empty"))
+    val repos = listOf(Repo(shop.toString(), shop.toString(), "shop", RepoKind.SELF), Repo(inner.toString(), shop.toString(), "backend", RepoKind.entries.first { it != RepoKind.SELF }))
+    assertEquals(listOf("backend/empty"), listed(readFolderList(shop.toString(), repos)).empty)
+  }
+
+  @Test
+  fun `Codex on #36 - the names of a folder are read only so far`(@TempDir dir: Path) {
+    val plain = Files.createDirectories(dir.toRealPath().resolve("plain"))
+    for (i in 0 until 50) Files.writeString(plain.resolve("f$i.txt"), "x")
+    Files.createDirectories(plain.resolve("zz-empty"))
+    // The listed files are known by their names and cost no look; the others count.
+    assertEquals(listOf("zz-empty"), emptyFolders(plain, (0 until 50).map { "f$it.txt" }, emptyList(), names = 1))
+    assertEquals(emptyList<String>(), emptyFolders(plain, emptyList(), emptyList(), names = 0))
+  }
+
+  @Test
   fun `the empty folders are looked for in at most so many folders`(@TempDir dir: Path) {
     val plain = Files.createDirectories(dir.toRealPath().resolve("plain"))
     for (i in 0 until 5) { write(plain, "f$i/a.txt"); Files.createDirectories(plain.resolve("f$i/e")) }

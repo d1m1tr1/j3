@@ -996,17 +996,20 @@ internal class FilesTab(
     reveal()
   }
 
-  /** The folders that j3 renamed, as the place, the old path and the new one, until the tree has the new one: what was open of the old one is open there. */
-  private val renamedFolders = ArrayList<Triple<String, String, String>>()
+  /**
+   * The folders that j3 renamed, as the place, the new path and what was open of the folder under its new path, from
+   * the rename until the tree has the new path. A list read while the rename ran can have neither folder.
+   */
+  private val renamedFolders = ArrayList<Triple<String, String, Set<RowKey>>>()
 
-  /** [open] with the open folders of each folder that j3 renamed also under its new path. */
-  private fun withRenames(open: Set<RowKey>): Set<RowKey> = renamedFolders.fold(open) { all, (place, from, to) -> openAfterRename(all, place, from, to) }
+  /** [open] with what was open of each folder that j3 renamed, under its new path. */
+  private fun withRenames(open: Set<RowKey>): Set<RowKey> = renamedFolders.fold(open) { all, (_, _, held) -> all + held }
 
   /** Lets go of the renames whose new folder is among [wanted], or whose folder is not shown any more. */
   private fun renamesShown(wanted: List<Pair<FilesRoot, List<FileNode>>>) {
     if (renamedFolders.isEmpty()) return
     val shown = wanted.flatMapTo(HashSet()) { (root, nodes) -> folderKeys(nodes, root.place) }
-    renamedFolders.removeAll { (place, _, to) -> RowKey(place, to, true) in shown || roots.none { it.place == place } }
+    renamedFolders.removeAll { (place, to, _) -> RowKey(place, to, true) in shown || roots.none { it.place == place } }
   }
 
   /** What the place in the whole tree is kept under: the folder, or all of several. */
@@ -1790,7 +1793,7 @@ internal class FilesTab(
       val newPath = renamedPath(target.path, name)
       // The tree keeps open folders by their paths: what was open of the folder is open under its new name. Held from
       // before the rename, as the list that follows it can come first; let go when the rename failed.
-      val renamed = Triple(at.place, target.path, newPath).takeIf { target.kind == RowKind.FOLDER }?.also { renamedFolders += it }
+      val renamed = Triple(at.place, newPath, movedOpen(hand.place().open, at.place, target.path, newPath)).takeIf { target.kind == RowKind.FOLDER }?.also { renamedFolders += it }
       val (end, found) = withContext(Dispatchers.IO) {
         try {
           val end = when (val look = lookAgain(target)) {
