@@ -747,4 +747,18 @@ class GitCliTest {
       }
     }
   }
+
+  @Test
+  fun `the search for git passes over a guarded folder of the home folder`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    // A temporary folder stands in for the home folder.
+    val root = dir.toRealPath()
+    val home = root.resolve("me")
+    val work = java.nio.file.Files.createDirectories(root.resolve("work"))
+    for (folder in listOf(home.resolve("Documents/bin"), root.resolve("b"))) {
+      java.nio.file.Files.createDirectories(folder)
+      java.nio.file.Files.writeString(folder.resolve("git"), "#!/bin/sh\n").toFile().setExecutable(true)
+    }
+    val found = displayGit(work.toString(), "${home.resolve("Documents/bin")}:${root.resolve("b")}", xcrun = root.resolve("no-xcrun"), home = home.toString())
+    assertEquals(root.resolve("b/git").toString(), found.path)
+  }
 }

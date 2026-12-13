@@ -66,7 +66,7 @@ fun resolveCommand(
     // in j3's: the same entry would name a different program there, possibly one the repository brought along.
     if (!entry.isAbsolute) continue
     // A network volume or a guarded folder of the home folder: macOS would ask to let j3 in. Decided before any read.
-    if (!windows && skippedPathEntry(folder, home)) continue
+    if (!windows && skippedPathEntry(folder, home) && folder !in LocatedFolders) continue
     for (each in names) {
       val candidate = runCatching { entry.resolve(each) }.getOrNull() ?: continue
       if (Files.isRegularFile(candidate) && (windows || Files.isExecutable(candidate))) return candidate.toString()

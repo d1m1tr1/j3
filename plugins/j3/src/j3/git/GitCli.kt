@@ -286,7 +286,7 @@ private fun gitOnPath(written: Path): GitOnPath? {
  * What was found is kept for as long as the search path is the same and each git leads to the same file through
  * the same links. A git that comes to lie earlier on the search path is found when one of these changes.
  */
-private fun gitsOnPath(searchPath: String?, xcrun: Path): GitsOnPath {
+private fun gitsOnPath(searchPath: String?, xcrun: Path, home: String = System.getProperty("user.home")): GitsOnPath {
   // Kept only while each git still leads to the file it led to, the same way: a link can be given another place.
   fun asFound(git: GitOnPath): Boolean = Files.isExecutable(git.real) && (git.from == null || asFound(git.from)) &&
                                          try { followed(git.written)?.let { it.real == git.real && it.links == git.links } == true } catch (_: IOException) { false }
@@ -303,6 +303,8 @@ private fun gitsOnPath(searchPath: String?, xcrun: Path): GitsOnPath {
       unsure = true
       continue
     }
+    // A network volume or a guarded folder of the home folder: macOS would ask to let j3 in. Decided before any read.
+    if (j3.agents.skippedPathEntry(entry, home)) continue
     val git = GIT_NAMES.firstNotNullOfOrNull { gitOnPath(folder.resolve(it)) } ?: continue
     val tools = if (git.real == shim) toolsGit(xcrun)?.let { gitOnPath(it) } else null
     if (git.real == shim && tools == null) keep = false
@@ -326,9 +328,11 @@ internal class DisplayGit(val path: String?, val refused: Boolean)
  * The path is always the one with every link followed and no step back in it. That is the file that was checked:
  * the path the search path names can lead elsewhere a moment later.
  */
-internal fun displayGit(dir: String, searchPath: String? = searchPathForGit ?: System.getenv("PATH"), xcrun: Path = Path.of("/usr/bin/xcrun")): DisplayGit {
+internal fun displayGit(
+  dir: String, searchPath: String? = searchPathForGit ?: System.getenv("PATH"), xcrun: Path = Path.of("/usr/bin/xcrun"), home: String = System.getProperty("user.home"),
+): DisplayGit {
   val work = try { Path.of(dir).toRealPath() } catch (_: Exception) { return DisplayGit(null, true) }
-  val found = gitsOnPath(searchPath, xcrun)
+  val found = gitsOnPath(searchPath, xcrun, home)
   var refused = found.unsure
   for (git in found.gits) {
     if (git.real.startsWith(work) || (git.links + git.from?.links.orEmpty()).any { it.startsWith(work) }) {

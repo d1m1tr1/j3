@@ -178,6 +178,8 @@ fun installPage(agentId: String): String? = when (agentId) {
  */
 fun withProgram(env: Map<String, String>, located: String?, windows: Boolean = j3.agents.ON_WINDOWS): Map<String, String> {
   if (located == null || programProblem(located, windows) != null) return env
+  // The user named the program: its folder is looked in, wherever it is ([j3.agents.skippedPathEntry]).
+  if (!windows) j3.agents.LocatedFolders.add(programFolder(located, windows))
   return programFolderFirst(env, programFolder(located, windows), windows)
 }
 

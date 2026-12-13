@@ -41,4 +41,20 @@ class PathSkipTest {
     )
     assertTrue(pathSkipLine(listOf("/Volumes/x"), home)!!.startsWith("j3 did not look in 1 folder of your PATH: /Volumes/x."))
   }
+
+  @Test
+  fun `capitals and small letters do not get past the skip, as the disk of a Mac does not tell them apart`() {
+    assertTrue(skippedPathEntry("/volumes/tools/bin", home))
+    assertTrue(skippedPathEntry("$home/documents/bin", home))
+    assertTrue(skippedPathEntry("/users/someone/Desktop", home))
+  }
+
+  @Test
+  fun `a home folder on a volume keeps its own entries, but not its guarded folders`() {
+    val onVolume = "/Volumes/Users/me"
+    assertFalse(skippedPathEntry("$onVolume/.local/bin", onVolume))
+    assertFalse(skippedPathEntry("$onVolume/bin", onVolume))
+    assertTrue(skippedPathEntry("$onVolume/Documents/bin", onVolume))
+    assertTrue(skippedPathEntry("/Volumes/tools/bin", onVolume))
+  }
 }

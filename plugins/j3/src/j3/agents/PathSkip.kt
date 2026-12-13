@@ -8,18 +8,36 @@ import j3.projects.normalPath
 /**
  * Whether the search for a program passes over the PATH entry [entry]: it lies under [VOLUMES] (a network volume or
  * another disk) or in a guarded folder of [home] ([GUARDED_HOME_FOLDERS]), where macOS asks the user before j3 may
- * read. Decided by the path as written, made normal, before anything is read: a link is not followed.
+ * read. Decided by the path as written, made normal, before anything is read: a link is not followed. An entry in
+ * [home] that is no guarded folder is looked in, also when [home] lies on a volume.
  */
 fun skippedPathEntry(entry: String, home: String = System.getProperty("user.home")): Boolean {
   if (!entry.startsWith("/")) return false
-  val folder = normalPath(entry)
-  val own = normalPath(home)
-  return isIn(folder, VOLUMES) || GUARDED_HOME_FOLDERS.any { isIn(folder, "$own/$it") }
+  // The disk of a Mac does not tell capitals and small letters apart: neither does the skip.
+  val folder = normalPath(entry).lowercase()
+  val own = normalPath(home).lowercase()
+  if (GUARDED_HOME_FOLDERS.any { isIn(folder, "$own/${it.lowercase()}") }) return true
+  // A home folder on a volume keeps its own entries.
+  return isIn(folder, VOLUMES.lowercase()) && !isIn(folder, own)
+}
+
+/**
+ * The folders of the programs that the user located by their full paths ([j3.settings.withProgram]). Such a folder
+ * is looked in also when [skippedPathEntry] would pass over it: the user named the program in it.
+ */
+object LocatedFolders {
+  private val folders = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+  fun add(folder: String) {
+    folders += normalPath(folder)
+  }
+
+  operator fun contains(folder: String): Boolean = normalPath(folder) in folders
 }
 
 /** The entries of the PATH string [path] that the search passes over ([skippedPathEntry]), each once, in their order. */
 fun skippedPathEntries(path: String?, home: String = System.getProperty("user.home")): List<String> =
-  path.orEmpty().split(':').filter { it.isNotEmpty() && skippedPathEntry(it, home) }.distinct()
+  path.orEmpty().split(':').filter { it.isNotEmpty() && skippedPathEntry(it, home) && it !in LocatedFolders }.distinct()
 
 /**
  * The line of Settings › Agents about the [skipped] entries (board `PathSkip`), with the home folder as `~`; null when

@@ -170,4 +170,13 @@ class AgentCommandTest {
     assertEquals(wanted.toString(), resolveCommand("npx", path, windows = false, home = home.toString()))
     assertNull(resolveCommand("npx", home.resolve("Documents/bin").toString(), windows = false, home = home.toString()))
   }
+
+  @Test
+  fun `a program that the user located in a guarded folder is still found`(@TempDir dir: Path) {
+    // A temporary folder stands in for the home folder.
+    val home = dir.resolve("me")
+    val located = program(home.resolve("Documents/tools"), "agy")
+    val env = j3.settings.withProgram(mapOf("PATH" to "/usr/bin"), located.toString(), windows = false)
+    assertEquals(located.toString(), resolveCommand("agy", env["PATH"], windows = false, home = home.toString()))
+  }
 }
