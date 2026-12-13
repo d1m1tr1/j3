@@ -34,7 +34,9 @@ register_toolchains("@rules_jvm//:kotlin_multiplex_toolchain")
 
 bazel_dep(name = "buildifier_prebuilt", version = "8.5.1.4")
 
-single_version_override(
+# j3: GitHub's file server refuses the 6.10 release archive (618 jwt-not-provided, 2026-12-13).
+# The tag's source archive holds the same files.
+archive_override(
     module_name = "rules_jvm_external",
     patches = [
         "//:build/jvm-rules/rules-jvm-external-6.10-make-coursier-repo-targets-shell-free-and-hermetic.patch",
@@ -42,7 +44,9 @@ single_version_override(
         "//:build/jvm-rules/rules-jvm-external-6.10-coursier-optional-file-field.patch",
         "//:build/jvm-rules/rules-jvm-external-6.10-fix-multi-repo-hash.patch",
     ],
-    version = "6.10",
+    sha256 = "d74bf9f851f75add26dd234580af09e1837f892930c5c45d30d24ec579b817e4",
+    strip_prefix = "rules_jvm_external-6.10",
+    url = "https://github.com/bazel-contrib/rules_jvm_external/archive/refs/tags/6.10.tar.gz",
 )
 
 single_version_override(
