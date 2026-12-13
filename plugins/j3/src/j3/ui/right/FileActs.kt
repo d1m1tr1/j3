@@ -593,13 +593,18 @@ internal class FileActs(
 }
 
 /**
- * The system's own Trash, for a [FileActs] of the app, through `java.awt.Desktop`: it fails when this system has no
- * Trash. Only macOS and Linux get here; Windows, where the system can erase on a disk with no Trash, acts on no file
+ * The system's own Trash, for a [FileActs] of the app, through the platform's `TrashBin`: the Trash of macOS, and on
+ * Linux that of the desktop. It fails when this system has no Trash ([supported]), and when [move] did not take a
+ * row that is still there. Only macOS and Linux get here; Windows, where the system can erase on a disk with no Trash, acts on no file
  * ([UNSAFE_SYSTEM]). A Trash that says nothing and does nothing is found by the look that each caller makes
  * afterwards with no link followed.
  */
-internal fun systemTrash(path: Path) {
-  val desktop = if (java.awt.Desktop.isDesktopSupported()) java.awt.Desktop.getDesktop() else null
-  if (desktop == null || !desktop.isSupported(java.awt.Desktop.Action.MOVE_TO_TRASH)) throw IOException("This system has no Trash.")
-  if (!desktop.moveToTrash(path.toFile())) throw IOException("The Trash did not take it.")
+internal fun systemTrash(
+  path: Path,
+  /** Whether the system has a Trash: the platform's own look, also for the Trash of a Linux desktop. */
+  supported: () -> Boolean = com.intellij.util.io.TrashBin::isSupported,
+  move: (Path) -> Unit = com.intellij.util.io.TrashBin::moveToTrash,
+) {
+  if (!supported()) throw IOException("This system has no Trash.")
+  move(path)
 }

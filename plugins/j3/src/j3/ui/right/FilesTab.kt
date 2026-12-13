@@ -1534,6 +1534,8 @@ internal class FilesTab(
     val repos = listed?.get(at.place)?.repos?.map { it.first }.orEmpty()
     scope.launch {
       try {
+        // A system with no Trash is told before the question: a yes could do nothing.
+        withContext(Dispatchers.IO) { trashRefusal(com.intellij.util.io.TrashBin.isSupported()) }?.let { return@launch say(it) }
         val real = withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(at.folder).toRealPath().resolve(target.path).toString()) }.getOrNull() }
           ?: return@launch say("The folder is gone.")
         // A text is saved only into the row that the menu saw: a row that is gone, a link or another kind now is not written to.

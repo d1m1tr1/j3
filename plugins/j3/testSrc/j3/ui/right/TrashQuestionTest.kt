@@ -202,4 +202,35 @@ class TrashQuestionTest {
     assertNotNull(moveToTrash(target(folder, "docs/plan.md", RowKind.FILE), bin.trash, seen))
     assertEquals(emptyList<Path>(), bin.given)
   }
+
+  @Test
+  fun `#45 - a system with no Trash is told before the question, and the Trash of the platform is used`(@TempDir dir: Path) {
+    assertEquals("This system has no Trash: nothing can be moved there.", trashRefusal(supported = false))
+    assertNull(trashRefusal(supported = true))
+    val file = Files.writeString(dir.resolve("a.txt"), "a")
+    val none = runCatching { systemTrash(file, supported = { false }, move = { throw AssertionError("not asked") }) }.exceptionOrNull()
+    assertTrue(none is IOException)
+    var moved: Path? = null
+    systemTrash(file, supported = { true }, move = { moved = it })
+    assertEquals(file, moved)
+  }
+
+  @Test
+  fun `#45 - a row on another disk than the home folder is said in the question`(@TempDir dir: Path) {
+    val folder = work(dir)
+    assertFalse(readTrashFacts(found(folder, "docs", RowKind.FOLDER), repository = null, busy = false, sameDiskAsHome = { true }).otherDisk)
+    val far = readTrashFacts(found(folder, "docs", RowKind.FOLDER), repository = null, busy = false, sameDiskAsHome = { false })
+    assertTrue(far.otherDisk)
+    assertEquals(
+      "The folder and the 2 files in it. It is on another disk than your home folder: if that disk has no Trash, nothing is moved. You can put them back from the Trash.",
+      trashQuestion(far).body,
+    )
+  }
+
+  @Test
+  fun `#45 - a Trash that failed after the row went says that j3 cannot tell, not that nothing was done`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val said = moveToTrash(target(folder, "docs", RowKind.FOLDER), trash = { path -> path.toFile().deleteRecursively(); throw IOException("half") })
+    assertEquals("j3 could not tell whether docs went to the Trash. It is not in its folder any more: look in the Trash.", said)
+  }
 }

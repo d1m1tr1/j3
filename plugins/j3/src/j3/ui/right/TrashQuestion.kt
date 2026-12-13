@@ -22,7 +22,12 @@ data class TrashFacts(
   val known: Boolean = true,
   /** Whether a part of the folder could not be read for the count. */
   val countFailed: Boolean = false,
+  /** Whether the row is on another disk than the home folder: that disk can have no Trash. */
+  val otherDisk: Boolean = false,
 )
+
+/** What is said before the question when this system has no Trash ([supported] false); null when it has one. */
+fun trashRefusal(supported: Boolean): String? = if (supported) null else "This system has no Trash: nothing can be moved there."
 
 /** The words of a question: its title, its text and the word of the button that acts. */
 data class Question(val title: String, val body: String, val button: String)
@@ -63,6 +68,7 @@ fun trashQuestion(facts: TrashFacts): Question {
       }
     }
   }
+  if (facts.otherDisk) parts += "It is on another disk than your home folder: if that disk has no Trash, nothing is moved."
   if (facts.busy) parts += "An agent is working in this folder."
   val many = folder && (facts.files == null || facts.files > 0)
   parts += if (many) "You can put them back from the Trash." else "You can put it back from the Trash."
@@ -72,9 +78,14 @@ fun trashQuestion(facts: TrashFacts): Question {
 /**
  * Reads what the question says of the row [at]: the files of a folder, counted with no link entered and up to
  * [COUNT_LIMIT], and which of them git does not know in [repository], the top of the deepest repository that holds
- * the row (null for none). Files that git ignores count as not in Git. Reads the disk and runs git: not for the UI thread.
+ * the row (null for none). Files that git ignores count as not in Git. [sameDiskAsHome] says whether a path is on the
+ * disk of the home folder: the platform's look, which says nothing of a Trash on another disk. Reads the disk and
+ * runs git: not for the UI thread.
  */
-internal fun readTrashFacts(at: OnDisk, repository: String?, busy: Boolean): TrashFacts {
+internal fun readTrashFacts(
+  at: OnDisk, repository: String?, busy: Boolean, sameDiskAsHome: (Path) -> Boolean = com.intellij.util.io.TrashBin::canMoveToTrash,
+): TrashFacts {
+  val otherDisk = !sameDiskAsHome(at.file)
   var countFailed = false
   val files: Int? = if (at.kind != RowKind.FOLDER) 1 else {
     var count = 0
@@ -106,7 +117,7 @@ internal fun readTrashFacts(at: OnDisk, repository: String?, busy: Boolean): Tra
     countFailed = failed
     if (over) null else files
   }
-  if (repository == null) return TrashFacts(at.name, at.kind, files, emptyList(), 0, repository = false, busy = busy, countFailed = countFailed)
+  if (repository == null) return TrashFacts(at.name, at.kind, files, emptyList(), 0, repository = false, busy = busy, countFailed = countFailed, otherDisk = otherDisk)
   val notInGit: List<String>? = try {
     val top = Path.of(repository).toRealPath()
     val relative = top.relativize(at.file).joinToString("/")
@@ -121,7 +132,7 @@ internal fun readTrashFacts(at: OnDisk, repository: String?, busy: Boolean): Tra
   catch (_: IOException) {
     null
   }
-  return TrashFacts(at.name, at.kind, files, notInGit?.take(3), (notInGit?.size ?: 0) - (notInGit?.take(3)?.size ?: 0), repository = true, busy = busy, countFailed = countFailed)
+  return TrashFacts(at.name, at.kind, files, notInGit?.take(3), (notInGit?.size ?: 0) - (notInGit?.take(3)?.size ?: 0), repository = true, busy = busy, countFailed = countFailed, otherDisk = otherDisk)
 }
 
 /**
@@ -161,7 +172,9 @@ internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit, fromKey: Any
     trash(at.file)
   }
   catch (_: Exception) {
-    return failed
+    // A Trash that failed can have taken the row all the same: j3 cannot tell then.
+    return if (Files.exists(at.file, LinkOption.NOFOLLOW_LINKS)) failed
+           else "j3 could not tell whether ${target.path} went to the Trash. It is not in its folder any more: look in the Trash."
   }
   return if (Files.exists(at.file, LinkOption.NOFOLLOW_LINKS)) failed else null
 }
