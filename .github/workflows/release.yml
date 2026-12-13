@@ -321,8 +321,11 @@ jobs:
           done
           echo "notarization $id: $status"
           if [ "$status" != "Accepted" ]; then
-            # Apple's log says why. It is asked for three times: a network fault must not hide it.
-            for try in 1 2 3; do notary log "$id" && break; sleep 15; done || true
+            # Apple's log says why. It is asked for three times: a network fault, or an empty answer, must not hide it.
+            for try in 1 2 3; do
+              if notary log "$id" > notary-log.json 2> /dev/null && [ -s notary-log.json ]; then cat notary-log.json; echo; break; fi
+              echo "Apple's log of $id did not come ($try of 3)."; sleep 15
+            done
             exit 1
           fi
           # The ticket is fetched from Apple: tried again after a fault.
