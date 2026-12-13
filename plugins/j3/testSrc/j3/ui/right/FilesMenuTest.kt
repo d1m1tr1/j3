@@ -229,7 +229,7 @@ class FilesMenuTest {
 
   @Test
   fun `the question before Roll Back names the file and says what is lost`() {
-    assertEquals(Question("Roll back feed.go?", "Its changes since the last commit are lost. They do not go to the Trash.", "Roll Back"), rollBackQuestion("feed.go", busy = false))
-    assertEquals("Its changes since the last commit are lost. They do not go to the Trash. An agent is working in this folder.", rollBackQuestion("feed.go", busy = true).body)
+    assertEquals(Question("Roll back feed.go?", "Its changes since the last commit go. j3 keeps a copy of them first: Undo, under the files, puts them back.", "Roll Back"), rollBackQuestion("feed.go", busy = false))
+    assertEquals("Its changes since the last commit go. j3 keeps a copy of them first: Undo, under the files, puts them back. An agent is working in this folder.", rollBackQuestion("feed.go", busy = true).body)
   }
 }

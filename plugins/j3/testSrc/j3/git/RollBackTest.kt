@@ -277,4 +277,75 @@ class RollBackTest {
   fun `a file with no change since the start is not dim, as a commit since can differ from it and the read of Git decides`() {
     assertNull(rollBackOffer(null))
   }
+
+  @Test
+  fun `#45 - a copy of the index and the file is kept before the roll back, and Undo puts both back`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    Files.writeString(repo.resolve("src/feed.go"), "two\n")
+    git(repo, "add", "src/feed.go")
+    Files.writeString(repo.resolve("src/feed.go"), "three\n")
+    var kept: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+    val copy = kept!!
+    assertEquals("one\n", Files.readString(repo.resolve("src/feed.go")))
+    assertEquals("", git(repo, "status", "--porcelain"))
+    // The copy is a commit that a ref of j3 holds: git keeps it.
+    assertTrue(git(repo, "for-each-ref", "--format=%(refname)", "refs/j3/rollback/").trim().startsWith("refs/j3/rollback/"))
+    assertNull(undoRollBack(copy))
+    assertEquals("three\n", Files.readString(repo.resolve("src/feed.go")))
+    assertEquals("two\n", git(repo, "show", ":src/feed.go"))
+  }
+
+  @Test
+  fun `#45 - a file deleted on the disk and in the index comes back as deleted`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    // Another file keeps the folder: a roll back does not make the folders on the way.
+    Files.writeString(repo.resolve("src/keep.txt"), "k\n")
+    git(repo, "rm", "-q", "src/feed.go")
+    var kept: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+    assertEquals("one\n", Files.readString(repo.resolve("src/feed.go")))
+    assertNull(undoRollBack(kept!!))
+    assertFalse(Files.exists(repo.resolve("src/feed.go")))
+    assertEquals("D  src/feed.go\n?? src/\n", git(repo, "status", "--porcelain"))
+  }
+
+  @Test
+  fun `#45 - no copy, no roll back`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    Files.writeString(repo.resolve("src/feed.go"), "two\n")
+    val facts = readRollBack(repo.toString(), "src/feed.go")!!
+    keepFails = true
+    try {
+      assertEquals("j3 could not keep a copy of feed.go: nothing was done.", rollBack(facts))
+    }
+    finally {
+      keepFails = false
+    }
+    assertEquals("two\n", Files.readString(repo.resolve("src/feed.go")))
+    assertEquals("", git(repo, "for-each-ref", "refs/j3/rollback/"))
+  }
+
+  @Test
+  fun `#45 - Undo does nothing to a file that changed since the roll back`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    Files.writeString(repo.resolve("src/feed.go"), "two\n")
+    var kept: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+    Files.writeString(repo.resolve("src/feed.go"), "four\n")
+    assertEquals("feed.go changed since the roll back: Undo did nothing.", undoRollBack(kept!!))
+    assertEquals("four\n", Files.readString(repo.resolve("src/feed.go")))
+  }
+
+  @Test
+  fun `#45 - an executable file comes back executable`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    Files.writeString(repo.resolve("src/feed.go"), "two\n")
+    repo.resolve("src/feed.go").toFile().setExecutable(true)
+    var kept: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+    assertNull(undoRollBack(kept!!))
+    assertEquals("two\n", Files.readString(repo.resolve("src/feed.go")))
+    assertTrue(Files.isExecutable(repo.resolve("src/feed.go")))
+  }
 }

@@ -308,6 +308,7 @@ internal class DevCommands : ProjectActivity {
           "files-calm-own" -> filesCalmOwn(project)
           "files-keep" -> filesKeep(project)
           "files-empty" -> LOG.info("j3 dev files-empty: " + filesEmpty(project))
+          "files-rollback" -> LOG.info("j3 dev files-rollback: " + filesRollBack(project))
           "files-shots" -> LOG.info("j3 dev files-shots: " + filesShots(project, start = {
             withContext(Dispatchers.IO) { boardFiles(java.nio.file.Path.of(devRepository())) }
             val thread = p7lThread(project, "Files: the board")
@@ -2751,6 +2752,40 @@ internal class DevCommands : ProjectActivity {
     delay(2500)
     val after = withContext(Dispatchers.EDT) { (tab?.listsMade ?: 0) to (tab?.treesBuilt ?: 0) }
     LOG.info("j3 dev files-calm-own: lists=${after.first - before.first} trees=${after.second - before.second} rowAfterCallMs=$waits tab=[${withContext(Dispatchers.EDT) { tab?.describe() }}]")
+  }
+
+  /**
+   * `files-rollback` (#45): a file of the dev repository is changed, staged, changed again and rolled back as a yes to
+   * the question does. The line under the tree says it with Undo (`dev-frame-files-rollback.png`); Undo puts the
+   * staged text and the file back. The line says the text after each step, the index after Undo, and what the line said.
+   */
+  private suspend fun filesRollBack(project: Project): String {
+    val one = p7lThread(project, "Files: roll back")
+    val folder = java.nio.file.Path.of(one.projectPath)
+    ThreadSessions.getInstance().get(one.id).send("pwd")
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    delay(3500)
+    val tab = filesTab(project) ?: return "no window"
+    suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+    val file = folder.resolve("README.md")
+    val before = withContext(Dispatchers.IO) {
+      val was = Files.readString(file)
+      Files.writeString(file, was + "staged\n")
+      j3.git.runGit(folder.toString(), "add", "README.md")
+      Files.writeString(file, was + "staged\nnot staged\n")
+      was
+    }
+    val rolled = withContext(Dispatchers.EDT) { tab.rollBackForDev("README.md") }
+    delay(1500)
+    val afterRoll = withContext(Dispatchers.IO) { Files.readString(file) == before }
+    val line = ui { tab.describe().substringAfter("status=") }
+    frame(project, "files-rollback", quiet = true)
+    val undone = ui { tab.undoForDev() }
+    delay(2500)
+    val afterUndo = withContext(Dispatchers.IO) { Files.readString(file).removePrefix(before) }
+    val staged = withContext(Dispatchers.IO) { j3.git.runGit(folder.toString(), "show", ":README.md").output.removePrefix(before.trim()).trim() }
+    val lineAfter = ui { tab.describe().substringAfter("status=") }
+    return "$rolled backToCommit=$afterRoll line=$line undo=$undone fileAfterUndo='${afterUndo.replace("\n", "|")}' stagedAfterUndo='$staged' lineAfter=$lineAfter"
   }
 
   /**

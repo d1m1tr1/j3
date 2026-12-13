@@ -304,6 +304,14 @@ internal class FilesTab(
     override fun say(text: String) = this@FilesTab.say(text)
   })
   private val status = plainText().apply { foreground = J3Colors.dim; border = JBUI.Borders.empty(0, 12, 4, 12) }
+
+  /** What `Undo` beside the line does: put back what the last act changed. Null when the line has no Undo. */
+  private var undo: (() -> Unit)? = null
+
+  private val undoLink = com.intellij.ui.components.ActionLink("Undo") { undo?.invoke() }.apply { border = JBUI.Borders.empty(0, 0, 4, 12); isVisible = false }
+
+  /** The line under the tree, with `Undo` at its end after an act that can be undone. */
+  private val lineRow = JPanel(BorderLayout()).apply { isOpaque = false; add(status, BorderLayout.CENTER); add(undoLink, BorderLayout.EAST); isVisible = false }
   /** One list at a time for the window, whatever the number of folders. */
   private val oneAtATime = kotlinx.coroutines.sync.Mutex()
 
@@ -476,7 +484,7 @@ internal class FilesTab(
       add(reading, BorderLayout.NORTH)
       add(treeScroll, BorderLayout.CENTER)
     }, BorderLayout.CENTER)
-    add(status, BorderLayout.SOUTH)
+    add(lineRow, BorderLayout.SOUTH)
     status.isVisible = false
 
     filter.document.addDocumentListener(object : DocumentAdapter() {
@@ -830,8 +838,11 @@ internal class FilesTab(
            "rows=${tree.rowCount} shown=$drawn selected=${root?.let { choices.fileOf(it.key) }} filter=${filterRow.isVisible} status='${status.text}'"
   }
 
-  private fun say(text: String) {
+  /** Says [text] in the line under the tree for a while. With [undo] the line has `Undo` at its end, for longer. */
+  private fun say(text: String, undo: (() -> Unit)? = null) {
     said = text
+    this.undo = undo?.takeIf { text.isNotEmpty() }
+    saidTimer.initialDelay = if (this.undo != null) UNDO_SHOWN_MS else SAID_MS
     if (text.isEmpty()) saidTimer.stop() else saidTimer.restart()
     showLine()
   }
@@ -843,6 +854,8 @@ internal class FilesTab(
     val text = filesLine(said, failedRoot?.let { failedLine(kept.readAt(it.place)) }, cut?.second, cut?.first?.name?.takeIf { roots.size > 1 })
     if (status.text != text) status.text = text
     status.isVisible = text.isNotEmpty()
+    undoLink.isVisible = undo != null && said.isNotEmpty() && text == said
+    lineRow.isVisible = status.isVisible
   }
 
   /** What the choice of the switch is remembered under: the one folder's key, and one key for every project together. */
@@ -1113,6 +1126,29 @@ internal class FilesTab(
     j3.ui.postPointerMoveForDev(tree, x, bounds.y + bounds.height / 2)
     return "row=$row labelEnd=${bounds.x + bounds.width} at=$x of ${tree.width}"
   }
+
+  /**
+   * For a dev run: Roll Back of the file at [path] of the one folder, as a yes to the question does, in a repository at
+   * the folder's top. The line under the tree then says it, with Undo. Says what the roll back said.
+   */
+  internal suspend fun rollBackForDev(path: String): String {
+    val at = root ?: return "no folder"
+    val real = Path.of(at.folder).toRealPath().resolve(path).toString()
+    var copy: j3.git.RollBackCopy? = null
+    val said = withContext(Dispatchers.IO) {
+      val facts = j3.git.readRollBack(Path.of(at.folder).toRealPath().toString(), path) ?: return@withContext "no facts"
+      j3.git.rollBack(facts) { copy = it }.also {
+        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(real))?.let { file -> com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, file) }
+        j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+      }
+    }
+    val kept = copy
+    say(said ?: "Rolled back ${path.substringAfterLast('/')}.", undo = kept?.let { { undoRollBack(it, at, real) } })
+    return "said=$said kept=${kept?.ref?.substringBeforeLast('/')}"
+  }
+
+  /** For a dev run: presses `Undo` beside the line. Says whether there was one. */
+  internal fun undoForDev(): Boolean = undo?.let { it(); true } ?: false
 
   /** For a dev run: whether the tree has a row for the folder at [path], in an open folder or not. */
   internal fun hasFolderForDev(path: String): Boolean = root?.let { hand.find(RowKey(it.place, path, true)) } != null
@@ -1625,19 +1661,54 @@ internal class FilesTab(
           if (!askQuestion(rollBackQuestion(name, busy))) return@launch
           // The panel shows another folder now: the yes was for a view that is gone.
           if (at !in roots) return@launch say("The folder changed while the question was open: nothing was done.")
+          var copy: j3.git.RollBackCopy? = null
           val refusal = withContext(Dispatchers.IO) {
             try {
-              j3.git.rollBack(facts)
+              j3.git.rollBack(facts) { copy = it }
             }
             finally {
               LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(real))?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, it) }
               j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
             }
           }
-          if (at in roots) say(refusal ?: "Rolled back $name.")
+          val kept = copy
+          if (at in roots) say(refusal ?: "Rolled back $name.", undo = kept?.takeIf { refusal == null }?.let { { undoRollBack(it, at, real) } })
         }
         finally {
           // The file stays where it is: what was unlocked for editing is so again.
+          tabs.putBack()
+        }
+      }
+      finally {
+        acting = false
+      }
+    }
+  }
+
+  /**
+   * `Undo` after a roll back: puts the index entries and the file of [copy] back, when they are still as the roll back
+   * left them ([j3.git.undoRollBack]). The text of open tabs of [real] is saved first, as for the roll back.
+   */
+  private fun undoRollBack(copy: j3.git.RollBackCopy, at: FilesRoot, real: String) {
+    if (acting) return say("Another act on files is under way.")
+    acting = true
+    val name = copy.path.substringAfterLast('/')
+    scope.launch {
+      try {
+        val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: Undo did nothing.")
+        try {
+          val refusal = withContext(Dispatchers.IO) {
+            try {
+              j3.git.undoRollBack(copy)
+            }
+            finally {
+              Path.of(real).parent?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+              j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+            }
+          }
+          if (at in roots) say(refusal ?: "Put back the changes of $name.")
+        }
+        finally {
           tabs.putBack()
         }
       }
@@ -2012,6 +2083,9 @@ internal class FilesTab(
 
     /** How long the line under the tree keeps what was just said. */
     const val SAID_MS = 8_000
+
+    /** How long a line with `Undo` stays. */
+    const val UNDO_SHOWN_MS = 60_000
 
     /** How often the folders are listed while an agent or a command of j3 works in them, whatever it says. */
     const val SLOW_LOOK_MS = 30_000L
