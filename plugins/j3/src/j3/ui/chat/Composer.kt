@@ -273,6 +273,7 @@ fun Composer(
   }
   // Whatever attaches something, a file picked, a paste that became a chip, a draft that came back with its files: the suggested message goes for this turn.
   LaunchedEffect(attachments) { if (attachments.isNotEmpty()) suggesting = suggesting.attached() }
+  LaunchedEffect(model.threadId, attachments) { ComposerDev.chips[model.threadId] = attachments.map { it.name } }
   val attaching = remember { Mutex() }
   /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
   fun attach(files: List<Path>) {
@@ -446,13 +447,15 @@ fun Composer(
   LaunchedEffect(model.threadId) {
     val draft = withContext(Dispatchers.IO) { model.fullDraft() }
     val typed = input.text.toString()
+    val after = boxAfterRead(draft, Draft(typed, attachments))
     // Typed or attached while the draft was being read: that is the draft now.
-    if (typed.isNotEmpty() || attachments.isNotEmpty()) model.saveDraft(typed, attachments)
-    else if (!draft.isEmpty) {
-      show(draft.text)
-      attachments = draft.attachments
+    if (after.save) model.saveDraft(typed, attachments)
+    else if (!after.box.isEmpty) {
+      // The text a box got back with its tab stays as it is, its caret too.
+      if (typed != after.box.text) show(after.box.text)
+      attachments = after.box.attachments
       // On the side: the box is watched for changes from the next line on, and must not wait for file sizes first.
-      scope.launch { facts = facts + model.facts(draft.attachments) }
+      scope.launch { facts = facts + model.facts(after.box.attachments) }
     }
     draftShown.complete(Unit)
     snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> model.saveDraft(text, files) }
@@ -1078,6 +1081,11 @@ private fun droppedFiles(event: DragAndDropEvent): List<Path> = try {
 }
 catch (_: Exception) {
   emptyList()
+}
+
+/** For dev commands: the names of the chips that each thread's box shows, by thread. */
+internal object ComposerDev {
+  val chips = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 }
 
 object ComposerRequests {

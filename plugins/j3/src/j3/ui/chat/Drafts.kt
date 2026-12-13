@@ -16,6 +16,21 @@ data class Draft(val text: String = "", val attachments: List<Attachment> = empt
   val isEmpty: Boolean get() = text.isBlank() && attachments.isEmpty()
 }
 
+/** What the box holds once the saved draft is read ([boxAfterRead]), and whether that is a new draft to save. */
+data class AfterRead(val box: Draft, val save: Boolean)
+
+/**
+ * What the box holds once the saved draft [read] is known. [box] is what the box held at that moment. A box that
+ * holds nothing shows [read]. A box whose tab comes to the front again gets its text back and not its files: when
+ * it holds the text of [read] and no files, it holds [read]. Anything else typed or attached while the draft was read
+ * is the draft now, and is saved.
+ */
+fun boxAfterRead(read: Draft, box: Draft): AfterRead = when {
+  box.text.isEmpty() && box.attachments.isEmpty() -> AfterRead(read, save = false)
+  box.attachments.isEmpty() && box.text == read.text -> AfterRead(read, save = false)
+  else -> AfterRead(box, save = true)
+}
+
 /** What is typed and not yet sent, per thread, in `<root>/<threadId>/draft.json`. */
 class Drafts(private val root: Path = J3Paths.threads()) {
   private val json = Json { ignoreUnknownKeys = true }

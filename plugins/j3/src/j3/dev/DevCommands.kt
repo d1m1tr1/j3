@@ -487,6 +487,7 @@ internal class DevCommands : ProjectActivity {
           }
           "draft" -> draft(project)
           "attach" -> attach(project)
+          "draft-switch" -> draftSwitch(project)
           "paste-picture" -> pastePicture(project)
           "new-form" -> newForm(project)
           "picker" -> picker(project)
@@ -4164,6 +4165,39 @@ internal class DevCommands : ProjectActivity {
     }
     delay(1500)
     LOG.info("j3 dev attach: draft=${withContext(Dispatchers.IO) { drafts.readDraft(thread.id) }.attachments.map { it.name to it.kind }} made=${attached.size}")
+  }
+
+  /**
+   * A file attached in the box of a Replay thread, as a pick does, then another thread's tab opened and the first one
+   * opened again. Its line says the draft on the disk after each step, and the chips that the box shows at the end. The draft
+   * must keep its file at each step (#35).
+   */
+  private suspend fun draftSwitch(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val first = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(first.id)
+    val drafts = j3.ui.chat.Drafts()
+    val editors = FileEditorManager.getInstance(project)
+    suspend fun onDisk() = withContext(Dispatchers.IO) { drafts.readDraft(first.id) }.let { "text='${it.text}' files=${it.attachments.map { a -> a.name }}" }
+    withContext(Dispatchers.EDT) { editors.openFile(project.service<ThreadFiles>().file(first.id), true) }
+    delay(1500)
+    val picked = withContext(Dispatchers.IO) {
+      // In the thread's folder, so it goes with the thread, and outside its folder of attachments, so it is copied as a picked file is.
+      drafts.attachmentsFolder(first.id).parent.resolve("notes.txt").also { Files.writeString(it, "a note to attach\n") }
+    }
+    j3.ui.chat.ComposerRequests.type(first.id, "keep the file")
+    delay(300)
+    j3.ui.chat.ComposerRequests.attach(first.id, listOf(picked))
+    delay(2000)
+    val attached = onDisk()
+    val second = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(second.id)
+    withContext(Dispatchers.EDT) { editors.openFile(project.service<ThreadFiles>().file(second.id), true) }
+    delay(2000)
+    val away = onDisk()
+    withContext(Dispatchers.EDT) { editors.openFile(project.service<ThreadFiles>().file(first.id), true) }
+    delay(2000)
+    LOG.info("j3 dev draft-switch: attached[$attached] away[$away] back[${onDisk()}] shown=${j3.ui.chat.ComposerDev.chips[first.id]}")
   }
 
   /**

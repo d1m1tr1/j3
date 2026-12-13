@@ -279,6 +279,35 @@ class DraftsTest {
   }
 
   @Test
+  fun `a box that comes back with its tab and gets only its text back holds the draft's files too`() {
+    // A box gets its text back when its tab comes to the front again, and not its files (#35).
+    val read = Draft("keep the file", listOf(shot, log))
+    assertEquals(AfterRead(read, save = false), boxAfterRead(read, Draft("keep the file")))
+    // An empty box shows the draft, as after a restart.
+    assertEquals(AfterRead(read, save = false), boxAfterRead(read, Draft()))
+    assertEquals(AfterRead(Draft(), save = false), boxAfterRead(Draft(), Draft()))
+    // What was typed or attached while the draft was read is the draft now.
+    assertEquals(AfterRead(Draft("keep the file and more"), save = true), boxAfterRead(read, Draft("keep the file and more")))
+    assertEquals(AfterRead(Draft("keep the file", listOf(log)), save = true), boxAfterRead(read, Draft("keep the file", listOf(log))))
+    assertEquals(AfterRead(Draft("", listOf(shot)), save = true), boxAfterRead(Draft(), Draft("", listOf(shot))))
+  }
+
+  @Test
+  fun `a draft's files copied into the thread are read back by the next view, as after a restart`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val copied = j3.agents.Attachment(f.drafts.attachmentsFolder(f.id).resolve("copied-1-1").resolve("notes.txt").toString(), "notes.txt",
+                                        j3.agents.AttachmentKind.FILE, "text/plain", source = "/elsewhere/notes.txt")
+      f.model.saveDraft("keep the file", listOf(copied))
+      until { f.drafts.readDraft(f.id).attachments == listOf(copied) }
+      val next = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      val read = next.fullDraft()
+      assertEquals(Draft("keep the file", listOf(copied)), read)
+      assertEquals(AfterRead(read, save = false), boxAfterRead(read, Draft()))
+    }
+  }
+
+  @Test
   fun `the view saves attachments with the text, and closing a box whose attachments changed writes them`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
