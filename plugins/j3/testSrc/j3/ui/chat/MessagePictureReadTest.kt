@@ -107,18 +107,18 @@ class MessagePictureReadTest {
   }
 
   @Test
-  fun `a picture outside j3's folder is not read by itself, Read once reads it, and the read is kept`() {
+  fun `a picture outside j3's folder is read by itself, as an attachment that the user trusts, also through a linked folder above it`() {
     val home = Files.createDirectories(dir.resolve("home"))
     val outside = Files.createDirectories(dir.resolve("Desktop")).resolve("shot.png").also { Files.write(it, picture(480, 200)) }
-    val key = messagePictureKey(outside.toString() + "#outside", 1, 1f)
-    assertNull(currentMessagePicture(key, outside.toString(), 1, 1f, home))
-    val once = readMessagePictureOnce(key, outside.toString(), 1, 1f, listOf(dir))
-    assertEquals(PictureBox(240, 100), once?.shown)
-    // The kept picture is shown again with no question to the disk: the file that is gone does not take it away.
-    Files.delete(outside)
-    assertEquals(once, currentMessagePicture(key, outside.toString(), 1, 1f, home))
-    // A file that is gone or no picture: Read once gives nothing.
-    assertNull(readMessagePictureOnce(messagePictureKey(outside.toString() + "#gone", 1, 1f), outside.toString(), 1, 1f, listOf(dir)))
+    assertEquals(PictureBox(240, 100), currentMessagePicture(messagePictureKey(outside.toString() + "#outside", 1, 1f), outside.toString(), 1, 1f, home)?.shown)
+    // The folder of the attachment is reached through a link: the attachment opens all the same.
+    val linked = dir.resolve("Linked")
+    Files.createSymbolicLink(linked, outside.parent)
+    assertEquals(PictureBox(240, 100), currentMessagePicture(messagePictureKey("linked#outside", 1, 1f), linked.resolve("shot.png").toString(), 1, 1f, home)?.shown)
+    // The file itself a link: not followed. A file that is gone: nothing.
+    Files.createSymbolicLink(outside.parent.resolve("link.png"), outside)
+    assertNull(currentMessagePicture(messagePictureKey("leaf#outside", 1, 1f), outside.parent.resolve("link.png").toString(), 1, 1f, home))
+    assertNull(currentMessagePicture(messagePictureKey("gone#outside", 1, 1f), outside.parent.resolve("gone.png").toString(), 1, 1f, home))
   }
 
   @Test

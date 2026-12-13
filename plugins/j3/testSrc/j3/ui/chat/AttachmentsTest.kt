@@ -103,21 +103,21 @@ class AttachmentsTest {
   }
 
   @Test
-  fun `only a path below j3's folder is read by itself`() {
+  fun `a path below j3's folder is in it, as written`() {
     val home = Path.of("/h/.j3")
-    assertEquals(true, readsByItself("/h/.j3/threads/t1/attachments/copied-1-1/shot.png", home))
-    assertEquals(false, readsByItself("/h/Desktop/shot.png", home))
-    assertEquals(false, readsByItself("/h/.j3/../Desktop/shot.png", home))
-    assertEquals(false, readsByItself("/h/.j3-dev/shot.png", home))
-    assertEquals(false, readsByItself("/h/.j3", home))
-    assertEquals(false, readsByItself("threads/t1/shot.png", home))
-    assertEquals(false, readsByItself("", home))
-    assertEquals(false, readsByItself("\u0000", home))
-    assertEquals(false, readsByItself("/h/.j3/shot.png", null))
+    assertEquals(true, inJ3Folder("/h/.j3/threads/t1/attachments/copied-1-1/shot.png", home))
+    assertEquals(false, inJ3Folder("/h/Desktop/shot.png", home))
+    assertEquals(false, inJ3Folder("/h/.j3/../Desktop/shot.png", home))
+    assertEquals(false, inJ3Folder("/h/.j3-dev/shot.png", home))
+    assertEquals(false, inJ3Folder("/h/.j3", home))
+    assertEquals(false, inJ3Folder("threads/t1/shot.png", home))
+    assertEquals(false, inJ3Folder("", home))
+    assertEquals(false, inJ3Folder("\u0000", home))
+    assertEquals(false, inJ3Folder("/h/.j3/shot.png", null))
   }
 
   @Test
-  fun `a file in j3's folder is read by itself only with no link on the way down to it`() {
+  fun `a file in j3's folder is plain only with no link on the way down to it`() {
     val home = Files.createDirectories(dir.resolve("home"))
     val folder = Files.createDirectories(home.resolve("threads/t1/attachments"))
     val file = Files.createDirectories(folder.resolve("copied-1-1")).resolve("shot.png").also { Files.write(it, ByteArray(3)) }
@@ -132,22 +132,6 @@ class AttachmentsTest {
     assertEquals(false, plainBelow(folder.resolve("linked/../copied-1-1/shot.png").toString(), home))
     assertEquals(false, plainBelow(out.resolve("x.png").toString(), home))
     assertEquals(false, plainBelow(folder.resolve("gone.png").toString(), home))
-  }
-
-  @Test
-  fun `the chip of a file outside j3's folder says that it is not read, and after Read once what was found`() {
-    val chip = ChipText("shot.png", "PNG")
-    assertEquals("Outside j3 · not read", outsideDetail(chip, read = false, facts = null))
-    assertEquals("Cannot be read", outsideDetail(chip, read = true, facts = null))
-    assertEquals("PNG", outsideDetail(chip, read = true, facts = AttachmentFacts(3, null, null, null, null)))
-  }
-
-  @Test
-  fun `the tip of a picture outside j3 names its folder, the home as a tilde`() {
-    assertEquals("In ~/Desktop, outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("/Users/me/Desktop/shot.png", "/Users/me"))
-    assertEquals("In /Volumes/Work/shots, outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("/Volumes/Work/shots/a.png", "/Users/me"))
-    assertEquals("In /Users/meg, outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("/Users/meg/a.png", "/Users/me"))
-    assertEquals("Outside j3. j3 reads it only when you press, and keeps no copy.", outsideTip("\u0000", "/Users/me"))
   }
 
   private val folder = java.nio.file.Path.of("/h/drafts/t1/attachments")

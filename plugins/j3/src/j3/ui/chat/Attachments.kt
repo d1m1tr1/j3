@@ -114,11 +114,11 @@ fun copyAttached(source: Path, folder: Path, cap: Long): Path? {
 fun j3Home(): Path? = try { j3.J3Paths.home().toAbsolutePath().normalize() } catch (_: Exception) { null }
 
 /**
- * Whether j3 reads the file at [path] by itself, to show it: only when the path, made normal, lies below j3's own
- * folder [home]. A file of an old thread that lies anywhere else, on the Desktop say, is read only when the user
- * presses Read once: else macOS can ask the user to let j3 in with nothing done. Asks nothing of the disk.
+ * Whether [path], made normal, lies below j3's own folder [home]: a copy or a paste of a thread. Such a file is read
+ * only when no link stands on the way down to it ([plainBelow]). A file anywhere else is an attachment of an old
+ * thread: the user picked it, so it is read where it lies, as the picture tab reads it. Asks nothing of the disk.
  */
-fun readsByItself(path: String, home: Path? = j3Home()): Boolean {
+fun inJ3Folder(path: String, home: Path? = j3Home()): Boolean {
   if (home == null || path.isEmpty()) return false
   val file = try { Path.of(path) } catch (_: Exception) { return false }
   if (!file.isAbsolute) return false
@@ -128,12 +128,12 @@ fun readsByItself(path: String, home: Path? = j3Home()): Boolean {
 }
 
 /**
- * [readsByItself], and the disk agrees: each part of the path below [home] is looked at itself, from the top down,
+ * [inJ3Folder], and the disk agrees: each part of the path below [home] is looked at itself, from the top down,
  * and none is a link. Each look stays inside j3's folder: a link is found before anything behind it is asked. A
  * path with two dots in it, a file that is gone and a look that fails are no. Not for the UI thread.
  */
 fun plainBelow(path: String, home: Path? = j3Home()): Boolean {
-  if (home == null || !readsByItself(path, home)) return false
+  if (home == null || !inJ3Folder(path, home)) return false
   val file = try { Path.of(path) } catch (_: Exception) { return false }
   // Two dots after a link lead where the link leads: only a path that is normal as written is taken.
   if (file != file.normalize()) return false
@@ -152,24 +152,11 @@ fun plainBelow(path: String, home: Path? = j3Home()): Boolean {
   return true
 }
 
-/** The second line of a chip whose file lies outside j3's folder: what was found, once it was [read]; else that it is not read. */
-fun outsideDetail(chip: ChipText, read: Boolean, facts: AttachmentFacts?): String = when {
-  facts != null -> chip.detail
-  read -> "Cannot be read"
-  else -> "Outside j3 · not read"
-}
-
-/** The tooltip of a picture outside j3's folder: the folder it lies in, the home of the user [userHome] as `~`. */
-fun outsideTip(path: String, userHome: String): String {
-  val tail = "outside j3. j3 reads it only when you press, and keeps no copy."
-  val folder = try { Path.of(path).parent?.toString() } catch (_: Exception) { null } ?: return tail.replaceFirstChar { it.uppercase() }
-  val shown = when {
-    userHome.isNotEmpty() && folder == userHome -> "~"
-    userHome.isNotEmpty() && folder.startsWith("$userHome/") -> "~" + folder.removePrefix(userHome)
-    else -> folder
-  }
-  return "In $shown, $tail"
-}
+/**
+ * Whether the file of an attachment at [path] may be read to be shown: one in j3's folder only through no link
+ * ([plainBelow]); one anywhere else, as before, since the user picked it. Not for the UI thread.
+ */
+fun readableAttachment(path: String, home: Path? = j3Home()): Boolean = !inJ3Folder(path, home) || plainBelow(path, home)
 
 private val PASTED_NAME = Regex("pasted-\\d+-\\d+\\.(png|txt)")
 

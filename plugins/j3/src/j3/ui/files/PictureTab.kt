@@ -85,6 +85,22 @@ internal fun trustedRoots(): List<java.nio.file.Path> =
   (listOfNotNull(runCatching { j3.J3Paths.home().toString() }.getOrNull()) + runCatching { j3.projects.J3Projects().list() }.getOrDefault(emptyList()))
     .mapNotNull { runCatching { java.nio.file.Path.of(it).toAbsolutePath().normalize() }.getOrNull() }
 
+/** The pictures that the user attached to a message and opened from it in this run, by their path made normal. */
+private val attached = java.util.concurrent.ConcurrentHashMap.newKeySet<java.nio.file.Path>()
+
+/** Notes that [path] is a file the user attached to a message: the file tabs trust it where it lies ([attachedRoots]). */
+fun trustAttachment(path: String) {
+  runCatching { java.nio.file.Path.of(path).toAbsolutePath().normalize() }.getOrNull()?.let { attached.add(it) }
+}
+
+/** The folder of an attachment at [path], as a root that a file tab trusts with links on the way to it; none for any other file. */
+fun attachedRoots(path: java.nio.file.Path): List<java.nio.file.Path> =
+  runCatching { path.toAbsolutePath().normalize() }.getOrNull()?.takeIf { it in attached }?.parent?.let { listOf(it) } ?: emptyList()
+
+/** The folder of the attachment [path] of a sent message: the user picked the file, so it is trusted where it lies. */
+fun attachedFolder(path: String): List<java.nio.file.Path> =
+  runCatching { java.nio.file.Path.of(path).toAbsolutePath().normalize().parent }.getOrNull()?.let { listOf(it) } ?: emptyList()
+
 /**
  * Up to [limit] bytes of the file [path], read strictly below a trusted root: the deepest of [roots] it lies in is
  * resolved once, and below it each folder is opened from the one above, no link followed — a folder swapped for a
@@ -274,7 +290,7 @@ internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolder
 
   init {
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-      val bytes = try { readPictureFile(file.toNioPath(), j3.ui.chat.PICTURE_MAX_BYTES) } catch (_: Exception) { null }
+      val bytes = try { file.toNioPath().let { readPictureFile(it, j3.ui.chat.PICTURE_MAX_BYTES, trustedRoots() + attachedRoots(it)) } } catch (_: Exception) { null }
       val drawn = bytes?.let { pictureImage(it) }
       val missing = pictureMissing(file.name, bytes != null)
       com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {

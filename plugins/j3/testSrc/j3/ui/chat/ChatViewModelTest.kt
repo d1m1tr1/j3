@@ -950,17 +950,15 @@ class ChatViewModelTest {
   }
 
   @Test
-  fun `the chips of a draft from outside j3's folder are not read by themselves, and Read once reads them`() = withTempHome { home ->
+  fun `the chips of a draft from outside j3's folder are read as before, and one behind a link in j3's folder is not`() = withTempHome { home ->
     val outside = java.nio.file.Files.createTempDirectory("j3-outside")
     try {
       agentTest { background ->
         val f = fixture(background)
         val shot = outside.resolve("shot.png").also { javax.imageio.ImageIO.write(java.awt.image.BufferedImage(40, 30, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", it.toFile()) }
         val old = j3.agents.Attachment(shot.toString(), "shot.png", j3.agents.AttachmentKind.IMAGE, "image/png")
-        assertEquals(emptyMap<String, AttachmentFacts>(), f.model.facts(listOf(old)))
-        assertNull(f.model.thumbnail(old, 48, 34))
-        assertEquals(AttachmentFacts(java.nio.file.Files.size(shot), 40, 30, null, null), f.model.readOnce(old))
-        assertTrue(f.model.thumbnail(old, 48, 34, once = true) != null)
+        assertEquals(mapOf(shot.toString() to AttachmentFacts(java.nio.file.Files.size(shot), 40, 30, null, null)), f.model.facts(listOf(old)))
+        assertTrue(f.model.thumbnail(old, 48, 34) != null)
         // A file in j3's folder behind a link that leads out is not read by itself either.
         val attachments = java.nio.file.Files.createDirectories(home.resolve("threads").resolve(f.id).resolve("attachments"))
         java.nio.file.Files.createSymbolicLink(attachments.resolve("linked"), outside)
@@ -968,7 +966,7 @@ class ChatViewModelTest {
         assertEquals(emptyMap<String, AttachmentFacts>(), f.model.facts(listOf(behind)))
         assertNull(f.model.thumbnail(behind, 48, 34))
         java.nio.file.Files.delete(shot)
-        assertNull(f.model.readOnce(old))
+        assertEquals(emptyMap<String, AttachmentFacts>(), f.model.facts(listOf(old)))
       }
     }
     finally {

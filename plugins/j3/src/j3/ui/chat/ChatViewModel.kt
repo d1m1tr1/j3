@@ -1239,14 +1239,11 @@ class ChatViewModel(
     false
   }
 
-  /** What the chips of [attachments] say about their files, by path. A file that is gone, or outside j3's folder, has no entry. */
+  /** What the chips of [attachments] say about their files, by path. A file that is gone, or behind a link in j3's folder, has no entry. */
   suspend fun facts(attachments: List<Attachment>): Map<String, AttachmentFacts> = withContext(Dispatchers.IO) {
-    // A file outside j3's folder is not read by itself: its chip offers Read once.
-    attachments.filter { plainBelow(it.path) }.mapNotNull { a -> runCatching { readFacts(a) }.getOrNull()?.let { a.path to it } }.toMap()
+    // A file in j3's folder is read through no link; an attachment elsewhere is read where it lies.
+    attachments.filter { readableAttachment(it.path) }.mapNotNull { a -> runCatching { readFacts(a) }.getOrNull()?.let { a.path to it } }.toMap()
   }
-
-  /** What the chip of [attachment] says, read once because the user pressed Read once; null when it cannot be read. */
-  suspend fun readOnce(attachment: Attachment): AttachmentFacts? = withContext(Dispatchers.IO) { runCatching { readFacts(attachment) }.getOrNull() }
 
   /** The folder j3 writes this thread's pasted files into: see [isPasted]. Asks nothing of the disk. */
   val attachmentsFolder: Path get() = drafts.attachmentsFolder(threadId)
@@ -1267,13 +1264,12 @@ class ChatViewModel(
   }
 
   /**
-   * A small picture of an attached picture for its chip; null when it cannot be read, or lies outside j3's folder and
-   * is not read [once]. Decoded and made small off the UI thread.
+   * A small picture of an attached picture for its chip; null when it cannot be read, or lies in j3's folder behind a
+   * link. Decoded and made small off the UI thread.
    */
-  suspend fun thumbnail(attachment: Attachment, width: Int, height: Int, once: Boolean = false): java.awt.image.BufferedImage? = withContext(Dispatchers.IO) {
+  suspend fun thumbnail(attachment: Attachment, width: Int, height: Int): java.awt.image.BufferedImage? = withContext(Dispatchers.IO) {
     runCatching {
-      // A file outside j3's folder is read only [once], for Read once.
-      if (!once && !plainBelow(attachment.path)) return@runCatching null
+      if (!readableAttachment(attachment.path)) return@runCatching null
       val file = Path.of(attachment.path)
       if (!Files.isRegularFile(file) || Files.size(file) > j3.agents.MAX_IMAGE_BYTES) return@runCatching null
       // Read at a part of its points: a small file can hold a picture that does not fit in memory when it is read whole.

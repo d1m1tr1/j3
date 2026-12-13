@@ -20,6 +20,25 @@ class PictureTabTest {
   }
 
   @Test
+  fun `a picture that was attached to a message opens in the tab wherever it lies, also through a linked folder`() {
+    val dir = java.nio.file.Files.createTempDirectory("j3-attached")
+    try {
+      val real = java.nio.file.Files.createDirectories(dir.resolve("real"))
+      java.nio.file.Files.write(real.resolve("shot.png"), byteArrayOf(1, 2, 3))
+      val linked = java.nio.file.Files.createSymbolicLink(dir.resolve("linked"), real).resolve("shot.png")
+      // Not an attachment: below no root, a link on the way is refused.
+      assertEquals(null, readPictureFile(linked, 100, roots = emptyList()))
+      trustAttachment(linked.toString())
+      assertTrue(byteArrayOf(1, 2, 3).contentEquals(readPictureFile(linked, 100, roots = attachedRoots(linked))))
+      assertEquals(listOf(linked.parent.toAbsolutePath().normalize()), attachedRoots(linked))
+      assertEquals(emptyList<java.nio.file.Path>(), attachedRoots(real.resolve("other.png")))
+    }
+    finally {
+      dir.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `the bar says the size, the kind and the bytes`() {
     assertEquals("1440 × 620 · PNG · 84 KB", pictureSizeLine(1440, 620, PictureType.PNG, 84 * 1024))
     assertEquals("16 × 16 · SVG · 900 B", pictureSizeLine(16, 16, PictureType.SVG, 900))
