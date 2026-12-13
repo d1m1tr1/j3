@@ -427,4 +427,27 @@ class RollBackTest {
       rollBackCopies = ROLL_BACK_COPIES
     }
   }
+
+  @Test
+  fun `Codex on #45 - Undo does nothing to an entry that git holds in a special way since the roll back`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    Files.writeString(repo.resolve("src/feed.go"), "two\n")
+    var kept: RollBackCopy? = null
+    assertNull(rollBack(readRollBack(repo.toString(), "src/feed.go")!!) { kept = it })
+    git(repo, "update-index", "--skip-worktree", "src/feed.go")
+    assertEquals("feed.go changed since the roll back: Undo did nothing.", undoRollBack(kept!!))
+    assertEquals("one\n", Files.readString(repo.resolve("src/feed.go")))
+  }
+
+  @Test
+  fun `Codex on #45 - a name that holds the word flags does not stop the roll back`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    val odd = "src/flags: 0ffffffffffffffffffff.go"
+    Files.writeString(repo.resolve(odd), "a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "odd")
+    Files.writeString(repo.resolve(odd), "b\n")
+    assertNull(rollBack(readRollBack(repo.toString(), odd)!!))
+    assertEquals("a\n", Files.readString(repo.resolve(odd)))
+  }
 }

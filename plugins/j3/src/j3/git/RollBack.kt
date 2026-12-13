@@ -191,6 +191,20 @@ data class RollBackCopy(
   val after: String? = null,
 )
 
+/**
+ * Whether the [count] entries of [path] in the index are plain: none is held in a special way ([SPECIAL_ENTRY]).
+ * Null when git did not say. The flags are read from the lines of `ls-files --debug` that git writes for each entry,
+ * not from a name.
+ */
+private fun plainEntries(top: Path, path: String, count: Int): Boolean? {
+  val debug = runGit(top.toString(), "ls-files", "--debug", "--", path, extraEnvironment = environment(top))
+  if (!debug.ok) return null
+  val flags = debug.stdout.decodeToString().lines().mapNotNull { FLAGS_LINE.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull(16) }
+  return flags.size == count && flags.none { it and SPECIAL_ENTRY != 0L }
+}
+
+private val FLAGS_LINE = Regex("""^  size: \d+\tflags: ([0-9a-f]{1,8})$""")
+
 /** A seam for tests: runs in a roll back after the copy was kept and before the last look. */
 @Volatile
 internal var afterCopy: (() -> Unit)? = null
@@ -238,12 +252,7 @@ private fun keepCopy(top: Path, now: RollBackFacts, head: String): RollBackCopy?
   // "<mode> <blob> <stage>\t<path>", each ended by a NUL.
   val entries = listed.split('\u0000').filter { it.isNotEmpty() }.map { it.substringBefore('\t') }
   // An entry that git holds in a special way would come back as an ordinary one: no copy, so no roll back.
-  if (entries.isNotEmpty()) {
-    val debug = runGit(dir, "ls-files", "--debug", "--", now.path, extraEnvironment = environment(top))
-    if (!debug.ok) return null
-    val flags = Regex("""flags: ([0-9a-f]+)""").findAll(debug.output).map { it.groupValues[1].toLong(16) }.toList()
-    if (flags.size != entries.size || flags.any { it and SPECIAL_ENTRY != 0L }) return null
-  }
+  if (entries.isNotEmpty() && plainEntries(top, now.path, entries.size) != true) return null
   if (entries.any { entry -> entry.split(' ').let { it.size != 3 || !OBJECT.matches(it[1]) } }) return null
   val file = placed(top, now.path) ?: return null
   val kept: Pair<String, String>? = when {
@@ -299,6 +308,9 @@ internal fun undoRollBack(copy: RollBackCopy): String? {
   return oneGitAtATime(top.toString()) {
     val changed = "$name changed since the roll back: Undo did nothing."
     if (readIn(top, copy.path)?.seen != after) return@oneGitAtATime changed
+    // A flag that git set on the entry since then would be lost with it.
+    val leftEntries = after.substringAfter('\n').substringBeforeLast('\n', "").split('\u0000').count { it.isNotEmpty() }
+    if (leftEntries > 0 && plainEntries(top, copy.path, leftEntries) != true) return@oneGitAtATime changed
     val file = placed(top, copy.path) ?: return@oneGitAtATime changed
     val dir = top.toString()
     val settings = copySettings(top)
@@ -323,27 +335,33 @@ internal fun undoRollBack(copy: RollBackCopy): String? {
       }
       temp
     }
-    fun drop() { temp?.let { Files.deleteIfExists(it) } }
-    // Looked at once more: a change while the copy was written is not written over.
-    if (readIn(top, copy.path)?.seen != after) return@oneGitAtATime changed.also { drop() }
-    // In one step: the entries of the path go, and those of the copy come. A path of no entries: a line of mode 0.
-    val none = "0 " + "0".repeat(copy.head.length) + "\t" + copy.path + "\u0000"
-    fun index(entries: List<String>) = runGit(
-      dir, "update-index", "-z", "--index-info", extraEnvironment = settings,
-      stdin = (none + entries.joinToString("") { "$it\t${copy.path}\u0000" }).toByteArray(),
-    ).ok
-    if (!index(copy.entries)) return@oneGitAtATime "j3 could not put back the index of $name: Undo did nothing.".also { drop() }
+    fun drop() { temp?.let { runCatching { Files.deleteIfExists(it) } } }
     try {
-      if (temp == null) Files.deleteIfExists(file)
-      else Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-      null
+      // Looked at once more: a change while the copy was written is not written over.
+      if (readIn(top, copy.path)?.seen != after) return@oneGitAtATime changed.also { drop() }
+      // In one step: the entries of the path go, and those of the copy come. A path of no entries: a line of mode 0.
+      val none = "0 " + "0".repeat(copy.head.length) + "\t" + copy.path + "\u0000"
+      fun index(entries: List<String>) = runGit(
+        dir, "update-index", "-z", "--index-info", extraEnvironment = settings,
+        stdin = (none + entries.joinToString("") { "$it\t${copy.path}\u0000" }).toByteArray(),
+      ).ok
+      if (!index(copy.entries)) return@oneGitAtATime "j3 could not put back the index of $name: Undo did nothing.".also { drop() }
+      try {
+        if (temp == null) Files.deleteIfExists(file)
+        else Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        null
+      }
+      catch (_: IOException) {
+        drop()
+        // The entries that the roll back left: "<mode> <blob> <stage>\t<path>", each ended by a NUL.
+        val left = after.substringAfter('\n').substringBeforeLast('\n', "").split('\u0000').filter { it.isNotEmpty() }.map { it.substringBefore('\t') }
+        if (index(left)) "j3 could not write $name back: Undo did nothing."
+        else "j3 could not write $name back, and its entry in the index is as it was before the roll back."
+      }
     }
-    catch (_: IOException) {
+    finally {
+      // Whatever ended the Undo: no copy is left beside the file.
       drop()
-      // The entries that the roll back left: "<mode> <blob> <stage>\t<path>", each ended by a NUL.
-      val left = after.substringAfter('\n').substringBeforeLast('\n', "").split('\u0000').filter { it.isNotEmpty() }.map { it.substringBefore('\t') }
-      if (index(left)) "j3 could not write $name back: Undo did nothing."
-      else "j3 could not write $name back, and its entry in the index is as it was before the roll back."
     }
   }
 }
