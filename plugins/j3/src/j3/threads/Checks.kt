@@ -146,8 +146,10 @@ fun findingsCount(result: String): Int? {
       fence = mark to run
       continue
     }
-    // Four spaces in, or a tab, is code: it says nothing.
-    val code = lead >= 4 || line.startsWith('\t')
+    // Four columns in is code, a tab reaching the next stop of four: it says nothing.
+    var column = 0
+    for (c in line) { if (c == ' ') column++ else if (c == '\t') column += 4 - column % 4 else break }
+    val code = column >= 4
     val words = plainWords(trimmed)
     // A none that is bold as a whole is said, not a heading.
     if (!code && (words in SAYS_NO_FINDINGS || (level > 0 && words in SAYS_NONE))) {

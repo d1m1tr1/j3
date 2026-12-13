@@ -119,6 +119,8 @@ class ChecksTest {
     // Indented code is code.
     assertNull(findingsCount("Example output:\n\n    No findings."))
     assertNull(findingsCount("## Findings\n\n\tNone."))
+    // Spaces and then a tab reach the place of code too.
+    assertNull(findingsCount("## Findings\n\n  \tNone."))
   }
 
   @Test
