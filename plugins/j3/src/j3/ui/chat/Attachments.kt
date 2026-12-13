@@ -84,10 +84,12 @@ const val MAX_COPY_BYTES = 50L * 1024 * 1024
 fun copyAttached(source: Path, folder: Path, cap: Long): Path? {
   val copy = folder.resolve(source.fileName.toString())
   var whole = false
+  // Only a file this call made is removed: a file that was there before is left as it was.
+  var made = false
   try {
     Files.newInputStream(source).use { input ->
       // A copy is never written over: the folder is new for each copy.
-      Files.newOutputStream(copy, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE).use { output ->
+      Files.newOutputStream(copy, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE).also { made = true }.use { output ->
         val buffer = ByteArray(64 * 1024)
         var total = 0L
         while (true) {
@@ -104,7 +106,7 @@ fun copyAttached(source: Path, folder: Path, cap: Long): Path? {
     return copy
   }
   finally {
-    if (!whole) try { Files.deleteIfExists(copy) } catch (_: java.io.IOException) {}
+    if (!whole && made) try { Files.deleteIfExists(copy) } catch (_: java.io.IOException) {}
   }
 }
 

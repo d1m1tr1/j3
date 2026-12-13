@@ -88,6 +88,15 @@ class AttachmentsTest {
   }
 
   @Test
+  fun `a copy never takes the place of a file that is there, and leaves it as it was`() {
+    val shot = file("shot.png", 10)
+    val folder = Files.createDirectories(dir.resolve("t1/attachments/copied-1-1"))
+    val there = folder.resolve("shot.png").also { Files.writeString(it, "the first copy") }
+    org.junit.jupiter.api.assertThrows<java.nio.file.FileAlreadyExistsException> { copyAttached(shot, folder, cap = 100) }
+    assertEquals("the first copy", Files.readString(there))
+  }
+
+  @Test
   fun `the chip of a file that is not copied says so`() {
     assertEquals(ChipText("trace.log", "120.0 MB · not copied"), attachmentChip(plain("/x/trace.log"), AttachmentFacts(120L * 1024 * 1024, null, null, null, null), pasted = false, copied = false))
     assertEquals(ChipText("trace.log", "not copied"), attachmentChip(plain("/x/trace.log"), null, pasted = false, copied = false))

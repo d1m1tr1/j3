@@ -971,6 +971,37 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a thread deleted in the middle of a batch keeps none of it, and a folder of attachments that is a link gets no copy`() = withTempHome { home ->
+    val outside = java.nio.file.Files.createTempDirectory("j3-outside")
+    try {
+      agentTest { background ->
+        val f = fixture(background)
+        val image = outside.resolve("shot.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3)) }
+        val log = outside.resolve("error.log").also { java.nio.file.Files.writeString(it, "boom") }
+        // The folder of attachments leads out of the thread: nothing is copied there.
+        val elsewhere = java.nio.file.Files.createDirectories(outside.resolve("elsewhere"))
+        val folder = home.resolve("threads").resolve(f.id).resolve("attachments")
+        java.nio.file.Files.createSymbolicLink(folder, elsewhere)
+        val linked = f.model.attach(listOf(image), emptyList())
+        assertEquals(emptyList<j3.agents.Attachment>(), linked.attachments)
+        assertEquals("shot.png could not be copied into the thread, so it was not attached.", linked.refusal)
+        assertEquals(0L, java.nio.file.Files.list(elsewhere).use { it.count() })
+        java.nio.file.Files.delete(folder)
+        // The thread goes after the first of two files was copied: the first is not kept either.
+        var copies = 0
+        f.model.afterCopy = { if (++copies == 2) f.store.delete(f.id) }
+        val gone = f.model.attach(listOf(image, log), emptyList())
+        assertEquals(emptyList<j3.agents.Attachment>(), gone.attachments)
+        assertEquals(emptyMap<String, AttachmentFacts>(), gone.facts)
+        assertEquals("error.log was not attached: the thread was deleted.", gone.refusal)
+      }
+    }
+    finally {
+      outside.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `a pasted image and a long pasted text are kept as files in the thread's own folder`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background)

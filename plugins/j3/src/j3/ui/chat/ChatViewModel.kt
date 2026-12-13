@@ -1165,7 +1165,11 @@ class ChatViewModel(
         is AttachCheck.Refused -> if (refusal == null) refusal = check.reason
       }
     }
-    Attached(added, facts, refusal)
+    // A thread deleted while the files were copied took the copies with its folder: none of them is kept.
+    var still = false
+    store.ifExists(threadId) { still = true }
+    if (!still && added.isNotEmpty()) Attached(emptyList(), emptyMap(), refusal ?: "The thread was deleted, so nothing was attached.")
+    else Attached(added, facts, refusal)
   }
 
   /**
@@ -1189,7 +1193,7 @@ class ChatViewModel(
     // The folder is made while the store holds the thread; the bytes are copied after, outside its lock.
     store.ifExists(threadId) {
       known = true
-      folder = try { Files.createDirectories(own.resolve("copied-${System.currentTimeMillis()}-${pasteNumber.incrementAndGet()}")) } catch (_: java.io.IOException) { null }
+      folder = try { copyFolder(own) } catch (_: java.io.IOException) { null }
     }
     if (!known) return AttachCheck.Refused("${a.name} was not attached: the thread was deleted.")
     val into = folder ?: return notCopied
@@ -1204,6 +1208,25 @@ class ChatViewModel(
     store.ifExists(threadId) { still = Files.isRegularFile(copy, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
     if (!still) return AttachCheck.Refused("${a.name} was not attached: the thread was deleted.")
     return AttachCheck.Ok(a.copy(path = copy.toString(), source = a.path))
+  }
+
+  /**
+   * A new folder for one copy in the thread's own folder of attachments [own]. A folder of the thread or of its
+   * attachments that is a link leads out of the thread: no copy goes there. A name that another box took in the same
+   * millisecond is not shared: the next number is tried.
+   */
+  private fun copyFolder(own: Path): Path {
+    val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    if (Files.isSymbolicLink(own.parent) || Files.isSymbolicLink(own)) throw java.io.IOException("The folder of attachments is a link.")
+    if (!Files.isDirectory(own, none)) Files.createDirectory(own)
+    repeat(8) {
+      try {
+        return Files.createDirectory(own.resolve("copied-${System.currentTimeMillis()}-${pasteNumber.incrementAndGet()}"))
+      }
+      catch (_: java.nio.file.FileAlreadyExistsException) {
+      }
+    }
+    throw java.io.IOException("No new folder for the copy.")
   }
 
   /** Whether [file] below the thread's own folder [own] is a plain file there, with no link on the way down to it from [own]. */
