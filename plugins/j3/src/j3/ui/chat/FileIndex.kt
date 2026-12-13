@@ -9,6 +9,9 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 
+/** How many folders a walk of a folder without git looks into at most. A walk that stops there is cut. */
+const val WALK_FOLDER_LIMIT = 5_000
+
 /** What was found of the names in a folder: the paths, and whether there are more than were asked for; or git failed. */
 sealed interface Names {
   data class Found(val paths: List<String>, val cut: Boolean) : Names
@@ -20,12 +23,15 @@ sealed interface Names {
 /**
  * Relative paths of the files in [folder], at most [limit] of them, in the order of the paths: git's view when the
  * folder is the top of a checkout (tracked and untracked files, ignored ones left out). A folder that is no checkout
- * is walked, and so is each folder on a computer without git. Links are never followed and `.git` is skipped. Git
- * lists a tracked file also when it is gone from the disk. Reads the disk and may start git: not for the UI thread.
+ * is walked, and so is each folder on a computer without git; a walk stops after [maxFolders] folders, as cut. Links
+ * are never followed and `.git` is skipped. Git lists a tracked file also when it is gone from the disk. A
+ * [j3.projects.broadFolder] of [home] has no names at all. Reads the disk and may start git: not for the UI thread.
  */
-fun folderNames(folder: Path, limit: Int): Names {
+fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = System.getProperty("user.home")): Names {
   // A folder that the disk does not speak of is not an empty one.
   if (!Files.isDirectory(folder)) return if (Files.exists(folder) || Files.notExists(folder)) Names.Found(emptyList(), cut = false) else Names.Failed
+  // A folder at or above the home folder, or a whole disk, has no index: git and a walk would go through all of it.
+  if (j3.projects.broadFolder(folder.toString(), home) != null) return Names.Found(emptyList(), cut = false)
   // Only the top of a checkout is asked: git would answer for whatever repository surrounds any other folder.
   if (Files.exists(folder.resolve(".git"))) {
     try {
@@ -37,18 +43,26 @@ fun folderNames(folder: Path, limit: Int): Names {
     catch (_: GitUnavailable) {
     }
   }
-  return walkedNames(folder, limit)
+  return walkedNames(folder, limit, maxFolders)
 }
 
 /** The files that a walk finds. A folder on the way that cannot be read is passed over, as git does it; when [folder] itself cannot, nothing is known. */
-private fun walkedNames(folder: Path, limit: Int): Names {
+private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT): Names {
   val found = ArrayList<String>()
   var failed = false
+  var folders = 0
+  var stopped = false
   try {
     // Without the option to follow links, a link is visited as a file and never entered.
     Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
-      override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult =
-        if (dir.fileName?.toString() == ".git") FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
+      override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+        if (dir.fileName?.toString() == ".git") return FileVisitResult.SKIP_SUBTREE
+        if (++folders > maxFolders) {
+          stopped = true
+          return FileVisitResult.TERMINATE
+        }
+        return FileVisitResult.CONTINUE
+      }
 
       override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
         // A submodule has a file where a repository has its folder: it is git's, like the folder.
@@ -65,16 +79,16 @@ private fun walkedNames(folder: Path, limit: Int): Names {
   catch (_: IOException) {
     failed = true
   }
-  return if (failed) Names.Failed else Names.Found(found.take(limit).sorted(), cut = found.size > limit)
+  return if (failed) Names.Failed else Names.Found(found.take(limit).sorted(), cut = stopped || found.size > limit)
 }
 
 /**
  * The paths of [folderNames] for a menu or a search, [limit] at most. A checkout whose git fails is walked here: what
  * git ignores is then among the files, which is better than nothing to choose from. Not for the UI thread.
  */
-fun listFiles(folder: Path, limit: Int = 20_000): List<String> = when (val names = folderNames(folder, limit)) {
+fun listFiles(folder: Path, limit: Int = 20_000, home: String = System.getProperty("user.home")): List<String> = when (val names = folderNames(folder, limit, home = home)) {
   is Names.Found -> names.paths
-  Names.Failed -> (walkedNames(folder, limit) as? Names.Found)?.paths.orEmpty()
+  Names.Failed -> if (j3.projects.broadFolder(folder.toString(), home) != null) emptyList() else (walkedNames(folder, limit) as? Names.Found)?.paths.orEmpty()
 }
 
 /**
@@ -82,8 +96,8 @@ fun listFiles(folder: Path, limit: Int = 20_000): List<String> = when (val names
  * once, ending in `/`, whatever it holds. Nothing when the folder is not the top of a checkout, or there is no git.
  * Starts git: not for the UI thread.
  */
-fun ignoredNames(folder: Path, limit: Int): Names {
-  if (!Files.isDirectory(folder) || !Files.exists(folder.resolve(".git"))) return Names.Found(emptyList(), cut = false)
+fun ignoredNames(folder: Path, limit: Int, home: String = System.getProperty("user.home")): Names {
+  if (!Files.isDirectory(folder) || !Files.exists(folder.resolve(".git")) || j3.projects.broadFolder(folder.toString(), home) != null) return Names.Found(emptyList(), cut = false)
   val listed = try {
     gitFields(folder.toString(), limit, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z") ?: return Names.Failed
   }

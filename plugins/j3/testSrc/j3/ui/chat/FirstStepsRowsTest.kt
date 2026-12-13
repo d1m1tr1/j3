@@ -139,4 +139,13 @@ class FirstStepsRowsTest {
   fun `the box of a started thread has the corners and the padding of the box of a new thread`() {
     assertEquals(BoxLook(radius = 18, start = 18, end = 14, top = 14, bottom = 10, gap = 8), composerBox(newThread = false))
   }
+
+  @Test
+  fun `the files step of a broad folder says that the count was not made`() {
+    val look = j3.projects.FirstLook(
+      repos = Found.Value(emptyList()), notReady = Found.Value(emptyList()), changed = Found.Value(j3.projects.Changed(0, emptyList())), setup = Found.Value(emptyMap()),
+      commands = Found.Value(j3.projects.Commands(false, emptyList(), emptyList())), worktrees = Found.Value(false), files = Found.Value(FileCount(0, false, null, broad = true)),
+    )
+    assertEquals(listOf(StepSpan("Not counted: the folder is too large")), firstStepRows(look).single { it.step == Step.FILES }.line)
+  }
 }

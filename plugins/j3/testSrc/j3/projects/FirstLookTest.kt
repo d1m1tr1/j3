@@ -175,4 +175,34 @@ class FirstLookTest {
       repo.resolve("Makefile").toFile().setReadable(true)
     }
   }
+
+  @Test
+  fun `the file count stops after its limit of folders`() = withTempHome { home ->
+    val deep = home.toRealPath().resolve("deep")
+    repeat(5) { Files.createDirectories(deep.resolve("d$it")); Files.writeString(deep.resolve("d$it/f.kt"), "x") }
+    val count = countFiles(deep, maxFolders = 3, home = home.resolve("other").toString())
+    assertTrue(count.capped)
+    assertTrue(count.count < 5, count.toString())
+  }
+
+  @Test
+  fun `the file count passes over Library and the guarded folders of a home folder`() = withTempHome { j3Home ->
+    // A temporary folder stands in for the home folder.
+    val home = j3Home.toRealPath().resolve("me")
+    for (folder in listOf("Library/Caches", "Documents", "Desktop", "Music", "work")) {
+      Files.createDirectories(home.resolve(folder))
+      Files.writeString(home.resolve(folder).resolve("f.md"), "x")
+    }
+    assertEquals(FileCount(1, capped = false, mostly = "Markdown"), countFiles(home, home = home.toString()))
+  }
+
+  @Test
+  fun `a home folder gets no file count, and is not walked`() = withTempHome { j3Home ->
+    val home = j3Home.toRealPath().resolve("me")
+    Files.createDirectories(home)
+    Files.writeString(home.resolve("notes.md"), "x")
+    val sources = FirstLookSources(files = { _, _ -> throw AssertionError("walked") }, scan = { ScanResult(emptyList(), 1, false) })
+    val look = runBlocking { firstLook(home, "claude", sources, home = home.toString()).last() }
+    assertEquals(Found.Value(FileCount(0, capped = false, mostly = null, broad = true)), look.files)
+  }
 }

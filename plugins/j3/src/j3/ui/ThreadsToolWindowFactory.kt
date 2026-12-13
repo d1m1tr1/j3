@@ -126,6 +126,9 @@ internal fun projectFilterGroup(controller: ThreadsController): DefaultActionGro
 /** Keeps the thread list in step with the store and carries out what the list asks for. */
 @OptIn(FlowPreview::class)
 @Service(Service.Level.PROJECT)
+/** Whether the projects too large to be good ones were told about in this run of j3: in one window only. */
+private val BROAD_TOLD = java.util.concurrent.atomic.AtomicBoolean()
+
 internal class ThreadsController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
   /** The chooser of the top bar: picks and moves that follow the front go through it, one at a time. */
@@ -676,7 +679,7 @@ internal class ThreadsController(private val project: Project, private val scope
   /** The three ways to a project: a folder that is there, a repository to clone, or none. Shown at the pointer. */
   fun addProject() {
     val group = DefaultActionGroup()
-    val ways = listOf<() -> Unit>(::chooseFolder, ::askForClone, { actions.startWithoutProject() })
+    val ways = listOf<() -> Unit>({ chooseFolder() }, ::askForClone, { actions.startWithoutProject() })
     for ((name, way) in ADD_PROJECT_WAYS.zip(ways)) group.add(object : DumbAwareAction(name) {
       override fun actionPerformed(e: AnActionEvent) = way()
     })
@@ -760,10 +763,50 @@ internal class ThreadsController(private val project: Project, private val scope
   /** Stops the clone that is running, or takes away the line about one that failed. */
   fun cancelClone() = cloner.cancel()
 
-  /** A folder picked here becomes the project in front; its first thread is one click on New away. */
-  private fun chooseFolder() {
-    val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Add Project"), project, null) ?: return
+  /**
+   * A folder picked here becomes the project in front; its first thread is one click on New away. The chooser opens
+   * in [start] when it is given. A folder too large to be a good project ([j3.projects.broadFolder]) is asked about
+   * first (board `HomeProject`): Choose a Folder Inside opens the chooser in it, Add Anyway adds it, Cancel adds nothing.
+   */
+  private fun chooseFolder(start: com.intellij.openapi.vfs.VirtualFile? = null) {
+    val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Add Project"), project, start) ?: return
+    // By the path alone: nothing is read here.
+    val broad = j3.projects.broadFolder(folder.path)
+    if (broad != null) {
+      val dialog = j3.projects.BroadFolderDialog(project, folder.path, broad, existing = false)
+      dialog.show()
+      when (dialog.answer) {
+        j3.projects.BroadAnswer.CHOOSE_INSIDE -> return chooseFolder(folder)
+        j3.projects.BroadAnswer.KEEP -> return
+        // The user insisted: the project is not asked about again at the next start. A small file: off the UI thread.
+        j3.projects.BroadAnswer.ADD_ANYWAY -> scope.launch(Dispatchers.IO) { j3.projects.BroadToldStore().markTold(folder.path) }
+      }
+    }
     addFolder(folder.path)
+  }
+
+  /**
+   * Once per run of j3: each project too large to be a good project ([j3.projects.broadFolder]) that was not told yet
+   * is told once (board `HomeProject`, 3). Choose a Folder Inside opens the chooser in it. The list and the file of
+   * what was told are read off the UI thread; a file that cannot be read tells nothing.
+   */
+  private suspend fun tellBroadProjectsOnce() {
+    if (!BROAD_TOLD.compareAndSet(false, true)) return
+    val store = j3.projects.BroadToldStore()
+    val untold = try { store.untold(J3Projects().list()) } catch (_: Exception) { null } ?: return
+    for (path in untold) {
+      val broad = j3.projects.broadFolder(path) ?: continue
+      try { store.markTold(path) } catch (_: Exception) { return }
+      val inside = withContext(Dispatchers.EDT) {
+        val dialog = j3.projects.BroadFolderDialog(project, path, broad, existing = true)
+        dialog.show()
+        dialog.answer == j3.projects.BroadAnswer.CHOOSE_INSIDE
+      }
+      if (!inside) continue
+      // The folder is found off the UI thread; the chooser opens in it.
+      val start = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(path)
+      withContext(Dispatchers.EDT) { chooseFolder(start) }
+    }
   }
 
   /**
@@ -877,6 +920,11 @@ internal class ThreadsController(private val project: Project, private val scope
   val state: StateFlow<ThreadsPanelState> = _state
 
   init {
+    // Once after the start, in one window: a project too large to be a good one is told so, once.
+    if (!com.intellij.openapi.application.ApplicationManager.getApplication().isUnitTestMode) scope.launch(Dispatchers.IO) {
+      delay(KEPT_READ_AFTER_MS)
+      tellBroadProjectsOnce()
+    }
     // Once after the start: the settled threads of earlier runs say why their worktrees are still there. It runs git.
     scope.launch(Dispatchers.IO) {
       delay(KEPT_READ_AFTER_MS)

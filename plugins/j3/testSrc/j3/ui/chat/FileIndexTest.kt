@@ -188,4 +188,24 @@ class FileIndexTest {
     write(above, "in/c.txt")
     assertEquals(Names.Failed, shut(above) { folderNames(above.resolve("in"), 10) })
   }
+
+  @Test
+  fun `a home folder has no file index, and nothing in it is walked or asked of git`(@TempDir dir: Path) {
+    // A temporary folder stands in for the home folder.
+    val home = gitRepo(dir.toRealPath().resolve("me"))
+    write(home, "notes.txt")
+    assertEquals(emptyList<String>(), listFiles(home, home = home.toString()))
+    assertEquals(Names.Found(emptyList(), cut = false), folderNames(home, 100, home = home.toString()))
+    assertEquals(Names.Found(emptyList(), cut = false), ignoredNames(home, 100, home = home.toString()))
+    assertTrue("notes.txt" in listFiles(home, home = dir.resolve("other").toString()))
+  }
+
+  @Test
+  fun `the walk of a folder without git stops after its limit of folders`(@TempDir dir: Path) {
+    // The stand-in home lies beside the folder: a folder that holds it would be a broad one.
+    val folder = dir.resolve("walked")
+    repeat(6) { write(folder, "d$it/f.txt") }
+    val names = folderNames(folder, 100, maxFolders = 3, home = dir.resolve("other").toString())
+    assertTrue(names is Names.Found && names.cut && names.paths.size < 6, names.toString())
+  }
 }

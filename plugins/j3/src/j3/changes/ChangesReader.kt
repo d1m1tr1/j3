@@ -133,6 +133,8 @@ class ChangesReader(
   private val worktrees: WorktreeManager = WorktreeManager(),
   /** The most git may print for one list. A list that is longer is a problem, not a part of a list. */
   private val maxOutputBytes: Int = j3.git.GIT_MAX_OUTPUT_BYTES,
+  /** The home folder: a repository at it, or above it, has its untracked files left out ([j3.projects.untrackedFlag]). */
+  private val userHome: String = System.getProperty("user.home"),
 ) {
   /** A seam for tests: runs after the files were looked at and before they are read to be compared with a snapshot. */
   internal var beforeHash: (() -> Unit)? = null
@@ -307,7 +309,7 @@ class ChangesReader(
       // What is uncommitted, and which files git does not track yet. Renames are reported as a delete and an add
       // everywhere here, so every entry is exactly one path.
       val status = showGit(
-        workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", SUBMODULES,
+        workDir, "status", "--porcelain", "-z", "--no-renames", j3.projects.untrackedFlag(workDir, "--untracked-files=all", userHome), SUBMODULES,
         maxOutputBytes = maxOutputBytes, turn = turn,
       )
       if (!status.ok) return failed(status)

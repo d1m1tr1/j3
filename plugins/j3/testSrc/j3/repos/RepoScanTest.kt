@@ -275,4 +275,28 @@ class RepoScanTest {
     assertTrue(result.capped)
     assertEquals(49, scanQueueFor(entries = (0 until 100_000).map { folder("d$it") }, room = 49).size)
   }
+
+  @Test
+  fun `the scan passes over the folders that it is told to, and they do not cap it`() {
+    val list = tree(
+      "/h" to listOf(folder("Library"), folder("Documents"), folder("work")),
+      "/h/Library" to listOf(git), "/h/Documents" to listOf(folder("site")), "/h/Documents/site" to listOf(git), "/h/work" to listOf(git),
+    )
+    val result = scanFolder("/h", list, passOver = { j3.projects.passedOver(it, "/h", "/h") })
+    assertEquals(listOf("work"), result.repos.map { it.name })
+    assertFalse(result.capped)
+  }
+
+  @Test
+  fun `a home folder is scanned at its top only`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    // A temporary folder stands in for the home folder.
+    val home = dir.toRealPath().resolve("me")
+    java.nio.file.Files.createDirectories(home.resolve(".git"))
+    java.nio.file.Files.createDirectories(home.resolve("work/.git"))
+    val atHome = scanProject(home.toString(), home = home.toString())
+    assertEquals(listOf(RepoKind.SELF), atHome.repos.map { it.kind })
+    assertEquals(1, atHome.looked)
+    val elsewhere = scanProject(home.toString(), home = dir.resolve("other").toString())
+    assertEquals(listOf(RepoKind.SELF, RepoKind.SIBLING), elsewhere.repos.map { it.kind })
+  }
 }

@@ -25,9 +25,10 @@ internal fun scanQueueFor(entries: List<Entry>, room: Int): List<String> {
  * folder, null when it cannot be read. The project folder is [RepoKind.SELF] when it has `.git`. Below it, level
  * by level, a folder with `.git`, a file or a folder, is a [RepoKind.SIBLING], and nothing inside it is looked at.
  * Links are never followed, and [skippedByName] folders are passed over. git is not asked what it ignores: a
- * repository inside a folder that another one ignores is a sibling too. At most [maxFolders] folders are listed.
+ * repository inside a folder that another one ignores is a sibling too. At most [maxFolders] folders are listed. A folder
+ * that [passOver] names is not looked at ([j3.projects.passedOver]).
  */
-fun scanFolder(project: String, list: (String) -> List<Entry>?, maxDepth: Int = 2, maxFolders: Int = 2000): ScanResult {
+fun scanFolder(project: String, list: (String) -> List<Entry>?, maxDepth: Int = 2, maxFolders: Int = 2000, passOver: (String) -> Boolean = { false }): ScanResult {
   val top = project.trimEnd('/').ifEmpty { "/" }
   val repos = ArrayList<Repo>()
   var looked = 0
@@ -43,7 +44,8 @@ fun scanFolder(project: String, list: (String) -> List<Entry>?, maxDepth: Int = 
         break
       }
       looked++
-      val entries = list(folder) ?: continue
+      // A folder that the scan passes over is not looked at, and does not cap it.
+      val entries = (list(folder) ?: continue).filter { !it.folder || it.link || !passOver("${folder.trimEnd('/')}/${it.name}") }
       val isRepo = entries.any { it.name == ".git" && !it.link }
       if (isRepo) repos += if (depth == 0) Repo(top, top, folderName(top), RepoKind.SELF) else Repo(folder, top, folder.removePrefix(top).trim('/'), RepoKind.SIBLING)
       // The files of a repository below the project are its own. The project folder is looked into also when it is one.

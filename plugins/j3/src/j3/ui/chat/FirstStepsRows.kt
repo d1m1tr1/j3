@@ -38,6 +38,9 @@ data class StepRow(val step: Step, val title: String, val line: List<StepSpan>, 
 private const val LOOKING = "Looking…"
 private const val NOT_CHECKED = "not checked"
 
+/** The files step of a folder at or above the home folder, or a whole disk: its files are not counted. */
+private const val NOT_COUNTED_BROAD = "Not counted: the folder is too large"
+
 private fun plural(count: Int, one: String, many: String = one + "s") = "$count ${if (count == 1) one else many}"
 
 /** `3 instructions · 12 skills · 2 MCP`: the kinds with something in them, in the order Details lists them. */
@@ -143,7 +146,7 @@ fun firstStepRows(look: FirstLook): List<StepRow> {
     else -> when (val count = look.files) {
       Found.Looking -> LOOKING
       Found.NotChecked -> NOT_CHECKED
-      is Found.Value -> filesLine(count.value)
+      is Found.Value -> if (count.value.broad) NOT_COUNTED_BROAD else filesLine(count.value)
     }
   }
   rows += StepRow(Step.FILES, "Look around in Files", listOf(StepSpan(files)), "Opens the Files window on this $where")
