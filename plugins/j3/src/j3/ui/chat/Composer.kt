@@ -448,8 +448,12 @@ fun Composer(
     val draft = model.draftForBox()
     val typed = input.text.toString()
     val after = boxAfterRead(draft, Draft(typed, attachments))
-    // Typed or attached while the draft was being read: that is the draft now.
-    if (after.save) model.saveDraft(typed, attachments)
+    // Typed or attached while the draft was being read: that is the draft now, with the draft's files.
+    if (after.save) {
+      attachments = after.box.attachments
+      model.saveDraft(after.box.text, after.box.attachments)
+      scope.launch { facts = facts + model.facts(after.box.attachments) }
+    }
     else if (!after.box.isEmpty) {
       // The text a box got back with its tab stays as it is, its caret too.
       if (typed != after.box.text) show(after.box.text)
@@ -463,7 +467,7 @@ fun Composer(
   // Read when the box goes away, not when this was composed.
   val attachedNow by rememberUpdatedState(attachments)
   DisposableEffect(model.threadId) {
-    onDispose { model.closeDraft(input.text.toString(), attachedNow) }
+    onDispose { if (draftShown.isCompleted) model.closeDraft(input.text.toString(), attachedNow) else model.closeUnshown(input.text.toString(), attachedNow) }
   }
   var pickerOpen by remember { mutableStateOf(false) }
   val boxFocus = remember { androidx.compose.ui.focus.FocusRequester() }

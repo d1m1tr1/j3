@@ -1067,7 +1067,8 @@ class ChatViewModel(
    * that comes back at once reads what its tab left, not an older draft from the disk.
    */
   suspend fun draftForBox(): Draft = withContext(Dispatchers.IO) {
-    DraftWrites.await(threadId)
+    // Bounded: other views of the thread that keep writing do not hold this box back for long.
+    kotlinx.coroutines.withTimeoutOrNull(DRAFT_WAIT_MS) { DraftWrites.await(threadId) }
     fullDraft()
   }
 
@@ -1152,6 +1153,16 @@ class ChatViewModel(
       unsavedDraft != null || (draft != draftSeen && (draftSeen != null || text.isNotEmpty() || attachments.isNotEmpty()))
     }
     return if (needed) flushDraft(text, attachments) else null
+  }
+
+  /**
+   * [closeDraft] for a box that goes away before it showed the draft. It holds what it got back with its tab and
+   * what was typed since, never the draft's files: those stay, as [boxAfterRead] keeps them.
+   */
+  fun closeUnshown(text: String, attachments: List<Attachment> = emptyList()): Job? {
+    val known = synchronized(draftLock) { unsavedDraft?.second ?: draftSeen } ?: return closeDraft(text, attachments)
+    val held = boxAfterRead(known, Draft(text, attachments)).box
+    return closeDraft(held.text, held.attachments)
   }
 
   /**
@@ -1993,6 +2004,8 @@ class ChatViewModel(
   private companion object {
     /** No writing of the prompt: the numbers of writings begin at 0. */
     const val NO_WRITING = -1L
+    /** How long a box that is drawn waits for the writes of its draft before it reads the disk. */
+    const val DRAFT_WAIT_MS = 2_000L
     const val DRAFT_WRITE_MS = 500L
     const val LIMIT_TICK_MS = 20_000L
     const val QUICK_WATCH_MS = 2_000L

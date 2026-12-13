@@ -286,9 +286,11 @@ class DraftsTest {
     // An empty box shows the draft, as after a restart.
     assertEquals(AfterRead(read, save = false), boxAfterRead(read, Draft()))
     assertEquals(AfterRead(Draft(), save = false), boxAfterRead(Draft(), Draft()))
-    // What was typed or attached while the draft was read is the draft now.
-    assertEquals(AfterRead(Draft("keep the file and more"), save = true), boxAfterRead(read, Draft("keep the file and more")))
-    assertEquals(AfterRead(Draft("keep the file", listOf(log)), save = true), boxAfterRead(read, Draft("keep the file", listOf(log))))
+    // What was typed or attached while the draft was read is the draft now. The box never showed the draft's files,
+    // so the user cannot have taken them away: they stay.
+    assertEquals(AfterRead(Draft("keep the file and more", listOf(shot, log)), save = true), boxAfterRead(read, Draft("keep the file and more")))
+    assertEquals(AfterRead(read, save = false), boxAfterRead(read, Draft("keep the file", listOf(log))))
+    assertEquals(AfterRead(Draft("keep the file", listOf(shot, log)), save = true), boxAfterRead(Draft("keep the file", listOf(shot)), Draft("keep the file", listOf(log))))
     assertEquals(AfterRead(Draft("", listOf(shot)), save = true), boxAfterRead(Draft(), Draft("", listOf(shot))))
   }
 
@@ -308,6 +310,21 @@ class DraftsTest {
       f.model.saveDraft("keep the file", listOf(log))
       f.model.closeDraft("keep the file", listOf(log))
       assertEquals(Draft("keep the file", listOf(log)), f.model.draftForBox())
+    }
+  }
+
+  @Test
+  fun `a box that goes away before it showed its draft does not take the draft's files away`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.saveDraft("keep the file", listOf(shot))
+      until { f.drafts.readDraft(f.id).attachments == listOf(shot) }
+      // The tab came back and went away again before the box showed the draft: it holds the text it got back, no chip.
+      assertNull(f.model.closeUnshown("keep the file"))
+      assertEquals(Draft("keep the file", listOf(shot)), f.drafts.readDraft(f.id))
+      // Words typed meanwhile are kept, and the files with them.
+      f.model.closeUnshown("keep the file and more")!!.join()
+      assertEquals(Draft("keep the file and more", listOf(shot)), f.drafts.readDraft(f.id))
     }
   }
 

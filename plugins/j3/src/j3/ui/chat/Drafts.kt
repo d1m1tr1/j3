@@ -21,14 +21,14 @@ data class AfterRead(val box: Draft, val save: Boolean)
 
 /**
  * What the box holds once the saved draft [read] is known. [box] is what the box held at that moment. A box that
- * holds nothing shows [read]. A box whose tab comes to the front again gets its text back and not its files: when
- * it holds the text of [read] and no files, it holds [read]. Anything else typed or attached while the draft was read
- * is the draft now, and is saved.
+ * holds nothing shows [read]. A box whose tab comes to the front again gets its text back and not its files. The
+ * box never showed the files of [read], so the user cannot have taken them away: they stay, with the files attached
+ * meanwhile. Text typed while the draft was read is the text of the draft now. What differs from [read] is saved.
  */
-fun boxAfterRead(read: Draft, box: Draft): AfterRead = when {
-  box.text.isEmpty() && box.attachments.isEmpty() -> AfterRead(read, save = false)
-  box.attachments.isEmpty() && box.text == read.text -> AfterRead(read, save = false)
-  else -> AfterRead(box, save = true)
+fun boxAfterRead(read: Draft, box: Draft): AfterRead {
+  if (box.text.isEmpty() && box.attachments.isEmpty()) return AfterRead(read, save = false)
+  val held = Draft(box.text, (read.attachments + box.attachments).distinctBy { it.source ?: it.path })
+  return AfterRead(held, save = held != read)
 }
 
 /** What is typed and not yet sent, per thread, in `<root>/<threadId>/draft.json`. */
