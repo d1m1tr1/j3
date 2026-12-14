@@ -2153,7 +2153,7 @@ internal class FilesTab(
       // thread, and its text loaded there too.
       val found = withContext(Dispatchers.IO) {
         (lookAgain(target) as? Look.Found)?.at?.file
-          ?.takeIf { !java.nio.file.Files.isSymbolicLink(it) && it.startsWith(Path.of(top)) }
+          ?.takeIf { !java.nio.file.Files.isSymbolicLink(it) && it == Path.of(top).resolve(inside) }
           ?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }
           ?.let { file -> com.intellij.openapi.application.readAction { com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file) }?.let { file to it } }
       } ?: return@launch say("$name is gone, a link, or in another repository now: no diff is shown.")

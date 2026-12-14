@@ -379,7 +379,10 @@ class FilesMenuTest {
 
   @Test
   fun `Codex on issue 46 - a roll back that stopped half-way says how far it went`() {
-    assertEquals("Rolled back 2 of 5 files of docs, then stopped: j3 could not keep a copy of c.md: nothing was done.",
+    assertEquals("Rolled back 2 of 5 files of docs. Then it stopped: j3 could not keep a copy of c.md: nothing was done.",
                  folderRolledLine("docs", 2, emptyList(), stopped = "j3 could not keep a copy of c.md: nothing was done.", total = 5))
+    // A file left before the stop is named too.
+    assertEquals("Rolled back 1 of 5 files of docs. a.md changed while the question was open, so j3 left it. Then it stopped: j3 could not keep a copy of c.md: nothing was done.",
+                 folderRolledLine("docs", 1, listOf("docs/a.md"), stopped = "j3 could not keep a copy of c.md: nothing was done.", total = 5))
   }
 }
