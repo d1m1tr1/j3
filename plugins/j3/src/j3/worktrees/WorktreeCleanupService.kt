@@ -28,7 +28,7 @@ class WorktreeCleanupService(private val scope: CoroutineScope) {
   private fun cleaner(stopped: java.util.concurrent.CompletableFuture<Unit> = java.util.concurrent.CompletableFuture()): WorktreeCleaner {
     val sessions = ThreadSessions.getInstance()
     return WorktreeCleaner(
-      sessions.store, LeftWorktrees(), { J3Projects().list() }, log = { LOG.info("j3 worktree clean-up: $it") }, closeSession = { sessions.close(it) },
+      sessions.store, LeftWorktrees(), { cleanupProjects(J3Projects().list(), j3.projects.RemovedProjects().list()) }, log = { LOG.info("j3 worktree clean-up: $it") }, closeSession = { sessions.close(it) },
       sessionIn = { path -> realFolder(path).let { folder -> sessions.runningIn().any { realFolder(it) == folder } } },
       ending = { path -> realFolder(path).let { folder -> sessions.endingIn { realFolder(it) == folder } } },
       folders = sessions.folders, stopped = stopped,

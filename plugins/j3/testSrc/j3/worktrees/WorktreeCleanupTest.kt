@@ -914,4 +914,39 @@ class WorktreeCleanupTest {
     // Another thread's worktree, and the note of a deleted thread with the same id, are not this thread's.
     assertEquals(SettleOffer.None, settleOffer(plan(listOf(thread("b", ThreadState.SETTLED, "/w/b")), listOf(left("a", "/w/a"))), "a"))
   }
+
+  // --- issue 10: a project taken out of j3 ---------------------------------------------------------------------
+
+  @Test
+  fun `issue 10 - the clean-up knows the removed folders as projects too`() {
+    assertEquals(listOf("/src/app", "/w/shop"), cleanupProjects(listOf("/src/app"), listOf("/w/shop", "/src/app/")))
+  }
+
+  @Test
+  fun `issue 10 - a settled thread of a removed project has its clean worktree removed, as with the project in j3`() {
+    val threads = listOf(thread("a", ThreadState.SETTLED, "/w/.trees/a", project = "/w/shop"))
+    val inJ3 = plan(threads, emptyList(), projects = listOf("/w/shop")).single()
+    val removed = plan(threads, emptyList(), projects = cleanupProjects(emptyList(), listOf("/w/shop"))).single()
+    assertNull(inJ3.keep)
+    assertEquals(inJ3, removed)
+  }
+
+  @Test
+  fun `issue 10 - with an uncommitted file it is kept for the same reason`() {
+    val threads = listOf(thread("a", ThreadState.SETTLED, "/w/.trees/a", project = "/w/shop"))
+    val dirty = { _: String -> clean.copy(status = WorktreeStatus(true, 1, 0)) }
+    val inJ3 = plan(threads, emptyList(), listOf("/w/shop"), dirty).single()
+    val removed = plan(threads, emptyList(), cleanupProjects(emptyList(), listOf("/w/shop")), dirty).single()
+    assertEquals("1 uncommitted or untracked file", removed.keep)
+    assertEquals(inJ3, removed)
+  }
+
+  @Test
+  fun `issue 10 - a worktree in a removed folder that has no thread now is kept, as it was before the removal`() {
+    val record = left("d", "/w/shop/.trees/d", project = "/src/other")
+    val before = WorktreeCleanup.plan(emptyList(), listOf(record), listOf("/w/shop"), both, onOwnBranch { clean }).single().keep
+    val after = WorktreeCleanup.plan(emptyList(), listOf(record), cleanupProjects(emptyList(), listOf("/w/shop")), both, onOwnBranch { clean }).single().keep
+    assertEquals("It lies in the project /w/shop.", after)
+    assertEquals(before, after)
+  }
 }

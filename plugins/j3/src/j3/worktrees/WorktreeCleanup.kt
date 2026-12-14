@@ -610,3 +610,11 @@ class WorktreeCleaner(
     private const val END_MARGIN_MS = 2_000L
   }
 }
+
+/**
+ * The projects the clean-up guards: those of `projects.json` ([registered]) and those taken out of j3 ([removed],
+ * issue #10). A worktree in a removed folder is kept as it was before the removal: nothing is cleaned because a
+ * project was removed, and nothing is spared.
+ */
+fun cleanupProjects(registered: List<String>, removed: List<String>): List<String> =
+  (registered + removed).map { it.trimEnd('/').ifEmpty { "/" } }.distinct()
