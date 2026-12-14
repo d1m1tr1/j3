@@ -1546,4 +1546,18 @@ class ThreadsPanelStateTest {
     assertEquals("shop is removed. 1 file could not be saved and stays open.", removedUnsaved("shop", 1))
     assertEquals("shop is removed. 2 files could not be saved and stay open.", removedUnsaved("shop", 2))
   }
+
+  @Test
+  fun `Codex on 650e2be71fb8 - an Undo pressed after 10 s does nothing even when the timer has not taken the line away yet`() {
+    var clock = 0L
+    // A timer that never runs: only the time of the press decides.
+    val stalled = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.test.StandardTestDispatcher())
+    val bars = SettleBars(stalled, 8_000, now = { clock })
+    val bar = removalBar(removedPlaces("/w/shop"), "shop")
+    bars.say(bar, REMOVAL_BAR_MS)
+    clock = 9_999
+    assertEquals(bar, bars.bar.value)
+    clock = 10_001
+    assertFalse(bars.take(bar.act!!))
+  }
 }

@@ -26,12 +26,20 @@ internal class RemoveProjectDialog(project: Project?, private val question: Remo
   }
 
   override fun createActions(): Array<Action> {
+    // No default button: Cancel is not drawn blue. Enter presses the button with the focus, Cancel unless the user moved it.
     okAction.putValue(DEFAULT_ACTION, null)
-    cancelAction.putValue(DEFAULT_ACTION, true)
+    cancelAction.putValue(DEFAULT_ACTION, null)
     return arrayOf(cancelAction, okAction)
   }
 
-  override fun createSouthPanel(): JComponent = super.createSouthPanel().also { blueButton(getButton(okAction)) }
+  override fun createSouthPanel(): JComponent = super.createSouthPanel().also {
+    blueButton(getButton(okAction))
+    rootPane?.defaultButton = null
+    rootPane?.registerKeyboardAction(
+      { if (getButton(okAction)?.isFocusOwner == true) doOKAction() else doCancelAction() },
+      javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0), JComponent.WHEN_IN_FOCUSED_WINDOW,
+    )
+  }
 
   override fun getPreferredFocusedComponent(): JComponent? = getButton(cancelAction)
 

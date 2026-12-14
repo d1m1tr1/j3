@@ -134,6 +134,12 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     if (com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.isVisible != true) commandFolders.values.toSet()
     else commandFolders.values.toSet() + book.threads().flatMapTo(HashSet()) { owner -> book.of(owner).map { it.widget.folder } }
 
+  /**
+   * The folders of each command that j3 runs itself and has not ended, and of every open terminal, whether the
+   * Terminal window is on screen or not: what a removal of a project must wait for (issue #10). On the UI thread.
+   */
+  fun foldersOpen(): Set<String> = commandFolders.values.toSet() + book.threads().flatMapTo(HashSet()) { owner -> book.of(owner).map { it.widget.folder } }
+
   /** Whose terminal [id] is. */
   fun ownerOf(id: Int): String? = book.ownerOf(id)
 

@@ -572,7 +572,7 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun foldersAtWorkEverywhere(): Pair<Set<String>, Set<String>> {
     val terminals = com.intellij.openapi.project.ProjectManager.getInstance().openProjects
       .filter { !it.isDisposed && j3.workspace.J3Workspace.isWorkspace(it) }
-      .flatMapTo(HashSet()) { it.service<j3.ui.panel.ThreadTerminals>().foldersAtWork() }
+      .flatMapTo(HashSet()) { it.service<j3.ui.panel.ThreadTerminals>().foldersOpen() }
     return sessions.followingIn() to terminals
   }
 
@@ -598,9 +598,12 @@ internal class ThreadsController(private val project: Project, private val scope
     withContext(Dispatchers.IO) {
       for (window in windows) if (!window.isDisposed) window.service<RootAttacher>().sync()
       // No agent stays for a thread nobody can reach. The busy check let none through that works.
-      for (thread in sessions.store.list()) {
-        if (thread.projectPath.trimEnd('/') != folder.trimEnd('/')) continue
-        if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING || thread.backgroundAgents > 0) continue
+      for (listed in sessions.store.list()) {
+        if (listed.projectPath.trimEnd('/') != folder.trimEnd('/')) continue
+        // Looked at again just before: no turn can begin in a hidden thread (no tab, no message of another agent, no
+        // continue at a reset), so one that is idle now stays so.
+        val thread = sessions.store.get(listed.id) ?: continue
+        if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING || thread.backgroundAgents > 0 || thread.turnStartedAt != null) continue
         runCatching { sessions.close(thread.id) }
       }
     }

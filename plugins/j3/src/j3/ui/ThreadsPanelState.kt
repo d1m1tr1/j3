@@ -628,7 +628,11 @@ fun barAfter(current: SettleBar?, update: SettleBar): SettleBar? = if (current =
  * The bar shown after a thread was settled. It is taken away again after [shownMs], unless a newer one has
  * replaced it by then.
  */
-class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private val shownMs: Long) {
+class SettleBars(
+  private val scope: kotlinx.coroutines.CoroutineScope, private val shownMs: Long,
+  /** The time now in milliseconds, of a clock that only goes on: when a bar's time is up is told by it too, not by the timer alone. */
+  private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
   private val _bar = kotlinx.coroutines.flow.MutableStateFlow<SettleBar?>(null)
 
   val bar: kotlinx.coroutines.flow.StateFlow<SettleBar?> = _bar
@@ -637,6 +641,9 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
 
   /** The number of the showing in force. Under [lock]. */
   private var shown = 0L
+
+  /** When the bar in force is up, by [now]. Under [lock]. */
+  private var until = 0L
 
   /** The settling in force of each thread that has one, by its number. Under [lock]. */
   private val settlements = HashMap<String, Long>()
@@ -661,7 +668,7 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
 
   /** Takes away the bar on show when it carries [act], and says whether it did: a word pressed after its time does nothing. */
   fun take(act: BarAct): Boolean = synchronized(lock) {
-    if (_bar.value?.act != act) return false
+    if (_bar.value?.act != act || now() > until) return false
     _bar.value = null
     true
   }
@@ -683,6 +690,7 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
     // equal, and an earlier timer that has already woken up must not remove a later one.
     val mine = synchronized(lock) {
       _bar.value = next(_bar.value) ?: return
+      until = now() + ms
       ++shown
     }
     scope.launch {
