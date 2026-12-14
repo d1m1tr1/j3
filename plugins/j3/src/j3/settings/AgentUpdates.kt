@@ -165,7 +165,13 @@ internal class UpdateTerminal(
   @Volatile var result: j3.agents.Outcome? = null
     private set
 
-  private val strip = JLabel(UPDATE_STRIP).apply {
+  // The result is said again in the colours of a new theme.
+  private val strip = object : JLabel(UPDATE_STRIP) {
+    override fun updateUI() {
+      super.updateUI()
+      result?.let { text = outcomeHtml(it, !com.intellij.ui.JBColor.isBright()) }
+    }
+  }.apply {
     foreground = NamedColorUtil.getInactiveTextColor()
     border = JBUI.Borders.empty(8, 2, 0, 2)
   }

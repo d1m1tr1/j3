@@ -227,3 +227,190 @@ internal suspend fun p15FilesStates(pictures: Path): String = withContext(ANY_ED
     holder.dispose()
   }
 }
+
+/**
+ * `p15 agent-versions` (board `Updates`, frames 1, 2 and 4 to 9): fake `claude` under the dev home's
+ * `.local/share/claude/versions/`, fake `codex` under its `lib/node_modules/@openai/codex/`, and fake `agy`, held as the
+ * programs of Settings › Agents. [j3.settings.AgentVersionsDev] gives the answers of each frame by address in place of
+ * the network, and Claude's user and managed settings are files of the dev home. Each frame is drawn in J3 Light and
+ * J3 Dark (`p15-versions-<frame>-<light|dark>.png`); the windows of an update that ended (frames 4 and 8) too. The line
+ * says each row's words and buttons, and whether a real fetch ran: it must be 0. Fakes, files and held programs are
+ * taken back at the end.
+ */
+internal suspend fun p15AgentVersions(project: Project): String {
+  val home = J3Paths.home()
+  val dev = j3.settings.AgentVersionsDev
+  val dir = home.resolve("p15-versions-fakes")
+  val claudeDir = home.resolve(".local/share/claude/versions/2.1.341")
+  val codexDir = home.resolve("lib/node_modules/@openai/codex/bin")
+  val userSettings = home.resolve(".claude/settings.json")
+  val managed = home.resolve("p15-versions-managed")
+  val latest = "https://downloads.claude.ai/claude-code-releases/latest"
+  val stable = "https://downloads.claude.ai/claude-code-releases/stable"
+  val codexNpm = "https://registry.npmjs.org/@openai/codex/latest"
+  val fetchesBefore = dev.realFetches.get()
+  val created = withContext(Dispatchers.IO) { listOf(userSettings.parent, home.resolve(".local"), home.resolve("lib")).filter { !Files.exists(it) } }
+  suspend fun fakes(claudeBefore: String, claudeAfter: String) = withContext(Dispatchers.IO) {
+    Files.createDirectories(dir); Files.createDirectories(claudeDir); Files.createDirectories(codexDir); Files.createDirectories(managed)
+    mapOf(
+      "claude" to fakeUpdateCli(claudeDir, "claude", claudeBefore, claudeAfter, exit = 0, slowS = 1),
+      "codex" to fakeUpdateCli(codexDir, "codex", "0.177.1", "0.177.1", exit = 0, slowS = 1),
+      "antigravity" to fakeUpdateCli(dir, "agy", "1.5.27", "1.5.27", exit = 0, slowS = 1),
+    )
+  }
+  suspend fun settings(user: String?, managedText: String?) = withContext(Dispatchers.IO) {
+    Files.createDirectories(userSettings.parent)
+    if (user == null) Files.deleteIfExists(userSettings) else Files.writeString(userSettings, user)
+    val file = managed.resolve("managed-settings.json")
+    if (managedText == null) Files.deleteIfExists(file) else Files.writeString(file, managedText)
+  }
+  val statesService = AgentStatesService.getInstance()
+  val states = statesService.states
+  val versions = j3.settings.AgentVersionsService.getInstance()
+  val updates = AgentUpdatesService.getInstance()
+  val service = j3.settings.J3SettingsService.getInstance()
+  val lookBefore = service.values.value.agentVersionLook
+  val ids = listOf("claude", "codex", "antigravity")
+  val said = ArrayList<String>()
+  val pictures = ArrayList<String>()
+  var dialog: j3.settings.J3SettingsDialog? = null
+  var held: List<AgentProgram> = emptyList()
+  fun row(id: String): String {
+    val entry = j3.agents.AGENT_CATALOG.first { it.id == id }
+    val cli = states.clis.value[id]
+    val on = service.values.value.agentVersionLook
+    val known = versions.versions.newest.value[id]?.takeIf { cli?.path != null && it.program == cli.path }
+    val r = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(id)?.name ?: entry.name, states.checks.value[id], cli, emptySet(), home = System.getProperty("user.home"),
+                                       offer = j3.settings.offerOf(cli, known, on), newest = known)
+    val source = j3.settings.sourceLine(known, on, System.currentTimeMillis(), System.getProperty("user.home"))?.let { it.before + (it.place ?: "") + it.after }
+    return "$id='${r.words}'${r.extraLine?.let { "+'$it'" } ?: ""} ${r.actions.map { it.label + (if (it.primary) "(blue)" else "") }}${source?.let { " src='$it'" } ?: ""}"
+  }
+  suspend fun again() {
+    // A change of theme makes the page anew, and the page drops what it held: the fakes are held again each time.
+    statesService.held = held
+    states.refresh(anew = true)
+    versions.lookWhenChecked(states, ids, anew = true)
+    delay(800)
+    withTimeoutOrNull(40_000) { while (states.checks.value.values.any { it is AgentCheck.Checking }) delay(300) }
+    delay(2_500)
+  }
+  suspend fun frame(name: String) {
+    inBothThemes { theme ->
+      val file = "p15-versions-$name-$theme.png"
+      val d = dialog ?: return@inBothThemes
+      again()
+      if (theme == "light") said += "$name: " + ids.joinToString(" ; ") { row(it) }
+      draw(d.rootPane, home.resolve(file))
+      delay(500)
+      pictures += draw(d.rootPane, home.resolve(file))
+    }
+  }
+  suspend fun window(name: String, wanted: String?) {
+    val cli = states.clis.value["claude"] ?: return
+    val program = cli.path ?: return
+    // Never a real program: only the fake of this command is updated.
+    if (!Path.of(program).startsWith(claudeDir)) return run { said += "$name: not the fake, nothing was pressed" }
+    val known = versions.versions.newest.value["claude"]?.takeIf { it.program == program }
+    val facts = j3.agents.updateFacts("Claude Code", program, System.getProperty("user.home"), cli.version, known)
+    withContext(Dispatchers.EDT) { updates.start(project, null, "claude", "Claude Code", program, cli.version, facts, wanted) { 0 } }
+    withTimeoutOrNull(30_000) { while (updates.terminalOf("claude")?.result == null) delay(200) }
+    delay(800)
+    // The window is modal: the theme changes on the UI thread in any modality, or it would wait for the window.
+    themesAnyModality { theme ->
+      delay(500)
+      updates.terminalOf("claude")?.window?.window?.let { pictures += draw(it, home.resolve("p15-versions-$name-$theme.png")) }
+    }
+    said += "$name: window='${updates.terminalOf("claude")?.result?.line}'"
+    withContext(ANY_EDT) { updates.terminalOf("claude")?.window?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+  }
+  try {
+    dev.home = home.toString()
+    dev.managedDir = managed.toString()
+    dev.answers = mapOf(latest to "2.1.345\n", stable to "2.1.341\n", codexNpm to """{"version":"0.177.1"}""")
+    val fakes = fakes("2.1.341", "2.1.345")
+    settings(null, null)
+    service.change { it.copy(agentVersionLook = true) }
+    held = fakes.map { (id, path) -> AgentProgram(id, path.toString()) }
+    statesService.held = held
+    dialog = withContext(Dispatchers.EDT) { j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.AGENTS).also { it.window.pack() } }
+    again()
+    frame("1")
+    // 2: the switch off.
+    service.change { it.copy(agentVersionLook = false) }
+    versions.versions.forget()
+    delay(1_000)
+    frame("2")
+    service.change { it.copy(agentVersionLook = true) }
+    // 5: the stable channel of a managed file, older and then newer than the installed version.
+    settings(null, """{"autoUpdatesChannel":"stable"}""")
+    fakes("2.1.345", "2.1.345")
+    again()
+    frame("5a")
+    fakes("2.1.341", "2.1.345")
+    dev.answers = dev.answers.orEmpty() + (stable to "2.1.345\n")
+    again()
+    frame("5b")
+    // 6: updates turned off in the user's file; then the background updates alone.
+    settings("""{"env":{"DISABLE_UPDATES":"1"}}""", null)
+    again()
+    frame("6a")
+    settings("""{"env":{"DISABLE_AUTOUPDATER":"1"}}""", null)
+    again()
+    frame("6b")
+    // 7: below the minimum.
+    settings(null, """{"autoUpdatesChannel":"stable","minimumVersion":"2.1.340"}""")
+    dev.answers = dev.answers.orEmpty() + (stable to "2.1.330\n")
+    again()
+    frame("7")
+    // 9: the place did not answer.
+    settings(null, null)
+    dev.answers = dev.answers.orEmpty() + (latest to null)
+    again()
+    frame("9")
+    // 4: an update that ends with the channel's version.
+    dev.answers = dev.answers.orEmpty() + (latest to "2.1.345\n")
+    again()
+    window("4", "2.1.345")
+    // 8: the command ends well, and the version stays behind.
+    fakes("2.1.341", "2.1.341")
+    again()
+    window("8", "2.1.345")
+    val fetches = dev.realFetches.get() - fetchesBefore
+    return "realFetches=$fetches pictures=$pictures | " + said.joinToString(" | ")
+  }
+  finally {
+    withContext(ANY_EDT) { updates.terminalOf("claude")?.window?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    dialog?.let { d -> withContext(Dispatchers.EDT) { d.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) } }
+    service.change { it.copy(agentVersionLook = lookBefore) }
+    statesService.held = null
+    dev.answers = null
+    dev.home = null
+    dev.managedDir = null
+    versions.versions.forget()
+    states.refresh(anew = true)
+    withContext(Dispatchers.IO) {
+      dir.toFile().deleteRecursively()
+      managed.toFile().deleteRecursively()
+      Files.deleteIfExists(userSettings)
+      Files.deleteIfExists(claudeDir.resolve("claude.version")); Files.deleteIfExists(claudeDir.resolve("claude"))
+      Files.deleteIfExists(codexDir.resolve("codex.version")); Files.deleteIfExists(codexDir.resolve("codex"))
+      for (folder in created) folder.toFile().deleteRecursively()
+    }
+  }
+}
+
+/** As [inBothThemes], in any modality: a modal window stays open meanwhile. */
+private suspend fun themesAnyModality(draw: suspend (String) -> Unit) {
+  val laf = com.intellij.ide.ui.LafManager.getInstance()
+  val before = withContext(ANY_EDT) { laf.currentUIThemeLookAndFeel }
+  try {
+    for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+      withContext(ANY_EDT) { laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() } }
+      delay(3500)
+      draw(name)
+    }
+  }
+  finally {
+    withContext(kotlinx.coroutines.NonCancellable + ANY_EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+  }
+}

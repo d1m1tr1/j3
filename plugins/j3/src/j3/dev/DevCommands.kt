@@ -9731,6 +9731,7 @@ internal class DevCommands : ProjectActivity {
         "changes-header" -> p15ChangesHeader(project)
         "agy-fake" -> p15AgyFake()
         "agent-update" -> p15AgentUpdate(project, ::rememberDevThread)
+        "agent-versions" -> p15AgentVersions(project)
         "sign-in-notice" -> p15SignInNotice(project)
         "files-states" -> p15FilesStates(J3Paths.home())
         else -> "no such command"
