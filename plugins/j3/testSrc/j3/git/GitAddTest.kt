@@ -118,4 +118,22 @@ class GitAddTest {
     assertEquals("Added 12 files of docs to Git.", addedLine("docs", folder = true, count = 12))
     assertEquals("Added 1 file of docs to Git.", addedLine("docs", folder = true, count = 1))
   }
+
+  @Test
+  fun `Codex on issue 46 - a new file that became a folder after the read is not added with what it holds`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    for (name in listOf("a.md", "b.md")) write(repo, "docs/$name")
+    afterAddRead = {
+      Files.delete(repo.resolve("docs/a.md"))
+      write(repo, "docs/a.md/inner.md")
+    }
+    assertEquals(AddEnd.Refused("a.md is a folder now, so j3 does not add it."), add(repo, "docs", folder = true))
+    assertEquals(emptyList<String>(), staged(repo))
+  }
+
+  @Test
+  fun `Codex on issue 46 - a name that is not text is not handed to git as another name`() {
+    assertEquals(listOf("a.md", "b/c.md"), namesAsText(listOf("a.md".toByteArray(), "b/c.md".toByteArray())))
+    assertEquals(null, namesAsText(listOf("a.md".toByteArray(), byteArrayOf('x'.code.toByte(), 0xff.toByte()))))
+  }
 }

@@ -1958,10 +1958,13 @@ internal class FilesTab(
     val list = listed?.get(at.place)
     val repos = list?.repos?.map { it.first }.orEmpty()
     val topRepository = list?.topRepository == true
-    if (!savedBelow(listOf(Path.of(at.folder, target.path)))) return say("$name has changes that could not be saved: nothing was done.")
     acting = true
     scope.launch {
       try {
+        // A text is saved only into the row that the menu saw: a row that is a link now, or behind one, is not written to.
+        (withContext(Dispatchers.IO) { lookAgain(target) } as? Look.Refused)?.let { return@launch say(it.reason) }
+        if (at !in roots) return@launch
+        if (!savedBelow(listOf(Path.of(at.folder, target.path)))) return@launch say("$name has changes that could not be saved: nothing was done.")
         val line = withContext(Dispatchers.IO) {
           try {
             when (val look = lookAgain(target)) {

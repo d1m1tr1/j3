@@ -39,7 +39,7 @@ internal fun addToGit(repository: String, path: String, folder: Boolean, max: In
       if (shownTop != top) return@oneGitAtATime couldNot
       val others = showGit(dir, "ls-files", "-z", "--others", "--exclude-standard", "--", path, extraEnvironment = env)
       if (!others.ok || others.cut) return@oneGitAtATime couldNot
-      val paths = others.fields()
+      val paths = namesAsText(others.rawFields()) ?: return@oneGitAtATime AddEnd.Refused("A name in $name is not valid text, so j3 does not add it. Add it in a terminal.")
       if (paths.size > max) return@oneGitAtATime AddEnd.Refused("$name holds more than ${"%,d".format(java.util.Locale.ENGLISH, max)} new files. Add them in a terminal.")
       if (paths.isEmpty()) {
         val cached = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
@@ -54,12 +54,24 @@ internal fun addToGit(repository: String, path: String, folder: Boolean, max: In
         }
       }
       afterAddRead?.invoke()
+      // A new file that is a folder now: git would add all it holds, which j3 did not read.
+      paths.firstOrNull { java.nio.file.Files.isDirectory(top.resolve(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+        ?.let { return@oneGitAtATime AddEnd.Refused("${lineOf(it.substringAfterLast('/'), 120)} is a folder now, so j3 does not add it.") }
+      val before = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
+      if (!before.ok) return@oneGitAtATime couldNot
       val add = runGit(
         dir, "add", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = env,
         stdin = paths.joinToString("") { "$it\u0000" }.toByteArray(),
       )
-      if (!add.ok) AddEnd.Refused(lastLines(add.output + "\n" + add.errors).joinToString(" ").ifEmpty { "Git did not add $name." })
-      else AddEnd.Added(paths.size)
+      if (!add.ok) return@oneGitAtATime AddEnd.Refused(lastLines(add.output + "\n" + add.errors).joinToString(" ").ifEmpty { "Git did not add $name." })
+      // What the index has under the row now: one that became a folder after the look took what is in it. All of it goes back out.
+      val after = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
+      if (!after.ok) return@oneGitAtATime AddEnd.Refused("j3 added the new files of $name, but could not read what Git took. Look in Changes.")
+      val more = after.fields() - before.fields().toSet() - paths.toSet()
+      if (more.isEmpty()) return@oneGitAtATime AddEnd.Added(paths.size)
+      runGit(dir, "rm", "--cached", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = env, stdin = stagedAfterAdd(paths, more).joinToString("") { "$it\u0000" }.toByteArray())
+      val folderNow = paths.firstOrNull { path -> more.any { it.startsWith("$path/") } } ?: paths.first()
+      AddEnd.Refused("${lineOf(folderNow.substringAfterLast('/'), 120)} is a folder now, so j3 does not add it.")
     }
   }
   catch (_: GitUnavailable) {
@@ -70,3 +82,6 @@ internal fun addToGit(repository: String, path: String, folder: Boolean, max: In
 /** The Files line after Add to Git: `Added plan.md to Git.` / `Added 12 files of docs to Git.` */
 fun addedLine(name: String, folder: Boolean, count: Int): String =
   if (!folder) "Added ${lineOf(name, 120)} to Git." else "Added $count ${if (count == 1) "file" else "files"} of ${lineOf(name, 120)} to Git."
+
+/** The names git listed, each as text; null when one is not valid text, so that no other name would go back to git. */
+internal fun namesAsText(raw: List<ByteArray>): List<String>? = raw.map { textOrNull(it) ?: return null }
