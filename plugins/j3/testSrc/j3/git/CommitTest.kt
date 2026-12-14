@@ -617,4 +617,31 @@ class CommitTest {
     assertEquals(listOf("keep.txt"), committedPaths(repo))
     assertEquals("", git(repo, "diff", "--cached", "--name-only"))
   }
+
+  @Test
+  fun `Codex on issue 46 - what is taken back after an add that took a folder are the entries the index has`() {
+    // `notes` is a folder in the index now: its files are entries, the folder itself is none.
+    assertEquals(listOf("a.txt", "notes/secret.txt", "notes/x/y.txt"), stagedAfterAdd(listOf("a.txt", "notes"), listOf("notes/secret.txt", "notes/x/y.txt")))
+    assertEquals(listOf("a.txt"), stagedAfterAdd(listOf("a.txt"), emptyList()))
+  }
+
+  @Test
+  fun `Codex on issue 46 - a tracked file that became a folder with staged files is not committed with them`() = withTempHome { home ->
+    val repo = home.resolve("fresh")
+    Files.createDirectories(repo)
+    git(repo, "init", "-q", "-b", "main")
+    write(repo, "keep.txt", "keep\n")
+    write(repo, "notes", "a file\n")
+    git(repo, "add", "keep.txt", "notes")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first")
+    // The list showed `notes` as changed; another program made it a folder and staged a file in it.
+    Files.delete(repo.resolve("notes"))
+    Files.createDirectories(repo.resolve("notes"))
+    write(repo, "notes/secret.txt", "unseen\n")
+    git(repo, "add", "-A", "notes")
+    val result = commitFiles(repo.toString(), CommitSelection(listOf("notes"), emptyList(), null), "notes", amend = false, environment = settings(home))
+    assertTrue(result is CommitResult.Refused, result.toString())
+    assertEquals("notes is a folder now, so j3 does not commit it.", (result as CommitResult.Refused).reason)
+    assertEquals(listOf("keep.txt", "notes"), committedPaths(repo))
+  }
 }

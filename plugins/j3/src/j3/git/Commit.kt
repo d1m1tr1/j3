@@ -274,6 +274,9 @@ internal const val GENTLE_STOP_MS = 3_000L
  * for [timeoutSeconds], and what j3 shows of the folder is read meanwhile. An interruption of the calling thread
  * stops the commit.
  */
+/** What the index holds of [toAdd] after an add that also took [more], the files below a path that became a folder: the folder itself is no entry. */
+internal fun stagedAfterAdd(toAdd: List<String>, more: List<String>): List<String> = toAdd.filter { path -> more.none { it.startsWith("$path/") } } + more
+
 /** Why a new file of the list that is a folder now is not committed. */
 private fun folderNow(path: String): String = "${lineOf(path, 120)} is a folder now, so j3 does not commit it."
 
@@ -376,6 +379,16 @@ internal fun commitFiles(
     before = facts.head
     if (amend && expectedHead != null && before != expectedHead) return CommitResult.Refused(HEAD_MOVED)
     beforeParents = facts.head?.let { parentsOf(it) ?: return CommitResult.Refused("j3 could not read the last commit, so it did not commit.") } ?: emptyList()
+    // A tracked path of the list that is a folder now: `commit --only` would take what is staged in it, which no list
+    // showed. Only a moved submodule pointer is a folder by right: the index has it as one entry of mode 160000.
+    val trackedFolders = selection.tracked.filter { java.nio.file.Files.isDirectory(java.nio.file.Path.of(workDir, it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+    if (trackedFolders.isNotEmpty()) {
+      val entries = showGit(workDir, "--literal-pathspecs", "ls-files", "-z", "-s", "--", *trackedFolders.toTypedArray(), extraEnvironment = environment)
+      if (!entries.ok) return CommitResult.Refused("j3 could not read the index, so it did not commit.")
+      // Each entry is `<mode> <id> <stage>\t<path>`.
+      val pointers = entries.fields().filter { it.startsWith("160000 ") }.mapTo(HashSet()) { it.substringAfter('\t') }
+      trackedFolders.firstOrNull { it !in pointers }?.let { return CommitResult.Refused(folderNow(it)) }
+    }
     // A new file is added only when the index does not have it yet: what someone else staged is not j3's to take back.
     if (selection.untracked.isNotEmpty()) {
       // After `--` every word is a path, and a literal one.
@@ -399,7 +412,8 @@ internal fun commitFiles(
         val wanted = toAdd.toSet()
         val more = now.fields().filter { it !in wanted }
         if (more.isNotEmpty()) {
-          added = toAdd + more
+          // The index has the files below the folder, and no entry for the folder itself: those are taken back.
+          added = stagedAfterAdd(toAdd, more)
           return refused(folderNow(toAdd.firstOrNull { path -> more.any { it.startsWith("$path/") } } ?: toAdd.first()))
         }
       }
