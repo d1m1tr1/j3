@@ -82,6 +82,13 @@ internal fun pageRowOf(row: AgentRowView, hidden: Set<String>): AgentsPageRow {
 const val CHECK_AGAIN: String = "Check again"
 const val LOOK_SETTING: String = "Look for new versions of agents"
 
+/** The switch under it (issue #18): Check for Updates asks for j3's own newest release. */
+const val J3_VERSIONS_SETTING: String = "Look for new versions of j3"
+
+/** The dim line under `Look for new versions of j3`: the one place asked, and when. */
+fun j3VersionsNote(host: String): String =
+  "When you choose Check for Updates, j3 asks $host for the newest release of j3. It sends no account and no id. It never asks by itself."
+
 /** A heading above a group of rows, as the settings pages and the welcome page write them. */
 @Composable
 internal fun SectionHeading(text: String) {
@@ -208,6 +215,8 @@ internal class AgentsPageActions(
   val checkAgain: () -> Unit = {},
   /** A press of `Look for new versions of agents`. */
   val flipLook: (Boolean) -> Unit = {},
+  /** A press of `Look for new versions of j3`. */
+  val flipJ3Look: (Boolean) -> Unit = {},
 )
 
 /**
@@ -231,6 +240,8 @@ internal fun AgentsPageContent(
   pathSkip: String? = null,
   /** `Look for new versions of agents`: on or off. Null: no such row. */
   look: Boolean? = null,
+  /** `Look for new versions of j3` (issue #18): on or off. Null: no such row. */
+  j3Look: Boolean? = null,
 ) {
   val line = shadeColor(FRAME_LINE)
   Column(
@@ -264,6 +275,16 @@ internal fun AgentsPageContent(
             Text(switchNote(j3.agents.NEWEST_HOSTS), color = shadeColor(J3Palette.dim), fontSize = 12.sp)
           }
           PageSwitch(look, LOOK_SETTING, enabled = editable, flip = { actions.flipLook(!look) })
+        }
+      }
+      if (j3Look != null) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text(J3_VERSIONS_SETTING)
+            Text(j3VersionsNote(j3.update.GITHUB_API_HOST), color = shadeColor(J3Palette.dim), fontSize = 12.sp)
+          }
+          PageSwitch(j3Look, J3_VERSIONS_SETTING, enabled = editable, flip = { actions.flipJ3Look(!j3Look) })
         }
       }
     }
@@ -621,6 +642,8 @@ internal class J3AgentsConfigurable(
         val versions = AgentVersionsService.getInstance()
         if (on) versions.lookWhenChecked(states, j3.agents.AGENT_CATALOG.map { it.id }) else versions.versions.forget()
       },
+      // Stored at the press. It starts nothing: Check for Updates reads it at each press.
+      flipJ3Look = { on -> service.change { it.copy(j3VersionLook = on) } },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     val home = System.getProperty("user.home")
@@ -685,7 +708,7 @@ internal class J3AgentsConfigurable(
           j3.agents.pathSkipLine(j3.agents.skippedPathEntries(PathSkipDev.path ?: j3.agents.agentEnv()["PATH"], home), home)
         }
       }.value
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, pickTalk = { row, level ->
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook, pickTalk = { row, level ->
         talkScope.launch {
           kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.talk.TalkStore().setLevel(row.project, level) }
           readTalk()

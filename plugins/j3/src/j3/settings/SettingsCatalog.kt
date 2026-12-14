@@ -12,6 +12,8 @@ data class SettingEntry(
   val page: SettingsPage, val id: String, val label: String?,
   /** What the setting can be set to, in the words of its list: the search over the sections finds a section by them too. */
   val words: List<String> = emptyList(),
+  /** Other words the search finds the entry by, after the matches of its name: `updates` for the switch of j3's versions. */
+  val also: List<String> = emptyList(),
   val value: (SettingsValues) -> String = { "" },
 )
 
@@ -50,6 +52,7 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.AGENTS, "agents.start", START_IN_PLAN_SETTING) { box(it.defaults.startInPlan) },
   SettingEntry(SettingsPage.AGENTS, "agents.limit", LIMIT_SETTING, words = OnLimit.entries.map { it.label }) { it.onLimit.label },
   SettingEntry(SettingsPage.AGENTS, "agents.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },
+  SettingEntry(SettingsPage.AGENTS, "agents.j3versions", J3_VERSIONS_SETTING, also = listOf("j3 versions", "Check for Updates", "updates")) { box(it.j3VersionLook) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.folder", "Worktree folder") { worktreesRoot(it.worktrees.root).toString() },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.prefix", "Branch prefix") { j3.worktrees.branchPrefixOf(it.worktrees.branchPrefix) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.settled", CLEAN_SETTLED_SETTING) { box(it.worktrees.cleanSettled) },
@@ -78,6 +81,9 @@ fun settingName(entry: SettingEntry): String = listOfNotNull("Settings", entry.p
 fun settingItems(values: SettingsValues, query: String, limit: Int): List<PaletteItem.SettingItem> {
   val wanted = query.trim()
   val found = if (wanted.isEmpty()) SETTING_ENTRIES
-              else SETTING_ENTRIES.mapNotNull { entry -> j3.palette.rank(settingName(entry), wanted)?.let { it to entry } }.sortedBy { it.first }.map { it.second }
+              else SETTING_ENTRIES.mapNotNull { entry ->
+                val rank = j3.palette.rank(settingName(entry), wanted) ?: entry.also.mapNotNull { j3.palette.rank(it, wanted) }.minOrNull()?.plus(3)
+                rank?.let { it to entry }
+              }.sortedBy { it.first }.map { it.second }
   return found.take(limit.coerceAtLeast(0)).map { PaletteItem.SettingItem(it.page.id, it.id, settingName(it), it.value(values)) }
 }

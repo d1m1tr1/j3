@@ -116,6 +116,8 @@ data class SettingsValues(
   val artifactPins: List<String> = emptyList(),
   /** Settings › Agents › Look for new versions of agents: the page asks the public places for the newest versions. On by default; off: nobody is asked. */
   val agentVersionLook: Boolean = true,
+  /** Settings › Agents › Look for new versions of j3: Check for Updates asks GitHub for j3's newest release. On by default; off: nothing is asked. */
+  val j3VersionLook: Boolean = true,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

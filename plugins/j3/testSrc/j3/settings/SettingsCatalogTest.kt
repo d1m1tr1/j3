@@ -17,6 +17,7 @@ class SettingsCatalogTest {
         "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Mode", "Settings › Agents › Works in", "Settings › Agents › Start in Plan",
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
+        "Settings › Agents › Look for new versions of j3",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
@@ -112,5 +113,23 @@ class SettingsCatalogTest {
     assertEquals(emptyList<String>(), names("no such setting"))
     // Nothing typed: the first ones.
     assertEquals(SETTING_ENTRIES.take(4).map(::settingName), names("", limit = 4))
+  }
+
+  @Test
+  fun `issue 18 - the switch of j3's own versions is found by its name, by j3 versions and by updates, and opens Agents`() = j3.withTempHome {
+    for (query in listOf("new versions of j3", "j3 versions", "updates", "Check for Updates")) {
+      val found = settingItems(SettingsValues(), query, 50).firstOrNull { it.settingId == "agents.j3versions" }
+      assertEquals(PaletteItem.SettingItem(SettingsPage.AGENTS.id, "agents.j3versions", "Settings › Agents › Look for new versions of j3", "on"), found, query)
+    }
+    assertEquals("off", settingItems(SettingsValues(j3VersionLook = false), "j3 versions", 50).first { it.settingId == "agents.j3versions" }.value)
+  }
+
+  @Test
+  fun `issue 18 - the note under the switch is the drawing's`() {
+    assertEquals(
+      "When you choose Check for Updates, j3 asks api.github.com for the newest release of j3. It sends no account and no id. It never asks by itself.",
+      j3VersionsNote("api.github.com"),
+    )
+    assertEquals("Look for new versions of j3", J3_VERSIONS_SETTING)
   }
 }

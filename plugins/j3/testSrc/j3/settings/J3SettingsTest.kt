@@ -856,4 +856,12 @@ class J3SettingsTest {
     Files.writeString(home.resolve("settings.json"), """{"agentVersionLook":false}""")
     assertFalse(J3Settings().also { it.load() }.values.value.agentVersionLook)
   }
+
+  @Test
+  fun `issue 18 - the look for new versions of j3 is on in an old file, and off stays off`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"notify":{"finished":false}}""")
+    assertTrue(J3Settings().also { it.load() }.values.value.j3VersionLook)
+    Files.writeString(home.resolve("settings.json"), """{"j3VersionLook":false}""")
+    assertFalse(J3Settings().also { it.load() }.values.value.j3VersionLook)
+  }
 }

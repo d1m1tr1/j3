@@ -15,6 +15,9 @@ import kotlinx.serialization.json.longOrNull
 /** The one address that j3 asks: the newest release that is neither a draft nor a pre-release. */
 const val RELEASES_LATEST_API: String = "https://api.github.com/repos/d1m1tr1/j3/releases/latest"
 
+/** The one host the look asks. */
+const val GITHUB_API_HOST: String = "api.github.com"
+
 /** The page of the newest release, for `Open on GitHub`. */
 const val RELEASES_LATEST_PAGE: String = "https://github.com/d1m1tr1/j3/releases/latest"
 
