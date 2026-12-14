@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -56,8 +57,8 @@ internal class UpdateWindowActions(
   val showAll: (String) -> Unit,
 )
 
-/** The window. One per app: [J3CheckForUpdates] brings it to the front again. */
-internal class J3UpdateWindow(private val project: Project?, private val updates: J3Updates) :
+/** The window. One per app: [J3CheckForUpdates] brings it to the front again. [preview], for a dev run, is a state and a system that it shows in place of the service's. */
+internal class J3UpdateWindow(private val project: Project?, private val updates: J3Updates, private val preview: Pair<UpdateState, Os>? = null) :
   DialogWrapper(project, null, false, IdeModalityType.MODELESS, false) {
   init {
     title = CHECK_FOR_UPDATES
@@ -75,7 +76,8 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     return j3.ui.j3ComposePanel {
-      val state by updates.state.collectAsState()
+      val live by updates.state.collectAsState()
+      val state = preview?.first ?: live
       // The time of drawing, anew each minute, and the threads at work, counted again whenever a thread changes.
       val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -89,7 +91,7 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
       }
       // The version file is read once, off the UI thread.
       val own by produceState(J3UpdateDev.own ?: "") { value = J3UpdateDev.own ?: withContext(Dispatchers.IO) { j3.J3Version.own ?: j3.J3Version.shown } }
-      val view = updateView(state, own, working, now)
+      val view = updateView(state, own, if (preview != null) 2 else working, now, preview?.second ?: currentOs())
       androidx.compose.runtime.SideEffect { primary = view.primary?.let { it to state } }
       j3.ui.chat.ProvideChatMarkdown { UpdateBody(view, state, actions, measured = ::fit) }
     }.also {
@@ -116,7 +118,8 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
     if (height <= 0 || host.preferredSize.height == height) return
     host.preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(WIDTH), height)
     host.revalidate()
-    window?.pack()
+    // Not while Compose measures: the window is packed after it.
+    javax.swing.SwingUtilities.invokeLater { if (!isDisposed) window?.pack() }
   }
 
   /** The width of the drawing's window. */
@@ -177,7 +180,8 @@ internal fun openInstaller(file: Path) {
 internal fun UpdateBody(view: UpdateView, state: UpdateState, actions: UpdateWindowActions, measured: (Int) -> Unit = {}) {
   val blue = shadeColor(J3Palette.blue)
   val dim = shadeColor(J3Palette.dim)
-  Column(Modifier.fillMaxWidth().onSizeChanged { measured(it.height) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  // As high as it needs, whatever the window is now: the window follows ([J3UpdateWindow.fit]).
+  Column(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { measured(it.height) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Text(view.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.semantics { heading() })
     view.notes?.let { (text, cut) ->
       val shape = RoundedCornerShape(6.dp)

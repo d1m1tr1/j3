@@ -126,6 +126,21 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p13 ")) return@watched p13(project, command.removePrefix("p13 ").trim())
         // The dev commands of part 15a, `p15 <name>`: each says one line, at its end.
         if (command.startsWith("p15 ")) return@watched p15(project, command.removePrefix("p15 ").trim())
+        // The dev command of part 44 (issue #18): `p44 j3-update`, in the dev home only. Nothing goes online.
+        if (command.trim() == "p44 j3-update") {
+          val line = if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
+          else try {
+            p44J3Update(project)
+          }
+          catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+          }
+          catch (e: Exception) {
+            "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+          }
+          LOG.info("j3 dev p44 j3-update: $line")
+          return@watched
+        }
         // The dev command of part 45 (issue #10): `p45 remove-project`, in the dev home only.
         if (command.trim() == "p45 remove-project") {
           val line = if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
