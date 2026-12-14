@@ -1,0 +1,233 @@
+package j3.update
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.Collections
+
+class ReleaseDownloadTest {
+  @TempDir
+  lateinit var downloads: Path
+
+  private var server: HttpServer? = null
+  private val asked: MutableList<String> = Collections.synchronizedList(ArrayList())
+  private val bytes = ByteArray(10 * 1024) { (it * 31).toByte() }
+  private val hex = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+  private val path = "/d1m1tr1/j3/releases/download/v0.1.4/j3-aarch64.dmg"
+
+  /** Lets a handler of the server that holds its answer back go: at the end of each test, so no thread is left. */
+  private val release = java.util.concurrent.CountDownLatch(1)
+
+  @AfterEach
+  fun stop() {
+    release.countDown()
+    server?.stop(0)
+  }
+
+  /** A server of the test on 127.0.0.1; [answer] answers each request; each path asked is kept in [asked]. */
+  private fun serve(answer: (HttpExchange) -> Unit): String {
+    val made = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    made.executor = java.util.concurrent.Executors.newCachedThreadPool()
+    made.createContext("/") { exchange ->
+      asked += exchange.requestURI.path
+      try {
+        answer(exchange)
+      }
+      catch (_: Exception) {
+      }
+      finally {
+        exchange.close()
+      }
+    }
+    made.start()
+    server = made
+    return "http://127.0.0.1:${made.address.port}"
+  }
+
+  private fun send(exchange: HttpExchange, body: ByteArray) {
+    exchange.sendResponseHeaders(200, body.size.toLong())
+    exchange.responseBody.use { it.write(body) }
+  }
+
+  private fun move(exchange: HttpExchange, to: String) {
+    exchange.responseHeaders.add("Location", to)
+    exchange.sendResponseHeaders(302, -1)
+  }
+
+  private fun download(idleMs: Long = 60_000, room: (Path) -> Long = { Long.MAX_VALUE }, requireHttps: Boolean = false) =
+    ReleaseDownload(requireHttps = requireHttps, hosts = setOf("127.0.0.1"), idleMs = idleMs, firstHost = "127.0.0.1", room = room)
+
+  private fun get(base: String, size: Long = bytes.size.toLong(), with: ReleaseDownload = download(), url: String = base + path): Downloaded = runBlocking {
+    withTimeout(30_000) { with.get(Asset("j3-aarch64.dmg", size, url, hex), "0.1.4", downloads, "j3-0.1.4-aarch64.dmg") {} }
+  }
+
+  private fun parts() = Files.list(downloads).use { list -> list.map { it.fileName.toString() }.toList() }
+
+  @Test
+  fun `the file of its size is downloaded to its part with its hash`() {
+    val got = get(serve { send(it, bytes) }) as Downloaded.Done
+    assertEquals(hex, got.sha256)
+    assertEquals(downloads.toRealPath().resolve("j3-0.1.4-aarch64.dmg.part"), got.part)
+    assertTrue(bytes.contentEquals(Files.readAllBytes(got.part)))
+  }
+
+  @Test
+  fun `one byte more or less than GitHub named is a failure, and no part is left`() {
+    val base = serve { send(it, bytes) }
+    assertTrue(get(base, size = bytes.size - 1L) is Downloaded.Failed)
+    assertEquals(emptyList<String>(), parts())
+    assertTrue(get(base, size = bytes.size + 1L) is Downloaded.Failed)
+    assertEquals(emptyList<String>(), parts())
+  }
+
+  @Test
+  fun `more bytes than named with no length given is a failure`() {
+    val base = serve { exchange ->
+      exchange.sendResponseHeaders(200, 0)
+      exchange.responseBody.use { it.write(bytes) }
+    }
+    assertTrue(get(base, size = bytes.size - 1L) is Downloaded.Failed)
+    assertEquals(emptyList<String>(), parts())
+  }
+
+  @Test
+  fun `a move to an allowed host is followed, to another host it is a failure`() {
+    var base = ""
+    base = serve { exchange -> if (exchange.requestURI.path == path) move(exchange, "$base/assets/1") else send(exchange, bytes) }
+    assertTrue(get(base) is Downloaded.Done)
+    Files.delete(downloads.resolve("j3-0.1.4-aarch64.dmg.part"))
+    server?.stop(0)
+    asked.clear()
+    val other = serve { exchange -> if (exchange.requestURI.path == path) move(exchange, "http://localhost:${server!!.address.port}/assets/1") else send(exchange, bytes) }
+    assertTrue(get(other) is Downloaded.Failed)
+    assertEquals(listOf(path), asked.toList())
+    assertEquals(emptyList<String>(), parts())
+  }
+
+  @Test
+  fun `six moves are a failure`() {
+    var base = ""
+    base = serve { exchange -> move(exchange, "$base/m/${asked.size}") }
+    assertTrue(get(base) is Downloaded.Failed)
+    assertEquals(6, asked.size)
+  }
+
+  @Test
+  fun `http with https asked for is a failure before any request`() {
+    val base = serve { send(it, bytes) }
+    assertTrue(get(base, with = download(requireHttps = true)) is Downloaded.Failed)
+    assertTrue(asked.isEmpty())
+  }
+
+  @Test
+  fun `a first address outside the releases of j3 is a failure before any request`() {
+    val base = serve { send(it, bytes) }
+    assertTrue(get(base, url = "$base/other/j3/releases/download/v0.1.4/j3-aarch64.dmg") is Downloaded.Failed)
+    assertTrue(asked.isEmpty())
+  }
+
+  @Test
+  fun `a cancel half way stops the download and deletes the part`() {
+    val base = serve { exchange ->
+      exchange.sendResponseHeaders(200, bytes.size.toLong())
+      exchange.responseBody.write(bytes, 0, 100)
+      exchange.responseBody.flush()
+      release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+    }
+    runBlocking {
+      val seen = java.util.concurrent.atomic.AtomicLong()
+      val job = async(Dispatchers.Default) { download().get(Asset("j3-aarch64.dmg", bytes.size.toLong(), base + path, hex), "0.1.4", downloads, "j3-0.1.4-aarch64.dmg") { seen.set(it) } }
+      withTimeout(10_000) { while (seen.get() == 0L) delay(20) }
+      val start = System.nanoTime()
+      job.cancel()
+      runCatching { job.await() }
+      assertTrue((System.nanoTime() - start) / 1_000_000 < 2_000)
+    }
+    assertEquals(emptyList<String>(), parts())
+  }
+
+  @Test
+  fun `a server that stops sending for longer than the idle time is a failure`() {
+    val base = serve { exchange ->
+      exchange.sendResponseHeaders(200, bytes.size.toLong())
+      exchange.responseBody.write(bytes, 0, 100)
+      exchange.responseBody.flush()
+      release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+    }
+    val start = System.nanoTime()
+    assertEquals(Downloaded.Failed(DOWNLOAD_STOPPED), get(base, with = download(idleMs = 500)))
+    assertTrue((System.nanoTime() - start) / 1_000_000 < 3_000)
+    assertEquals(emptyList<String>(), parts())
+  }
+
+  @Test
+  fun `a part that is a link is not followed`() {
+    val target = Files.createTempFile("j3-target", ".txt")
+    try {
+      Files.createSymbolicLink(downloads.resolve("j3-0.1.4-aarch64.dmg.part"), target)
+      assertTrue(get(serve { send(it, bytes) }) is Downloaded.Failed)
+      assertEquals(0L, Files.size(target))
+      assertTrue(Files.isSymbolicLink(downloads.resolve("j3-0.1.4-aarch64.dmg.part")))
+    }
+    finally {
+      Files.deleteIfExists(target)
+    }
+  }
+
+  @Test
+  fun `an old part that is a file is replaced`() {
+    Files.writeString(downloads.resolve("j3-0.1.4-aarch64.dmg.part"), "old")
+    assertTrue(get(serve { send(it, bytes) }) is Downloaded.Done)
+  }
+
+  @Test
+  fun `not enough room is a failure with the words of the plan, before any request`() {
+    val base = serve { send(it, bytes) }
+    val got = get(base, size = 588_995_614, with = download(room = { 588_995_614L + 64 * 1024 * 1024 - 1 }))
+    assertEquals(Downloaded.Failed("There is not room for j3 0.1.4 in Downloads: it needs 588 MB."), got)
+    assertTrue(asked.isEmpty())
+  }
+
+  @Test
+  fun `a name with a path in it is refused`() {
+    val base = serve { send(it, bytes) }
+    val got = runBlocking { download().get(Asset("j3-aarch64.dmg", bytes.size.toLong(), base + path, hex), "0.1.4", downloads, "../x.dmg") {} }
+    assertTrue(got is Downloaded.Failed)
+    assertTrue(asked.isEmpty())
+  }
+
+  @Test
+  fun `the text of the sha256 file is read through the same rules, 1 KB at most`() {
+    val line = "$hex *j3-aarch64.dmg\n"
+    val base = serve { exchange -> if (exchange.requestURI.path.endsWith(".sha256")) send(exchange, line.toByteArray()) else send(exchange, ByteArray(2000)) }
+    val sum = Asset("j3-aarch64.dmg.sha256", line.length.toLong(), "$base$path.sha256", null)
+    assertEquals(line, runBlocking { download().text(sum) })
+    assertNull(runBlocking { download().text(sum.copy(url = base + path, size = 2000)) })
+    assertNull(runBlocking { download(requireHttps = true).text(sum) })
+  }
+
+  @Test
+  fun `a line of a sha256 file gives the hex of its file only`() {
+    assertEquals(hex, sha256Line("$hex *j3-aarch64.dmg\n", "j3-aarch64.dmg"))
+    assertEquals(hex, sha256Line("$hex  j3-aarch64.dmg", "j3-aarch64.dmg"))
+    assertEquals(hex, sha256Line("${hex.uppercase()} *j3-aarch64.dmg", "j3-aarch64.dmg"))
+    assertNull(sha256Line("$hex *j3.exe", "j3-aarch64.dmg"))
+    assertNull(sha256Line("${hex.drop(1)} *j3-aarch64.dmg", "j3-aarch64.dmg"))
+    assertNull(sha256Line("$hex j3-aarch64.dmg", "j3-aarch64.dmg"))
+    assertNull(sha256Line("", "j3-aarch64.dmg"))
+  }
+}
