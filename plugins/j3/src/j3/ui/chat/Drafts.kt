@@ -32,7 +32,7 @@ fun boxAfterRead(read: Draft, box: Draft): AfterRead {
 }
 
 /** What is typed and not yet sent, per thread, in `<root>/<threadId>/draft.json`. */
-class Drafts(private val root: Path = J3Paths.threads()) {
+open class Drafts(private val root: Path = J3Paths.threads()) {
   private val json = Json { ignoreUnknownKeys = true }
 
   /** The text of the draft; empty when there is none. */
@@ -63,7 +63,7 @@ class Drafts(private val root: Path = J3Paths.threads()) {
    * Blank [text] with no [attachments] removes the draft. Nothing is written for a thread whose folder does not exist:
    * a draft must not bring a deleted thread's folder back. A disk that refuses is not an error for whoever is typing.
    */
-  fun write(threadId: String, text: String, attachments: List<Attachment> = emptyList()) {
+  open fun write(threadId: String, text: String, attachments: List<Attachment> = emptyList()) {
     val dir = root.resolve(threadId)
     try {
       if (text.isBlank() && attachments.isEmpty()) {
@@ -91,6 +91,58 @@ class Drafts(private val root: Path = J3Paths.threads()) {
  */
 internal object DraftWrites {
   private val waiting = java.util.concurrent.ConcurrentHashMap<String, MutableSet<kotlinx.coroutines.Job>>()
+  /** Counts the drafts handed over to be written, of all threads: a larger number was handed over later. */
+  private val handovers = java.util.concurrent.atomic.AtomicLong()
+
+  /** What the views of one thread handed over and wrote. Locked by itself for a handover, by [writing] for a write. */
+  private class Line {
+    /** The draft handed over last, by any view of the thread, and its number. */
+    var newest: Pair<Long, Draft>? = null
+    /** The number of the draft written last; a write of a smaller one comes too late and writes nothing. */
+    @Volatile var written = 0L
+    val writing = Any()
+  }
+
+  private val lines = java.util.concurrent.ConcurrentHashMap<String, Line>()
+
+  private fun line(threadId: String): Line = lines.computeIfAbsent(threadId) { Line() }
+
+  /**
+   * Hands over the draft that [make] makes of the newest one handed over (null before any), in one step that no
+   * other view's handover of the thread can come between. Returns the draft and its number; null, and nothing is
+   * handed over, when [make] gives null.
+   */
+  fun handOver(threadId: String, make: (newest: Pair<Long, Draft>?) -> Draft?): Pair<Long, Draft>? {
+    val line = line(threadId)
+    synchronized(line) {
+      val draft = make(line.newest) ?: return null
+      val handed = handovers.incrementAndGet() to draft
+      line.newest = handed
+      return handed
+    }
+  }
+
+  /** [handOver] of [draft] as it is; its number. */
+  fun handedOver(threadId: String, draft: Draft): Long = handOver(threadId) { draft }!!.first
+
+  /** The number of the draft that is on the disk now, or of an older one. A view that reads the disk takes it first. */
+  fun written(threadId: String): Long = lines[threadId]?.written ?: 0L
+
+  /** The newest draft of [threadId] that a view handed over, when it was handed over after [mark]; null otherwise. */
+  fun newerThan(threadId: String, mark: Long): Pair<Long, Draft>? = lines[threadId]?.let { synchronized(it) { it.newest } }?.takeIf { it.first > mark }
+
+  /**
+   * Runs [write] for the draft handed over as [number], unless a draft handed over after it was written already:
+   * views write off their callers' threads, and an older draft that comes late must not replace a newer one.
+   */
+  fun writeInOrder(threadId: String, number: Long, write: () -> Unit) {
+    val line = line(threadId)
+    synchronized(line.writing) {
+      if (number < line.written) return
+      write()
+      line.written = number
+    }
+  }
 
   fun track(threadId: String, write: kotlinx.coroutines.Job) {
     // Looked up, made and added to in one step: a set that a write which ended has just taken away is not added to.

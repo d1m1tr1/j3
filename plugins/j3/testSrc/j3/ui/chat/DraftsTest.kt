@@ -329,6 +329,119 @@ class DraftsTest {
   }
 
   @Test
+  fun `a file removed in a second tab of the thread does not come back with a box that went away unshown`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.flushDraft("keep the file", listOf(shot)).join()
+      // A second tab of the same thread shows the draft, and its tab goes to the back.
+      val second = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      assertEquals(Draft("keep the file", listOf(shot)), second.fullDraft())
+      // The file is taken out in the first tab.
+      f.model.flushDraft("keep the file").join()
+      // The second tab comes back, words are typed, and it goes away before its box showed the draft.
+      second.closeUnshown("keep the file and more")!!.join()
+      assertEquals(Draft("keep the file and more"), f.drafts.readDraft(f.id))
+    }
+  }
+
+  @Test
+  fun `a write of an older draft by one tab does not undo a removal another tab wrote since`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val second = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      // The first tab attaches a file; its write waits for its half second.
+      f.model.saveDraft("keep the file", listOf(shot))
+      // Meanwhile the second tab takes the file out, and that is written at once.
+      second.flushDraft("keep the file").join()
+      assertEquals(Draft("keep the file"), f.drafts.readDraft(f.id))
+      // The first tab's write comes later and is older: it does not bring the file back.
+      delay(800)
+      DraftWrites.await(f.id)
+      assertEquals(Draft("keep the file"), f.drafts.readDraft(f.id))
+    }
+  }
+
+  @Test
+  fun `a view that reads the disk while another tab's removal is on its way holds the removal`() = withTempHome {
+    agentTest { background ->
+      val release = java.util.concurrent.CountDownLatch(1)
+      val stalls = java.util.concurrent.atomic.AtomicBoolean()
+      val slow = object : Drafts() {
+        override fun write(threadId: String, text: String, attachments: List<j3.agents.Attachment>) {
+          if (stalls.get()) release.await()
+          super.write(threadId, text, attachments)
+        }
+      }
+      val f = fixture(background)
+      val second = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background, drafts = slow)
+      try {
+        second.flushDraft("keep the file", listOf(shot)).join()
+        stalls.set(true)
+        second.flushDraft("keep the file")
+        // The disk still holds the file; the first tab reads it.
+        assertEquals(Draft("keep the file"), f.model.fullDraft())
+        // A box of the first tab that goes away unshown, with words typed, does not bring the file back either. Its
+        // write waits for the one that stalls.
+        assertTrue(f.model.closeUnshown("keep the file and more") != null)
+      }
+      finally {
+        release.countDown()
+      }
+      DraftWrites.await(f.id)
+      assertEquals(Draft("keep the file and more"), f.drafts.readDraft(f.id))
+    }
+  }
+
+  @Test
+  fun `an empty box that goes away unshown after a failed read hands over nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background)
+      val file = home.resolve("threads").resolve(f.id).resolve("draft.json")
+      Files.writeString(file, "{ not a draft")
+      assertEquals(Draft(), f.model.fullDraft())
+      assertNull(f.model.closeUnshown(""))
+      // The disk can be read again: the next view shows its draft, not the empty one of the failed read.
+      f.drafts.write(f.id, "words", listOf(shot))
+      val next = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      assertEquals(Draft("words", listOf(shot)), next.fullDraft())
+    }
+  }
+
+  @Test
+  fun `a removal whose write stalls is what a box that comes back shows`() = withTempHome {
+    agentTest { background ->
+      val release = java.util.concurrent.CountDownLatch(1)
+      val stalls = java.util.concurrent.atomic.AtomicBoolean()
+      val slow = object : Drafts() {
+        override fun write(threadId: String, text: String, attachments: List<j3.agents.Attachment>) {
+          if (stalls.get()) release.await()
+          super.write(threadId, text, attachments)
+        }
+      }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background, drafts = slow)
+      model.draftWaitMs = 200
+      try {
+        model.flushDraft("keep the file", listOf(shot)).join()
+        stalls.set(true)
+        // The chip is removed and the tab goes away; the disk does not answer for longer than the box waits.
+        model.flushDraft("keep the file")
+        val read = model.draftForBox()
+        assertEquals(Draft("keep the file"), read)
+        assertEquals(AfterRead(Draft("keep the file"), save = false), boxAfterRead(read, Draft("keep the file")))
+        // The disk still holds the file meanwhile: the box did not take it from there.
+        assertEquals(Draft("keep the file", listOf(shot)), Drafts().readDraft(id))
+      }
+      finally {
+        release.countDown()
+      }
+      DraftWrites.await(id)
+      assertEquals(Draft("keep the file"), Drafts().readDraft(id))
+    }
+  }
+
+  @Test
   fun `a draft's files copied into the thread are read back by the next view, as after a restart`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

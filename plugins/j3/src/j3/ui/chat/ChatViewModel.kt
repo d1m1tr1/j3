@@ -496,6 +496,9 @@ class ChatViewModel(
   /** How often the view looks whether the time of a press of `Stop` is over, in milliseconds. */
   internal var stopTickMs = 1_000L
 
+  /** How long a box that is drawn waits for the writes of its draft, in milliseconds. A test makes it short. */
+  internal var draftWaitMs = DRAFT_WAIT_MS
+
   // The draft: what was typed last and is not on disk yet, numbered so that writes can be told apart by age.
   private val draftLock = Any()
   private val draftWriteLock = Any()
@@ -505,6 +508,13 @@ class ChatViewModel(
   private var draftWriteWaiting = false
   /** The draft this view last read from the disk or handed over to be written; null before either. */
   private var draftSeen: Draft? = null
+  /**
+   * The number ([DraftWrites.handOver]) of the draft this view last handed over or took, or of the draft on the disk
+   * when it last read it. A draft of the thread handed over later, by another view of it, is newer than [draftSeen].
+   */
+  private var draftMark = 0L
+  /** The number the draft in [unsavedDraft] was handed over as: its write carries it. */
+  private var unsavedHandover = 0L
   /** The writing the box was last known to hold, and its number: what a press of Send sends. Null when the box has a new one. */
   private var boxSeen: Pair<Long, Draft>? = null
   /** What left the box with a press, until the box says what it holds next; null otherwise. */
@@ -767,7 +777,10 @@ class ChatViewModel(
       boxSeen = number to inBox
       // Not noted as seen on the disk: a press that never reaches the gate leaves these words to be written when the box goes.
       // A write that waits carries this writing.
-      if (unsavedDraft != null) unsavedDraft = number to inBox
+      if (unsavedDraft != null) {
+        unsavedDraft = number to inBox
+        unsavedHandover = DraftWrites.handedOver(threadId, inBox)
+      }
     }
   }
 
@@ -1011,25 +1024,29 @@ class ChatViewModel(
       backs += back
       kotlinx.coroutines.runBlocking { DraftWrites.await(threadId) }
       synchronized(draftWriteLock) {
-        store.ifExists(threadId) {
-          val merged = backInBox(drafts.readChecked(threadId) ?: Draft(), back)
-          drafts.write(threadId, merged.text, merged.attachments)
-        }
+        val onDisk = DraftWrites.written(threadId)
+        val read = drafts.readChecked(threadId) ?: Draft()
+        // A draft another view handed over that is not on the disk yet is newer than the disk's.
+        val (handover, merged) = DraftWrites.handOver(threadId) { newest -> backInBox(newest?.takeIf { it.first > onDisk }?.second ?: read, back) }!!
+        DraftWrites.writeInOrder(threadId, handover) { store.ifExists(threadId) { drafts.write(threadId, merged.text, merged.attachments) } }
       }
       ComposerRequests.back(threadId, back)
       return
     }
-    val (number, merged) = synchronized(draftLock) {
-      val now = unsavedDraft?.second ?: boxSeen?.takeIf { it.first == draftNumber }?.second ?: draftSeen ?: Draft()
-      val merged = backInBox(now, back)
+    val (number, merged, handover) = synchronized(draftLock) {
+      val own = unsavedDraft?.second ?: boxSeen?.takeIf { it.first == draftNumber }?.second ?: draftSeen ?: Draft()
+      val mark = draftMark
+      // A draft that another view of the thread handed over since is newer than anything this view knows.
+      val (handover, merged) = DraftWrites.handOver(threadId) { newest -> backInBox(newest?.takeIf { it.first > mark }?.second ?: own, back) }!!
       unsavedDraft = null
       draftSeen = merged
+      draftMark = handover
       leftBox = null
       boxSeen = null
-      ++draftNumber to merged
+      Triple(++draftNumber, merged, handover)
     }
     backs += back
-    writeDraft(number, merged)
+    writeDraft(number, merged, handover)
     ComposerRequests.back(threadId, back, owner = this)
     if (firstStepsWent && firstSteps != null) scope.launch(rowQueue) {
       decideFirstSteps()
@@ -1047,17 +1064,27 @@ class ChatViewModel(
 
   /** What was left in this thread's box the last time, attachments included. Reads a file: not for the UI thread. */
   fun fullDraft(): Draft {
+    // Taken before the read: the disk holds this draft or a newer one.
+    val onDisk = DraftWrites.written(threadId)
     val read = drafts.readChecked(threadId)
-    val draft = read ?: Draft()
+    // A draft that a view handed over and that is not on the disk yet is newer than the disk's: a write of it is on
+    // its way, or stalls. That is the draft, a file taken out in it included.
+    val handed = DraftWrites.newerThan(threadId, onDisk)
+    return if (handed != null) took(handed.second, handed.first, readable = true) else took(read ?: Draft(), onDisk, readable = read != null)
+  }
+
+  /** This view holds [draft], which is the thread's draft as of [mark]. [readable] is false for a draft that could not be read. */
+  private fun took(draft: Draft, mark: Long, readable: Boolean): Draft {
     synchronized(draftLock) {
       draftSeen = draft
+      draftMark = mark
       boxSeen = draftNumber to draft
       // A box that reads the draft holds what it read, not what left another box.
       leftBox = null
       // What came back is in the draft that was read.
       backs.clear()
       // The box shows nothing for a draft that cannot be read. A start by itself must not take that for an empty prompt.
-      draftUnread = if (read == null) draftNumber else NO_WRITING
+      draftUnread = if (readable) NO_WRITING else draftNumber
     }
     return draft
   }
@@ -1067,8 +1094,9 @@ class ChatViewModel(
    * that comes back at once reads what its tab left, not an older draft from the disk.
    */
   suspend fun draftForBox(): Draft = withContext(Dispatchers.IO) {
-    // Bounded: other views of the thread that keep writing do not hold this box back for long.
-    kotlinx.coroutines.withTimeoutOrNull(DRAFT_WAIT_MS) { DraftWrites.await(threadId) }
+    // Bounded: other views of the thread that keep writing do not hold this box back for long. A write that
+    // stalls longer is not read past: [fullDraft] takes the draft it carries.
+    kotlinx.coroutines.withTimeoutOrNull(draftWaitMs) { DraftWrites.await(threadId) }
     fullDraft()
   }
 
@@ -1081,6 +1109,8 @@ class ChatViewModel(
     val waiting = synchronized(draftLock) {
       unsavedDraft = ++draftNumber to draft
       draftSeen = draft
+      draftMark = DraftWrites.handedOver(threadId, draft)
+      unsavedHandover = draftMark
       leftBox = null
       boxSeen = draftNumber to draft
       draftWriteWaiting.also { draftWriteWaiting = true }
@@ -1092,11 +1122,11 @@ class ChatViewModel(
     if (waiting) return
     scope.launch(Dispatchers.IO) {
       delay(DRAFT_WRITE_MS)
-      val (number, newest) = synchronized(draftLock) {
+      val (number, newest, handover) = synchronized(draftLock) {
         draftWriteWaiting = false
-        unsavedDraft.also { unsavedDraft = null }
+        unsavedDraft?.let { (number, newest) -> Triple(number, newest, unsavedHandover) }.also { unsavedDraft = null }
       } ?: return@launch
-      writeDraft(number, newest)
+      writeDraft(number, newest, handover)
     }.also { DraftWrites.track(threadId, it) }
   }
 
@@ -1107,27 +1137,29 @@ class ChatViewModel(
   @OptIn(DelicateCoroutinesApi::class)
   fun flushDraft(text: String, attachments: List<Attachment> = emptyList()): Job {
     val draft = Draft(text, attachments)
-    val number = synchronized(draftLock) {
+    val (number, handover) = synchronized(draftLock) {
       unsavedDraft = null
       draftSeen = draft
+      draftMark = DraftWrites.handedOver(threadId, draft)
       leftBox = null
-      (++draftNumber).also { boxSeen = it to draft }
+      (++draftNumber).also { boxSeen = it to draft } to draftMark
     }
     wroteOn()
-    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, draft) }.also { DraftWrites.track(threadId, it) }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, draft, handover) }.also { DraftWrites.track(threadId, it) }
   }
 
   /** The message left with a press: the draft is empty, and what the box holds next is a new writing. */
   @OptIn(DelicateCoroutinesApi::class)
   private fun clearDraft(): Job {
     val empty = Draft()
-    val number = synchronized(draftLock) {
+    val (number, handover) = synchronized(draftLock) {
       unsavedDraft = null
       draftSeen = empty
+      draftMark = DraftWrites.handedOver(threadId, empty)
       boxSeen = null
-      ++draftNumber
+      ++draftNumber to draftMark
     }
-    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }.also { DraftWrites.track(threadId, it) }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty, handover) }.also { DraftWrites.track(threadId, it) }
   }
 
   /**
@@ -1157,13 +1189,41 @@ class ChatViewModel(
 
   /**
    * [closeDraft] for a box that goes away before it showed the draft. It holds what it got back with its tab and
-   * what was typed since, never the draft's files: those stay, as [boxAfterRead] keeps them.
+   * what was typed since, never the draft's files: those stay, as [boxAfterRead] keeps them. The draft's files are
+   * those of the newest draft: one that another view of the thread handed over since, with a file taken out, counts.
    */
+  @OptIn(DelicateCoroutinesApi::class)
   fun closeUnshown(text: String, attachments: List<Attachment> = emptyList()): Job? {
-    val known = synchronized(draftLock) { unsavedDraft?.second ?: draftSeen } ?: return closeDraft(text, attachments)
-    val held = boxAfterRead(known, Draft(text, attachments)).box
-    return closeDraft(held.text, held.attachments)
+    if (synchronized(draftLock) { unsavedDraft == null && draftSeen == null }) return closeDraft(text, attachments)
+    // A paste on its way is kept as text, and a first message that came back goes in front, as for any box that goes.
+    val waiting = pendingPastes.toList()
+    val returned = backs.toList().also { if (it.isNotEmpty()) backs.clear() }
+    val typed = if (waiting.isEmpty()) text else (listOf(text).filter { it.isNotEmpty() } + waiting).joinToString("\n")
+    val box = returned.fold(Draft(typed, attachments)) { inBox, back -> backInBox(inBox, back) }
+    val forced = waiting.isNotEmpty() || returned.isNotEmpty()
+    // The box was not emptied yet for the message that left with a press: that message is not a draft.
+    if (!forced && synchronized(draftLock) { leftBox == box }) return null
+    val (number, handover, held) = synchronized(draftLock) {
+      val own = unsavedDraft?.second ?: draftSeen ?: Draft()
+      val mark = draftMark
+      val needed = forced || unsavedDraft != null
+      // In one step with the handover: no other view's draft can come between the newest one read here and this.
+      // Nothing is handed over when nothing is to be written.
+      val handed = DraftWrites.handOver(threadId) { newest ->
+        val known = newest?.takeIf { it.first > mark }?.second ?: own
+        boxAfterRead(known, box).box.takeIf { needed || it != known }
+      } ?: return null
+      unsavedDraft = null
+      draftSeen = handed.second
+      draftMark = handed.first
+      leftBox = null
+      Triple((++draftNumber).also { boxSeen = it to handed.second }, handed.first, handed.second)
+    }
+    wroteOn()
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, held, handover) }.also { DraftWrites.track(threadId, it) }
   }
+
+
 
   /**
    * Checks [files] one by one against what is [already] attached and what the agent takes. The ones that pass are
@@ -1345,12 +1405,13 @@ class ChatViewModel(
   }
 
   /** Writes happen one at a time and never go back in time: an older text that comes late is dropped. */
-  private fun writeDraft(number: Long, draft: Draft) {
+  private fun writeDraft(number: Long, draft: Draft, handover: Long) {
     synchronized(draftWriteLock) {
       if (number < draftWritten) return
       draftWritten = number
-      // A thread deleted meanwhile gets nothing written, and cannot be deleted in the middle of the write.
-      store.ifExists(threadId) { drafts.write(threadId, draft.text, draft.attachments) }
+      // Not after a newer draft of another view of the thread. A thread deleted meanwhile gets nothing written, and
+      // cannot be deleted in the middle of the write.
+      DraftWrites.writeInOrder(threadId, handover) { store.ifExists(threadId) { drafts.write(threadId, draft.text, draft.attachments) } }
     }
   }
 
@@ -1926,13 +1987,14 @@ class ChatViewModel(
   @OptIn(DelicateCoroutinesApi::class)
   internal fun clearDraftIf(revision: Long): Job? {
     val empty = Draft("", emptyList())
-    val number = synchronized(draftLock) {
+    val (number, handover) = synchronized(draftLock) {
       if (draftNumber != revision) return null
       unsavedDraft = null
       draftSeen = empty
-      ++draftNumber
+      draftMark = DraftWrites.handedOver(threadId, empty)
+      ++draftNumber to draftMark
     }
-    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }.also { DraftWrites.track(threadId, it) }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty, handover) }.also { DraftWrites.track(threadId, it) }
   }
 
   /** Answers the agent's open question. Null [answers] dismiss it without an answer. */
