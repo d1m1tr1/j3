@@ -76,7 +76,7 @@ private fun stamp(file: Path): String {
 }
 
 /** The file of [path] below [top], when each folder on the way is a folder and no link; null when one is not, or the path leaves [top] or names `.git`. */
-private fun placed(top: Path, path: String): Path? {
+internal fun placed(top: Path, path: String): Path? {
   val names = path.split('/')
   if (names.any { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }) return null
   var at = top

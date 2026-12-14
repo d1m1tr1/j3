@@ -1927,6 +1927,7 @@ internal class FilesTab(
       FileAct.EXPAND_BELOW -> hand.find(RowKey(at.place, if (target.kind == RowKind.TOP) RowKey.TOP else target.path, true))?.let { expandBelow(it) }
       FileAct.RELOAD -> reload()
       FileAct.COMMIT -> openChanges(act, target, at)
+      FileAct.GIT_ADD -> if (target.kind != RowKind.TOP) gitAct(act, target, at)
       FileAct.CHANGES -> if (folderRow) openChanges(act, target, at) else {
         val threadId = at.threadId ?: return say(WHY_NO_THREAD_CHANGES)
         val change = changeOf(target.path, changes(at)) ?: return say(WHY_NO_CHANGES)
@@ -1943,6 +1944,54 @@ internal class FilesTab(
       FileAct.ROLL_BACK -> if (!folderRow) askRollBack(target, at)
       else -> {}
     }
+  }
+
+  /**
+   * Add to Git and Add to .gitignore (issue #46): the text of the row's open tabs is saved first, so git takes what
+   * the user sees; the row is looked at again off the UI thread, and the act runs in the deepest repository that
+   * holds it, at its real top. One act on files at a time. The folder is read again after it.
+   */
+  private fun gitAct(act: FileAct, target: FileTarget, at: FilesRoot) {
+    if (acting) return say("Another act on files is under way.")
+    val folder = target.kind == RowKind.FOLDER
+    val name = target.path.substringAfterLast('/')
+    val list = listed?.get(at.place)
+    val repos = list?.repos?.map { it.first }.orEmpty()
+    val topRepository = list?.topRepository == true
+    if (!savedBelow(listOf(Path.of(at.folder, target.path)))) return say("$name has changes that could not be saved: nothing was done.")
+    acting = true
+    scope.launch {
+      try {
+        val line = withContext(Dispatchers.IO) {
+          try {
+            when (val look = lookAgain(target)) {
+              is Look.Refused -> look.reason
+              is Look.Found -> {
+                val repo = repositoryFor(target.path, repos, topRepository)
+                if (repo == null) "$name is not in a repository."
+                else gitActIn(act, look.at.root.resolve(repo).toString(), if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/"), name, folder)
+              }
+            }
+          }
+          finally {
+            j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+          }
+        }
+        if (at in roots) say(line)
+      }
+      finally {
+        acting = false
+      }
+    }
+  }
+
+  /** Runs [act] for the row at [inside] of the repository at its real top [top]; gives the Files line. Off the UI thread. */
+  private fun gitActIn(act: FileAct, top: String, inside: String, name: String, folder: Boolean): String = when (act) {
+    FileAct.GIT_ADD -> when (val end = j3.git.addToGit(top, inside, folder)) {
+      is j3.git.AddEnd.Added -> j3.git.addedLine(name, folder, end.count)
+      is j3.git.AddEnd.Refused -> end.reason
+    }
+    else -> ""
   }
 
   /**
@@ -2107,7 +2156,7 @@ internal class FilesTab(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
       FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK, FileAct.REMOVE_PROJECT,
-      FileAct.COMMIT,
+      FileAct.COMMIT, FileAct.GIT_ADD,
     )
 
     /** The acts that a folder row gets only when a later task builds them for a folder. */
