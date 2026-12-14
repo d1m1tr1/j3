@@ -685,7 +685,8 @@ internal class ThreadPanelController(private val project: Project, private val s
           if (!changesAsks.isLatest(ask)) return@show
           val tab = com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java) ?: return@show
           // Looked at again from memory as the window is up: the same thread in front, in the same folder.
-          j3.ui.right.showRefusal(filter, tab.frontThreadId(), sessions.store.get(filter.threadId)?.workDir, folder)?.let { return@show say(it) }
+          // The tab follows the selection a little later: a thread is in front only when the selection has it too.
+          j3.ui.right.showRefusal(filter, tab.frontThreadId()?.takeIf { it == selectedNow() }, sessions.store.get(filter.threadId)?.workDir, folder)?.let { return@show say(it) }
           if (commit) right.choose(filter.threadId) { it.copy(scope = j3.ui.right.ChangeScope.UNCOMMITTED, selected = null, notice = null) }
           tab.showDocuments(filter)
           if (commit) tab.focusCommitMessage()
