@@ -30,6 +30,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -117,17 +121,23 @@ internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton
     }
     Column(Modifier.weight(1f)) {
       Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      Text(row.words, color = toneColor(row.tone), fontSize = 12.sp, fontFamily = if (row.mono) FontFamily.Monospace else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      RowWords(row)
+      row.extraLine?.let { Text(it, color = shadeColor(J3Palette.dim), fontSize = 12.sp) }
+      row.source?.let { SourceLineText(it) }
     }
     // Looking at a page and opening one is always possible; what changes the settings waits until they were read.
     for (action in row.actions) {
       val enabled = editable || action.link || action.button == AgentButton.RETRY
       if (action.link) {
-        Text(
-          action.label, color = shadeColor(J3Palette.blue), maxLines = 1, softWrap = false,
-          style = androidx.compose.ui.text.TextStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
-          modifier = Modifier.clickable(role = Role.Button) { press(action.button) },
-        )
+        val link = @Composable {
+          Text(
+            action.label, color = shadeColor(J3Palette.blue), maxLines = 1, softWrap = false,
+            style = androidx.compose.ui.text.TextStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+            modifier = Modifier.alpha(if (action.enabled) 1f else 0.45f).clickable(enabled = action.enabled, role = Role.Button) { press(action.button) }
+              .semantics { action.tip?.let { contentDescription = action.label + ". " + it } },
+          )
+        }
+        if (action.tip != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(action.tip) }) { link() } else link()
       }
       else RowButton(action.label, enabled = enabled && action.enabled, primary = action.primary, tip = action.tip) { press(action.button) }
     }
@@ -136,6 +146,43 @@ internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton
 }
 
 private const val SHOW_IN_PICKERS_LABEL = j3.agents.SHOW_IN_PICKERS
+
+/**
+ * The words of a row in the colour of its state, its [AgentsPageRow.strong] end bold in the text's colour (a newer
+ * version, as the board `Updates` draws it), and [AgentsPageRow.wordsTip] under the pointer.
+ */
+@Composable
+private fun RowWords(row: AgentsPageRow) {
+  val strong = row.strong?.takeIf { row.words.endsWith(it) }
+  val text = androidx.compose.ui.text.buildAnnotatedString {
+    append(if (strong == null) row.words else row.words.removeSuffix(strong))
+    if (strong != null) withStyle(androidx.compose.ui.text.SpanStyle(color = shadeColor(J3Palette.text), fontWeight = FontWeight.SemiBold)) { append(strong) }
+  }
+  val words = @Composable {
+    Text(text, color = toneColor(row.tone), fontSize = 12.sp, fontFamily = if (row.mono) FontFamily.Monospace else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
+  }
+  if (row.wordsTip == null) words() else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.wordsTip) }) { words() }
+}
+
+/** The dim line of where a newest version came from; a press on the place opens its whole address in the browser. */
+@Composable
+private fun SourceLineText(line: SourceLine) {
+  val blue = shadeColor(J3Palette.blue)
+  val text = androidx.compose.ui.text.buildAnnotatedString {
+    append(line.before)
+    if (line.place != null && line.address != null) {
+      val address = line.address
+      withLink(androidx.compose.ui.text.LinkAnnotation.Clickable(tag = address, linkInteractionListener = { com.intellij.ide.BrowserUtil.browse(address) })) {
+        withStyle(androidx.compose.ui.text.SpanStyle(color = blue)) { append(line.place) }
+      }
+    }
+    else if (line.place != null) append(line.place)
+    append(line.after)
+  }
+  Text(text, color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.semantics {
+    line.address?.let { contentDescription = line.before + line.place + line.after + ". Open " + it }
+  })
+}
 
 /** A warning that stays until it is closed. */
 @Composable
@@ -456,7 +503,7 @@ internal class J3AgentsConfigurable(
       AgentButton.SIGN_IN, AgentButton.TRY_AGAIN -> SignInTerminal.open(project, component, row.id, row.name)
       AgentButton.REMOVE -> if (custom != null) set(model.edited.copy(custom = model.edited.custom.filterNot { it === custom }))
       AgentButton.INSTALL, AgentButton.UPDATE -> installPage(row.id)?.let { com.intellij.ide.BrowserUtil.browse(it) }
-      AgentButton.RUN_UPDATE -> {
+      AgentButton.RUN_UPDATE, AgentButton.CHECK_FOR_UPDATES -> {
         // The program the row found and named in the button's tip: the one that updates itself.
         val cli = states.clis.value[row.id]?.takeIf { it.updates } ?: return
         val program = cli.path ?: return

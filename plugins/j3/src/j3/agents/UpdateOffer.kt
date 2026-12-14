@@ -1,5 +1,7 @@
 package j3.agents
 
+import j3.git.lineOf
+
 /*
  * What the row of an agent offers, from its installed version and the newest version of its place (spec
  * 2026-12-11, "The comparison"). Only a higher version for this install is an update; no answer is better than a
@@ -94,3 +96,49 @@ fun updateOffer(installed: String?, newest: String?, channel: Channel?, minimum:
     else -> Offer.Channel(word, older = true)
   }
 }
+
+/**
+ * What the offer adds to a row: the [words] after the row's own (null: none), the part of them drawn bold
+ * ([strong]), the tooltip over them ([tip]) and the [extraLine] under the row.
+ */
+data class OfferWords(val words: String?, val strong: String?, val tip: String?, val extraLine: String?)
+
+/** The words that name the version [version] of [place]: `stable channel: 2.1.341`, or `registry.npmjs.org: 2.1.341`. */
+private fun placeVersion(place: Place?, version: String): String = when (val channel = place?.channel) {
+  null -> (place?.host?.let { "$it: " } ?: "") + version
+  else -> "${channel.word} channel: $version"
+}
+
+/**
+ * The words of [offer] on the row of the agent [name], with the [place] that named the version and Claude's settings
+ * ([claude]). [home] is written `~` in a file's path. The tooltip of updates turned off names the variable and where
+ * j3 found it, never its value.
+ */
+fun offerWords(offer: Offer, name: String, place: Place?, claude: ClaudeUpdates?, home: String): OfferWords {
+  val who = lineOf(name.take(400), 80)
+  val background = "$who does not update itself in the background.".takeIf { claude?.autoUpdaterOff != null && offer !is Offer.TurnedOff }
+  return when (offer) {
+    is Offer.Newer -> {
+      val words = if (place?.channel == Channel.STABLE) placeVersion(place, offer.version) else "${offer.version} is available"
+      OfferWords(words, words, null, background)
+    }
+    Offer.Newest -> OfferWords("newest", null, null, background)
+    is Offer.Channel -> OfferWords(
+      placeVersion(place, offer.version), null,
+      "$who's own updates move to the channel's version, also when it is older.".takeIf { offer.older && place?.channel == Channel.STABLE }, background,
+    )
+    is Offer.BelowMinimum -> OfferWords("${placeVersion(place, offer.version)}, below the minimum ${offer.minimum} in Claude's settings", null, null, background)
+    Offer.TurnedOff -> {
+      val where = when (val found = claude?.updatesOff) {
+        is Found.File -> "j3 found it in the env of ${j3.settings.shortPath(found.path, home)}."
+        else -> "j3 found it in the environment it starts $who with."
+      }
+      OfferWords("updates are turned off for $who", null, "$DISABLE_UPDATES turns off all updates of $who, also claude update. $where", null)
+    }
+    is Offer.NotKnown -> OfferWords(null, null, null, background)
+  }
+}
+
+/** The tooltip of `Check for updates`: j3 cannot tell, and the command it runs, [program] as the row names it. */
+fun checkForUpdatesTip(name: String, program: String): String =
+  "j3 cannot tell whether there is a newer ${lineOf(name.take(400), 80)}. This runs its own update command: ${lineOf(program.take(2_000), 300)} update"

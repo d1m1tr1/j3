@@ -117,6 +117,8 @@ enum class AgentButton(val label: String) {
   OPEN_TERMINAL("Open terminal"),
   /** Asks the agent again: its program did not answer as an agent does. */
   RETRY("Try again"),
+  /** A quiet link that runs the CLI's own update command, as [RUN_UPDATE] does: j3 cannot tell whether there is a newer version. */
+  CHECK_FOR_UPDATES("Check for updates"),
 }
 
 const val AGENT_CHECKING: String = "Checking…"
@@ -229,6 +231,14 @@ data class PickerSwitch(val on: Boolean, val enabled: Boolean)
 data class AgentsPageRow(
   val id: String, val name: String, val mark: AgentMark, val words: String, val tone: j3.agents.RowTone, val actions: List<RowAction>,
   val switch: PickerSwitch?, val mono: Boolean = false,
+  /** The end of [words] drawn bold: a newer version. Null: none. */
+  val strong: String? = null,
+  /** What the words say under the pointer. Null: nothing. */
+  val wordsTip: String? = null,
+  /** A line under the words. Null: none. */
+  val extraLine: String? = null,
+  /** The dim line of where the newest version came from. Null: none. */
+  val source: SourceLine? = null,
 )
 
 private fun buttonOf(control: j3.agents.RowControl): AgentButton = when (control) {
@@ -272,6 +282,10 @@ fun catalogPageRow(
   working: Int = 0,
   /** The user's folder, written `~` in the path of a located program. */
   home: String = "",
+  /** What the row offers from the newest version j3 knows; null: no look gave an answer yet. */
+  offer: j3.agents.Offer? = null,
+  /** What j3 knows of the newest version: the place and Claude's settings, for the words of [offer]. */
+  newest: Newest? = null,
 ): AgentsPageRow {
   val mark = j3.agents.catalogMark(entry)
   val state = catalogRowState(entry, check, cli)
@@ -285,37 +299,48 @@ fun catalogPageRow(
   // A failed update is said also when the check finds no program after it: the terminal says why.
   val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && (hasProgram(state) || it.exit != 0) }
   val failed = ended != null && ended.exit != 0
-  val endWords = ended?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name).substringBefore(" · ")) }
+  // After an update that ended well, the new look says what is true; the end words stand until it answered.
+  val endWords = ended?.takeIf { failed || offer == null }?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name).substringBefore(" · ")) }
+  val said = offer?.takeIf { running == null && endWords == null && hasProgram(state) }?.let { j3.agents.offerWords(it, name, newest?.place, newest?.claude, home) }
   val words = when {
     running != null -> j3.agents.updatingWords(name)
     endWords != null -> endWords
-    else -> j3.agents.rowWords(state!!, name) + if (stillNot) " · still not signed in" else ""
+    else -> j3.agents.rowWords(state!!, name) + (if (stillNot) " · still not signed in" else "") + (said?.words?.let { " · $it" } ?: "")
   }
   val tone = when {
     running != null -> j3.agents.RowTone.DIM
     failed -> j3.agents.RowTone.BAD
+    offer == j3.agents.Offer.TurnedOff && said != null -> j3.agents.RowTone.DIM
     else -> j3.agents.rowTone(state!!)
   }
   val controls = state?.let { j3.agents.rowControls(it, canSignIn = signInArgv(entry.id, null) != null) }.orEmpty()
-  val updating = program != null || running != null
+  val tooOld = state is j3.agents.AgentRowState.TooOld || state is j3.agents.AgentRowState.NoAcpMode
+  // Update only for a newer version known for this install, a program too old for j3, a failed update, and while one runs.
+  val updating = (program != null && (tooOld || failed || offer is j3.agents.Offer.Newer)) || running != null
+  val shownProgram = (program ?: cli?.path)?.let { if (cli?.located == true) shortPath(it, home) else it.substringAfterLast('/') }
   val updateButton = (program ?: cli?.path)?.takeIf { updating }?.let { path ->
     val shown = if (cli?.located == true) shortPath(path, home) else path.substringAfterLast('/')
     val waits = working > 0 && running == null
-    val primary = state is j3.agents.AgentRowState.TooOld || state is j3.agents.AgentRowState.NoAcpMode
+    val primary = tooOld || offer is j3.agents.Offer.Newer
     RowAction(
       AgentButton.RUN_UPDATE, j3.agents.UPDATE_LABEL, false, tip = if (waits) j3.agents.updateWaitsTip(working, name) else j3.agents.updateTip(shown),
       primary = primary && running == null && !failed, enabled = running == null && !waits,
     )
   }
+  // Not known: the quiet link runs the same command, and says that j3 cannot tell.
+  val check = program?.takeIf { updateButton == null && offer is j3.agents.Offer.NotKnown }?.let {
+    RowAction(AgentButton.CHECK_FOR_UPDATES, AgentButton.CHECK_FOR_UPDATES.label, true, tip = if (working > 0) j3.agents.updateWaitsTip(working, name) else j3.agents.checkForUpdatesTip(name, shownProgram ?: it),
+      enabled = working == 0)
+  }
   val actions = when {
     failed -> listOfNotNull(updateButton, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true))
-    else -> listOfNotNull(updateButton) +
+    else -> listOfNotNull(updateButton, check) +
             controls.filter { updateButton == null || it != j3.agents.RowControl.UPDATE }.map { RowAction(buttonOf(it), it.label, it.link) } +
             listOfNotNull(RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true).takeIf { running?.terminalShown == false })
   }
   val switchable = runs(state) || state == j3.agents.AgentRowState.NeedsSignIn
   val switch = if (!canSwitch || state is j3.agents.AgentRowState.NotSupported) null else PickerSwitch(switchable && entry.id !in hidden, switchable)
-  return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch)
+  return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch, strong = said?.strong, wordsTip = said?.tip, extraLine = said?.extraLine)
 }
 
 /** Whether a row in [state] stands for a program that is there: only such a program can update itself. */
@@ -367,3 +392,35 @@ fun <R> pageRows(shown: List<AgentShown>, catalog: List<j3.agents.AgentCatalogEn
 
 /** [hidden] with [id] put in, or taken out when it is there: a press of the `Show in pickers` switch. */
 fun flipped(hidden: List<String>, id: String): List<String> = if (id in hidden) hidden.filter { it != id } else hidden + id
+
+/** The dim line under a row: [before], then the [place] (a press opens [address]; null: no place), then [after]. */
+data class SourceLine(val before: String, val place: String?, val address: String?, val after: String)
+
+/** How long ago [ms] is, in words: `just now`, `2 min ago`, `3 h ago`. */
+fun agoWords(ms: Long): String = when {
+  ms < 60_000 -> "just now"
+  ms < 60 * 60_000 -> "${ms / 60_000} min ago"
+  else -> "${ms / (60 * 60_000)} h ago"
+}
+
+/**
+ * The line under a row that says how the agent was installed, where its newest version came from and when ([now] is
+ * the time of drawing). Null with the switch off, before an answer, and with updates turned off. It says only what j3
+ * knows: a failure names its host and its own time. On the `stable` channel it says `version`, never `newest`.
+ */
+fun sourceLine(newest: Newest?, switchOn: Boolean, now: Long, home: String): SourceLine? {
+  if (!switchOn || newest == null) return null
+  val claude = newest.claude
+  if (claude?.updatesOff != null) return null
+  val installed = newest.install?.let { j3.agents.installWords(it) }
+  claude?.unreadable?.firstOrNull()?.let { file ->
+    return SourceLine(listOfNotNull(installed, "j3 could not read " + shortPath(file, home)).joinToString(" · "), null, null, "")
+  }
+  val place = newest.place ?: return SourceLine(listOfNotNull(installed, "j3 knows no public place that names the newest version").joinToString(" · "), null, null, "")
+  val checked = newest.checkedAt?.let { " · checked " + agoWords((now - it).coerceAtLeast(0)) }.orEmpty()
+  if (newest.failed) return SourceLine("", place.host, place.address, " did not answer$checked")
+  if (newest.version == null) return SourceLine("", place.host, place.address, " gave an answer j3 cannot read$checked")
+  val channel = place.channel?.let { c -> (claude?.channelFrom as? j3.agents.Found.File)?.let { "${c.word} channel, from " + shortPath(it.path, home) } }
+  val what = if (place.channel == j3.agents.Channel.STABLE) "version from" else "newest version from"
+  return SourceLine((listOfNotNull(installed, channel) + what).joinToString(" · ") + " ", place.host, place.address, checked)
+}

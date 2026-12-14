@@ -2,6 +2,7 @@ package j3.settings
 
 import j3.agents.AgentState
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -92,7 +93,7 @@ class AgentFactsTest {
     assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
     assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
     assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true), null, home), "a located program that has since gone")
-    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Update", "Open terminal", "Try again"), AgentButton.entries.map { it.label })
+    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Update", "Open terminal", "Try again", "Check for updates"), AgentButton.entries.map { it.label })
     assertEquals(AgentRowFacts("opencode acp", AgentDot.READY, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), null))
     assertEquals(AgentRowFacts("opencode was not found on PATH.", null, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), "opencode was not found on PATH."))
     assertEquals("signed in", signInPhrase(AgentState(true, null, true, "an account's name would stand here")), "never the handshake's text for an agent that answered")
@@ -206,11 +207,11 @@ class AgentFactsTest {
   @Test
   fun `P15D - Update stands first on the row of a CLI whose help lists it, and its tip names the command`() {
     val cli = CliInfo("/x/bin/claude", "2.1.334", located = false, updates = true)
-    val ready = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet())
-    assertEquals("Ready · 2.1.334 · signed in", ready.words)
-    assertEquals(listOf(update, RowAction(AgentButton.CONFIGURE, "Configure", false)), ready.actions)
+    val ready = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), offer = j3.agents.Offer.Newer("2.1.345"))
+    assertEquals("Ready · 2.1.334 · signed in · 2.1.345 is available", ready.words)
+    assertEquals(listOf(update.copy(primary = true), RowAction(AgentButton.CONFIGURE, "Configure", false)), ready.actions)
     // A located program: the tip names it as the row would, with ~ for the home folder.
-    val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), CliInfo("/Users/u/.j3-dev/fake-agy/agy", "1.5.22", located = true, updates = true), emptySet(), home = "/Users/u")
+    val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), CliInfo("/Users/u/.j3-dev/fake-agy/agy", "1.5.22", located = true, updates = true), emptySet(), home = "/Users/u", offer = j3.agents.Offer.Newer("1.5.23"))
     assertEquals("Runs: ~/.j3-dev/fake-agy/agy update", agy.actions.first().tip)
     // No update in its help: no button, never a guessed command.
     assertEquals(listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli.copy(updates = false), emptySet()).actions)
@@ -233,7 +234,7 @@ class AgentFactsTest {
     // Ended: checked again, with the version it reports now.
     val updated = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli.copy(version = "1.5.23"), emptySet(), update = UpdateRun.Ended("1.5.22", 0))
     assertEquals("Updated: 1.5.22 → 1.5.23 · Ready" to j3.agents.RowTone.GOOD, updated.words to updated.tone)
-    assertEquals(listOf(AgentButton.RUN_UPDATE, AgentButton.CONFIGURE), updated.actions.map { it.button })
+    assertEquals(listOf(AgentButton.CONFIGURE), updated.actions.map { it.button })
     val same = catalogPageRow(entry("codex"), "Codex", known(true, null, true), CliInfo("/x/codex", "0.48", false, updates = true), emptySet(), update = UpdateRun.Ended("0.48", 0))
     assertEquals("Already the newest it knows of · 0.48" to j3.agents.RowTone.GOOD, same.words to same.tone)
     val failed = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), CliInfo("/x/claude", "2.1.334", false, updates = true), emptySet(), update = UpdateRun.Ended("2.1.334", 1))
@@ -250,11 +251,120 @@ class AgentFactsTest {
   @Test
   fun `P15D - Update is off while threads of that agent are working, with the board's tooltip`() {
     val cli = CliInfo("/x/bin/claude", "2.1.334", located = false, updates = true)
-    val row = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), working = 2)
+    val row = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), working = 2, offer = j3.agents.Offer.Newer("2.1.345"))
     assertEquals(
-      RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "2 Claude Code threads are working. Update when they have finished, so no turn loses its agent midway.", enabled = false),
+      RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "2 Claude Code threads are working. Update when they have finished, so no turn loses its agent midway.", primary = true, enabled = false),
       row.actions.first(),
     )
+  }
+
+  private val home = "/Users/u"
+  private val latest = j3.agents.Place("https://downloads.claude.ai/claude-code-releases/latest", "downloads.claude.ai", j3.agents.AnswerKind.PLAIN, j3.agents.Channel.LATEST)
+  private val stable = latest.copy(address = "https://downloads.claude.ai/claude-code-releases/stable", channel = j3.agents.Channel.STABLE)
+  private val npm = j3.agents.Place("https://registry.npmjs.org/@openai/codex/latest", "registry.npmjs.org", j3.agents.AnswerKind.JSON_VERSION, null)
+  private val managedFile = "/Library/Application Support/ClaudeCode/managed-settings.json"
+  private fun claudeSettings(channel: j3.agents.Channel? = j3.agents.Channel.LATEST, minimum: String? = null, off: j3.agents.Found? = null, background: j3.agents.Found? = null) =
+    j3.agents.ClaudeUpdates(channel, j3.agents.Found.File(managedFile).takeIf { channel == j3.agents.Channel.STABLE }, minimum, null, off, background, false, emptyList())
+  private fun newest(place: j3.agents.Place?, version: String?, claude: j3.agents.ClaudeUpdates? = null) = Newest(place, null, version, false, 1L, claude, "/x/bin/claude")
+  private val claudeCli = CliInfo("/x/bin/claude", "2.1.341", located = false, updates = true)
+  private fun claudeRow(offer: j3.agents.Offer?, newest: Newest?, cli: CliInfo = claudeCli, working: Int = 0) =
+    catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), home = home, offer = offer, newest = newest, working = working)
+  private val configure = RowAction(AgentButton.CONFIGURE, "Configure", false)
+
+  @Test
+  fun `16 - a newer version on latest - the row names it in bold, and Update is blue`() {
+    val row = claudeRow(j3.agents.Offer.Newer("2.1.345"), newest(latest, "2.1.345", claudeSettings()))
+    assertEquals("Ready · 2.1.341 · signed in · 2.1.345 is available", row.words)
+    assertEquals("2.1.345 is available", row.strong)
+    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: claude update", primary = true), configure), row.actions)
+    assertNull(row.extraLine)
+  }
+
+  @Test
+  fun `16 - the newest - the row says newest and has no button`() {
+    val codex = catalogPageRow(entry("codex"), "Codex", known(true, null, true), CliInfo("/x/codex", "0.177.1", false, updates = true), emptySet(),
+                               offer = j3.agents.Offer.Newest, newest = newest(npm, "0.177.1"))
+    assertEquals("Ready · 0.177.1 · signed in · newest", codex.words)
+    assertEquals(listOf(configure), codex.actions)
+  }
+
+  @Test
+  fun `16 - on stable an older channel version has no button and says why under the pointer`() {
+    val row = claudeRow(j3.agents.Offer.Channel("2.1.341", older = true), newest(stable, "2.1.341", claudeSettings(j3.agents.Channel.STABLE)), claudeCli.copy(version = "2.1.345"))
+    assertEquals("Ready · 2.1.345 · signed in · stable channel: 2.1.341", row.words)
+    assertEquals("Claude Code's own updates move to the channel's version, also when it is older.", row.wordsTip)
+    assertEquals(listOf(configure), row.actions)
+    assertNull(row.strong)
+  }
+
+  @Test
+  fun `16 - on stable a higher channel version is an update, named by its channel`() {
+    val row = claudeRow(j3.agents.Offer.Newer("2.1.345"), newest(stable, "2.1.345", claudeSettings(j3.agents.Channel.STABLE)))
+    assertEquals("Ready · 2.1.341 · signed in · stable channel: 2.1.345", row.words)
+    assertEquals("stable channel: 2.1.345", row.strong)
+    assertEquals(AgentButton.RUN_UPDATE, row.actions.first().button)
+  }
+
+  @Test
+  fun `16 - not known - the words of today and the quiet link, which says why`() {
+    val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), CliInfo("/x/agy", "1.5.27", false, updates = true), emptySet(),
+                             offer = j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_PLACE), newest = Newest(null, null, null, false, null, null, "/x/agy"))
+    assertEquals("Ready · 1.5.27 · sign-in not checked", agy.words)
+    assertEquals(
+      listOf(RowAction(AgentButton.CHECK_FOR_UPDATES, "Check for updates", true, tip = "j3 cannot tell whether there is a newer Antigravity. This runs its own update command: agy update"), configure),
+      agy.actions,
+    )
+    // A program whose help lists no update: no link.
+    assertEquals(listOf(configure), claudeRow(j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_ANSWER), null, claudeCli.copy(updates = false)).actions)
+    // Threads at work: the link waits too.
+    assertFalse(claudeRow(j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.SWITCH_OFF), null, working = 1).actions.first().enabled)
+  }
+
+  @Test
+  fun `16 - updates turned off - no button, no link, and the tooltip names the variable and where, never its value`() {
+    val inFile = claudeRow(j3.agents.Offer.TurnedOff, newest(null, null, claudeSettings(off = j3.agents.Found.File("/Users/u/.claude/settings.json"))))
+    assertEquals("Ready · 2.1.341 · signed in · updates are turned off for Claude Code", inFile.words)
+    assertEquals(j3.agents.RowTone.DIM, inFile.tone)
+    assertEquals(listOf(configure), inFile.actions)
+    assertEquals("DISABLE_UPDATES turns off all updates of Claude Code, also claude update. j3 found it in the env of ~/.claude/settings.json.", inFile.wordsTip)
+    assertFalse("=" in inFile.wordsTip!!)
+    val inEnv = claudeRow(j3.agents.Offer.TurnedOff, newest(null, null, claudeSettings(off = j3.agents.Found.Environment)))
+    assertEquals("DISABLE_UPDATES turns off all updates of Claude Code, also claude update. j3 found it in the environment it starts Claude Code with.", inEnv.wordsTip)
+  }
+
+  @Test
+  fun `16 - DISABLE_AUTOUPDATER alone - the row of a newer version and one more line`() {
+    val row = claudeRow(j3.agents.Offer.Newer("2.1.345"), newest(latest, "2.1.345", claudeSettings(background = j3.agents.Found.Environment)))
+    assertEquals(AgentButton.RUN_UPDATE, row.actions.first().button)
+    assertEquals("Claude Code does not update itself in the background.", row.extraLine)
+  }
+
+  @Test
+  fun `16 - below the minimum - no button, and the words name the minimum`() {
+    val row = claudeRow(j3.agents.Offer.BelowMinimum("2.1.330", "2.1.340"), newest(stable, "2.1.330", claudeSettings(j3.agents.Channel.STABLE, minimum = "2.1.340")))
+    assertEquals("Ready · 2.1.341 · signed in · stable channel: 2.1.330, below the minimum 2.1.340 in Claude's settings", row.words)
+    assertEquals(listOf(configure), row.actions)
+  }
+
+  @Test
+  fun `16 - too old for j3 keeps a blue Update whatever j3 knows, and no look yet gives no Update`() {
+    val old = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null, j3.agents.NO_ACP_MODE), CliInfo("/x/agy", "1.2.6", false, updates = true), emptySet(),
+                             offer = j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_PLACE))
+    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: agy update", primary = true)), old.actions)
+    assertEquals(listOf(configure), claudeRow(null, null).actions)
+    assertEquals("Ready · 2.1.341 · signed in", claudeRow(null, null).words)
+  }
+
+  @Test
+  fun `16 - after an update that ended well the new look speaks, and a run is as today`() {
+    val after = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli.copy(version = "2.1.345"), emptySet(),
+                               update = UpdateRun.Ended("2.1.341", 0), offer = j3.agents.Offer.Newest, newest = newest(latest, "2.1.345"))
+    assertEquals("Ready · 2.1.345 · signed in · newest", after.words)
+    val running = claudeRow(j3.agents.Offer.Newer("2.1.345"), null).let {
+      catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli, emptySet(), update = UpdateRun.Running(true), offer = j3.agents.Offer.Newer("2.1.345"))
+    }
+    assertEquals("Updating… · in the terminal «Update Claude Code»", running.words)
+    assertFalse(running.actions.first().enabled)
   }
 
   @Test
