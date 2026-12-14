@@ -80,10 +80,12 @@ fun migrated(projects: List<String>): List<Workspace> = listOf(Workspace(DEFAULT
 /**
  * Whether a thread of [threadProject] shows in the window of [workspace]: a thread with no project ([threadProject]
  * null) shows in every workspace; a thread whose project is in [workspace] shows there; a thread whose project is in
- * none of [all] shows in [DEFAULT_ID], so that no thread is ever out of reach.
+ * none of [all] shows in [DEFAULT_ID], so that no thread is ever out of reach. A thread of a folder the user took out
+ * of j3 ([removed]) shows in no workspace, also while a record still has its folder.
  */
-fun shownIn(threadProject: String?, workspace: Workspace, all: List<Workspace>): Boolean {
+fun shownIn(threadProject: String?, workspace: Workspace, all: List<Workspace>, removed: Set<String> = emptySet()): Boolean {
   if (threadProject == null) return true
+  if (j3.projects.hiddenByRemoval(threadProject, removed)) return false
   val project = samePlace(threadProject)
   if (workspace.projects.any { samePlace(it) == project }) return true
   return workspace.id == DEFAULT_ID && all.none { other -> other.projects.any { samePlace(it) == project } }
@@ -115,21 +117,22 @@ fun idOfFolder(home: Path, folder: Path): String? {
 
 /**
  * The threads of [threads] that the window of [workspace] shows ([shownIn]). A thread whose folder [noProject] says is
- * no project (a scratch folder, a workspace's folder) is a thread with no project.
+ * no project (a scratch folder, a workspace's folder) is a thread with no project. None of a folder of [removed].
  */
-fun threadsIn(threads: List<J3Thread>, workspace: Workspace, all: List<Workspace>, noProject: (String) -> Boolean): List<J3Thread> =
-  threads.filter { shownIn(it.projectPath.takeIf { path -> !noProject(path) }, workspace, all) }
+fun threadsIn(threads: List<J3Thread>, workspace: Workspace, all: List<Workspace>, noProject: (String) -> Boolean, removed: Set<String> = emptySet()): List<J3Thread> =
+  threads.filter { shownIn(it.projectPath.takeIf { path -> !noProject(path) }, workspace, all, removed) }
 
 /**
  * The projects the window of [workspace] has: its own; for [DEFAULT_ID] also each of [registered] (`projects.json`)
  * that is in no workspace of [all] and that [noProject] does not take for j3's own folder. Their threads show there
- * too ([shownIn]).
+ * too ([shownIn]). A folder of [removed] is no window's project, also while a record still has it.
  */
-fun projectsOf(workspace: Workspace, all: List<Workspace>, registered: List<String>, noProject: (String) -> Boolean): List<String> {
-  if (workspace.id != DEFAULT_ID) return workspace.projects
+fun projectsOf(workspace: Workspace, all: List<Workspace>, registered: List<String>, noProject: (String) -> Boolean, removed: Set<String> = emptySet()): List<String> {
+  val gone = removed.map(::samePlace).toSet()
+  if (workspace.id != DEFAULT_ID) return workspace.projects.filter { samePlace(it) !in gone }
   val inSome = all.flatMap { it.projects }.map(::samePlace).toSet()
   val loose = registered.map(::samePlace).filter { it !in inSome && !noProject(it) }
-  return (workspace.projects.map(::samePlace) + loose).distinct()
+  return (workspace.projects.map(::samePlace) + loose).distinct().filter { it !in gone }
 }
 
 /**

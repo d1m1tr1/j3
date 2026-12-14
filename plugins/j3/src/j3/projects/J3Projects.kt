@@ -61,7 +61,8 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
   }
 
   companion object {
-    private val LOCK = Any()
+    /** The lock of `projects.json` and of `removed-projects.json` ([RemovedProjects]): a removal and an add take it whole. */
+    internal val LOCK = Any()
 
     /** Absolute, without `..` segments or a trailing slash, so the same folder is never listed twice. */
     fun normalise(path: String): String = Path.of(path).toAbsolutePath().normalize().toString()

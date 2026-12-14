@@ -152,10 +152,12 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
   }
 
   private fun readAndShow() {
-    val workspaces = WorkspacesService.getInstance().reload()
-    val threads = j3.sessions.ThreadSessions.getInstance().store.list()
+    val service = WorkspacesService.getInstance()
+    val workspaces = service.reload()
+    val removed = service.removed.value
+    val threads = j3.projects.visibleThreads(j3.sessions.ThreadSessions.getInstance().store.list(), removed)
     val open = openIds()
-    val rows = workspaceRows(workspaces, threads, open, System.currentTimeMillis(), j3.threads.Scratch::isScratch, registered = j3.projects.J3Projects().list())
+    val rows = workspaceRows(workspaces, threads, open, System.currentTimeMillis(), j3.threads.Scratch::isScratch, registered = j3.projects.J3Projects().list(), removed = removed)
     val note = listOfNotNull("j3 ${j3.J3Version.shown}", workingNote(threads)).joinToString(" · ")
     ApplicationManager.getApplication().invokeLater({ show(rows, note) }, com.intellij.openapi.application.ModalityState.any())
   }

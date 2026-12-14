@@ -1,0 +1,95 @@
+package j3.projects
+
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
+
+/** Issue #10, Task 2: the list of the folders the user took out of j3. */
+class RemovedProjectsTest {
+  @Test
+  fun `an empty home has an empty list`() = withTempHome {
+    assertEquals(emptyList<String>(), RemovedProjects().list())
+  }
+
+  @Test
+  fun `a folder added twice is listed once, and the second add says it was there`() = withTempHome {
+    val removed = RemovedProjects()
+    assertTrue(removed.add("/w/shop"))
+    assertFalse(removed.add("/w/shop"))
+    assertEquals(listOf("/w/shop"), RemovedProjects().list())
+  }
+
+  @Test
+  fun `a folder with two dots or a slash at its end is the same folder`() = withTempHome {
+    val removed = RemovedProjects()
+    assertTrue(removed.add("/w/x/../shop/"))
+    assertFalse(removed.add("/w/shop"))
+    assertEquals(listOf("/w/shop"), removed.list())
+    assertTrue(removed.drop("/w/shop/"))
+    assertFalse(removed.drop("/w/shop"))
+    assertEquals(emptyList<String>(), removed.list())
+  }
+
+  @Test
+  fun `a file that is not JSON reads as empty and a read does not write over it`() = withTempHome { home ->
+    Files.createDirectories(home)
+    val file = home.resolve("removed-projects.json")
+    Files.writeString(file, "not json")
+    assertEquals(emptyList<String>(), RemovedProjects().list())
+    assertFalse(RemovedProjects().drop("/w/shop"))
+    assertEquals("not json", Files.readString(file))
+    // The next removal writes it.
+    assertTrue(RemovedProjects().add("/w/shop"))
+    assertEquals(listOf("/w/shop"), RemovedProjects().list())
+  }
+
+  @Test
+  fun `a file over 1 MB is not read`() = withTempHome { home ->
+    Files.createDirectories(home)
+    val file = home.resolve("removed-projects.json")
+    Files.writeString(file, "[\"/w/shop\"" + " ".repeat(1 shl 20) + "]")
+    assertEquals(emptyList<String>(), RemovedProjects().list())
+  }
+
+  @Test
+  fun `a link in place of the file is not followed`() = withTempHome { home ->
+    Files.createDirectories(home)
+    val elsewhere = Files.createTempFile("j3-removed", ".json")
+    try {
+      Files.writeString(elsewhere, "[\"/w/shop\"]")
+      Files.createSymbolicLink(home.resolve("removed-projects.json"), elsewhere)
+      assertEquals(emptyList<String>(), RemovedProjects().list())
+      assertTrue(RemovedProjects().add("/w/other"))
+      // The link itself was replaced: what it led to is as it was.
+      assertEquals("[\"/w/shop\"]", Files.readString(elsewhere))
+      assertFalse(Files.isSymbolicLink(home.resolve("removed-projects.json")))
+      assertEquals(listOf("/w/other"), RemovedProjects().list())
+    }
+    finally {
+      Files.deleteIfExists(elsewhere)
+    }
+  }
+
+  @Test
+  fun `the file is the user's only`() = withTempHome { home ->
+    RemovedProjects().add("/w/shop")
+    val file = home.resolve("removed-projects.json")
+    assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+    assertEquals(listOf("removed-projects.json"), Files.list(home).use { s -> s.map { it.fileName.toString() }.toList() })
+  }
+
+  @Test
+  fun `a thread is hidden by its own folder only, and a thread with no project never`() {
+    val removed = setOf("/w/shop")
+    assertTrue(hiddenByRemoval("/w/shop", removed))
+    assertTrue(hiddenByRemoval("/w/shop/", removed))
+    assertFalse(hiddenByRemoval("/w/shop-2", removed))
+    assertFalse(hiddenByRemoval("/w/shop/sub", removed))
+    assertFalse(hiddenByRemoval(null, removed))
+    assertFalse(hiddenByRemoval("/w/shop", emptySet()))
+  }
+}

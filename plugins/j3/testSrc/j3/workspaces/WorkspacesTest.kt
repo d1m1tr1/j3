@@ -88,6 +88,33 @@ class WorkspacesTest {
   }
 
   @Test
+  fun `issue 10 - a thread of a removed folder is in no workspace, also when a record still has the folder`() {
+    val default = Workspace(DEFAULT_ID, "Default", listOf("/w/shop"), null)
+    val work = Workspace("work", "Work", listOf("/w/shop/", "/w/shop-2"), null)
+    val all = listOf(default, work)
+    val removed = setOf("/w/shop")
+    assertFalse(shownIn("/w/shop", default, all, removed))
+    assertFalse(shownIn("/w/shop", work, all, removed))
+    // A removed folder in no record at all does not fall back to Default either.
+    assertFalse(shownIn("/w/shop", default, emptyList<Workspace>().plus(Workspace(DEFAULT_ID, "Default", emptyList(), null)), removed))
+    // Another folder of the same start shows.
+    assertTrue(shownIn("/w/shop-2", work, all, removed))
+    // A thread with no project shows everywhere.
+    assertTrue(shownIn(null, default, all, removed))
+    assertTrue(shownIn(null, work, all, removed))
+  }
+
+  @Test
+  fun `issue 10 - a removed folder in projects json is not one of Default's projects`() {
+    val default = Workspace(DEFAULT_ID, "Default", emptyList(), null)
+    val all = listOf(default)
+    assertEquals(listOf("/w/other"), projectsOf(default, all, listOf("/w/shop", "/w/other"), { false }, setOf("/w/shop")))
+    // Nor one of a record that still has it.
+    val work = Workspace("work", "Work", listOf("/w/shop", "/w/b"), null)
+    assertEquals(listOf("/w/b"), projectsOf(work, all + work, emptyList(), { false }, setOf("/w/shop/")))
+  }
+
+  @Test
   fun `the folder of a workspace is in the j3 home, Default's the one of today`() {
     val home = Path.of("/h/.j3")
     assertEquals(home.resolve("workspace"), folderOf(home, DEFAULT_ID))

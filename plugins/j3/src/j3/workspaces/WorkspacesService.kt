@@ -29,9 +29,20 @@ class WorkspacesService {
   /** The workspaces as read last; empty before the first read. For the UI thread. */
   val changes: StateFlow<List<Workspace>?> = _all
 
-  /** Reads the store again. Off the UI thread. */
+  private val _removed = MutableStateFlow<Set<String>>(emptySet())
+
+  /**
+   * The folders the user took out of j3 ([j3.projects.RemovedProjects]) as read last with the workspaces: their threads
+   * are shown nowhere. Empty before the first read. For the UI thread.
+   */
+  val removed: StateFlow<Set<String>> = _removed
+
+  /** Reads the store and the list of removed folders again. Off the UI thread. */
   @Synchronized
-  fun reload(): List<Workspace> = store.list().also { _all.value = it }
+  fun reload(): List<Workspace> {
+    _removed.value = j3.projects.RemovedProjects().list().toSet()
+    return store.list().also { _all.value = it }
+  }
 
   /** The workspace [id] as read last. */
   fun of(id: String): Workspace? = all().firstOrNull { it.id == id }
@@ -50,14 +61,14 @@ class WorkspacesService {
     val all = all()
     val workspace = all.firstOrNull { it.id == id } ?: return emptyList()
     val registered = if (id == DEFAULT_ID) j3.projects.J3Projects().list() else emptyList()
-    return projectsOf(workspace, all, registered) { folder -> noProject.computeIfAbsent(folder) { Scratch.isScratch(it) } }
+    return projectsOf(workspace, all, registered, { folder: String -> noProject.computeIfAbsent(folder) { Scratch.isScratch(it) } }, _removed.value)
   }
 
   /** The threads of [threads] that the window of the workspace [id] shows. Asks the file system: off the UI thread. */
   fun threadsOf(id: String, threads: List<J3Thread>): List<J3Thread> {
     val all = all()
     val workspace = all.firstOrNull { it.id == id } ?: return emptyList()
-    return threadsIn(threads, workspace, all) { folder -> noProject.computeIfAbsent(folder) { Scratch.isScratch(it) } }
+    return threadsIn(threads, workspace, all, { folder: String -> noProject.computeIfAbsent(folder) { Scratch.isScratch(it) } }, _removed.value)
   }
 
   /** Whether a thread's folder is no project, as the file system said once for each folder. */

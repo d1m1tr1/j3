@@ -13,16 +13,17 @@ data class WorkspaceRow(
 
 /**
  * The rows of [workspaces] in their order, with the threads of [threads] each shows; [open] are the ids with a window.
- * [registered] is `projects.json`, for the projects Default has ([projectsOf]).
+ * [registered] is `projects.json`, for the projects Default has ([projectsOf]). [removed] are the folders taken out of j3:
+ * their threads and the folders are left out.
  */
 fun workspaceRows(
-  workspaces: List<Workspace>, threads: List<J3Thread>, open: Set<String>, now: Long, noProject: (String) -> Boolean, registered: List<String> = emptyList(),
+  workspaces: List<Workspace>, threads: List<J3Thread>, open: Set<String>, now: Long, noProject: (String) -> Boolean, registered: List<String> = emptyList(), removed: Set<String> = emptySet(),
 ): List<WorkspaceRow> =
   workspaces.map { workspace ->
-    val shown = threadsIn(threads, workspace, workspaces, noProject)
+    val shown = threadsIn(threads, workspace, workspaces, noProject, removed)
     val isOpen = workspace.id in open
     // As its window has them: Default's also the projects of j3 that are in no workspace.
-    val has = projectsOf(workspace, workspaces, registered, noProject)
+    val has = projectsOf(workspace, workspaces, registered, noProject, removed)
     val projects = if (has.isEmpty()) "no projects · threads without a project"
                    else has.joinToString(" · ") { samePlace(it).substringAfterLast('/').ifEmpty { it } }
     val working = shown.count { it.state == j3.threads.ThreadState.WORKING }

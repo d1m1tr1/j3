@@ -98,4 +98,16 @@ class WorkspaceRowsTest {
     assertEquals(read, workspaceStatus(null, read, "j3 1.0"))
     assertEquals("j3 1.0", workspaceStatus(null, null, "j3 1.0"))
   }
+
+  @Test
+  fun `issue 10 - a workspace's thread count leaves the threads of a removed folder out`() {
+    val work = Workspace("work", "Work", listOf("/p/shop", "/p/web"), now - day)
+    val all = listOf(Workspace(DEFAULT_ID, DEFAULT_NAME, emptyList(), null), work)
+    val threads = listOf(thread("a", "/p/shop", ThreadState.WORKING), thread("b", "/p/shop"), thread("c", "/p/web"))
+    val rows = workspaceRows(all, threads, open = emptySet(), now = now, noProject = noProject, removed = setOf("/p/shop"))
+    assertEquals("web", rows[1].projects)
+    assertEquals(0, rows[1].working)
+    assertEquals("1 thread · last used yesterday", rows[1].rest)
+    assertEquals("0 threads", rows[0].rest)
+  }
 }
