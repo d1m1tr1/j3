@@ -27,25 +27,29 @@ data class FolderList(
   val tagged: Set<String> = emptySet(),
   /** Whether the top itself has `.git`. */
   val topRepository: Boolean = false,
+  /** The files that git tracks but that are gone from the disk: they have no row, but their folder is tracked. */
+  val gone: Set<String> = emptySet(),
 )
 
 /**
  * The tracked state of the row at [path] ([folder] for a folder) in [list]. A file: yes when git lists it in the index,
  * no when it is untracked. A folder: yes when one of its listed files of its own repository is in the index; no only
  * when the list is whole and all of them are untracked. Not known for a list that was walked, cut before the row, or
- * not read, and for a row in no repository.
+ * not read, and for a row in no repository; and when the last read of the list [failed], as its rows are older.
  */
-fun trackedOf(list: FolderList?, path: String, folder: Boolean): Known {
-  if (list == null) return Known.UNKNOWN
+fun trackedOf(list: FolderList?, path: String, folder: Boolean, failed: Boolean = false): Known {
+  if (list == null || failed) return Known.UNKNOWN
   val repos = list.repos.map { it.first }
   val repo = repositoryFor(path, repos, list.topRepository) ?: return Known.UNKNOWN
   if (repo !in list.tagged) return Known.UNKNOWN
-  if (!folder) return when (path) {
-    in list.untracked -> Known.NO
-    in list.paths -> Known.YES
-    else -> Known.UNKNOWN
+  // Only what the list names, after its cut: a path that it left out is not known.
+  if (!folder) return when {
+    path !in list.paths -> Known.UNKNOWN
+    path in list.untracked -> Known.NO
+    else -> Known.YES
   }
-  val under = list.paths.filter { (path.isEmpty() || it.startsWith("$path/")) && repositoryFor(it, repos, list.topRepository) == repo }
+  // A tracked file that is gone from the disk still makes its folder tracked.
+  val under = (list.paths + list.gone).filter { (path.isEmpty() || it.startsWith("$path/")) && repositoryFor(it, repos, list.topRepository) == repo }
   return when {
     under.any { it !in list.untracked } -> Known.YES
     under.isEmpty() || list.cutAt != null -> Known.UNKNOWN
@@ -118,7 +122,9 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
       inRepository = topRepository || below.isNotEmpty(), cutAt = limit.takeIf { cut || there.size > limit },
       // Git lists no empty folder: they are read from the disk. A repository that is not read is not looked into.
       empty = emptyFolders(top, there, ignored, read.blocked.mapTo(HashSet()) { it.trimEnd('/') }, repositories = read.notes.keys),
-      untracked = untracked, tagged = tagged, topRepository = topRepository,
+      // Only the untracked paths of the list as it is kept, after its cut.
+      untracked = there.take(limit).toHashSet().let { kept -> untracked.filterTo(HashSet()) { it in kept } }, tagged = tagged, topRepository = topRepository,
+      gone = look.gone.toSet(),
     ))
   }
   catch (_: GitSaidNothing) {

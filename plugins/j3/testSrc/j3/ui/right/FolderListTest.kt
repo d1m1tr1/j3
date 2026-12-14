@@ -299,4 +299,38 @@ class FolderListTest {
     assertEquals(1, list.paths.count { it == "c.txt" })
     assertEquals(Known.YES, trackedOf(list, "c.txt", folder = false))
   }
+
+  @Test
+  fun `Codex on issue 46 - a list whose last read failed knows nothing of tracking`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"))
+    write(repo, "new.md")
+    val list = listed(readFolderList(repo.toString(), emptyList()))
+    assertEquals(Known.NO, trackedOf(list, "new.md", folder = false))
+    assertEquals(Known.UNKNOWN, trackedOf(list, "new.md", folder = false, failed = true))
+    assertEquals(Known.UNKNOWN, trackedOf(list, "README.md", folder = false, failed = true))
+  }
+
+  @Test
+  fun `Codex on issue 46 - a folder whose tracked file is gone from the disk is still tracked`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"), "docs/old.md")
+    Files.delete(repo.resolve("docs/old.md"))
+    write(repo, "docs/new.md")
+    val list = listed(readFolderList(repo.toString(), emptyList()))
+    assertEquals(listOf("README.md", "docs/new.md"), list.paths)
+    assertEquals(Known.YES, trackedOf(list, "docs", folder = true))
+  }
+
+  @Test
+  fun `Codex on issue 46 - a file after the cut of a list of several repositories is not known`(@TempDir dir: Path) {
+    val top = repo(dir.toRealPath().resolve("shop"))
+    val inner = repo(top.resolve("backend"))
+    write(inner, "b1")
+    write(inner, "b2")
+    val repos = listOf(Repo(top.toString(), top.toString(), "shop", RepoKind.SELF), Repo(inner.toString(), top.toString(), "backend", RepoKind.entries.first { it != RepoKind.SELF }))
+    val list = listed(readFolderList(top.toString(), repos, limit = 3))
+    assertEquals(3, list.cutAt)
+    assertFalse("backend/b2" in list.paths, list.paths.toString())
+    assertEquals(Known.UNKNOWN, trackedOf(list, "backend/b2", folder = false))
+    assertFalse("backend/b2" in list.untracked)
+  }
 }
