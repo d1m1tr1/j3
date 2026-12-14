@@ -5,8 +5,12 @@ import j3.changes.FileChange
 /** What can be done with a row of Files. */
 enum class FileAct {
   OPEN, OPEN_RIGHT, EDIT, ADD, NEW, NEW_FILE, NEW_FOLDER, CUT, COPY, PASTE, COPY_PATH, PATH_WHOLE, PATH_INSIDE, PATH_NAME,
-  RENAME, TRASH, REMOVE_PROJECT, CHANGES, HISTORY, ROLL_BACK, OPEN_IN, FINDER, TERMINAL, DEFAULT_APP, EXPAND_BELOW, RELOAD,
+  RENAME, TRASH, REMOVE_PROJECT, COMMIT, GIT_ADD, GIT_IGNORE, CHANGES, COMPARE_BRANCH, HISTORY, ROLL_BACK, OPEN_IN, FINDER, TERMINAL, DEFAULT_APP,
+  EXPAND_BELOW, RELOAD,
 }
+
+/** What is known of a row from memory: yes, no, or not known. */
+enum class Known { YES, NO, UNKNOWN }
 
 /** What a row is: a file, a folder, a link, or the project's own folder. */
 enum class RowKind { FILE, FOLDER, LINK, TOP }
@@ -16,6 +20,7 @@ data class FileTarget(val root: FilesRoot, val path: String, val kind: RowKind, 
 
 /** What is known for the menu, from memory alone. [built] holds the acts that exist. */
 data class MenuFacts(
+  /** Whether the row's own path lies in a repository ([repositoryFor]); not the whole root. */
   val repository: Boolean, val thread: Boolean, val change: FileChange?, val changesKnown: Boolean, val ownTab: Boolean, val clipboard: Boolean,
   val built: Set<FileAct>,
   /** Whether a terminal can open for the thread: false for a settled one. */
@@ -26,6 +31,8 @@ data class MenuFacts(
   val changesProblem: Boolean = false,
   /** Whether the folder of the top row is a project of this window, which can be taken out of j3 (issue #10). */
   val removable: Boolean = true,
+  /** Whether Git tracks the row: a file cached, a folder with one cached file. Not known for a list that was walked, cut or failed. */
+  val tracked: Known = Known.UNKNOWN,
 )
 
 /** One entry. [why] is why it cannot be used; null for one that can. [icon] is a file of `icons/j3/menu`. */
@@ -36,9 +43,13 @@ const val WHY_TOP_STAYS = "The project's own folder stays where it is."
 const val WHY_NO_THREAD_ADD = "Open a thread to add a file to its message."
 const val WHY_NO_FILES_TO_PASTE = "There are no files to paste."
 const val WHY_SETTLED = "This thread is settled."
+const val WHY_NO_THREAD_COMMIT_FILE = "Open a thread to commit this file."
+const val WHY_NO_THREAD_COMMIT_FOLDER = "Open a thread to commit this folder."
+const val WHY_GIT_IGNORES_FILE = "Git ignores this file."
+const val WHY_GIT_IGNORES_FOLDER = "Git ignores this folder."
 
 /** The words and the picture of each act, as the board has them. */
-private fun look(act: FileAct, fileManager: String): Pair<String, String?> = when (act) {
+private fun look(act: FileAct, fileManager: String, folder: Boolean): Pair<String, String?> = when (act) {
   FileAct.OPEN -> "Open" to "page"
   FileAct.OPEN_RIGHT -> "Open to the Right" to "split"
   FileAct.EDIT -> "Edit File" to "edit"
@@ -56,6 +67,10 @@ private fun look(act: FileAct, fileManager: String): Pair<String, String?> = whe
   FileAct.RENAME -> "Rename" to "renameRow"
   FileAct.TRASH -> "Move to Trash…" to "trash"
   FileAct.REMOVE_PROJECT -> "Remove from j3…" to "removeProject"
+  FileAct.COMMIT -> (if (folder) "Commit Folder…" else "Commit File…") to "commit"
+  FileAct.GIT_ADD -> "Add to Git" to "gitadd"
+  FileAct.GIT_IGNORE -> "Add to .gitignore" to "ignore"
+  FileAct.COMPARE_BRANCH -> "Compare with Branch…" to "branch"
   FileAct.CHANGES -> "Show Changes" to "diff"
   FileAct.HISTORY -> "History" to "history"
   FileAct.ROLL_BACK -> "Roll Back…" to "undo"
@@ -78,14 +93,15 @@ private val SUBS = mapOf(
 private val FILE_GROUPS = listOf(
   listOf(FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT), listOf(FileAct.ADD), listOf(FileAct.NEW),
   listOf(FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.COPY_PATH), listOf(FileAct.RENAME, FileAct.TRASH),
-  listOf(FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK), listOf(FileAct.OPEN_IN, FileAct.RELOAD),
+  listOf(FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE), listOf(FileAct.CHANGES, FileAct.COMPARE_BRANCH, FileAct.HISTORY, FileAct.ROLL_BACK),
+  listOf(FileAct.OPEN_IN, FileAct.RELOAD),
 )
 
 /** The groups of the menu of a folder and of the top row. */
 private val FOLDER_GROUPS = listOf(
   listOf(FileAct.NEW), listOf(FileAct.ADD), listOf(FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.COPY_PATH),
-  listOf(FileAct.RENAME, FileAct.TRASH, FileAct.REMOVE_PROJECT),
-  listOf(FileAct.EXPAND_BELOW, FileAct.OPEN_IN, FileAct.RELOAD),
+  listOf(FileAct.RENAME, FileAct.TRASH, FileAct.REMOVE_PROJECT), listOf(FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE),
+  listOf(FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK), listOf(FileAct.EXPAND_BELOW, FileAct.OPEN_IN, FileAct.RELOAD),
 )
 
 /**
@@ -95,28 +111,46 @@ private val FOLDER_GROUPS = listOf(
  */
 fun filesMenu(target: FileTarget, facts: MenuFacts, fileManager: String = "Finder"): List<FileEntry> {
   val folder = target.kind == RowKind.FOLDER || target.kind == RowKind.TOP
+  val top = target.kind == RowKind.TOP
   fun shown(act: FileAct): Boolean = act in facts.built && when (act) {
     FileAct.NEW -> !target.ignored
-    FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK -> facts.repository && !folder
+    // The git entries come only for a row whose own path lies in a repository (board frame 6).
+    FileAct.CHANGES, FileAct.HISTORY -> facts.repository
+    // One question over the whole repository is too large a step for a menu (ruling 1).
+    FileAct.ROLL_BACK -> facts.repository && !top
+    FileAct.COMMIT -> facts.repository && !target.ignored
+    // Only for a row that Git is known not to track: a row that is not known gets none (ruling 1, no Add on the top row).
+    FileAct.GIT_ADD, FileAct.GIT_IGNORE -> facts.repository && !top && !target.ignored && facts.tracked == Known.NO
+    FileAct.COMPARE_BRANCH -> facts.repository && target.kind == RowKind.FILE
     // The project's own folder only: it leaves j3, nothing on the disk moves.
     FileAct.REMOVE_PROJECT -> target.kind == RowKind.TOP && facts.removable
     else -> true
   }
-  fun why(act: FileAct): String? = if (touchesGit(target.path)) WHY_GIT else when (act) {
+  val gitIgnores = if (folder) WHY_GIT_IGNORES_FOLDER else WHY_GIT_IGNORES_FILE
+  fun why(act: FileAct): String? = if (touchesGit(target.path)) WHY_GIT
+  // A row that Git ignores (ruling 3): its changes, history and roll back say so.
+  else if (target.ignored && act in setOf(FileAct.CHANGES, FileAct.COMPARE_BRANCH, FileAct.HISTORY, FileAct.ROLL_BACK)) gitIgnores
+  else when (act) {
     FileAct.EDIT -> WHY_NO_TEXT.takeIf { opensInOwnTab(target.path.substringAfterLast('/')) }
     FileAct.ADD -> WHY_NO_THREAD_ADD.takeIf { !facts.thread }
     FileAct.CUT, FileAct.RENAME, FileAct.TRASH -> WHY_TOP_STAYS.takeIf { target.kind == RowKind.TOP }
     FileAct.PASTE -> WHY_NO_FILES_TO_PASTE.takeIf { !facts.clipboard }
     FileAct.TERMINAL -> WHY_SETTLED.takeIf { !facts.terminal }
-    FileAct.CHANGES -> changesOffer(facts)
-    FileAct.HISTORY -> if (facts.change?.untracked == true) WHY_NOT_IN_GIT else WHY_GIT_NOT_READ.takeIf { !facts.history }
-    FileAct.ROLL_BACK -> j3.git.rollBackOffer(facts.change)
+    FileAct.COMMIT -> (if (folder) WHY_NO_THREAD_COMMIT_FOLDER else WHY_NO_THREAD_COMMIT_FILE).takeIf { !facts.thread }
+    FileAct.CHANGES -> if (folder) WHY_NO_THREAD_CHANGES.takeIf { !facts.thread } else changesOffer(facts)
+    FileAct.COMPARE_BRANCH -> WHY_NOT_IN_GIT.takeIf { facts.tracked == Known.NO }
+    FileAct.HISTORY -> when {
+      !folder && (facts.tracked == Known.NO || facts.change?.untracked == true) -> WHY_NOT_IN_GIT
+      else -> WHY_GIT_NOT_READ.takeIf { !facts.history }
+    }
+    // A folder's roll back reads what it holds when it is pressed, and says what it finds.
+    FileAct.ROLL_BACK -> if (folder) null else if (facts.tracked == Known.NO) WHY_NOT_IN_GIT else j3.git.rollBackOffer(facts.change)
     else -> null
   }
   fun entry(act: FileAct, lineAbove: Boolean): FileEntry? {
     val sub = SUBS[act]?.let { acts -> acts.filter { shown(it) }.map { entry(it, false)!! } }
     if (!shown(act) || sub?.isEmpty() == true) return null
-    val (text, icon) = look(act, fileManager)
+    val (text, icon) = look(act, fileManager, folder)
     return FileEntry(act, text, icon, lineAbove, why(act), sub.orEmpty())
   }
   val out = ArrayList<FileEntry>()

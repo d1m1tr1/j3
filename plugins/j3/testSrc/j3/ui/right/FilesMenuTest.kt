@@ -30,7 +30,8 @@ class FilesMenuTest {
       listOf(
         "Open [page] [↩]", "Open to the Right [split] [⇧↩]", "Edit File [edit] [F4]", "-", "Add to Message [message] []", "-", "New > [plus] []", "-",
         "Cut [cut] [⌘X]", "Copy [copy] [⌘C]", "Paste [paste] [⌘V]", "Copy Path > [] []", "-", "Rename [renameRow] [⇧F6]", "Move to Trash… [trash] [⌫]", "-",
-        "Show Changes [diff] [⌘D]", "History [history] []", "Roll Back… [undo] []", "-", "Open In > [folder] []", "Reload from Disk [reload] []",
+        "Commit File… [commit] []", "-", "Show Changes [diff] [⌘D]", "Compare with Branch… [branch] []", "History [history] []", "Roll Back… [undo] []", "-",
+        "Open In > [folder] []", "Reload from Disk [reload] []",
       ),
       said(filesMenu(file(), facts())),
     )
@@ -46,7 +47,8 @@ class FilesMenuTest {
     assertEquals(
       listOf(
         "New > [plus] []", "-", "Add to Message [message] []", "-", "Cut [cut] [⌘X]", "Copy [copy] [⌘C]", "Paste [paste] [⌘V]", "Copy Path > [] []", "-",
-        "Rename [renameRow] [⇧F6]", "Move to Trash… [trash] [⌫]", "-", "Expand All Below [expand] []", "Open In > [folder] []", "Reload from Disk [reload] []",
+        "Rename [renameRow] [⇧F6]", "Move to Trash… [trash] [⌫]", "-", "Commit Folder… [commit] []", "-", "Show Changes [diff] [⌘D]", "History [history] []",
+        "Roll Back… [undo] []", "-", "Expand All Below [expand] []", "Open In > [folder] []", "Reload from Disk [reload] []",
       ),
       said(filesMenu(folder(), facts())),
     )
@@ -73,7 +75,7 @@ class FilesMenuTest {
   @Test
   fun `with no repository there are no changes, history or roll back, and with no thread nothing is added to a message`() {
     val acts = filesMenu(file(), facts(repository = false)).map { it.act }
-    for (act in listOf(FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK)) assertFalse(act in acts, act.name)
+    for (act in listOf(FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK, FileAct.COMMIT, FileAct.COMPARE_BRANCH)) assertFalse(act in acts, act.name)
     assertEquals("Open a thread to add a file to its message.", filesMenu(file(), facts(thread = false)).first { it.act == FileAct.ADD }.why)
   }
 
@@ -113,8 +115,10 @@ class FilesMenuTest {
   @Test
   fun `each picture of the menu is a file in both themes`() {
     val loader = javaClass.classLoader
-    val pictures = (filesMenu(file(), facts()) + filesMenu(folder(), facts())).flatMap { listOf(it) + it.sub }.mapNotNull { it.icon }.toSet()
-    for (name in pictures) for (suffix in listOf("", "_dark")) assertNotNull(loader.getResource("icons/j3/menu/$name$suffix.svg"), "$name$suffix")
+    val untracked = facts().copy(tracked = Known.NO)
+    val pictures = (filesMenu(file(), facts()) + filesMenu(folder(), facts()) + filesMenu(file(), untracked)).flatMap { listOf(it) + it.sub }.mapNotNull { it.icon }.toSet()
+    assertTrue(pictures.containsAll(setOf("commit", "gitadd", "ignore", "branch")), pictures.toString())
+    for (name in pictures + "tag") for (suffix in listOf("", "_dark")) assertNotNull(loader.getResource("icons/j3/menu/$name$suffix.svg"), "$name$suffix")
   }
 
   @Test
@@ -250,5 +254,104 @@ class FilesMenuTest {
     }
     // The top row of a folder that is no project of j3 (a scratch folder): none.
     assertTrue(filesMenu(top, facts().copy(removable = false)).none { it.act == FileAct.REMOVE_PROJECT })
+  }
+
+  /** The git group of a menu, from the first git entry on: text, a line above, and why it is dim. */
+  private fun git(entries: List<FileEntry>): List<String> {
+    val acts = setOf(FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE, FileAct.CHANGES, FileAct.COMPARE_BRANCH, FileAct.HISTORY, FileAct.ROLL_BACK)
+    return entries.filter { it.act in acts }.map { "${if (it.lineAbove) "- " else ""}${it.text}${it.why?.let { why -> " ($why)" }.orEmpty()}" }
+  }
+
+  @Test
+  fun `issue 46 frame 1 - a tracked file has Commit File, then Show Changes, Compare with Branch, History and Roll Back`() {
+    assertEquals(
+      listOf("- Commit File…", "- Show Changes", "Compare with Branch…", "History", "Roll Back…"),
+      git(filesMenu(file(), facts().copy(tracked = Known.YES))),
+    )
+    // Not known (a cut or walked list) is drawn as frame 1, and gives no Add entries.
+    assertEquals(git(filesMenu(file(), facts().copy(tracked = Known.YES))), git(filesMenu(file(), facts().copy(tracked = Known.UNKNOWN))))
+  }
+
+  @Test
+  fun `issue 46 frame 2 - a file Git does not track gets the Add entries, and three entries say it is not in Git`() {
+    val untracked = FileChange("docs/plan.md", ChangeKind.ADDED, 1, 0, binary = false, committed = false, untracked = true)
+    assertEquals(
+      listOf(
+        "- Commit File…", "Add to Git", "Add to .gitignore", "- Show Changes", "Compare with Branch… (This file is not in Git.)", "History (This file is not in Git.)",
+        "Roll Back… (This file is not in Git.)",
+      ),
+      git(filesMenu(file("docs/plan.md"), facts().copy(tracked = Known.NO, change = untracked))),
+    )
+    val menu = filesMenu(file("docs/plan.md"), facts().copy(tracked = Known.NO, change = untracked)).associateBy { it.act }
+    assertEquals("gitadd", menu.getValue(FileAct.GIT_ADD).icon)
+    assertEquals("ignore", menu.getValue(FileAct.GIT_IGNORE).icon)
+  }
+
+  @Test
+  fun `issue 46 frame 3 - a folder has Commit Folder, Show Changes, History and Roll Back, and a new folder the Add entries`() {
+    assertEquals(listOf("- Commit Folder…", "- Show Changes", "History", "Roll Back…"), git(filesMenu(folder(), facts().copy(tracked = Known.YES))))
+    assertEquals(
+      listOf("- Commit Folder…", "Add to Git", "Add to .gitignore", "- Show Changes", "History", "Roll Back…"),
+      git(filesMenu(folder(), facts().copy(tracked = Known.NO))),
+    )
+    // Expand All Below follows the git group, after a line.
+    val acts = filesMenu(folder(), facts()).map { it.act }
+    assertEquals(acts.indexOf(FileAct.ROLL_BACK) + 1, acts.indexOf(FileAct.EXPAND_BELOW))
+    // A folder with no thread: Commit and Show Changes say why; History when Git has not read it; Roll Back never from memory.
+    assertEquals(
+      listOf("- Commit Folder… (Open a thread to commit this folder.)", "- Show Changes (Open a thread to see its changes.)", "History (Git has not read this folder yet.)", "Roll Back…"),
+      git(filesMenu(folder(), facts(thread = false).copy(tracked = Known.YES, history = false))),
+    )
+  }
+
+  @Test
+  fun `issue 46 frame 6 - a file outside any repository has no git entry, and Open In follows Move to Trash`() {
+    val menu = filesMenu(file(), facts(repository = false).copy(tracked = Known.NO))
+    assertEquals(emptyList<String>(), git(menu))
+    val acts = menu.map { it.act }
+    assertEquals(acts.indexOf(FileAct.TRASH) + 1, acts.indexOf(FileAct.OPEN_IN))
+    assertTrue(menu.first { it.act == FileAct.OPEN_IN }.lineAbove)
+    assertEquals(emptyList<String>(), git(filesMenu(folder(), facts(repository = false).copy(tracked = Known.NO))))
+  }
+
+  @Test
+  fun `issue 46 - the top row has Commit Folder, Show Changes and History, with no Roll Back and no Add`() {
+    val top = FileTarget(root, "", RowKind.TOP, ignored = false)
+    for (tracked in Known.entries) assertEquals(listOf("- Commit Folder…", "- Show Changes", "History"), git(filesMenu(top, facts().copy(tracked = tracked))), tracked.name)
+  }
+
+  @Test
+  fun `issue 46 - a row that Git ignores has no Commit and no Add, and the other three say that Git ignores it`() {
+    assertEquals(
+      listOf("- Show Changes (Git ignores this file.)", "Compare with Branch… (Git ignores this file.)", "History (Git ignores this file.)", "Roll Back… (Git ignores this file.)"),
+      git(filesMenu(FileTarget(root, "build/out.log", RowKind.FILE, ignored = true), facts().copy(tracked = Known.NO))),
+    )
+    assertEquals(
+      listOf("- Show Changes (Git ignores this folder.)", "History (Git ignores this folder.)", "Roll Back… (Git ignores this folder.)"),
+      git(filesMenu(folder("build", ignored = true), facts().copy(tracked = Known.NO))),
+    )
+  }
+
+  @Test
+  fun `issue 46 - with no thread Commit is dim and says why, for a file and for a folder`() {
+    assertEquals("Open a thread to commit this file.", filesMenu(file(), facts(thread = false)).first { it.act == FileAct.COMMIT }.why)
+    assertEquals(WHY_NO_THREAD_COMMIT_FILE, "Open a thread to commit this file.")
+    assertEquals("Open a thread to commit this folder.", filesMenu(folder(), facts(thread = false)).first { it.act == FileAct.COMMIT }.why)
+    assertEquals("Open a thread to commit this folder.", filesMenu(FileTarget(root, "", RowKind.TOP, false), facts(thread = false)).first { it.act == FileAct.COMMIT }.why)
+    // Commit is not dim for a file with no change: Changes opens and says it.
+    assertNull(filesMenu(file(), facts().copy(change = null)).first { it.act == FileAct.COMMIT }.why)
+  }
+
+  @Test
+  fun `issue 46 - a row in git's own folder takes no git act either`() {
+    val menu = filesMenu(file(".git/config"), facts().copy(tracked = Known.NO))
+    assertTrue(git(menu).isNotEmpty())
+    assertTrue(menu.filter { it.act in setOf(FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE, FileAct.COMPARE_BRANCH) }.all { it.why == WHY_GIT })
+  }
+
+  @Test
+  fun `issue 46 - an act that is not built has no entry`() {
+    val built = all - setOf(FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE, FileAct.COMPARE_BRANCH)
+    assertEquals(listOf("- Show Changes", "History", "Roll Back…"), git(filesMenu(file(), facts(built).copy(tracked = Known.NO, change = null))).map { it.substringBefore(" (") })
   }
 }

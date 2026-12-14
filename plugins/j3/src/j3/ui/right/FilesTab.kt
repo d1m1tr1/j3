@@ -291,7 +291,8 @@ internal class FilesTab(
       // A repository by the list of the row's own folder, with or without a thread: History needs no thread.
       repository = listed?.get(target.root.place)?.inRepository == true, thread = target.root.threadId != null,
       change = if (target.root == root) changeOf(target.path, changes(target.root)) else null, changesKnown = builtKnown,
-      ownTab = false, clipboard = com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(), built = BUILT_ACTS,
+      ownTab = false, clipboard = com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(),
+      built = if (target.kind == RowKind.FOLDER || target.kind == RowKind.TOP) BUILT_ACTS - FOLDER_LATER else BUILT_ACTS,
       history = target.kind != RowKind.FILE || historyKnown(target),
       changesProblem = target.root == root && (thread?.sinceStart?.problem != null || (thread?.repoChanges.orEmpty() + thread?.others.orEmpty()).any { it.changes?.problem != null }),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
@@ -2086,6 +2087,9 @@ internal class FilesTab(
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
       FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK, FileAct.REMOVE_PROJECT,
     )
+
+    /** The acts that a folder row gets only when a later task builds them for a folder. */
+    val FOLDER_LATER = setOf(FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK)
 
     /** Expand all opens this many rows at most. */
     const val EXPAND_ALL_ROWS = 5_000
