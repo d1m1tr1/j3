@@ -16,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,10 +93,13 @@ class AgentVersions(
         if (_newest.value[agentId]?.program != program) _newest.update { it - agentId }
         (++counter).also { looks[agentId] = it }
       }
-      if (program != null) jobs += scope.launch { lookOne(agentId, cli, program, anew, number) }
+      if (program != null && agentId in pageLook(mapOf(agentId to cli), true)) jobs += scope.launch { lookOne(agentId, cli, program, anew, number) }
     }
     return scope.launch { jobs.joinAll() }
   }
+
+  /** An update of [agentId] ended and its program is [cli] now: its place is asked anew, and no other. */
+  fun lookAfterUpdate(agentId: String, cli: CliInfo): Job = look(mapOf(agentId to cli), anew = true)
 
   /** The switch was turned off: what is known and kept is dropped, a request that runs is stopped, and no look that runs shows its answer. */
   fun forget() {
@@ -183,7 +187,7 @@ class AgentVersions(
 
 /** The app's newest versions: the real fetch, or the dev answers ([AgentVersionsDev]) in a dev run. */
 @Service(Service.Level.APP)
-class AgentVersionsService(scope: CoroutineScope) {
+class AgentVersionsService(private val scope: CoroutineScope) {
   val versions: AgentVersions = AgentVersions(
     scope,
     fetch = { address -> AgentVersionsDev.answers?.let { devAnswer(it, address) } ?: realFetch(address) },
@@ -191,6 +195,25 @@ class AgentVersionsService(scope: CoroutineScope) {
     on = { J3SettingsService.getInstance().values.value.agentVersionLook },
     facts = ::agentFacts,
   )
+
+  /**
+   * Once the checks of the agents [ids] that [states] runs have ended (each at most 10 s), looks for them with the
+   * programs found ([anew]: no kept answer). Returns at once: the page never waits.
+   */
+  fun lookWhenChecked(states: AgentStates, ids: Collection<String>, anew: Boolean = false) {
+    scope.launch {
+      kotlinx.coroutines.withTimeoutOrNull(CHECK_WAIT_MS) { states.checks.first { now -> ids.all { now[it] !is AgentCheck.Checking } } }
+      versions.look(states.clis.value.filterKeys { it in ids }, anew)
+    }
+  }
+
+  /** After the update of [agentId] ended: once its check ended, its place is asked anew with the program found then. */
+  fun lookAfterUpdate(states: AgentStates, agentId: String) {
+    scope.launch {
+      kotlinx.coroutines.withTimeoutOrNull(CHECK_WAIT_MS) { states.checks.first { it[agentId] !is AgentCheck.Checking } }
+      states.clis.value[agentId]?.let { versions.lookAfterUpdate(agentId, it) }
+    }
+  }
 
   companion object {
     fun getInstance(): AgentVersionsService = service()
@@ -229,3 +252,34 @@ internal object AgentVersionsDev {
   /** How many real fetches ran: a dev run checks that none did. */
   val realFetches: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger()
 }
+
+/** The agents of [clis] that a look asks for: none with the switch off, and none whose program was not found. */
+fun pageLook(clis: Map<String, CliInfo>, on: Boolean): List<String> = if (!on) emptyList() else clis.filterValues { it.path != null }.keys.toList()
+
+/** The line under `Look for new versions of agents`: every place j3 can ask, and what they get. */
+fun switchNote(hosts: List<String>): String {
+  val places = if (hosts.size < 2) hosts.joinToString() else hosts.dropLast(1).joinToString(", ") + " or " + hosts.last()
+  return "When this page opens, j3 asks $places for the newest version. It sends no account and no id. As any site, they see your internet address."
+}
+
+/**
+ * What the row of the program [cli] offers from [newest]: null while no look of this program gave an answer; with the
+ * switch off, not known. An answer of another program is not of this one.
+ */
+fun offerOf(cli: CliInfo?, newest: Newest?, switchOn: Boolean): j3.agents.Offer? {
+  if (cli?.path == null) return null
+  if (!switchOn) return j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.SWITCH_OFF)
+  if (newest == null || newest.program != cli.path) return null
+  val claude = newest.claude
+  val why = when {
+    claude != null && (claude.channel == null || claude.unknownSwitch) -> j3.agents.NotKnownWhy.SETTINGS
+    newest.place == null -> j3.agents.NotKnownWhy.NO_PLACE
+    newest.failed -> j3.agents.NotKnownWhy.NO_ANSWER
+    newest.version == null -> j3.agents.NotKnownWhy.STRANGE_ANSWER
+    else -> null
+  }
+  return j3.agents.updateOffer(cli.version, newest.version, newest.place?.channel, claude?.minimum, claude?.updatesOff != null, why)
+}
+
+/** How long the page waits for the check of each agent before it looks with what is known. */
+private const val CHECK_WAIT_MS = 10_000L

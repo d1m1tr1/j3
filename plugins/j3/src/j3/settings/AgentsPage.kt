@@ -79,6 +79,9 @@ internal fun pageRowOf(row: AgentRowView, hidden: Set<String>): AgentsPageRow {
   return AgentsPageRow(row.id, row.name, row.mark, words, tone, row.buttons.map { RowAction(it, it.label, it == AgentButton.INSTALL) }, PickerSwitch(ready && row.id !in hidden, ready), row.mono)
 }
 
+const val CHECK_AGAIN: String = "Check again"
+const val LOOK_SETTING: String = "Look for new versions of agents"
+
 /** A heading above a group of rows, as the settings pages and the welcome page write them. */
 @Composable
 internal fun SectionHeading(text: String) {
@@ -199,7 +202,13 @@ private fun WarningRow(text: String, onDismiss: () -> Unit) {
 }
 
 /** What the Agents page can do: [press] is a control of an agent's row, [flip] its `Show in pickers` switch. */
-internal class AgentsPageActions(val press: (AgentsPageRow, AgentButton) -> Unit, val add: () -> Unit, val dismiss: () -> Unit, val flip: (AgentsPageRow) -> Unit = {})
+internal class AgentsPageActions(
+  val press: (AgentsPageRow, AgentButton) -> Unit, val add: () -> Unit, val dismiss: () -> Unit, val flip: (AgentsPageRow) -> Unit = {},
+  /** `Check again`: the agents are looked at again, and their places asked anew. */
+  val checkAgain: () -> Unit = {},
+  /** A press of `Look for new versions of agents`. */
+  val flipLook: (Boolean) -> Unit = {},
+)
 
 /**
  * The agents of the page, as the board `Settings` draws them: the warning about agents that were taken out, the
@@ -220,6 +229,8 @@ internal fun AgentsPageContent(
   pickTalk: (TalkRow, j3.talk.Level) -> Unit = { _, _ -> },
   /** The line about folders of the PATH that were passed over ([j3.agents.pathSkipLine]); null: no line. */
   pathSkip: String? = null,
+  /** `Look for new versions of agents`: on or off. Null: no such row. */
+  look: Boolean? = null,
 ) {
   val line = shadeColor(FRAME_LINE)
   Column(
@@ -230,12 +241,30 @@ internal fun AgentsPageContent(
     val frame = RoundedCornerShape(10.dp)
     Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame)) {
       // The head of the switches' column, at the right over them.
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.End) {
+      // `Check again` at the left of the head, the head of the switches' column at the right over them.
+      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (look != null) {
+          Text(
+            CHECK_AGAIN, color = shadeColor(J3Palette.blue), fontSize = 11.sp, maxLines = 1, softWrap = false,
+            modifier = Modifier.clickable(role = Role.Button, onClick = actions.checkAgain),
+          )
+        }
+        Box(Modifier.weight(1f))
         Text(j3.agents.SHOW_IN_PICKERS, color = shadeColor(J3Palette.dim), fontSize = 11.sp, maxLines = 1, softWrap = false)
       }
       for (row in rows) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(line))
         AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
+      }
+      if (look != null) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text(LOOK_SETTING)
+            Text(switchNote(j3.agents.NEWEST_HOSTS), color = shadeColor(J3Palette.dim), fontSize = 12.sp)
+          }
+          PageSwitch(look, LOOK_SETTING, enabled = editable, flip = { actions.flipLook(!look) })
+        }
       }
     }
     pathSkip?.let { PathSkipLine(it) }
@@ -564,6 +593,8 @@ internal class J3AgentsConfigurable(
       // Looked at when the page opens: nothing of an agent is started in its agent mode. Never on a timer.
       states.refresh()
       AgentUpdatesService.getInstance().forgetEnded()
+      // The places of the agents are asked once their programs are known; the page does not wait for them.
+      AgentVersionsService.getInstance().lookWhenChecked(states, j3.agents.AGENT_CATALOG.map { it.id })
     }
     val actions = AgentsPageActions(
       press = ::press, add = { form(null) },
@@ -573,6 +604,17 @@ internal class J3AgentsConfigurable(
       },
       // Stored at the press, as Reviewer is: the switch starts nothing, it only says which agents the pickers list.
       flip = { row -> service.change { it.copy(hiddenAgents = flipped(it.hiddenAgents, row.id)) } },
+      checkAgain = {
+        // A new version on the disk changes the answer: the programs are looked at again, then the places asked anew.
+        states.refresh(anew = true)
+        AgentVersionsService.getInstance().lookWhenChecked(states, j3.agents.AGENT_CATALOG.map { it.id }, anew = true)
+      },
+      // Stored at the press, as the fetch of Settings › Git: off asks nobody from now on and forgets what was said.
+      flipLook = { on ->
+        service.change { it.copy(agentVersionLook = on) }
+        val versions = AgentVersionsService.getInstance()
+        if (on) versions.lookWhenChecked(states, j3.agents.AGENT_CATALOG.map { it.id }) else versions.versions.forget()
+      },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     val home = System.getProperty("user.home")
@@ -581,6 +623,14 @@ internal class J3AgentsConfigurable(
       val clis by states.clis.collectAsState()
       val signIns by statesService.signIns.collectAsState()
       val updates by AgentUpdatesService.getInstance().updates.collectAsState()
+      val newest by AgentVersionsService.getInstance().versions.newest.collectAsState()
+      // `checked … ago` is said anew each minute while the page is open; nothing is read for it.
+      val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
+        while (true) {
+          kotlinx.coroutines.delay(60_000)
+          value = System.currentTimeMillis()
+        }
+      }
       // The working threads of each agent, counted again whenever a thread changes: Update waits for them.
       val working = androidx.compose.runtime.produceState(workingByAgent()) {
         j3.sessions.ThreadSessions.getInstance().store.changes.collect { value = workingByAgent() }
@@ -591,12 +641,18 @@ internal class J3AgentsConfigurable(
       val held = edited.value
       val stored by J3SettingsService.getInstance().values.collectAsState()
       val hidden = stored.hiddenAgents.toSet()
+      val lookOn = stored.agentVersionLook
       val shown = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }
       val rows = pageRows(shown, j3.agents.AGENT_CATALOG) { agent ->
         val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == agent.id && agent.command == null }
-        if (entry != null) return@pageRows catalogPageRow(
-          entry, agent.name, checks[agent.id], clis[agent.id], hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home,
-        )
+        if (entry != null) {
+          val cli = clis[agent.id]
+          val known = newest[agent.id]?.takeIf { cli?.path != null && it.program == cli.path }
+          return@pageRows catalogPageRow(
+            entry, agent.name, checks[agent.id], cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home,
+            offer = offerOf(cli, known, lookOn), newest = known,
+          ).let { row -> row.copy(source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running }) }
+        }
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
         pageRowOf(agentRow(agent, check, clis[agent.id], home, after = signIns[agent.id]), hidden)
@@ -623,7 +679,7 @@ internal class J3AgentsConfigurable(
           j3.agents.pathSkipLine(j3.agents.skippedPathEntries(PathSkipDev.path ?: j3.agents.agentEnv()["PATH"], home), home)
         }
       }.value
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, pickTalk = { row, level ->
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, pickTalk = { row, level ->
         talkScope.launch {
           kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.talk.TalkStore().setLevel(row.project, level) }
           readTalk()

@@ -6,6 +6,8 @@ import j3.agents.ClaudeUpdates
 import j3.agents.Found
 import j3.agents.Install
 import j3.agents.InstallWay
+import j3.agents.NotKnownWhy
+import j3.agents.Offer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -280,6 +282,49 @@ class AgentVersionsTest {
     lookAndWait(mapOf("codex" to clis.getValue("codex")), anew = true)
     assertEquals(2, asked.size)
     assertEquals("0.177.1", versions.newest.value["codex"]?.version)
+  }
+
+  @Test
+  fun `the end of an update asks anew for that agent only`() {
+    lookAndWait()
+    asked.clear()
+    runBlocking { withTimeout(10_000) { versions.lookAfterUpdate("codex", clis.getValue("codex").copy(version = "0.177.1")).join() } }
+    assertEquals(listOf(CODEX_NPM), asked)
+    assertEquals(Offer.Newest, offerOf(clis.getValue("codex").copy(version = "0.177.1"), versions.newest.value["codex"], true))
+  }
+
+  @Test
+  fun `the page looks only with the switch on, and only for a program that was found`() {
+    val all = clis + ("gemini" to CliInfo(null, null, false))
+    assertEquals(listOf("claude", "codex"), pageLook(all, on = true))
+    assertEquals(emptyList<String>(), pageLook(all, on = false))
+  }
+
+  @Test
+  fun `the line under the switch names every place j3 can ask`() {
+    assertEquals(
+      "When this page opens, j3 asks downloads.claude.ai, registry.npmjs.org or formulae.brew.sh for the newest version. It sends no account and no id. As any site, they see your internet address.",
+      switchNote(j3.agents.NEWEST_HOSTS),
+    )
+  }
+
+  @Test
+  fun `the offer of a row comes only from an answer of its own program`() {
+    val cli = clis.getValue("codex")
+    val npm = j3.agents.placeOf("codex", Install(InstallWay.NPM, "@openai/codex"), null)
+    val known = Newest(npm, Install(InstallWay.NPM, "@openai/codex"), "0.177.1", false, 1L, null, "/c/codex")
+    assertEquals(Offer.Newer("0.177.1"), offerOf(cli, known, true))
+    assertEquals(Offer.NotKnown(NotKnownWhy.SWITCH_OFF), offerOf(cli, known, false))
+    assertNull(offerOf(cli, known.copy(program = "/elsewhere/codex"), true))
+    assertNull(offerOf(cli, null, true))
+    assertNull(offerOf(CliInfo(null, null, false), known, true))
+    assertEquals(Offer.NotKnown(NotKnownWhy.NO_ANSWER), offerOf(cli, known.copy(version = null, failed = true), true))
+    assertEquals(Offer.NotKnown(NotKnownWhy.STRANGE_ANSWER), offerOf(cli, known.copy(version = null), true))
+    assertEquals(Offer.NotKnown(NotKnownWhy.NO_PLACE), offerOf(cli, known.copy(place = null, version = null, checkedAt = null), true))
+    val claudeCli = clis.getValue("claude")
+    val off = Newest(null, Install(InstallWay.CLAUDE_INSTALLER), null, false, null, claudeOf(Channel.LATEST, off = Found.Environment), "/c/claude")
+    assertEquals(Offer.TurnedOff, offerOf(claudeCli, off, true))
+    assertEquals(Offer.NotKnown(NotKnownWhy.SETTINGS), offerOf(claudeCli, off.copy(claude = claudeOf(null)), true))
   }
 
   private companion object {
