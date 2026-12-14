@@ -36,6 +36,45 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
     if (normal in current) write(current - normal)
   }
 
+  /**
+   * Takes [path] out and says the index it had in the file; null when it was not there. Throws [Unreadable] when the
+   * file is there and cannot be read (it is not taken for a list without [path]), and an [java.io.IOException] when it
+   * cannot be written. For the removal of a project ([ProjectRemoval]).
+   */
+  fun removeAt(path: String): Int? = synchronized(lock) {
+    val normal = normalise(path)
+    val current = readStrict()
+    val at = current.indexOfFirst { normalise(it) == normal }
+    if (at < 0) return@synchronized null
+    write(current.filterIndexed { index, _ -> index != at })
+    at
+  }
+
+  /** Puts [path] in at the index [at], or at the end when the list is shorter now. False when it is there already. Throws as [removeAt]. */
+  fun insertAt(path: String, at: Int): Boolean = synchronized(lock) {
+    val normal = normalise(path)
+    val current = readStrict()
+    if (current.any { normalise(it) == normal }) return@synchronized false
+    write(current.toMutableList().apply { add(at.coerceIn(0, size), normal) })
+    true
+  }
+
+  /** Whether [path] is in the file, as written; throws [Unreadable] as [removeAt]. */
+  fun has(path: String): Boolean = synchronized(lock) { normalise(path).let { normal -> readStrict().any { normalise(it) == normal } } }
+
+  /** `projects.json` is there and cannot be read. */
+  class Unreadable : java.io.IOException("projects.json could not be read")
+
+  private fun readStrict(): List<String> {
+    if (!file.exists()) return emptyList()
+    return try {
+      Json.decodeFromString(ListSerializer(String.serializer()), file.readText())
+    }
+    catch (_: Exception) {
+      throw Unreadable()
+    }
+  }
+
   private fun read(): List<String> {
     if (!file.exists()) return emptyList()
     return try {

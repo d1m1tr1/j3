@@ -54,6 +54,19 @@ class WorkspacesService {
   fun removeProject(id: String, path: String): Boolean = store.removeProject(id, path).also { reload() }
 
   /**
+   * Takes the project [path] (named [name] in the words) out of j3 in one step ([j3.projects.ProjectRemoval]), with
+   * [busy] asked again inside it, and reads the store again. Off the UI thread.
+   */
+  fun remove(path: String, name: String, busy: (String) -> j3.projects.ProjectBusy?): j3.projects.RemovalResult =
+    removal(busy).remove(path, name).also { reload() }
+
+  /** Puts a removed project back where [places] says, and reads the store again. Null when all is back. Off the UI thread. */
+  fun undo(places: j3.projects.RemovedPlaces, name: String): String? = removal { null }.undo(places, name).also { reload() }
+
+  private fun removal(busy: (String) -> j3.projects.ProjectBusy?) =
+    j3.projects.ProjectRemoval(j3.projects.RemovedProjects(), j3.projects.J3Projects(), store, busy)
+
+  /**
    * The projects the window of the workspace [id] has ([projectsOf]): Default's also has the projects of j3 that are in
    * no workspace. Reads `projects.json`: off the UI thread.
    */

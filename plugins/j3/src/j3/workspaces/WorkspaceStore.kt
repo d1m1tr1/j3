@@ -172,6 +172,40 @@ class WorkspaceStore(
   }
 
   /**
+   * Takes the folder [path] out of [id] and says the index it had there; null when it was not there or [id] has no
+   * readable record. Throws [IOException] when the record cannot be written. For the removal of a project.
+   */
+  fun removeProjectAt(id: String, path: String): Int? = synchronized(lock) {
+    val folder = projectPath(path) ?: samePlace(path)
+    var at: Int? = null
+    val wrote = change(id) { workspace ->
+      val index = workspace.projects.indexOfFirst { samePlace(it) == folder }
+      if (index < 0) null else workspace.copy(projects = workspace.projects.filterIndexed { i, _ -> i != index }).also { at = index }
+    }
+    if (at != null && !wrote) throw IOException("the record of $id could not be written")
+    if (wrote) at else null
+  }
+
+  /**
+   * Puts the folder [path] into [id] at the index [at], or at the end when its list is shorter now. False when it is
+   * there already, or [id] has no readable record (it was deleted meanwhile). Throws [IOException] when the record
+   * cannot be written. Only this one path is put in: what another window changed meanwhile stays.
+   */
+  fun insertProjectAt(id: String, path: String, at: Int): Boolean = synchronized(lock) {
+    val folder = projectPath(path) ?: return false
+    var wanted = false
+    val wrote = change(id) { workspace ->
+      if (workspace.projects.any { samePlace(it) == folder }) null
+      else workspace.copy(projects = workspace.projects.toMutableList().apply { add(at.coerceIn(0, size), folder) }).also { wanted = true }
+    }
+    if (wanted && !wrote) throw IOException("the record of $id could not be written")
+    wrote
+  }
+
+  /** Runs [block] under the lock of every store of the process. A caller that takes [J3Projects]' lock too takes it inside this one, as [default] does. */
+  fun <T> locked(block: () -> T): T = synchronized(lock) { block() }
+
+  /**
    * Writes Default's record as [migrated] gives it now, when it has none yet: from then on a project added to
    * `projects.json` from another workspace does not come into Default. False when the record was there or could
    * not be written.
