@@ -40,8 +40,8 @@ internal fun readFolderRollBack(repository: String, folder: String, max: Int = 1
   catch (_: GitUnavailable) {
     null
   } ?: return couldNot
-  // A folder at a listed path is a repository below (a submodule): git stops at it, and so does j3.
-  val files = paths.filter { !Files.isDirectory(top.resolve(it), LinkOption.NOFOLLOW_LINKS) || !Files.exists(top.resolve(it).resolve(".git"), LinkOption.NOFOLLOW_LINKS) }
+  // A repository below (a submodule, or a plain one inside the folder): git stops at it, and so does j3.
+  val files = paths.filter { it.startsWith(folder.trimEnd('/') + "/") && !inRepositoryBelow(top, folder, it) }
   if (files.isEmpty()) return FolderRollBackRead.Refused("Nothing in $name differs from the last commit.")
   if (files.size > max) return FolderRollBackRead.Refused("$name holds more than ${"%,d".format(java.util.Locale.ENGLISH, max)} changed files. Roll them back in a terminal.")
   val ready = ArrayList<RollBackFacts>()
@@ -54,7 +54,9 @@ internal fun readFolderRollBack(repository: String, folder: String, max: Int = 1
       facts.differs -> ready += facts
     }
   }
-  if (ready.isEmpty()) return FolderRollBackRead.Refused("Nothing in $name differs from the last commit.")
+  if (ready.isEmpty()) return FolderRollBackRead.Refused(
+    "Nothing in $name differs from the last commit." + if (newStay.isEmpty()) "" else " Its new files stay as they are: ${newStay.joinToString(", ") { lineOf(it.substringAfterLast('/'), 120) }}.",
+  )
   return FolderRollBackRead.Ready(ready, newStay)
 }
 
@@ -78,3 +80,21 @@ internal fun rollBackFolder(files: List<RollBackFacts>, kept: (RollBackCopy) -> 
 
 /** Undo of a folder's roll back: each copy, in reverse order, as [undoRollBack] does. Gives the paths it could not put back. */
 internal fun undoFolderRollBack(copies: List<RollBackCopy>): List<String> = copies.asReversed().mapNotNull { copy -> copy.path.takeIf { undoRollBack(copy) != null } }
+
+/** The path of the row at [path] (from the folder's top) inside its repository at [repo]: `""` for the repository's own top. */
+internal fun insideRepository(path: String, repo: String): String = when {
+  repo.isEmpty() -> path
+  path == repo -> ""
+  else -> path.removePrefix("$repo/")
+}
+
+/** Whether a folder between [folder] and [path] (both from [top]), or [path] itself, is a repository of its own: git stops there, and so does j3. */
+private fun inRepositoryBelow(top: Path, folder: String, path: String): Boolean {
+  val names = path.split('/')
+  var at = top.resolve(folder.trimEnd('/'))
+  for (name in names.drop(folder.trimEnd('/').split('/').size)) {
+    at = at.resolve(name)
+    if (Files.exists(at.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return true
+  }
+  return false
+}

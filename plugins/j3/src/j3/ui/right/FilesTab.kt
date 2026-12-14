@@ -1666,7 +1666,7 @@ internal class FilesTab(
                 // The real top that the look found, so the repository is named with no link.
                 val repo = repositoryFor(target.path, repos, java.nio.file.Files.exists(look.at.root.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 if (repo == null) "$name is not in a repository."
-                else j3.git.readRollBack(look.at.root.resolve(repo).toString(), if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/")) ?: "j3 could not read $name in Git."
+                else j3.git.readRollBack(look.at.root.resolve(repo).toString(), j3.git.insideRepository(target.path, repo)) ?: "j3 could not read $name in Git."
               }
             }
           }
@@ -1728,7 +1728,9 @@ internal class FilesTab(
               is Look.Found -> {
                 val repo = repositoryFor(target.path, repos, topRepository)
                 if (repo == null) "$name is not in a repository."
-                else j3.git.readFolderRollBack(look.at.root.resolve(repo).toString(), if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/"))
+                // The top of a repository below: one question over a whole repository is too large a step (ruling 1).
+                else if (j3.git.insideRepository(target.path, repo).isEmpty()) "$name is a repository of its own: roll back its files in Changes, one by one."
+                else j3.git.readFolderRollBack(look.at.root.resolve(repo).toString(), j3.git.insideRepository(target.path, repo))
               }
             }
           }
@@ -1750,7 +1752,8 @@ internal class FilesTab(
               j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
             }
           }
-          val line = listOfNotNull(folderRolledLine(name, end.done, end.left).takeIf { end.done > 0 || end.left.isNotEmpty() }, end.stopped).joinToString(" ")
+          val line = if (end.stopped != null && end.done == 0 && end.left.isEmpty()) end.stopped
+                     else folderRolledLine(name, end.done, end.left, end.stopped, ready.files.size)
           if (at in roots) say(line, undo = copies.toList().takeIf { it.isNotEmpty() }?.let { kept -> { undoFolderRollBack(kept, at, real, name) } })
         }
         finally {
@@ -2068,7 +2071,9 @@ internal class FilesTab(
               is Look.Found -> {
                 val repo = repositoryFor(target.path, repos, topRepository)
                 if (repo == null) "$name is not in a repository."
-                else gitActIn(act, look.at.root.resolve(repo).toString(), if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/"), name, folder)
+                // The top of a repository below is that repository's own: nothing of it goes into the repository around it.
+                else if (j3.git.insideRepository(target.path, repo).isEmpty()) "$name is a repository of its own: use its Changes."
+                else gitActIn(act, look.at.root.resolve(repo).toString(), j3.git.insideRepository(target.path, repo), name, folder)
               }
             }
           }
@@ -2117,7 +2122,7 @@ internal class FilesTab(
           when (val look = lookAgain(target)) {
             is Look.Refused -> look.reason
             is Look.Found -> repositoryFor(target.path, repos, topRepository)?.let { repo ->
-              look.at.root.resolve(repo).toString() to (if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/"))
+              look.at.root.resolve(repo).toString() to (j3.git.insideRepository(target.path, repo))
             } ?: "$name is not in a repository."
           }
         }

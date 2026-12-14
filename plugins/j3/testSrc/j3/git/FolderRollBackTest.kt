@@ -87,4 +87,31 @@ class FolderRollBackTest {
     assertEquals("changed\n", Files.readString(inner.resolve("README.md")))
     assertTrue(Files.exists(repo.resolve("docs/staged.md")))
   }
+
+  @Test
+  fun `Codex on issue 46 - a plain repository nested below the folder is not entered, also deeper down`(@TempDir dir: Path) {
+    val repo = repo(dir, "docs/a.md", "docs/inner/deep/f.md")
+    // The outer repository tracked these files before `docs/inner` became a repository of its own.
+    gitRepo(repo.resolve("docs/inner"))
+    write(repo, "docs/inner/deep/f.md", "new\n")
+    write(repo, "docs/a.md", "new\n")
+    val read = readFolderRollBack(repo.toString(), "docs") as FolderRollBackRead.Ready
+    assertEquals(listOf("docs/a.md"), read.files.map { it.path })
+  }
+
+  @Test
+  fun `Codex on issue 46 - a folder with only files staged as new says that they stay`(@TempDir dir: Path) {
+    val repo = repo(dir, "docs/a.md")
+    write(repo, "docs/staged.md", "new\n")
+    git(repo, "add", "docs/staged.md")
+    assertEquals(FolderRollBackRead.Refused("Nothing in docs differs from the last commit. Its new files stay as they are: staged.md."), readFolderRollBack(repo.toString(), "docs"))
+  }
+
+  @Test
+  fun `Codex on issue 46 - the path of a row inside its repository, and the top of a repository below`() {
+    assertEquals("docs/a.md", insideRepository("docs/a.md", ""))
+    assertEquals("a.md", insideRepository("libs/a.md", "libs"))
+    assertEquals("", insideRepository("libs", "libs"))
+    assertEquals("libsx/a.md", insideRepository("libsx/a.md", ""))
+  }
 }

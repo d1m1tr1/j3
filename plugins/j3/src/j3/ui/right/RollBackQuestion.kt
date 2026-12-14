@@ -38,8 +38,9 @@ fun folderRollBackQuestion(folder: String, files: List<String>, newStay: List<St
 }
 
 /** The Files line after a folder's roll back: `Rolled back 5 files of docs.`, and the files that changed meanwhile and were [left]. */
-fun folderRolledLine(folder: String, done: Int, left: List<String>): String {
+fun folderRolledLine(folder: String, done: Int, left: List<String>, stopped: String? = null, total: Int = done + left.size): String {
   val name = j3.git.lineOf(folder.trimEnd('/').substringAfterLast('/'), 120)
+  if (stopped != null) return "Rolled back $done of $total ${if (total == 1) "file" else "files"} of $name, then stopped: $stopped"
   val head = "Rolled back $done ${if (done == 1) "file" else "files"} of $name."
   return if (left.isEmpty()) head else "$head ${someNames(left)} changed while the question was open, so j3 left ${if (left.size == 1) "it" else "them"}."
 }

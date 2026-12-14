@@ -376,4 +376,10 @@ class FilesMenuTest {
     assertEquals("Put back the changes of 3 files of docs.", undoneLine("docs", 3, emptyList()))
     assertEquals("Put back 2 of 3 files of docs. j3 could not put back a.md: they changed since.", undoneLine("docs", 3, listOf("docs/a.md")))
   }
+
+  @Test
+  fun `Codex on issue 46 - a roll back that stopped half-way says how far it went`() {
+    assertEquals("Rolled back 2 of 5 files of docs, then stopped: j3 could not keep a copy of c.md: nothing was done.",
+                 folderRolledLine("docs", 2, emptyList(), stopped = "j3 could not keep a copy of c.md: nothing was done.", total = 5))
+  }
 }
