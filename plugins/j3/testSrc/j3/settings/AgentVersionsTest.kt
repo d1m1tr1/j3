@@ -1,0 +1,226 @@
+package j3.settings
+
+import j3.agents.Answer
+import j3.agents.Channel
+import j3.agents.ClaudeUpdates
+import j3.agents.Found
+import j3.agents.Install
+import j3.agents.InstallWay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
+
+class AgentVersionsTest {
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val clock = AtomicLong(1_000_000)
+  private val asked: MutableList<String> = Collections.synchronizedList(ArrayList())
+  private val threads: MutableList<String> = Collections.synchronizedList(ArrayList())
+  @Volatile private var switchOn = true
+  @Volatile private var answers: Map<String, Answer> = mapOf(
+    LATEST to Answer.Body("2.1.345\n"), STABLE to Answer.Body("2.1.341\n"), CODEX_NPM to Answer.Body("""{"version":"0.177.1"}"""),
+  )
+  @Volatile private var gate: CompletableDeferred<Unit>? = null
+  @Volatile private var claude = claudeOf(Channel.LATEST)
+  private val installs = HashMap<String, Install?>()
+
+  @AfterEach
+  fun stop() = scope.cancel()
+
+  private fun claudeOf(channel: Channel?, off: Found? = null) = ClaudeUpdates(channel, null, null, null, off, null, false, emptyList())
+
+  private val versions = AgentVersions(
+    scope,
+    fetch = { address ->
+      asked += address
+      threads += Thread.currentThread().name
+      gate?.await()
+      answers[address] ?: Answer.Failed("nowhere")
+    },
+    now = { clock.get() },
+    on = { switchOn },
+    facts = { id, cli -> (installs[cli.path] ?: installOf(id)) to (if (id == "claude") claude else null) },
+  )
+
+  private fun installOf(id: String): Install? = when (id) {
+    "claude" -> Install(InstallWay.CLAUDE_INSTALLER)
+    "codex" -> Install(InstallWay.NPM, "@openai/codex")
+    else -> null
+  }
+
+  private val clis = mapOf("claude" to CliInfo("/c/claude", "2.1.341", false, true), "codex" to CliInfo("/c/codex", "0.170.0", false, true))
+
+  /** Looks and waits until each look has ended. */
+  private fun lookAndWait(clis: Map<String, CliInfo> = this.clis, anew: Boolean = false): Map<String, Newest> = runBlocking {
+    withTimeout(10_000) { versions.look(clis, anew).join() }
+    versions.newest.value
+  }
+
+  @Test
+  fun `a look asks each address once and keeps what it said`() {
+    val got = lookAndWait()
+    assertEquals(listOf(CODEX_NPM, LATEST).sorted(), asked.sorted())
+    assertEquals("2.1.345", got["claude"]?.version)
+    assertEquals("0.177.1", got["codex"]?.version)
+    assertEquals(clock.get(), got["codex"]?.checkedAt)
+    assertFalse(got["codex"]!!.failed)
+  }
+
+  @Test
+  fun `an answer is kept six hours`() {
+    lookAndWait()
+    asked.clear()
+    clock.addAndGet(ANSWER_KEPT_MS - 1)
+    lookAndWait()
+    assertTrue(asked.isEmpty(), asked.toString())
+    clock.addAndGet(2)
+    lookAndWait()
+    assertEquals(2, asked.size)
+  }
+
+  @Test
+  fun `a failure is kept ten minutes`() {
+    answers = emptyMap()
+    val got = lookAndWait()
+    assertTrue(got["codex"]!!.failed)
+    assertNull(got["codex"]!!.version)
+    asked.clear()
+    clock.addAndGet(FAILURE_KEPT_MS - 1)
+    lookAndWait()
+    assertTrue(asked.isEmpty())
+    clock.addAndGet(2)
+    lookAndWait()
+    assertEquals(2, asked.size)
+  }
+
+  @Test
+  fun `anew asks again at once`() {
+    lookAndWait()
+    asked.clear()
+    lookAndWait(anew = true)
+    assertEquals(2, asked.size)
+  }
+
+  @Test
+  fun `two looks at once make one request`() = runBlocking {
+    val wait = CompletableDeferred<Unit>()
+    gate = wait
+    versions.look(clis)
+    versions.look(clis, anew = true)
+    withTimeout(5_000) { while (asked.size < 2) delay(10) }
+    delay(200)
+    wait.complete(Unit)
+    withTimeout(10_000) { versions.newest.first { it.size == 2 } }
+    assertEquals(2, asked.size, asked.toString())
+  }
+
+  @Test
+  fun `the switch off asks nobody and forgets what was known`() {
+    lookAndWait()
+    asked.clear()
+    switchOn = false
+    versions.look(clis, anew = true)
+    runBlocking { delay(300) }
+    assertTrue(asked.isEmpty())
+    assertTrue(versions.newest.value.isEmpty())
+  }
+
+  @Test
+  fun `the answer of a look that began before the switch went off is not shown`() = runBlocking {
+    val wait = CompletableDeferred<Unit>()
+    gate = wait
+    versions.look(clis)
+    withTimeout(5_000) { while (asked.size < 2) delay(10) }
+    switchOn = false
+    versions.forget()
+    wait.complete(Unit)
+    delay(300)
+    assertTrue(versions.newest.value.isEmpty())
+  }
+
+  @Test
+  fun `updates turned off for Claude ask nothing for Claude`() {
+    claude = claudeOf(Channel.LATEST, off = Found.Environment)
+    val got = lookAndWait()
+    assertEquals(listOf(CODEX_NPM), asked)
+    assertNull(got["claude"]!!.place)
+    assertEquals(Found.Environment, got["claude"]!!.claude?.updatesOff)
+  }
+
+  @Test
+  fun `Claude's settings that could not be read ask nothing for Claude`() {
+    claude = claudeOf(null)
+    lookAndWait()
+    assertEquals(listOf(CODEX_NPM), asked)
+  }
+
+  @Test
+  fun `another channel is another address`() {
+    lookAndWait()
+    asked.clear()
+    claude = claudeOf(Channel.STABLE)
+    val got = lookAndWait()
+    assertEquals(listOf(STABLE), asked)
+    assertEquals("2.1.341", got["claude"]?.version)
+    assertEquals(Channel.STABLE, got["claude"]?.place?.channel)
+  }
+
+  @Test
+  fun `another program drops what was known of the old one`() = runBlocking {
+    lookAndWait()
+    val wait = CompletableDeferred<Unit>()
+    gate = wait
+    installs["/elsewhere/codex"] = Install(InstallWay.HOMEBREW, "codex")
+    val moved = mapOf("codex" to CliInfo("/elsewhere/codex", "0.170.0", true, true))
+    versions.look(moved)
+    assertNull(versions.newest.value["codex"])
+    assertEquals("/c/claude", versions.newest.value["claude"]?.program)
+    wait.complete(Unit)
+    val got = withTimeout(10_000) { versions.newest.first { it["codex"]?.program == "/elsewhere/codex" } }
+    assertTrue(got["codex"]!!.failed)
+    assertEquals("https://formulae.brew.sh/api/cask/codex.json", got["codex"]?.place?.address)
+  }
+
+  @Test
+  fun `an agent with no known place asks nothing`() {
+    val got = lookAndWait(mapOf("antigravity" to CliInfo("/c/agy", "1.0.0", false, true)))
+    assertTrue(asked.isEmpty())
+    assertNull(got["antigravity"]!!.place)
+    assertNull(got["antigravity"]!!.checkedAt)
+  }
+
+  @Test
+  fun `a program that was not found is not looked for`() = runBlocking {
+    versions.look(mapOf("codex" to CliInfo(null, null, false)))
+    delay(200)
+    assertTrue(asked.isEmpty())
+    assertTrue(versions.newest.value.isEmpty())
+  }
+
+  @Test
+  fun `the fetch runs off the caller's thread`() {
+    val caller = Thread.currentThread().name
+    lookAndWait()
+    assertTrue(threads.none { it == caller }, threads.toString())
+    assertTrue(threads.all { "DefaultDispatcher" in it }, threads.toString())
+  }
+
+  private companion object {
+    const val LATEST = "https://downloads.claude.ai/claude-code-releases/latest"
+    const val STABLE = "https://downloads.claude.ai/claude-code-releases/stable"
+    const val CODEX_NPM = "https://registry.npmjs.org/@openai/codex/latest"
+  }
+}

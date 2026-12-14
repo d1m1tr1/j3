@@ -848,4 +848,12 @@ class J3SettingsTest {
       scope.cancel()
     }
   }
+
+  @Test
+  fun `the look for new versions of agents is on in an old file, and off stays off`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"notify":{"finished":false}}""")
+    assertTrue(J3Settings().also { it.load() }.values.value.agentVersionLook)
+    Files.writeString(home.resolve("settings.json"), """{"agentVersionLook":false}""")
+    assertFalse(J3Settings().also { it.load() }.values.value.agentVersionLook)
+  }
 }

@@ -1,0 +1,192 @@
+package j3.settings
+
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import j3.agents.Answer
+import j3.agents.ClaudeUpdates
+import j3.agents.Install
+import j3.agents.NewestFetch
+import j3.agents.Place
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/*
+ * The newest versions j3 was told (spec 2026-12-11, "The look online"). A look runs only when Settings › Agents
+ * opens, after an update and on `Check again`; never at start and never on a timer; and never with the switch off.
+ * Only the version, the time and the place are kept: the body of an answer is dropped.
+ */
+
+/**
+ * What is known of the newest version of one agent whose program is at [program]: its [install], Claude's settings
+ * ([claude]; null for any other agent), the [place] asked (null: none is known or none was asked), the [version] the
+ * place named (null: none), whether the place did not answer ([failed]), and when it was asked ([checkedAt]; null:
+ * not asked). A [version] of null with [failed] false and a [checkedAt] is a strange answer.
+ */
+data class Newest(
+  val place: Place?, val install: Install?, val version: String?, val failed: Boolean, val checkedAt: Long?, val claude: ClaudeUpdates?,
+  val program: String? = null,
+)
+
+/** How long an answer is kept. */
+const val ANSWER_KEPT_MS: Long = 6 * 60 * 60 * 1000L
+
+/** How long a failure or a strange answer is kept. */
+const val FAILURE_KEPT_MS: Long = 10 * 60 * 1000L
+
+/** An answer of an address: the [version] it named (null: failed or strange), whether it [failed], and when. */
+private data class Kept(val version: String?, val failed: Boolean, val at: Long)
+
+/**
+ * Asks the places of the agents for their newest version and keeps the answers by address. [fetch] asks one
+ * address (a test gives a fake one); [now] is the clock; [on] is the switch `Look for new versions of agents`;
+ * [facts] tells the install and Claude's settings of an agent's program (it reads files: it runs on IO).
+ */
+class AgentVersions(
+  private val scope: CoroutineScope,
+  private val fetch: suspend (String) -> Answer,
+  private val now: () -> Long,
+  private val on: () -> Boolean,
+  private val facts: suspend (agentId: String, cli: CliInfo) -> Pair<Install?, ClaudeUpdates?>,
+) {
+  private val _newest = MutableStateFlow<Map<String, Newest>>(emptyMap())
+
+  /** By agent id: what is known of its newest version. Empty with the switch off. */
+  val newest: StateFlow<Map<String, Newest>> = _newest
+
+  private val lock = Any()
+  private val kept = HashMap<String, Kept>()
+  private val asking = HashMap<String, Deferred<Kept>>()
+
+  /** By agent id, the number of its last look: an older look's answer is not shown. */
+  private val looks = HashMap<String, Long>()
+  private var counter = 0L
+
+  /**
+   * Looks for the newest version of each agent of [clis] whose program was found; with [anew] no kept answer is
+   * used. Nothing with the switch off: then what is known is cleared. Returns at once, with the job that ends when
+   * each look has ended.
+   */
+  fun look(clis: Map<String, CliInfo>, anew: Boolean = false): Job {
+    if (!on()) {
+      forget()
+      return Job().apply { complete() }
+    }
+    val jobs = ArrayList<Job>()
+    for ((agentId, cli) in clis) {
+      val program = cli.path ?: continue
+      val number = synchronized(lock) {
+        // What was known of another program of this agent is not of this one.
+        if (_newest.value[agentId]?.program != program) _newest.update { it - agentId }
+        (++counter).also { looks[agentId] = it }
+      }
+      jobs += scope.launch { lookOne(agentId, cli, program, anew, number) }
+    }
+    return scope.launch { jobs.joinAll() }
+  }
+
+  /** The switch was turned off: what is known is dropped, and no look that runs now shows its answer. */
+  fun forget() {
+    synchronized(lock) {
+      looks.clear()
+      counter++
+    }
+    _newest.value = emptyMap()
+  }
+
+  private suspend fun lookOne(agentId: String, cli: CliInfo, program: String, anew: Boolean, number: Long) {
+    val (install, claude) = withContext(Dispatchers.IO) { facts(agentId, cli) }
+    val first = Newest(null, install, null, failed = false, checkedAt = null, claude = claude, program = program)
+    // Updates turned off, or Claude's settings not readable: nothing is asked.
+    if (claude != null && (claude.updatesOff != null || claude.channel == null || claude.unknownSwitch)) return show(agentId, number, first)
+    val place = j3.agents.placeOf(agentId, install, claude?.channel) ?: return show(agentId, number, first)
+    val answer = answerOf(place, anew)
+    show(agentId, number, first.copy(place = place, version = answer.version, failed = answer.failed, checkedAt = answer.at))
+  }
+
+  private fun show(agentId: String, number: Long, newest: Newest) {
+    synchronized(lock) {
+      // A later look, a switch-off or another program since this look began: its answer is not shown.
+      if (looks[agentId] != number || !on()) return
+      _newest.update { it + (agentId to newest) }
+    }
+  }
+
+  private suspend fun answerOf(place: Place, anew: Boolean): Kept {
+    val running = synchronized(lock) {
+      val known = kept[place.address]
+      if (!anew && known != null && now() - known.at < (if (known.version == null) FAILURE_KEPT_MS else ANSWER_KEPT_MS)) return known
+      // One request per address at a time: a second ask waits for the one that runs.
+      asking[place.address] ?: scope.async {
+        val answer = withContext(Dispatchers.IO) { fetch(place.address) }
+        val made = when (answer) {
+          is Answer.Body -> Kept(j3.agents.versionOfAnswer(answer.text, place.kind), failed = false, at = now())
+          is Answer.Failed -> Kept(null, failed = true, at = now())
+        }
+        synchronized(lock) {
+          kept[place.address] = made
+          asking.remove(place.address)
+        }
+        made
+      }.also { asking[place.address] = it }
+    }
+    return running.await()
+  }
+}
+
+/** The app's newest versions: the real fetch, or the dev answers ([AgentVersionsDev]) in a dev run. */
+@Service(Service.Level.APP)
+class AgentVersionsService(scope: CoroutineScope) {
+  val versions: AgentVersions = AgentVersions(
+    scope,
+    fetch = { address -> AgentVersionsDev.answers?.let { devAnswer(it, address) } ?: realFetch(address) },
+    now = System::currentTimeMillis,
+    on = { J3SettingsService.getInstance().values.value.agentVersionLook },
+    facts = ::agentFacts,
+  )
+
+  companion object {
+    fun getInstance(): AgentVersionsService = service()
+  }
+}
+
+private suspend fun realFetch(address: String): Answer {
+  AgentVersionsDev.realFetches.incrementAndGet()
+  return NewestFetch().get(address)
+}
+
+/** The dev answer of [address]: its text, a failure for null or for an address with none. Never the network. */
+private fun devAnswer(answers: Map<String, String?>, address: String): Answer =
+  answers[address]?.let { Answer.Body(it) } ?: Answer.Failed(runCatching { java.net.URI(address).host }.getOrNull().orEmpty())
+
+/** The install of [cli]'s program from its real path, and Claude's settings for Claude. Reads files: not on the UI thread. */
+private fun agentFacts(agentId: String, cli: CliInfo): Pair<Install?, ClaudeUpdates?> {
+  val home = AgentVersionsDev.home ?: System.getProperty("user.home")
+  val env = j3.agents.AgentDefinitions.envFor(agentId)
+  val real = cli.path?.let { j3.agents.realProgram(it) }
+  val install = real?.let { j3.agents.installOf(agentId, it, home, brewPrefix = env["HOMEBREW_PREFIX"]) }
+  val claude = if (agentId == "claude") j3.agents.readClaudeUpdates(home, env, managedDir = AgentVersionsDev.managedDir ?: j3.agents.managedDir(System.getProperty("os.name").orEmpty())) else null
+  return install to claude
+}
+
+/** For dev runs: answers by address in place of the network ([answers]; null: the real fetch), and the folders to read. */
+internal object AgentVersionsDev {
+  @Volatile var answers: Map<String, String?>? = null
+
+  /** The home to tell the install by and to read Claude's user settings from; null: the user's. */
+  @Volatile var home: String? = null
+
+  /** The folder of Claude's managed settings; null: the system's. */
+  @Volatile var managedDir: String? = null
+
+  /** How many real fetches ran: a dev run checks that none did. */
+  val realFetches: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger()
+}

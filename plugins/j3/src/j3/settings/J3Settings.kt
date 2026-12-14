@@ -114,6 +114,8 @@ data class SettingsValues(
   val artifactHosts: List<String> = j3.artifacts.DEFAULT_PAGE_HOSTS,
   /** The rows pinned in the Artifacts window, by their ids, in the order they were pinned. */
   val artifactPins: List<String> = emptyList(),
+  /** Settings › Agents › Look for new versions of agents: the page asks the public places for the newest versions. On by default; off: nobody is asked. */
+  val agentVersionLook: Boolean = true,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
