@@ -1927,7 +1927,7 @@ internal class FilesTab(
       FileAct.EXPAND_BELOW -> hand.find(RowKey(at.place, if (target.kind == RowKind.TOP) RowKey.TOP else target.path, true))?.let { expandBelow(it) }
       FileAct.RELOAD -> reload()
       FileAct.COMMIT -> openChanges(act, target, at)
-      FileAct.GIT_ADD -> if (target.kind != RowKind.TOP) gitAct(act, target, at)
+      FileAct.GIT_ADD, FileAct.GIT_IGNORE -> if (target.kind != RowKind.TOP) gitAct(act, target, at)
       FileAct.CHANGES -> if (folderRow) openChanges(act, target, at) else {
         val threadId = at.threadId ?: return say(WHY_NO_THREAD_CHANGES)
         val change = changeOf(target.path, changes(at)) ?: return say(WHY_NO_CHANGES)
@@ -1991,6 +1991,7 @@ internal class FilesTab(
       is j3.git.AddEnd.Added -> j3.git.addedLine(name, folder, end.count)
       is j3.git.AddEnd.Refused -> end.reason
     }
+    FileAct.GIT_IGNORE -> j3.git.addToIgnore(top, inside, folder)
     else -> ""
   }
 
@@ -2156,7 +2157,7 @@ internal class FilesTab(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
       FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK, FileAct.REMOVE_PROJECT,
-      FileAct.COMMIT, FileAct.GIT_ADD,
+      FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE,
     )
 
     /** The acts that a folder row gets only when a later task builds them for a folder. */
