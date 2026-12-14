@@ -253,4 +253,14 @@ class ProjectRemovalTest {
     val result = h.removal.remove("/w/shop", "sh\nop") as RemovalResult.Failed
     assertEquals("j3 could not remove sh op: the workspace Work here could not be written. Nothing was changed.", result.words)
   }
+
+  @Test
+  fun `Codex on cd3aa92004cc - a folder made a project of a workspace is in projects json and the record in one step`() = withTempHome { home ->
+    val h = setUp(home)
+    h.removal.remove("/w/shop", "shop")
+    assertTrue(addProjectTo(h.store, "work", "/w/shop/", projects = h.projects, removed = h.removed))
+    assertEquals(emptyList<String>(), h.removed.list())
+    assertTrue(J3Projects(h.projectsFile).list().contains("/w/shop"))
+    assertTrue(h.projectsOf("work").contains("/w/shop"))
+  }
 }

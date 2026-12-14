@@ -102,11 +102,10 @@ fun hiddenLinkWords(folderName: String): String = "This thread belongs to ${j3.g
  * their lock. True when it was new to `projects.json`. Every way a folder becomes a project goes through here. Off
  * the UI thread; throws [java.io.IOException] when a file cannot be written.
  */
-fun makeProject(folder: String): Boolean = synchronized(J3Projects.LOCK) {
-  val removed = RemovedProjects()
+fun makeProject(folder: String, removed: RemovedProjects = RemovedProjects(), projects: J3Projects = J3Projects()): Boolean = synchronized(J3Projects.LOCK) {
   val dropped = removed.drop(folder)
   try {
-    J3Projects().add(folder)
+    projects.add(folder)
   }
   catch (e: Exception) {
     // Not made a project: it stays taken out, as it was.
@@ -123,3 +122,15 @@ fun shownThreads(threads: List<j3.threads.J3Thread>): List<j3.threads.J3Thread> 
   if (com.intellij.openapi.application.ApplicationManager.getApplication() == null) return threads
   return visibleThreads(threads, j3.workspaces.WorkspacesService.getInstance().removed.value)
 }
+
+/**
+ * [makeProject] and the folder put into the workspace [id] of [store], in one step under the workspace store's lock
+ * and then [J3Projects]' (the order of the removal): a removal never comes between the two. True when it was new to
+ * `projects.json`. Off the UI thread.
+ */
+fun addProjectTo(store: j3.workspaces.WorkspaceStore, id: String, folder: String, projects: J3Projects = J3Projects(), removed: RemovedProjects = RemovedProjects()): Boolean =
+  store.locked {
+    synchronized(J3Projects.LOCK) {
+      makeProject(folder, removed, projects).also { store.addProject(id, J3Projects.normalise(folder)) }
+    }
+  }

@@ -566,4 +566,17 @@ class ContinueAtResetTest {
     f.scheduler.tick()
     assertEquals(listOf(f.id), f.sent)
   }
+
+  @Test
+  fun `Codex on cd3aa92004cc - a thread whose project goes between the look and the start of the turn does not go on`() = withTempHome {
+    val f = fixture()
+    f.queued = true
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset + 5
+    f.scheduler.tick()
+    // The removal comes while the turn waits in the queue.
+    f.hidden = true
+    assertEquals(false, f.start())
+    assertEquals(emptyList<String>(), f.sent)
+  }
 }

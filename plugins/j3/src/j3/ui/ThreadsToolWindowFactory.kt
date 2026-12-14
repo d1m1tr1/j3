@@ -686,9 +686,7 @@ internal class ThreadsController(private val project: Project, private val scope
   /** Makes [folder] a project of j3 and of this window's workspace. Off the UI thread. True when it was new to j3. */
   private fun addToWorkspace(folder: String): Boolean {
     // A folder taken out of j3 before leaves the list of removed ones first: its threads are back (issue #10).
-    val new = j3.projects.makeProject(folder)
-    workspaces.addProject(workspaceId, J3Projects.normalise(folder))
-    return new
+    return workspaces.addAsProject(workspaceId, folder)
   }
 
   fun currentProjectName(): String {

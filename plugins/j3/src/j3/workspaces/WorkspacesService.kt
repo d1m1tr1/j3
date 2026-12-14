@@ -57,6 +57,12 @@ class WorkspacesService {
   /** Adds the project [path] to the workspace [id], and reads the store again. Off the UI thread. */
   fun addProject(id: String, path: String): Boolean = store.addProject(id, path).also { reload() }
 
+  /**
+   * Makes [folder] a project of j3 and of the workspace [id] in one step ([j3.projects.addProjectTo]), and reads the
+   * store again. True when it was new to `projects.json`. Off the UI thread.
+   */
+  fun addAsProject(id: String, folder: String): Boolean = j3.projects.addProjectTo(store, id, folder).also { reload() }
+
   /** Takes the project [path] out of the workspace [id], and reads the store again. Off the UI thread. */
   fun removeProject(id: String, path: String): Boolean = store.removeProject(id, path).also { reload() }
 

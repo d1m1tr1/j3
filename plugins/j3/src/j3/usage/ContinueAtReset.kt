@@ -114,7 +114,8 @@ class ContinueAtReset(
           val id = thread.id
           handed = send(id, { found ->
             try {
-              asFound(found, askedAt) && !store.continueWithdrawn(found.id, askedAt)
+              // Its project can have been taken out of j3 while the turn waited.
+              asFound(found, askedAt) && !hidden(found) && !store.continueWithdrawn(found.id, askedAt)
             }
             finally {
               // The step that starts the turn, or refuses it: from here on nothing of this wish is on its way.

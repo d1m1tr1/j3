@@ -257,7 +257,10 @@ internal object PalettePopup {
       fun thread(id: String, beside: Boolean) {
         if (!beside) return threads.actions.open(id)
         val sessions = ThreadSessions.getInstance()
-        if (sessions.store.get(id) == null || sessions.isDeleting(id)) return
+        val found = sessions.store.get(id) ?: return
+        if (sessions.isDeleting(id)) return
+        // A thread of a project taken out of j3 opens no tab: the threads window says where it went.
+        if (j3.projects.hiddenByRemoval(found.projectPath, j3.workspaces.WorkspacesService.getInstance().removed.value)) return threads.actions.open(id)
         val file = project.service<j3.ui.chat.ThreadFiles>().file(id)
         val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
         val options = com.intellij.openapi.fileEditor.impl.FileEditorOpenOptions(requestFocus = true)
