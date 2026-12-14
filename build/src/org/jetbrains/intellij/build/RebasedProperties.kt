@@ -364,6 +364,9 @@ fun j3InfoPlist(platformInfoPlist: String, version: String): String {
 /** What macOS says when a command wants to look into a private folder, a volume, Music or Photos. */
 private const val LOOKS_HERE = "A command that an agent or you started in j3 wants to look here. Most work does not need it: you can refuse."
 
+/** What macOS says the first time j3 writes to Downloads: Check for Updates saves a new version of j3 there (issue #18). */
+private const val DOWNLOADS_HERE = "j3 saves a new version of j3 here when you download it, and a command that an agent or you started may look here. You can refuse."
+
 /** The questions that a command which walks the disk brings up, and that the platform's template has. */
 private val LOOK_QUESTIONS = listOf(
   "NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription", "NSDownloadsFolderUsageDescription",
@@ -389,7 +392,7 @@ private fun withPrivacyTexts(plist: String): String {
   for (key in LOOK_QUESTIONS + OTHER_QUESTIONS) check(entry(key).containsMatchIn(plist)) { "Info.plist has no $key" }
   var texts = Regex("(<key>NS\\w+UsageDescription</key>\\s*<string>)An application in j3 ").replace(plist) { "${it.groupValues[1]}j3 " }
   for (key in OTHER_QUESTIONS) check(Regex("<key>$key</key>\\s*<string>j3\\b").containsMatchIn(texts)) { "Info.plist: $key does not say that j3 asks" }
-  for (key in LOOK_QUESTIONS) texts = entry(key).replace(texts) { it.groupValues[1] + LOOKS_HERE + it.groupValues[2] }
+  for (key in LOOK_QUESTIONS) texts = entry(key).replace(texts) { it.groupValues[1] + (if (key == "NSDownloadsFolderUsageDescription") DOWNLOADS_HERE else LOOKS_HERE) + it.groupValues[2] }
   for (key in ADDED_LOOK_QUESTIONS) {
     texts = if (entry(key).containsMatchIn(texts)) entry(key).replace(texts) { it.groupValues[1] + LOOKS_HERE + it.groupValues[2] }
     else texts.replaceFirst("<key>${LOOK_QUESTIONS.first()}</key>", "<key>$key</key>\n    <string>$LOOKS_HERE</string>\n    <key>${LOOK_QUESTIONS.first()}</key>")

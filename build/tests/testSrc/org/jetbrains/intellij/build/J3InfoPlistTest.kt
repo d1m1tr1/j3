@@ -52,6 +52,7 @@ class J3InfoPlistTest {
   """.trimIndent()
 
   private val look = "A command that an agent or you started in j3 wants to look here. Most work does not need it: you can refuse."
+  private val downloads = "j3 saves a new version of j3 here when you download it, and a command that an agent or you started may look here. You can refuse."
   private val lookKeys = listOf(
     "NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription", "NSDownloadsFolderUsageDescription",
     "NSNetworkVolumesUsageDescription", "NSRemovableVolumesUsageDescription",
@@ -83,7 +84,9 @@ class J3InfoPlistTest {
   fun `the questions about folders, volumes, Music and Photos say who asks and that the user can refuse`() {
     val plist = j3InfoPlist(platform, "0.1.3")
     for (key in lookKeys + "NSAppleMusicUsageDescription" + "NSPhotoLibraryUsageDescription") {
-      assertEquals(look, value(plist, key), key)
+      // Downloads: Check for Updates saves a new version of j3 there (issue #18).
+      val text = if (key == "NSDownloadsFolderUsageDescription") downloads else look
+      assertEquals(text, value(plist, key), key)
       assertEquals(1, Regex("<key>$key</key>").findAll(plist).count(), key)
     }
     // Still one dictionary, with the added lines in it.
