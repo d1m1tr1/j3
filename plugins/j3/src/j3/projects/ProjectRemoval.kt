@@ -50,14 +50,17 @@ class ProjectRemoval(
     synchronized(J3Projects.LOCK) {
       busy(path)?.let { return@locked RemovalResult.Busy(it) }
       val folder = J3Projects.normalise(path)
+      val shown = line(name)
       val done = ArrayList<Done>()
       try {
+        // Read before the first write: a list that cannot be read stops the removal with nothing changed.
+        val workspaceList = step(null, "the workspaces could not be read") { ordered() }
         step("list", "the list of removed projects could not be written") {
           if (removed.add(folder)) done += Done("back list") { removed.drop(folder) }
         }
         val places = LinkedHashMap<String, Int>()
-        for (workspace in ordered()) {
-          step("workspace ${workspace.id}", "the workspace ${workspace.name} could not be written") {
+        for (workspace in workspaceList) {
+          step("workspace ${workspace.id}", "the workspace ${line(workspace.name)} could not be written") {
             val at = workspaces.removeProjectAt(workspace.id, folder)
             if (at != null) {
               places[workspace.id] = at
@@ -76,8 +79,8 @@ class ProjectRemoval(
           if (step.name == "back list" && !back) continue
           back = runCatching { beforeWrite(step.name); step.undo() }.isSuccess && back
         }
-        if (back) RemovalResult.Failed("j3 could not remove $name: ${e.reason}. Nothing was changed.", partly = false)
-        else RemovalResult.Failed("j3 could not remove $name completely: ${e.reason}. It may still be in some workspaces.", partly = true)
+        if (back) RemovalResult.Failed("j3 could not remove $shown: ${e.reason}. Nothing was changed.", partly = false)
+        else RemovalResult.Failed("j3 could not remove $shown completely: ${e.reason}. It may still be in some workspaces.", partly = true)
       }
     }
   }
@@ -85,31 +88,41 @@ class ProjectRemoval(
   /**
    * Puts the project back where [places] says, in the order `projects.json`, the records, the list. A workspace deleted
    * meanwhile is left out. A project added again meanwhile only leaves the list. Null when all is back; else the words
-   * of what failed, and the folder stays in the list, so its threads stay hidden until it is added again.
+   * of what failed. Then what it had put back is taken out again, so the project stays removed, its threads hidden, and
+   * a second Undo starts from the same state.
    */
   fun undo(places: RemovedPlaces, name: String): String? = workspaces.locked {
     synchronized(J3Projects.LOCK) {
       val folder = places.path
+      val done = ArrayList<() -> Unit>()
       try {
         val addedAgain = step(null, "projects.json could not be read") { projects.has(folder) }
         if (!addedAgain) {
+          val names = step(null, "the workspaces could not be read") { workspaces.list().associate { it.id to it.name } }
           places.inProjects?.let { at ->
-            step("back projects", "projects.json could not be written") { projects.insertAt(folder, at) }
+            step("back projects", "projects.json could not be written") {
+              if (projects.insertAt(folder, at)) done += { projects.removeAt(folder) }
+            }
           }
-          val names = workspaces.list().associate { it.id to it.name }
           for ((id, at) in places.inWorkspaces) {
             val workspace = names[id] ?: continue
-            step("back workspace $id", "the workspace $workspace could not be written") { workspaces.insertProjectAt(id, folder, at) }
+            step("back workspace $id", "the workspace ${line(workspace)} could not be written") {
+              if (workspaces.insertProjectAt(id, folder, at)) done += { workspaces.removeProjectAt(id, folder) }
+            }
           }
         }
         step("back list", "the list of removed projects could not be written") { removed.drop(folder) }
         null
       }
       catch (e: StepFailed) {
-        "j3 could not put $name back: ${e.reason}."
+        for (takeOut in done.asReversed()) runCatching(takeOut)
+        "j3 could not put ${line(name)} back: ${e.reason}."
       }
     }
   }
+
+  /** A name as one line of the words: no line break, 80 characters at most. */
+  private fun line(name: String): String = j3.git.lineOf(name, 80)
 
   /** Default first, then the others by id. */
   private fun ordered() = workspaces.list().sortedWith(compareBy({ it.id != DEFAULT_ID }, { it.id }))

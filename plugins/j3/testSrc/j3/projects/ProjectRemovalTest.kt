@@ -201,4 +201,56 @@ class ProjectRemovalTest {
     assertEquals("not json", Files.readString(h.projectsFile))
     assertEquals(emptyList<String>(), h.removed.list())
   }
+
+  @Test
+  fun `Codex on 12b6c92239f9 - an undo that fails half way takes back what it put in, and a second undo puts all back`() = withTempHome { home ->
+    val h = setUp(home)
+    val places = (h.removal.remove("/w/shop", "shop") as RemovalResult.Removed).places
+    h.fail = setOf("back workspace work")
+    assertEquals("j3 could not put shop back: the workspace Work could not be written.", h.removal.undo(places, "shop"))
+    // As removed: in no list but the removed one.
+    assertEquals(listOf("/w/a", "/w/b"), J3Projects(h.projectsFile).list())
+    assertEquals(listOf("/w/a", "/w/b"), h.projectsOf(DEFAULT_ID))
+    assertEquals(listOf("/w/b", "/w/c"), h.projectsOf("work"))
+    assertEquals(listOf("/w/shop"), h.removed.list())
+    h.fail = emptySet()
+    assertNull(h.removal.undo(places, "shop"))
+    assertEquals(listOf("/w/a", "/w/shop", "/w/b"), J3Projects(h.projectsFile).list())
+    assertEquals(listOf("/w/b", "/w/shop", "/w/c"), h.projectsOf("work"))
+    assertEquals(emptyList<String>(), h.removed.list())
+  }
+
+  @Test
+  fun `Codex on 12b6c92239f9 - workspaces that cannot be listed stop the removal before the first write`() = withTempHome { home ->
+    val h = setUp(home)
+    val folder = home.resolve("workspaces")
+    Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("-wx------"))
+    val result = try { h.removal.remove("/w/shop", "shop") } finally { Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------")) }
+    assertEquals(RemovalResult.Failed("j3 could not remove shop: the workspaces could not be read. Nothing was changed.", partly = false), result)
+    assertEquals(emptyList<String>(), h.steps)
+    assertEquals(emptyList<String>(), h.removed.list())
+  }
+
+  @Test
+  fun `Codex on 12b6c92239f9 - a projects json in a folder that cannot be entered is not taken for one without the folder`() = withTempHome { home ->
+    val h = setUp(home)
+    val folder = h.projectsFile.parent
+    Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rw-------"))
+    try {
+      assertTrue(runCatching { h.projects.has("/w/shop") }.exceptionOrNull() is java.io.IOException)
+      assertTrue(runCatching { h.projects.removeAt("/w/shop") }.exceptionOrNull() is java.io.IOException)
+    }
+    finally {
+      Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"))
+    }
+  }
+
+  @Test
+  fun `Codex on 12b6c92239f9 - a workspace name with a line break is one line in the words`() = withTempHome { home ->
+    val h = setUp(home)
+    h.store.rename("work", "Work\nhere")
+    h.fail = setOf("workspace work")
+    val result = h.removal.remove("/w/shop", "sh\nop") as RemovalResult.Failed
+    assertEquals("j3 could not remove sh op: the workspace Work here could not be written. Nothing was changed.", result.words)
+  }
 }

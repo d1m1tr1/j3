@@ -65,10 +65,19 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
   /** `projects.json` is there and cannot be read. */
   class Unreadable : java.io.IOException("projects.json could not be read")
 
+  /** The file's list; empty only when the file is not there. Any other failure of the read is [Unreadable]. */
   private fun readStrict(): List<String> {
-    if (!file.exists()) return emptyList()
+    val text = try {
+      file.readText()
+    }
+    catch (_: java.nio.file.NoSuchFileException) {
+      return emptyList()
+    }
+    catch (_: Exception) {
+      throw Unreadable()
+    }
     return try {
-      Json.decodeFromString(ListSerializer(String.serializer()), file.readText())
+      Json.decodeFromString(ListSerializer(String.serializer()), text)
     }
     catch (_: Exception) {
       throw Unreadable()
