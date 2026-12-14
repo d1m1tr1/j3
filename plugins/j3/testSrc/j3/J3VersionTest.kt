@@ -31,4 +31,10 @@ class J3VersionTest {
     assertTrue(Regex("\\d+(\\.\\d+){1,3}\n").matches(text), text)
     assertEquals(text.trim(), J3Version.shown)
   }
+
+  @Test
+  fun `issue 18 - j3 knows its own version only from the file, none for no file, a word or the platform's`() {
+    assertEquals("0.1.3", ownVersion { "0.1.3\n" })
+    for (read in listOf<() -> String?>({ null }, { "abc" }, { "" }, { throw java.io.IOException("gone") }, { "v0.1.3" })) assertEquals(null, ownVersion(read))
+  }
 }
