@@ -354,4 +354,26 @@ class FilesMenuTest {
     val built = all - setOf(FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE, FileAct.COMPARE_BRANCH)
     assertEquals(listOf("- Show Changes", "History", "Roll Back…"), git(filesMenu(file(), facts(built).copy(tracked = Known.NO, change = null))).map { it.substringBefore(" (") })
   }
+  @Test
+  fun `issue 46 - the question of a folder's roll back names the files, what stays, and an agent at work`() {
+    val two = folderRollBackQuestion("docs", listOf("docs/a.md", "docs/b.md"), emptyList(), busy = false)
+    assertEquals("Roll back 2 files of docs?", two.title)
+    assertEquals("a.md and b.md go back to the last commit, and their changes are lost. j3 keeps a copy of them first: Undo, under the files, puts them back. New files stay as they are.", two.body)
+    assertEquals("Roll Back", two.button)
+    assertEquals("a.md, b.md and c.md go back", folderRollBackQuestion("docs", listOf("a.md", "b.md", "c.md"), emptyList(), false).body.substringBefore(" to the last"))
+    assertEquals("a.md, b.md, c.md and 4 more go back", folderRollBackQuestion("docs", listOf("a.md", "b.md", "c.md", "d", "e", "f", "g"), emptyList(), false).body.substringBefore(" to the last"))
+    assertEquals("Roll back 1 file of docs?", folderRollBackQuestion("docs", listOf("a.md"), emptyList(), false).title)
+    val staged = folderRollBackQuestion("docs", listOf("docs/a.md"), listOf("docs/staged.md"), busy = true).body
+    assertTrue(staged.endsWith("New files stay as they are. Stay as they are: staged.md. An agent is working in this folder."), staged)
+    assertEquals("Rolled back 5 files of docs.", folderRolledLine("docs", 5, emptyList()))
+    assertEquals("Rolled back 1 file of docs.", folderRolledLine("docs", 1, emptyList()))
+    assertEquals("Rolled back 4 files of docs. plan.md changed while the question was open, so j3 left it.", folderRolledLine("docs", 4, listOf("docs/plan.md")))
+    assertEquals("Rolled back 3 files of docs. a.md and b.md changed while the question was open, so j3 left them.", folderRolledLine("docs", 3, listOf("docs/a.md", "docs/b.md")))
+  }
+
+  @Test
+  fun `issue 46 - the line after Undo of a folder's roll back names what it could not put back`() {
+    assertEquals("Put back the changes of 3 files of docs.", undoneLine("docs", 3, emptyList()))
+    assertEquals("Put back 2 of 3 files of docs. j3 could not put back a.md: they changed since.", undoneLine("docs", 3, listOf("docs/a.md")))
+  }
 }

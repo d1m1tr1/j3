@@ -296,8 +296,8 @@ internal class FilesTab(
       tracked = trackedOf(listed?.get(target.root.place), target.path, folder = target.kind == RowKind.FOLDER || target.kind == RowKind.TOP, failed = target.root.place in failed),
       change = if (target.root == root) changeOf(target.path, changes(target.root)) else null, changesKnown = builtKnown,
       ownTab = false, clipboard = com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(),
-      built = if (target.kind == RowKind.FOLDER || target.kind == RowKind.TOP) BUILT_ACTS - FOLDER_LATER else BUILT_ACTS,
-      history = target.kind != RowKind.FILE || historyKnown(target),
+      built = BUILT_ACTS,
+      history = historyKnown(target),
       changesProblem = target.root == root && (thread?.sinceStart?.problem != null || (thread?.repoChanges.orEmpty() + thread?.others.orEmpty()).any { it.changes?.problem != null }),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
       // As the switcher of this window keeps them: a scratch folder or a folder of no project of the window is not offered.
@@ -1397,17 +1397,21 @@ internal class FilesTab(
   /** Whether Git has read the folder of [target], so that its history can be shown. It reads the roots in memory, as the platform asks it on the UI thread. */
   private fun historyKnown(target: FileTarget): Boolean = runCatching {
     project.getService(com.intellij.vcs.log.VcsLogFileHistoryProvider::class.java)
-      ?.canShowFileHistory(listOf(com.intellij.vcsUtil.VcsUtil.getFilePath(Path.of(target.root.folder, target.path).toString(), false)), null) == true
+      ?.canShowFileHistory(listOf(com.intellij.vcsUtil.VcsUtil.getFilePath(Path.of(target.root.folder, target.path).toString(), target.kind == RowKind.FOLDER || target.kind == RowKind.TOP)), null) == true
   }.getOrDefault(false)
 
   /** Opens the Git log of the file of [target] in the window Version Control. Its real path is looked at off the UI thread first. */
   private fun showHistory(target: FileTarget, at: FilesRoot) {
     scope.launch {
-      val real = withContext(Dispatchers.IO) { insideFolder(Path.of(at.folder), target.path)?.takeIf { it.relative == target.path }?.file?.toString() }
+      val real = withContext(Dispatchers.IO) {
+        // The top row: the folder itself, by its real path.
+        if (target.path.isEmpty()) runCatching { Path.of(at.folder).toRealPath().toString() }.getOrNull()
+        else insideFolder(Path.of(at.folder), target.path)?.takeIf { it.relative == target.path }?.file?.toString()
+      }
       if (at !in roots) return@launch
       if (real == null) return@launch say("${target.path} is gone, or it is not inside the folder.")
       val provider = project.getService(com.intellij.vcs.log.VcsLogFileHistoryProvider::class.java)
-      val paths = listOf(com.intellij.vcsUtil.VcsUtil.getFilePath(real, false))
+      val paths = listOf(com.intellij.vcsUtil.VcsUtil.getFilePath(real, target.kind == RowKind.FOLDER || target.kind == RowKind.TOP))
       if (provider == null || !provider.canShowFileHistory(paths, null)) return@launch say(WHY_GIT_NOT_READ)
       provider.showFileHistory(paths, null)
     }
@@ -1698,6 +1702,97 @@ internal class FilesTab(
   }
 
   /**
+   * A folder's Roll Back… (issue #46): the open tabs below it are saved first; the files below it that differ from
+   * the last commit are read, each as it is ([j3.git.readFolderRollBack]); the question names them; after a yes each
+   * goes back as it was seen, and one that changed meanwhile is left and named. Undo puts back each copy.
+   */
+  private fun askFolderRollBack(target: FileTarget, at: FilesRoot) {
+    if (acting) return say("Another act on files is under way.")
+    acting = true
+    val name = target.path.substringAfterLast('/')
+    val busy = works(at.folder)
+    val list = listed?.get(at.place)
+    val repos = list?.repos?.map { it.first }.orEmpty()
+    val topRepository = list?.topRepository == true
+    scope.launch {
+      try {
+        val real = withContext(Dispatchers.IO) { runCatching { com.intellij.openapi.util.io.FileUtil.toSystemIndependentName(Path.of(at.folder).toRealPath().resolve(target.path).toString()) }.getOrNull() }
+          ?: return@launch say("The folder is gone.")
+        (withContext(Dispatchers.IO) { lookAgain(target) } as? Look.Refused)?.let { return@launch say(it.reason) }
+        if (at !in roots) return@launch
+        val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: nothing was done.")
+        try {
+          val read: Any = withContext(Dispatchers.IO) {
+            when (val look = lookAgain(target)) {
+              is Look.Refused -> look.reason
+              is Look.Found -> {
+                val repo = repositoryFor(target.path, repos, topRepository)
+                if (repo == null) "$name is not in a repository."
+                else j3.git.readFolderRollBack(look.at.root.resolve(repo).toString(), if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/"))
+              }
+            }
+          }
+          if (at !in roots) return@launch
+          val ready = when (read) {
+            is j3.git.FolderRollBackRead.Ready -> read
+            is j3.git.FolderRollBackRead.Refused -> return@launch say(read.reason)
+            else -> return@launch say(read as String)
+          }
+          if (!askQuestion(folderRollBackQuestion(name, ready.files.map { it.path }, ready.newStay, busy))) return@launch
+          if (at !in roots) return@launch say("The folder changed while the question was open: nothing was done.")
+          val copies = ArrayList<j3.git.RollBackCopy>()
+          val end = withContext(Dispatchers.IO) {
+            try {
+              j3.git.rollBackFolder(ready.files) { copies += it }
+            }
+            finally {
+              LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(real))?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+              j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+            }
+          }
+          val line = listOfNotNull(folderRolledLine(name, end.done, end.left).takeIf { end.done > 0 || end.left.isNotEmpty() }, end.stopped).joinToString(" ")
+          if (at in roots) say(line, undo = copies.toList().takeIf { it.isNotEmpty() }?.let { kept -> { undoFolderRollBack(kept, at, real, name) } })
+        }
+        finally {
+          tabs.putBack()
+        }
+      }
+      finally {
+        acting = false
+      }
+    }
+  }
+
+  /** `Undo` after a folder's roll back: puts back each copy that is still as the roll back left it, in reverse order. */
+  private fun undoFolderRollBack(copies: List<j3.git.RollBackCopy>, at: FilesRoot, real: String, name: String) {
+    if (acting) return say("Another act on files is under way.")
+    acting = true
+    scope.launch {
+      try {
+        val tabs = j3.ui.files.MovedTabs.take(project, real) ?: return@launch say("$name has changes that could not be saved: Undo did nothing.")
+        try {
+          val left = withContext(Dispatchers.IO) {
+            try {
+              j3.git.undoFolderRollBack(copies)
+            }
+            finally {
+              LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(real))?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+              j3.changes.FolderAsks.getInstance().ask(at.folder, j3.changes.AskWhy.J3_WROTE)
+            }
+          }
+          if (at in roots) say(undoneLine(name, copies.size, left))
+        }
+        finally {
+          tabs.putBack()
+        }
+      }
+      finally {
+        acting = false
+      }
+    }
+  }
+
+  /**
    * `Undo` after a roll back: puts the index entries and the file of [copy] back, when they are still as the roll back
    * left them ([j3.git.undoRollBack]). The text of open tabs of [real] is saved first, as for the roll back.
    */
@@ -1942,7 +2037,7 @@ internal class FilesTab(
       FileAct.TRASH -> if (target.kind != RowKind.TOP) askTrash(target, at)
       // The project the menu showed, not the one in front when the press comes.
       FileAct.REMOVE_PROJECT -> if (target.kind == RowKind.TOP) project.getService(j3.ui.ThreadsController::class.java)?.askRemoveFromJ3(target.root.project)
-      FileAct.ROLL_BACK -> if (!folderRow) askRollBack(target, at)
+      FileAct.ROLL_BACK -> if (target.kind == RowKind.FOLDER) askFolderRollBack(target, at) else if (!folderRow) askRollBack(target, at)
       else -> {}
     }
   }
@@ -2220,9 +2315,6 @@ internal class FilesTab(
       FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK, FileAct.REMOVE_PROJECT,
       FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE, FileAct.COMPARE_BRANCH,
     )
-
-    /** The acts that a folder row gets only when a later task builds them for a folder. */
-    val FOLDER_LATER = setOf(FileAct.HISTORY, FileAct.ROLL_BACK)
 
     /** Expand all opens this many rows at most. */
     const val EXPAND_ALL_ROWS = 5_000
