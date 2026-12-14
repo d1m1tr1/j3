@@ -31,6 +31,9 @@ data class FolderList(
   val gone: Set<String> = emptySet(),
 )
 
+/** The paths of [gone] that git tracks: one that git listed as untracked and that went before the disk was looked at is no tracked file. */
+fun goneTracked(gone: Collection<String>, untracked: Set<String>): Set<String> = gone.filterTo(HashSet()) { it !in untracked }
+
 /**
  * The tracked state of the row at [path] ([folder] for a folder) in [list]. A file: yes when git lists it in the index,
  * no when it is untracked. A folder: yes when one of its listed files of its own repository is in the index; no only
@@ -124,7 +127,8 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
       empty = emptyFolders(top, there, ignored, read.blocked.mapTo(HashSet()) { it.trimEnd('/') }, repositories = read.notes.keys),
       // Only the untracked paths of the list as it is kept, after its cut.
       untracked = there.take(limit).toHashSet().let { kept -> untracked.filterTo(HashSet()) { it in kept } }, tagged = tagged, topRepository = topRepository,
-      gone = look.gone.toSet(),
+      // Read against git's untracked paths before the cut: a new file that went meanwhile is not tracked.
+      gone = goneTracked(look.gone, untracked),
     ))
   }
   catch (_: GitSaidNothing) {

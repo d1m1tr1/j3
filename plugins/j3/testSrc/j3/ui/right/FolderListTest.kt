@@ -333,4 +333,12 @@ class FolderListTest {
     assertEquals(Known.UNKNOWN, trackedOf(list, "backend/b2", folder = false))
     assertFalse("backend/b2" in list.untracked)
   }
+
+  @Test
+  fun `Codex on issue 46 - an untracked file that went before the disk was looked at does not make its folder tracked`() {
+    assertEquals(setOf("docs/old.md"), goneTracked(listOf("docs/old.md", "docs/new.md"), untracked = setOf("docs/new.md", "docs/other.md")))
+    val list = FolderList("/w", listOf("docs/other.md"), emptyList(), emptyMap(), emptyMap(), emptyList(), inRepository = true, cutAt = null,
+                          untracked = setOf("docs/other.md"), tagged = setOf(""), topRepository = true, gone = goneTracked(listOf("docs/new.md"), setOf("docs/new.md", "docs/other.md")))
+    assertEquals(Known.NO, trackedOf(list, "docs", folder = true))
+  }
 }
