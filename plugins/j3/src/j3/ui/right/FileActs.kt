@@ -424,7 +424,7 @@ internal class FileActs(
         for (name in names) {
           if (nameRefusal(name) != null) continue
           try {
-            place(from, seen, dest, name, label, tally)
+            place(from, seen, null, dest, name, label, tally)
           }
           catch (_: FileAlreadyExistsException) {
             continue
@@ -449,39 +449,51 @@ internal class FileActs(
   }
 
   /**
-   * Copies [from], seen as [seen], to [name] in [dest]. Fails with [FileAlreadyExistsException] only when [name]
-   * itself is taken, before anything is made; what goes wrong below it is put in [tally].
+   * Copies [from], seen as [seen], to [name] in [dest]. [within] is the folder of the source that holds [from], held
+   * open: [from] is read from it by its own name, with no link followed, wherever the path of that folder leads by
+   * now. Null for the top of the copy. Fails with [FileAlreadyExistsException] only when [name] itself is taken,
+   * before anything is made; what goes wrong below it is put in [tally].
    */
-  private fun place(from: Path, seen: BasicFileAttributes, dest: Dest, name: String, label: String, tally: Tally) {
+  private fun place(from: Path, seen: BasicFileAttributes, within: HeldSource?, dest: Dest, name: String, label: String, tally: Tally) {
+    val own = from.fileName.toString()
+    var made: Any? = null
+    fun now(): BasicFileAttributes? = try { within?.attributes(own) ?: attributes(from) } catch (_: IOException) { null }
     when {
       seen.isSymbolicLink -> {
-        val target = Files.readSymbolicLink(from)
+        val target = if (within != null) from.fileSystem.getPath(within.link(own)) else Files.readSymbolicLink(from)
+        // The link is made again from the text of its target: one whose bytes that text does not give back is left out.
+        if (from.fileSystem.getPath(target.toString()) != target) throw IOException("$label names a place that cannot be written in this system's encoding")
         dest.link(name, target)
         tally.stamps += from to "link $target"
       }
       seen.isDirectory -> {
-        val listed = Files.newDirectoryStream(from).use { stream -> stream.map { it.fileName.toString() }.sorted() }
-        tally.stamps += from to "folder ${seen.fileKey()} " + listed.joinToString("/")
-        dest.folder(name).use { inner ->
-          for (child in listed) {
-            val path = from.resolve(child)
-            val below = "$label/$child"
-            try {
-              place(path, attributes(path), inner, child, below, tally)
-            }
-            catch (_: IOException) {
-              tally.left += below
+        // The folder is held open, and must be the one that was seen: one that became a link is not entered.
+        (within?.folder(own, seen.fileKey()) ?: openSource(from, seen.fileKey())).use { folder ->
+          val listed = folder.list()
+          tally.stamps += from to "folder ${seen.fileKey()} " + listed.joinToString("/")
+          dest.folder(name).use { inner ->
+            made = inner.key()
+            for (child in listed) {
+              val below = "$label/$child"
+              try {
+                place(from.resolve(child), folder.attributes(child), folder, inner, child, below, tally)
+              }
+              catch (_: IOException) {
+                tally.left += below
+              }
             }
           }
         }
-        dest.keep(name, seen)
-        val after = try { attributes(from) } catch (_: IOException) { null }
+        dest.keep(name, seen, modeOf(from, seen), made)
+        val after = now()
         if (after?.lastModifiedTime() != seen.lastModifiedTime()) tally.changed += label
       }
       seen.isRegularFile -> {
         // The old one is opened first: a file that cannot be read makes nothing.
-        FileChannel.open(from, StandardOpenOption.READ, NOFOLLOW).use { input ->
+        (within?.open(own) ?: FileChannel.open(from, StandardOpenOption.READ, NOFOLLOW)).use { input ->
           val output = dest.file(name)
+          // What was made, by its key: a file that takes its name later does not get its mode.
+          made = try { dest.keyOf(name) } catch (_: IOException) { null }
           // From here the new file is there: what fails names it, also a close that fails, and a move keeps the old one.
           try {
             output.use {
@@ -500,11 +512,95 @@ internal class FileActs(
         }
         tally.stamps += from to "file ${seen.fileKey()} ${seen.size()} ${seen.lastModifiedTime().toMillis()}"
         afterCopy(from)
-        dest.keep(name, seen)
-        val after = try { attributes(from) } catch (_: IOException) { null }
+        dest.keep(name, seen, modeOf(from, seen), made)
+        val after = now()
         if (after == null || after.size() != seen.size() || after.lastModifiedTime() != seen.lastModifiedTime() || !sameKey(after.fileKey(), seen.fileKey())) tally.changed += label
       }
       else -> throw Skip()
+    }
+  }
+
+  /**
+   * The whole mode of [from], set-id and sticky bits included, when what lies at its path is still what was [seen];
+   * null when the system does not say or it is another file now: then the permissions of [seen] are kept.
+   */
+  private fun modeOf(from: Path, seen: BasicFileAttributes): Int? = try {
+    val read = Files.readAttributes(j3.checkpoints.jdkFileSystem().getPath(from.toString()), "unix:mode,fileKey", NOFOLLOW)
+    (read["mode"] as? Int)?.takeIf { sameKey(read["fileKey"], seen.fileKey()) }
+  }
+  catch (_: Exception) {
+    null
+  }
+
+  /** A folder of the source of a copy, held open: what is in it is read from it by name, and no link is followed. */
+  private class HeldSource(
+    private val held: SecureDirectoryStream<Path>, private val ops: FolderOps, private val names: List<String>, private val files: FileSystem, private val owner: Boolean,
+  ) : AutoCloseable {
+    fun key(): Any? = held.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()
+
+    /** The names in it, once. */
+    fun list(): List<String> = held.map { it.fileName.toString() }.sorted()
+
+    /** What lies at [name] in it, no link followed: with the mode where the system has one. */
+    fun attributes(name: String): BasicFileAttributes {
+      val path = files.getPath(name)
+      return held.getFileAttributeView(path, PosixFileAttributeView::class.java, NOFOLLOW)?.readAttributes()
+             ?: held.getFileAttributeView(path, BasicFileAttributeView::class.java, NOFOLLOW).readAttributes()
+    }
+
+    fun open(name: String): SeekableByteChannel = held.newByteChannel(files.getPath(name), setOf(StandardOpenOption.READ, NOFOLLOW))
+
+    /** The folder [name] in it, held open; it must be the folder that [key] names. */
+    fun folder(name: String, key: Any?): HeldSource {
+      val inner = held.newDirectoryStream(files.getPath(name), NOFOLLOW)
+      val secure = inner as? SecureDirectoryStream<Path> ?: run {
+        inner.close()
+        throw IOException("$name could not be held open")
+      }
+      val folder = HeldSource(secure, ops, names + name, files, owner = false)
+      val same = try { sameKey(folder.key(), key) } catch (e: Exception) { folder.close(); throw e }
+      if (!same) {
+        folder.close()
+        throw IOException("$name is not the folder it was")
+      }
+      return folder
+    }
+
+    /** Where the link [name] in it leads, read and not followed. */
+    fun link(name: String): String = ops.readLink(names, name, key())
+
+    override fun close() {
+      try {
+        held.close()
+      }
+      finally {
+        if (owner) ops.close()
+      }
+    }
+  }
+
+  /** The folder [folder] of the source of a copy, held open; it must be the folder that [key] names, and no link. */
+  private fun openSource(folder: Path, key: Any?): HeldSource {
+    // A system that cannot hold a folder open could lead the copy along a link that comes meanwhile: j3 does not copy so.
+    val ops = NativeFolders.open(folder, key ?: throw IOException("${folder.fileName} could not be looked at")) ?: throw IOException(UNSAFE_SYSTEM)
+    try {
+      val files = j3.checkpoints.jdkFileSystem()
+      val stream = Files.newDirectoryStream(files.getPath(folder.toString()))
+      val held = stream as? SecureDirectoryStream<Path>
+      if (held == null) {
+        stream.close()
+        throw IOException(UNSAFE_SYSTEM)
+      }
+      val same = try { sameKey(held.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey(), key) } catch (e: Exception) { held.close(); throw e }
+      if (!same) {
+        held.close()
+        throw IOException("${folder.fileName} is not the folder it was")
+      }
+      return HeldSource(held, ops, emptyList(), files, owner = true)
+    }
+    catch (e: Exception) {
+      ops.close()
+      throw e
     }
   }
 
@@ -519,8 +615,17 @@ internal class FileActs(
     /** A new link at [name] that names [target]. */
     fun link(name: String, target: Path)
 
-    /** Gives [name] the mode and the time of [seen]. */
-    fun keep(name: String, seen: BasicFileAttributes)
+    /** The key of this folder. */
+    fun key(): Any?
+
+    /** The key of what lies at [name] in it, no link followed. */
+    fun keyOf(name: String): Any?
+
+    /**
+     * Gives [name] the time of [seen], and its whole [mode]; with no [mode], the permissions of [seen]. The whole mode
+     * goes only to the file that [made] names.
+     */
+    fun keep(name: String, seen: BasicFileAttributes, mode: Int?, made: Any?)
 
     override fun close()
   }
@@ -553,7 +658,9 @@ internal class FileActs(
   private class HeldDest(
     private val held: SecureDirectoryStream<Path>, private val ops: FolderOps, private val names: List<String>, private val files: FileSystem, private val owner: Boolean,
   ) : Dest {
-    private fun key(): Any? = held.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()
+    override fun key(): Any? = held.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()
+
+    override fun keyOf(name: String): Any? = held.getFileAttributeView(files.getPath(name), BasicFileAttributeView::class.java, NOFOLLOW).readAttributes().fileKey()
 
     override fun file(name: String): SeekableByteChannel =
       held.newByteChannel(files.getPath(name), setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, NOFOLLOW))
@@ -570,18 +677,25 @@ internal class FileActs(
 
     override fun link(name: String, target: Path) = ops.makeLink(names, name, target.toString(), key())
 
-    override fun keep(name: String, seen: BasicFileAttributes) {
+    override fun keep(name: String, seen: BasicFileAttributes, mode: Int?, made: Any?) {
       if (seen.isSymbolicLink) return
+      // Only what this copy made: a file that took its name meanwhile keeps its own time and mode.
+      val still = made != null && try { sameKey(keyOf(name), made) } catch (_: IOException) { false }
+      if (!still) return
+      // The bytes are copied; a mode or a time that the disk does not take is not a reason to stop. The one does not
+      // wait for the other.
+      val posix = try { held.getFileAttributeView(files.getPath(name), PosixFileAttributeView::class.java, NOFOLLOW) } catch (_: Exception) { null }
       try {
-        val posix = held.getFileAttributeView(files.getPath(name), PosixFileAttributeView::class.java, NOFOLLOW)
-        if (posix != null) {
-          posix.setTimes(seen.lastModifiedTime(), null, null)
-          (seen as? PosixFileAttributes)?.let { posix.setPermissions(it.permissions()) }
-        }
-        else held.getFileAttributeView(files.getPath(name), BasicFileAttributeView::class.java, NOFOLLOW)?.setTimes(seen.lastModifiedTime(), null, null)
+        (posix ?: held.getFileAttributeView(files.getPath(name), BasicFileAttributeView::class.java, NOFOLLOW))?.setTimes(seen.lastModifiedTime(), null, null)
       }
       catch (_: IOException) {
-        // The bytes are copied; a mode or a time that the disk does not take is not a reason to stop.
+      }
+      // The whole mode, with the set-id and sticky bits that the permissions leave out.
+      val whole = mode != null && try { ops.setMode(names, name, key(), mode, made); true } catch (_: IOException) { false }
+      if (!whole && posix != null) try {
+        (seen as? PosixFileAttributes)?.let { posix.setPermissions(it.permissions()) }
+      }
+      catch (_: IOException) {
       }
     }
 

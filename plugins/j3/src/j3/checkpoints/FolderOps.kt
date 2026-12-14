@@ -34,7 +34,24 @@ internal interface FolderOps : AutoCloseable {
    * to the folder that [key] names. False when one of them is a link now, is gone, or is another folder.
    */
   fun isFolder(parent: List<String>, key: Any?): Boolean
+
+  /**
+   * What the link [name] names, in the folder that [parent] leads to; that folder must be the one [parentKey]
+   * names, as for [makeFolder]. The link is read, never followed.
+   */
+  fun readLink(parent: List<String>, name: String, parentKey: Any?): String
+
+  /**
+   * Gives [name] in the folder that [parent] leads to the whole [mode]: the permissions with the set-id and sticky
+   * bits. That folder must be the one [parentKey] names, and [name] the file that [key] names: another file that
+   * took the name meanwhile keeps its mode. A link at [name] is refused, not followed, and a pipe does not hold the call.
+   */
+  fun setMode(parent: List<String>, name: String, parentKey: Any?, mode: Int, key: Any?)
 }
+
+/** The text of the first [length] of [bytes] in [encoding], only when it gives back the same bytes; null otherwise. */
+internal fun exactText(bytes: ByteArray, length: Int, encoding: java.nio.charset.Charset): String? =
+  String(bytes, 0, length, encoding).takeIf { it.toByteArray(encoding).contentEquals(bytes.copyOf(length)) }
 
 /** [FolderOps] through the system's own calls (`openat`, `mkdirat`, `symlinkat`), on macOS and Linux. */
 internal object NativeFolders {
@@ -44,6 +61,8 @@ internal object NativeFolders {
     fun openat(fd: Int, path: ByteArray, flags: Int): Int
     fun mkdirat(fd: Int, path: ByteArray, mode: Int): Int
     fun symlinkat(target: ByteArray, fd: Int, path: ByteArray): Int
+    fun readlinkat(fd: Int, path: ByteArray, buf: ByteArray, size: Long): Long
+    fun fchmod(fd: Int, mode: Int): Int
     fun renameatx_np(fromFd: Int, from: ByteArray, toFd: Int, to: ByteArray, flags: Int): Int
     fun renameat2(fromFd: Int, from: ByteArray, toFd: Int, to: ByteArray, flags: Int): Int
     fun close(fd: Int): Int
@@ -51,7 +70,10 @@ internal object NativeFolders {
 
   /** What differs between the systems: the flags for opening a folder without following a link, and how an open folder is told from another. */
   private class Calls(
-    val libc: LibC, val openFolder: Int, val sameFolder: (fd: Int, key: Any) -> Boolean,
+    val libc: LibC, val openFolder: Int,
+    /** The flags for opening a file or a folder to read, without following a link and without waiting on a pipe. */
+    val openNoLink: Int,
+    val sameFolder: (fd: Int, key: Any) -> Boolean,
     /** A rename from a name in one open folder to a name in another that refuses a taken name. */
     val rename: (from: Int, fromName: ByteArray, to: Int, toName: ByteArray) -> Int,
     /** The errors that say this disk or system cannot rename so. */
@@ -75,7 +97,7 @@ internal object NativeFolders {
           val libc = Native.load("c", LibC::class.java)
           // The form of `fstat` that fills the layout read below. On Intel the plain name is an older form.
           val fstat = NativeLibrary.getInstance("c").getFunction(if (arch == "aarch64" || arch == "arm64") "fstat" else "fstat\$INODE64")
-          Calls(libc, 0x100000 or 0x100 or 0x1000000, sameFolder = { fd, key ->
+          Calls(libc, 0x100000 or 0x100 or 0x1000000, openNoLink = 0x100 or 0x1000000 or 0x4, sameFolder = { fd, key ->
             val stat = Memory(512)
             // `(dev=<hex>,ino=<decimal>)` is how the JDK writes the key of a file on these systems.
             val wanted = Regex("\\(dev=([0-9a-f]+),ino=(\\d+)\\)").matchEntire(key.toString())
@@ -89,8 +111,9 @@ internal object NativeFolders {
         os.startsWith("Linux") && arch in setOf("amd64", "x86_64", "aarch64", "arm64") -> {
           val libc = Native.load("c", LibC::class.java)
           val flags = if (arch == "amd64" || arch == "x86_64") 0x10000 or 0x20000 or 0x80000 else 0x4000 or 0x8000 or 0x80000
+          val noLink = (if (arch == "amd64" || arch == "x86_64") 0x20000 or 0x80000 else 0x8000 or 0x80000) or 0x800
           // The name of an open file there leads to the file itself, wherever its path leads by now.
-          Calls(libc, flags, sameFolder = { fd, key -> Files.readAttributes(Path.of("/proc/self/fd/$fd"), BasicFileAttributes::class.java).fileKey() == key },
+          Calls(libc, flags, noLink, sameFolder = { fd, key -> Files.readAttributes(Path.of("/proc/self/fd/$fd"), BasicFileAttributes::class.java).fileKey() == key },
                 // RENAME_NOREPLACE. EINVAL: a file system that cannot do it; ENOSYS: a system that has no such call.
                 rename = { from, fromName, to, toName -> libc.renameat2(from, fromName, to, toName, 0x1) }, notHere = setOf(22, 38))
         }
@@ -222,7 +245,41 @@ internal object NativeFolders {
       }
     }
 
-    private fun inFolder(parent: List<String>, name: String, parentKey: Any?, lastMoment: (() -> Unit)?, make: (Int) -> Int) {
+    override fun readLink(parent: List<String>, name: String, parentKey: Any?): String = atFolder(parent, name, parentKey) { folder ->
+      val buffer = ByteArray(4096)
+      val length = system.libc.readlinkat(folder, bytes(name), buffer, buffer.size.toLong())
+      if (length < 0) throw IOException("$name could not be read as a link (${Native.getLastError()})")
+      if (length >= buffer.size) throw IOException("$name names a place too long to read")
+      // A link is made again from this text: one whose bytes the text does not give back is not copied as another.
+      exactText(buffer, length.toInt(), encoding) ?: throw IOException("$name names a place that cannot be written in this system's encoding")
+    }
+
+    override fun setMode(parent: List<String>, name: String, parentKey: Any?, mode: Int, key: Any?) = atFolder(parent, name, parentKey) { folder ->
+      if (key == null) throw IOException("$name is not known by its key")
+      val file = system.libc.openat(folder, bytes(name), system.openNoLink)
+      if (file < 0) throw IOException("$name could not be opened (${Native.getLastError()})")
+      try {
+        val same = try { system.sameFolder(file, key) } catch (_: Exception) { false }
+        if (!same) throw IOException("$name is not the file it was")
+        if (system.libc.fchmod(file, mode and 0xfff) != 0) throw IOException("$name did not take its mode (${Native.getLastError()})")
+      }
+      finally {
+        system.libc.close(file)
+      }
+    }
+
+    private fun inFolder(parent: List<String>, name: String, parentKey: Any?, lastMoment: (() -> Unit)?, make: (Int) -> Int) =
+      atFolder(parent, name, parentKey) { folder ->
+        lastMoment?.invoke()
+        if (make(folder) != 0) {
+          val error = Native.getLastError()
+          if (error == EEXIST) throw java.nio.file.FileAlreadyExistsException((parent + name).joinToString("/"))
+          throw IOException("$name could not be made (${error})")
+        }
+      }
+
+    /** Runs [act] with the folder that [parent] leads to, opened from the held one with no link followed, and only when it is the folder [parentKey] names. */
+    private fun <T> atFolder(parent: List<String>, name: String, parentKey: Any?, act: (Int) -> T): T {
       if (closed) throw IOException("the folder is not held any more")
       for (part in parent + name) if (part.isEmpty() || part == "." || part == ".." || '/' in part) throw IOException("$part is not the name of one file")
       var folder = root
@@ -235,12 +292,7 @@ internal object NativeFolders {
         }
         val same = parentKey != null && try { system.sameFolder(folder, parentKey) } catch (_: Exception) { false }
         if (!same) throw IOException("${parent.joinToString("/").ifEmpty { "the folder" }} is not the folder it was")
-        lastMoment?.invoke()
-        if (make(folder) != 0) {
-          val error = Native.getLastError()
-          if (error == EEXIST) throw java.nio.file.FileAlreadyExistsException((parent + name).joinToString("/"))
-          throw IOException("$name could not be made (${error})")
-        }
+        return act(folder)
       }
       finally {
         if (folder != root) system.libc.close(folder)

@@ -152,11 +152,10 @@ internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit, fromKey: Any
     is Look.Refused -> return look.reason
     is Look.Found -> look.at
   }
+  fun keyNow(): Any? = try { Files.readAttributes(at.file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: IOException) { null }
   // The file the question was about, by its key: one that took its place meanwhile is not moved.
-  if (fromKey != null) {
-    val now = try { Files.readAttributes(at.file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: IOException) { null }
-    if (now?.toString() != fromKey.toString()) return "${target.path} is another file now. Nothing was done."
-  }
+  val seen = keyNow()
+  if (fromKey != null && seen?.toString() != fromKey.toString()) return "${target.path} is another file now. Nothing was done."
   if (at.kind == RowKind.FOLDER) {
     when (try { holdsRepository(at.file) } catch (_: IOException) { null }) {
       true -> return "${target.path} is a repository, or holds one: j3 does not move it to the Trash."
@@ -168,6 +167,8 @@ internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit, fromKey: Any
   // The look for a repository takes a while: the folders on the way are looked at once more, with no link followed, right before the Trash.
   val again = lookAgain(target) as? Look.Found ?: return failed
   if (again.at.parent != at.parent || again.at.parentKey?.toString() != at.parentKey?.toString()) return failed
+  // The row itself too: a folder that another took the place of during the look is not the one that was looked at.
+  if (seen == null || keyNow()?.toString() != seen.toString()) return "${target.path} is another file now. Nothing was done."
   try {
     trash(at.file)
   }

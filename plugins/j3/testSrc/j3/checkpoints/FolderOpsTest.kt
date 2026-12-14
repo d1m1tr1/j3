@@ -106,4 +106,34 @@ class FolderOpsTest {
     for (bad in listOf("", ".", "..", "a/b")) assertThrows<IOException> { NativeFolders.renameExclusive(a, key(a), "x.txt", a, key(a), bad) }
     assertEquals("x", Files.readString(a.resolve("x.txt")))
   }
+
+  @Test
+  fun `#26 - a mode is given only to the file it was meant for, and a pipe in its place does not hold the call`(@TempDir dir: Path) {
+    if (!unix()) return
+    val a = dir.toRealPath()
+    val made = Files.writeString(a.resolve("made.txt"), "m")
+    val meant = key(made)
+    fun mode(path: Path) = (Files.getAttribute(path, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Int) and 0xfff
+    NativeFolders.open(a, key(a))!!.use { ops ->
+      ops.setMode(emptyList(), "made.txt", key(a), "0750".toInt(8), meant)
+      assertEquals("0750".toInt(8), mode(made))
+      // Another file took the name: it keeps its mode. The old one is kept, not deleted, so its number is not reused.
+      Files.move(made, a.resolve("made-old.txt"))
+      val other = Files.writeString(a.resolve("made.txt"), "other")
+      val before = mode(other)
+      assertThrows<IOException> { ops.setMode(emptyList(), "made.txt", key(a), "4777".toInt(8), meant) }
+      assertEquals(before, mode(other))
+      // A pipe in its place: the call ends at once.
+      Files.move(other, a.resolve("other-old.txt"))
+      assertEquals(0, ProcessBuilder("mkfifo", a.resolve("made.txt").toString()).start().waitFor())
+      val ended = java.util.concurrent.CompletableFuture.supplyAsync { runCatching { ops.setMode(emptyList(), "made.txt", key(a), "0777".toInt(8), meant) }.isFailure }
+      assertTrue(ended.get(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+  }
+
+  @Test
+  fun `#26 - a link's text is taken only when it reads back as the same bytes`() {
+    assertEquals("a/b", exactText("a/b".toByteArray(), 3, Charsets.UTF_8))
+    assertEquals(null, exactText(byteArrayOf(0x61, 0xff.toByte(), 0x62), 3, Charsets.UTF_8))
+  }
 }

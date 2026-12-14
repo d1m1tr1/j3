@@ -233,4 +233,29 @@ class TrashQuestionTest {
     val said = moveToTrash(target(folder, "docs", RowKind.FOLDER), trash = { path -> path.toFile().deleteRecursively(); throw IOException("half") })
     assertEquals("j3 could not tell whether docs went to the Trash. It is not in its folder any more: look in the Trash.", said)
   }
+
+  @Test
+  fun `#26 - a folder that another takes the place of during the look for a repository is not moved to the Trash`(@TempDir dir: Path) {
+    val folder = work(dir)
+    val bin = Bin(Files.createDirectories(dir.resolve("bin")))
+    var looks = 0
+    betweenSteps = { step ->
+      // The second look on the way comes after the long look for a repository: the folder was swapped by then. The
+      // old one is kept, not deleted: a new folder could get its number at once.
+      if (step == "docs" && ++looks == 2) {
+        Files.move(folder.resolve("docs/deep"), folder.resolve("docs/deep-old"))
+        Files.createDirectories(folder.resolve("docs/deep"))
+        Files.writeString(folder.resolve("docs/deep/new.md"), "new")
+      }
+    }
+    try {
+      assertNotNull(moveToTrash(target(folder, "docs/deep", RowKind.FOLDER), bin.trash))
+    }
+    finally {
+      betweenSteps = null
+    }
+    assertEquals(2, looks)
+    assertEquals(emptyList<Path>(), bin.given)
+    assertEquals("new", Files.readString(folder.resolve("docs/deep/new.md")))
+  }
 }

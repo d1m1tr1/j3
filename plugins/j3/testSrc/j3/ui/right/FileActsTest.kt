@@ -419,4 +419,67 @@ class FileActsTest {
     assertEquals("another", Files.readString(folder.resolve("src/a.kt")))
     assertFalse(Files.exists(folder.resolve("a.kt"), nofollow))
   }
+
+  // #26
+
+  @Test
+  fun `#26 - a folder of a copy that becomes a link while it is copied is not followed`(@TempDir dir: Path) {
+    val folder = work(dir)
+    Files.writeString(folder.resolve("src/deep/c.kt"), "c")
+    val outside = Files.createDirectories(dir.toRealPath().resolve("outside"))
+    Files.writeString(outside.resolve("c.kt"), "out")
+    val acts = FileActs(trash = { error("no Trash here") }, afterCopy = { file ->
+      if (file.fileName.toString() == "b.kt") {
+        // The old folder is kept, not deleted: a new folder could get its number at once.
+        Files.move(folder.resolve("src/deep"), folder.resolve("src/deep-old"))
+        Files.createSymbolicLink(folder.resolve("src/deep"), outside)
+      }
+    })
+    val end = acts.copy(folder.resolve("src"), RowKind.FOLDER, into(folder), namesToTry("src", folder = true))
+    assertEquals("src 2", end.made, end.toString())
+    // What is copied of c.kt is the file of the folder that was being copied, never the one the link leads to.
+    assertEquals("c", Files.readString(folder.resolve("src 2/deep/c.kt")))
+    assertEquals("out", Files.readString(outside.resolve("c.kt")))
+  }
+
+  @Test
+  fun `#26 - a copy keeps the whole mode of its files and folders`(@TempDir dir: Path) {
+    if (!unix()) return
+    val folder = work(dir)
+    fun mode(path: Path) = (Files.getAttribute(path, "unix:mode", nofollow) as Int) and 0xfff
+    fun chmod(mode: String, path: Path) = assertEquals(0, ProcessBuilder("chmod", mode, path.toString()).start().waitFor())
+    chmod("1750", folder.resolve("src/deep"))
+    chmod("4750", folder.resolve("src/a.kt"))
+    chmod("0640", folder.resolve("src/deep/b.kt"))
+    val end = FileActs(trash = { error("no Trash here") }).copy(folder.resolve("src"), RowKind.FOLDER, into(folder), namesToTry("src", folder = true))
+    assertNull(end.reason, end.toString())
+    assertEquals(mode(folder.resolve("src/deep")), mode(folder.resolve("src 2/deep")))
+    assertEquals("1750".toInt(8), mode(folder.resolve("src 2/deep")))
+    assertEquals("4750".toInt(8), mode(folder.resolve("src 2/a.kt")))
+    assertEquals("0640".toInt(8), mode(folder.resolve("src 2/deep/b.kt")))
+    // A file copied by itself too.
+    val one = FileActs(trash = { error("no Trash here") }).copy(folder.resolve("src/a.kt"), RowKind.FILE, into(folder), namesToTry("a.kt", folder = false))
+    assertNull(one.reason, one.toString())
+    assertEquals("4750".toInt(8), mode(folder.resolve(one.made!!)))
+  }
+
+  @Test
+  fun `#26 - a file that takes the name of a copied file before its mode is given keeps its own mode and time`(@TempDir dir: Path) {
+    if (!unix()) return
+    val folder = work(dir)
+    fun mode(path: Path) = (Files.getAttribute(path, "unix:mode", nofollow) as Int) and 0xfff
+    assertEquals(0, ProcessBuilder("chmod", "4750", folder.resolve("src/a.kt").toString()).start().waitFor())
+    val acts = FileActs(trash = { error("no Trash here") }, afterCopy = { file ->
+      if (file.fileName.toString() == "a.kt") {
+        // The copy is kept aside, not deleted, so its number is not reused.
+        Files.move(folder.resolve("src 2/a.kt"), folder.resolve("src 2/a-copy.kt"))
+        Files.writeString(folder.resolve("src 2/a.kt"), "came meanwhile")
+        Files.setPosixFilePermissions(folder.resolve("src 2/a.kt"), PosixFilePermissions.fromString("rw-------"))
+      }
+    })
+    val before = Files.getLastModifiedTime(folder.resolve("src/a.kt"))
+    acts.copy(folder.resolve("src"), RowKind.FOLDER, into(folder), namesToTry("src", folder = true))
+    assertEquals("0600".toInt(8), mode(folder.resolve("src 2/a.kt")))
+    assertTrue(Files.getLastModifiedTime(folder.resolve("src 2/a.kt")) != before)
+  }
 }
