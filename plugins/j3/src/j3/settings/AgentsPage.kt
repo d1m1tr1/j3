@@ -536,7 +536,11 @@ internal class J3AgentsConfigurable(
         // The program the row found and named in the button's tip: the one that updates itself.
         val cli = states.clis.value[row.id]?.takeIf { it.updates } ?: return
         val program = cli.path ?: return
-        AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version) { workingThreads(row.id) }
+        // What j3 knew when the window opened: the facts over its terminal, and the version the place named.
+        val known = AgentVersionsService.getInstance().versions.newest.value[row.id]?.takeIf { it.program == program && J3SettingsService.getInstance().values.value.agentVersionLook }
+        val facts = j3.agents.updateFacts(row.name, program, System.getProperty("user.home"), cli.version, known)
+        val wanted = known?.version?.takeIf { known.place != null && !known.failed }
+        AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version, facts, wanted) { workingThreads(row.id) }
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
       // A press for this agent: its program is started and asked who it is.

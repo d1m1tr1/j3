@@ -141,3 +141,59 @@ class AgentUpdateGate {
 
 /** The app's one gate: Settings begins and ends an update on it, and a thread's start waits on it. */
 val AGENT_UPDATES: AgentUpdateGate = AgentUpdateGate()
+
+/** The tone of the result line of an update's window: green, red, amber, or the text's own colour. */
+enum class OutcomeTone { GOOD, BAD, WARN, PLAIN }
+
+/** The result of an update in words: the [line], the [more] under it, and its [tone]. */
+data class Outcome(val line: String, val more: String, val tone: OutcomeTone)
+
+/**
+ * The result of the update of [name] in words (spec 2026-12-11, "The window"): from its [exit] code (null: not
+ * known), the version [before] and [after] it (null: not read), and the version [wanted], the one its place named
+ * before (null: none known, as with `Check for updates`). Never `up to date` unless the command ended well, the
+ * version was read, did not change, and is the one wanted.
+ */
+fun updateOutcome(name: String, exit: Int?, before: String?, after: String?, wanted: String?): Outcome {
+  val who = lineOf(name.take(400), 80)
+  val why = "The text above says why."
+  if (exit == null) return Outcome("The update did not finish.", why, OutcomeTone.BAD)
+  if (exit != 0) return Outcome("The update did not finish (exit $exit).", why, OutcomeTone.BAD)
+  val more = "Other messages above come from $who or its hooks, not from j3."
+  if (after == null) return Outcome("The command ended, but j3 could not read the version of $who.", more, OutcomeTone.WARN)
+  if (before == null) return Outcome("$who is now $after.", more, OutcomeTone.PLAIN)
+  val change = compareVersions(after, before)
+  if (change == null || change != 0) {
+    return Outcome("$who is now $after (it was $before).", more, if (change != null && change > 0) OutcomeTone.GOOD else OutcomeTone.PLAIN)
+  }
+  val behind = wanted?.let { compareVersions(after, it) }
+  return when {
+    behind == 0 -> Outcome("$who is up to date ($after).", more, OutcomeTone.GOOD)
+    behind != null && behind < 0 -> Outcome("The command ended, but $who is still $after, not $wanted.", more, OutcomeTone.WARN)
+    else -> Outcome("$who is still $after. The text above says whether there was a newer one.", more, OutcomeTone.PLAIN)
+  }
+}
+
+/**
+ * The rows of facts over the terminal of an update, label and value, as the board `Updates` writes them: the
+ * command, the program, the version now and the newest with its channel or place, the whole address, and who
+ * downloads. Fixed when the window opens: they say what j3 knew then. Nothing of where the agent downloads from.
+ */
+fun updateFacts(name: String, program: String, home: String, before: String?, newest: j3.settings.Newest?): List<Pair<String, String>> {
+  val who = lineOf(name.take(400), 80)
+  val now = before ?: "not known"
+  val place = newest?.place
+  val wanted = newest?.version?.takeIf { place != null && !newest.failed }
+  val version = when {
+    wanted == null || place == null -> "$now · newest not known"
+    before != null && (compareVersions(wanted, before) ?: 0) <= 0 -> "$now · " + (place.channel?.let { "${it.word} channel: $wanted" } ?: "${place.host}: $wanted")
+    else -> "$now → $wanted · " + (place.channel?.let { "channel: ${it.word}" } ?: place.host)
+  }
+  return listOfNotNull(
+    "Command" to lineOf(program.substringAfterLast('/').take(400), 80) + " update",
+    "Program" to j3.settings.shortPath(program, home),
+    "Version" to version,
+    place?.takeIf { wanted != null }?.let { "Found at" to it.address },
+    "Who downloads" to "$who itself. j3 starts the command and downloads nothing.",
+  )
+}

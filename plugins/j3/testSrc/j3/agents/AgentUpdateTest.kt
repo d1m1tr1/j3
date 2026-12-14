@@ -146,6 +146,49 @@ class AgentUpdateTest {
     plain.toFile().setExecutable(true)
     assertEquals("1.0.0" to false, probe.cli("antigravity", env, plain.toString())!!.let { it.version to it.updates })
   }
+  private val latest = Place("https://downloads.claude.ai/claude-code-releases/latest", "downloads.claude.ai", AnswerKind.PLAIN, Channel.LATEST)
+  private val stable = latest.copy(address = "https://downloads.claude.ai/claude-code-releases/stable", channel = Channel.STABLE)
+  private val npm = Place("https://registry.npmjs.org/@openai/codex/latest", "registry.npmjs.org", AnswerKind.JSON_VERSION, null)
+  private fun newest(place: Place?, version: String?) = j3.settings.Newest(place, null, version, false, 1L, null, "/p")
+
+  @Test
+  fun `9 - the facts over the terminal say what runs, from where, and who downloads`() {
+    assertEquals(listOf(
+      "Command" to "claude update", "Program" to "~/.local/bin/claude", "Version" to "2.1.341 → 2.1.345 · channel: latest",
+      "Found at" to latest.address, "Who downloads" to "Claude Code itself. j3 starts the command and downloads nothing.",
+    ), updateFacts("Claude Code", "/Users/u/.local/bin/claude", "/Users/u", "2.1.341", newest(latest, "2.1.345")))
+    assertEquals("2.1.345 · stable channel: 2.1.341", updateFacts("Claude Code", "/Users/u/.local/bin/claude", "/Users/u", "2.1.345", newest(stable, "2.1.341")).toMap()["Version"])
+    assertEquals("0.170.0 → 0.177.1 · registry.npmjs.org", updateFacts("Codex", "/usr/local/bin/codex", "/Users/u", "0.170.0", newest(npm, "0.177.1")).toMap()["Version"])
+    assertEquals("/usr/local/bin/codex", updateFacts("Codex", "/usr/local/bin/codex", "/Users/u", "0.170.0", newest(npm, "0.177.1")).toMap()["Program"])
+    val agy = updateFacts("Antigravity", "/Users/u/.local/bin/agy", "/Users/u", "1.5.27", null)
+    assertEquals(listOf("Command", "Program", "Version", "Who downloads"), agy.map { it.first })
+    assertEquals("1.5.27 · newest not known", agy.toMap()["Version"])
+    assertEquals("not known · newest not known", updateFacts("Antigravity", "/x/agy", "/Users/u", null, null).toMap()["Version"])
+    val long = updateFacts("A".repeat(500), "/x/agy", "/Users/u", null, null).toMap()["Who downloads"]!!
+    assertTrue(long.length < 200, long)
+  }
+
+  @Test
+  fun `9 - the result in words`() {
+    val name = "Claude Code"
+    val more = "Other messages above come from Claude Code or its hooks, not from j3."
+    assertEquals(Outcome("Claude Code is now 2.1.345 (it was 2.1.341).", more, OutcomeTone.GOOD), updateOutcome(name, 0, "2.1.341", "2.1.345", "2.1.345"))
+    assertEquals(Outcome("Claude Code is up to date (2.1.345).", more, OutcomeTone.GOOD), updateOutcome(name, 0, "2.1.345", "2.1.345", "2.1.345"))
+    assertEquals(Outcome("The command ended, but Claude Code is still 2.1.341, not 2.1.345.", more, OutcomeTone.WARN), updateOutcome(name, 0, "2.1.341", "2.1.341", "2.1.345"))
+    assertEquals(Outcome("The command ended, but j3 could not read the version of Claude Code.", more, OutcomeTone.WARN), updateOutcome(name, 0, "2.1.341", null, "2.1.345"))
+    assertEquals(Outcome("The update did not finish (exit 1).", "The text above says why.", OutcomeTone.BAD), updateOutcome(name, 1, "2.1.341", "2.1.341", "2.1.345"))
+    assertEquals(Outcome("The update did not finish.", "The text above says why.", OutcomeTone.BAD), updateOutcome(name, null, "2.1.341", "2.1.345", "2.1.345"))
+    assertEquals(Outcome("Claude Code is still 2.1.345. The text above says whether there was a newer one.", more, OutcomeTone.PLAIN), updateOutcome(name, 0, "2.1.345", "2.1.345", null))
+    // The channel's version is lower than the installed one, and the version did not change (Call 11).
+    assertEquals(Outcome("Claude Code is still 2.1.345. The text above says whether there was a newer one.", more, OutcomeTone.PLAIN), updateOutcome(name, 0, "2.1.345", "2.1.345", "2.1.341"))
+    // Lower after than before: the stable channel moved it back. Said as it is, not as an update.
+    assertEquals(Outcome("Claude Code is now 2.1.341 (it was 2.1.345).", more, OutcomeTone.PLAIN), updateOutcome(name, 0, "2.1.345", "2.1.341", "2.1.341"))
+    // Up to date only after a good end, a version read, the same as before and the one wanted.
+    for (exit in listOf(0, 1, null)) for (after in listOf("2.1.345", null)) for (wanted in listOf("2.1.345", "2.1.346", null)) {
+      val said = updateOutcome(name, exit, "2.1.345", after, wanted).line
+      if ("up to date" in said) assertTrue(exit == 0 && after == "2.1.345" && wanted == "2.1.345", said)
+    }
+  }
 }
 
 /**

@@ -35,8 +35,22 @@ private const val NO_CONNECTOR_MS = 15_000L
 /** What the window of an update says under its terminal while the command runs. */
 const val UPDATE_STRIP: String = "This is the agent's own update command. j3 types nothing after it and passes no flag, no key and no account: if it asks something, answer it here."
 
-/** What the strip says once the command ended: `[exited 0]`, or `[ended]` when no exit code is known. */
-fun updateExitLine(exit: Int?): String = if (exit == null) "[ended]" else "[exited $exit]"
+/** What the strip says while j3 reads the version after the command ended. */
+const val CHECKING_VERSION: String = "Checking the version…"
+
+/** The strip once the update ended: [outcome] in its colour over the line under it, as HTML for a label. */
+internal fun outcomeHtml(outcome: j3.agents.Outcome, dark: Boolean): String {
+  val shade = when (outcome.tone) {
+    j3.agents.OutcomeTone.GOOD -> j3.ui.J3Palette.green
+    j3.agents.OutcomeTone.BAD -> j3.ui.J3Palette.red
+    j3.agents.OutcomeTone.WARN -> j3.ui.J3Palette.amber
+    j3.agents.OutcomeTone.PLAIN -> null
+  }
+  val line = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(outcome.line)
+  val more = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(outcome.more)
+  val colour = shade?.let { String.format("#%06X", if (dark) it.dark else it.light) }
+  return "<html><b>" + (if (colour != null) "<font color='$colour'>$line</font>" else line) + "</b><br>$more</html>"
+}
 
 /**
  * The updates of the agents' CLIs (board `AgentUpdate`): each runs `<program> update` as the program of a terminal
@@ -58,13 +72,21 @@ class AgentUpdatesService : Disposable {
    * Starts the update of [agentId], whose CLI is [program] (as the row found it), at version [before]. Nothing
    * starts while its update runs, or while [working] threads of it are working. On the UI thread.
    */
-  internal fun start(project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?, working: () -> Int) {
+  internal fun start(
+    project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?,
+    /** The rows of facts over the terminal ([j3.agents.updateFacts]); [wanted] is the version its place named, null: none known. */
+    facts: List<Pair<String, String>> = emptyList(), wanted: String? = null, working: () -> Int,
+  ) {
     val start = signInStart(j3.agents.updateArgv(program), AgentDefinitions.envFor(agentId), System.getProperty("user.home")) ?: return
     // Under the lock a thread's start is let through with: never while a thread of the agent works or starts it.
     if (!AGENT_UPDATES.tryBegin(agentId, working)) return
     runs.remove(agentId)?.let { Disposer.dispose(it) }
     quietTerminalStarts()
-    val terminal = UpdateTerminal(project, agentName, start)
+    val terminal = UpdateTerminal(project, agentName, start, facts) { exit ->
+      // The version after the end is read off the UI thread, 5 s at most; the words say what it found.
+      val after = if (exit == 0) kotlinx.coroutines.runBlocking { j3.agents.AgentProbe().version(agentId, AgentDefinitions.envFor(agentId), program) } else null
+      j3.agents.updateOutcome(agentName, exit, before, after, wanted)
+    }
     Disposer.register(this, terminal)
     runs[agentId] = terminal
     _updates.update { it + (agentId to UpdateRun.Running(terminalShown = true)) }
@@ -122,7 +144,13 @@ class AgentUpdatesService : Disposable {
  * The terminal of one update: its program started once, its window made each time it is shown. [ended] is told
  * the exit code once, when the program has ended; [shown] whether its window is open.
  */
-internal class UpdateTerminal(private val project: Project?, private val agentName: String, private val start: SignInStart) : Disposable {
+internal class UpdateTerminal(
+  private val project: Project?, private val agentName: String, private val start: SignInStart,
+  /** The rows of facts over the terminal, fixed when the window opens. */
+  private val facts: List<Pair<String, String>> = emptyList(),
+  /** The result in words once the program ended with its exit code. It reads the version: never on the UI thread. */
+  private val outcome: (Int?) -> j3.agents.Outcome = { j3.agents.updateOutcome(agentName, it, null, null, null) },
+) : Disposable {
   @Volatile var ended: (Int?) -> Unit = {}
   @Volatile var shown: (Boolean) -> Unit = {}
 
@@ -131,6 +159,10 @@ internal class UpdateTerminal(private val project: Project?, private val agentNa
     private set
 
   @Volatile var done: Boolean = false
+    private set
+
+  /** The result in words once it was said; null before. For the dev check. */
+  @Volatile var result: j3.agents.Outcome? = null
     private set
 
   private val strip = JLabel(UPDATE_STRIP).apply {
@@ -167,7 +199,15 @@ internal class UpdateTerminal(private val project: Project?, private val agentNa
     if (done) return
     exit = code
     done = true
-    ApplicationManager.getApplication().invokeLater({ strip.text = updateExitLine(code) }, com.intellij.openapi.application.ModalityState.any())
+    ApplicationManager.getApplication().invokeLater({ strip.text = CHECKING_VERSION }, com.intellij.openapi.application.ModalityState.any())
+    ApplicationManager.getApplication().executeOnPooledThread {
+      val said = runCatching { outcome(code) }.getOrElse { j3.agents.updateOutcome(agentName, code, null, null, null) }
+      ApplicationManager.getApplication().invokeLater({
+        strip.text = outcomeHtml(said, !com.intellij.ui.JBColor.isBright())
+        strip.foreground = com.intellij.util.ui.UIUtil.getLabelForeground()
+        said.let { result = it }
+      }, com.intellij.openapi.application.ModalityState.any())
+    }
     ended(code)
   }
 
@@ -177,7 +217,7 @@ internal class UpdateTerminal(private val project: Project?, private val agentNa
       open.window?.toFront()
       return
     }
-    val made = UpdateWindow(project, parent, j3.agents.updateTab(agentName), widget().component, strip)
+    val made = UpdateWindow(project, parent, j3.agents.updateTab(agentName), widget().component, strip, facts)
     window = made
     shown(true)
     Disposer.register(made.disposable) {
@@ -194,7 +234,10 @@ internal class UpdateTerminal(private val project: Project?, private val agentNa
 }
 
 /** The window of an update: the terminal, the strip under it, and `Close`. Closing it leaves the program running. */
-internal class UpdateWindow(project: Project?, parent: Component?, title: String, private val terminal: JComponent, private val strip: JLabel) :
+internal class UpdateWindow(
+  project: Project?, parent: Component?, title: String, private val terminal: JComponent, private val strip: JLabel,
+  private val facts: List<Pair<String, String>> = emptyList(),
+) :
   DialogWrapper(project, parent, true, IdeModalityType.IDE) {
   init {
     this.title = title
@@ -205,10 +248,27 @@ internal class UpdateWindow(project: Project?, parent: Component?, title: String
   override fun createActions(): Array<Action> = arrayOf(cancelAction)
 
   override fun createCenterPanel(): JComponent = JPanel(BorderLayout()).apply {
+    if (facts.isNotEmpty()) add(factsPanel(facts), BorderLayout.NORTH)
     add(terminal, BorderLayout.CENTER)
     add(strip, BorderLayout.SOUTH)
     preferredSize = Dimension(JBUI.scale(720), JBUI.scale(420))
   }
 
   override fun getPreferredFocusedComponent(): JComponent? = null
+
+  /** The facts over the terminal, label and value, as the board `Updates` draws them: the label dim, the address a link. */
+  private fun factsPanel(facts: List<Pair<String, String>>): JComponent = JPanel(java.awt.GridBagLayout()).apply {
+    border = JBUI.Borders.empty(0, 2, 8, 2)
+    facts.forEachIndexed { row, (label, value) ->
+      val at = java.awt.GridBagConstraints().apply { gridy = row; anchor = java.awt.GridBagConstraints.WEST; insets = JBUI.insets(1, 0, 1, 16) }
+      add(JLabel(label).apply { foreground = NamedColorUtil.getInactiveTextColor() }, at.apply { gridx = 0 })
+      val shown: JComponent = when {
+        label == "Found at" -> com.intellij.ui.components.ActionLink(value.removePrefix("https://")) { com.intellij.ide.BrowserUtil.browse(value) }
+          .apply { accessibleContext.accessibleDescription = "Open $value" }
+        label == "Command" || label == "Program" -> JLabel(value).apply { font = com.intellij.util.ui.JBFont.create(java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, font.size)) }
+        else -> JLabel(value)
+      }
+      add(shown, java.awt.GridBagConstraints().apply { gridy = row; gridx = 1; weightx = 1.0; anchor = java.awt.GridBagConstraints.WEST; insets = JBUI.insets(1, 0) })
+    }
+  }
 }
