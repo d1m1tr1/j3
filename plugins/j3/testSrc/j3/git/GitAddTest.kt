@@ -28,6 +28,7 @@ class GitAddTest {
   @AfterEach
   fun noSeam() {
     afterAddRead = null
+    afterFolderCheck = null
   }
 
   @Test
@@ -135,5 +136,19 @@ class GitAddTest {
   fun `Codex on issue 46 - a name that is not text is not handed to git as another name`() {
     assertEquals(listOf("a.md", "b/c.md"), namesAsText(listOf("a.md".toByteArray(), "b/c.md".toByteArray())))
     assertEquals(null, namesAsText(listOf("a.md".toByteArray(), byteArrayOf('x'.code.toByte(), 0xff.toByte()))))
+  }
+
+  @Test
+  fun `Codex on issue 46 - the take back after an add leaves what another program had staged`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    for (name in listOf("a.md", "b.md")) write(repo, "docs/$name")
+    // After j3's checks: another program stages b.md, and a.md becomes a folder.
+    afterFolderCheck = {
+      git(repo, "add", "docs/b.md")
+      Files.delete(repo.resolve("docs/a.md"))
+      write(repo, "docs/a.md/inner.md")
+    }
+    assertEquals(AddEnd.Refused("a.md is a folder now, so j3 does not add it."), add(repo, "docs", folder = true))
+    assertEquals(listOf("docs/b.md"), staged(repo))
   }
 }

@@ -12,6 +12,9 @@ sealed interface AddEnd {
 /** For a test: runs between the read of the new files and the add. */
 internal var afterAddRead: (() -> Unit)? = null
 
+/** For a test: runs after the check for folders, right before the index is read and the add runs. */
+internal var afterFolderCheck: (() -> Unit)? = null
+
 /**
  * Adds the untracked paths under [path] (a file, or a folder with [folder]) of the repository whose real top is
  * [repository], named with no link. In one [oneGitAtATime] turn: the top proved (`rev-parse --show-toplevel`), the
@@ -57,19 +60,27 @@ internal fun addToGit(repository: String, path: String, folder: Boolean, max: In
       // A new file that is a folder now: git would add all it holds, which j3 did not read.
       paths.firstOrNull { java.nio.file.Files.isDirectory(top.resolve(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }
         ?.let { return@oneGitAtATime AddEnd.Refused("${lineOf(it.substringAfterLast('/'), 120)} is a folder now, so j3 does not add it.") }
+      afterFolderCheck?.invoke()
       val before = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
-      if (!before.ok) return@oneGitAtATime couldNot
+      // What the index held before, by the names git wrote: what was staged then is not j3's to take back.
+      val held = (if (before.ok) namesAsText(before.rawFields()) else null)?.toSet() ?: return@oneGitAtATime couldNot
       val add = runGit(
         dir, "add", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = env,
         stdin = paths.joinToString("") { "$it\u0000" }.toByteArray(),
       )
       if (!add.ok) return@oneGitAtATime AddEnd.Refused(lastLines(add.output + "\n" + add.errors).joinToString(" ").ifEmpty { "Git did not add $name." })
-      // What the index has under the row now: one that became a folder after the look took what is in it. All of it goes back out.
+      // What the index has under the row now: one that became a folder after the look took what is in it. That goes back out.
+      val stuck = AddEnd.Refused("j3 added more than it read under $name and could not take it back. Look in Changes.")
       val after = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
-      if (!after.ok) return@oneGitAtATime AddEnd.Refused("j3 added the new files of $name, but could not read what Git took. Look in Changes.")
-      val more = after.fields() - before.fields().toSet() - paths.toSet()
+      val now = (if (after.ok) namesAsText(after.rawFields()) else null) ?: return@oneGitAtATime stuck
+      val more = now - held - paths.toSet()
       if (more.isEmpty()) return@oneGitAtATime AddEnd.Added(paths.size)
-      runGit(dir, "rm", "--cached", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = env, stdin = stagedAfterAdd(paths, more).joinToString("") { "$it\u0000" }.toByteArray())
+      // Only what j3 staged now: the paths it read that the index did not hold before, and what came with them.
+      val back = runGit(
+        dir, "rm", "--cached", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = env,
+        stdin = stagedAfterAdd(paths.filter { it !in held }, more).joinToString("") { "$it\u0000" }.toByteArray(),
+      )
+      if (!back.ok) return@oneGitAtATime stuck
       val folderNow = paths.firstOrNull { path -> more.any { it.startsWith("$path/") } } ?: paths.first()
       AddEnd.Refused("${lineOf(folderNow.substringAfterLast('/'), 120)} is a folder now, so j3 does not add it.")
     }
