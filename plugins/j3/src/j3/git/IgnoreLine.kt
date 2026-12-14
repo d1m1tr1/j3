@@ -58,16 +58,15 @@ internal fun addToIgnore(repository: String, path: String, folder: Boolean, envi
     oneGitAtATime(dir) {
       val shown = showGit(dir, "rev-parse", "--show-toplevel", extraEnvironment = env)
       if (shown.output.takeIf { shown.ok }?.let { runCatching { Path.of(it).toRealPath() }.getOrNull() } != top) return@oneGitAtATime couldNot
-      // A tracked file is not hidden by a line: nothing is written (ruling 3).
-      val cached = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
-      if (!cached.ok) return@oneGitAtATime couldNot
-      if (cached.fields().isNotEmpty()) return@oneGitAtATime "$name is in Git now, so it was not added to .gitignore."
+      // Untracked first, then the index: a row that Git tracks by the second read gets the words of ruling 3.
       if (!folder) {
         val others = showGit(dir, "ls-files", "-z", "--others", "--exclude-standard", "--", path, extraEnvironment = env)
         if (!others.ok) return@oneGitAtATime couldNot
+        val cached = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
+        if (!cached.ok) return@oneGitAtATime couldNot
+        if (cached.fields().isNotEmpty()) return@oneGitAtATime "$name is in Git now, so it was not added to .gitignore."
         if (others.fields().isEmpty()) {
-          // check-ignore takes paths, not patterns, and stops on the literal setting: it runs without it.
-          val ignored = showGit(dir, "check-ignore", "-q", "--no-index", "--", path, extraEnvironment = env - "GIT_LITERAL_PATHSPECS")
+          val ignored = showGit(dir, "check-ignore", "-q", "--no-index", "--", path, extraEnvironment = checkIgnoreEnvironment(env))
           return@oneGitAtATime when (ignored.exit) {
             0 -> "Git ignores $name already."
             1 -> "$name is gone: nothing was added to .gitignore."
@@ -75,12 +74,32 @@ internal fun addToIgnore(repository: String, path: String, folder: Boolean, envi
           }
         }
       }
+      else {
+        // A tracked file is not hidden by a line: nothing is written (ruling 3).
+        val cached = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
+        if (!cached.ok) return@oneGitAtATime couldNot
+        if (cached.fields().isNotEmpty()) return@oneGitAtATime "$name is in Git now, so it was not added to .gitignore."
+      }
+      afterIgnoreRead?.invoke()
       val write = j3.changes.addToGitignore(top, listOf(line))
-      val check = if (write is GitignoreWrite.Added) showGit(dir, "check-ignore", "-q", "--no-index", "--", path, extraEnvironment = env - "GIT_LITERAL_PATHSPECS").exit else null
-      ignoredLine(line, write, check)
+      if (write !is GitignoreWrite.Added) return@oneGitAtATime ignoredLine(line, write, null)
+      // Another program can have staged the row meanwhile: a line does not hide a tracked file, and the line says so.
+      val now = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
+      if (now.ok && now.fields().isNotEmpty()) return@oneGitAtATime "Added $line to .gitignore, but $name is in Git now: the line does not hide it."
+      val check = showGit(dir, "check-ignore", "-q", "--no-index", "--", path, extraEnvironment = checkIgnoreEnvironment(env)).exit
+      ignoredLine(line, write, if (now.ok) check else null)
     }
   }
   catch (_: GitUnavailable) {
     couldNot
   }
 }
+
+/** For a test: runs between the checks and the write. */
+internal var afterIgnoreRead: (() -> Unit)? = null
+
+/**
+ * The settings for `check-ignore`: it takes paths, not patterns, and stops on the literal setting. The setting is
+ * turned off by its value, so that one that j3 itself was started with is off too.
+ */
+internal fun checkIgnoreEnvironment(env: Map<String, String>): Map<String, String> = env + ("GIT_LITERAL_PATHSPECS" to "0")

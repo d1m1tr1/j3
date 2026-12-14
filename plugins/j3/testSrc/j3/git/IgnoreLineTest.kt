@@ -3,6 +3,7 @@ package j3.git
 import j3.changes.GitignoreWrite
 import j3.worktrees.git
 import j3.worktrees.gitRepo
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -13,6 +14,11 @@ import java.nio.file.Path
 /** Issue #46: Add to .gitignore writes one escaped line for the row and says whether Git ignores it now. */
 class IgnoreLineTest {
   private val env = mapOf("GIT_CONFIG_GLOBAL" to "/dev/null", "GIT_CONFIG_NOSYSTEM" to "1")
+
+  @AfterEach
+  fun noSeam() {
+    afterIgnoreRead = null
+  }
 
   private fun write(root: Path, path: String, text: String = "x\n") {
     val file = root.resolve(path)
@@ -112,5 +118,19 @@ class IgnoreLineTest {
     // A folder with a tracked file in it: the same.
     assertEquals("docs is in Git now, so it was not added to .gitignore.", addToIgnore(repo.toString(), "docs", folder = true, env))
     assertEquals("A name with a line break cannot go into .gitignore.", addToIgnore(repo.toString(), "a\nb", folder = false, env))
+  }
+
+  @Test
+  fun `Codex on issue 46 - a row that Git tracks by the time the line is written is said to be in Git`(@TempDir dir: Path) {
+    val repo = gitRepo(dir.toRealPath().resolve("repo"))
+    write(repo, "docs/plan.md")
+    afterIgnoreRead = { git(repo, "add", "docs/plan.md") }
+    assertEquals("Added /docs/plan.md to .gitignore, but plan.md is in Git now: the line does not hide it.", addToIgnore(repo.toString(), "docs/plan.md", folder = false, env))
+  }
+
+  @Test
+  fun `Codex on issue 46 - check-ignore turns the literal setting off, also one that j3 inherited`() {
+    assertEquals("0", checkIgnoreEnvironment(mapOf("GIT_LITERAL_PATHSPECS" to "1", "A" to "b"))["GIT_LITERAL_PATHSPECS"])
+    assertEquals("b", checkIgnoreEnvironment(mapOf("A" to "b"))["A"])
   }
 }

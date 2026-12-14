@@ -46,7 +46,7 @@ internal fun addToGit(repository: String, path: String, folder: Boolean, max: In
         if (!cached.ok) return@oneGitAtATime couldNot
         if (cached.fields().isNotEmpty()) return@oneGitAtATime AddEnd.Refused("$name is in Git already.")
         // check-ignore takes paths, not patterns, and stops on the literal setting: it runs without it.
-        val ignored = showGit(dir, "check-ignore", "-q", "--no-index", "--", path, extraEnvironment = env - "GIT_LITERAL_PATHSPECS")
+        val ignored = showGit(dir, "check-ignore", "-q", "--no-index", "--", path, extraEnvironment = checkIgnoreEnvironment(env))
         return@oneGitAtATime when (ignored.exit) {
           0 -> AddEnd.Refused("Git ignores $name now: nothing was added.")
           1 -> AddEnd.Refused("$name is gone: nothing was added.")
