@@ -654,6 +654,9 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
   }
 
+  /** The presses of Commit File…, Commit Folder… and a folder's Show Changes: the last one acts. */
+  private val changesAsks = j3.ui.right.LatestAsk()
+
   /**
    * Commit File…, Commit Folder… and a folder's Show Changes of Files (issue #46): opens Changes for thread
    * [threadId] with [filter] alone, the path of a row of [folder] named [name]. First, off the UI thread, the thread
@@ -663,6 +666,8 @@ internal class ThreadPanelController(private val project: Project, private val s
    */
   fun commitInChanges(filter: j3.ui.right.ChangesFilter.Path, folder: String, name: String, commit: Boolean, say: (String) -> Unit) {
     val manager = ToolWindowManager.getInstance(project)
+    // Only the last press acts: an older one whose check ends later does not overwrite it.
+    val ask = changesAsks.next()
     scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(filter.threadId)
       val refusal = if (thread == null) "The thread is gone." else {
@@ -673,11 +678,15 @@ internal class ThreadPanelController(private val project: Project, private val s
         manager.invokeLater { say(refusal) }
         return@launch
       }
-      if (commit) right.choose(filter.threadId) { it.copy(scope = j3.ui.right.ChangeScope.UNCOMMITTED, selected = null, notice = null) }
       manager.invokeLater {
+        if (!changesAsks.isLatest(ask)) return@invokeLater
         val window = manager.getToolWindow(J3Window.CHANGES.id) ?: return@invokeLater
         window.show {
+          if (!changesAsks.isLatest(ask)) return@show
           val tab = com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java) ?: return@show
+          // Looked at again from memory as the window is up: the same thread in front, in the same folder.
+          j3.ui.right.showRefusal(filter, tab.frontThreadId(), sessions.store.get(filter.threadId)?.workDir, folder)?.let { return@show say(it) }
+          if (commit) right.choose(filter.threadId) { it.copy(scope = j3.ui.right.ChangeScope.UNCOMMITTED, selected = null, notice = null) }
           tab.showDocuments(filter)
           if (commit) tab.focusCommitMessage()
         }

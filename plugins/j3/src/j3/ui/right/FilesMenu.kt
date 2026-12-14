@@ -312,3 +312,22 @@ fun pathTargetRefusal(workDir: String, folder: String, resolved: String?, path: 
   resolved != path -> if (commit) "$name is a link now, so j3 does not commit it." else "$name is a link now, so j3 does not show its changes."
   else -> null
 }
+
+/**
+ * Why Changes does not show [filter] once its window has come up: the thread is gone ([workDir] null), it works in
+ * another folder than [folder] now, or [front], the thread that Changes shows, is another one. From memory alone, on
+ * the UI thread, right before the filter is set. Null when it can show.
+ */
+fun showRefusal(filter: ChangesFilter.Path, front: String?, workDir: String?, folder: String): String? = when {
+  workDir == null -> "The thread is gone."
+  workDir.trimEnd('/') != folder.trimEnd('/') -> "The thread works in another folder now."
+  front != filter.threadId -> "Another thread is in front now: nothing was opened."
+  else -> null
+}
+
+/** The number of the last press of an act whose answer comes later: an older one does not act. */
+class LatestAsk {
+  private val last = java.util.concurrent.atomic.AtomicLong()
+  fun next(): Long = last.incrementAndGet()
+  fun isLatest(ask: Long): Boolean = ask == last.get()
+}

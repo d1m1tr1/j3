@@ -545,6 +545,9 @@ internal class ChangesTab(
     render(threadState.value, lastBusy)
   }
 
+  /** The thread that this tab shows now; null for none or a scratch one. On the UI thread. */
+  fun frontThreadId(): String? = threadState.value?.takeIf { !it.scratch }?.threadId
+
   /** Puts the focus in the message box of Commit, with the caret at the end of the draft. On the UI thread. */
   fun focusCommitMessage() = commitArea.focusMessage()
 

@@ -164,4 +164,19 @@ class ChangesFilterTest {
     // The thread's own repository: its read says itself.
     assertFalse(pathNotRead(ChangesFilter.Path("t1", "src/a.go", folder = false), "/w", all))
   }
+
+  @Test
+  fun `Codex on issue 46 - Changes shows the filter only for the thread, the folder and the press that asked`() {
+    val filter = ChangesFilter.Path("t1", "docs", folder = true)
+    assertNull(showRefusal(filter, front = "t1", workDir = "/w/shop/", folder = "/w/shop"))
+    assertEquals("The thread works in another folder now.", showRefusal(filter, front = "t1", workDir = "/trees/shop/fix", folder = "/w/shop"))
+    assertEquals("The thread is gone.", showRefusal(filter, front = "t1", workDir = null, folder = "/w/shop"))
+    assertEquals("Another thread is in front now: nothing was opened.", showRefusal(filter, front = "t2", workDir = "/w/shop", folder = "/w/shop"))
+    // Only the last press acts.
+    val asks = LatestAsk()
+    val first = asks.next()
+    val second = asks.next()
+    assertFalse(asks.isLatest(first))
+    assertTrue(asks.isLatest(second))
+  }
 }
