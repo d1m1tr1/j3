@@ -274,6 +274,9 @@ internal const val GENTLE_STOP_MS = 3_000L
  * for [timeoutSeconds], and what j3 shows of the folder is read meanwhile. An interruption of the calling thread
  * stops the commit.
  */
+/** Why a new file of the list that is a folder now is not committed. */
+private fun folderNow(path: String): String = "${lineOf(path, 120)} is a folder now, so j3 does not commit it."
+
 internal fun commitFiles(
   workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String? = null,
   environment: Map<String, String> = emptyMap(), timeoutSeconds: Long = COMMIT_TIMEOUT_SECONDS,
@@ -379,6 +382,9 @@ internal fun commitFiles(
       val staged = showGit(workDir, "--literal-pathspecs", "ls-files", "-z", "--cached", "--", *selection.untracked.toTypedArray(), extraEnvironment = environment)
       if (!staged.ok) return CommitResult.Refused("j3 could not read the index, so it did not commit.")
       val toAdd = selection.untracked - staged.fields().toSet()
+      // A new file of the list that is a folder now: git would add all it holds, which no list showed.
+      toAdd.firstOrNull { java.nio.file.Files.isDirectory(java.nio.file.Path.of(workDir, it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+        ?.let { return CommitResult.Refused(folderNow(it)) }
       if (toAdd.isNotEmpty()) {
         hadBefore = inLastCommit(toAdd)
         added = toAdd
@@ -387,6 +393,15 @@ internal fun commitFiles(
           gentleStopMs = GENTLE_STOP_MS,
         )
         if (!add.ok) return refused(commitResult(1, add.output + "\n" + add.errors, timedOut = false, stopped = false)!!)
+        // What the index has now for those paths: one that became a folder after the look took what is in it.
+        val now = showGit(workDir, "--literal-pathspecs", "ls-files", "-z", "--cached", "--", *toAdd.toTypedArray(), extraEnvironment = environment)
+        if (!now.ok) return refused("j3 could not read the index, so it did not commit.")
+        val wanted = toAdd.toSet()
+        val more = now.fields().filter { it !in wanted }
+        if (more.isNotEmpty()) {
+          added = toAdd + more
+          return refused(folderNow(toAdd.firstOrNull { path -> more.any { it.startsWith("$path/") } } ?: toAdd.first()))
+        }
       }
     }
     val command = listOf("git", "--literal-pathspecs", "commit", "--only") + (if (amend) listOf("--amend") else emptyList()) + "--message=$message" +

@@ -599,4 +599,22 @@ class CommitTest {
     commits.start("C", "/work", CommitSelection(emptyList(), emptyList(), null), "of C", amend = true, base = "b", expectedHead = "ccc")
     assertEquals(listOf("of A" to "aaa", "plain" to null, "of C" to "ccc"), seen.toList())
   }
+
+  @Test
+  fun `Codex on issue 46 - a new file that became a folder after the list is not committed with what is in it`() = withTempHome { home ->
+    val repo = home.resolve("fresh")
+    Files.createDirectories(repo)
+    git(repo, "init", "-q", "-b", "main")
+    write(repo, "keep.txt", "keep\n")
+    git(repo, "add", "keep.txt")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first")
+    // The list showed `notes` as a new file; it is a folder with files now.
+    Files.createDirectories(repo.resolve("notes"))
+    write(repo, "notes/secret.txt", "unseen\n")
+    val result = commitFiles(repo.toString(), CommitSelection(emptyList(), listOf("notes"), null), "notes", amend = false, environment = settings(home))
+    assertTrue(result is CommitResult.Refused, result.toString())
+    assertEquals("notes is a folder now, so j3 does not commit it.", (result as CommitResult.Refused).reason)
+    assertEquals(listOf("keep.txt"), committedPaths(repo))
+    assertEquals("", git(repo, "diff", "--cached", "--name-only"))
+  }
 }

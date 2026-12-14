@@ -390,6 +390,13 @@ fun repoOfPath(folder: String, path: String, roots: List<String>): String? {
   }.maxByOrNull { it.length }
 }
 
+/** Whether the repository beside the thread's own that holds the path of [filter] was not read, or its read failed. */
+fun pathNotRead(filter: ChangesFilter.Path, folder: String, all: List<j3.changes.RepoChanges>): Boolean {
+  val root = repoOfPath(folder, filter.path, all.map { it.repo.root }) ?: return false
+  val changes = all.firstOrNull { it.repo.root == root }?.changes
+  return changes == null || changes.problem != null
+}
+
 /** Whether Changes has its Commit: not while it lists the documents of a turn alone, since a commit would take files that are not listed. */
 fun commitShown(filter: ChangesFilter?): Boolean = filter !is ChangesFilter.Turn
 

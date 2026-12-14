@@ -109,4 +109,18 @@ class ChangesFilterTest {
     assertEquals("1 of 4", filteredSummary(listOf(change("a")), 4, counted = false, unit = false).files)
     assertEquals("4 of 6 files", filteredSummary(List(4) { change("$it") }, 6, counted = false).files)
   }
+
+  @Test
+  fun `Codex on issue 46 - a path in a repository whose read failed is not said to have no change`() {
+    fun repo(root: String, changes: ThreadChanges?) = RepoChanges(j3.repos.Repo(root, "/w", root.substringAfterLast('/'), j3.repos.RepoKind.entries.first()), "main", changes)
+    val ok = repo("/w/web", ThreadChanges(emptyList(), null))
+    val failed = repo("/w/api", ThreadChanges(emptyList(), "git failed"))
+    val unread = repo("/w/libs", null)
+    val all = listOf(ok, failed, unread)
+    assertFalse(pathNotRead(ChangesFilter.Path("t1", "web/a.go", folder = false), "/w", all))
+    assertTrue(pathNotRead(ChangesFilter.Path("t1", "api/a.go", folder = false), "/w", all))
+    assertTrue(pathNotRead(ChangesFilter.Path("t1", "libs", folder = true), "/w", all))
+    // The thread's own repository: its read says itself.
+    assertFalse(pathNotRead(ChangesFilter.Path("t1", "src/a.go", folder = false), "/w", all))
+  }
 }

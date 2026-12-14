@@ -1345,11 +1345,14 @@ internal class ChangesTab(
       showSummary(filteredSummary(ownFiles + beside, all, counted, unit = turn !is ChangesFilter.Path), busy)
     }
     val anyChange = unfiltered.isNotEmpty() || now.others.any { !it.changes?.files.isNullOrEmpty() }
+    // A path in a repository beside whose read failed: not known, never "no change".
+    val pathUnread = (turn as? ChangesFilter.Path)?.let { pathNotRead(it, now.folder, now.others) } == true
     val said = if (state.problem) state.note
+    else if (pathUnread) WHY_CHANGES_FAILED
     else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), anyChange || turn is ChangesFilter.Path, state.note, uncommitted = scope == ChangeScope.UNCOMMITTED, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
-    note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
+    note.foreground = if (state.problem || pathUnread) J3Colors.red else UIUtil.getContextHelpForeground()
     // The thread's own files, with the moved pointers of its submodules above them, and a head for each other repository under them.
     val pointers = now.ownPointers.map { ChangeRow.Pointer(now.folder, it.path, j3.changes.pointerText(it), pointerKey(now.folder, it.path) !in choice.pointersOff) }
     val beside = if (now.others.isEmpty()) emptyList() else repoRows(now.others, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
@@ -1426,10 +1429,11 @@ internal class ChangesTab(
     val shown = filter
     val listed = shown?.let { filterRepoChanges(several, now.folder, it) } ?: several
     if (shown != null && anyRead) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole, unit = shown !is ChangesFilter.Path), busy || !read)
-    val said = filteredNote(shown, listed.isEmpty(), files.isNotEmpty() || shown is ChangesFilter.Path, state.note, top = topName(now.folder))
+    val pathUnread = (shown as? ChangesFilter.Path)?.let { pathNotRead(it, now.folder, several) } == true
+    val said = if (pathUnread) WHY_CHANGES_FAILED else filteredNote(shown, listed.isEmpty(), files.isNotEmpty() || shown is ChangesFilter.Path, state.note, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
-    note.foreground = UIUtil.getContextHelpForeground()
+    note.foreground = if (pathUnread) J3Colors.red else UIUtil.getContextHelpForeground()
     val rows = repoRows(listed, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
     fill(rows, choice.selected)
     showViewed(rows.count { it is ChangeRow.File && it.viewed }, files.size)
