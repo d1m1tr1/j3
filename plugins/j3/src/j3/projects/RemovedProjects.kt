@@ -53,19 +53,25 @@ class RemovedProjects(private val file: Path = J3Paths.home().resolve("removed-p
   private fun read(): List<String>? {
     if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return emptyList()
     return try {
-      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > LIST_MAX) return null
-      Json.decodeFromString(ListSerializer(String.serializer()), Files.readString(file)).map(J3Projects::normalise).distinct()
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null
+      // Opened without following a link, so a file swapped for one after the check is not read; never more than the limit.
+      val bytes = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes((LIST_MAX + 1).toInt()) }
+      if (bytes.size > LIST_MAX) return null
+      Json.decodeFromString(ListSerializer(String.serializer()), bytes.toString(Charsets.UTF_8)).map(J3Projects::normalise).distinct()
     }
     catch (_: Exception) {
       null
     }
   }
 
+  /** Throws [java.io.IOException], with the file as it was, when the list would be too large to be read again. */
   private fun write(paths: List<String>) {
+    val text = Json.encodeToString(ListSerializer(String.serializer()), paths)
+    if (text.toByteArray(Charsets.UTF_8).size > LIST_MAX) throw java.io.IOException("${file.fileName} would be over 1 MB")
     Files.createDirectories(file.parent)
     val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", *j3.ownerOnly(file.parent, folder = false))
     try {
-      Files.writeString(temp, Json.encodeToString(ListSerializer(String.serializer()), paths))
+      Files.writeString(temp, text)
       Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
     finally {
@@ -77,9 +83,12 @@ class RemovedProjects(private val file: Path = J3Paths.home().resolve("removed-p
 /** Whether a thread of [threadProject] belongs to a folder of [removed] (the same folder, not one inside it). A thread with no project never does. */
 fun hiddenByRemoval(threadProject: String?, removed: Set<String>): Boolean {
   if (threadProject == null || removed.isEmpty()) return false
-  val project = samePlace(threadProject)
-  return removed.any { samePlace(it) == project }
+  val project = folderOf(threadProject)
+  return removed.any { folderOf(it) == project }
 }
+
+/** [path] without `.` and `..` segments or a slash at its end; as written when it is no path. Reads nothing. */
+private fun folderOf(path: String): String = samePlace(runCatching { Path.of(path).normalize().toString() }.getOrDefault(path))
 
 /** The threads of [threads] that the user and the agents may see: none of a folder of [removed]. */
 fun visibleThreads(threads: List<j3.threads.J3Thread>, removed: Set<String>): List<j3.threads.J3Thread> =

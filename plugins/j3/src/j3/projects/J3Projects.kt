@@ -61,7 +61,10 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
   }
 
   companion object {
-    /** The lock of `projects.json` and of `removed-projects.json` ([RemovedProjects]): a removal and an add take it whole. */
+    /**
+     * The lock of `projects.json` and of `removed-projects.json` ([RemovedProjects]). The workspace store takes it inside its
+     * own lock ([j3.workspaces.WorkspaceStore.locked]): nothing that holds this one calls the workspace store.
+     */
     internal val LOCK = Any()
 
     /** Absolute, without `..` segments or a trailing slash, so the same folder is never listed twice. */

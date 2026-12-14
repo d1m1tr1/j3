@@ -128,11 +128,10 @@ fun threadsIn(threads: List<J3Thread>, workspace: Workspace, all: List<Workspace
  * too ([shownIn]). A folder of [removed] is no window's project, also while a record still has it.
  */
 fun projectsOf(workspace: Workspace, all: List<Workspace>, registered: List<String>, noProject: (String) -> Boolean, removed: Set<String> = emptySet()): List<String> {
-  val gone = removed.map(::samePlace).toSet()
-  if (workspace.id != DEFAULT_ID) return workspace.projects.filter { samePlace(it) !in gone }
+  if (workspace.id != DEFAULT_ID) return workspace.projects.filterNot { j3.projects.hiddenByRemoval(it, removed) }
   val inSome = all.flatMap { it.projects }.map(::samePlace).toSet()
   val loose = registered.map(::samePlace).filter { it !in inSome && !noProject(it) }
-  return (workspace.projects.map(::samePlace) + loose).distinct().filter { it !in gone }
+  return (workspace.projects.map(::samePlace) + loose).distinct().filterNot { j3.projects.hiddenByRemoval(it, removed) }
 }
 
 /**

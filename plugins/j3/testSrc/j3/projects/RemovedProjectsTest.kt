@@ -3,6 +3,7 @@ package j3.projects
 import j3.withTempHome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
@@ -91,5 +92,22 @@ class RemovedProjectsTest {
     assertFalse(hiddenByRemoval("/w/shop/sub", removed))
     assertFalse(hiddenByRemoval(null, removed))
     assertFalse(hiddenByRemoval("/w/shop", emptySet()))
+  }
+
+  @Test
+  fun `Codex on 33a7b12810fc - a thread folder written with two dots is the removed folder`() {
+    assertTrue(hiddenByRemoval("/w/x/../shop", setOf("/w/shop")))
+    assertTrue(hiddenByRemoval("/w/./shop/", setOf("/w/shop")))
+    assertFalse(hiddenByRemoval("/w/shop/../shop-2", setOf("/w/shop")))
+  }
+
+  @Test
+  fun `Codex on 33a7b12810fc - a list that would be over 1 MB is not written, and the file stays as it was`() = withTempHome { home ->
+    val removed = RemovedProjects()
+    removed.add("/w/shop")
+    val before = Files.readString(home.resolve("removed-projects.json"))
+    assertThrows(java.io.IOException::class.java) { removed.add("/w/" + "x".repeat(1 shl 20)) }
+    assertEquals(before, Files.readString(home.resolve("removed-projects.json")))
+    assertEquals(listOf("/w/shop"), removed.list())
   }
 }
