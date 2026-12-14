@@ -1,0 +1,223 @@
+package j3.update
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.intellij.ide.BrowserUtil
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
+import j3.ui.J3Palette
+import j3.ui.shadeColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.jewel.ui.component.DefaultButton
+import org.jetbrains.jewel.ui.component.OutlinedButton
+import org.jetbrains.jewel.ui.component.Text
+import java.nio.file.Path
+import javax.swing.Action
+import javax.swing.JComponent
+
+/*
+ * The window of Check for Updates (issue #18, drawing J3Update.png). Not modal: the user goes on working while it
+ * downloads. Its words are [updateView]'s; it draws them and turns a press into a call of [J3Updates].
+ */
+
+/** What a press of the window does: the button's words, the link at the left, the link to the switch, Show all. */
+internal class UpdateWindowActions(
+  val press: (String, UpdateState) -> Unit,
+  val left: (UpdateState) -> Unit,
+  val settings: () -> Unit,
+  val showAll: (String) -> Unit,
+)
+
+/** The window. */
+internal class J3UpdateWindow(private val project: Project?, private val updates: J3Updates) :
+  DialogWrapper(project, null, false, IdeModalityType.MODELESS, false) {
+  init {
+    title = CHECK_FOR_UPDATES
+    init()
+  }
+
+  override fun createActions(): Array<Action> = emptyArray()
+
+  override fun createSouthPanel(): JComponent? = null
+
+  override fun createCenterPanel(): JComponent {
+    val actions = UpdateWindowActions(
+      press = { words, state -> press(words, state) },
+      left = { state -> BrowserUtil.browse(pageOf(state)) },
+      settings = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS, "agents.j3versions") },
+      showAll = { page -> if (notesLinkOpens(page) && page.startsWith(RELEASES_PAGES)) BrowserUtil.browse(page) },
+    )
+    org.jetbrains.jewel.foundation.enableNewSwingCompositing()
+    return j3.ui.j3ComposePanel {
+      val state by updates.state.collectAsState()
+      // The time of drawing, anew each minute, and the threads at work, counted again whenever a thread changes.
+      val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+          kotlinx.coroutines.delay(60_000)
+          value = System.currentTimeMillis()
+        }
+      }
+      val working by produceState(0) {
+        value = withContext(Dispatchers.IO) { workingThreads() }
+        j3.sessions.ThreadSessions.getInstance().store.changes.collect { value = withContext(Dispatchers.IO) { workingThreads() } }
+      }
+      val own = J3UpdateDev.own ?: j3.J3Version.own ?: j3.J3Version.shown
+      j3.ui.chat.ProvideChatMarkdown { UpdateBody(updateView(state, own, working, now), state, actions, measured = ::fit) }
+    }.also {
+      it.preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(WIDTH), com.intellij.util.ui.JBUI.scale(180))
+      panel = it
+    }
+  }
+
+  private var panel: JComponent? = null
+
+  /** The window is as high as its body, which changes with each state. [pixels] are of the Compose root. */
+  private fun fit(pixels: Int) {
+    val host = panel ?: return
+    val height = j3.ui.hostHeight(pixels, com.intellij.ui.scale.JBUIScale.sysScale(host))
+    if (height <= 0 || host.preferredSize.height == height) return
+    host.preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(WIDTH), height)
+    host.revalidate()
+    window?.pack()
+  }
+
+  /** The width of the drawing's window. */
+  private companion object {
+    const val WIDTH = 452
+  }
+
+  private fun press(words: String, state: UpdateState) {
+    when (words) {
+      LATER, CLOSE, HIDE -> close(OK_EXIT_CODE)
+      DOWNLOAD -> updates.download()
+      CANCEL -> updates.cancel()
+      TRY_AGAIN -> if (state is UpdateState.Failed && state.asset != null) updates.download() else updates.check()
+      OPEN_INSTALLER -> (state as? UpdateState.Ready)?.file?.let { openInstaller(it) }
+      else -> (state as? UpdateState.Ready)?.file?.let { com.intellij.ide.actions.RevealFileAction.openFile(it) }
+    }
+  }
+}
+
+/** The page that `Open on GitHub` opens: the release's own when it is one of j3's, else the newest. */
+internal fun pageOf(state: UpdateState): String {
+  val release = when (state) {
+    is UpdateState.Answer -> (state.look as? Look.Newer)?.release
+    is UpdateState.Downloading -> state.release
+    is UpdateState.Proving -> state.release
+    is UpdateState.Ready -> state.release
+    is UpdateState.Failed -> state.release
+    else -> null
+  }
+  return release?.page?.takeIf { it.startsWith(RELEASES_PAGES) } ?: RELEASES_LATEST_PAGE
+}
+
+/** The threads at work in every workspace: in a turn, waiting on the user in one, or with agents in the background. */
+internal fun workingThreads(): Int = j3.sessions.ThreadSessions.getInstance().store.list().count {
+  it.state == j3.threads.ThreadState.WORKING || it.state == j3.threads.ThreadState.WAITING || it.backgroundAgents > 0
+}
+
+/** Calls made 13: opens the image the user pressed for, off the UI thread. j3 does not quit, mount or copy anything. */
+internal fun openInstaller(file: Path) {
+  com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+    runCatching {
+      when (currentOs()) {
+        Os.MAC -> com.intellij.execution.configurations.GeneralCommandLine("/usr/bin/open", file.toString()).createProcess()
+        else -> java.awt.Desktop.getDesktop().open(file.toFile())
+      }
+    }
+  }
+}
+
+/** The body of the window: the title, the notes, the bar, the lines, the facts and the foot. */
+@Composable
+internal fun UpdateBody(view: UpdateView, state: UpdateState, actions: UpdateWindowActions, measured: (Int) -> Unit = {}) {
+  val blue = shadeColor(J3Palette.blue)
+  val dim = shadeColor(J3Palette.dim)
+  Column(Modifier.fillMaxWidth().onSizeChanged { measured(it.height) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Text(view.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.semantics { heading() })
+    view.notes?.let { (text, cut) ->
+      val shape = RoundedCornerShape(6.dp)
+      // At most 12 lines of the notes' text, and a scroll for the rest.
+      Box(
+        Modifier.fillMaxWidth().heightIn(max = (12 * 18 + 16).dp).border(1.dp, shadeColor(J3Palette.line), shape).background(shadeColor(J3Palette.panel), shape)
+          .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
+      ) {
+        j3.ui.chat.MarkdownMessage(text, onLink = { url -> if (notesLinkOpens(url)) BrowserUtil.browse(url) })
+      }
+      if (cut) Row {
+        Text(SHOW_ALL, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button) { actions.showAll(pageOf(state)) })
+        Text(" · $NOTES_CUT", color = dim, fontSize = 12.sp)
+      }
+    }
+    view.bar?.let { done ->
+      Box(Modifier.fillMaxWidth().height(4.dp).background(shadeColor(J3Palette.line), RoundedCornerShape(2.dp))) {
+        Box(Modifier.fillMaxWidth(done).height(4.dp).background(shadeColor(J3Palette.accent), RoundedCornerShape(2.dp)))
+      }
+    }
+    for (line in view.lines) UpdateLine(line)
+    view.settingsLink?.let { Text(it, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button, onClick = actions.settings)) }
+    if (view.facts.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      for (fact in view.facts) Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "${fact.label}: ${fact.value}" }) {
+        Text(fact.label, color = dim, fontSize = 12.sp, modifier = Modifier.width(100.dp))
+        val link = fact.link
+        if (link == null) Text(fact.value, fontSize = 12.sp)
+        else Text(fact.value, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button) { if (notesLinkOpens(link)) BrowserUtil.browse(link) })
+      }
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      view.left?.let { Text(it, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button) { actions.left(state) }) }
+      Box(Modifier.weight(1f))
+      for (button in view.buttons) {
+        if (button == view.primary) DefaultButton(onClick = { actions.press(button, state) }) { Text(button) }
+        else OutlinedButton(onClick = { actions.press(button, state) }) { Text(button) }
+      }
+    }
+  }
+}
+
+/** A line: a tick in green, a cross in red, amber or dim words; a screen reader hears `Passed: …` or `Failed: …`. */
+@Composable
+private fun UpdateLine(line: Pair<String, Tone>) {
+  val (text, tone) = line
+  Row(Modifier.semantics(mergeDescendants = true) { contentDescription = lineSaid(line) }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    when (tone) {
+      Tone.PASSED -> Text("✓", color = shadeColor(J3Palette.green), fontSize = 12.sp)
+      Tone.FAILED -> Text("✕", color = shadeColor(J3Palette.red), fontSize = 12.sp)
+      else -> {}
+    }
+    val color = when (tone) {
+      Tone.AMBER -> shadeColor(J3Palette.amber)
+      Tone.DIM -> shadeColor(J3Palette.dim)
+      else -> org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.normal
+    }
+    Text(text, color = color, fontSize = 12.sp)
+  }
+}

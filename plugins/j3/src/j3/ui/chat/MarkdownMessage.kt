@@ -214,25 +214,26 @@ fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
  * An agent's message. It is parsed off the UI thread; until the first parse is in, the text is shown as it is, so a
  * message is never blank. Top-level code blocks are drawn by j3, everything else by the markdown renderer. Must be
  * inside [ProvideChatMarkdown]. In a [card], which is everywhere but in a message of the agent's own, a heading is
- * one step above the text: see [headingLook]. A [note] is drawn as in a card, with lines further apart.
+ * one step above the text: see [headingLook]. A [note] is drawn as in a card, with lines further apart. [onLink], when
+ * given, is all that a click on a link does.
  */
 @OptIn(ExperimentalJewelApi::class)
 @Composable
-fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier, card: Boolean = true, note: Boolean = false) {
+fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier, card: Boolean = true, note: Boolean = false, onLink: ((String) -> Unit)? = null) {
   val inCard = if (note) LocalNoteMarkdown.current ?: LocalCardMarkdown.current else LocalCardMarkdown.current.takeIf { card }
   if (inCard != null) {
     ProvideMarkdownStyling(markdownStyling = inCard.styling, markdownProcessor = JewelTheme.markdownProcessor, markdownBlockRenderer = inCard.renderer) {
-      MarkdownBody(markdown, modifier)
+      MarkdownBody(markdown, modifier, onLink)
     }
   }
   else {
-    androidx.compose.runtime.CompositionLocalProvider(LocalCodeSp provides codeSp(agentMessage = true)) { MarkdownBody(markdown, modifier) }
+    androidx.compose.runtime.CompositionLocalProvider(LocalCodeSp provides codeSp(agentMessage = true)) { MarkdownBody(markdown, modifier, onLink) }
   }
 }
 
 @OptIn(ExperimentalJewelApi::class)
 @Composable
-private fun MarkdownBody(markdown: String, modifier: Modifier) {
+private fun MarkdownBody(markdown: String, modifier: Modifier, onLink: ((String) -> Unit)? = null) {
   // The boxes of task lists as marks: see [taskMarks]. What is copied from a message is the text as the agent wrote it.
   val text = remember(markdown) { taskMarks(markdown) }
   val processor = JewelTheme.markdownProcessor
@@ -253,7 +254,9 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
       when (part) {
         // A link is followed only when it is clicked: a web link in the browser, a thread link to its thread in this j3, nothing else.
         is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url ->
-          when (val act = j3.ui.linkAct(url)) {
+          // A caller with a rule of its own for links: the notes of a release open only https.
+          if (onLink != null) onLink(url)
+          else when (val act = j3.ui.linkAct(url)) {
             is j3.ui.LinkAct.Browse -> BrowserUtil.browse(act.url)
             is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
             // A file of the thread's folder opens in its tab, at its line; anything else, nothing.
