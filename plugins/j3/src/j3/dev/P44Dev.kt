@@ -68,6 +68,9 @@ private fun p44Runner(team: String) = j3.update.Runner { command, _ ->
  */
 @OptIn(ExperimentalPathApi::class)
 internal suspend fun p44J3Update(project: Project): String {
+  // A download or a proven file of this app's own is left alone: the run needs the service to itself.
+  val start = J3UpdatesService.getInstance().updates.state.value
+  if (start is UpdateState.Downloading || start is UpdateState.Proving || start is UpdateState.Ready) return "the updates are busy (${start.javaClass.simpleName}), nothing was done"
   val said = ArrayList<String>()
   val bytes = ByteArray(P44_SIZE) { (it * 131 + 7).toByte() }
   val hex = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -166,7 +169,8 @@ internal suspend fun p44J3Update(project: Project): String {
       said += "3-$theme=" + drawOpen("p44-3-ready-$theme")
       if (theme == "light") said += "ready=${(ready as? UpdateState.Ready)?.let { "${it.file.fileName} ${it.proofs.map { p -> p.javaClass.simpleName }}" } ?: ready}"
       // Built by hand: the file goes, the next press looks again, and the proofs have no team of their own.
-      (ready as? UpdateState.Ready)?.file?.let { withContext(Dispatchers.IO) { Files.deleteIfExists(it) } }
+      // Only a file of the run's own folder is deleted.
+      (ready as? UpdateState.Ready)?.file?.takeIf { it.startsWith(folder) }?.let { withContext(Dispatchers.IO) { Files.deleteIfExists(it) } }
       J3UpdateDev.team = null
       ui { j3.update.showUpdateWindow(project) }
       waitFor(20_000) { it is UpdateState.Answer }
@@ -175,7 +179,7 @@ internal suspend fun p44J3Update(project: Project): String {
       delay(1200)
       said += "8-$theme=" + drawOpen("p44-8-byhand-$theme")
       if (theme == "light") said += "byHand=${(byHand as? UpdateState.Ready)?.proofs?.map { it.javaClass.simpleName }}"
-      (byHand as? UpdateState.Ready)?.file?.let { withContext(Dispatchers.IO) { Files.deleteIfExists(it) } }
+      (byHand as? UpdateState.Ready)?.file?.takeIf { it.startsWith(folder) }?.let { withContext(Dispatchers.IO) { Files.deleteIfExists(it) } }
       J3UpdateDev.team = "ABCDE12345"
       // The switch off: nothing is asked.
       settings.change { it.copy(j3VersionLook = false) }

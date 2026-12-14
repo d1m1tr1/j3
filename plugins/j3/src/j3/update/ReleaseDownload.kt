@@ -63,7 +63,8 @@ fun noRoomWords(version: String, size: Long): String = "There is not room for j3
 
 /** How a download ended. */
 sealed interface Downloaded {
-  data class Done(val part: Path, val sha256: String) : Downloaded
+  /** The [part] that j3 made and wrote, its hash, and what the disk calls it ([fileKeyOf]): it is j3's while it is that file. */
+  data class Done(val part: Path, val sha256: String, val key: Any? = null) : Downloaded
   data class Failed(val words: String) : Downloaded
   data object Stopped : Downloaded
 }
@@ -227,7 +228,7 @@ class ReleaseDownload(
       val channel = made!!
       val got = withStream(stream, last, idle) { copy(asset, channel, stream, last, idle, progress) }
       kotlin.coroutines.coroutineContext.ensureActive()
-      val result = (got ?: Downloaded.Failed(DOWNLOAD_STOPPED)).let { if (it is Downloaded.Done) it.copy(part = part) else it }
+      val result = (got ?: Downloaded.Failed(DOWNLOAD_STOPPED)).let { if (it is Downloaded.Done) it.copy(part = part, key = ours) else it }
       kept = result is Downloaded.Done
       return result
     }

@@ -30,6 +30,9 @@ class J3UpdatesTest {
     val proofGate: CompletableDeferred<Unit>? = null,
     val results: List<ProofResult> = listOf(ProofResult.Passed(Proof.CHECKSUM), ProofResult.Passed(Proof.SIGNATURE), ProofResult.Passed(Proof.NOTARIZED)),
     val placeable: Boolean = true,
+    /** The part is put in place of another file after the download made it: the proofs then fail. */
+    val swap: Boolean = false,
+    val onGate: CompletableDeferred<Unit>? = null,
   ) {
     val scope = TestScope(StandardTestDispatcher())
     var looks = 0
@@ -37,7 +40,10 @@ class J3UpdatesTest {
     val part: Path = folder.resolve("j3-0.1.4-aarch64.dmg.part")
     val updates = J3Updates(
       scope.backgroundScope,
-      on = { on },
+      on = {
+        onGate?.await()
+        on
+      },
       look = {
         looks++
         gate?.await()
@@ -54,14 +60,19 @@ class J3UpdatesTest {
           }
         }
         Files.writeString(part, "bytes")
-        Downloaded.Done(part, HEX)
+        val key = fileKeyOf(part)
+        if (swap) {
+          Files.delete(part)
+          Files.writeString(part, "another's")
+        }
+        Downloaded.Done(part, HEX, key)
       },
       proofs = { _, _, _ ->
         // As the programs do: they do not end at a Cancel.
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { proofGate?.await() }
         results
       },
-      place = { _, _, from -> if (placeable) placeFile(from, asset.first, "0.1.4") else null },
+      place = { _, _, from, ours -> if (placeable) placeFile(from, asset.first, "0.1.4", ours) else null },
       io = StandardTestDispatcher(scope.testScheduler),
     )
 
@@ -219,7 +230,7 @@ class J3UpdatesTest {
   fun `the final name never writes over a file, and takes the next free one`() {
     Files.writeString(folder.resolve("j3-0.1.4-aarch64.dmg"), "the user's")
     val part = Files.writeString(folder.resolve("j3-0.1.4-aarch64.dmg.part"), "new")
-    assertEquals(folder.resolve("j3-0.1.4-aarch64 (2).dmg"), placeFile(part, asset.first, "0.1.4"))
+    assertEquals(folder.resolve("j3-0.1.4-aarch64 (2).dmg"), placeFile(part, asset.first, "0.1.4", fileKeyOf(part)))
     assertEquals("the user's", Files.readString(folder.resolve("j3-0.1.4-aarch64.dmg")))
     assertEquals("new", Files.readString(folder.resolve("j3-0.1.4-aarch64 (2).dmg")))
     assertFalse(Files.exists(part))
@@ -262,5 +273,40 @@ class J3UpdatesTest {
     f.updates.check()
     f.run()
     assertEquals(2, f.looks)
+  }
+
+  @Test
+  fun `whole review - a part put in place of j3's is never named and never deleted`() {
+    val f = Fixture(swap = true)
+    f.updates.check()
+    f.run()
+    f.updates.download()
+    f.run()
+    assertEquals(DOWNLOADS_NOT_WRITTEN, (f.updates.state.value as UpdateState.Failed).words)
+    assertEquals("another's", Files.readString(f.part))
+    assertFalse(Files.exists(folder.resolve("j3-0.1.4-aarch64.dmg")))
+  }
+
+  @Test
+  fun `whole review - the switch is read once the settings are read`() {
+    val gate = CompletableDeferred<Unit>()
+    val f = Fixture(on = false, onGate = gate)
+    f.updates.check()
+    f.run()
+    assertEquals(UpdateState.Idle, f.updates.state.value)
+    gate.complete(Unit)
+    f.run()
+    assertEquals(UpdateState.Off, f.updates.state.value)
+  }
+
+  @Test
+  fun `whole review - a final name is given only to the file that j3 wrote`() {
+    val part = Files.writeString(folder.resolve("j3-0.1.4-aarch64.dmg.part"), "ours")
+    val ours = fileKeyOf(part)
+    Files.delete(part)
+    Files.writeString(part, "another's")
+    assertEquals(null, placeFile(part, asset.first, "0.1.4", ours))
+    assertFalse(Files.exists(folder.resolve("j3-0.1.4-aarch64.dmg")))
+    assertEquals(null, placeFile(part, asset.first, "0.1.4", null))
   }
 }

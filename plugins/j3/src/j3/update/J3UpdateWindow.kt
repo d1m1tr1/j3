@@ -140,7 +140,8 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
         project?.let { showProgressWhileDownloading(it) }
       }
       OPEN_INSTALLER -> (state as? UpdateState.Ready)?.file?.let { openInstaller(it) }
-      else -> (state as? UpdateState.Ready)?.file?.let { com.intellij.ide.actions.RevealFileAction.openFile(it) }
+      // Off the UI thread: on Linux it asks the system which program shows folders.
+      else -> (state as? UpdateState.Ready)?.file?.let { file -> com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread { com.intellij.ide.actions.RevealFileAction.openFile(file) } }
     }
   }
 }

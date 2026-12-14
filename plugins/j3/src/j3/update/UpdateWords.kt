@@ -74,7 +74,8 @@ private fun proofLines(proofs: List<ProofResult>): List<Pair<String, Tone>> = pr
 
 /** The window for [state]: [own] is j3's version, [working] the threads at work, [now] the time of drawing. */
 fun updateView(state: UpdateState, own: String, working: Int, now: Long, os: Os = currentOs()): UpdateView = when (state) {
-  UpdateState.Idle, UpdateState.Looking -> UpdateView(CHECK_FOR_UPDATES, lines = listOf("Looking on github.com…" to Tone.DIM), buttons = listOf(CLOSE))
+  UpdateState.Idle -> UpdateView(CHECK_FOR_UPDATES, lines = listOf("Nothing is downloaded now." to Tone.DIM), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
+  UpdateState.Looking -> UpdateView(CHECK_FOR_UPDATES, lines = listOf("Looking on github.com…" to Tone.DIM), buttons = listOf(CLOSE))
   UpdateState.Off -> UpdateView(
     CHECK_FOR_UPDATES, lines = listOf("Looking for new versions of j3 is off." to Tone.TEXT), settingsLink = TURN_IT_ON, left = OPEN_ON_GITHUB,
     buttons = listOf(CLOSE), primary = CLOSE,

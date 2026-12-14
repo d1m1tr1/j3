@@ -169,4 +169,11 @@ class UpdateWordsTest {
     val plain = view(UpdateState.Failed(release, proofFailedWords(Proof.SIGNATURE), listOf(ProofResult.Passed(Proof.CHECKSUM), ProofResult.Failed(Proof.SIGNATURE, "Another developer signed it."))))
     assertEquals(3, plain.lines.size)
   }
+
+  @Test
+  fun `whole review - a stopped download does not say that j3 looks`() {
+    val v = view(UpdateState.Idle)
+    assertFalse(v.lines.any { "Looking" in it.first }, v.toString())
+    assertEquals("Close", v.primary)
+  }
 }

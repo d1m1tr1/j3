@@ -46,11 +46,11 @@ fun proofFailedWords(proof: Proof): String = "j3 deleted the download: ${proof.l
  */
 class J3Updates(
   private val scope: CoroutineScope,
-  private val on: () -> Boolean,
+  private val on: suspend () -> Boolean,
   private val look: suspend () -> Look,
   private val download: suspend (Release, Pair<Asset, Asset>, (Long) -> Unit) -> Downloaded,
   private val proofs: suspend (Release, Pair<Asset, Asset>, Downloaded.Done) -> List<ProofResult>,
-  private val place: suspend (Release, Asset, Path) -> Path?,
+  private val place: suspend (Release, Asset, Path, Any?) -> Path?,
   /** Where the work runs: the IO threads in the app, a test's own in a test. */
   private val io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -115,7 +115,8 @@ class J3Updates(
       // The part is j3's from here on, also when a Cancel comes now: the cleanup knows it, and only it.
       if (got is Downloaded.Done) {
         part = got.part
-        ours = fileKeyOf(got.part)
+        // What the downloader made, not what is at the path now.
+        ours = got.key
       }
       // A Cancel meanwhile: nothing more is done or said.
       currentCoroutineContext().ensureActive()
@@ -132,7 +133,7 @@ class J3Updates(
             return
           }
           currentCoroutineContext().ensureActive()
-          val file = place(release, asset.first, got.part)
+          val file = place(release, asset.first, got.part, ours)
           if (file == null) {
             _state.value = UpdateState.Failed(release, DOWNLOADS_NOT_WRITTEN, asset = asset)
             return
@@ -184,7 +185,8 @@ internal object J3UpdateDev {
 class J3UpdatesService(internal val scope: CoroutineScope) : Disposable {
   val updates: J3Updates = J3Updates(
     scope,
-    on = { j3.settings.J3SettingsService.getInstance().values.value.j3VersionLook },
+    // The settings as stored: a press before they were read waits for them, and never takes the default for them.
+    on = { j3.settings.J3SettingsService.getInstance().loadedValues().j3VersionLook },
     look = {
       val dev = J3UpdateDev.address
       val fetch = j3.agents.NewestFetch(requireHttps = dev == null || J3UpdateDev.requireHttps, timeoutMs = 10_000, maxBytes = 1 shl 20, accept = GITHUB_JSON)
@@ -199,7 +201,7 @@ class J3UpdatesService(internal val scope: CoroutineScope) : Disposable {
       // A Cancel interrupts the programs and the hash: they stop, and the part goes.
       kotlinx.coroutines.runInterruptible(Dispatchers.IO) { prove(done.part, done.sha256, asset.first, sum, currentOs(), team, runner) }
     },
-    place = { release, asset, part -> placeFile(part, asset, release.version) },
+    place = { release, asset, part, ours -> placeFile(part, asset, release.version, ours) },
   )
 
   private fun loader(): ReleaseDownload {
@@ -229,11 +231,12 @@ private fun partName(release: Release, asset: Asset): String =
 
 /**
  * Gives the proven [part] its final name (Calls made 4): the first free one, made as a new link that never replaces
- * anything, then the `.part` goes; when that name was taken meanwhile, the next free one is tried once. Null when none
- * could be given.
+ * anything, then the `.part` goes; when that name was taken meanwhile, the next free one is tried once. Only the file
+ * that j3 wrote, [ours] by [fileKeyOf], gets a name: one put in its place gets none. Null when none could be given.
  */
-internal fun placeFile(part: Path, asset: Asset, version: String): Path? {
+internal fun placeFile(part: Path, asset: Asset, version: String, ours: Any?): Path? {
   val folder = part.parent ?: return null
+  if (ours == null || fileKeyOf(part) != ours) return null
   repeat(2) {
     val name = downloadName(asset, version) { Files.exists(folder.resolve(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) } ?: return null
     val target = folder.resolve(name)
@@ -246,7 +249,12 @@ internal fun placeFile(part: Path, asset: Asset, version: String): Path? {
     catch (_: Exception) {
       return null
     }
-    runCatching { Files.delete(part) }
+    // The name is of the file that was proven, or it goes again.
+    if (fileKeyOf(target) != ours) {
+      runCatching { Files.delete(target) }
+      return null
+    }
+    deleteIfOurs(part, ours)
     return target
   }
   return null
