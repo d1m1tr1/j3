@@ -229,4 +229,74 @@ class FolderListTest {
     assertEquals(emptyList<Pair<String, String>>(), list.repos)
     assertTrue("work/a.kt" in listed(readFolderList(home.toString(), repos, home = dir.resolve("other").toString())).paths)
   }
+
+  @Test
+  fun `issue 46 - the tracked state of a file and a folder, from the tagged list`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"), "src/a.kt", "mixed/old.md")
+    Files.writeString(repo.resolve("src/a.kt"), "changed\n")
+    write(repo, "mixed/new.md")
+    write(repo, "fresh/one.md")
+    write(repo, "fresh/two.md")
+    val list = listed(readFolderList(repo.toString(), emptyList()))
+    assertTrue(list.topRepository)
+    assertEquals(Known.YES, trackedOf(list, "README.md", folder = false))
+    assertEquals(Known.YES, trackedOf(list, "src/a.kt", folder = false))
+    assertEquals(Known.NO, trackedOf(list, "mixed/new.md", folder = false))
+    assertEquals(Known.YES, trackedOf(list, "mixed", folder = true))
+    assertEquals(Known.NO, trackedOf(list, "fresh", folder = true))
+    assertEquals(Known.YES, trackedOf(list, "src", folder = true))
+    // A row the list does not name is not known.
+    assertEquals(Known.UNKNOWN, trackedOf(list, "nowhere.md", folder = false))
+    assertEquals(Known.UNKNOWN, trackedOf(null, "src/a.kt", folder = false))
+  }
+
+  @Test
+  fun `issue 46 - a cut list never says that a folder or a file after the cut is not tracked`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"))
+    for (name in listOf("a/1", "a/2", "b/3", "b/4", "b/5")) write(repo, name)
+    val list = listed(readFolderList(repo.toString(), emptyList(), limit = 2))
+    assertEquals(2, list.cutAt)
+    for (path in listOf("b/3", "b/4", "b/5")) assertEquals(Known.UNKNOWN, trackedOf(list, path, folder = false), path)
+    // All the listed files of a/ are new, but the list is cut: not known.
+    assertEquals(Known.UNKNOWN, trackedOf(list, "a", folder = true))
+    assertEquals(Known.UNKNOWN, trackedOf(list, "b", folder = true))
+  }
+
+  @Test
+  fun `issue 46 - a walked folder knows nothing of tracking, and a plain folder of repositories is no repository at its top`(@TempDir dir: Path) {
+    val plain = Files.createDirectories(dir.toRealPath().resolve("plain"))
+    write(plain, "a.txt")
+    val walked = listed(readFolderList(plain.toString(), emptyList()))
+    assertFalse(walked.topRepository)
+    assertEquals(Known.UNKNOWN, trackedOf(walked, "a.txt", folder = false))
+    // A repository below: its new file is not tracked, by its path from the top; a file at the top is in no repository.
+    val inner = repo(plain.resolve("backend"), "b.txt")
+    write(inner, "c.txt")
+    // Two repositories below: one alone is walked with the folder ([reposBelow]).
+    val web = repo(plain.resolve("web"), "w.txt")
+    val kind = RepoKind.entries.first { it != RepoKind.SELF }
+    val repos = listOf(Repo(inner.toString(), plain.toString(), "backend", kind), Repo(web.toString(), plain.toString(), "web", kind))
+    val list = listed(readFolderList(plain.toString(), repos))
+    assertFalse(list.topRepository)
+    assertEquals(Known.NO, trackedOf(list, "backend/c.txt", folder = false))
+    assertEquals(Known.YES, trackedOf(list, "backend/b.txt", folder = false))
+    assertEquals(Known.UNKNOWN, trackedOf(list, "a.txt", folder = false))
+    assertEquals("backend", repositoryFor("backend/c.txt", list.repos.map { it.first }, list.topRepository))
+    assertNull(repositoryFor("a.txt", list.repos.map { it.first }, list.topRepository))
+  }
+
+  @Test
+  fun `issue 46 - a file in conflict is listed once, and tracked`(@TempDir dir: Path) {
+    val repo = repo(dir.toRealPath().resolve("repo"), "c.txt")
+    git(repo, "checkout", "-q", "-b", "other")
+    Files.writeString(repo.resolve("c.txt"), "other\n")
+    git(repo, "commit", "-q", "-am", "other")
+    git(repo, "checkout", "-q", "main")
+    Files.writeString(repo.resolve("c.txt"), "main\n")
+    git(repo, "commit", "-q", "-am", "main")
+    runCatching { git(repo, "merge", "-q", "other") }
+    val list = listed(readFolderList(repo.toString(), emptyList()))
+    assertEquals(1, list.paths.count { it == "c.txt" })
+    assertEquals(Known.YES, trackedOf(list, "c.txt", folder = false))
+  }
 }

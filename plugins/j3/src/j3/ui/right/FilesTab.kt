@@ -288,8 +288,11 @@ internal class FilesTab(
     override fun picked(): FileTarget? = targetOf((tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject)
 
     override fun facts(target: FileTarget): MenuFacts = MenuFacts(
-      // A repository by the list of the row's own folder, with or without a thread: History needs no thread.
-      repository = listed?.get(target.root.place)?.inRepository == true, thread = target.root.threadId != null,
+      // A repository by the row's own path (issue #46), with or without a thread: History needs no thread. A file of a
+      // plain folder that only holds repositories below is in none.
+      repository = listed?.get(target.root.place)?.let { list -> repositoryFor(target.path, list.repos.map { it.first }, list.topRepository) != null } == true,
+      thread = target.root.threadId != null,
+      tracked = trackedOf(listed?.get(target.root.place), target.path, folder = target.kind == RowKind.FOLDER || target.kind == RowKind.TOP),
       change = if (target.root == root) changeOf(target.path, changes(target.root)) else null, changesKnown = builtKnown,
       ownTab = false, clipboard = com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(),
       built = if (target.kind == RowKind.FOLDER || target.kind == RowKind.TOP) BUILT_ACTS - FOLDER_LATER else BUILT_ACTS,

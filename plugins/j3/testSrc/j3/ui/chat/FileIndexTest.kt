@@ -217,4 +217,24 @@ class FileIndexTest {
     write(home, "Library/Mobile Documents/notes/b.txt")
     assertEquals(Names.Found(listOf("Caches/a.txt"), cut = false), folderNames(home.resolve("Library"), 100, home = home.toString()))
   }
+
+  @Test
+  fun `issue 46 - with tagged names git says which files it does not track, and a walk knows nothing of that`(@TempDir dir: Path) {
+    val repo = gitRepo(dir.resolve("repo"))
+    write(repo, "new.txt")
+    write(repo, "docs/plan.md")
+    val tagged = folderNames(repo, 10, tagged = true) as Names.Found
+    assertEquals(listOf("README.md", "docs/plan.md", "new.txt"), tagged.paths)
+    assertEquals(setOf("docs/plan.md", "new.txt"), tagged.untracked)
+    // The chat's call is as before: no tags, nothing known of tracking.
+    assertEquals(Names.Found(listOf("README.md", "docs/plan.md", "new.txt"), cut = false), folderNames(repo, 10))
+    // A cut list keeps only what it names.
+    val cut = folderNames(repo, 2, tagged = true) as Names.Found
+    assertEquals(true, cut.cut)
+    assertTrue(cut.paths.containsAll(cut.untracked!!), cut.toString())
+    // A walk does not know.
+    val plain = Files.createDirectories(dir.resolve("plain"))
+    write(plain, "a.txt")
+    assertEquals(null, (folderNames(plain, 10, tagged = true) as Names.Found).untracked)
+  }
 }

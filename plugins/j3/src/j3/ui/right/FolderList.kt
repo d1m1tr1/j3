@@ -21,7 +21,37 @@ data class FolderList(
   val folder: String, val paths: List<String>, val ignored: List<String>, val links: Map<String, String>,
   val notes: Map<String, String>, val repos: List<Pair<String, String>>, val inRepository: Boolean, val cutAt: Int?,
   val empty: List<String> = emptyList(),
+  /** The paths, from the top, that git does not track, in the repositories of [tagged]. */
+  val untracked: Set<String> = emptySet(),
+  /** The repositories (from the top; "" for the top) whose list said what git tracks. Under another, nothing is known. */
+  val tagged: Set<String> = emptySet(),
+  /** Whether the top itself has `.git`. */
+  val topRepository: Boolean = false,
 )
+
+/**
+ * The tracked state of the row at [path] ([folder] for a folder) in [list]. A file: yes when git lists it in the index,
+ * no when it is untracked. A folder: yes when one of its listed files of its own repository is in the index; no only
+ * when the list is whole and all of them are untracked. Not known for a list that was walked, cut before the row, or
+ * not read, and for a row in no repository.
+ */
+fun trackedOf(list: FolderList?, path: String, folder: Boolean): Known {
+  if (list == null) return Known.UNKNOWN
+  val repos = list.repos.map { it.first }
+  val repo = repositoryFor(path, repos, list.topRepository) ?: return Known.UNKNOWN
+  if (repo !in list.tagged) return Known.UNKNOWN
+  if (!folder) return when (path) {
+    in list.untracked -> Known.NO
+    in list.paths -> Known.YES
+    else -> Known.UNKNOWN
+  }
+  val under = list.paths.filter { (path.isEmpty() || it.startsWith("$path/")) && repositoryFor(it, repos, list.topRepository) == repo }
+  return when {
+    under.any { it !in list.untracked } -> Known.YES
+    under.isEmpty() || list.cutAt != null -> Known.UNKNOWN
+    else -> Known.NO
+  }
+}
 
 /** How a read of a folder ended. A folder with no git is listed by a walk: that is no failure. */
 sealed interface FolderRead {
@@ -47,6 +77,8 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
   val top = Path.of(folder)
   val below = reposBelow(folder, repos)
   var cut = false
+  /** The untracked paths of each repository below, by the real path that git read; null when not known. */
+  val untrackedIn = HashMap<String, Set<String>?>()
   fun real(path: String): String? = try { Path.of(path).toRealPath().toString() } catch (_: IOException) { null }
   fun names(names: Names): List<String> = when (names) {
     is Names.Found -> names.paths.also { if (names.cut) cut = true }
@@ -62,10 +94,20 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
         val head = if (!repo.initialised || branch != null) null else j3.git.showGit(at, "rev-parse", "--short", "HEAD", folder = folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
         branchNote(repo.initialised, branch, head)
       },
-      files = { at -> names(folderNames(Path.of(at), limit, home = home)) },
+      files = { at -> folderNames(Path.of(at), limit, home = home, tagged = true).also { untrackedIn[at] = (it as? Names.Found)?.untracked }.let(::names) },
     )
     val all = below.map { it.second }
-    val named = withoutBlocked(withRepoFiles(names(folderNames(top, limit, home = home)), read.files), read.blocked)
+    val topNames = folderNames(top, limit, home = home, tagged = true)
+    val topRepository = Files.exists(top.resolve(".git"))
+    val named = withoutBlocked(withRepoFiles(names(topNames), read.files), read.blocked)
+    // What git tracks is known only for a repository whose list was tagged; a walk knows nothing of it.
+    val untracked = HashSet<String>()
+    val tagged = HashSet<String>()
+    if (topRepository) (topNames as? Names.Found)?.untracked?.let { tagged += ""; untracked += it }
+    for ((at, repo) in below) {
+      if (at.isEmpty() || at in read.blocked) continue
+      real(repo.root)?.let { untrackedIn[it] }?.let { set -> tagged += at; for (path in set) untracked += "$at/$path" }
+    }
     // git lists a tracked file also when it is gone. What was just read is asked about once, for that and for the links.
     val look = lookAtPaths(top, named)
     val there = if (look.gone.isEmpty()) named else named.filter { it !in look.gone }
@@ -73,9 +115,10 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
     val shown = withoutBlocked(ignored, read.blocked)
     return FolderRead.Listed(FolderList(
       folder, there.take(limit), shown, look.links, read.notes, below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
-      inRepository = Files.exists(top.resolve(".git")) || below.isNotEmpty(), cutAt = limit.takeIf { cut || there.size > limit },
+      inRepository = topRepository || below.isNotEmpty(), cutAt = limit.takeIf { cut || there.size > limit },
       // Git lists no empty folder: they are read from the disk. A repository that is not read is not looked into.
       empty = emptyFolders(top, there, ignored, read.blocked.mapTo(HashSet()) { it.trimEnd('/') }, repositories = read.notes.keys),
+      untracked = untracked, tagged = tagged, topRepository = topRepository,
     ))
   }
   catch (_: GitSaidNothing) {

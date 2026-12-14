@@ -14,7 +14,8 @@ const val WALK_FOLDER_LIMIT = 5_000
 
 /** What was found of the names in a folder: the paths, and whether there are more than were asked for; or git failed. */
 sealed interface Names {
-  data class Found(val paths: List<String>, val cut: Boolean) : Names
+  /** [untracked]: the paths that git tagged as other (`?`); null when the names were walked or not tagged, so nothing is known. */
+  data class Found(val paths: List<String>, val cut: Boolean, val untracked: Set<String>? = null) : Names
 
   /** The folder is a checkout and git did not answer, or not in time. Nothing is known of its files. */
   data object Failed : Names
@@ -25,9 +26,10 @@ sealed interface Names {
  * folder is the top of a checkout (tracked and untracked files, ignored ones left out). A folder that is no checkout
  * is walked, and so is each folder on a computer without git; a walk stops after [maxFolders] folders, as cut. Links
  * are never followed and `.git` is skipped. Git lists a tracked file also when it is gone from the disk. A
- * [j3.projects.broadFolder] of [home] has no names at all. Reads the disk and may start git: not for the UI thread.
+ * [j3.projects.broadFolder] of [home] has no names at all. With [tagged], git also says which files it does not
+ * track ([Names.Found.untracked]); the chat's index keeps its call. Reads the disk and may start git: not for the UI thread.
  */
-fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = System.getProperty("user.home")): Names {
+fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = System.getProperty("user.home"), tagged: Boolean = false): Names {
   // A folder that the disk does not speak of is not an empty one.
   if (!Files.isDirectory(folder)) return if (Files.exists(folder) || Files.notExists(folder)) Names.Found(emptyList(), cut = false) else Names.Failed
   // A folder at or above the home folder, or a whole disk, has no index: git and a walk would go through all of it.
@@ -36,6 +38,7 @@ fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, h
   if (Files.exists(folder.resolve(".git"))) {
     try {
       // One more than the cap tells that there are more. No further: a checkout can hold far more files than a menu can use.
+      if (tagged) return taggedNames(folder, limit)
       val listed = gitFields(folder.toString(), limit + 1, "ls-files", "--cached", "--others", "--exclude-standard", "-z") ?: return Names.Failed
       val all = listed.distinct()
       return Names.Found(all.take(limit).sorted(), cut = listed.size > limit)
@@ -44,6 +47,25 @@ fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, h
     }
   }
   return walkedNames(folder, limit, maxFolders, home)
+}
+
+/**
+ * The names of the checkout at [folder] with git's tag of each (`ls-files -t`): `?` is a file that git does not track,
+ * every other tag one in the index. A path listed twice (the stages of a conflict) is one path, in the index. A field
+ * of another shape makes the read fail: it is not taken as "not tracked". Starts git: not for the UI thread.
+ */
+private fun taggedNames(folder: Path, limit: Int): Names {
+  val listed = gitFields(folder.toString(), limit + 1, "ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z") ?: return Names.Failed
+  val cached = HashSet<String>()
+  val others = HashSet<String>()
+  for (field in listed) {
+    if (field.length < 3 || field[1] != ' ') return Names.Failed
+    val path = field.substring(2)
+    if (field[0] == '?') others += path else cached += path
+  }
+  val all = (cached + others).sorted()
+  val kept = all.take(limit)
+  return Names.Found(kept, cut = listed.size > limit || all.size > limit, untracked = kept.filterTo(HashSet()) { it in others && it !in cached })
 }
 
 /** The files that a walk finds. A folder on the way that cannot be read is passed over, as git does it; when [folder] itself cannot, nothing is known. */
