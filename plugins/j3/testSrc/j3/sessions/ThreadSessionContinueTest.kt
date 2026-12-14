@@ -108,6 +108,8 @@ class ThreadSessionContinueTest {
       val over = kotlinx.coroutines.CompletableDeferred<Unit>()
       f.session.submit(j3.agents.Message("now add drag and drop"), onDropped = { over.complete(Unit) }, onNotStarted = { told += it })
       over.await()
+      // The sender is told before the session lets its turn go: a send in that moment would be refused.
+      kotlinx.coroutines.withTimeout(10_000) { while (f.session.busy) kotlinx.coroutines.delay(20) }
       val said = "“Fix paste into composer” is no longer there, so nothing was handed over. Nothing was sent to the agent."
       assertEquals(listOf(said), told.toList())
       assertEquals(said, f.session.startProblem.value)
