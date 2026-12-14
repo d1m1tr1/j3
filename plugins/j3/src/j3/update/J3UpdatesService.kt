@@ -170,7 +170,7 @@ internal object J3UpdateDev {
 
 /** The app's [J3Updates], living on when its window closes. */
 @Service(Service.Level.APP)
-class J3UpdatesService(private val scope: CoroutineScope) : Disposable {
+class J3UpdatesService(internal val scope: CoroutineScope) : Disposable {
   val updates: J3Updates = J3Updates(
     scope,
     on = { j3.settings.J3SettingsService.getInstance().values.value.j3VersionLook },

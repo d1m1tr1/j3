@@ -28,6 +28,12 @@ val FOREIGN_ACTIONS: List<String> = listOf(
  */
 val HIDDEN_ACTIONS: List<String> = listOf("HelpTopics")
 
+/** The platform's actions that j3's own take the place of, by id. */
+val J3_REPLACED_ACTIONS: Map<String, () -> com.intellij.openapi.actionSystem.AnAction> = mapOf(j3.update.CHECK_FOR_UPDATE_ID to { j3.update.J3CheckForUpdates() })
+
+/** The class of j3's action of each id of [J3_REPLACED_ACTIONS]. */
+val J3_REPLACED_CLASSES: Map<String, String> = mapOf(j3.update.CHECK_FOR_UPDATE_ID to "j3.update.J3CheckForUpdates")
+
 /** Stands where an action of [HIDDEN_ACTIONS] was. */
 private class NoAction : com.intellij.openapi.project.DumbAwareAction() {
   override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
@@ -191,6 +197,10 @@ internal fun removeForeignEntries() {
   val actions = ActionManager.getInstance()
   for (id in FOREIGN_ACTIONS) if (actions.getAction(id) != null) actions.unregisterAction(id)
   for (id in HIDDEN_ACTIONS) if (actions.getAction(id) != null) actions.replaceAction(id, NoAction())
+  // Check for Updates is j3's own (issue #18): the macOS app menu, the Help menu and the welcome window call it by this id.
+  for ((id, make) in J3_REPLACED_ACTIONS) if (actions.getAction(id)?.javaClass?.name != J3_REPLACED_CLASSES[id]) {
+    if (actions.getAction(id) != null) actions.replaceAction(id, make()) else actions.registerAction(id, make())
+  }
   for ((id, name) in J3_ACTION_NAMES) actions.getAction(id)?.templatePresentation?.text = name
   for ((id, description) in J3_ACTION_DESCRIPTIONS) actions.getAction(id)?.templatePresentation?.description = description
   removeLanguageEntries()

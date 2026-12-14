@@ -56,7 +56,7 @@ internal class UpdateWindowActions(
   val showAll: (String) -> Unit,
 )
 
-/** The window. */
+/** The window. One per app: [J3CheckForUpdates] brings it to the front again. */
 internal class J3UpdateWindow(private val project: Project?, private val updates: J3Updates) :
   DialogWrapper(project, null, false, IdeModalityType.MODELESS, false) {
   init {
@@ -117,9 +117,15 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
   private fun press(words: String, state: UpdateState) {
     when (words) {
       LATER, CLOSE, HIDE -> close(OK_EXIT_CODE)
-      DOWNLOAD -> updates.download()
+      DOWNLOAD -> {
+        updates.download()
+        project?.let { showProgressWhileDownloading(it) }
+      }
       CANCEL -> updates.cancel()
-      TRY_AGAIN -> if (state is UpdateState.Failed && state.asset != null) updates.download() else updates.check()
+      TRY_AGAIN -> {
+        if (state is UpdateState.Failed && state.asset != null) updates.download() else updates.check()
+        project?.let { showProgressWhileDownloading(it) }
+      }
       OPEN_INSTALLER -> (state as? UpdateState.Ready)?.file?.let { openInstaller(it) }
       else -> (state as? UpdateState.Ready)?.file?.let { com.intellij.ide.actions.RevealFileAction.openFile(it) }
     }

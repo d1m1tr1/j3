@@ -202,4 +202,12 @@ class QuietPlatformTest {
   interface Asked {
     fun shouldProcessScript(file: String): Boolean
   }
+
+  @Test
+  fun `issue 18 - Check for Updates is j3's own action, under the id that the app menu, Help and the welcome window call`() {
+    assertEquals(setOf("CheckForUpdate"), J3_REPLACED_ACTIONS.keys)
+    assertEquals(J3_REPLACED_CLASSES.getValue("CheckForUpdate"), J3_REPLACED_ACTIONS.getValue("CheckForUpdate")().javaClass.name)
+    // The platform still declares it under that id where this test runs with its descriptor.
+    descriptor("intellij.platform.ide.impl.actions.xml")?.let { assertTrue("id=\"CheckForUpdate\"" in it) }
+  }
 }
