@@ -308,8 +308,29 @@ fun changesActions(state: ChangesActionsState, shortcuts: Map<String, String> = 
 fun changesActionRuns(view: ActionView?, byName: Boolean, focusInChanges: Boolean, typing: Boolean): Boolean =
   view?.enabled == true && (byName || (focusInChanges && !typing))
 
-/** The changes among [all] whose path is one of [paths], in the order they had. A path is the very path of a change: no folder, no name alone. */
-fun filterChanges(all: List<FileChange>, paths: Set<String>): List<FileChange> = all.filter { it.path in paths }
+/**
+ * Whether [filter] lists the change at [path], from the top of the thread's folder: a turn by the very path of each of
+ * its documents; a file by its path; a folder by `path/` as a start, and the top (an empty path) all.
+ */
+fun listedBy(filter: ChangesFilter, path: String): Boolean = when (filter) {
+  is ChangesFilter.Turn -> path in filter.paths
+  is ChangesFilter.Path -> if (!filter.folder) path == filter.path else filter.path.isEmpty() || path.startsWith(filter.path.trimEnd('/') + "/")
+}
+
+/** The changes among [all] that [filter] lists, in the order they had. A path is the very path of a change: no name alone. */
+fun filterChanges(all: List<FileChange>, filter: ChangesFilter): List<FileChange> = all.filter { listedBy(filter, it.path) }
+
+/**
+ * The selection of a [ChangesFilter.Path]: the uncommitted files of [listed] that the read [changes] has, and no
+ * pointer. A list that is cut off refuses, as Commit does with no filter; a read that failed takes nothing.
+ */
+fun filteredSelection(listed: List<FileChange>, changes: ThreadChanges?): j3.git.CommitSelection {
+  val whole = j3.git.commitSelection(changes)
+  if (whole.refusal != null || changes == null || changes.problem != null) return whole
+  val shown = listed.mapTo(HashSet()) { it.path }
+  val open = changes.files.filter { !it.committed && it.path in shown }
+  return j3.git.CommitSelection(open.filter { !it.untracked }.map { it.path }, open.filter { it.untracked }.map { it.path }, null)
+}
 
 /**
  * How many files changed in all while the filter of a turn is on, each once: the files the list shows without the
@@ -322,43 +343,77 @@ fun filteredTotal(shown: Int, notListed: Int, unnamed: Int, beside: Int): Int = 
  * The line under the header while the filter of a turn is on: the [listed] files among [all] that changed, `4 of 6
  * files`, and the lines of the listed ones when they are [counted].
  */
-fun filteredSummary(listed: List<FileChange>, all: Int, counted: Boolean): ChangesSummary {
+fun filteredSummary(listed: List<FileChange>, all: Int, counted: Boolean, unit: Boolean = true): ChangesSummary {
   val lines = counted && listed.isNotEmpty()
-  return ChangesSummary("${listed.size} of $all ${if (all == 1) "file" else "files"}", if (lines) "+${listed.sumOf { it.added }}" else null, if (lines) "−${listed.sumOf { it.removed }}" else null, null)
+  // A path filter says `1 of 4`, as the board draws it; the filter of a turn names the files.
+  return ChangesSummary("${listed.size} of $all${if (!unit) "" else if (all == 1) " file" else " files"}", if (lines) "+${listed.sumOf { it.added }}" else null, if (lines) "−${listed.sumOf { it.removed }}" else null, null)
 }
 
 /** Every changed file of [changes], listed or not, as the line under the header counts them. */
 fun changedFiles(changes: ThreadChanges): Int = fileCount(changes)
 
-/**
- * Changes shows the documents that turn [turn] of the thread [threadId] wrote, and nothing else: their [paths] from
- * the top of the thread's folder. View state of one Changes tab.
- */
-data class TurnFilter(val threadId: String, val turn: Int, val paths: Set<String>)
+/** What one Changes tab lists alone, of the thread [threadId]. View state of the tab: gone with its thread. */
+sealed interface ChangesFilter {
+  val threadId: String
+
+  /** The documents that turn [turn] wrote: their [paths] from the top of the thread's folder. Changes has no Commit then. */
+  data class Turn(override val threadId: String, val turn: Int, val paths: Set<String>) : ChangesFilter
+
+  /** One file, or one folder ([folder]; the top for an empty [path]), from the top of the thread's folder. Commit takes what it lists. */
+  data class Path(override val threadId: String, val path: String, val folder: Boolean) : ChangesFilter
+}
 
 /**
  * [all], the other repositories of the thread's [folder], with the files alone whose path from the top of that
  * folder is one of [paths]. A repository with none of them is left out, and so is one that is not below the folder
  * or was not read. A moved pointer is no document.
  */
-fun filterRepoChanges(all: List<j3.changes.RepoChanges>, folder: String, paths: Set<String>): List<j3.changes.RepoChanges> {
+fun filterRepoChanges(all: List<j3.changes.RepoChanges>, folder: String, filter: ChangesFilter): List<j3.changes.RepoChanges> {
   val top = folder.trimEnd('/')
   return all.mapNotNull { repo ->
     val below = repo.repo.root.trimEnd('/').takeIf { it.startsWith("$top/") }?.removePrefix("$top/") ?: return@mapNotNull null
     val changes = repo.changes ?: return@mapNotNull null
-    val files = changes.files.filter { "$below/${it.path}" in paths }
+    val files = changes.files.filter { listedBy(filter, "$below/${it.path}") }
     if (files.isEmpty()) null else repo.copy(changes = changes.copy(files = files), pointers = emptyList())
   }
 }
 
+/**
+ * The repository among [roots] (real paths, below the thread's [folder]) that holds [path] from the folder's top: the
+ * deepest one; null for the thread's own.
+ */
+fun repoOfPath(folder: String, path: String, roots: List<String>): String? {
+  val top = folder.trimEnd('/')
+  return roots.filter { root ->
+    val below = root.trimEnd('/').takeIf { it.startsWith("$top/") }?.removePrefix("$top/") ?: return@filter false
+    path == below || path.startsWith("$below/")
+  }.maxByOrNull { it.length }
+}
+
 /** Whether Changes has its Commit: not while it lists the documents of a turn alone, since a commit would take files that are not listed. */
-fun commitShown(filter: TurnFilter?): Boolean = filter == null
+fun commitShown(filter: ChangesFilter?): Boolean = filter !is ChangesFilter.Turn
 
 /** What Changes says in place of Commit while the filter is on. */
 const val FILTER_NO_COMMIT = "Show all changes to commit: a commit takes files that are not listed here."
 
-/** What the chip of [filter] says in the header of Changes: `Documents of turn 4 · 12`. */
-fun filterChip(filter: TurnFilter): String = "Documents of turn ${filter.turn} · ${filter.paths.size}"
+/** The name of the file or folder of [filter] on one line: its last name, [top] for the top. */
+private fun nameOf(filter: ChangesFilter.Path, top: String): String = j3.git.lineOf(filter.path.trimEnd('/').substringAfterLast('/').ifEmpty { top }, 80)
+
+/** What the chip of [filter] says in the header of Changes: `Documents of turn 4 · 12`, `feed.go`, or `docs/`; [top] is the name of the thread's folder. */
+fun filterChip(filter: ChangesFilter, top: String = ""): String = when (filter) {
+  is ChangesFilter.Turn -> "Documents of turn ${filter.turn} · ${filter.paths.size}"
+  is ChangesFilter.Path -> nameOf(filter, top) + if (filter.folder) "/" else ""
+}
+
+/** What the chip says under the pointer: the whole path from the top, for a file or a folder; null for a turn and the top. */
+fun filterTip(filter: ChangesFilter): String? = (filter as? ChangesFilter.Path)?.takeIf { it.path.isNotEmpty() }?.let { it.path.trimEnd('/') + if (it.folder) "/" else "" }
+
+/** The line under Commit while [filter] is on: `Commits feed.go alone, on j3/paste-fix.` or `Commits 7 files in docs/, on j3/paste-fix.` */
+fun pathCommitLine(filter: ChangesFilter.Path, files: Int, branch: String?, top: String = ""): String {
+  val on = branch?.let { ", on ${j3.git.lineOf(it, 80)}" }.orEmpty()
+  return if (!filter.folder) "Commits ${nameOf(filter, top)} alone$on."
+  else "Commits $files ${if (files == 1) "file" else "files"} in ${nameOf(filter, top)}/$on."
+}
 
 /** What the cross of the chip is called. */
 const val FILTER_OFF = "Show all changes"
@@ -368,19 +423,30 @@ const val FILTER_OFF = "Show all changes"
  * Then Review lists every file that the row of files changed counts.
  */
 @Suppress("UNUSED_PARAMETER")
-fun filterAfterScopePicked(filter: TurnFilter?): TurnFilter? = null
+fun filterAfterScopePicked(filter: ChangesFilter?): ChangesFilter? = null
 
 /** [filter] while the thread [threadId] is in front; none for another thread and for no thread: the filter is dropped with its thread. */
-fun filterFor(filter: TurnFilter?, threadId: String?): TurnFilter? = filter?.takeIf { it.threadId == threadId }
+fun filterFor(filter: ChangesFilter?, threadId: String?): ChangesFilter? = filter?.takeIf { it.threadId == threadId }
 
-/** What Changes says when no change of [filter] is listed in the scope that is shown. */
-fun filterEmpty(filter: TurnFilter): String =
-  if (filter.paths.size == 1) "The document of turn ${filter.turn} is not among these changes."
-  else "None of the ${filter.paths.size} documents of turn ${filter.turn} is among these changes."
+/** What Changes says when no change of [filter] is listed in the scope that is shown; [uncommitted] when that is Uncommitted. */
+fun filterEmpty(filter: ChangesFilter, uncommitted: Boolean = true, top: String = ""): String = when (filter) {
+  is ChangesFilter.Turn ->
+    if (filter.paths.size == 1) "The document of turn ${filter.turn} is not among these changes."
+    else "None of the ${filter.paths.size} documents of turn ${filter.turn} is among these changes."
+  is ChangesFilter.Path -> {
+    val name = nameOf(filter, top)
+    when {
+      filter.folder && uncommitted -> "Nothing in $name has an uncommitted change."
+      filter.folder -> "Nothing in $name is among these changes."
+      uncommitted -> "$name has no uncommitted change."
+      else -> "$name is not among these changes."
+    }
+  }
+}
 
 /**
  * The line above the list with the [filter] on: the filter's words when it leaves out every change ([listedEmpty]
  * while there is [anyChange]); else the [note], so that an empty read says the empty words of its scope.
  */
-fun filteredNote(filter: TurnFilter?, listedEmpty: Boolean, anyChange: Boolean, note: String?): String? =
-  if (filter != null && listedEmpty && anyChange) filterEmpty(filter) else note
+fun filteredNote(filter: ChangesFilter?, listedEmpty: Boolean, anyChange: Boolean, note: String?, uncommitted: Boolean = true, top: String = ""): String? =
+  if (filter != null && listedEmpty && anyChange) filterEmpty(filter, uncommitted, top) else note

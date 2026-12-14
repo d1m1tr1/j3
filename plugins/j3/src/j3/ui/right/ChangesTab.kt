@@ -511,8 +511,8 @@ internal class ChangesTab(
   /** Whether the folder was being read when the window was last filled. */
   private var lastBusy = false
 
-  /** The documents of a turn that this tab lists alone; null while it lists every change. View state of this tab: gone with its thread. */
-  private var filter: TurnFilter? = null
+  /** What this tab lists alone: the documents of a turn, or one file or folder; null while it lists every change. View state of this tab: gone with its thread. */
+  private var filter: ChangesFilter? = null
   private val filterWords = JBLabel()
   private val filterCross = JBLabel("×").apply {
     foreground = J3Colors.dim
@@ -536,9 +536,12 @@ internal class ChangesTab(
     isVisible = false
   }
 
-  /** `Show in Changes` of the card of a turn: the tab lists the documents of [turn] alone, until the cross is pressed or another thread is in front. On the UI thread. */
-  fun showDocuments(turn: TurnFilter) {
-    filter = turn
+  /**
+   * `Show in Changes` of the card of a turn, or Commit File…, Commit Folder… and a folder's Show Changes of Files: the
+   * tab lists what [shown] names alone, until the cross is pressed or another thread is in front. On the UI thread.
+   */
+  fun showDocuments(shown: ChangesFilter) {
+    filter = shown
     render(threadState.value, lastBusy)
   }
 
@@ -547,6 +550,9 @@ internal class ChangesTab(
     filter = filterAfterScopePicked(filter)
     render(threadState.value, lastBusy)
   }
+
+  /** The name of the thread's folder [folder], for the chip of its top. */
+  private fun topName(folder: String?): String = folder?.trimEnd('/')?.substringAfterLast('/').orEmpty()
 
   /** For the dev commands: what the chip says, or `none`. */
   fun describeFilter(): String = if (filterRow.isVisible) "${filterWords.text} [${filterCross.toolTipText}]" else "none"
@@ -1279,7 +1285,9 @@ internal class ChangesTab(
     filter = filterFor(filter, now?.threadId)
     val turn = filter
     filterRow.isVisible = turn != null
-    filterWords.text = turn?.let { filterChip(it) }.orEmpty()
+    filterWords.text = turn?.let { filterChip(it, topName(now?.folder)) }.orEmpty()
+    filterRow.toolTipText = turn?.let { filterTip(it) }
+    filterWords.toolTipText = filterRow.toolTipText
     showPush(now)
     // Nothing of the thread that was shown stays.
     if (before?.threadId != now?.threadId) say("")
@@ -1324,20 +1332,21 @@ internal class ChangesTab(
     showReview(now.threadId, scope, now.branchBase, if (changes != null && changes.problem == null) state.files.size else 0)
     // A path that another repository lists too is shown once, under that repository.
     val unfiltered = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
-    val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn.paths)
+    val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn)
     // With the filter on and none of its documents listed, the tab says so in place of an empty list.
     // The documents in the other repositories of the folder, by their paths from its top.
-    val besideOfTurn = if (turn == null) emptyList() else filterRepoChanges(now.others, now.folder, turn.paths)
+    val besideOfTurn = if (turn == null) emptyList() else filterRepoChanges(now.others, now.folder, turn)
     // With the filter on the line counts what is listed, among all that changed.
     if (turn != null && changes != null && changes.problem == null) {
       val beside = besideOfTurn.flatMap { it.changes?.files.orEmpty() }
       val counted = changes.uncounted == 0 && besideOfTurn.all { (it.changes?.uncounted ?: 0) == 0 }
       // All that changed, each file once: one that another repository lists too is counted there, as it is shown.
       val all = filteredTotal(unfiltered.size, changes.notListed, changes.unnamed, j3.changes.repoFileCount(now.others))
-      showSummary(filteredSummary(ownFiles + beside, all, counted), busy)
+      showSummary(filteredSummary(ownFiles + beside, all, counted, unit = turn !is ChangesFilter.Path), busy)
     }
     val anyChange = unfiltered.isNotEmpty() || now.others.any { !it.changes?.files.isNullOrEmpty() }
-    val said = if (state.problem) state.note else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), anyChange, state.note)
+    val said = if (state.problem) state.note
+    else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), anyChange || turn is ChangesFilter.Path, state.note, uncommitted = scope == ChangeScope.UNCOMMITTED, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
@@ -1356,8 +1365,12 @@ internal class ChangesTab(
     val ownRead = own?.let { j3.changes.RepoChanges(it, now.branch ?: now.headBranch, changes, now.ownPointers) }
     val all = listOfNotNull(ownRead) + now.others
     val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
-    val choosing = own != null && (j3.changes.commitChoices(now.others).isNotEmpty() || (choice.commitIn != null && choice.commitIn != now.folder))
-    val target = if (choosing && own != null) j3.changes.targetBesideOwn(own, now.others, standing, choice.commitIn) else null
+    val path = turn as? ChangesFilter.Path
+    // With a path filter the commit acts in the repository that holds the path: the thread's own, or one beside.
+    val pathRoot = path?.let { repoOfPath(now.folder, it.path, now.others.map { other -> other.repo.root }) }
+    val choosing = own != null && (pathRoot != null || j3.changes.commitChoices(now.others).isNotEmpty() || (choice.commitIn != null && choice.commitIn != now.folder))
+    val target = if (path != null) now.others.firstOrNull { it.repo.root == pathRoot }?.repo ?: own
+    else if (choosing && own != null) j3.changes.targetBesideOwn(own, now.others, standing, choice.commitIn) else null
     val ofTarget = now.others.firstOrNull { it.repo.root == target?.root }
     val amendOf = amends.value[now.threadId]
     showMerge(mergeFor(mergeButton(scope, now.branch, now.branchBase, changes?.takeIf { scope == ChangeScope.BRANCH && it.problem == null }?.ahead, merges.value[now.threadId] ?: j3.git.MergeState.Idle), ownTarget = ofTarget == null))
@@ -1365,21 +1378,23 @@ internal class ChangesTab(
       // Another repository of the place: its own uncommitted files, and nothing of the thread's. It has no scope but Uncommitted.
       commitRoot = ofTarget.repo.root
       pushBranch = pushBranchIn(commitRoot, now.branch, ofTarget.branch)
-      selection = j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
+      selection = if (path == null) j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
+      else filteredSelection(besideOfTurn.firstOrNull { it.repo.root == ofTarget.repo.root }?.changes?.files.orEmpty(), ofTarget.changes)
       val area = commitAreaState(
         commitScope(scope, ownTarget = false), scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, commitRoot), turnRuns = now.running,
-        branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+        branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle, pathLine = path?.let { pathCommitLine(it, selection.paths.size, pushBranch, topName(now.folder)) },
       )
       showCommitArea(now.threadId, inRepository(area, ofTarget.repo, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
     }
     else {
       pushBranch = pushBranchIn(null, now.branch, null)
       // What a press of Commit takes is what the list shows now, and each moved pointer that is still ticked.
-      val files = j3.git.commitSelection(changes)
-      selection = if (files.refusal != null || ownRead == null) files else files.copy(tracked = files.tracked + now.ownPointers.map { it.path }.filter { it !in pointersOffIn(choice, now.folder) })
+      // With a path filter, only the uncommitted files that the list shows, and no pointer.
+      val files = if (path != null) filteredSelection(ownFiles, changes) else j3.git.commitSelection(changes)
+      selection = if (path != null || files.refusal != null || ownRead == null) files else files.copy(tracked = files.tracked + now.ownPointers.map { it.path }.filter { it !in pointersOffIn(choice, now.folder) })
       val area = commitAreaState(
         scope, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, null), turnRuns = now.running, branch = now.branch,
-        state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+        state = commits.value[now.threadId] ?: j3.git.CommitState.Idle, pathLine = path?.let { pathCommitLine(it, selection.paths.size, now.branch, topName(now.folder)) },
       )
       showCommitArea(now.threadId, if (choosing && own != null) inRepository(area, own, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
     }
@@ -1408,9 +1423,10 @@ internal class ChangesTab(
     val anyRead = several.any { repo -> repo.changes.let { it != null && it.problem == null } }
     showSummary(severalSummary(anyRead, count, if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null), busy || !read)
     // With the filter on: the documents of the turn alone, in whichever repository they are.
-    val listed = filter?.let { filterRepoChanges(several, now.folder, it.paths) } ?: several
-    if (filter != null && anyRead) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole), busy || !read)
-    val said = filteredNote(filter, listed.isEmpty(), files.isNotEmpty(), state.note)
+    val shown = filter
+    val listed = shown?.let { filterRepoChanges(several, now.folder, it) } ?: several
+    if (shown != null && anyRead) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole, unit = shown !is ChangesFilter.Path), busy || !read)
+    val said = filteredNote(shown, listed.isEmpty(), files.isNotEmpty() || shown is ChangesFilter.Path, state.note, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = UIUtil.getContextHelpForeground()
@@ -1423,16 +1439,23 @@ internal class ChangesTab(
     showMerge(null)
     // The one repository a press of Commit acts on: the one that was picked, else that of the row the user stands on.
     val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
-    val target = j3.changes.commitTarget(several, standing, choice.commitIn)
+    val path = shown as? ChangesFilter.Path
+    // With a path filter the commit acts in the repository that holds the path, on what the list shows of it.
+    val target = if (path != null) repoOfPath(now.folder, path.path, several.map { it.repo.root })?.let { root -> several.firstOrNull { it.repo.root == root }?.repo }
+    else j3.changes.commitTarget(several, standing, choice.commitIn)
     val ofTarget = several.firstOrNull { it.repo.root == target?.root }
     commitRoot = target?.root
-    selection = if (ofTarget == null) j3.git.CommitSelection(emptyList(), emptyList(), null) else j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
+    selection = when {
+      ofTarget == null -> j3.git.CommitSelection(emptyList(), emptyList(), null)
+      path != null -> filteredSelection(listed.firstOrNull { it.repo.root == ofTarget.repo.root }?.changes?.files.orEmpty(), ofTarget.changes)
+      else -> j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
+    }
     val draft = choices.commitDraftOf(now.threadId)
     // Push and amend act on the repository that is named. Merge needs a branch of the thread, which a thread in such a folder has not: no button.
     pushBranch = pushBranchIn(commitRoot ?: now.folder, now.branch, ofTarget?.branch)
     val area = commitAreaState(
       ChangeScope.UNCOMMITTED, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amends.value[now.threadId], commitRoot), turnRuns = now.running,
-      branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+      branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle, pathLine = path?.let { pathCommitLine(it, selection.paths.size, pushBranch, topName(now.folder)) },
     )
     showCommitArea(now.threadId, inRepository(area, target, j3.changes.commitChoices(several), now.repos, target?.let { j3.changes.submoduleFirstNote(it, several) }), draft)
     message.text = ""

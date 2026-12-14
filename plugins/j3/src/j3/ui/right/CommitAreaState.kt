@@ -83,6 +83,8 @@ const val TURN_RUNS_NOTE = "A turn is running. Files can still change."
 fun commitAreaState(
   scope: ChangeScope, scratch: Boolean, selection: CommitSelection, message: String, amend: Boolean, amendRefusal: String?, turnRuns: Boolean, branch: String?,
   state: CommitState,
+  /** The line of a path filter ([pathCommitLine]): said when no other note is. */
+  pathLine: String? = null,
 ): CommitAreaState {
   if (scratch || scope == ChangeScope.BRANCH) return CommitAreaState(shown = false, commit = false, pushShown = false, amend = false, note = null, problem = false, running = false)
   val running = state is CommitState.Running
@@ -103,6 +105,7 @@ fun commitAreaState(
     amend && amendRefusal != null -> amendRefusal to true
     nothing -> "Nothing to commit." to false
     turnRuns -> TURN_RUNS_NOTE to false
+    pathLine != null -> pathLine to false
     else -> null to false
   }
   return CommitAreaState(shown = true, commit = whyNot == null, pushShown = branch != null, amend = !running, note = note, problem = problem, running = running, whyNot = whyNot)

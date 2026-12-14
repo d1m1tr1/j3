@@ -467,7 +467,7 @@ class ChangesTabStateTest {
   @Test
   fun `the filter's words are for changes it leaves out, and an empty read says the empty words`() {
     // Codex on e150f2beac: with the filter on and nothing changed at all, the list says what an empty read says.
-    val filter = TurnFilter("t1", 2, setOf("a.md"))
+    val filter = ChangesFilter.Turn("t1", 2, setOf("a.md"))
     assertEquals("No changes in j3.", filteredNote(filter, listedEmpty = true, anyChange = false, note = "No changes in j3."))
     assertEquals(filterEmpty(filter), filteredNote(filter, listedEmpty = true, anyChange = true, note = null))
     assertEquals("note", filteredNote(filter, listedEmpty = false, anyChange = true, note = "note"))

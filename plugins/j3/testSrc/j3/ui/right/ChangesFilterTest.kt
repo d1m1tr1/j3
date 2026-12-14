@@ -1,0 +1,112 @@
+package j3.ui.right
+
+import j3.changes.ChangeKind
+import j3.changes.FileChange
+import j3.changes.RepoChanges
+import j3.changes.ThreadChanges
+import j3.git.CUT_OFF_REFUSAL
+import j3.git.CommitSelection
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** Issue #46: Changes lists one file or one folder alone, and its Commit takes only what it lists. */
+class ChangesFilterTest {
+  private fun change(path: String, committed: Boolean = false, untracked: Boolean = false) = FileChange(path, ChangeKind.MODIFIED, 1, 0, binary = false, committed = committed, untracked = untracked)
+  private val file = ChangesFilter.Path("t1", "internal/pricing/feed.go", folder = false)
+  private val docs = ChangesFilter.Path("t1", "docs", folder = true)
+
+  @Test
+  fun `a file filter lists that file alone, and a folder filter what lies below it`() {
+    val all = listOf(change("internal/pricing/feed.go"), change("internal/pricing/feed.go.bak"), change("feed.go"), change("x/internal/pricing/feed.go"))
+    assertEquals(listOf(change("internal/pricing/feed.go")), filterChanges(all, file))
+    assertEquals(listOf(change("feed.go")), filterChanges(all, ChangesFilter.Path("t1", "feed.go", folder = false)))
+    val tree = listOf(change("docs/a.md"), change("docs/x/b.md"), change("docs2/c.md"), change("docs"), change("src/docs/d.md"))
+    assertEquals(listOf(change("docs/a.md"), change("docs/x/b.md")), filterChanges(tree, docs))
+    // The top row: everything.
+    assertEquals(tree, filterChanges(tree, ChangesFilter.Path("t1", "", folder = true)))
+  }
+
+  @Test
+  fun `the selection of a path filter holds only the uncommitted files that the list shows`() {
+    val changes = ThreadChanges(listOf(change("docs/a.md"), change("docs/new.md", untracked = true), change("docs/old.md", committed = true), change("src/x.kt"), change("notes.md", untracked = true)), null)
+    val listed = filterChanges(changes.files, docs)
+    assertEquals(CommitSelection(listOf("docs/a.md"), listOf("docs/new.md"), null), filteredSelection(listed, changes))
+    // A path that the read does not have is never taken, even when handed in.
+    assertEquals(CommitSelection(listOf("docs/a.md"), emptyList(), null), filteredSelection(listOf(change("docs/a.md"), change("docs/ghost.md")), changes))
+    // A cut list refuses, a failed read takes nothing.
+    assertEquals(CommitSelection(emptyList(), emptyList(), CUT_OFF_REFUSAL), filteredSelection(listed, changes.copy(notListed = 3)))
+    assertEquals(CommitSelection(emptyList(), emptyList(), null), filteredSelection(listed, changes.copy(problem = "no")))
+    assertEquals(CommitSelection(emptyList(), emptyList(), null), filteredSelection(listed, null))
+  }
+
+  @Test
+  fun `in a repository beside, a path filter keeps that repository's files under the path, with no pointer`() {
+    fun repo(root: String, vararg files: String) = RepoChanges(
+      j3.repos.Repo(root, "/w", root.substringAfterLast('/'), j3.repos.RepoKind.entries.first()), "main", ThreadChanges(files.map { change(it) }, null),
+      pointers = listOf(j3.changes.PointerMove("lib", "a", "b")),
+    )
+    val all = listOf(repo("/w/web", "src/feed.go", "src/other.go"), repo("/w/api", "src/feed.go"))
+    val kept = filterRepoChanges(all, "/w", ChangesFilter.Path("t1", "web/src/feed.go", folder = false))
+    assertEquals(listOf("/w/web"), kept.map { it.repo.root })
+    assertEquals(listOf("src/feed.go"), kept.single().changes!!.files.map { it.path })
+    assertTrue(kept.single().pointers.isEmpty())
+    assertEquals(listOf("src/feed.go", "src/other.go"), filterRepoChanges(all, "/w", ChangesFilter.Path("t1", "web", folder = true)).single().changes!!.files.map { it.path })
+  }
+
+  @Test
+  fun `Commit stays for a path filter, not for a turn, and the filter goes with its thread or the cross`() {
+    assertTrue(commitShown(file))
+    assertTrue(commitShown(null))
+    assertFalse(commitShown(ChangesFilter.Turn("t1", 2, setOf("a.md"))))
+    assertEquals(file, filterFor(file, "t1"))
+    assertNull(filterFor(file, "t2"))
+    assertNull(filterFor(file, null))
+    assertNull(filterAfterScopePicked(file))
+    assertNull(filterAfterScopePicked(ChangesFilter.Turn("t1", 2, setOf("a.md"))))
+  }
+
+  @Test
+  fun `the chip names the file or the folder with a slash, and its tooltip the whole path`() {
+    assertEquals("feed.go", filterChip(file))
+    assertEquals("docs/", filterChip(docs))
+    assertEquals("shop/", filterChip(ChangesFilter.Path("t1", "", folder = true), top = "shop"))
+    assertEquals("internal/pricing/feed.go", filterTip(file))
+    assertEquals("docs/", filterTip(docs))
+    assertNull(filterTip(ChangesFilter.Turn("t1", 2, setOf("a.md"))))
+    assertEquals("Documents of turn 2 · 1", filterChip(ChangesFilter.Turn("t1", 2, setOf("a.md"))))
+  }
+
+  @Test
+  fun `the list says when nothing under the chip is uncommitted`() {
+    assertEquals("feed.go has no uncommitted change.", filterEmpty(file))
+    assertEquals("Nothing in docs has an uncommitted change.", filterEmpty(docs))
+    // Another scope than Uncommitted: the words of the scope that is shown.
+    assertEquals("feed.go is not among these changes.", filterEmpty(file, uncommitted = false))
+    assertEquals("Nothing in docs is among these changes.", filterEmpty(docs, uncommitted = false))
+  }
+
+  @Test
+  fun `the line under Commit names what a commit takes`() {
+    assertEquals("Commits feed.go alone, on j3/paste-fix.", pathCommitLine(file, 1, "j3/paste-fix"))
+    assertEquals("Commits feed.go alone.", pathCommitLine(file, 1, null))
+    assertEquals("Commits 7 files in docs/, on j3/paste-fix.", pathCommitLine(docs, 7, "j3/paste-fix"))
+    assertEquals("Commits 1 file in docs/, on main.", pathCommitLine(docs, 1, "main"))
+    assertEquals("Commits 7 files in docs/.", pathCommitLine(docs, 7, null))
+    // A name with a line break stays on one line.
+    assertFalse(pathCommitLine(ChangesFilter.Path("t1", "a\nb.go", folder = false), 1, "main").contains('\n'))
+    // The line comes after the area's other notes.
+    val selection = CommitSelection(listOf("docs/a.md"), emptyList(), null)
+    val line = "Commits 1 file in docs/, on main."
+    assertEquals(line, commitAreaState(ChangeScope.UNCOMMITTED, false, selection, "m", false, null, turnRuns = false, branch = "main", state = j3.git.CommitState.Idle, pathLine = line).note)
+    assertEquals(TURN_RUNS_NOTE, commitAreaState(ChangeScope.UNCOMMITTED, false, selection, "m", false, null, turnRuns = true, branch = "main", state = j3.git.CommitState.Idle, pathLine = line).note)
+  }
+
+  @Test
+  fun `the count line of a path filter says 1 of 4, as the board draws it`() {
+    assertEquals("1 of 4", filteredSummary(listOf(change("a")), 4, counted = false, unit = false).files)
+    assertEquals("4 of 6 files", filteredSummary(List(4) { change("$it") }, 6, counted = false).files)
+  }
+}
