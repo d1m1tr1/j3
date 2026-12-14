@@ -319,7 +319,8 @@ class AgentVersionsTest {
     val known = Newest(npm, Install(InstallWay.NPM, "@openai/codex"), "0.177.1", false, 1L, null, "/c/codex")
     assertEquals(Offer.Newer("0.177.1"), offerOf(cli, known, true))
     assertEquals(Offer.NotKnown(NotKnownWhy.SWITCH_OFF), offerOf(cli, known, false))
-    assertNull(offerOf(cli, known.copy(program = "/elsewhere/codex"), true))
+    // An answer of another program: not known, with the quiet link, until the look of this one answers. Never its Update.
+    assertEquals(Offer.NotKnown(NotKnownWhy.NO_ANSWER), offerOf(cli, known.copy(program = "/elsewhere/codex"), true))
     assertNull(offerOf(cli, null, true))
     assertNull(offerOf(CliInfo(null, null, false), known, true))
     assertEquals(Offer.NotKnown(NotKnownWhy.NO_ANSWER), offerOf(cli, known.copy(version = null, failed = true), true))

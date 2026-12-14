@@ -288,13 +288,15 @@ fun switchNote(hosts: List<String>): String {
 }
 
 /**
- * What the row of the program [cli] offers from [newest]: null while no look of this program gave an answer; with the
- * switch off, not known. An answer of another program is not of this one.
+ * What the row of the program [cli] offers from [newest]: null while no look gave an answer; with the switch off, not
+ * known. An answer of another program is not of this one: not known.
  */
 fun offerOf(cli: CliInfo?, newest: Newest?, switchOn: Boolean): j3.agents.Offer? {
   if (cli?.path == null) return null
   if (!switchOn) return j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.SWITCH_OFF)
-  if (newest == null || newest.program != cli.path) return null
+  if (newest == null) return null
+  // An answer of another program is not of this one: not known, until the look of this program answers.
+  if (newest.program != cli.path) return j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_ANSWER)
   val claude = newest.claude
   val why = when {
     claude != null && (claude.channel == null || claude.unknownSwitch) -> j3.agents.NotKnownWhy.SETTINGS

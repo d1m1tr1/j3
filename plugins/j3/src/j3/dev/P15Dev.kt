@@ -249,6 +249,8 @@ internal suspend fun p15AgentVersions(project: Project): String {
   val stable = "https://downloads.claude.ai/claude-code-releases/stable"
   val codexNpm = "https://registry.npmjs.org/@openai/codex/latest"
   val fetchesBefore = dev.realFetches.get()
+  // What the dev home's Claude settings held before: put back at the end.
+  val userBefore = withContext(Dispatchers.IO) { if (Files.isRegularFile(userSettings)) Files.readAllBytes(userSettings) else null }
   val created = withContext(Dispatchers.IO) { listOf(userSettings.parent, home.resolve(".local"), home.resolve("lib")).filter { !Files.exists(it) } }
   suspend fun fakes(claudeBefore: String, claudeAfter: String) = withContext(Dispatchers.IO) {
     Files.createDirectories(dir); Files.createDirectories(claudeDir); Files.createDirectories(codexDir); Files.createDirectories(managed)
@@ -391,7 +393,7 @@ internal suspend fun p15AgentVersions(project: Project): String {
     withContext(Dispatchers.IO) {
       dir.toFile().deleteRecursively()
       managed.toFile().deleteRecursively()
-      Files.deleteIfExists(userSettings)
+      if (userBefore != null) Files.write(userSettings, userBefore) else Files.deleteIfExists(userSettings)
       Files.deleteIfExists(claudeDir.resolve("claude.version")); Files.deleteIfExists(claudeDir.resolve("claude"))
       Files.deleteIfExists(codexDir.resolve("codex.version")); Files.deleteIfExists(codexDir.resolve("codex"))
       for (folder in created) folder.toFile().deleteRecursively()

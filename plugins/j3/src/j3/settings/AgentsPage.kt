@@ -523,6 +523,8 @@ internal class J3AgentsConfigurable(
   private fun locate(id: String, path: String?) {
     set(model.edited.copy(programs = withProgramOf(model.edited.programs, id, path)))
     states.refresh(id, anew = true)
+    // The place of the new program is asked once its check ended.
+    AgentVersionsService.getInstance().lookWhenChecked(states, listOf(id))
   }
 
   private fun press(row: AgentsPageRow, button: AgentButton) {
@@ -654,7 +656,7 @@ internal class J3AgentsConfigurable(
           val known = newest[agent.id]?.takeIf { cli?.path != null && it.program == cli.path }
           return@pageRows catalogPageRow(
             entry, agent.name, checks[agent.id], cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home,
-            offer = offerOf(cli, known, lookOn), newest = known,
+            offer = offerOf(cli, newest[agent.id], lookOn), newest = known,
           ).let { row -> row.copy(source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running }) }
         }
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
