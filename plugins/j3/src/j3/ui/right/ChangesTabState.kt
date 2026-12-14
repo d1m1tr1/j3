@@ -397,6 +397,12 @@ fun pathNotRead(filter: ChangesFilter.Path, folder: String, all: List<j3.changes
   return changes == null || changes.problem != null
 }
 
+/**
+ * Whether the empty words of [filter] are said: another change is listed, or a path filter's scope was [read] and has
+ * nothing under it. While the scope is read, nothing is said of it: a read that has not ended is not "no change".
+ */
+fun filterEmptySaid(filter: ChangesFilter?, anyChange: Boolean, read: Boolean): Boolean = anyChange || (filter is ChangesFilter.Path && read)
+
 /** Whether Changes has its Commit: not while it lists the documents of a turn alone, since a commit would take files that are not listed. */
 fun commitShown(filter: ChangesFilter?): Boolean = filter !is ChangesFilter.Turn
 

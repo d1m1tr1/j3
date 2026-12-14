@@ -1355,7 +1355,7 @@ internal class ChangesTab(
     val pathUnread = (turn as? ChangesFilter.Path)?.let { pathNotRead(it, now.folder, now.others) } == true
     val said = if (state.problem) state.note
     else if (pathUnread) WHY_CHANGES_FAILED
-    else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), anyChange || turn is ChangesFilter.Path, state.note, uncommitted = scope == ChangeScope.UNCOMMITTED, top = topName(now.folder))
+    else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), filterEmptySaid(turn, anyChange, read = changes != null), state.note, uncommitted = scope == ChangeScope.UNCOMMITTED, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = if (state.problem || pathUnread) J3Colors.red else UIUtil.getContextHelpForeground()
@@ -1436,7 +1436,7 @@ internal class ChangesTab(
     val listed = shown?.let { filterRepoChanges(several, now.folder, it) } ?: several
     if (shown != null && anyRead) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole, unit = shown !is ChangesFilter.Path), busy || !read)
     val pathUnread = (shown as? ChangesFilter.Path)?.let { pathNotRead(it, now.folder, several) } == true
-    val said = if (pathUnread) WHY_CHANGES_FAILED else filteredNote(shown, listed.isEmpty(), files.isNotEmpty() || shown is ChangesFilter.Path, state.note, top = topName(now.folder))
+    val said = if (pathUnread) WHY_CHANGES_FAILED else filteredNote(shown, listed.isEmpty(), filterEmptySaid(shown, files.isNotEmpty(), read), state.note, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = if (pathUnread) J3Colors.red else UIUtil.getContextHelpForeground()

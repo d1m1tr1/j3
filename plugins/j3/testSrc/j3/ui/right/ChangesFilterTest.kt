@@ -179,4 +179,13 @@ class ChangesFilterTest {
     assertFalse(asks.isLatest(first))
     assertTrue(asks.isLatest(second))
   }
+
+  @Test
+  fun `a path filter says that nothing is uncommitted only after the scope was read`() {
+    val path = ChangesFilter.Path("t1", "feed.go", folder = false)
+    assertFalse(filterEmptySaid(path, anyChange = false, read = false))
+    assertTrue(filterEmptySaid(path, anyChange = false, read = true))
+    assertFalse(filterEmptySaid(ChangesFilter.Turn("t1", 1, setOf("a.md")), anyChange = false, read = true))
+    assertTrue(filterEmptySaid(ChangesFilter.Turn("t1", 1, setOf("a.md")), anyChange = true, read = true))
+  }
 }
