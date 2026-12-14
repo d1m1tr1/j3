@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
@@ -46,6 +47,8 @@ class AgentVersionsTest {
 
   private fun claudeOf(channel: Channel?, off: Found? = null) = ClaudeUpdates(channel, null, null, null, off, null, false, emptyList())
 
+  @Volatile private var readyGate: CompletableDeferred<Unit>? = null
+
   private val versions = AgentVersions(
     scope,
     fetch = { address ->
@@ -60,6 +63,7 @@ class AgentVersionsTest {
     },
     now = { clock.get() },
     on = { switchOn },
+    ready = { readyGate?.await() },
     facts = { id, cli ->
       factsGate?.await()
       (installs[cli.path] ?: installOf(id)) to (if (id == "claude") claude else null)
@@ -325,6 +329,49 @@ class AgentVersionsTest {
     val off = Newest(null, Install(InstallWay.CLAUDE_INSTALLER), null, false, null, claudeOf(Channel.LATEST, off = Found.Environment), "/c/claude")
     assertEquals(Offer.TurnedOff, offerOf(claudeCli, off, true))
     assertEquals(Offer.NotKnown(NotKnownWhy.SETTINGS), offerOf(claudeCli, off.copy(claude = claudeOf(null)), true))
+  }
+
+  @Test
+  fun `Codex on 815ffca302f5 - an answer of the old channel is not shown while the new channel is asked`() = runBlocking {
+    lookAndWait()
+    assertEquals("2.1.345", versions.newest.value["claude"]?.version)
+    val wait = CompletableDeferred<Unit>()
+    gate = wait
+    claude = claudeOf(Channel.STABLE)
+    val job = versions.look(mapOf("claude" to clis.getValue("claude")), anew = true)
+    withTimeout(5_000) { while (STABLE !in asked) delay(10) }
+    assertNull(versions.newest.value["claude"])
+    wait.complete(Unit)
+    withTimeout(5_000) { job.join() }
+    assertEquals("2.1.341", versions.newest.value["claude"]?.version)
+  }
+
+  @Test
+  fun `Codex on 815ffca302f5 - a look waits for the stored settings, and a stored off asks nobody`() = runBlocking {
+    val wait = CompletableDeferred<Unit>()
+    readyGate = wait
+    val job = versions.look(clis)
+    delay(100)
+    switchOn = false
+    wait.complete(Unit)
+    withTimeout(5_000) { job.join() }
+    assertTrue(asked.isEmpty(), asked.toString())
+  }
+
+  @Test
+  fun `Codex on 815ffca302f5 - an agent whose check ends late is looked for when it ends`() = runBlocking {
+    val checks = kotlinx.coroutines.flow.MutableStateFlow<Map<String, AgentCheck>>(mapOf("claude" to AgentCheck.Checking, "codex" to AgentCheck.Checking))
+    var found: Map<String, CliInfo> = emptyMap()
+    val job = launch { versions.lookAsChecked(checks, { found }, listOf("claude", "codex"), anew = false, waitMs = 10_000) }
+    delay(400)
+    assertTrue(asked.isEmpty())
+    found = clis
+    checks.value = mapOf("claude" to AgentCheck.Known(j3.agents.AgentState(true, null, true, "")), "codex" to AgentCheck.Checking)
+    withTimeout(5_000) { while (LATEST !in asked) delay(10) }
+    checks.value = mapOf("claude" to AgentCheck.Known(j3.agents.AgentState(true, null, true, "")), "codex" to AgentCheck.Known(j3.agents.AgentState(true, null, true, "")))
+    withTimeout(5_000) { job.join() }
+    withTimeout(5_000) { while (CODEX_NPM !in asked) delay(10) }
+    assertEquals(2, asked.size)
   }
 
   private companion object {

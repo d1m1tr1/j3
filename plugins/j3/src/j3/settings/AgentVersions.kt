@@ -58,6 +58,8 @@ class AgentVersions(
   private val now: () -> Long,
   private val on: () -> Boolean,
   private val facts: suspend (agentId: String, cli: CliInfo) -> Pair<Install?, ClaudeUpdates?>,
+  /** Returns once the stored settings were read: before, the switch is not known. */
+  private val ready: suspend () -> Unit = {},
 ) {
   private val _newest = MutableStateFlow<Map<String, Newest>>(emptyMap())
 
@@ -101,6 +103,27 @@ class AgentVersions(
   /** An update of [agentId] ended and its program is [cli] now: its place is asked anew, and no other. */
   fun lookAfterUpdate(agentId: String, cli: CliInfo): Job = look(mapOf(agentId to cli), anew = true)
 
+  /**
+   * Looks for each agent of [ids] once its check in [checks] has ended, with the program [clis] gives then; an agent
+   * whose check ends late is looked for when it ends. Gives up on the agents still checked after [waitMs].
+   */
+  suspend fun lookAsChecked(
+    checks: kotlinx.coroutines.flow.Flow<Map<String, AgentCheck>>, clis: () -> Map<String, CliInfo>, ids: Collection<String>, anew: Boolean,
+    waitMs: Long = CHECK_WAIT_MS,
+  ) {
+    val left = ids.toMutableSet()
+    kotlinx.coroutines.withTimeoutOrNull(waitMs) {
+      checks.first { now ->
+        val ended = left.filter { now[it] !is AgentCheck.Checking && clis()[it] != null }
+        if (ended.isNotEmpty()) {
+          left -= ended.toSet()
+          look(clis().filterKeys { it in ended }, anew)
+        }
+        left.isEmpty()
+      }
+    }
+  }
+
   /** The switch was turned off: what is known and kept is dropped, a request that runs is stopped, and no look that runs shows its answer. */
   fun forget() {
     val stopped = synchronized(lock) {
@@ -118,11 +141,18 @@ class AgentVersions(
   private fun current(agentId: String, number: Long): Boolean = looks[agentId] == number && on()
 
   private suspend fun lookOne(agentId: String, cli: CliInfo, program: String, anew: Boolean, number: Long) {
+    // Before the stored settings were read the switch is not known: nothing is asked until then.
+    ready()
+    if (synchronized(lock) { !current(agentId, number) }) return
     val (install, claude) = withContext(Dispatchers.IO) { facts(agentId, cli) }
     val first = Newest(null, install, null, failed = false, checkedAt = null, claude = claude, program = program)
     // Updates turned off, or Claude's settings not readable: nothing is asked.
     if (claude != null && (claude.updatesOff != null || claude.channel == null || claude.unknownSwitch)) return show(agentId, number, first)
     val place = j3.agents.placeOf(agentId, install, claude?.channel) ?: return show(agentId, number, first)
+    synchronized(lock) {
+      // Another place now (another channel): what the old one said is not shown while the new one is asked.
+      if (current(agentId, number) && _newest.value[agentId]?.let { it.place?.address != place.address } == true) _newest.update { it - agentId }
+    }
     val answer = answerOf(place, anew, agentId, number) ?: return
     show(agentId, number, first.copy(place = place, version = answer.version, failed = answer.failed, checkedAt = answer.at))
   }
@@ -194,25 +224,20 @@ class AgentVersionsService(private val scope: CoroutineScope) {
     now = System::currentTimeMillis,
     on = { J3SettingsService.getInstance().values.value.agentVersionLook },
     facts = ::agentFacts,
+    ready = { J3SettingsService.getInstance().loadedValues() },
   )
 
   /**
-   * Once the checks of the agents [ids] that [states] runs have ended (each at most 10 s), looks for them with the
+   * Once the checks of the agents [ids] that [states] runs have ended (each at most 2 min, each looked for when its own ended), looks for them with the
    * programs found ([anew]: no kept answer). Returns at once: the page never waits.
    */
   fun lookWhenChecked(states: AgentStates, ids: Collection<String>, anew: Boolean = false) {
-    scope.launch {
-      kotlinx.coroutines.withTimeoutOrNull(CHECK_WAIT_MS) { states.checks.first { now -> ids.all { now[it] !is AgentCheck.Checking } } }
-      versions.look(states.clis.value.filterKeys { it in ids }, anew)
-    }
+    scope.launch { versions.lookAsChecked(states.checks, { states.clis.value }, ids, anew) }
   }
 
   /** After the update of [agentId] ended: once its check ended, its place is asked anew with the program found then. */
   fun lookAfterUpdate(states: AgentStates, agentId: String) {
-    scope.launch {
-      kotlinx.coroutines.withTimeoutOrNull(CHECK_WAIT_MS) { states.checks.first { it[agentId] !is AgentCheck.Checking } }
-      states.clis.value[agentId]?.let { versions.lookAfterUpdate(agentId, it) }
-    }
+    scope.launch { versions.lookAsChecked(states.checks, { states.clis.value }, listOf(agentId), anew = true) }
   }
 
   companion object {
@@ -281,5 +306,5 @@ fun offerOf(cli: CliInfo?, newest: Newest?, switchOn: Boolean): j3.agents.Offer?
   return j3.agents.updateOffer(cli.version, newest.version, newest.place?.channel, claude?.minimum, claude?.updatesOff != null, why)
 }
 
-/** How long the page waits for the check of each agent before it looks with what is known. */
-private const val CHECK_WAIT_MS = 10_000L
+/** How long the page waits for the checks of the agents: one that ends later is not looked for. */
+private const val CHECK_WAIT_MS = 120_000L
