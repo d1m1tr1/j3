@@ -5,7 +5,7 @@ import j3.changes.FileChange
 /** What can be done with a row of Files. */
 enum class FileAct {
   OPEN, OPEN_RIGHT, EDIT, ADD, NEW, NEW_FILE, NEW_FOLDER, CUT, COPY, PASTE, COPY_PATH, PATH_WHOLE, PATH_INSIDE, PATH_NAME,
-  RENAME, TRASH, CHANGES, HISTORY, ROLL_BACK, OPEN_IN, FINDER, TERMINAL, DEFAULT_APP, EXPAND_BELOW, RELOAD,
+  RENAME, TRASH, REMOVE_PROJECT, CHANGES, HISTORY, ROLL_BACK, OPEN_IN, FINDER, TERMINAL, DEFAULT_APP, EXPAND_BELOW, RELOAD,
 }
 
 /** What a row is: a file, a folder, a link, or the project's own folder. */
@@ -24,6 +24,8 @@ data class MenuFacts(
   val history: Boolean = true,
   /** Whether the last read of the changes failed: then nothing is known of them. */
   val changesProblem: Boolean = false,
+  /** Whether the folder of the top row is a project of this window, which can be taken out of j3 (issue #10). */
+  val removable: Boolean = true,
 )
 
 /** One entry. [why] is why it cannot be used; null for one that can. [icon] is a file of `icons/j3/menu`. */
@@ -53,6 +55,7 @@ private fun look(act: FileAct, fileManager: String): Pair<String, String?> = whe
   FileAct.PATH_NAME -> "File name" to null
   FileAct.RENAME -> "Rename" to "renameRow"
   FileAct.TRASH -> "Move to Trash…" to "trash"
+  FileAct.REMOVE_PROJECT -> "Remove from j3…" to "removeProject"
   FileAct.CHANGES -> "Show Changes" to "diff"
   FileAct.HISTORY -> "History" to "history"
   FileAct.ROLL_BACK -> "Roll Back…" to "undo"
@@ -80,7 +83,8 @@ private val FILE_GROUPS = listOf(
 
 /** The groups of the menu of a folder and of the top row. */
 private val FOLDER_GROUPS = listOf(
-  listOf(FileAct.NEW), listOf(FileAct.ADD), listOf(FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.COPY_PATH), listOf(FileAct.RENAME, FileAct.TRASH),
+  listOf(FileAct.NEW), listOf(FileAct.ADD), listOf(FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.COPY_PATH),
+  listOf(FileAct.RENAME, FileAct.TRASH, FileAct.REMOVE_PROJECT),
   listOf(FileAct.EXPAND_BELOW, FileAct.OPEN_IN, FileAct.RELOAD),
 )
 
@@ -94,6 +98,8 @@ fun filesMenu(target: FileTarget, facts: MenuFacts, fileManager: String = "Finde
   fun shown(act: FileAct): Boolean = act in facts.built && when (act) {
     FileAct.NEW -> !target.ignored
     FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK -> facts.repository && !folder
+    // The project's own folder only: it leaves j3, nothing on the disk moves.
+    FileAct.REMOVE_PROJECT -> target.kind == RowKind.TOP && facts.removable
     else -> true
   }
   fun why(act: FileAct): String? = if (touchesGit(target.path)) WHY_GIT else when (act) {

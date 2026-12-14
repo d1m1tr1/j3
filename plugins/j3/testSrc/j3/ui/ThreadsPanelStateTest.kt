@@ -6,7 +6,11 @@ import j3.threads.TurnOutcome
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -1499,5 +1503,47 @@ class ThreadsPanelStateTest {
     assertEquals(false, bar.canUndo)
     assertEquals(BarAct.AddProject("/w/shop/", "t1"), bar.act)
     assertEquals("Add Project", bar.act!!.words)
+  }
+
+  private fun removedPlaces(path: String) = j3.projects.RemovedPlaces(path, 0, mapOf(j3.workspaces.DEFAULT_ID to 0))
+
+  @Test
+  fun `issue 10 - the line of a removal stays 10 s, not 8, and a second removal takes its place with its own Undo`() = kotlinx.coroutines.test.runTest {
+    val bars = SettleBars(backgroundScope, 8_000)
+    val first = removalBar(removedPlaces("/w/shop"), "shop")
+    assertEquals("Removed shop from j3. Its folder was not touched.", first.text)
+    assertEquals("Undo", first.act!!.words)
+    bars.say(first, REMOVAL_BAR_MS)
+    advanceTimeBy(9_000)
+    runCurrent()
+    assertEquals(first, bars.bar.value)
+    val second = removalBar(removedPlaces("/w/web"), "web")
+    bars.say(second, REMOVAL_BAR_MS)
+    assertEquals(BarAct.UndoRemoval(removedPlaces("/w/web"), "web"), bars.bar.value?.act)
+    // The first one's Undo is gone with its line.
+    assertFalse(bars.take(first.act!!))
+    advanceTimeBy(10_001)
+    runCurrent()
+    assertNull(bars.bar.value)
+  }
+
+  @Test
+  fun `issue 10 - an Undo after its time does nothing, and in time it is taken once`() = kotlinx.coroutines.test.runTest {
+    val bars = SettleBars(backgroundScope, 8_000)
+    val bar = removalBar(removedPlaces("/w/shop"), "shop")
+    bars.say(bar, REMOVAL_BAR_MS)
+    assertTrue(bars.take(bar.act!!))
+    assertNull(bars.bar.value)
+    assertFalse(bars.take(bar.act!!))
+    bars.say(bar, REMOVAL_BAR_MS)
+    advanceTimeBy(10_001)
+    runCurrent()
+    assertFalse(bars.take(bar.act!!))
+  }
+
+  @Test
+  fun `issue 10 - a removal with a file that could not be saved says it stays open`() {
+    assertEquals("shop is removed. 1 file could not be saved and stays open.", removedUnsaved("shop", 1))
+    assertEquals("shop is removed. 2 files could not be saved and stay open.", removedUnsaved("shop", 2))
   }
 }

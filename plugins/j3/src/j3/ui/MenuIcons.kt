@@ -11,7 +11,8 @@ fun menuIcon(words: String): String? = MENU_ICONS[words]
 
 private val MENU_ICONS: Map<String, String> = mapOf(
   // The project menu and the workspace menu (board `ProjectMenuIcons`).
-  "All projects" to "grid", "Add Project…" to "plus", "Remove from Workspace" to "minus", "Project Commands…" to "cmd", "About j3" to "info",
+  "All projects" to "grid", "Add Project…" to "plus", "Remove from Workspace" to "minus",
+  "Remove from j3" to "removeProject", "Remove from j3…" to "removeProject", "Project Commands…" to "cmd", "About j3" to "info",
   "Open in New Window" to "window", "All Workspaces…" to "grid", "New Workspace…" to "plus", "Open a Folder…" to "folder",
   "Clone Repository…" to "clone", "Rename…" to "rename", "Delete Workspace…" to "delete",
   // The thread row menu.

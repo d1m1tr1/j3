@@ -83,6 +83,7 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
     group.addSeparator()
     group.add(addProjectGroup(controller))
     group.add(removeGroup(controller))
+    group.add(removeFromJ3Group(controller))
     // For the project that is picked, or the one of the thread in front.
     ActionManager.getInstance().getAction("j3.ProjectCommands")?.let { group.add(it) }
     // The app's mark is part of this button: what a click on the mark showed before is here.
@@ -153,6 +154,27 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
       })
     }
     group.templatePresentation.isEnabled = removable.isNotEmpty()
+    return group
+  }
+
+  /**
+   * Remove from j3 (issue #10): each project this window lists, Default's too. The folder, its files and its threads'
+   * data stay; a press asks first. Read from what the window keeps: no file is read here.
+   */
+  private fun removeFromJ3Group(controller: ThreadsController): DefaultActionGroup {
+    val group = IconGroup("Remove from j3", MenuIcons.of("removeProject"))
+    val projects = controller.projectsOfWindow()
+    for (path in projects) {
+      val name = path.substringAfterLast('/').ifEmpty { path }
+      group.add(object : DumbAwareAction(name), RowIcon {
+        override val rowIcon: javax.swing.Icon = ProjectDotIcon(name)
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        // The path this row showed, whatever is in front when the press comes.
+        override fun actionPerformed(e: AnActionEvent) = controller.askRemoveFromJ3(path)
+      })
+    }
+    group.templatePresentation.isEnabled = projects.isNotEmpty()
+    if (projects.isEmpty()) group.templatePresentation.description = "No project to remove"
     return group
   }
 }

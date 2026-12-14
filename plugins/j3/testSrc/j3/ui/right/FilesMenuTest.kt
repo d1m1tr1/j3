@@ -232,4 +232,23 @@ class FilesMenuTest {
     assertEquals(Question("Roll back feed.go?", "Its changes since the last commit go. j3 keeps a copy of them first: Undo, under the files, puts them back.", "Roll Back"), rollBackQuestion("feed.go", busy = false))
     assertEquals("Its changes since the last commit go. j3 keeps a copy of them first: Undo, under the files, puts them back. An agent is working in this folder.", rollBackQuestion("feed.go", busy = true).body)
   }
+
+  @Test
+  fun `issue 10 - the top row of a project offers Remove from j3 after Move to Trash, and no other row does`() {
+    val top = FileTarget(root, "", RowKind.TOP, ignored = false)
+    val menu = filesMenu(top, facts())
+    val acts = menu.map { it.act }
+    assertEquals(1, acts.count { it == FileAct.REMOVE_PROJECT })
+    assertEquals(acts.indexOf(FileAct.TRASH) + 1, acts.indexOf(FileAct.REMOVE_PROJECT))
+    val entry = menu.first { it.act == FileAct.REMOVE_PROJECT }
+    assertEquals("Remove from j3…", entry.text)
+    assertEquals("removeProject", entry.icon)
+    assertEquals(null, entry.why)
+    assertEquals(false, entry.lineAbove)
+    for (target in listOf(folder(), file(), FileTarget(root, "link", RowKind.LINK, ignored = false))) {
+      assertTrue(filesMenu(target, facts()).none { it.act == FileAct.REMOVE_PROJECT }, target.kind.name)
+    }
+    // The top row of a folder that is no project of j3 (a scratch folder): none.
+    assertTrue(filesMenu(top, facts().copy(removable = false)).none { it.act == FileAct.REMOVE_PROJECT })
+  }
 }

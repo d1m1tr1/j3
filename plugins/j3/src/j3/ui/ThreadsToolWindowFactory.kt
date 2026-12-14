@@ -32,6 +32,11 @@ import j3.threads.Scratch
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
 import j3.worktrees.WorktreeManager
+import j3.projects.busyWords
+import j3.projects.historyAgents
+import j3.projects.projectBusy
+import j3.projects.removalQuestion
+import j3.projects.RemovalQuestion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import j3.ui.chat.ThreadFiles
@@ -486,6 +491,172 @@ internal class ThreadsController(private val project: Project, private val scope
    * The projects Remove from Workspace offers: the workspace's own. Default offers only those another workspace
    * has too: a project in no workspace is Default's anyway ([j3.workspaces.projectsOf]), and its threads must stay in reach.
    */
+  /** The projects this window lists, as its switcher keeps them: no scratch folder. For the UI thread. */
+  fun projectsOfWindow(): List<String> = _choices.value.mapNotNull { it.path }.filter { it != j3.repos.NO_PROJECT_FILTER && it != SCRATCH_PROJECT }
+
+  /**
+   * Asks before the project [path] is taken out of j3 (issue #10): the refusal while something works in it (frame 3),
+   * else the question (frame 2), and after `Remove` the removal, with what works asked again inside it. The threads
+   * and the setting are read off the UI thread, the terminals and commands of each window on it.
+   */
+  fun askRemoveFromJ3(path: String) {
+    val name = samePlaceName(path)
+    scope.launch {
+      val asked = withContext(Dispatchers.IO) { removalFacts(path) }
+      val atWork = withContext(Dispatchers.EDT) { foldersAtWorkEverywhere() }
+      projectBusy(path, sessions.store.list(), atWork.first, atWork.second)?.let { busy -> return@launch withContext(Dispatchers.EDT) { showBusy(name, busy) } }
+      val question = removalQuestion(name, path, System.getProperty("user.home"), asked.threads, asked.worktrees, asked.cleanSettled, asked.agents)
+      val yes = withContext(Dispatchers.EDT) { !project.isDisposed && j3.projects.RemoveProjectDialog(project, question).showAndGet() }
+      if (!yes) return@launch
+      removeNow(path, name, showRefusal = true)
+    }
+  }
+
+  /**
+   * The removal after the user's yes: what works is read again, on the UI thread just before and the threads inside
+   * the removal's own step; then what follows it. Gives what the removal gave.
+   */
+  private suspend fun removeNow(path: String, name: String, showRefusal: Boolean): j3.projects.RemovalResult {
+    val now = withContext(Dispatchers.EDT) { foldersAtWorkEverywhere() }
+    val result = withContext(Dispatchers.IO) { workspaces.remove(path, name) { folder -> projectBusy(folder, sessions.store.list(), now.first, now.second) } }
+    when (result) {
+      is j3.projects.RemovalResult.Busy -> if (showRefusal) withContext(Dispatchers.EDT) { showBusy(name, result.busy) }
+      is j3.projects.RemovalResult.Failed -> bars.say(SettleBar(REMOVAL_BAR, result.words, canUndo = false))
+      is j3.projects.RemovalResult.Removed -> afterRemoval(result.places, name, result.places.path)
+    }
+    return result
+  }
+
+  /** For a dev run: the removal of [path] as after the user's yes, with no question. */
+  internal suspend fun removeForDev(path: String): j3.projects.RemovalResult = removeNow(path, samePlaceName(path), showRefusal = false)
+
+  /** For a dev run: the bar on show. */
+  internal fun barForDev(): SettleBar? = bars.bar.value
+
+  /** For a dev run: a press of the word at the end of the bar on show. */
+  internal fun pressBarForDev(): Boolean = bars.bar.value?.act?.let { barAct(it); true } ?: false
+
+  /** For a dev run: Undo of the removal [result], as its line's Undo does. */
+  internal fun undoForDev(result: j3.projects.RemovalResult) {
+    val removed = result as? j3.projects.RemovalResult.Removed ?: return
+    val bar = removalBar(removed.places, samePlaceName(removed.places.path))
+    bars.say(bar, REMOVAL_BAR_MS)
+    barAct(bar.act!!)
+  }
+
+  /** For a dev run: a link to the thread [threadId], as a click on it in a message gives. */
+  internal fun openForDev(threadId: String) = open(threadId)
+
+  /** For a dev run: the question and the refusal of [path] as the menu entry would show them, not shown. */
+  internal fun removalDialogsForDev(path: String, cleanSettled: Boolean?, agents: List<String>?, commands: Set<String>): Pair<RemovalQuestion, Triple<String, String, String>?> {
+    val name = samePlaceName(path)
+    val facts = removalFacts(path)
+    val question = removalQuestion(name, path, System.getProperty("user.home"), facts.threads, facts.worktrees, cleanSettled ?: facts.cleanSettled, agents ?: facts.agents)
+    val atWork = foldersAtWorkEverywhere()
+    val busy = projectBusy(path, sessions.store.list(), atWork.first + commands, atWork.second)
+    return question to busy?.let { busyWords(name, it) }
+  }
+
+  /** What the question says of [path]: its threads (archived too), the worktrees of them, the setting, the agents with a history of their own. Off the UI thread. */
+  private fun removalFacts(path: String): RemovalFacts {
+    val own = sessions.store.list().filter { it.projectPath.trimEnd('/') == path.trimEnd('/') }
+    return RemovalFacts(
+      own.size, own.mapNotNull { it.worktreePath?.trimEnd('/') }.distinct().size,
+      j3.settings.J3SettingsService.getInstance().values.value.worktrees.cleanSettled, historyAgents(own.map { it.agentId }),
+    )
+  }
+
+  private data class RemovalFacts(val threads: Int, val worktrees: Int, val cleanSettled: Boolean, val agents: List<String>)
+
+  /** The folders of the agents' background work, and of the commands and terminals of j3, in every open window. On the UI thread. */
+  private fun foldersAtWorkEverywhere(): Pair<Set<String>, Set<String>> {
+    val terminals = com.intellij.openapi.project.ProjectManager.getInstance().openProjects
+      .filter { !it.isDisposed && j3.workspace.J3Workspace.isWorkspace(it) }
+      .flatMapTo(HashSet()) { it.service<j3.ui.panel.ThreadTerminals>().foldersAtWork() }
+    return sessions.followingIn() to terminals
+  }
+
+  /** Frame 3: nothing is removed; the button shows the first thread at work, or the terminals. */
+  private fun showBusy(name: String, busy: j3.projects.ProjectBusy) {
+    if (project.isDisposed) return
+    val words = busyWords(name, busy)
+    val show = j3.projects.ProjectBusyDialog(project, words, busy.threads.firstOrNull()).showAndGet()
+    if (!show) return
+    val first = busy.firstThreadId
+    if (first != null) open(first)
+    else com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.show()
+  }
+
+  /**
+   * After the project [folder] was taken out of j3: in every open window its tabs close, their text saved first, and
+   * j3 lets go of its folder; the idle sessions of its threads end (their ids stay in the threads' files). This
+   * window's bar says so, with Undo for 10 s.
+   */
+  private suspend fun afterRemoval(places: j3.projects.RemovedPlaces, name: String, folder: String) {
+    val windows = withContext(Dispatchers.EDT) { openWindows() }
+    val unsaved = withContext(Dispatchers.EDT) { windows.filter { !it.isDisposed }.sumOf { it.service<ThreadsController>().letGo(folder) } }
+    withContext(Dispatchers.IO) {
+      for (window in windows) if (!window.isDisposed) window.service<RootAttacher>().sync()
+      // No agent stays for a thread nobody can reach. The busy check let none through that works.
+      for (thread in sessions.store.list()) {
+        if (thread.projectPath.trimEnd('/') != folder.trimEnd('/')) continue
+        if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING || thread.backgroundAgents > 0) continue
+        runCatching { sessions.close(thread.id) }
+      }
+    }
+    val bar = removalBar(places, name)
+    bars.say(if (unsaved == 0) bar else bar.copy(text = removedUnsaved(name, unsaved), full = removedUnsaved(name, unsaved)), REMOVAL_BAR_MS)
+  }
+
+  /** The open windows of j3's workspaces. On the UI thread. */
+  private fun openWindows(): List<com.intellij.openapi.project.Project> =
+    com.intellij.openapi.project.ProjectManager.getInstance().openProjects.filter { !it.isDisposed && j3.workspace.J3Workspace.isWorkspace(it) }
+
+  /**
+   * Lets go of the project [folder] that was taken out of j3, in this window: the switcher leaves it, the tabs, diffs and
+   * terminals of its threads close, and each editor tab of a file in it or in a worktree of its threads closes after its
+   * text was saved. Gives how many could not be saved: those stay open. On the UI thread.
+   */
+  fun letGo(folder: String): Int {
+    val place = folder.trimEnd('/')
+    if (projectFilter.value?.trimEnd('/') == place) showProject(null, bring = false)
+    val own = sessions.store.list().filter { it.projectPath.trimEnd('/') == place }
+    for (thread in own) {
+      project.service<ThreadFiles>().close(thread.id)
+      project.service<j3.ui.diff.DiffTabs>().close(thread.id)
+      project.service<j3.ui.panel.ThreadTerminals>().closeThread(thread.id)
+    }
+    val folders = listOf(place) + own.mapNotNull { it.worktreePath?.trimEnd('/') }
+    val editors = FileEditorManager.getInstance(project)
+    val documents = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+    var unsaved = 0
+    for (file in editors.openFiles) {
+      if (!file.isInLocalFileSystem || folders.none { file.path == it || file.path.startsWith("$it/") }) continue
+      val document = documents.getCachedDocument(file)
+      if (document != null && documents.isDocumentUnsaved(document)) {
+        runCatching { documents.saveDocument(document) }
+        if (documents.isDocumentUnsaved(document)) {
+          unsaved++
+          continue
+        }
+      }
+      editors.closeFile(file)
+    }
+    _choices.value = _choices.value.filter { it.path?.trimEnd('/') != place }
+    return unsaved
+  }
+
+  /** Undo of the line after a removal: the project back where it was, its roots and the switcher read again. Nothing reopens. */
+  private fun undoRemoval(act: BarAct.UndoRemoval) {
+    if (!bars.take(act)) return
+    scope.launch(Dispatchers.IO) {
+      val problem = workspaces.undo(act.places, act.name)
+      for (window in withContext(Dispatchers.EDT) { openWindows() }) if (!window.isDisposed) window.service<RootAttacher>().sync()
+      choicesChanged()
+      if (problem != null) bars.say(SettleBar(REMOVAL_BAR, problem, canUndo = false))
+    }
+  }
+
   fun removableProjects(): List<String> {
     val all = workspaces.changes.value ?: return emptyList()
     val mine = all.firstOrNull { it.id == workspaceId }?.projects.orEmpty()
@@ -1225,7 +1396,7 @@ internal class ThreadsController(private val project: Project, private val scope
           withContext(Dispatchers.EDT) { if (!project.isDisposed) open(act.threadId) }
         }
       }
-      is BarAct.UndoRemoval -> {}
+      is BarAct.UndoRemoval -> undoRemoval(act)
     }
   }
 

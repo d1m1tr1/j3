@@ -533,6 +533,20 @@ fun hiddenLinkBar(threadId: String, folder: String): SettleBar {
   return SettleBar(threadId, words, canUndo = false, act = BarAct.AddProject(folder, threadId))
 }
 
+/** The thread id of a bar that is about a project, not a thread: no thread has it. */
+const val REMOVAL_BAR: String = "j3:removal"
+
+/** How long the line after a removal stays, with its Undo (issue #10). */
+const val REMOVAL_BAR_MS: Long = 10_000L
+
+/** The line after the project [name] was taken out of j3 from [places] (frame 4), with its Undo. */
+fun removalBar(places: j3.projects.RemovedPlaces, name: String): SettleBar =
+  SettleBar(REMOVAL_BAR, j3.projects.removedLine(name), canUndo = false, act = BarAct.UndoRemoval(places, name))
+
+/** The line after a removal when [count] files could not be saved: their tabs stay open. */
+fun removedUnsaved(name: String, count: Int): String =
+  "${j3.git.lineOf(name, 80)} is removed. " + if (count == 1) "1 file could not be saved and stays open." else "$count files could not be saved and stay open."
+
 /** The last name of [folder], as the project is called in a line. */
 internal fun samePlaceName(folder: String): String = folder.trimEnd('/').substringAfterLast('/').ifEmpty { folder }
 
@@ -642,8 +656,15 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
     return settlement
   }
 
-  /** Shows a bar that only says something, for as long as any bar: it is no settling, and the news of one still comes after it. */
-  fun say(bar: SettleBar) = put { bar }
+  /** Shows a bar that only says something, for [ms] (as long as any bar): it is no settling, and the news of one still comes after it. */
+  fun say(bar: SettleBar, ms: Long = shownMs) = put(ms) { bar }
+
+  /** Takes away the bar on show when it carries [act], and says whether it did: a word pressed after its time does nothing. */
+  fun take(act: BarAct): Boolean = synchronized(lock) {
+    if (_bar.value?.act != act) return false
+    _bar.value = null
+    true
+  }
 
   /**
    * News of the settling [settlement] of a thread that comes some time after it: see [barAfter]. News of a settling
@@ -657,7 +678,7 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
    * Shows the bar that [next] gives for the bar in force, and nothing new when it gives none. The look at the bar
    * in force, the new bar and the number of its showing are one step: no other bar comes between them.
    */
-  private fun put(next: (SettleBar?) -> SettleBar?) {
+  private fun put(ms: Long = shownMs, next: (SettleBar?) -> SettleBar?) {
     // Each showing has its own number, and a timer only takes away the bar it was started for: two bars can be
     // equal, and an earlier timer that has already woken up must not remove a later one.
     val mine = synchronized(lock) {
@@ -665,7 +686,7 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
       ++shown
     }
     scope.launch {
-      kotlinx.coroutines.delay(shownMs)
+      kotlinx.coroutines.delay(ms)
       synchronized(lock) { if (shown == mine) _bar.value = null }
     }
   }

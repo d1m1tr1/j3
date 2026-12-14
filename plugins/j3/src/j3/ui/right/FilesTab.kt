@@ -295,6 +295,8 @@ internal class FilesTab(
       history = target.kind != RowKind.FILE || historyKnown(target),
       changesProblem = target.root == root && (thread?.sinceStart?.problem != null || (thread?.repoChanges.orEmpty() + thread?.others.orEmpty()).any { it.changes?.problem != null }),
       terminal = target.root.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it)?.state != j3.threads.ThreadState.SETTLED } ?: true,
+      // As the switcher of this window keeps them: a scratch folder or a folder of no project of the window is not offered.
+      removable = target.kind == RowKind.TOP && project.getService(j3.ui.ThreadsController::class.java)?.projectsOfWindow().orEmpty().any { path -> path.trimEnd('/') == target.root.project.trimEnd('/') },
     )
 
     override fun run(act: FileAct, target: FileTarget) = act(act, target)
@@ -1926,6 +1928,8 @@ internal class FilesTab(
       FileAct.CUT -> copyFiles(target, at, cut = true)
       FileAct.PASTE -> paste(target, at)
       FileAct.TRASH -> if (target.kind != RowKind.TOP) askTrash(target, at)
+      // The project the menu showed, not the one in front when the press comes.
+      FileAct.REMOVE_PROJECT -> if (target.kind == RowKind.TOP) project.getService(j3.ui.ThreadsController::class.java)?.askRemoveFromJ3(target.root.project)
       FileAct.ROLL_BACK -> if (!folderRow) askRollBack(target, at)
       else -> {}
     }
@@ -2076,7 +2080,7 @@ internal class FilesTab(
     val BUILT_ACTS = setOf(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
-      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK,
+      FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK, FileAct.REMOVE_PROJECT,
     )
 
     /** Expand all opens this many rows at most. */

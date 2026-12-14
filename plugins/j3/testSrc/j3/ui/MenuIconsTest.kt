@@ -33,4 +33,10 @@ class MenuIconsTest {
   fun `words of no known row have no icon`() {
     assertNull(menuIcon("Something else"))
   }
+
+  @Test
+  fun `issue 10 - Remove from j3 has its own line icon`() {
+    assertEquals("removeProject", menuIcon("Remove from j3"))
+    assertEquals("removeProject", menuIcon("Remove from j3…"))
+  }
 }
