@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -70,10 +71,13 @@ class AgentVersions(
   private val looks = HashMap<String, Long>()
   private var counter = 0L
 
+  /** Counts the switch-offs: an answer asked before one is neither kept nor shown. */
+  private var era = 0L
+
   /**
    * Looks for the newest version of each agent of [clis] whose program was found; with [anew] no kept answer is
-   * used. Nothing with the switch off: then what is known is cleared. Returns at once, with the job that ends when
-   * each look has ended.
+   * used. An agent whose program was not found loses what was known of it. Nothing with the switch off: then what is
+   * known is cleared. Returns at once, with the job that ends when each look has ended.
    */
   fun look(clis: Map<String, CliInfo>, anew: Boolean = false): Job {
     if (!on()) {
@@ -82,25 +86,32 @@ class AgentVersions(
     }
     val jobs = ArrayList<Job>()
     for ((agentId, cli) in clis) {
-      val program = cli.path ?: continue
+      val program = cli.path
       val number = synchronized(lock) {
-        // What was known of another program of this agent is not of this one.
+        // What was known of another program of this agent, or of none, is not of this one.
         if (_newest.value[agentId]?.program != program) _newest.update { it - agentId }
         (++counter).also { looks[agentId] = it }
       }
-      jobs += scope.launch { lookOne(agentId, cli, program, anew, number) }
+      if (program != null) jobs += scope.launch { lookOne(agentId, cli, program, anew, number) }
     }
     return scope.launch { jobs.joinAll() }
   }
 
-  /** The switch was turned off: what is known is dropped, and no look that runs now shows its answer. */
+  /** The switch was turned off: what is known and kept is dropped, a request that runs is stopped, and no look that runs shows its answer. */
   fun forget() {
-    synchronized(lock) {
+    val stopped = synchronized(lock) {
       looks.clear()
       counter++
+      era++
+      kept.clear()
+      _newest.value = emptyMap()
+      asking.values.toList().also { asking.clear() }
     }
-    _newest.value = emptyMap()
+    stopped.forEach { it.cancel() }
   }
+
+  /** Whether the look [number] of [agentId] is still the last one, with the switch on. Under [lock]. */
+  private fun current(agentId: String, number: Long): Boolean = looks[agentId] == number && on()
 
   private suspend fun lookOne(agentId: String, cli: CliInfo, program: String, anew: Boolean, number: Long) {
     val (install, claude) = withContext(Dispatchers.IO) { facts(agentId, cli) }
@@ -108,37 +119,65 @@ class AgentVersions(
     // Updates turned off, or Claude's settings not readable: nothing is asked.
     if (claude != null && (claude.updatesOff != null || claude.channel == null || claude.unknownSwitch)) return show(agentId, number, first)
     val place = j3.agents.placeOf(agentId, install, claude?.channel) ?: return show(agentId, number, first)
-    val answer = answerOf(place, anew)
+    val answer = answerOf(place, anew, agentId, number) ?: return
     show(agentId, number, first.copy(place = place, version = answer.version, failed = answer.failed, checkedAt = answer.at))
   }
 
   private fun show(agentId: String, number: Long, newest: Newest) {
     synchronized(lock) {
       // A later look, a switch-off or another program since this look began: its answer is not shown.
-      if (looks[agentId] != number || !on()) return
+      if (!current(agentId, number)) return
       _newest.update { it + (agentId to newest) }
     }
   }
 
-  private suspend fun answerOf(place: Place, anew: Boolean): Kept {
+  /** The answer of [place]: kept, or asked now; null when the look [number] of [agentId] is no longer current. */
+  private suspend fun answerOf(place: Place, anew: Boolean, agentId: String, number: Long): Kept? {
     val running = synchronized(lock) {
+      // A switch-off or a later look since this look began: nobody is asked for it.
+      if (!current(agentId, number)) return null
       val known = kept[place.address]
       if (!anew && known != null && now() - known.at < (if (known.version == null) FAILURE_KEPT_MS else ANSWER_KEPT_MS)) return known
       // One request per address at a time: a second ask waits for the one that runs.
-      asking[place.address] ?: scope.async {
-        val answer = withContext(Dispatchers.IO) { fetch(place.address) }
+      asking[place.address] ?: ask(place, era).also { asking[place.address] = it }
+    }
+    return try {
+      running.await()
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      // The request was stopped by a switch-off; this look goes on only when it was not itself cancelled.
+      kotlinx.coroutines.currentCoroutineContext().ensureActive()
+      null
+    }
+  }
+
+  /** Asks [place] once. A fetch that throws is a failure. What it said is kept only when no switch-off came since [asked]. */
+  private fun ask(place: Place, asked: Long): Deferred<Kept> {
+    lateinit var self: Deferred<Kept>
+    self = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+      try {
+        val answer = try {
+          withContext(Dispatchers.IO) { fetch(place.address) }
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        }
+        catch (_: Exception) {
+          Answer.Failed(place.host)
+        }
         val made = when (answer) {
           is Answer.Body -> Kept(j3.agents.versionOfAnswer(answer.text, place.kind), failed = false, at = now())
           is Answer.Failed -> Kept(null, failed = true, at = now())
         }
-        synchronized(lock) {
-          kept[place.address] = made
-          asking.remove(place.address)
-        }
+        synchronized(lock) { if (era == asked) kept[place.address] = made }
         made
-      }.also { asking[place.address] = it }
+      }
+      finally {
+        synchronized(lock) { if (asking[place.address] === self) asking.remove(place.address) }
+      }
     }
-    return running.await()
+    self.start()
+    return self
   }
 }
 

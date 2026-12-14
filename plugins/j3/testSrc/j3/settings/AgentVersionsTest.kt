@@ -34,6 +34,8 @@ class AgentVersionsTest {
     LATEST to Answer.Body("2.1.345\n"), STABLE to Answer.Body("2.1.341\n"), CODEX_NPM to Answer.Body("""{"version":"0.177.1"}"""),
   )
   @Volatile private var gate: CompletableDeferred<Unit>? = null
+  @Volatile private var factsGate: CompletableDeferred<Unit>? = null
+  @Volatile private var throwOnce = false
   @Volatile private var claude = claudeOf(Channel.LATEST)
   private val installs = HashMap<String, Install?>()
 
@@ -48,11 +50,18 @@ class AgentVersionsTest {
       asked += address
       threads += Thread.currentThread().name
       gate?.await()
+      if (throwOnce) {
+        throwOnce = false
+        error("no network")
+      }
       answers[address] ?: Answer.Failed("nowhere")
     },
     now = { clock.get() },
     on = { switchOn },
-    facts = { id, cli -> (installs[cli.path] ?: installOf(id)) to (if (id == "claude") claude else null) },
+    facts = { id, cli ->
+      factsGate?.await()
+      (installs[cli.path] ?: installOf(id)) to (if (id == "claude") claude else null)
+    },
   )
 
   private fun installOf(id: String): Install? = when (id) {
@@ -216,6 +225,61 @@ class AgentVersionsTest {
     lookAndWait()
     assertTrue(threads.none { it == caller }, threads.toString())
     assertTrue(threads.all { "DefaultDispatcher" in it }, threads.toString())
+  }
+
+  @Test
+  fun `Codex on 7a898c4747a9 - a look that waits for its facts asks nobody once the switch went off`() = runBlocking {
+    val wait = CompletableDeferred<Unit>()
+    factsGate = wait
+    val job = versions.look(clis)
+    delay(100)
+    switchOn = false
+    versions.forget()
+    wait.complete(Unit)
+    withTimeout(5_000) { job.join() }
+    assertTrue(asked.isEmpty(), asked.toString())
+    assertTrue(versions.newest.value.isEmpty())
+  }
+
+  @Test
+  fun `Codex on 7a898c4747a9 - an answer that came after the switch went off is not kept for the next look`() = runBlocking {
+    val wait = CompletableDeferred<Unit>()
+    gate = wait
+    val job = versions.look(mapOf("codex" to clis.getValue("codex")))
+    withTimeout(5_000) { while (asked.isEmpty()) delay(10) }
+    switchOn = false
+    versions.forget()
+    wait.complete(Unit)
+    withTimeout(5_000) { job.join() }
+    delay(100)
+    gate = null
+    switchOn = true
+    lookAndWait(mapOf("codex" to clis.getValue("codex")))
+    assertEquals(2, asked.size, asked.toString())
+  }
+
+  @Test
+  fun `Codex on 7a898c4747a9 - a program that is gone drops the look and the answer of the old one`() = runBlocking {
+    lookAndWait()
+    val wait = CompletableDeferred<Unit>()
+    gate = wait
+    val job = versions.look(mapOf("codex" to clis.getValue("codex")), anew = true)
+    withTimeout(5_000) { while (asked.size < 3) delay(10) }
+    versions.look(mapOf("codex" to CliInfo(null, null, false)))
+    assertNull(versions.newest.value["codex"])
+    wait.complete(Unit)
+    withTimeout(5_000) { job.join() }
+    assertNull(versions.newest.value["codex"])
+  }
+
+  @Test
+  fun `Codex on 7a898c4747a9 - a fetch that throws is a failure, and the next look asks again`() {
+    throwOnce = true
+    val got = lookAndWait(mapOf("codex" to clis.getValue("codex")))
+    assertTrue(got["codex"]!!.failed)
+    lookAndWait(mapOf("codex" to clis.getValue("codex")), anew = true)
+    assertEquals(2, asked.size)
+    assertEquals("0.177.1", versions.newest.value["codex"]?.version)
   }
 
   private companion object {
