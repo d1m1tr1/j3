@@ -126,6 +126,21 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("p13 ")) return@watched p13(project, command.removePrefix("p13 ").trim())
         // The dev commands of part 15a, `p15 <name>`: each says one line, at its end.
         if (command.startsWith("p15 ")) return@watched p15(project, command.removePrefix("p15 ").trim())
+        // The dev command of part 45 (issue #10): `p45 remove-project`, in the dev home only.
+        if (command.trim() == "p45 remove-project") {
+          val line = if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) "not the dev home, nothing was done"
+          else try {
+            p45RemoveProject(project, ::rememberDevThread, filesTab = { filesTab(project) }, frame = { name -> frame(project, name, quiet = true) })
+          }
+          catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+          }
+          catch (e: Exception) {
+            "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+          }
+          LOG.info("j3 dev p45 remove-project: $line")
+          return@watched
+        }
         // The dev commands of part 16, `p16 <name>`: each says one line, at its end.
         if (command.startsWith("p16 ")) return@watched LOG.info("j3 dev p16 " + p16(project, command.removePrefix("p16 ").trim()))
         // `net-watch [seconds]`: what this process asked online since the app started, and the programs it started.

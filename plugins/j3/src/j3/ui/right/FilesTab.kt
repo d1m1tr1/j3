@@ -1194,6 +1194,9 @@ internal class FilesTab(
    * For a dev run: opens the menu of the row of [path] (the top row for null) at the row, and with [sub] the submenu
    * of that entry too. Says the rows of each menu that opened; the menus stay open.
    */
+  /** For a dev run: the menu that [menuForDev] showed last. */
+  internal var lastMenuForDev: com.intellij.openapi.ui.popup.ListPopup? = null
+
   internal fun menuForDev(path: String?, folder: Boolean, sub: String?): String {
     val place = root?.place ?: return "no folder"
     val node = hand.find(RowKey(place, path ?: RowKey.TOP, path == null || folder)) ?: return "no row"
@@ -1203,6 +1206,7 @@ internal class FilesTab(
     val bounds = tree.getPathBounds(treePath) ?: return "no bounds"
     val target = targetOf(node.userObject) ?: return "no target"
     val popup = acts.showMenu(target, bounds.x + JBUI.scale(40), bounds.y + bounds.height)
+    lastMenuForDev = popup
     val said = "menu=${j3.ui.popupRowsSaid(popup)}"
     if (sub == null) return said
     val list = (popup as? com.intellij.ui.popup.list.ListPopupImpl)?.list ?: return "$said no list"
