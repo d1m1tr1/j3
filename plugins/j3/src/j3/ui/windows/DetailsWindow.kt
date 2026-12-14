@@ -58,7 +58,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val artifactsReader = remember { ArtifactsReader(sessions.store, deleting = { sessions.isDeleting(it) }) }
       val model = remember {
         j3.ui.details.DetailsModel(
-          thread = { sessions.store.get(it) }, threads = { sessions.store.list().filter { thread -> !sessions.isDeleting(thread.id) } },
+          thread = { sessions.store.get(it) }, threads = { j3.projects.shownThreads(sessions.store.list()).filter { thread -> !sessions.isDeleting(thread.id) } },
           transcript = { sessions.store.peekTranscript(it) }, projects = { j3.projects.J3Projects().list() },
           repos = { j3.repos.RepoService.getInstance().lists()[it].orEmpty() },
           notes = { id -> runCatching { sessions.store.notesFile(id) }.getOrNull() },

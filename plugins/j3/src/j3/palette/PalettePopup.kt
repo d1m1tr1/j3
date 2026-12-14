@@ -179,7 +179,7 @@ internal class PaletteService(private val scope: CoroutineScope) {
     val listed = if (files != null && ask.query.isNotBlank() && (PaletteSection.FILES in searches(ask.scope) || inText)) files.await() else null
     val values = j3.settings.J3SettingsService.getInstance().values.value
     val sources = PaletteSources(
-      sessions.store.list(), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands,
+      j3.projects.shownThreads(sessions.store.list()), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands,
       files = listed?.paths, settings = { query, limit -> j3.settings.settingItems(values, query, limit) },
       // From the code index, which is in memory; a folder that was not read yet gives none, and is read for the next ask.
       symbols = { query, limit -> where.folder?.let { folder -> symbols(folder, query, limit).map(::symbolItem) }.orEmpty() },

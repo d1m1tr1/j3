@@ -97,7 +97,9 @@ class ContinueAtResetTest {
     private var drop: (() -> Unit)? = null
     /** Every drop callback handed over, in order. */
     val drops = ArrayList<() -> Unit>()
-    val scheduler = ContinueAtReset(store, { time }) { threadId, asFound, dropped ->
+    /** The thread's project was taken out of j3. */
+    var hidden = false
+    val scheduler = ContinueAtReset(store, { time }, hidden = { hidden }) { threadId, asFound, dropped ->
       meanwhile()
       if (busy) return@ContinueAtReset false
       // As the session does it: the thread is looked at once more in the step that starts the turn.
@@ -549,5 +551,19 @@ class ContinueAtResetTest {
     f.store.allowContinue(f.id)
     f.store.setContinueAt(f.id, reset, seenUpdatedAt = seen, unlessWithdrawn = true)
     assertEquals(reset, f.thread().continueAt)
+  }
+
+  @Test
+  fun `issue 10 - a thread of a project taken out of j3 does not go on by itself, and keeps its wish until it is back`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.hidden = true
+    f.time = reset + 5
+    f.scheduler.tick()
+    assertEquals(emptyList<String>(), f.sent)
+    assertEquals(reset, f.thread().continueAt)
+    f.hidden = false
+    f.scheduler.tick()
+    assertEquals(listOf(f.id), f.sent)
   }
 }

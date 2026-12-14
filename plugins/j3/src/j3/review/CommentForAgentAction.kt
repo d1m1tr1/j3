@@ -26,7 +26,7 @@ internal class CommentForAgentAction : AnAction(), DumbAware {
     val project = e.project
     val visible = project != null && J3Workspace.isWorkspace(project) && e.getData(CommonDataKeys.EDITOR) != null
     e.presentation.isVisible = visible
-    e.presentation.isEnabled = visible && ThreadSessions.getInstance().store.list().isNotEmpty()
+    e.presentation.isEnabled = visible && j3.projects.shownThreads(ThreadSessions.getInstance().store.list()).isNotEmpty()
   }
 
   override fun actionPerformed(e: AnActionEvent) {
@@ -44,7 +44,7 @@ internal class CommentForAgentAction : AnAction(), DumbAware {
     val threadId = threadForComment(
       taggedThreadId = document.getUserData(J3_DIFF_THREAD),
       filePath = filePath ?: taggedPath,
-      threads = sessions.store.list(),
+      threads = j3.projects.shownThreads(sessions.store.list()),
       selectedThreadId = project.service<ThreadPanelController>().selectedThreadId(),
     )
     val thread = threadId?.let { sessions.store.get(it) }

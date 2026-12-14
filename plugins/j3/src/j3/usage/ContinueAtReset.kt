@@ -91,13 +91,15 @@ fun continueStep(thread: J3Thread, now: Long): ContinueStep {
 class ContinueAtReset(
   private val store: ThreadStore,
   private val now: () -> Long = { System.currentTimeMillis() / 1000 },
+  /** Whether the thread's project was taken out of j3 (issue #10): such a thread does not go on by itself; its wish is kept. */
+  private val hidden: (J3Thread) -> Boolean = { false },
   private val send: (threadId: String, asFound: (J3Thread) -> Boolean, dropped: () -> Unit) -> Boolean,
 ) {
   @Synchronized
   fun tick() {
     val time = now()
     for (thread in store.list()) {
-      if (thread.continueAt == null) continue
+      if (thread.continueAt == null || hidden(thread)) continue
       // The wish is taken off the thread before anything is sent, in one step with deciding: sent at most once,
       // whatever happens to the sending.
       // Between that step and the start of the turn the user can still act. The thread is looked at once more in the

@@ -193,7 +193,7 @@ internal class PullsChoiceAction(private val mine: () -> Boolean, private val pi
 private fun branchThreads(folder: String?): Map<String, String> {
   if (folder == null) return emptyMap()
   val place = folder.trimEnd('/')
-  return j3.sessions.ThreadSessions.getInstance().store.list().filter { it.projectPath.trimEnd('/') == place && it.archivedAt == null }
+  return j3.projects.shownThreads(j3.sessions.ThreadSessions.getInstance().store.list()).filter { it.projectPath.trimEnd('/') == place && it.archivedAt == null }
     .mapNotNull { thread -> thread.branch?.let { it to thread.id } }.toMap()
 }
 

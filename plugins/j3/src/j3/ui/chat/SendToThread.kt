@@ -155,7 +155,7 @@ internal class SendFrom(
 ) {
   constructor(model: ChatViewModel) : this(model.threadId, model = model)
 
-  fun targets(): List<j3.sessions.SendTarget> = model?.sendTargets() ?: store.get(threadId)?.let { j3.sessions.sendTargets(store.list(), it) }.orEmpty()
+  fun targets(): List<j3.sessions.SendTarget> = model?.sendTargets() ?: store.get(threadId)?.let { j3.sessions.sendTargets(j3.projects.shownThreads(store.list()), it) }.orEmpty()
   fun project(): String? = if (model != null) model.projectOfThread() else store.get(threadId)?.projectPath?.takeIf { !j3.threads.Scratch.isScratch(it) }
   fun projectName(): String? = project()?.trimEnd('/')?.substringAfterLast('/')
   fun sendTo(target: String, text: String, itemKey: String?, ask: Boolean): Boolean =

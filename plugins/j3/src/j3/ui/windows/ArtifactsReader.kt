@@ -46,7 +46,7 @@ internal class ArtifactsReader(
   /** As [rows], with the line of each thread whose page links were more than the window takes: its id and `and 250 more links in «…»`. */
   fun read(place: ArtifactPlace, goOn: () -> Boolean = { true }): ArtifactsRead? {
     val asked = hosts()
-    val threads = threadsOf(place, store.list().filter { !deleting(it.id) }, { it.id }, { it.projectPath }).take(ARTIFACT_THREADS_MAX)
+    val threads = threadsOf(place, j3.projects.shownThreads(store.list()).filter { !deleting(it.id) }, { it.id }, { it.projectPath }).take(ARTIFACT_THREADS_MAX)
     val now = clock()
     kept.keys.retainAll(threads.mapTo(HashSet()) { it.id })
     val facts = ArrayList<ArtifactFacts>(threads.size)

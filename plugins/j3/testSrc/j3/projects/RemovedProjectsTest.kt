@@ -110,4 +110,28 @@ class RemovedProjectsTest {
     assertEquals(before, Files.readString(home.resolve("removed-projects.json")))
     assertEquals(listOf("/w/shop"), removed.list())
   }
+
+  private fun thread(id: String, project: String) = j3.threads.J3Thread(id, id, project, "replay", null, sessionId = null, createdAt = 0, updatedAt = 0)
+
+  @Test
+  fun `issue 10 Task 4 - the visible threads leave out a removed folder only`() {
+    val threads = listOf(thread("a", "/w/shop"), thread("b", "/w/shop-2"), thread("c", "/w/shop/"), thread("d", "/h/.j3/scratch/one"))
+    assertEquals(listOf("b", "d"), visibleThreads(threads, setOf("/w/shop")).map { it.id })
+    assertEquals(threads, visibleThreads(threads, emptySet()))
+  }
+
+  @Test
+  fun `issue 10 Task 4 - a link to a hidden thread says where it went`() {
+    assertEquals("This thread belongs to shop, which is not in j3 now.", hiddenLinkWords("shop"))
+    assertEquals("This thread belongs to sh op, which is not in j3 now.", hiddenLinkWords("sh\nop"))
+  }
+
+  @Test
+  fun `issue 10 Task 4 - a folder made a project again leaves the list of removed ones, in the same step`() = withTempHome {
+    RemovedProjects().add("/w/shop")
+    assertTrue(makeProject("/w/shop/"))
+    assertEquals(emptyList<String>(), RemovedProjects().list())
+    assertEquals(listOf("/w/shop"), J3Projects().list())
+    assertFalse(makeProject("/w/shop"))
+  }
 }

@@ -206,4 +206,17 @@ class MessageIndexTest {
     few.put("C", "C", listOf(user("t1-u", "needle")), updatedAt = 20)
     assertEquals(listOf("C", "A"), few.search("needle").map { it.threadId })
   }
+
+  @Test
+  fun `issue 10 - the search of messages gives no hit of a thread of a removed project`() {
+    val index = MessageIndex()
+    index.put("shop", "In shop", listOf(user("s-u", "fix the price feed")))
+    index.put("web", "In web", listOf(user("w-u", "fix the price feed too")))
+    val threads = listOf(
+      j3.threads.J3Thread("shop", "In shop", "/w/shop", "replay", null, sessionId = null, createdAt = 0, updatedAt = 0),
+      j3.threads.J3Thread("web", "In web", "/w/web", "replay", null, sessionId = null, createdAt = 0, updatedAt = 0),
+    )
+    val only = j3.projects.visibleThreads(threads, setOf("/w/shop")).map { it.id }.toSet()
+    assertEquals(listOf("web"), index.searchThreads("price feed", 10, only).map { it.threadId })
+  }
 }

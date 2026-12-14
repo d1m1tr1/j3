@@ -99,7 +99,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The popup of the run widget, read off the UI thread and handed to [then] on it. */
   fun runRows(then: (List<j3.ui.RunRow>) -> Unit) {
     scope.launch(Dispatchers.IO) {
-      val rows = j3.ui.runMenu(sessions.store.list().filter { !sessions.isDeleting(it.id) })
+      val rows = j3.ui.runMenu(j3.projects.shownThreads(sessions.store.list()).filter { !sessions.isDeleting(it.id) })
       withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { then(rows) }
     }
   }

@@ -37,10 +37,17 @@ class WorkspacesService {
    */
   val removed: StateFlow<Set<String>> = _removed
 
+  @Volatile
+  private var removedRead = false
+
+  /** [removed], read now when it never was: not on the UI thread then. */
+  fun removedFolders(): Set<String> = if (removedRead) _removed.value else { reload(); _removed.value }
+
   /** Reads the store and the list of removed folders again. Off the UI thread. */
   @Synchronized
   fun reload(): List<Workspace> {
     _removed.value = j3.projects.RemovedProjects().list().toSet()
+    removedRead = true
     return store.list().also { _all.value = it }
   }
 

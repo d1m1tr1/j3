@@ -93,3 +93,25 @@ private fun folderOf(path: String): String = samePlace(runCatching { Path.of(pat
 /** The threads of [threads] that the user and the agents may see: none of a folder of [removed]. */
 fun visibleThreads(threads: List<j3.threads.J3Thread>, removed: Set<String>): List<j3.threads.J3Thread> =
   if (removed.isEmpty()) threads else threads.filterNot { hiddenByRemoval(it.projectPath, removed) }
+
+/** The bar's words for a link to a thread of the removed folder named [folderName] (issue #10, frame 5). */
+fun hiddenLinkWords(folderName: String): String = "This thread belongs to ${j3.git.lineOf(folderName, 80)}, which is not in j3 now."
+
+/**
+ * Makes [folder] a project of j3: out of the list of removed folders, then into `projects.json`, in one step under
+ * their lock. True when it was new to `projects.json`. Every way a folder becomes a project goes through here. Off
+ * the UI thread; throws [java.io.IOException] when a file cannot be written.
+ */
+fun makeProject(folder: String): Boolean = synchronized(J3Projects.LOCK) {
+  RemovedProjects().drop(folder)
+  J3Projects().add(folder)
+}
+
+/**
+ * [threads] less those of a removed folder, as the app read the list last ([j3.workspaces.WorkspacesService.removed]).
+ * Reads no file: for the UI thread too. With no app (a test) nothing is left out.
+ */
+fun shownThreads(threads: List<j3.threads.J3Thread>): List<j3.threads.J3Thread> {
+  if (com.intellij.openapi.application.ApplicationManager.getApplication() == null) return threads
+  return visibleThreads(threads, j3.workspaces.WorkspacesService.getInstance().removed.value)
+}

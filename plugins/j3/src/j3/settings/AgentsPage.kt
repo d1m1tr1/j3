@@ -675,7 +675,7 @@ internal class J3AgentsConfigurable(
       val readTalk: suspend () -> Unit = {
         talkRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val levels = j3.talk.TalkStore()
-          talkProjects(j3.sessions.ThreadSessions.getInstance().store.list()).map { TalkRow(it, j3.talk.projectName(it), levels.level(it)) }
+          talkProjects(j3.projects.shownThreads(j3.sessions.ThreadSessions.getInstance().store.list())).map { TalkRow(it, j3.talk.projectName(it), levels.level(it)) }
         }
       }
       androidx.compose.runtime.LaunchedEffect(Unit) { readTalk() }

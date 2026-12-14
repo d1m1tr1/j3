@@ -909,7 +909,7 @@ class ChatViewModel(
   fun removeQuote(id: String) = quotes.remove(threadId, id)
 
   /** Whom a piece of this thread can be sent to ([j3.sessions.sendTargets]). Reads what is kept in memory. */
-  fun sendTargets(): List<j3.sessions.SendTarget> = store.get(threadId)?.let { j3.sessions.sendTargets(store.list(), it) }.orEmpty()
+  fun sendTargets(): List<j3.sessions.SendTarget> = store.get(threadId)?.let { j3.sessions.sendTargets(j3.projects.shownThreads(store.list()), it) }.orEmpty()
 
   /**
    * `Send to thread…` and `Ask another thread…`: puts [text], a piece of this thread that stands at the item
@@ -1563,7 +1563,9 @@ class ChatViewModel(
     else {
       val folder = J3Projects.normalise(path)
       if (folder == J3Projects.normalise(thread.projectPath) || !Files.isDirectory(Path.of(folder)) || Scratch.isScratch(folder)) return@changeRow null
-      J3Projects().add(folder)
+      j3.projects.makeProject(folder)
+      // A folder taken out of j3 before is back, with its threads: the windows read the list again.
+      com.intellij.openapi.application.ApplicationManager.getApplication()?.let { runCatching { j3.workspaces.WorkspacesService.getInstance().reload() } }
       folder
     }
     RowChange(

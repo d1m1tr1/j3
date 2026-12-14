@@ -159,4 +159,35 @@ class TalkServiceTest {
     assertTrue(delivered.isEmpty())
     assertEquals("gone", (store.transcript(a.id).last { it.key == card.key } as TranscriptItem.TalkAsk).state)
   }
+
+  @Test
+  fun `issue 10 - a thread of a removed project is in no list of the tool, cannot be read or sent to, and is refused as a project turned off`() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val removed = AtomicReference(emptySet<String>())
+    val delivered = CopyOnWriteArrayList<String>()
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, _, text, _ -> delivered += "$to:$text"; false },
+                           levels = { Level.ALLOWED }, removed = { removed.get() })
+    try {
+      val shopThread = store.create("/w/shop", "replay", null, "In shop")
+      val other = talk.facts(store.create("/w/shop-2", "replay", null, "Elsewhere").id)!!
+      removed.set(setOf("/w/shop"))
+      assertEquals(listOf("Elsewhere"), talk.all().map { it.title })
+      // Its own agent: refused with the words of a project turned off, and given no tools.
+      val self = talk.facts(shopThread.id)!!
+      assertEquals(REFUSED_OFF, talk.refusal(self))
+      assertEquals(null, talk.toolsFor(shopThread))
+      assertEquals(null, talk.refusal(other))
+      // Named from a list given before the removal: no read, no message.
+      assertEquals(GONE_FROM_J3, talk.read(self, 5))
+      assertEquals(GONE_FROM_J3, talk.send(other, self, "hello"))
+      assertTrue(delivered.isEmpty())
+      // Added again: as before.
+      removed.set(emptySet())
+      assertEquals(2, talk.all().size)
+      assertEquals(null, talk.refusal(self))
+    }
+    finally {
+      talk.close()
+    }
+  }
 }

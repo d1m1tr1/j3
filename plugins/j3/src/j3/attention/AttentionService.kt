@@ -153,7 +153,8 @@ internal class AttentionService(private val scope: CoroutineScope) {
 
   private suspend fun look() {
     val store = sessions.store
-    val threads = store.list()
+    // A thread of a project taken out of j3 is no reason to look: not in the badge, not told.
+    val threads = j3.projects.visibleThreads(store.list(), j3.workspaces.WorkspacesService.getInstance().removedFolders())
     val visible = visible()
     val now = System.currentTimeMillis()
     val events = tracker.changed(threads, { openAsks(store.transcript(it.id)) }, now)
@@ -186,7 +187,7 @@ internal class AttentionService(private val scope: CoroutineScope) {
   private fun shows(project: Project, threadProject: String?, workspaces: List<j3.workspaces.Workspace>): Boolean {
     val id = j3.workspace.J3Workspace.workspaceIdOf(project) ?: return false
     val workspace = workspaces.firstOrNull { it.id == id } ?: return false
-    return j3.workspaces.shownIn(threadProject, workspace, workspaces)
+    return j3.workspaces.shownIn(threadProject, workspace, workspaces, j3.workspaces.WorkspacesService.getInstance().removed.value)
   }
 
   /** The project of the thread [threadId] as the workspaces see it: null for a thread with no project. Off the UI thread. */

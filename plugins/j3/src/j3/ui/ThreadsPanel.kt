@@ -76,6 +76,8 @@ class ThreadsPanelActions(
   val settle: (threadId: String, settled: Boolean) -> Unit = { _, _ -> },
   val delete: (threadId: String) -> Unit = {},
   val undoSettle: (threadId: String) -> Unit = {},
+  /** The word at the end of a bar that is not the Undo of a settling: Add Project, the Undo of a removal (issue #10). */
+  val barAct: (BarAct) -> Unit = {},
   val menu: (threadId: String) -> Unit = {},
   /** The list says which threads it shows, in its order, each time that changes. */
   val shown: (threadIds: List<String>) -> Unit = {},
@@ -228,7 +230,9 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         Box(Modifier.weight(1f)) {
           org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(bar.full) }) { Text(bar.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        if (bar.canUndo) Text("Undo", color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.undoSettle(bar.threadId) })
+        val act = bar.act
+        if (act != null) Text(act.words, color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.barAct(act) })
+        else if (bar.canUndo) Text("Undo", color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.undoSettle(bar.threadId) })
       }
     }
   }

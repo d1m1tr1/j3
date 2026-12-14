@@ -510,7 +510,8 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Makes [folder] a project of j3 and of this window's workspace. Off the UI thread. True when it was new to j3. */
   private fun addToWorkspace(folder: String): Boolean {
-    val new = J3Projects().add(folder)
+    // A folder taken out of j3 before leaves the list of removed ones first: its threads are back (issue #10).
+    val new = j3.projects.makeProject(folder)
     workspaces.addProject(workspaceId, J3Projects.normalise(folder))
     return new
   }
@@ -1003,6 +1004,7 @@ internal class ThreadsController(private val project: Project, private val scope
     delete = ::delete,
     menu = ::showRowMenu,
     undoSettle = { id -> settle(id, false) },
+    barAct = ::barAct,
     // The list opens on what the link counted: the project picked in the switcher, or every project.
     openArchived = { showArchived(projectFilter.value == null) },
     archivedScope = { all -> showArchived(all) },
@@ -1195,12 +1197,33 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun open(threadId: String) {
     val thread = sessions.store.get(threadId) ?: return
     if (sessions.isDeleting(threadId)) return
+    // A thread of a project taken out of j3 has no tab: the bar says where it went, and offers to bring it back.
+    if (j3.projects.hiddenByRemoval(thread.projectPath, workspaces.removed.value)) {
+      bars.say(hiddenLinkBar(threadId, thread.projectPath))
+      return
+    }
     // An archived thread has no tab: it is restored from the archived list first. A link may name one.
     if (thread.archivedAt != null) {
       bars.say(SettleBar(threadId, j3.threads.archivedOpenNotice(thread.title), canUndo = false))
       return
     }
     FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(threadId), true)
+  }
+
+  /** The word at the end of a bar: Add Project of a link to a hidden thread, the Undo of a removal. */
+  private fun barAct(act: BarAct) {
+    when (act) {
+      is BarAct.AddProject -> {
+        bars.takeAway(act.threadId)
+        scope.launch(Dispatchers.IO) {
+          addToWorkspace(act.folder)
+          project.service<RootAttacher>().sync()
+          choicesChanged()
+          withContext(Dispatchers.EDT) { if (!project.isDisposed) open(act.threadId) }
+        }
+      }
+      is BarAct.UndoRemoval -> {}
+    }
   }
 
   private fun delete(threadId: String) {

@@ -148,7 +148,8 @@ private fun EmptyArea(project: Project) {
   val revision by sessions.store.revision.collectAsState()
   val agentsRevision by AgentDefinitions.revision.collectAsState()
   val checks by states.checks.collectAsState()
-  val threads = remember(revision) { sessions.store.list().size }
+  val removedFolders by j3.workspaces.WorkspacesService.getInstance().removed.collectAsState()
+  val threads = remember(revision, removedFolders) { j3.projects.visibleThreads(sessions.store.list(), removedFolders).size }
   var signInNote by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(Unit) {
     settings.loadedValues()

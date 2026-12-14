@@ -60,6 +60,9 @@ fun goneNotice(title: String): String = "Not delivered: the message was dropped 
 
 const val REFUSED_SENDER_SETTLED: String = "Refused: this thread is settled."
 const val NOT_ANSWERED: String = "Not sent: nobody answered."
+
+/** The reply for a thread whose project the user took out of j3 after the list was given. */
+const val GONE_FROM_J3: String = "That thread is no longer open in j3."
 const val DENIED: String = "Not sent: the user said no."
 
 /** The reply to a call that came over a socket of the thread's that was opened anew since. */
@@ -94,6 +97,8 @@ class TalkService(
   /** How long the sender's card waits for the user under `Ask each time`. */
   private val askLimitMs: Long = 10 * 60_000L,
   private val clock: () -> Long = System::currentTimeMillis,
+  /** The folders taken out of j3 ([j3.projects.RemovedProjects]): their threads are as threads of a project turned off. */
+  private val removed: () -> Set<String> = { emptySet() },
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -155,13 +160,17 @@ class TalkService(
 
   override fun facts(id: String): ThreadFacts? = store.get(id)?.let(::factsOf)
 
-  override fun all(): List<ThreadFacts> = store.list().map(::factsOf)
+  override fun all(): List<ThreadFacts> = j3.projects.visibleThreads(store.list(), removed()).map(::factsOf)
 
-  override fun read(of: ThreadFacts, last: Int): String = readThread(store.transcript(of.id), last)
+  /** The rules of [project] now: a folder taken out of j3 is as a project turned off. */
+  private fun levelOf(project: String): Level = if (j3.projects.hiddenByRemoval(project, removed())) Level.OFF else levels(project)
+
+  override fun read(of: ThreadFacts, last: Int): String =
+    if (j3.projects.hiddenByRemoval(of.project, removed())) GONE_FROM_J3 else readThread(store.transcript(of.id), last)
 
   // A project turned off after its sessions got their tools: no list, no read, no message from then on.
   override fun refusal(self: ThreadFacts): String? {
-    if (levels(self.project) != Level.OFF) {
+    if (levelOf(self.project) != Level.OFF) {
       toldOff -= self.id
       return null
     }
@@ -170,7 +179,7 @@ class TalkService(
   }
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
-    if (levels(thread.projectPath) == Level.OFF) return null
+    if (levelOf(thread.projectPath) == Level.OFF) return null
     return Lease(thread.id).open()
   }
 
@@ -258,7 +267,7 @@ class TalkService(
     val ownTurn = turnCounts[from.id]?.takeIf { it.first == start }?.second ?: 0
     val byHops = countsOf(hops, from.id, to.id, start, now)
     val counts = byHops.copy(thisTurn = maxOf(byHops.thisTurn, ownTurn), chain = if (pair in paused) CHAIN_LIMIT else chains[pair] ?: 0)
-    val decision = mayDeliver(levels(from.project), from, to, counts)
+    val decision = mayDeliver(levelOf(from.project), from, to, counts)
     // A message the user let go with `Send once` is not asked about a second time.
     val goes = decision == Delivery.Deliver || (asked && decision == Delivery.Ask)
     val hop = if (goes) Hop(from.id, to.id, now, byUser = false).also(::record) else null
@@ -268,6 +277,8 @@ class TalkService(
 
   override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED.also { notice(from.id, it) }
+    // Its project was taken out of j3 after the list was given.
+    if (j3.projects.hiddenByRemoval(to.project, removed())) return GONE_FROM_J3
     val (decision, hop) = decide(from, to, asked = false, generation = generation)
     return when (decision) {
       Delivery.Deliver -> handOver(from, to, text, hop!!, generation)

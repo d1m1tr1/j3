@@ -1491,4 +1491,13 @@ class ThreadsPanelStateTest {
     assertEquals(false, opensRowMenu(secondary = false, primary = true, control = true, mac = false))
     assertEquals(true, opensRowMenu(secondary = false, primary = true, control = true, mac = true))
   }
+
+  @Test
+  fun `issue 10 - a link to a thread of a removed project gives a bar with Add Project for its folder`() {
+    val bar = hiddenLinkBar("t1", "/w/shop/")
+    assertEquals("This thread belongs to shop, which is not in j3 now.", bar.text)
+    assertEquals(false, bar.canUndo)
+    assertEquals(BarAct.AddProject("/w/shop/", "t1"), bar.act)
+    assertEquals("Add Project", bar.act!!.words)
+  }
 }

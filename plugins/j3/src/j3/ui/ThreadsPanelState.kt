@@ -509,7 +509,32 @@ fun toolbarTitle(thread: J3Thread?): ToolbarTitle {
 }
 
 /** The bar shown for a few seconds after a thread is settled. [text] is one line; [full] is the same with nothing cut short, for a tooltip. */
-data class SettleBar(val threadId: String, val text: String, val canUndo: Boolean, val full: String = text)
+data class SettleBar(val threadId: String, val text: String, val canUndo: Boolean, val full: String = text, val act: BarAct? = null)
+
+/** What the word at the end of a bar does when it is not the Undo of a settling (issue #10). */
+sealed interface BarAct {
+  val words: String
+
+  /** A link named a thread of the removed [folder]: the folder is made a project again, then [threadId] opens. */
+  data class AddProject(val folder: String, val threadId: String) : BarAct {
+    override val words: String get() = "Add Project"
+  }
+
+  /** The project [name] was taken out of j3 from [places]: Undo puts it back there. */
+  data class UndoRemoval(val places: j3.projects.RemovedPlaces, val name: String) : BarAct {
+    override val words: String get() = "Undo"
+  }
+}
+
+/** The bar of a link to the thread [threadId] of the removed folder [folder] (issue #10, frame 5). */
+fun hiddenLinkBar(threadId: String, folder: String): SettleBar {
+  val name = samePlaceName(folder)
+  val words = j3.projects.hiddenLinkWords(name)
+  return SettleBar(threadId, words, canUndo = false, act = BarAct.AddProject(folder, threadId))
+}
+
+/** The last name of [folder], as the project is called in a line. */
+internal fun samePlaceName(folder: String): String = folder.trimEnd('/').substringAfterLast('/').ifEmpty { folder }
 
 /** Why a settled thread still has its worktree, as the settle bar and the tooltip of its row say it. [reason] is the reason of the clean-up. */
 fun worktreeKept(reason: String): String = "worktree kept: ${reason.trimEnd('.')}"
