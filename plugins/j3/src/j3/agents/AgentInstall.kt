@@ -46,7 +46,8 @@ fun installOf(agentId: String, realPath: String, home: String, brewPrefix: Strin
     }
   }
   val pkg = PACKAGES[agentId] ?: return null
-  if (parts.any { it.lowercase() in OTHER_MANAGERS }) return null
+  // A Homebrew formula keeps an npm package under Cellar: its version comes from the formula, not from npm.
+  if (parts.any { it.lowercase() in OTHER_MANAGERS || it == "Cellar" }) return null
   val inside = if (windows) "/npm/node_modules/$pkg/" else "/lib/node_modules/$pkg/"
   val at = path.indexOf(if (windows) inside.lowercase() else inside)
   if (at >= 0 && path.length > at + inside.length) return Install(InstallWay.NPM, pkg)

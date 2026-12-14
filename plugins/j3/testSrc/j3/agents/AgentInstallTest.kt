@@ -45,6 +45,8 @@ class AgentInstallTest {
   fun `a near miss of a cask is not known`() {
     assertNull(mac("claude", "/opt/homebrew/Caskroom/claude-code-old/2.1.332/claude"))
     assertNull(mac("codex", "/opt/homebrew/Cellar/codex/0.177.1/bin/codex"))
+    assertNull(mac("codex", "/opt/homebrew/Cellar/codex/0.177.1/lib/node_modules/@openai/codex/bin/codex.js"))
+    assertNull(mac("claude", "/usr/local/Cellar/claude-code/2.1.3/libexec/lib/node_modules/@anthropic-ai/claude-code/cli.js"))
     assertNull(mac("codex", "/opt/homebrew/Caskroom/claude-code/2.1.332/claude"))
     assertNull(mac("claude", "/opt/homebrew/Caskroom/codex/0.1/codex"))
     assertNull(mac("claude", "/elsewhere/Caskroom/claude-code/2.1.332/claude"))
