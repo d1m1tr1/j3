@@ -199,12 +199,18 @@ private suspend fun projectMenuOn(project: Project, row: String, name: String): 
   val at = texts.indexOfFirst { it == row }
   if (at >= 0) popup.list.selectedIndex = at
   // The submenu as a press of the row makes it: j3's popup with j3's rows, not the platform's plain list.
-  val sub = if (at >= 0 && step.hasSubstep(step.values[at])) step.onChosen(step.values[at], false) else null
-  val child = sub?.let { j3.ui.submenuForDev(popup, it, step.values[at]) }
-  val subRows = child?.let { drawnRows(it.list) }
-  val said = paintPopup(popup, child?.let { it to at }, name)
-  child?.let { com.intellij.openapi.util.Disposer.dispose(it) }
-  return "rows=$texts sub=$subRows $said"
+  var child: com.intellij.ui.popup.list.ListPopupImpl? = null
+  try {
+    val sub = if (at >= 0 && step.hasSubstep(step.values[at])) step.onChosen(step.values[at], false) else null
+    child = sub?.let { j3.ui.submenuForDev(popup, it, step.values[at]) }
+    val subRows = child?.let { drawnRows(it.list) }
+    val said = paintPopup(popup, child?.let { it to at }, name)
+    return "rows=$texts sub=$subRows $said"
+  }
+  finally {
+    child?.let { com.intellij.openapi.util.Disposer.dispose(it) }
+    popup.cancel()
+  }
 }
 
 /**
@@ -224,26 +230,30 @@ private fun paintPopup(popup: com.intellij.openapi.ui.popup.JBPopup, beside: Pai
   // list is laid out when it is drawn: a content that is in no window gets one, packed and never shown, else each row
   // draws its ground and none of its words.
   val offscreen = beside?.first?.content?.takeIf { !it.isDisplayable }?.let { content -> javax.swing.JWindow().apply { contentPane.add(content); pack() } }
-  val subContent = beside?.first?.content?.let { laid(it) }
-  val rowY = if (beside != null && list != null) (list.getCellBounds(beside.second, beside.second)?.y ?: 0) + javax.swing.SwingUtilities.convertPoint(list, 0, 0, main).y else 0
-  val gap = 24
-  val width = main.width + (subContent?.let { gap + it.width } ?: 0) + 2 * gap
-  val height = maxOf(main.height, subContent?.let { rowY + it.height } ?: 0) + 2 * gap
-  val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
-  val g = image.createGraphics()
-  g.color = com.intellij.util.ui.UIUtil.getPanelBackground()
-  g.fillRect(0, 0, width, height)
-  g.translate(gap, gap)
-  main.paint(g)
-  if (subContent != null) {
-    val at = g.create(main.width + gap, rowY, subContent.width, subContent.height)
-    subContent.paint(at)
-    at.dispose()
+  try {
+    val subContent = beside?.first?.content?.let { laid(it) }
+    val rowY = if (beside != null && list != null) (list.getCellBounds(beside.second, beside.second)?.y ?: 0) + javax.swing.SwingUtilities.convertPoint(list, 0, 0, main).y else 0
+    val gap = 24
+    val width = main.width + (subContent?.let { gap + it.width } ?: 0) + 2 * gap
+    val height = maxOf(main.height, subContent?.let { rowY + it.height } ?: 0) + 2 * gap
+    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    val g = image.createGraphics()
+    g.color = com.intellij.util.ui.UIUtil.getPanelBackground()
+    g.fillRect(0, 0, width, height)
+    g.translate(gap, gap)
+    main.paint(g)
+    if (subContent != null) {
+      val at = g.create(main.width + gap, rowY, subContent.width, subContent.height)
+      subContent.paint(at)
+      at.dispose()
+    }
+    g.dispose()
+    ImageIO.write(image, "png", J3Paths.home().resolve("$name.png").toFile())
+    return "$name=${width}x$height"
   }
-  g.dispose()
-  offscreen?.dispose()
-  ImageIO.write(image, "png", J3Paths.home().resolve("$name.png").toFile())
-  return "$name=${width}x$height"
+  finally {
+    offscreen?.dispose()
+  }
 }
 
 /** The words that each row of [list] draws, as its renderer makes them: an empty row says `''`. */
