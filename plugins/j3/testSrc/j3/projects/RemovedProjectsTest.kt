@@ -134,4 +134,18 @@ class RemovedProjectsTest {
     assertEquals(listOf("/w/shop"), J3Projects().list())
     assertFalse(makeProject("/w/shop"))
   }
+
+  @Test
+  fun `Codex on 1e34a9dc7559 - a folder that cannot be made a project stays taken out`() = withTempHome { home ->
+    RemovedProjects().add("/w/shop")
+    Files.writeString(home.resolve("projects.json"), "[]")
+    Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("r-x------"))
+    try {
+      assertTrue(runCatching { makeProject("/w/shop") }.isFailure)
+    }
+    finally {
+      Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwx------"))
+    }
+    assertEquals(listOf("/w/shop"), RemovedProjects().list())
+  }
 }

@@ -23,7 +23,8 @@ private val LOG = logger<ContinueAtResetService>()
 class ContinueAtResetService(private val scope: CoroutineScope) {
   private val sessions = ThreadSessions.getInstance()
   private val scheduler = ContinueAtReset(
-    sessions.store, hidden = { j3.projects.hiddenByRemoval(it.projectPath, j3.workspaces.WorkspacesService.getInstance().removedFolders()) },
+    sessions.store, // Read from the file at each look, not as kept: a removal a moment ago counts.
+    hidden = { j3.projects.hiddenByRemoval(it.projectPath, j3.projects.RemovedProjects().list().toSet()) },
   ) { threadId, asFound, dropped ->
     // Only into a thread that is idle at this very moment: a message of the user's own goes first, and alone.
     // A thread that is being deleted gets nothing.

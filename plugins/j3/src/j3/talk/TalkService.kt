@@ -99,6 +99,8 @@ class TalkService(
   private val clock: () -> Long = System::currentTimeMillis,
   /** The folders taken out of j3 ([j3.projects.RemovedProjects]): their threads are as threads of a project turned off. */
   private val removed: () -> Set<String> = { emptySet() },
+  /** The same, read from the file now: for a read and a message, so that a removal of a moment ago counts. */
+  private val removedNow: () -> Set<String> = removed,
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -166,7 +168,7 @@ class TalkService(
   private fun levelOf(project: String): Level = if (j3.projects.hiddenByRemoval(project, removed())) Level.OFF else levels(project)
 
   override fun read(of: ThreadFacts, last: Int): String =
-    if (j3.projects.hiddenByRemoval(of.project, removed())) GONE_FROM_J3 else readThread(store.transcript(of.id), last)
+    if (j3.projects.hiddenByRemoval(of.project, removedNow())) GONE_FROM_J3 else readThread(store.transcript(of.id), last)
 
   // A project turned off after its sessions got their tools: no list, no read, no message from then on.
   override fun refusal(self: ThreadFacts): String? {
@@ -278,7 +280,7 @@ class TalkService(
   override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED.also { notice(from.id, it) }
     // Its project was taken out of j3 after the list was given.
-    if (j3.projects.hiddenByRemoval(to.project, removed())) return GONE_FROM_J3
+    if (j3.projects.hiddenByRemoval(to.project, removedNow())) return GONE_FROM_J3
     val (decision, hop) = decide(from, to, asked = false, generation = generation)
     return when (decision) {
       Delivery.Deliver -> handOver(from, to, text, hop!!, generation)

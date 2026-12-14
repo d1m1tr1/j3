@@ -103,8 +103,16 @@ fun hiddenLinkWords(folderName: String): String = "This thread belongs to ${j3.g
  * the UI thread; throws [java.io.IOException] when a file cannot be written.
  */
 fun makeProject(folder: String): Boolean = synchronized(J3Projects.LOCK) {
-  RemovedProjects().drop(folder)
-  J3Projects().add(folder)
+  val removed = RemovedProjects()
+  val dropped = removed.drop(folder)
+  try {
+    J3Projects().add(folder)
+  }
+  catch (e: Exception) {
+    // Not made a project: it stays taken out, as it was.
+    if (dropped) runCatching { removed.add(folder) }
+    throw e
+  }
 }
 
 /**

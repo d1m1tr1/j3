@@ -41,6 +41,7 @@ import j3.ui.chat.newThreadDefaults
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.onStart
@@ -935,6 +936,8 @@ internal class ThreadsController(private val project: Project, private val scope
     followArchived()
     // A workspace changed, in this window or another: the list and the chooser's entries are read again.
     scope.launch(Dispatchers.IO) { workspaces.changes.collect { if (it != null) { refresh(); _choices.value = readChoices() } } }
+    // A project taken out of j3 or brought back, in this window or another: its threads go or come back (issue #10).
+    scope.launch(Dispatchers.IO) { workspaces.removed.drop(1).collect { refresh(); _choices.value = readChoices() } }
     scope.launch {
       sessions.store.revision.threadListLooks { sessions.store.list() }.collect {
         // Before the list is read: a thread that began to wait is shown with what it waits for.

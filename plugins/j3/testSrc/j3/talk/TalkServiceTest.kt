@@ -164,14 +164,16 @@ class TalkServiceTest {
   fun `issue 10 - a thread of a removed project is in no list of the tool, cannot be read or sent to, and is refused as a project turned off`() = withHome(home.toString()) {
     val store = ThreadStore()
     val removed = AtomicReference(emptySet<String>())
+    val fresh = AtomicReference(emptySet<String>())
     val delivered = CopyOnWriteArrayList<String>()
     val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, _, text, _ -> delivered += "$to:$text"; false },
-                           levels = { Level.ALLOWED }, removed = { removed.get() })
+                           levels = { Level.ALLOWED }, removed = { removed.get() }, removedNow = { removed.get() + fresh.get() })
     try {
       val shopThread = store.create("/w/shop", "replay", null, "In shop")
+      val race = talk.facts(store.create("/w/race", "replay", null, "Race").id)!!
       val other = talk.facts(store.create("/w/shop-2", "replay", null, "Elsewhere").id)!!
       removed.set(setOf("/w/shop"))
-      assertEquals(listOf("Elsewhere"), talk.all().map { it.title })
+      assertEquals(setOf("Elsewhere", "Race"), talk.all().map { it.title }.toSet())
       // Its own agent: refused with the words of a project turned off, and given no tools.
       val self = talk.facts(shopThread.id)!!
       assertEquals(REFUSED_OFF, talk.refusal(self))
@@ -181,9 +183,15 @@ class TalkServiceTest {
       assertEquals(GONE_FROM_J3, talk.read(self, 5))
       assertEquals(GONE_FROM_J3, talk.send(other, self, "hello"))
       assertTrue(delivered.isEmpty())
+      // Codex on 1e34a9dc7559: a removal a moment ago, not yet in the kept list, counts for a read and a message.
+      fresh.set(setOf("/w/race"))
+      assertEquals(GONE_FROM_J3, talk.read(race, 5))
+      assertEquals(GONE_FROM_J3, talk.send(other, race, "hello"))
+      assertTrue(delivered.isEmpty())
+      fresh.set(emptySet())
       // Added again: as before.
       removed.set(emptySet())
-      assertEquals(2, talk.all().size)
+      assertEquals(3, talk.all().size)
       assertEquals(null, talk.refusal(self))
     }
     finally {
