@@ -66,8 +66,6 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
 
   override fun createActions(): Array<Action> = emptyArray()
 
-  override fun createSouthPanel(): JComponent? = null
-
   override fun createCenterPanel(): JComponent {
     val actions = UpdateWindowActions(
       press = { words, state -> press(words, state) },
@@ -89,8 +87,11 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
         value = withContext(Dispatchers.IO) { workingThreads() }
         j3.sessions.ThreadSessions.getInstance().store.changes.collect { value = withContext(Dispatchers.IO) { workingThreads() } }
       }
-      val own = J3UpdateDev.own ?: j3.J3Version.own ?: j3.J3Version.shown
-      j3.ui.chat.ProvideChatMarkdown { UpdateBody(updateView(state, own, working, now), state, actions, measured = ::fit) }
+      // The version file is read once, off the UI thread.
+      val own by produceState(J3UpdateDev.own ?: "") { value = J3UpdateDev.own ?: withContext(Dispatchers.IO) { j3.J3Version.own ?: j3.J3Version.shown } }
+      val view = updateView(state, own, working, now)
+      androidx.compose.runtime.SideEffect { primary = view.primary?.let { it to state } }
+      j3.ui.chat.ProvideChatMarkdown { UpdateBody(view, state, actions, measured = ::fit) }
     }.also {
       it.preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(WIDTH), com.intellij.util.ui.JBUI.scale(180))
       panel = it
@@ -98,6 +99,15 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
   }
 
   private var panel: JComponent? = null
+
+  /** The blue button of what the window shows now, and the state it is for: Enter presses it. On the UI thread. */
+  private var primary: Pair<String, UpdateState>? = null
+
+  override fun createSouthPanel(): JComponent? {
+    rootPane?.registerKeyboardAction({ primary?.let { (words, state) -> press(words, state) } },
+      javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0), JComponent.WHEN_IN_FOCUSED_WINDOW)
+    return null
+  }
 
   /** The window is as high as its body, which changes with each state. [pixels] are of the Compose root. */
   private fun fit(pixels: Int) {
@@ -183,6 +193,13 @@ internal fun UpdateBody(view: UpdateView, state: UpdateState, actions: UpdateWin
         Text(" · $NOTES_CUT", color = dim, fontSize = 12.sp)
       }
     }
+    view.meter?.let { (what, how) ->
+      Row(Modifier.fillMaxWidth()) {
+        Text(what, fontSize = 12.sp)
+        Box(Modifier.weight(1f))
+        Text(how, fontSize = 12.sp)
+      }
+    }
     view.bar?.let { done ->
       Box(Modifier.fillMaxWidth().height(4.dp).background(shadeColor(J3Palette.line), RoundedCornerShape(2.dp))) {
         Box(Modifier.fillMaxWidth(done).height(4.dp).background(shadeColor(J3Palette.accent), RoundedCornerShape(2.dp)))
@@ -217,10 +234,10 @@ private fun UpdateLine(line: Pair<String, Tone>) {
     when (tone) {
       Tone.PASSED -> Text("✓", color = shadeColor(J3Palette.green), fontSize = 12.sp)
       Tone.FAILED -> Text("✕", color = shadeColor(J3Palette.red), fontSize = 12.sp)
+      Tone.AMBER -> Text("⚠", color = shadeColor(J3Palette.amber), fontSize = 12.sp)
       else -> {}
     }
     val color = when (tone) {
-      Tone.AMBER -> shadeColor(J3Palette.amber)
       Tone.DIM -> shadeColor(J3Palette.dim)
       else -> org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.normal
     }

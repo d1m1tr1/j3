@@ -4,7 +4,6 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 
@@ -50,19 +49,22 @@ internal fun showUpdateWindow(project: Project?) {
   project?.let { showProgressWhileDownloading(it) }
 }
 
+private fun running(state: UpdateState) = state is UpdateState.Downloading || state is UpdateState.Proving
+
 /** The projects whose status bar shows the download now: one line each, whatever the presses. */
 private val progressShown = java.util.Collections.synchronizedSet(HashSet<Project>())
 
 /**
  * The line at the bottom of [project]'s window while a download or its proofs run (Calls made 10, the plan's "line at
- * the bottom"). Its stop is the window's Cancel. It waits for a download to start, and ends with it.
+ * the bottom"). Its stop is the window's Cancel. Only for a download that runs now: nothing waits for one to come, and
+ * a project that closes ends its line.
  */
 internal fun showProgressWhileDownloading(project: Project) {
-  if (!progressShown.add(project)) return
   val service = J3UpdatesService.getInstance()
-  service.scope.launch {
+  if (project.isDisposed || !running(service.updates.state.value) || !progressShown.add(project)) return
+  val job = service.scope.launch {
     try {
-      val running = service.updates.state.first { it is UpdateState.Downloading || it is UpdateState.Proving }
+      val running = service.updates.state.value.takeIf(::running) ?: return@launch
       val version = (running as? UpdateState.Downloading)?.release?.version ?: (running as UpdateState.Proving).release.version
       try {
         com.intellij.platform.ide.progress.withBackgroundProgress(project, "Downloading j3 $version", cancellable = true) {
@@ -80,8 +82,8 @@ internal fun showProgressWhileDownloading(project: Project) {
         }
       }
       catch (e: kotlinx.coroutines.CancellationException) {
-        // The stop of the line at the bottom: as the window's Cancel. The end of the app cancels it too, and so does the service.
-        service.updates.cancel()
+        // The stop of the line at the bottom: as the window's Cancel. Not when the project closed: the download goes on.
+        if (!project.isDisposed && e.message != "the project closed") service.updates.cancel()
         throw e
       }
     }
@@ -89,4 +91,8 @@ internal fun showProgressWhileDownloading(project: Project) {
       progressShown.remove(project)
     }
   }
+  // The project's line ends with the project; the download goes on.
+  val end = com.intellij.openapi.Disposable { job.cancel(kotlinx.coroutines.CancellationException("the project closed")) }
+  if (!com.intellij.openapi.util.Disposer.tryRegister(project, end)) job.cancel()
+  job.invokeOnCompletion { com.intellij.openapi.util.Disposer.dispose(end) }
 }

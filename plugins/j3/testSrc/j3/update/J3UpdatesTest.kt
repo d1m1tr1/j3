@@ -57,7 +57,8 @@ class J3UpdatesTest {
         Downloaded.Done(part, HEX)
       },
       proofs = { _, _, _ ->
-        proofGate?.await()
+        // As the programs do: they do not end at a Cancel.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { proofGate?.await() }
         results
       },
       place = { _, _, from -> if (placeable) placeFile(from, asset.first, "0.1.4") else null },
@@ -222,5 +223,44 @@ class J3UpdatesTest {
     assertEquals("the user's", Files.readString(folder.resolve("j3-0.1.4-aarch64.dmg")))
     assertEquals("new", Files.readString(folder.resolve("j3-0.1.4-aarch64 (2).dmg")))
     assertFalse(Files.exists(part))
+  }
+
+  @Test
+  fun `Codex on 3ba1338095d7 - a Cancel as the proofs end gives no file a name, and a part of another is not deleted`() {
+    val gate = CompletableDeferred<Unit>()
+    val f = Fixture(proofGate = gate)
+    f.updates.check()
+    f.run()
+    f.updates.download()
+    f.run()
+    // The part is replaced by another file while the proofs run: it is not j3's to delete.
+    Files.delete(f.part)
+    Files.writeString(f.part, "another's")
+    f.updates.cancel()
+    gate.complete(Unit)
+    f.run()
+    assertEquals(UpdateState.Idle, f.updates.state.value)
+    assertEquals("another's", Files.readString(f.part))
+    assertFalse(Files.exists(folder.resolve("j3-0.1.4-aarch64.dmg")))
+  }
+
+  @Test
+  fun `Codex on 3ba1338095d7 - a new download waits until the stopped one has ended`() {
+    val gate = CompletableDeferred<Unit>()
+    val f = Fixture(proofGate = gate)
+    f.updates.check()
+    f.run()
+    f.updates.download()
+    f.run()
+    f.updates.cancel()
+    // The stopped one is still in its proofs: a press of Check for Updates starts nothing yet.
+    f.updates.check()
+    f.run()
+    assertEquals(1, f.looks)
+    gate.complete(Unit)
+    f.run()
+    f.updates.check()
+    f.run()
+    assertEquals(2, f.looks)
   }
 }

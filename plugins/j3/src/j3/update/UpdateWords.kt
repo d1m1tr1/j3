@@ -18,6 +18,8 @@ data class UpdateView(
   val title: String, val facts: List<Fact> = emptyList(), val lines: List<Pair<String, Tone>> = emptyList(), val left: String? = null,
   val buttons: List<String> = emptyList(), val primary: String? = null, val notes: Pair<String, Boolean>? = null, val bar: Float? = null,
   val settingsLink: String? = null,
+  /** Over the bar: the release and how far, `j3 0.1.3` and `42%`. */
+  val meter: Pair<String, String>? = null,
 )
 
 const val CHECK_FOR_UPDATES: String = "Check for Updates"
@@ -27,8 +29,8 @@ const val DOWNLOAD: String = "Download"
 const val CANCEL: String = "Cancel"
 const val HIDE: String = "Hide"
 const val CLOSE: String = "Close"
-const val TRY_AGAIN: String = "Try Again"
-const val OPEN_INSTALLER: String = "Open Installer"
+const val TRY_AGAIN: String = "Try again"
+const val OPEN_INSTALLER: String = "Open installer"
 const val SHOW_ALL: String = "Show all"
 const val NOTES_CUT: String = "the notes were cut at 20,000 characters"
 const val TURN_IT_ON: String = "Turn it on in Settings › Agents"
@@ -59,11 +61,14 @@ fun showButton(os: Os): String = when (os) {
   Os.MAC -> "Show in Finder"
 }
 
-private fun proofLines(proofs: List<ProofResult>): List<Pair<String, Tone>> = proofs.map {
+/** The reasons of a failed proof that are a read that failed, not a no: the window says them under the proof. */
+val FAILED_READS: Set<String> = setOf(MACOS_DID_NOT_ANSWER, OWN_TEAM_UNREAD)
+
+private fun proofLines(proofs: List<ProofResult>): List<Pair<String, Tone>> = proofs.flatMap {
   when (it) {
-    is ProofResult.Passed -> it.proof.line to Tone.PASSED
-    is ProofResult.Failed -> it.proof.line to Tone.FAILED
-    ProofResult.NoTeamOfOwn -> BUILT_BY_HAND to Tone.AMBER
+    is ProofResult.Passed -> listOf(it.proof.line to Tone.PASSED)
+    is ProofResult.Failed -> listOfNotNull(it.proof.line to Tone.FAILED, (it.why to Tone.DIM).takeIf { _ -> it.why in FAILED_READS })
+    ProofResult.NoTeamOfOwn -> listOf(BUILT_BY_HAND to Tone.AMBER)
   }
 }
 
@@ -87,8 +92,8 @@ fun updateView(state: UpdateState, own: String, working: Int, now: Long, os: Os 
           ),
           left = OPEN_ON_GITHUB, buttons = listOf(LATER, DOWNLOAD), primary = DOWNLOAD,
         )
-        look.withoutSum -> UpdateView("j3 $v is available", lines = listOf("GitHub has no checksum of j3 $v for this computer, so j3 does not download it." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
-        else -> UpdateView("j3 $v is available", lines = listOf("There is no j3 $v for this computer." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
+        look.withoutSum -> UpdateView("j3 $v is available", lines = listOf("GitHub has no checksum of j3 $v for this computer, so j3 does not download it." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
+        else -> UpdateView("j3 $v is available", lines = listOf("There is no j3 $v for this computer." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
       }
     }
     is Look.UpToDate -> UpdateView(
@@ -96,19 +101,25 @@ fun updateView(state: UpdateState, own: String, working: Int, now: Long, os: Os 
       facts = listOf(Fact("You have", "${look.own}, the newest"), Fact("Asked", FOUND_AT, RELEASES_LATEST_PAGE), Fact("Checked", j3.settings.agoWords(now - look.at))),
       buttons = listOf(CLOSE), primary = CLOSE,
     )
-    is Look.Wait -> UpdateView(COULD_NOT_LOOK, lines = listOf("GitHub asks j3 to wait. Try again in ${look.minutes} min." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
+    is Look.Wait -> UpdateView(COULD_NOT_LOOK, lines = listOf("GitHub asks j3 to wait. Try again in ${look.minutes}m." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
     is Look.Failed -> UpdateView(
       COULD_NOT_LOOK, lines = listOf("${look.host} did not answer. Nothing is wrong with your j3 $own." to Tone.TEXT), left = OPEN_ON_GITHUB,
       buttons = listOf(CLOSE, TRY_AGAIN), primary = TRY_AGAIN,
     )
-    Look.NotAVersion -> UpdateView(COULD_NOT_LOOK, lines = listOf("j3 could not read the newest version on GitHub." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
-    Look.OwnUnknown -> UpdateView(COULD_NOT_LOOK, lines = listOf("This j3 was built by hand: it has no version to compare." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
+    Look.NotAVersion -> UpdateView(COULD_NOT_LOOK, lines = listOf("j3 could not read the newest version on GitHub." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
+    Look.OwnUnknown -> UpdateView(COULD_NOT_LOOK, lines = listOf("This j3 was built by hand: it has no version to compare." to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
   }
-  is UpdateState.Downloading -> UpdateView(
-    "Downloading j3 ${state.release.version}", bar = if (state.size > 0) (state.done.toDouble() / state.size).toFloat().coerceIn(0f, 1f) else 0f,
-    lines = listOf("${megabytes(state.done)} of ${sizeWords(state.size)} · from github.com" to Tone.DIM), buttons = listOf(CANCEL, HIDE),
+  is UpdateState.Downloading -> {
+    val done = if (state.size > 0) (state.done.toDouble() / state.size).toFloat().coerceIn(0f, 1f) else 0f
+    UpdateView(
+      "Downloading j3 ${state.release.version}", bar = done, meter = "j3 ${state.release.version}" to "${(done * 100).toInt()}%",
+      lines = listOf("${megabytes(state.done)} of ${sizeWords(state.size)} · from github.com" to Tone.DIM), buttons = listOf(CANCEL, HIDE), primary = HIDE,
+    )
+  }
+  is UpdateState.Proving -> UpdateView(
+    "Checking j3 ${state.release.version}", bar = 1f, meter = "j3 ${state.release.version}" to "100%", lines = listOf("j3 checks the download…" to Tone.DIM),
+    buttons = listOf(CANCEL, HIDE), primary = HIDE,
   )
-  is UpdateState.Proving -> UpdateView("Checking j3 ${state.release.version}", bar = 1f, lines = listOf("j3 checks the download…" to Tone.DIM), buttons = listOf(CANCEL, HIDE))
   is UpdateState.Ready -> {
     val v = state.release.version
     val byHand = state.proofs.any { it == ProofResult.NoTeamOfOwn }
@@ -128,10 +139,14 @@ fun updateView(state: UpdateState, own: String, working: Int, now: Long, os: Os 
   is UpdateState.Failed -> {
     val v = state.release?.version
     when {
-      state.proofs.isNotEmpty() -> UpdateView("j3 $v is not ready to install", lines = proofLines(state.proofs) + (state.words to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
+      // A j3 built by hand is never told "ready", not even "not ready".
+      state.proofs.isNotEmpty() -> UpdateView(
+        if (ProofResult.NoTeamOfOwn in state.proofs) "j3 $v was not kept" else "j3 $v is not ready to install",
+        lines = proofLines(state.proofs) + (state.words to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE,
+      )
       state.words == DOWNLOAD_STOPPED -> UpdateView("Downloading j3 $v", lines = listOf(state.words to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE, TRY_AGAIN), primary = TRY_AGAIN)
-      v != null -> UpdateView("j3 $v is available", lines = listOf(state.words to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
-      else -> UpdateView(COULD_NOT_LOOK, lines = listOf(state.words to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE))
+      v != null -> UpdateView("j3 $v is available", lines = listOf(state.words to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
+      else -> UpdateView(COULD_NOT_LOOK, lines = listOf(state.words to Tone.TEXT), left = OPEN_ON_GITHUB, buttons = listOf(CLOSE), primary = CLOSE)
     }
   }
 }

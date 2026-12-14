@@ -68,7 +68,8 @@ class J3Updates(
    */
   fun check() {
     synchronized(lock) {
-      if (job?.isActive == true) return
+      // A stopped download that still ends its proofs or its cleanup counts as running.
+      if (job?.isCompleted == false) return
       val now = _state.value
       job = scope.launch(io) {
         if (now is UpdateState.Ready && Files.isRegularFile(now.file)) return@launch
@@ -94,7 +95,7 @@ class J3Updates(
   /** `Download` of a newer release, or `Try Again` of a download that stopped. One at a time. */
   fun download() {
     synchronized(lock) {
-      if (job?.isActive == true) return
+      if (job?.isCompleted == false) return
       val (release, asset) = when (val now = _state.value) {
         is UpdateState.Answer -> (now.look as? Look.Newer)?.let { newer -> newer.asset?.let { newer.release to it } }
         is UpdateState.Failed -> now.release?.let { release -> now.asset?.let { release to it } }
@@ -107,16 +108,21 @@ class J3Updates(
 
   private suspend fun downloadNow(release: Release, asset: Pair<Asset, Asset>) {
     var part: Path? = null
+    var ours: Any? = null
     var placed = false
     try {
       val got = download(release, asset) { done -> _state.update { if (it is UpdateState.Downloading && it.release == release) it.copy(done = done) else it } }
+      // The part is j3's from here on, also when a Cancel comes now: the cleanup knows it, and only it.
+      if (got is Downloaded.Done) {
+        part = got.part
+        ours = fileKeyOf(got.part)
+      }
       // A Cancel meanwhile: nothing more is done or said.
       currentCoroutineContext().ensureActive()
       when (got) {
         is Downloaded.Stopped -> _state.value = UpdateState.Idle
         is Downloaded.Failed -> _state.value = UpdateState.Failed(release, got.words, asset = asset)
         is Downloaded.Done -> {
-          part = got.part
           _state.value = UpdateState.Proving(release)
           val results = proofs(release, asset, got)
           currentCoroutineContext().ensureActive()
@@ -125,31 +131,36 @@ class J3Updates(
             _state.value = UpdateState.Failed(release, proofFailedWords(failed.proof), results)
             return
           }
+          currentCoroutineContext().ensureActive()
           val file = place(release, asset.first, got.part)
           if (file == null) {
             _state.value = UpdateState.Failed(release, DOWNLOADS_NOT_WRITTEN, asset = asset)
             return
           }
+          // One step with Cancel: a Cancel that came while the name was given takes the file back, and stays Idle.
+          val me = currentCoroutineContext()[Job]
+          val kept = synchronized(lock) {
+            (me?.isActive == true).also { if (it) _state.value = UpdateState.Ready(release, file, results) }
+          }
+          if (!kept) deleteIfOurs(file, ours)
           placed = true
-          _state.value = UpdateState.Ready(release, file, results)
         }
       }
     }
     finally {
       // A stop while the proofs run, a failed proof, a name that could not be given: the `.part` goes.
-      if (!placed) part?.let { withContext(NonCancellable) { runCatching { Files.deleteIfExists(it) } } }
+      if (!placed) part?.let { withContext(NonCancellable) { deleteIfOurs(it, ours) } }
     }
   }
 
   /** `Cancel`: stops the download or the proofs and deletes the `.part`. Nothing else is stopped. */
   fun cancel() {
-    val running = synchronized(lock) {
+    synchronized(lock) {
       val now = _state.value
       if (now !is UpdateState.Downloading && now !is UpdateState.Proving) return
       _state.value = UpdateState.Idle
-      job
+      job?.cancel()
     }
-    running?.cancel()
   }
 
   /** The end of the app: what runs is stopped, and its `.part` deleted (Calls made 12). */
@@ -185,7 +196,8 @@ class J3UpdatesService(internal val scope: CoroutineScope) : Disposable {
       val sum = text?.let { sha256Line(it, asset.first.name) }
       val runner = J3UpdateDev.runner ?: ProcessRunner
       val team = if (J3UpdateDev.runner != null) J3UpdateDev.team?.let { OwnTeam.Team(it) } ?: OwnTeam.ByHand else ownTeam(runner, ownBundle(Path.of(com.intellij.openapi.application.PathManager.getHomePath())))
-      prove(done.part, done.sha256, asset.first, sum, currentOs(), team, runner)
+      // A Cancel interrupts the programs and the hash: they stop, and the part goes.
+      kotlinx.coroutines.runInterruptible(Dispatchers.IO) { prove(done.part, done.sha256, asset.first, sum, currentOs(), team, runner) }
     },
     place = { release, asset, part -> placeFile(part, asset, release.version) },
   )

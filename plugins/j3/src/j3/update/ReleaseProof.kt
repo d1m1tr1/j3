@@ -90,12 +90,13 @@ fun prove(file: Path, sha256: String, asset: Asset, sha256File: String?, os: Os,
     else -> ProofResult.Passed(Proof.CHECKSUM)
   }
   if (checksum is ProofResult.Failed || os != Os.MAC) return listOf(checksum)
-  val before = fileNow(file) ?: return listOf(ProofResult.Failed(Proof.CHECKSUM, CHANGED))
+  // The file that the programs will read is the one whose bytes were hashed as they were written.
+  val before = fileNow(file)?.takeIf { it.substringAfterLast(':') == sum } ?: return listOf(ProofResult.Failed(Proof.CHECKSUM, CHANGED))
   val results = arrayListOf<ProofResult>(checksum)
   val target = file.toString()
   when (ownTeam) {
     OwnTeam.ByHand -> results += ProofResult.NoTeamOfOwn
-    OwnTeam.Unknown -> return results + ProofResult.Failed(Proof.SIGNATURE, "j3 could not read the developer of your j3.")
+    OwnTeam.Unknown -> return results + ProofResult.Failed(Proof.SIGNATURE, OWN_TEAM_UNREAD)
     is OwnTeam.Team -> {
       val verified = runner.run(listOf(CODESIGN, "--verify", "--strict", "--verbose=2", target), PROOF_MS)
       if (verified == null || verified.first != 0) return results + ProofResult.Failed(Proof.SIGNATURE, "The signature is not whole.")
@@ -110,7 +111,7 @@ fun prove(file: Path, sha256: String, asset: Asset, sha256File: String?, os: Os,
   val assessed = runner.run(listOf(SPCTL, "--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", target), PROOF_MS)
   results += when {
     // No answer is not a no: it is said so, and it is no proof either.
-    assessed == null -> ProofResult.Failed(Proof.NOTARIZED, "macOS did not answer whether Apple notarized it.")
+    assessed == null -> ProofResult.Failed(Proof.NOTARIZED, MACOS_DID_NOT_ANSWER)
     assessed.first == 0 && assessed.second.lines().any { it.trim() == "source=Notarized Developer ID" } -> ProofResult.Passed(Proof.NOTARIZED)
     else -> ProofResult.Failed(Proof.NOTARIZED, "Apple did not notarize it.")
   }
@@ -122,6 +123,12 @@ fun prove(file: Path, sha256: String, asset: Asset, sha256File: String?, os: Os,
 
 private const val CHANGED = "The file changed while j3 checked it."
 
+/** A team of its own that could not be read: not a no, and no proof. */
+const val OWN_TEAM_UNREAD: String = "j3 could not read the developer of your j3."
+
+/** No answer of `spctl`: not a no, and no proof. */
+const val MACOS_DID_NOT_ANSWER: String = "macOS did not answer whether Apple notarized it."
+
 /**
  * The running j3's developer, from its own bundle: [OwnTeam.ByHand] for no bundle (a dev build), one that is not
  * signed, or signed with no team; [OwnTeam.Unknown] when it cannot be read. Off the UI thread.
@@ -132,7 +139,8 @@ fun ownTeam(runner: Runner, bundle: Path?): OwnTeam {
   val lines = shown.second.lines().map { it.trim() }
   if (shown.first != 0) return if (lines.any { it.endsWith(": code object is not signed at all") }) OwnTeam.ByHand else OwnTeam.Unknown
   signatureFields(shown.second).first?.let { return OwnTeam.Team(it) }
-  return if (lines.any { it == "TeamIdentifier=not set" }) OwnTeam.ByHand else OwnTeam.Unknown
+  val teams = lines.filter { it.startsWith("TeamIdentifier=") }.distinct()
+  return if (teams == listOf("TeamIdentifier=not set")) OwnTeam.ByHand else OwnTeam.Unknown
 }
 
 /** The bundle of the j3 that runs (`…/j3.app`), from its home `…/j3.app/Contents`; null when it is not in one. */
@@ -143,6 +151,7 @@ object ProcessRunner : Runner {
   override fun run(command: List<String>, timeoutMs: Long): Pair<Int, String>? {
     val process = runCatching { ProcessBuilder(command).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start() }.getOrNull() ?: return null
     val output = java.io.ByteArrayOutputStream()
+    // A read that failed, or an output longer than is kept: no answer, as a part of it could say another thing.
     val failed = java.util.concurrent.atomic.AtomicBoolean()
     val reader = Thread {
       runCatching {
@@ -151,7 +160,9 @@ object ProcessRunner : Runner {
           while (true) {
             val read = input.read(buffer)
             if (read < 0) break
-            synchronized(output) { if (output.size() < 64 * 1024) output.write(buffer, 0, minOf(read, 64 * 1024 - output.size())) }
+            synchronized(output) {
+              if (output.size() + read > 64 * 1024) failed.set(true) else output.write(buffer, 0, read)
+            }
           }
         }
       }.onFailure { failed.set(true) }

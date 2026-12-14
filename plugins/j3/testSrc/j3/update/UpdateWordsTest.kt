@@ -43,8 +43,9 @@ class UpdateWordsTest {
     assertEquals("Downloading j3 0.1.3", v.title)
     assertEquals(listOf("247 of 588 MB · from github.com" to Tone.DIM), v.lines)
     assertEquals(listOf("Cancel", "Hide"), v.buttons)
-    assertNull(v.primary)
+    assertEquals("Hide", v.primary)
     assertTrue(v.bar!! in 0.41f..0.43f)
+    assertEquals("j3 0.1.3" to "42%", v.meter)
   }
 
   @Test
@@ -59,8 +60,8 @@ class UpdateWordsTest {
       ),
       v.lines,
     )
-    assertEquals(listOf("Show in Finder", "Open Installer"), v.buttons)
-    assertEquals("Open Installer", v.primary)
+    assertEquals(listOf("Show in Finder", "Open installer"), v.buttons)
+    assertEquals("Open installer", v.primary)
   }
 
   @Test
@@ -81,8 +82,8 @@ class UpdateWordsTest {
     assertEquals("j3 could not look for a new version", none.title)
     assertEquals(listOf("github.com did not answer. Nothing is wrong with your j3 0.1.2." to Tone.TEXT), none.lines)
     assertEquals("Open on GitHub", none.left)
-    assertEquals(listOf("Close", "Try Again"), none.buttons)
-    assertEquals("Try Again", none.primary)
+    assertEquals(listOf("Close", "Try again"), none.buttons)
+    assertEquals("Try again", none.primary)
   }
 
   @Test
@@ -104,7 +105,7 @@ class UpdateWordsTest {
     assertEquals(listOf("Checksum is the one on GitHub" to Tone.PASSED, "Signed by the same developer as your j3" to Tone.FAILED,
                         "j3 deleted the download: Signed by the same developer as your j3 failed." to Tone.TEXT), proof.lines)
     assertEquals(listOf("Close"), proof.buttons)
-    assertNull(proof.primary)
+    assertEquals("Close", proof.primary)
     assertEquals("Open on GitHub", proof.left)
 
     val noFile = view(UpdateState.Answer(Look.Newer(release, null, now)))
@@ -112,22 +113,25 @@ class UpdateWordsTest {
     assertEquals(listOf("There is no j3 0.1.3 for this computer." to Tone.TEXT), noFile.lines)
     assertNull(noFile.notes)
     assertEquals(listOf("Close"), noFile.buttons)
+    assertEquals("Close", noFile.primary)
 
     val room = view(UpdateState.Failed(release, noRoomWords("0.1.3", 588_995_614), asset = asset))
     assertEquals("j3 0.1.3 is available", room.title)
     assertEquals(listOf("There is not room for j3 0.1.3 in Downloads: it needs 588 MB." to Tone.TEXT), room.lines)
     assertEquals(listOf("Close"), room.buttons)
+    assertEquals("Close", room.primary)
 
     val wait = view(UpdateState.Answer(Look.Wait(14)))
     assertEquals("j3 could not look for a new version", wait.title)
-    assertEquals(listOf("GitHub asks j3 to wait. Try again in 14 min." to Tone.TEXT), wait.lines)
+    assertEquals(listOf("GitHub asks j3 to wait. Try again in 14m." to Tone.TEXT), wait.lines)
     assertEquals(listOf("Close"), wait.buttons)
+    assertEquals("Close", wait.primary)
 
     val stopped = view(UpdateState.Failed(release, DOWNLOAD_STOPPED, asset = asset))
     assertEquals("Downloading j3 0.1.3", stopped.title)
     assertEquals(listOf("The download stopped: github.com did not answer." to Tone.TEXT), stopped.lines)
-    assertEquals(listOf("Close", "Try Again"), stopped.buttons)
-    assertEquals("Try Again", stopped.primary)
+    assertEquals(listOf("Close", "Try again"), stopped.buttons)
+    assertEquals("Try again", stopped.primary)
 
     val notVersion = view(UpdateState.Answer(Look.NotAVersion))
     assertEquals(listOf("j3 could not read the newest version on GitHub." to Tone.TEXT), notVersion.lines)
@@ -143,7 +147,7 @@ class UpdateWordsTest {
     val windows = view(UpdateState.Ready(release, file, listOf(ProofResult.Passed(Proof.CHECKSUM))), os = Os.WINDOWS)
     assertEquals("j3 0.1.3 is ready to install", windows.title)
     assertEquals(listOf("Checksum is the one on GitHub" to Tone.PASSED, "On Windows, j3 checks only the checksum." to Tone.DIM), windows.lines)
-    assertEquals(listOf("Show in Explorer", "Open Installer"), windows.buttons)
+    assertEquals(listOf("Show in Explorer", "Open installer"), windows.buttons)
     val linux = view(UpdateState.Ready(release, file, listOf(ProofResult.Passed(Proof.CHECKSUM))), os = Os.LINUX)
     assertEquals("On Linux, j3 checks only the checksum." to Tone.DIM, linux.lines[1])
     assertEquals(listOf("Show in Files"), linux.buttons)
@@ -154,5 +158,15 @@ class UpdateWordsTest {
     assertEquals("Passed: Notarized by Apple", lineSaid("Notarized by Apple" to Tone.PASSED))
     assertEquals("Failed: Notarized by Apple", lineSaid("Notarized by Apple" to Tone.FAILED))
     assertEquals("Look", lineSaid("Look" to Tone.TEXT))
+  }
+
+  @Test
+  fun `Codex on 990c07a97445 - a j3 built by hand whose download failed a proof never says ready, and a failed read says why`() {
+    val failed = listOf(ProofResult.Passed(Proof.CHECKSUM), ProofResult.NoTeamOfOwn, ProofResult.Failed(Proof.NOTARIZED, "macOS did not answer whether Apple notarized it."))
+    val v = view(UpdateState.Failed(release, proofFailedWords(Proof.NOTARIZED), failed))
+    assertFalse((listOf(v.title) + v.lines.map { it.first }).any { "ready" in it }, v.toString())
+    assertTrue(v.lines.contains("macOS did not answer whether Apple notarized it." to Tone.DIM), v.toString())
+    val plain = view(UpdateState.Failed(release, proofFailedWords(Proof.SIGNATURE), listOf(ProofResult.Passed(Proof.CHECKSUM), ProofResult.Failed(Proof.SIGNATURE, "Another developer signed it."))))
+    assertEquals(3, plain.lines.size)
   }
 }
