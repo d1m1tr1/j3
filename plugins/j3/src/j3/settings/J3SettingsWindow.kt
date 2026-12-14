@@ -111,10 +111,10 @@ private fun <T> ComboBox<Choice<T>>.offer(choices: List<Choice<T>>, chosen: T) {
 @Suppress("UNCHECKED_CAST")
 private fun <T> ComboBox<Choice<T>>.chosen(): T = (selectedItem as Choice<T>).value
 
-/** A head over a group of settings as the board writes it: 11 px, semibold, in capitals, dim. */
-internal fun settingsHead(text: String): JBLabel = JBLabel(text.uppercase()).apply {
+/** A head over a group of settings as the design system writes a section label: sentence case, 12, dim. */
+internal fun settingsHead(text: String): JBLabel = JBLabel(text).apply {
   foreground = j3.ui.J3Colors.dim
-  font = com.intellij.util.ui.JBUI.Fonts.label(11f).asBold()
+  font = com.intellij.util.ui.JBUI.Fonts.label(12f).asPlain()
 }
 
 /** One cell of the board's grid: the label in the soft colour at the left, the select at the right, at least 12 apart. */

@@ -1385,7 +1385,7 @@ internal class ThreadsController(private val project: Project, private val scope
     FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(threadId), true)
   }
 
-  /** The word at the end of a bar: Add Project of a link to a hidden thread, the Undo of a removal. */
+  /** The word at the end of a bar: Add project of a link to a hidden thread, the Undo of a removal. */
   private fun barAct(act: BarAct) {
     when (act) {
       is BarAct.AddProject -> {

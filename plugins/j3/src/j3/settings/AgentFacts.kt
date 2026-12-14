@@ -206,7 +206,7 @@ fun programFolderFirst(env: Map<String, String>, folder: String, windows: Boolea
 
 /**
  * A control of a row of the Agents board: what a press does ([button]), its [label], whether it is drawn as a
- * [link], what it says under the pointer ([tip]; null for nothing), whether it is the row's blue button
+ * [link], what it says under the pointer ([tip]; null for nothing), whether it is drawn as a primary button
  * ([primary]), and whether it can be pressed ([enabled]).
  */
 data class RowAction(val button: AgentButton, val label: String, val link: Boolean, val tip: String? = null, val primary: Boolean = false, val enabled: Boolean = true)
@@ -321,10 +321,10 @@ fun catalogPageRow(
   val updateButton = (program ?: cli?.path)?.takeIf { updating }?.let { path ->
     val shown = if (cli?.located == true) shortPath(path, home) else path.substringAfterLast('/')
     val waits = working > 0 && running == null
-    val primary = tooOld || offer is j3.agents.Offer.Newer
     RowAction(
       AgentButton.RUN_UPDATE, j3.agents.UPDATE_LABEL, false, tip = if (waits) j3.agents.updateWaitsTip(working, name) else j3.agents.updateTip(shown),
-      primary = primary && running == null && !failed, enabled = running == null && !waits,
+      // An outlined button: the bold "… is available" carries the news, and a view has one primary at most.
+      enabled = running == null && !waits,
     )
   }
   // Not known: the quiet link runs the same command, and says that j3 cannot tell.
@@ -396,11 +396,11 @@ fun flipped(hidden: List<String>, id: String): List<String> = if (id in hidden) 
 /** The dim line under a row: [before], then the [place] (a press opens [address]; null: no place), then [after]. */
 data class SourceLine(val before: String, val place: String?, val address: String?, val after: String)
 
-/** How long ago [ms] is, in words: `just now`, `2 min ago`, `3 h ago`. */
+/** How long ago [ms] is, compact as the design system writes durations: `just now`, `2m ago`, `3h ago`. */
 fun agoWords(ms: Long): String = when {
   ms < 60_000 -> "just now"
-  ms < 60 * 60_000 -> "${ms / 60_000} min ago"
-  else -> "${ms / (60 * 60_000)} h ago"
+  ms < 60 * 60_000 -> "${ms / 60_000}m ago"
+  else -> "${ms / (60 * 60_000)}h ago"
 }
 
 /**

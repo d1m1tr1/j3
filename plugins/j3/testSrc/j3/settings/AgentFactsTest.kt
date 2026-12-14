@@ -209,15 +209,15 @@ class AgentFactsTest {
     val cli = CliInfo("/x/bin/claude", "2.1.334", located = false, updates = true)
     val ready = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), offer = j3.agents.Offer.Newer("2.1.345"))
     assertEquals("Ready · 2.1.334 · signed in · 2.1.345 is available", ready.words)
-    assertEquals(listOf(update.copy(primary = true), RowAction(AgentButton.CONFIGURE, "Configure", false)), ready.actions)
+    assertEquals(listOf(update, RowAction(AgentButton.CONFIGURE, "Configure", false)), ready.actions)
     // A located program: the tip names it as the row would, with ~ for the home folder.
     val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), CliInfo("/Users/u/.j3-dev/fake-agy/agy", "1.5.22", located = true, updates = true), emptySet(), home = "/Users/u", offer = j3.agents.Offer.Newer("1.5.23"))
     assertEquals("Runs: ~/.j3-dev/fake-agy/agy update", agy.actions.first().tip)
     // No update in its help: no button, never a guessed command.
     assertEquals(listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli.copy(updates = false), emptySet()).actions)
-    // Too old, with an update in its help: the board's blue Update in place of the link.
+    // Too old, with an update in its help: an outlined Update in place of the link.
     val old = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null, j3.agents.NO_ACP_MODE), CliInfo("/x/agy", "1.2.6", false, updates = true), emptySet())
-    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: agy update", primary = true)), old.actions)
+    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: agy update")), old.actions)
     // Not found: no program, so no Update.
     assertEquals(listOf(AgentButton.LOCATE, AgentButton.INSTALL), catalogPageRow(entry("claude"), "Claude Code", known(false, null, null, "x"), CliInfo(null, null, false, updates = true), emptySet()).actions.map { it.button })
   }
@@ -253,7 +253,7 @@ class AgentFactsTest {
     val cli = CliInfo("/x/bin/claude", "2.1.334", located = false, updates = true)
     val row = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), working = 2, offer = j3.agents.Offer.Newer("2.1.345"))
     assertEquals(
-      RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "2 Claude Code threads are working. Update when they have finished, so no turn loses its agent midway.", primary = true, enabled = false),
+      RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "2 Claude Code threads are working. Update when they have finished, so no turn loses its agent midway.", enabled = false),
       row.actions.first(),
     )
   }
@@ -272,11 +272,11 @@ class AgentFactsTest {
   private val configure = RowAction(AgentButton.CONFIGURE, "Configure", false)
 
   @Test
-  fun `16 - a newer version on latest - the row names it in bold, and Update is blue`() {
+  fun `16 - a newer version on latest - the row names it in bold, and Update is an outlined button`() {
     val row = claudeRow(j3.agents.Offer.Newer("2.1.345"), newest(latest, "2.1.345", claudeSettings()))
     assertEquals("Ready · 2.1.341 · signed in · 2.1.345 is available", row.words)
     assertEquals("2.1.345 is available", row.strong)
-    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: claude update", primary = true), configure), row.actions)
+    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: claude update"), configure), row.actions)
     assertNull(row.extraLine)
   }
 
@@ -347,10 +347,10 @@ class AgentFactsTest {
   }
 
   @Test
-  fun `16 - too old for j3 keeps a blue Update whatever j3 knows, and no look yet gives no Update`() {
+  fun `16 - too old for j3 keeps an Update whatever j3 knows, and no look yet gives no Update`() {
     val old = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null, j3.agents.NO_ACP_MODE), CliInfo("/x/agy", "1.2.6", false, updates = true), emptySet(),
                              offer = j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_PLACE))
-    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: agy update", primary = true)), old.actions)
+    assertEquals(listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: agy update")), old.actions)
     assertEquals(listOf(configure), claudeRow(null, null).actions)
     assertEquals("Ready · 2.1.341 · signed in", claudeRow(null, null).words)
   }

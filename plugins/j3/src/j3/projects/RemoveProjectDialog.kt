@@ -14,8 +14,9 @@ import javax.swing.JPanel
 
 /**
  * The question before a project is taken out of j3 (issue #10, drawing frame 2): the folder, then what goes and what
- * stays, each line marked `Goes` in amber or `Stays` in green and read by a screen reader as `Goes: …`. `Cancel` has
- * the focus and is what Enter does; `Remove` is drawn blue. [modal] false is for a dev run that draws it.
+ * stays, each line marked `Goes` in amber or `Stays` in green and read by a screen reader as `Goes: …`. No button is the
+ * primary: a primary is the one Enter presses, and here Enter presses the button with the focus, `Cancel` unless the
+ * user moved it. So both are outlined. [modal] false is for a dev run that draws it.
  */
 internal class RemoveProjectDialog(project: Project?, private val question: RemovalQuestion, modal: Boolean = true) :
   DialogWrapper(project, true, if (modal) IdeModalityType.IDE else IdeModalityType.MODELESS) {
@@ -26,14 +27,13 @@ internal class RemoveProjectDialog(project: Project?, private val question: Remo
   }
 
   override fun createActions(): Array<Action> {
-    // No default button: Cancel is not drawn blue. Enter presses the button with the focus, Cancel unless the user moved it.
+    // No default button, so none is drawn as the primary. Enter presses the button with the focus, Cancel unless the user moved it.
     okAction.putValue(DEFAULT_ACTION, null)
     cancelAction.putValue(DEFAULT_ACTION, null)
     return arrayOf(cancelAction, okAction)
   }
 
   override fun createSouthPanel(): JComponent = super.createSouthPanel().also {
-    blueButton(getButton(okAction))
     rootPane?.defaultButton = null
     rootPane?.registerKeyboardAction(
       { if (getButton(okAction)?.isFocusOwner == true) doOKAction() else doCancelAction() },
@@ -45,8 +45,8 @@ internal class RemoveProjectDialog(project: Project?, private val question: Remo
 
   override fun createCenterPanel(): JComponent = column().apply {
     add(titleLabel(question.title))
-    add(row(JBUI.Borders.empty(10, 0, 8, 0)).apply {
-      add(JLabel("Folder").apply { foreground = J3Colors.dim; border = JBUI.Borders.emptyRight(28) })
+    add(row(JBUI.Borders.empty(12, 0, 8, 0)).apply {
+      add(JLabel("Folder").apply { foreground = J3Colors.dim; border = JBUI.Borders.emptyRight(24) })
       add(JLabel(question.folder).apply { font = Font(Font.MONOSPACED, Font.PLAIN, JBUI.scaleFontSize(12f)) })
       accessibleContext.accessibleName = "Folder: ${question.folder}"
     })
@@ -55,8 +55,8 @@ internal class RemoveProjectDialog(project: Project?, private val question: Remo
 }
 
 /**
- * The refusal while something works in the project (issue #10, drawing frame 3): `Close`, and [button] (`Show Thread`
- * or `Show Terminal`) in blue. `showAndGet` is true for the button.
+ * The refusal while something works in the project (issue #10, drawing frame 3): `Close`, and [button] (`Show thread`
+ * or `Show terminal`), the primary: Enter presses it while the focus is not on `Close`. `showAndGet` is true for the button.
  */
 internal class ProjectBusyDialog(project: Project?, private val words: Triple<String, String, String>, private val thread: String?, modal: Boolean = true) :
   DialogWrapper(project, true, if (modal) IdeModalityType.IDE else IdeModalityType.MODELESS) {
@@ -77,7 +77,7 @@ internal class ProjectBusyDialog(project: Project?, private val words: Triple<St
     // The first thread at work in bold, as the drawing has it.
     val line = escape(words.second).let { text -> thread?.let { escape(it) }?.takeIf { it.isNotEmpty() && it in text }?.let { text.replaceFirst(it, "<b>$it</b>") } ?: text }
     add(JLabel("<html><body style='width: 420px'>$line</body></html>").apply {
-      border = JBUI.Borders.emptyTop(10)
+      border = JBUI.Borders.emptyTop(12)
       alignmentX = Component.LEFT_ALIGNMENT
       accessibleContext.accessibleName = words.second
     })
@@ -104,7 +104,7 @@ private fun titleLabel(text: String) = JLabel(text).apply {
 }
 
 /** A line of the question: the tone's word in its colour, then the words; one name for a screen reader. */
-private fun questionLine(line: QuestionLine): JComponent = row(JBUI.Borders.empty(2, 0, 3, 0)).apply {
+private fun questionLine(line: QuestionLine): JComponent = row(JBUI.Borders.empty(2, 0, 4, 0)).apply {
   val tone = if (line.tone == Tone.GOES) "Goes" else "Stays"
   add(JLabel(tone).apply {
     foreground = if (line.tone == Tone.GOES) J3Colors.amber else J3Colors.green
@@ -114,9 +114,4 @@ private fun questionLine(line: QuestionLine): JComponent = row(JBUI.Borders.empt
   add(JLabel("<html><body style='width: 400px'>${escape(line.words)}</body></html>").apply { alignmentY = Component.TOP_ALIGNMENT })
   isFocusable = false
   accessibleContext.accessibleName = "$tone: ${line.words}"
-}
-
-/** [button] drawn as the blue one, while Enter stays with the default action. */
-private fun blueButton(button: javax.swing.JButton?) {
-  button?.putClientProperty(com.intellij.ide.ui.laf.darcula.ui.DarculaButtonUI.DEFAULT_STYLE_KEY, true)
 }

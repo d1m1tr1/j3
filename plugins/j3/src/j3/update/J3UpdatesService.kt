@@ -63,7 +63,7 @@ class J3Updates(
   private var job: Job? = null
 
   /**
-   * The press of the entry, and `Try Again` of a look: looks unless a look, a download or a proof runs, or a proven file
+   * The press of the entry, and `Try again` of a look: looks unless a look, a download or a proof runs, or a proven file
    * is there (Calls made 10). A ready file that was taken away meanwhile is looked for again.
    */
   fun check() {
@@ -92,7 +92,7 @@ class J3Updates(
     }
   }
 
-  /** `Download` of a newer release, or `Try Again` of a download that stopped. One at a time. */
+  /** `Download` of a newer release, or `Try again` of a download that stopped. One at a time. */
   fun download() {
     synchronized(lock) {
       if (job?.isCompleted == false) return

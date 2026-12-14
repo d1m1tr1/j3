@@ -28,7 +28,7 @@ fun projectBusy(folder: String, threads: List<J3Thread>, commands: Set<String>, 
   return ProjectBusy(working.map { it.title }, working.firstOrNull()?.id, command)
 }
 
-/** Frame 3: the title, the line, and the button that shows what works (`Show Thread` or `Show Terminal`). */
+/** Frame 3: the title, the line, and the button that shows what works (`Show thread` or `Show terminal`). */
 fun busyWords(name: String, busy: ProjectBusy): Triple<String, String, String> {
   val parts = ArrayList<String>()
   val count = busy.threads.size
@@ -39,7 +39,7 @@ fun busyWords(name: String, busy: ProjectBusy): Triple<String, String, String> {
   if (busy.command) parts += if (count > 0) "A command of j3 runs in it too." else "A command of j3 runs in it."
   val many = count > 1 || (count > 0 && busy.command)
   parts += if (many) "Stop them or let them finish first." else "Stop it or let it finish first."
-  return Triple("${cut(name)} cannot be removed now", parts.joinToString(" "), if (count > 0) "Show Thread" else "Show Terminal")
+  return Triple("${cut(name)} cannot be removed now", parts.joinToString(" "), if (count > 0) "Show thread" else "Show terminal")
 }
 
 /**

@@ -26,7 +26,7 @@ class SourceLineTest {
   @Test
   fun `npm - how, where and when`() {
     assertEquals(
-      SourceLine("Installed with npm · newest version from ", "registry.npmjs.org", npm.address, " · checked 2 min ago"),
+      SourceLine("Installed with npm · newest version from ", "registry.npmjs.org", npm.address, " · checked 2m ago"),
       line(Newest(npm, Install(InstallWay.NPM, "@openai/codex"), "0.177.1", false, twoMin, null)),
     )
   }
@@ -35,7 +35,7 @@ class SourceLineTest {
   fun `Claude on stable names the channel and its file, with the home as a tilde`() {
     val file = "/Library/Application Support/ClaudeCode/managed-settings.json"
     assertEquals(
-      SourceLine("Installed by its own installer · stable channel, from $file · version from ", "downloads.claude.ai", stable.address, " · checked 2 min ago"),
+      SourceLine("Installed by its own installer · stable channel, from $file · version from ", "downloads.claude.ai", stable.address, " · checked 2m ago"),
       line(Newest(stable, Install(InstallWay.CLAUDE_INSTALLER), "2.1.341", false, twoMin, claude(Channel.STABLE, Found.File(file)))),
     )
     assertEquals(
@@ -49,9 +49,9 @@ class SourceLineTest {
   @Test
   fun `no place, a failure, a strange answer and an unreadable file say so`() {
     assertEquals(SourceLine("j3 knows no public place that names the newest version", null, null, ""), line(Newest(null, null, null, false, null, null)))
-    assertEquals(SourceLine("", "downloads.claude.ai", latest.address, " did not answer · checked 2 min ago"),
+    assertEquals(SourceLine("", "downloads.claude.ai", latest.address, " did not answer · checked 2m ago"),
                  line(Newest(latest, Install(InstallWay.CLAUDE_INSTALLER), null, true, twoMin, claude())))
-    assertEquals(SourceLine("", "registry.npmjs.org", npm.address, " gave an answer j3 cannot read · checked 2 min ago"),
+    assertEquals(SourceLine("", "registry.npmjs.org", npm.address, " gave an answer j3 cannot read · checked 2m ago"),
                  line(Newest(npm, Install(InstallWay.NPM, "@openai/codex"), null, false, twoMin, null)))
     assertEquals(SourceLine("Installed by its own installer · j3 could not read ~/.claude/settings.json", null, null, ""),
                  line(Newest(null, Install(InstallWay.CLAUDE_INSTALLER), null, false, null, claude(null, unreadable = listOf("/Users/u/.claude/settings.json")))))
@@ -75,8 +75,8 @@ class SourceLineTest {
   fun `ago in words`() {
     assertEquals("just now", agoWords(0))
     assertEquals("just now", agoWords(59_000))
-    assertEquals("1 min ago", agoWords(60_000))
-    assertEquals("59 min ago", agoWords(59 * 60_000))
-    assertEquals("2 h ago", agoWords(2 * 60 * 60_000))
+    assertEquals("1m ago", agoWords(60_000))
+    assertEquals("59m ago", agoWords(59 * 60_000))
+    assertEquals("2h ago", agoWords(2 * 60 * 60_000))
   }
 }

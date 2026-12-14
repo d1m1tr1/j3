@@ -76,7 +76,7 @@ class ThreadsPanelActions(
   val settle: (threadId: String, settled: Boolean) -> Unit = { _, _ -> },
   val delete: (threadId: String) -> Unit = {},
   val undoSettle: (threadId: String) -> Unit = {},
-  /** The word at the end of a bar that is not the Undo of a settling: Add Project, the Undo of a removal (issue #10). */
+  /** The word at the end of a bar that is not the Undo of a settling: Add project, the Undo of a removal (issue #10). */
   val barAct: (BarAct) -> Unit = {},
   val menu: (threadId: String) -> Unit = {},
   /** The list says which threads it shows, in its order, each time that changes. */
@@ -210,7 +210,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       }
       if (clone != null) {
         Row(
-          Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+          Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
           horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
@@ -223,7 +223,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     }
     if (bar != null) {
       Row(
-        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         // A settled thread's line cuts a long text short, the whole of it in the tooltip; a line about a project wraps.

@@ -92,7 +92,7 @@ fun j3VersionsNote(host: String): String =
 /** A heading above a group of rows, as the settings pages and the welcome page write them. */
 @Composable
 internal fun SectionHeading(text: String) {
-  Text(text.uppercase(), color = JewelTheme.globalColors.text.info, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+  Text(text, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
 }
 
 /** The line of the frame round the agents and between two of them (board `Settings`: `#2B2D30`). */
@@ -256,12 +256,12 @@ internal fun AgentsPageContent(
       Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         if (look != null) {
           Text(
-            CHECK_AGAIN, color = shadeColor(J3Palette.blue), fontSize = 11.sp, maxLines = 1, softWrap = false,
+            CHECK_AGAIN, color = shadeColor(J3Palette.blue), fontSize = 12.sp, maxLines = 1, softWrap = false,
             modifier = Modifier.clickable(role = Role.Button, onClick = actions.checkAgain),
           )
         }
         Box(Modifier.weight(1f))
-        Text(j3.agents.SHOW_IN_PICKERS, color = shadeColor(J3Palette.dim), fontSize = 11.sp, maxLines = 1, softWrap = false)
+        Text(j3.agents.SHOW_IN_PICKERS, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, softWrap = false)
       }
       for (row in rows) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(line))

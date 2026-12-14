@@ -44,13 +44,13 @@ class RemovalWordsTest {
 
   @Test
   fun `the refusal names the first thread at work, says how many, or names a command`() {
-    assertEquals(Triple("shop cannot be removed now", "1 thread is working in it: Fix the price feed. Stop it or let it finish first.", "Show Thread"),
+    assertEquals(Triple("shop cannot be removed now", "1 thread is working in it: Fix the price feed. Stop it or let it finish first.", "Show thread"),
                  busyWords("shop", ProjectBusy(listOf("Fix the price feed"), "a", command = false)))
-    assertEquals(Triple("shop cannot be removed now", "3 threads are working in it: Fix the price feed and 2 more. Stop them or let them finish first.", "Show Thread"),
+    assertEquals(Triple("shop cannot be removed now", "3 threads are working in it: Fix the price feed and 2 more. Stop them or let them finish first.", "Show thread"),
                  busyWords("shop", ProjectBusy(listOf("Fix the price feed", "B", "C"), "a", command = false)))
-    assertEquals(Triple("shop cannot be removed now", "A command of j3 runs in it. Stop it or let it finish first.", "Show Terminal"),
+    assertEquals(Triple("shop cannot be removed now", "A command of j3 runs in it. Stop it or let it finish first.", "Show terminal"),
                  busyWords("shop", ProjectBusy(emptyList(), null, command = true)))
-    assertEquals(Triple("shop cannot be removed now", "1 thread is working in it: Fix the price feed. A command of j3 runs in it too. Stop them or let them finish first.", "Show Thread"),
+    assertEquals(Triple("shop cannot be removed now", "1 thread is working in it: Fix the price feed. A command of j3 runs in it too. Stop them or let them finish first.", "Show thread"),
                  busyWords("shop", ProjectBusy(listOf("Fix the price feed"), "a", command = true)))
   }
 

@@ -517,7 +517,7 @@ sealed interface BarAct {
 
   /** A link named a thread of the removed [folder]: the folder is made a project again, then [threadId] opens. */
   data class AddProject(val folder: String, val threadId: String) : BarAct {
-    override val words: String get() = "Add Project"
+    override val words: String get() = "Add project"
   }
 
   /** The project [name] was taken out of j3 from [places]: Undo puts it back there. */

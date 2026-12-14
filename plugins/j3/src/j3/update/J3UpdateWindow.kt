@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.ide.BrowserUtil
@@ -182,14 +183,15 @@ internal fun UpdateBody(view: UpdateView, state: UpdateState, actions: UpdateWin
   val blue = shadeColor(J3Palette.blue)
   val dim = shadeColor(J3Palette.dim)
   // As high as it needs, whatever the window is now: the window follows ([J3UpdateWindow.fit]).
-  Column(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { measured(it.height) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    Text(view.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.semantics { heading() })
+  Column(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { measured(it.height) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // The design system's dialog title: 600, 16 on 22.
+    Text(view.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp, modifier = Modifier.semantics { heading() })
     view.notes?.let { (text, cut) ->
       val shape = RoundedCornerShape(6.dp)
       // At most 12 lines of the notes' text, and a scroll for the rest.
       Box(
         Modifier.fillMaxWidth().heightIn(max = (12 * 18 + 16).dp).border(1.dp, shadeColor(J3Palette.line), shape).background(shadeColor(J3Palette.panel), shape)
-          .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
+          .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
       ) {
         j3.ui.chat.MarkdownMessage(text, onLink = { url -> if (notesLinkOpens(url)) BrowserUtil.browse(url) })
       }
@@ -212,11 +214,21 @@ internal fun UpdateBody(view: UpdateView, state: UpdateState, actions: UpdateWin
     }
     for (line in view.lines) UpdateLine(line)
     view.settingsLink?.let { Text(it, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button, onClick = actions.settings)) }
-    if (view.facts.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    if (view.facts.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       for (fact in view.facts) Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "${fact.label}: ${fact.value}" }) {
-        Text(fact.label, color = dim, fontSize = 12.sp, modifier = Modifier.width(100.dp))
+        Text(fact.label, color = dim, fontSize = 12.sp, modifier = Modifier.width(90.dp))
         val link = fact.link
-        if (link == null) Text(fact.value, fontSize = 12.sp)
+        val code = fact.code?.takeIf { fact.value.startsWith(it) }
+        val mono = org.jetbrains.jewel.foundation.theme.JewelTheme.editorTextStyle.fontFamily
+        if (link == null && code != null) Text(
+          // A file name in the editor's family, the rest of the value as the others.
+          androidx.compose.ui.text.buildAnnotatedString {
+            withStyle(androidx.compose.ui.text.SpanStyle(fontFamily = mono)) { append(code) }
+            append(fact.value.removePrefix(code))
+          },
+          fontSize = 12.sp,
+        )
+        else if (link == null) Text(fact.value, fontSize = 12.sp)
         else Text(fact.value, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button) { if (notesLinkOpens(link)) BrowserUtil.browse(link) })
       }
     }

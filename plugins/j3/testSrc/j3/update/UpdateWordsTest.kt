@@ -23,7 +23,7 @@ class UpdateWordsTest {
     assertEquals("New\n- a thing" to false, v.notes)
     assertEquals(
       listOf(Fact("You have", "0.1.2"), Fact("Found at", "github.com/d1m1tr1/j3/releases/latest", "https://github.com/d1m1tr1/j3/releases/latest"),
-             Fact("File", "j3-aarch64.dmg · 588 MB"), Fact("Checked", "just now")),
+             Fact("File", "j3-aarch64.dmg · 588 MB", code = "j3-aarch64.dmg"), Fact("Checked", "just now")),
       v.facts,
     )
     assertEquals("Open on GitHub", v.left)
@@ -75,7 +75,7 @@ class UpdateWordsTest {
   fun `frame 4 - up to date, and no answer`() {
     val up = view(UpdateState.Answer(Look.UpToDate("0.1.3", now - 120_000)))
     assertEquals("j3 is up to date", up.title)
-    assertEquals(listOf(Fact("You have", "0.1.3, the newest"), Fact("Asked", FOUND_AT, RELEASES_LATEST_PAGE), Fact("Checked", "2 min ago")), up.facts)
+    assertEquals(listOf(Fact("You have", "0.1.3, the newest"), Fact("Asked", FOUND_AT, RELEASES_LATEST_PAGE), Fact("Checked", "2m ago")), up.facts)
     assertEquals(listOf("Close"), up.buttons)
     assertEquals("Close", up.primary)
     val none = view(UpdateState.Answer(Look.Failed("github.com")))

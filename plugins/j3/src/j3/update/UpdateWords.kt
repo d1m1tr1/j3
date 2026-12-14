@@ -7,8 +7,8 @@ package j3.update
 /** How a line of the window is drawn: plain, dim, a tick, a cross, or amber. */
 enum class Tone { TEXT, DIM, PASSED, FAILED, AMBER }
 
-/** A fact of the window: its label, its value, and the address its value opens (null: none). */
-data class Fact(val label: String, val value: String, val link: String? = null)
+/** A fact of the window: its label, its value, the address its value opens (null: none), and the start of the value drawn as code (null: none). */
+data class Fact(val label: String, val value: String, val link: String? = null, val code: String? = null)
 
 /**
  * The window in one state: its title, the notes and whether they were cut, its bar (0 to 1), its lines, the link to the
@@ -88,7 +88,7 @@ fun updateView(state: UpdateState, own: String, working: Int, now: Long, os: Os 
         file != null -> UpdateView(
           "j3 $v is available", notes = releaseNotes(look.release.notes),
           facts = listOf(
-            Fact("You have", own), Fact("Found at", FOUND_AT, RELEASES_LATEST_PAGE), Fact("File", "${file.name} · ${sizeWords(file.size)}"),
+            Fact("You have", own), Fact("Found at", FOUND_AT, RELEASES_LATEST_PAGE), Fact("File", "${file.name} · ${sizeWords(file.size)}", code = file.name),
             Fact("Checked", j3.settings.agoWords(now - look.at)),
           ),
           left = OPEN_ON_GITHUB, buttons = listOf(LATER, DOWNLOAD), primary = DOWNLOAD,
