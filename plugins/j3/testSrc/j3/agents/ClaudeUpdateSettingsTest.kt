@@ -143,4 +143,38 @@ class ClaudeUpdateSettingsTest {
     val got = readClaudeUpdates(dir.resolve("home").toString(), mapOf("CLAUDE_CONFIG_DIR" to config.toString()), "Linux", managedDir = dir.resolve("none").toString())
     assertEquals(Found.File(config.resolve("settings.json").toString()), got.channelFrom)
   }
+
+  @Test
+  fun `a folder that cannot be entered or listed is not known, never missing`(@TempDir dir: Path) {
+    val home = dir.resolve("home")
+    val claudeDir = Files.createDirectories(home.resolve(".claude"))
+    Files.writeString(claudeDir.resolve("settings.json"), """{"env":{"DISABLE_UPDATES":"1"}}""")
+    val managed = Files.createDirectories(dir.resolve("managed"))
+    val parts = Files.createDirectories(managed.resolve("managed-settings.d"))
+    Files.writeString(parts.resolve("a.json"), """{"env":{"DISABLE_UPDATES":"1"}}""")
+    val closed = java.nio.file.attribute.PosixFilePermissions.fromString("---------")
+    val open = java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")
+    try {
+      Files.setPosixFilePermissions(claudeDir, closed)
+      Files.setPosixFilePermissions(parts, closed)
+      val got = readClaudeUpdates(home.toString(), emptyMap(), "Linux", managedDir = managed.toString())
+      assertNull(got.channel)
+      assertEquals(listOf(claudeDir.resolve("settings.json").toString(), parts.toString()), got.unreadable)
+    }
+    finally {
+      Files.setPosixFilePermissions(claudeDir, open)
+      Files.setPosixFilePermissions(parts, open)
+    }
+  }
+
+  @Test
+  fun `CLAUDE_CONFIG_DIR is taken as it is given`(@TempDir dir: Path) {
+    val config = Files.createDirectories(dir.resolve("config"))
+    Files.writeString(config.resolve("settings.json"), """{"autoUpdatesChannel":"stable"}""")
+    val spaced = readClaudeUpdates(dir.resolve("home").toString(), mapOf("CLAUDE_CONFIG_DIR" to "$config "), "Linux", managedDir = dir.resolve("none").toString())
+    assertNull(spaced.channelFrom)
+    val relative = readClaudeUpdates(dir.resolve("home").toString(), mapOf("CLAUDE_CONFIG_DIR" to "rel/dir"), "Linux", managedDir = dir.resolve("none").toString())
+    assertNull(relative.channel)
+    assertEquals(listOf("rel/dir/settings.json"), relative.unreadable)
+  }
 }

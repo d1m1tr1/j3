@@ -119,35 +119,42 @@ fun claudeUpdates(texts: List<Pair<String, String?>>, env: Map<String, String>):
 }
 
 /**
- * The user's settings file: `$CLAUDE_CONFIG_DIR/settings.json` when [env] sets that folder as a whole path, as
- * Claude Code reads it; else `<home>/.claude/settings.json`.
+ * The user's settings file: `$CLAUDE_CONFIG_DIR/settings.json` when [env] sets that folder, as Claude Code reads it,
+ * the value taken as it is; else `<home>/.claude/settings.json`.
  */
 fun userSettingsFile(home: String, env: Map<String, String>, windows: Boolean = ON_WINDOWS): String {
-  val dir = env["CLAUDE_CONFIG_DIR"]?.trim()?.takeIf { it.isNotEmpty() && (if (windows) isWholeWindowsPath(it) else it.startsWith("/")) }
   val separator = if (windows) "\\" else "/"
-  return if (dir != null) dir.trimEnd('/', '\\') + separator + "settings.json" else home.trimEnd('/', '\\') + separator + ".claude" + separator + "settings.json"
+  val dir = env["CLAUDE_CONFIG_DIR"]?.takeIf { it.isNotEmpty() }
+  return if (dir != null) dir.removeSuffix(separator) + separator + "settings.json" else home.trimEnd('/', '\\') + separator + ".claude" + separator + "settings.json"
 }
 
 /**
- * Reads the user's file and the managed files of [os] and calls [claudeUpdates]. A file that is not there is left
- * out. One that is there but is no regular file, is over 1 MB or cannot be read is given as unreadable. A link is
- * followed. Not on the UI thread.
+ * Reads the user's file and the managed files of [os] and calls [claudeUpdates]. A file that is surely not there is
+ * left out. One that is there, or that j3 cannot tell (a folder on its way that cannot be entered), but is no regular
+ * file, is over 1 MB or cannot be read is given as unreadable; so is a `managed-settings.d` that cannot be listed, and
+ * a user's file that is no whole path. A link is followed. Not on the UI thread.
  */
 internal fun readClaudeUpdates(
   home: String, env: Map<String, String>, os: String = System.getProperty("os.name").orEmpty(), managedDir: String = managedDir(os),
 ): ClaudeUpdates {
   val windows = os.startsWith("Windows", ignoreCase = true)
-  val files = listOf(userSettingsFile(home, env, windows)) + managedFiles(os, managedDir) { names(it) }
-  val texts = files.mapNotNull { path -> settingsText(path)?.let { path to it.text } }
+  val user = userSettingsFile(home, env, windows)
+  val whole = if (windows) isWholeWindowsPath(user) else user.startsWith("/")
+  val unlisted = ArrayList<String>()
+  val managed = managedFiles(os, managedDir) { folder -> names(folder) ?: emptyList<String>().also { unlisted += folder } }
+  val texts = (listOf(user) + managed).mapNotNull { path ->
+    if (path == user && !whole) path to null else settingsText(path)?.let { path to it.text }
+  } + unlisted.map { it to null }
   return claudeUpdates(texts, env)
 }
 
-/** The names in the folder [dir]; none when it is not there or cannot be read. */
-private fun names(dir: String): List<String> = try {
+/** The names in the folder [dir]; none when it is surely not there; null when it cannot be listed. */
+private fun names(dir: String): List<String>? = try {
   Files.list(Path.of(dir)).use { files -> files.map { it.fileName.toString() }.toList() }
 }
 catch (_: Exception) {
-  emptyList()
+  val there = runCatching { Files.notExists(Path.of(dir), LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false)
+  if (there) emptyList() else null
 }
 
 /** What was read of a settings file: its [text], or null when it cannot be read as one. */
@@ -162,7 +169,8 @@ private fun settingsText(path: String): Read? {
     return null
   }
   return try {
-    if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return null
+    // Not there only when j3 can tell: a folder on the way that cannot be entered makes it unreadable.
+    if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return null
     if (!Files.isRegularFile(file) || Files.size(file) > SETTINGS_MAX_BYTES) return Read(null)
     val bytes = Files.newInputStream(file).use { it.readNBytes(SETTINGS_MAX_BYTES + 1) }
     Read(if (bytes.size > SETTINGS_MAX_BYTES) null else bytes.toString(Charsets.UTF_8))
