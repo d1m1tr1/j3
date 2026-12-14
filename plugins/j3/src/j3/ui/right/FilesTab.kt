@@ -1223,6 +1223,20 @@ internal class FilesTab(
   }
 
   /** For a dev run: does [act] on the row of the file at [path], as its entry in the menu does. Says whether there was a row. */
+  /** For a dev run: the diff of the file at [path] against the ref [full], as a pick of it in the picker opens it. */
+  internal fun compareDiffForDev(path: String, full: String) {
+    val at = root ?: return
+    val node = hand.find(RowKey(at.place, path, false)) ?: return
+    val target = targetOf(node.userObject) ?: return
+    val list = listed?.get(at.place)
+    val repo = repositoryFor(path, list?.repos?.map { it.first }.orEmpty(), list?.topRepository == true) ?: return
+    scope.launch {
+      val top = withContext(Dispatchers.IO) { runCatching { Path.of(at.folder).toRealPath().resolve(repo).toString() }.getOrNull() } ?: return@launch
+      val ref = withContext(Dispatchers.IO) { j3.git.readRefs(top) }?.firstOrNull { it.full == full } ?: return@launch say("$full is not among the refs.")
+      showComparison(target, at, top, j3.git.insideRepository(path, repo), path.substringAfterLast('/'), j3.git.PickerRow(ref, null, null))
+    }
+  }
+
   internal fun actForDev(act: FileAct, path: String): Boolean {
     val place = root?.place ?: return false
     val node = hand.find(RowKey(place, path, false)) ?: return false

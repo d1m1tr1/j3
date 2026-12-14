@@ -345,6 +345,16 @@ internal class DevCommands : ProjectActivity {
             ThreadSessions.getInstance().get(thread.id).send("pwd")
             thread.projectPath
           }, filesTab = { filesTab(project) }, frame = { name -> frame(project, name, quiet = true) }))
+          "files-git" -> LOG.info("j3 dev files-git: " + filesGit(project, start = {
+            val repository = java.nio.file.Path.of(devRepository())
+            withContext(Dispatchers.IO) {
+              boardFiles(repository)
+              boardRefs(repository)
+            }
+            val thread = p7lThread(project, "Files: git")
+            ThreadSessions.getInstance().get(thread.id).send("pwd")
+            thread.projectPath
+          }, filesTab = { filesTab(project) }, frame = { name -> frame(project, name, quiet = true) }))
           "files-terminal" -> filesTerminal(project)
           "hover" -> hover(project)
           "changes-empty" -> changesEmpty(project)
