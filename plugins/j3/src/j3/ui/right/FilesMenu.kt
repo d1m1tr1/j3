@@ -271,3 +271,44 @@ fun changeTargetRefusal(workDir: String, folder: String, resolved: String?, path
   resolved != path -> "$path is a link now: its diff is not shown."
   else -> null
 }
+
+/** What Commit File…, Commit Folder… or a folder's Show Changes asks of Changes (issue #46). */
+sealed interface ChangesAsk {
+  /** Changes opens with [filter]; with [commit], in Uncommitted and with the focus in the message box. */
+  data class Open(val filter: ChangesFilter.Path, val commit: Boolean) : ChangesAsk
+
+  /** Nothing opens: the line under the tree says [text]. */
+  data class Say(val text: String) : ChangesAsk
+}
+
+/**
+ * What [act] on [target] asks of Changes: Commit File… and Commit Folder… open it in Uncommitted with the row alone and
+ * the focus in the message box; a folder's Show Changes with the folder alone, the focus in the list. The top row
+ * lists everything. A row whose project has no thread says why. Null for an act that opens no filter (a file's Show
+ * Changes opens its diff, as before).
+ */
+fun changesAsk(act: FileAct, target: FileTarget): ChangesAsk? {
+  val folder = target.kind == RowKind.FOLDER || target.kind == RowKind.TOP
+  val commit = when {
+    act == FileAct.COMMIT -> true
+    act == FileAct.CHANGES && folder -> false
+    else -> return null
+  }
+  val threadId = target.root.threadId ?: return ChangesAsk.Say(
+    if (!commit) WHY_NO_THREAD_CHANGES else if (folder) WHY_NO_THREAD_COMMIT_FOLDER else WHY_NO_THREAD_COMMIT_FILE,
+  )
+  return ChangesAsk.Open(ChangesFilter.Path(threadId, if (target.kind == RowKind.TOP) "" else target.path, folder), commit)
+}
+
+/**
+ * Why Changes does not open for the row at [path] (named [name]) of [folder], when the thread works in [workDir] now
+ * and [path] resolves inside it to [resolved] (null: not inside; the top row is `""`). A file that is gone opens:
+ * Changes lists its deletion. The folder and the
+ * path must be those the menu saw: a path that became a link leads to another file. Null when it can open.
+ */
+fun pathTargetRefusal(workDir: String, folder: String, resolved: String?, path: String, name: String, commit: Boolean = true): String? = when {
+  workDir.trimEnd('/') != folder.trimEnd('/') -> "The thread works in another folder now."
+  resolved == null -> "$name is not inside the thread's folder."
+  resolved != path -> if (commit) "$name is a link now, so j3 does not commit it." else "$name is a link now, so j3 does not show its changes."
+  else -> null
+}

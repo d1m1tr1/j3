@@ -655,6 +655,38 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   /**
+   * Commit File…, Commit Folder… and a folder's Show Changes of Files (issue #46): opens Changes for thread
+   * [threadId] with [filter] alone, the path of a row of [folder] named [name]. First, off the UI thread, the thread
+   * must still work in [folder], and the path must resolve inside it with no link on the way; else [say] tells why on
+   * the UI thread and nothing opens. With [commit], the scope is Uncommitted and the focus goes to the message box
+   * with the caret at the end; without, the scope stays and the focus stays in the list.
+   */
+  fun commitInChanges(filter: j3.ui.right.ChangesFilter.Path, folder: String, name: String, commit: Boolean, say: (String) -> Unit) {
+    val manager = ToolWindowManager.getInstance(project)
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(filter.threadId)
+      val refusal = if (thread == null) "The thread is gone." else {
+        val resolved = if (filter.path.isEmpty()) "" else j3.ui.right.insideFolder(java.nio.file.Path.of(thread.workDir), filter.path)?.relative
+        j3.ui.right.pathTargetRefusal(thread.workDir, folder, resolved, filter.path, name, commit)
+      }
+      if (refusal != null) {
+        manager.invokeLater { say(refusal) }
+        return@launch
+      }
+      if (commit) right.choose(filter.threadId) { it.copy(scope = j3.ui.right.ChangeScope.UNCOMMITTED, selected = null, notice = null) }
+      manager.invokeLater {
+        val window = manager.getToolWindow(J3Window.CHANGES.id) ?: return@invokeLater
+        window.show {
+          val tab = com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java) ?: return@show
+          tab.showDocuments(filter)
+          if (commit) tab.focusCommitMessage()
+        }
+      }
+      refresh()
+    }
+  }
+
+  /**
    * How a card "Run this yourself" runs its command: in a new terminal of its thread, with the Terminal window
    * brought up so that the run is seen.
    */

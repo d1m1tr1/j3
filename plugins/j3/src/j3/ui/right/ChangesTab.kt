@@ -545,6 +545,9 @@ internal class ChangesTab(
     render(threadState.value, lastBusy)
   }
 
+  /** Puts the focus in the message box of Commit, with the caret at the end of the draft. On the UI thread. */
+  fun focusCommitMessage() = commitArea.focusMessage()
+
   /** The cross of the chip, and a scope picked from the chat: every change is listed again. On the UI thread. */
   fun showAllChanges() {
     filter = filterAfterScopePicked(filter)

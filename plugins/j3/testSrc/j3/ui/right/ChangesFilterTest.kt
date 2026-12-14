@@ -110,6 +110,47 @@ class ChangesFilterTest {
     assertEquals("4 of 6 files", filteredSummary(List(4) { change("$it") }, 6, counted = false).files)
   }
 
+  private val root = FilesRoot("k", "t1", "shop", "shop", "/work/shop")
+  private val noThread = FilesRoot("k", null, "shop", "shop", "/work/shop")
+
+  @Test
+  fun `Commit File and Commit Folder open Changes with that row alone, or say that a thread is needed`() {
+    val feed = FileTarget(root, "internal/pricing/feed.go", RowKind.FILE, ignored = false)
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "internal/pricing/feed.go", folder = false), commit = true), changesAsk(FileAct.COMMIT, feed))
+    assertEquals(ChangesAsk.Say("Open a thread to commit this file."), changesAsk(FileAct.COMMIT, feed.copy(root = noThread)))
+    val docs = FileTarget(root, "docs", RowKind.FOLDER, ignored = false)
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "docs", folder = true), commit = true), changesAsk(FileAct.COMMIT, docs))
+    assertEquals(ChangesAsk.Say("Open a thread to commit this folder."), changesAsk(FileAct.COMMIT, docs.copy(root = noThread)))
+    // A folder's Show Changes keeps the scope and the focus in the list.
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "docs", folder = true), commit = false), changesAsk(FileAct.CHANGES, docs))
+    assertEquals(ChangesAsk.Say("Open a thread to see its changes."), changesAsk(FileAct.CHANGES, docs.copy(root = noThread)))
+    // The top row: everything, as today's Commit.
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "", folder = true), commit = true), changesAsk(FileAct.COMMIT, FileTarget(root, "", RowKind.TOP, ignored = false)))
+    // A file's Show Changes stays as today: no filter.
+    assertNull(changesAsk(FileAct.CHANGES, feed))
+  }
+
+  @Test
+  fun `Changes opens for a row only in the folder and through the path the menu saw`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val folder = dir.toRealPath()
+    java.nio.file.Files.createDirectories(folder.resolve("internal/pricing"))
+    java.nio.file.Files.writeString(folder.resolve("internal/pricing/feed.go"), "x")
+    java.nio.file.Files.writeString(folder.resolve("other.go"), "y")
+    fun resolved(path: String) = if (path.isEmpty()) "" else insideFolder(folder, path)?.relative
+    val f = folder.toString()
+    assertNull(pathTargetRefusal(f, f, resolved("internal/pricing/feed.go"), "internal/pricing/feed.go", "feed.go"))
+    assertNull(pathTargetRefusal(f, "$f/", resolved(""), "", "shop"))
+    assertEquals("The thread works in another folder now.", pathTargetRefusal("/trees/shop/fix", f, resolved("other.go"), "other.go", "other.go"))
+    // The file became a link to another file of the folder.
+    java.nio.file.Files.delete(folder.resolve("internal/pricing/feed.go"))
+    java.nio.file.Files.createSymbolicLink(folder.resolve("internal/pricing/feed.go"), folder.resolve("other.go"))
+    assertEquals("feed.go is a link now, so j3 does not commit it.", pathTargetRefusal(f, f, resolved("internal/pricing/feed.go"), "internal/pricing/feed.go", "feed.go"))
+    assertEquals("feed.go is a link now, so j3 does not show its changes.", pathTargetRefusal(f, f, resolved("internal/pricing/feed.go"), "internal/pricing/feed.go", "feed.go", commit = false))
+    // A file that is gone opens Changes, which lists its deletion; a path outside the folder does not.
+    assertNull(pathTargetRefusal(f, f, resolved("gone.go"), "gone.go", "gone.go"))
+    assertEquals("x is not inside the thread's folder.", pathTargetRefusal(f, f, resolved("../x"), "../x", "x"))
+  }
+
   @Test
   fun `Codex on issue 46 - a path in a repository whose read failed is not said to have no change`() {
     fun repo(root: String, changes: ThreadChanges?) = RepoChanges(j3.repos.Repo(root, "/w", root.substringAfterLast('/'), j3.repos.RepoKind.entries.first()), "main", changes)

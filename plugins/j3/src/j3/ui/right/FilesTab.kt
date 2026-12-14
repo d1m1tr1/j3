@@ -1926,7 +1926,8 @@ internal class FilesTab(
       FileAct.TERMINAL -> afterLook(target.copy(path = baseOf(target), kind = if (baseOf(target).isEmpty()) RowKind.TOP else RowKind.FOLDER), at) { openTerminal(baseOf(target), at) }
       FileAct.EXPAND_BELOW -> hand.find(RowKey(at.place, if (target.kind == RowKind.TOP) RowKey.TOP else target.path, true))?.let { expandBelow(it) }
       FileAct.RELOAD -> reload()
-      FileAct.CHANGES -> {
+      FileAct.COMMIT -> openChanges(act, target, at)
+      FileAct.CHANGES -> if (folderRow) openChanges(act, target, at) else {
         val threadId = at.threadId ?: return say(WHY_NO_THREAD_CHANGES)
         val change = changeOf(target.path, changes(at)) ?: return say(WHY_NO_CHANGES)
         project.getService(j3.ui.panel.ThreadPanelController::class.java)?.showChangeOfFile(threadId, at.folder, target.path, change)
@@ -1941,6 +1942,22 @@ internal class FilesTab(
       FileAct.REMOVE_PROJECT -> if (target.kind == RowKind.TOP) project.getService(j3.ui.ThreadsController::class.java)?.askRemoveFromJ3(target.root.project)
       FileAct.ROLL_BACK -> if (!folderRow) askRollBack(target, at)
       else -> {}
+    }
+  }
+
+  /**
+   * Commit File…, Commit Folder… and a folder's Show Changes (issue #46): Changes with the row alone, after the
+   * controller checked the thread's folder and the path off the UI thread. The thread and folder are those of the row
+   * at the press.
+   */
+  private fun openChanges(act: FileAct, target: FileTarget, at: FilesRoot) {
+    when (val ask = changesAsk(act, target)) {
+      null -> {}
+      is ChangesAsk.Say -> say(ask.text)
+      is ChangesAsk.Open -> {
+        val name = target.path.ifEmpty { at.name }.substringAfterLast('/')
+        project.getService(j3.ui.panel.ThreadPanelController::class.java)?.commitInChanges(ask.filter, at.folder, name, ask.commit) { text -> if (at in roots) say(text) }
+      }
     }
   }
 
@@ -2090,10 +2107,11 @@ internal class FilesTab(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
       FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK, FileAct.REMOVE_PROJECT,
+      FileAct.COMMIT,
     )
 
     /** The acts that a folder row gets only when a later task builds them for a folder. */
-    val FOLDER_LATER = setOf(FileAct.CHANGES, FileAct.HISTORY, FileAct.ROLL_BACK)
+    val FOLDER_LATER = setOf(FileAct.HISTORY, FileAct.ROLL_BACK)
 
     /** Expand all opens this many rows at most. */
     const val EXPAND_ALL_ROWS = 5_000

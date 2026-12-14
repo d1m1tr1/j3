@@ -406,6 +406,12 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     repaint()
   }
 
+  /** Puts the focus in the message box, with the caret at the end of the draft (Commit File…, issue #46). On the UI thread. */
+  fun focusMessage() {
+    message.caretPosition = message.document.length
+    message.requestFocusInWindow()
+  }
+
   /** For the dev commands: types [text] into the box, as the keyboard does. */
   fun type(text: String) {
     message.text = text
