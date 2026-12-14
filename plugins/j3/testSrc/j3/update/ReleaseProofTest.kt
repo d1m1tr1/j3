@@ -7,12 +7,18 @@ import org.junit.jupiter.api.Test
 import java.nio.file.Path
 
 class ReleaseProofTest {
-  private val file = Path.of("/tmp/j3-proof/j3-0.1.4-aarch64.dmg.part")
+  /** A file of the test, as the download leaves it: the proofs read it before and after the programs. */
+  private val file: Path = java.nio.file.Files.createTempFile("j3-proof", ".dmg.part").also { java.nio.file.Files.writeString(it, "image") }
+
+  @org.junit.jupiter.api.AfterEach
+  fun gone() {
+    java.nio.file.Files.deleteIfExists(file)
+  }
   private val asset = Asset("j3-aarch64.dmg", 1, "https://github.com/d1m1tr1/j3/releases/download/v0.1.4/j3-aarch64.dmg", HEX)
 
   /** `codesign -dv --verbose=2` of a signed image, as the release workflow makes it (written by hand). */
   private fun shown(team: String = "ABCDE12345", authority: String = "Developer ID Application: Someone (ABCDE12345)") = """
-    Executable=/tmp/j3-proof/j3-0.1.4-aarch64.dmg.part
+    Executable=/x/j3-0.1.4-aarch64.dmg.part
     Identifier=j3-aarch64
     Format=disk image
     CodeDirectory v=20100 size=179 flags=0x0(none) hashes=1+6 location=embedded
@@ -47,7 +53,7 @@ class ReleaseProofTest {
   @Test
   fun `all three pass on a Mac, with the programs called by their whole path`() {
     val runner = fake()
-    assertEquals(passed(Proof.CHECKSUM, Proof.SIGNATURE, Proof.NOTARIZED), prove(file, HEX, asset, HEX, Os.MAC, "ABCDE12345", runner))
+    assertEquals(passed(Proof.CHECKSUM, Proof.SIGNATURE, Proof.NOTARIZED), prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.Team("ABCDE12345"), runner))
     assertEquals(listOf(CODESIGN, CODESIGN, SPCTL), runner.ran.map { it[0] })
     assertEquals("/usr/bin/codesign", CODESIGN)
     assertEquals("/usr/sbin/spctl", SPCTL)
@@ -59,7 +65,7 @@ class ReleaseProofTest {
     val other = "0".repeat(64)
     for ((digest, line) in listOf(HEX to HEX, other to HEX, HEX to other)) {
       val runner = fake()
-      val got = prove(file, if (digest == HEX && line == HEX) other else HEX, asset.copy(sha256 = digest), line, Os.MAC, "ABCDE12345", runner)
+      val got = prove(file, if (digest == HEX && line == HEX) other else HEX, asset.copy(sha256 = digest), line, Os.MAC, OwnTeam.Team("ABCDE12345"), runner)
       assertTrue(got.single() is ProofResult.Failed && (got.single() as ProofResult.Failed).proof == Proof.CHECKSUM, got.toString())
       assertTrue(runner.ran.isEmpty())
     }
@@ -67,16 +73,16 @@ class ReleaseProofTest {
 
   @Test
   fun `no digest takes the sum of the sha256 file alone, and neither is a failure`() {
-    assertEquals(passed(Proof.CHECKSUM), prove(file, HEX, asset.copy(sha256 = null), HEX, Os.WINDOWS, null, fake()))
-    assertEquals(listOf(ProofResult.Failed(Proof.CHECKSUM, NO_CHECKSUM)), prove(file, HEX, asset.copy(sha256 = null), null, Os.WINDOWS, null, fake()))
-    assertTrue(prove(file, HEX, asset, null, Os.WINDOWS, null, fake()).single() is ProofResult.Failed)
+    assertEquals(passed(Proof.CHECKSUM), prove(file, HEX, asset.copy(sha256 = null), HEX, Os.WINDOWS, OwnTeam.ByHand, fake()))
+    assertEquals(listOf(ProofResult.Failed(Proof.CHECKSUM, NO_CHECKSUM)), prove(file, HEX, asset.copy(sha256 = null), null, Os.WINDOWS, OwnTeam.ByHand, fake()))
+    assertTrue(prove(file, HEX, asset, null, Os.WINDOWS, OwnTeam.ByHand, fake()).single() is ProofResult.Failed)
   }
 
   @Test
   fun `a signature that is not whole, of another team, not a Developer ID or with no team fails`() {
     for (runner in listOf(fake(verify = 1 to "invalid"), fake(verify = null), fake(show = shown(team = "ZZZZZ99999")), fake(show = shown(authority = "Apple Development: Someone (ABCDE12345)")),
                           fake(show = shown(team = "not set")), fake(show = shown() + "\nTeamIdentifier=ZZZZZ99999"))) {
-      val got = prove(file, HEX, asset, HEX, Os.MAC, "ABCDE12345", runner)
+      val got = prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.Team("ABCDE12345"), runner)
       assertEquals(ProofResult.Passed(Proof.CHECKSUM), got.first())
       assertEquals(Proof.SIGNATURE, (got.last() as ProofResult.Failed).proof)
       assertTrue(runner.ran.none { it[0] == SPCTL })
@@ -86,15 +92,15 @@ class ReleaseProofTest {
   @Test
   fun `a refused notarization, one with no such source, or a timeout fails`() {
     for (assess in listOf(3 to "rejected\nsource=Unnotarized Developer ID", 0 to "accepted\nsource=Developer ID", null, 0 to "accepted\nthe source=Notarized Developer ID is not this")) {
-      val got = prove(file, HEX, asset, HEX, Os.MAC, "ABCDE12345", fake(assess = assess))
-      assertEquals(ProofResult.Failed(Proof.NOTARIZED, "Apple did not notarize it."), got.last(), assess.toString())
+      val got = prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.Team("ABCDE12345"), fake(assess = assess))
+      assertEquals(Proof.NOTARIZED, (got.last() as ProofResult.Failed).proof, assess.toString())
     }
   }
 
   @Test
   fun `a j3 built by hand has no developer to compare, runs no codesign, and still asks Apple`() {
     val runner = fake()
-    assertEquals(listOf(ProofResult.Passed(Proof.CHECKSUM), ProofResult.NoTeamOfOwn, ProofResult.Passed(Proof.NOTARIZED)), prove(file, HEX, asset, HEX, Os.MAC, null, runner))
+    assertEquals(listOf(ProofResult.Passed(Proof.CHECKSUM), ProofResult.NoTeamOfOwn, ProofResult.Passed(Proof.NOTARIZED)), prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.ByHand, runner))
     assertTrue(runner.ran.none { it[0] == CODESIGN })
   }
 
@@ -102,7 +108,7 @@ class ReleaseProofTest {
   fun `Windows and Linux have the checksum only, with no program run`() {
     for (os in listOf(Os.WINDOWS, Os.LINUX)) {
       val runner = fake()
-      assertEquals(passed(Proof.CHECKSUM), prove(file, HEX, asset, HEX, os, "ABCDE12345", runner))
+      assertEquals(passed(Proof.CHECKSUM), prove(file, HEX, asset, HEX, os, OwnTeam.Team("ABCDE12345"), runner))
       assertTrue(runner.ran.isEmpty())
     }
   }
@@ -118,12 +124,42 @@ class ReleaseProofTest {
   @Test
   fun `the team of the j3 that runs comes from its bundle, and a build by hand has none`() {
     val runner = fake()
-    assertEquals("ABCDE12345", ownTeam(runner, Path.of("/tmp/j3-proof/j3.app")))
+    assertEquals(OwnTeam.Team("ABCDE12345"), ownTeam(runner, Path.of("/tmp/j3-proof/j3.app")))
     assertEquals(listOf(CODESIGN, "-dv", "--verbose=2", "/tmp/j3-proof/j3.app"), runner.ran.single())
-    assertNull(ownTeam(fake(), null))
-    assertNull(ownTeam(fake(), Path.of("/Users/x/platform")))
-    assertNull(ownTeam(fake(show = shown(team = "not set")), Path.of("/tmp/j3-proof/j3.app")))
+    assertEquals(OwnTeam.ByHand, ownTeam(fake(), null))
+    assertEquals(OwnTeam.ByHand, ownTeam(fake(), Path.of("/Users/x/platform")))
+    assertEquals(OwnTeam.ByHand, ownTeam(fake(show = shown(team = "not set")), Path.of("/tmp/j3-proof/j3.app")))
     assertEquals(Path.of("/tmp/j3-proof/j3.app"), ownBundle(Path.of("/tmp/j3-proof/j3.app/Contents")))
     assertNull(ownBundle(Path.of("/Users/x/platform")))
+  }
+
+  @Test
+  fun `Codex on 647188cc92f4 - a team of its own that cannot be read is no build by hand, and fails the signature`() {
+    for (runner in listOf(Fake(show = null, assess = null), Fake(show = 1 to "error: something else", assess = null), Fake(show = 0 to "Executable=/x\nAuthority=Developer ID Application: A (B)", assess = null))) {
+      assertEquals(OwnTeam.Unknown, ownTeam(runner, Path.of("/tmp/j3-proof/j3.app")))
+    }
+    assertEquals(OwnTeam.ByHand, ownTeam(Fake(show = 1 to "/tmp/j3-proof/j3.app: code object is not signed at all", assess = null), Path.of("/tmp/j3-proof/j3.app")))
+    val got = prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.Unknown, fake())
+    assertEquals(ProofResult.Failed(Proof.SIGNATURE, "j3 could not read the developer of your j3."), got.last())
+  }
+
+  @Test
+  fun `Codex on 647188cc92f4 - a notarization that macOS did not answer is said so, and fails`() {
+    val got = prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.Team("ABCDE12345"), fake(assess = null))
+    assertEquals(ProofResult.Failed(Proof.NOTARIZED, "macOS did not answer whether Apple notarized it."), got.last())
+  }
+
+  @Test
+  fun `Codex on 647188cc92f4 - a file that changed while the programs read it fails`() {
+    var reads = 0
+    val got = prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.Team("ABCDE12345"), fake(), fileNow = { "read ${reads++}" })
+    assertEquals(ProofResult.Failed(Proof.CHECKSUM, "The file changed while j3 checked it."), got.last())
+    assertEquals(ProofResult.Failed(Proof.CHECKSUM, "The file changed while j3 checked it."), prove(file, HEX, asset, HEX, Os.MAC, OwnTeam.Team("ABCDE12345"), fake(), fileNow = { null }).last())
+  }
+
+  @Test
+  fun `Codex on 647188cc92f4 - a program whose output was not read to its end gives nothing`() {
+    assertNull(ProcessRunner.run(listOf("/bin/sh", "-c", "sleep 5"), 300))
+    assertEquals(0 to "hello\n", ProcessRunner.run(listOf("/bin/echo", "hello"), 5_000))
   }
 }

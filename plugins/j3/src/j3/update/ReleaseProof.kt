@@ -23,6 +23,28 @@ sealed interface ProofResult {
   data object NoTeamOfOwn : ProofResult
 }
 
+/** The developer of the j3 that runs: its team, none because it was built by hand, or not known because it could not be read. */
+sealed interface OwnTeam {
+  data class Team(val id: String) : OwnTeam
+  data object ByHand : OwnTeam
+  data object Unknown : OwnTeam
+}
+
+/** What a file is now, its identity on the disk and its SHA-256, or null when it cannot be read: the same before and after the programs. */
+fun fileIdentity(file: Path): String? = runCatching {
+  val key = java.nio.file.Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+  val digest = java.security.MessageDigest.getInstance("SHA-256")
+  java.nio.file.Files.newInputStream(file, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { input ->
+    val buffer = ByteArray(1 shl 16)
+    while (true) {
+      val read = input.read(buffer)
+      if (read < 0) break
+      digest.update(buffer, 0, read)
+    }
+  }
+  "$key:" + digest.digest().joinToString("") { "%02x".format(it) }
+}.getOrNull()
+
 /** A program's exit and its output (stdout + stderr), or null when it did not end in time or could not run. */
 fun interface Runner {
   fun run(command: List<String>, timeoutMs: Long): Pair<Int, String>?
@@ -54,9 +76,10 @@ fun signatureFields(output: String): Pair<String?, String?> {
 
 /**
  * Calls made 7, in order; stops at the first failure. [sha256] is the hash of the bytes written, [sha256File] the hex
- * that the `.sha256` file gave (null when it gave none that is one). [ownTeam] null: the j3 that runs was built by hand.
+ * that the `.sha256` file gave (null when it gave none that is one). [ownTeam] is the developer of the j3 that runs.
+ * [fileNow] tells what the file is before and after the programs read it by its path: a file that changed meanwhile fails.
  */
-fun prove(file: Path, sha256: String, asset: Asset, sha256File: String?, os: Os, ownTeam: String?, runner: Runner): List<ProofResult> {
+fun prove(file: Path, sha256: String, asset: Asset, sha256File: String?, os: Os, ownTeam: OwnTeam, runner: Runner, fileNow: (Path) -> String? = ::fileIdentity): List<ProofResult> {
   val sum = sha256.lowercase()
   val checksum = when {
     asset.sha256 == null && sha256File == null -> ProofResult.Failed(Proof.CHECKSUM, NO_CHECKSUM)
@@ -67,31 +90,49 @@ fun prove(file: Path, sha256: String, asset: Asset, sha256File: String?, os: Os,
     else -> ProofResult.Passed(Proof.CHECKSUM)
   }
   if (checksum is ProofResult.Failed || os != Os.MAC) return listOf(checksum)
+  val before = fileNow(file) ?: return listOf(ProofResult.Failed(Proof.CHECKSUM, CHANGED))
   val results = arrayListOf<ProofResult>(checksum)
   val target = file.toString()
-  if (ownTeam == null) results += ProofResult.NoTeamOfOwn
-  else {
-    val verified = runner.run(listOf(CODESIGN, "--verify", "--strict", "--verbose=2", target), PROOF_MS)
-    if (verified == null || verified.first != 0) return results + ProofResult.Failed(Proof.SIGNATURE, "The signature is not whole.")
-    val shown = runner.run(listOf(CODESIGN, "-dv", "--verbose=2", target), PROOF_MS)
-    if (shown == null || shown.first != 0) return results + ProofResult.Failed(Proof.SIGNATURE, "The signature could not be read.")
-    val (team, authority) = signatureFields(shown.second)
-    if (authority?.startsWith(DEVELOPER_ID) != true) return results + ProofResult.Failed(Proof.SIGNATURE, "It is not signed with a Developer ID.")
-    if (team == null || team != ownTeam) return results + ProofResult.Failed(Proof.SIGNATURE, "Another developer signed it.")
-    results += ProofResult.Passed(Proof.SIGNATURE)
+  when (ownTeam) {
+    OwnTeam.ByHand -> results += ProofResult.NoTeamOfOwn
+    OwnTeam.Unknown -> return results + ProofResult.Failed(Proof.SIGNATURE, "j3 could not read the developer of your j3.")
+    is OwnTeam.Team -> {
+      val verified = runner.run(listOf(CODESIGN, "--verify", "--strict", "--verbose=2", target), PROOF_MS)
+      if (verified == null || verified.first != 0) return results + ProofResult.Failed(Proof.SIGNATURE, "The signature is not whole.")
+      val shown = runner.run(listOf(CODESIGN, "-dv", "--verbose=2", target), PROOF_MS)
+      if (shown == null || shown.first != 0) return results + ProofResult.Failed(Proof.SIGNATURE, "The signature could not be read.")
+      val (team, authority) = signatureFields(shown.second)
+      if (authority?.startsWith(DEVELOPER_ID) != true) return results + ProofResult.Failed(Proof.SIGNATURE, "It is not signed with a Developer ID.")
+      if (team == null || team != ownTeam.id) return results + ProofResult.Failed(Proof.SIGNATURE, "Another developer signed it.")
+      results += ProofResult.Passed(Proof.SIGNATURE)
+    }
   }
   val assessed = runner.run(listOf(SPCTL, "--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", target), PROOF_MS)
-  val notarized = assessed != null && assessed.first == 0 && assessed.second.lines().any { it.trim() == "source=Notarized Developer ID" }
-  results += if (notarized) ProofResult.Passed(Proof.NOTARIZED) else ProofResult.Failed(Proof.NOTARIZED, "Apple did not notarize it.")
+  results += when {
+    // No answer is not a no: it is said so, and it is no proof either.
+    assessed == null -> ProofResult.Failed(Proof.NOTARIZED, "macOS did not answer whether Apple notarized it.")
+    assessed.first == 0 && assessed.second.lines().any { it.trim() == "source=Notarized Developer ID" } -> ProofResult.Passed(Proof.NOTARIZED)
+    else -> ProofResult.Failed(Proof.NOTARIZED, "Apple did not notarize it.")
+  }
+  if (results.last() is ProofResult.Failed) return results
+  // The programs read the file by its path: it must be the one that was hashed, as it was.
+  if (fileNow(file) != before) return results + ProofResult.Failed(Proof.CHECKSUM, CHANGED)
   return results
 }
 
-/** The running j3's team, from its own bundle; null for a dev build, no bundle or no team. Off the UI thread. */
-fun ownTeam(runner: Runner, bundle: Path?): String? {
-  if (bundle == null || !bundle.fileName.toString().endsWith(".app")) return null
-  val shown = runner.run(listOf(CODESIGN, "-dv", "--verbose=2", bundle.toString()), PROOF_MS) ?: return null
-  if (shown.first != 0) return null
-  return signatureFields(shown.second).first
+private const val CHANGED = "The file changed while j3 checked it."
+
+/**
+ * The running j3's developer, from its own bundle: [OwnTeam.ByHand] for no bundle (a dev build), one that is not
+ * signed, or signed with no team; [OwnTeam.Unknown] when it cannot be read. Off the UI thread.
+ */
+fun ownTeam(runner: Runner, bundle: Path?): OwnTeam {
+  if (bundle == null || !bundle.fileName.toString().endsWith(".app")) return OwnTeam.ByHand
+  val shown = runner.run(listOf(CODESIGN, "-dv", "--verbose=2", bundle.toString()), PROOF_MS) ?: return OwnTeam.Unknown
+  val lines = shown.second.lines().map { it.trim() }
+  if (shown.first != 0) return if (lines.any { it.endsWith(": code object is not signed at all") }) OwnTeam.ByHand else OwnTeam.Unknown
+  signatureFields(shown.second).first?.let { return OwnTeam.Team(it) }
+  return if (lines.any { it == "TeamIdentifier=not set" }) OwnTeam.ByHand else OwnTeam.Unknown
 }
 
 /** The bundle of the j3 that runs (`…/j3.app`), from its home `…/j3.app/Contents`; null when it is not in one. */
@@ -102,6 +143,7 @@ object ProcessRunner : Runner {
   override fun run(command: List<String>, timeoutMs: Long): Pair<Int, String>? {
     val process = runCatching { ProcessBuilder(command).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start() }.getOrNull() ?: return null
     val output = java.io.ByteArrayOutputStream()
+    val failed = java.util.concurrent.atomic.AtomicBoolean()
     val reader = Thread {
       runCatching {
         process.inputStream.use { input ->
@@ -109,10 +151,10 @@ object ProcessRunner : Runner {
           while (true) {
             val read = input.read(buffer)
             if (read < 0) break
-            if (output.size() < 64 * 1024) output.write(buffer, 0, minOf(read, 64 * 1024 - output.size()))
+            synchronized(output) { if (output.size() < 64 * 1024) output.write(buffer, 0, minOf(read, 64 * 1024 - output.size())) }
           }
         }
-      }
+      }.onFailure { failed.set(true) }
     }.apply { isDaemon = true; start() }
     try {
       if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
@@ -120,6 +162,8 @@ object ProcessRunner : Runner {
         return null
       }
       reader.join(2_000)
+      // An output that was not read to its end is no answer.
+      if (reader.isAlive || failed.get()) return null
       return process.exitValue() to synchronized(output) { output.toString(Charsets.UTF_8) }
     }
     catch (e: InterruptedException) {

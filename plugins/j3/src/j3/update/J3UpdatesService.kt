@@ -184,7 +184,7 @@ class J3UpdatesService(internal val scope: CoroutineScope) : Disposable {
       val text = loader().text(asset.second)
       val sum = text?.let { sha256Line(it, asset.first.name) }
       val runner = J3UpdateDev.runner ?: ProcessRunner
-      val team = if (J3UpdateDev.runner != null) J3UpdateDev.team else ownTeam(runner, ownBundle(Path.of(com.intellij.openapi.application.PathManager.getHomePath())))
+      val team = if (J3UpdateDev.runner != null) J3UpdateDev.team?.let { OwnTeam.Team(it) } ?: OwnTeam.ByHand else ownTeam(runner, ownBundle(Path.of(com.intellij.openapi.application.PathManager.getHomePath())))
       prove(done.part, done.sha256, asset.first, sum, currentOs(), team, runner)
     },
     place = { release, asset, part -> placeFile(part, asset, release.version) },
