@@ -3,7 +3,10 @@ package j3.git
 import java.io.IOException
 import java.nio.file.Path
 
-/** A branch or tag of a repository: its short [name], its [full] name, the [commit] it names (a tag peeled) and its [kind]. */
+/**
+ * A branch or tag of a repository: its short [name], its [full] name, what it names ([commit]: a branch's commit, a
+ * tag's object peeled once) and its [kind]. [readLeft] reads the commit of the ref again, to the end of its peeling.
+ */
 data class Ref(val name: String, val full: String, val commit: String, val kind: RefKind)
 
 enum class RefKind { LOCAL, REMOTE, TAG }
@@ -37,8 +40,10 @@ internal fun readRefs(repository: String, environment: Map<String, String> = emp
       )
       if (!listed.ok || listed.cut) return@oneGitAtATime null
       val refs = ArrayList<Ref>()
-      // A ref name holds no line break and no NUL: one ref a line, its fields apart by NUL.
-      for (line in listed.stdout.decodeToString().split('\n')) {
+      // A ref name holds no line break and no NUL: one ref a line, its fields apart by NUL. A name that is not text is
+      // left out: read loosely, it would be another name, or two refs one.
+      for (raw in rawLines(listed.stdout)) {
+        val line = textOrNull(raw) ?: continue
         if (line.isEmpty()) continue
         val fields = line.split('\u0000')
         if (fields.size != 3) return@oneGitAtATime null
@@ -57,6 +62,18 @@ internal fun readRefs(repository: String, environment: Map<String, String> = emp
   catch (_: GitUnavailable) {
     null
   }
+}
+
+/** [bytes] cut at each line break. */
+private fun rawLines(bytes: ByteArray): List<ByteArray> {
+  val lines = ArrayList<ByteArray>()
+  var from = 0
+  for (at in 0..bytes.size) {
+    if (at < bytes.size && bytes[at] != '\n'.code.toByte()) continue
+    lines += bytes.copyOfRange(from, at)
+    from = at + 1
+  }
+  return lines
 }
 
 /**

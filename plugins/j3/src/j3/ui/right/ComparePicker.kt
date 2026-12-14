@@ -39,7 +39,10 @@ internal fun comparePicker(name: String, rows: List<PickerRow>, context: DataCon
   val group = DefaultActionGroup()
   for (row in rows) {
     row.group?.let { group.add(Separator.create(it)) }
-    group.add(object : AnAction(row.ref.name), RowIcon, RowNote {
+    group.add(object : AnAction(), RowIcon, RowNote {
+      // A ref's name as it is: an `_` or `&` in it is no mnemonic.
+      init { templatePresentation.setText(row.ref.name, false) }
+
       override val rowIcon: javax.swing.Icon? = MenuIcons.of(if (row.ref.kind == RefKind.TAG) "tag" else "branch")
       override val note: String = row.note.orEmpty()
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
@@ -54,10 +57,13 @@ internal fun comparePicker(name: String, rows: List<PickerRow>, context: DataCon
   return popup
 }
 
-/** Shows [left] of [name] on [ref] against [file], the live file, in a diff tab of its own. On the UI thread. */
-internal fun showCompare(project: Project, name: String, ref: String, left: LeftSide.Text, file: VirtualFile) {
+/**
+ * Shows [left] of [name] on [ref] against [file], the live file whose [document] was loaded off the UI thread, in a
+ * diff tab of its own. On the UI thread.
+ */
+internal fun showCompare(project: Project, name: String, ref: String, left: LeftSide.Text, file: VirtualFile, document: com.intellij.openapi.editor.Document) {
   val (title, leftTitle, rightTitle) = compareTitles(name, ref, left.commit)
   val contents = DiffContentFactory.getInstance()
-  val request = SimpleDiffRequest(title, contents.create(project, left.text, file.fileType), contents.create(project, file), leftTitle, rightTitle)
+  val request = SimpleDiffRequest(title, contents.create(project, left.text, file.fileType), contents.create(project, document, file), leftTitle, rightTitle)
   DiffManager.getInstance().showDiff(project, request)
 }

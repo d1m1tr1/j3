@@ -116,4 +116,16 @@ class CompareRefTest {
     git(repo, "init", "-q", "-b", "main")
     assertEquals(emptyList<Ref>(), readRefs(repo.toString(), env))
   }
+
+  @Test
+  fun `Codex on issue 46 - a ref whose name is not text is left out, never read as another name`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    // A packed ref can hold bytes that a file name on the disk cannot.
+    val line = (head(repo) + " refs/heads/x").toByteArray() + byteArrayOf(0xff.toByte(), '\n'.code.toByte())
+    val packed = repo.resolve(".git/packed-refs")
+    Files.write(packed, (if (Files.exists(packed)) Files.readAllBytes(packed) else ByteArray(0)) + line)
+    val refs = readRefs(repo.toString(), env)!!
+    assertTrue(refs.any { it.name == "main" })
+    assertTrue(refs.none { it.name.startsWith("x") }, refs.toString())
+  }
 }

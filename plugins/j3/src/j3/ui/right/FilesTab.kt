@@ -2122,8 +2122,10 @@ internal class FilesTab(
           }
         }
         @Suppress("UNCHECKED_CAST") val (top, inside) = found as? Pair<String, String> ?: return@launch say(found as String)
-        val read = scope.async(Dispatchers.IO) { j3.git.readRefs(top)?.let { it to j3.git.readCurrentBranch(top) } }
-        val refs = kotlinx.coroutines.withTimeoutOrNull(2_000) { read.await() } ?: return@launch say(REFS_NOT_READ)
+        // At the limit the read is interrupted, and git with it: nothing keeps the repository's turn.
+        val refs = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+          kotlinx.coroutines.runInterruptible(Dispatchers.IO) { j3.git.readRefs(top)?.let { it to j3.git.readCurrentBranch(top) } }
+        } ?: return@launch say(REFS_NOT_READ)
         if (refs.first.isEmpty()) return@launch say(NO_REFS)
         if (at !in roots) return@launch
         val context = com.intellij.ide.DataManager.getInstance().getDataContext(tree)
@@ -2142,12 +2144,16 @@ internal class FilesTab(
     scope.launch {
       val left = withContext(Dispatchers.IO) { j3.git.readLeft(top, row.ref.full, inside, row.ref.name) }
       if (left is j3.git.LeftSide.Refused) return@launch say(left.reason)
-      // The right side is the file the menu saw, no link: found again off the UI thread.
-      val file = withContext(Dispatchers.IO) {
-        (lookAgain(target) as? Look.Found)?.at?.file?.takeIf { !java.nio.file.Files.isSymbolicLink(it) }?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }
-      } ?: return@launch say("$name is gone, or it is a link now: no diff is shown.")
+      // The right side is the file the menu saw, no link, in the repository that was read: found again off the UI
+      // thread, and its text loaded there too.
+      val found = withContext(Dispatchers.IO) {
+        (lookAgain(target) as? Look.Found)?.at?.file
+          ?.takeIf { !java.nio.file.Files.isSymbolicLink(it) && it.startsWith(Path.of(top)) }
+          ?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }
+          ?.let { file -> com.intellij.openapi.application.readAction { com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file) }?.let { file to it } }
+      } ?: return@launch say("$name is gone, a link, or in another repository now: no diff is shown.")
       if (at !in roots) return@launch
-      showCompare(project, name, row.ref.name, left as j3.git.LeftSide.Text, file)
+      showCompare(project, name, row.ref.name, left as j3.git.LeftSide.Text, found.first, found.second)
     }
   }
 
