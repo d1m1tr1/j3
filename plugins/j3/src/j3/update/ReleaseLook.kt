@@ -45,15 +45,19 @@ suspend fun lookForRelease(address: String, own: String?, os: Os, arch: String, 
 
 /**
  * The minutes that GitHub asks j3 to wait: a 403 or 429 with `x-ratelimit-remaining: 0` and a time in
- * `x-ratelimit-reset` (seconds since 1970). At least 1. Null for any other refusal.
+ * `x-ratelimit-reset` (seconds since 1970). At least 1, at most a week. Null for any other refusal.
  */
 fun waitMinutes(refused: Fetched.Refused, now: Long): Int? {
   if (refused.code != 403 && refused.code != 429) return null
   if (refused.remaining?.trim() != "0") return null
-  val reset = refused.reset?.trim()?.toLongOrNull() ?: return null
-  val ms = reset * 1000 - now
-  return ((ms + 59_999) / 60_000).coerceIn(1, 24 * 60).toInt()
+  val reset = refused.reset?.trim()?.toLongOrNull()?.takeIf { it in 0..MAX_RESET_S } ?: return null
+  val minutes = ((reset * 1000 - now + 59_999) / 60_000).coerceAtLeast(1)
+  // A wait of more than a week is no limit of GitHub's: j3 cannot say how long, so it is a failure.
+  return minutes.takeIf { it <= 7 * 24 * 60 }?.toInt()
 }
+
+/** The latest time of a reset that j3 reads, in seconds since 1970 (the year 2286): nothing overflows below it. */
+private const val MAX_RESET_S: Long = 9_999_999_999L
 
 /** The `Accept` of the look, as GitHub asks for its API. */
 const val GITHUB_JSON: String = "application/vnd.github+json"

@@ -128,25 +128,29 @@ fun fileWithoutSum(release: Release, os: Os, arch: String): Boolean {
 
 private val COMMENT = Regex("<!--[\\s\\S]*?(-->|$)")
 private val PICTURE = Regex("!\\[([^\\]]*)]\\([^)]*\\)")
-private val PICTURE_REF = Regex("!\\[([^\\]]*)]\\[[^\\]]*]")
+private val TAG = Regex("</?[A-Za-z][^<>]*>")
 private val LINK = Regex("\\[([^\\]]*)]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
-private val LINK_DEFINITION = Regex("(?m)^[ \\t]{0,3}\\[[^\\]]+]:[ \\t]*<?(\\S*?)>?([ \\t].*)?$")
-private val TAG = Regex("</?[A-Za-z][^>]*>")
+/** A definition of a link, also inside a quote or the item of a list: `> [r]: http://…`. */
+private val LINK_DEFINITION = Regex("(?m)^[ \\t>]*(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]+)?\\[[^\\]]+]:[ \\t]*<?(\\S*?)>?([ \\t].*)?$")
 
 /**
  * Calls made 9: the text of the notes to draw, and whether it was cut. At most [max] characters are read, cut at the
- * last line end before it. HTML comments and tags are taken out, a picture becomes its `alt` text, and a link that is
- * not `https` becomes its plain words.
+ * last line end before it. HTML comments and tags are taken out first, again until none is left, so that no taking out
+ * makes a new picture or tag. Then a picture becomes its `alt` text, and any other picture a link of it (`![` is `[`):
+ * no picture is left, of any kind. A link and a definition of a link that is not `https` become plain words or go. A click on what is
+ * left opens only `https` ([notesLinkOpens]).
  */
 fun releaseNotes(body: String, max: Int = 20_000): Pair<String, Boolean> {
   val cut = body.length > max
   var text = if (!cut) body else body.substring(0, max).let { head -> head.lastIndexOf('\n').takeIf { it > 0 }?.let { head.substring(0, it) } ?: head }
-  text = COMMENT.replace(text, "")
-  text = PICTURE.replace(text) { it.groupValues[1] }
-  text = PICTURE_REF.replace(text) { it.groupValues[1] }
-  text = LINK.replace(text) { found -> if (found.groupValues[2].startsWith("https://")) found.value else found.groupValues[1] }
-  text = LINK_DEFINITION.replace(text) { found -> if (found.groupValues[1].startsWith("https://")) found.value else "" }
-  text = TAG.replace(text, "")
+  while (true) {
+    val before = text
+    text = TAG.replace(COMMENT.replace(text, ""), "")
+    if (text == before) break
+  }
+  text = PICTURE.replace(text) { it.groupValues[1] }.replace("![", "[")
+  text = LINK.replace(text) { found -> if (notesLinkOpens(found.groupValues[2])) found.value else found.groupValues[1] }
+  text = LINK_DEFINITION.replace(text) { found -> if (notesLinkOpens(found.groupValues[1])) found.value else "" }
   return text.trimEnd() to cut
 }
 
@@ -161,4 +165,10 @@ fun downloadName(asset: Asset, version: String, taken: (String) -> Boolean): Str
     else -> return null
   }
   return (1..9).map { if (it == 1) "$stem$end" else "$stem ($it)$end" }.firstOrNull { !taken(it) }
+}
+
+/** Whether a click on a link of the notes opens [url]: only a whole `https` address with a host, nothing else. */
+fun notesLinkOpens(url: String): Boolean {
+  if (!url.startsWith("https://") || url.any { it.isWhitespace() }) return false
+  return runCatching { java.net.URI(url).host }.getOrNull().isNullOrEmpty().not()
 }

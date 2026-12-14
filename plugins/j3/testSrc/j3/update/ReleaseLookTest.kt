@@ -151,4 +151,11 @@ class ReleaseLookTest {
     assertEquals(null, waitMinutes(Fetched.Refused(403, "0", "soon"), now))
     assertEquals(null, waitMinutes(Fetched.Refused(403, null, "1"), now))
   }
+
+  @Test
+  fun `Codex on 753fc2839e96 - a reset far ahead or past the numbers is a failure, not a wait cut short`() {
+    assertEquals(null, waitMinutes(Fetched.Refused(403, "0", Long.MAX_VALUE.toString()), now))
+    assertEquals(null, waitMinutes(Fetched.Refused(403, "0", ((now + 8L * 24 * 3_600_000) / 1000).toString()), now))
+    assertEquals(48 * 60, waitMinutes(Fetched.Refused(403, "0", ((now + 48L * 3_600_000) / 1000).toString()), now))
+  }
 }

@@ -154,4 +154,26 @@ class ReleaseTest {
     assertNull(downloadName(dmg.copy(name = "../x.dmg"), "0.1.4") { false })
     assertNull(downloadName(dmg, "../0.1.4") { false })
   }
+
+  @Test
+  fun `Codex on 18d299481683 - no picture of any kind is left in the notes, also one that a removed tag would make`() {
+    for (body in listOf("![shot]\n\n[shot]: https://example.invalid/p.png", "![shot][r]\n\n[r]: https://example.invalid/p.png", "!<b></b>[shot](https://example.invalid/p.png)", "<<b>img src=x>")) {
+      val text = releaseNotes(body).first
+      assertFalse(text.contains("!["), text)
+      assertFalse(text.contains("<img", ignoreCase = true), text)
+    }
+  }
+
+  @Test
+  fun `Codex on 18d299481683 - a definition of a link that is not https goes, also in a quote or a list`() {
+    for (body in listOf("> [r]: http://example.invalid", "- [r]: http://example.invalid", "  [r]: ftp://example.invalid")) {
+      assertFalse(releaseNotes("text\n$body").first.contains("example.invalid"), body)
+    }
+  }
+
+  @Test
+  fun `Codex on 18d299481683 - only an https link of the notes is opened`() {
+    assertTrue(notesLinkOpens("https://github.com/d1m1tr1/j3/pull/1"))
+    for (url in listOf("http://example.invalid", "file:///etc/passwd", "javascript:x", "j3://thread/1", "HTTPS://x", "https://", "https:// x")) assertFalse(notesLinkOpens(url), url)
+  }
 }
