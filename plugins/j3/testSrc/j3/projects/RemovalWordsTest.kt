@@ -112,4 +112,21 @@ class RemovalWordsTest {
   fun `the line after a removal`() {
     assertEquals("Removed shop from j3. Its folder was not touched.", removedLine("shop"))
   }
+
+  @Test
+  fun `Codex on ee7475c61999 - a terminal above the folder does not hold it, a thread of another project inside it does`() {
+    assertNull(projectBusy("/w/shop", emptyList(), setOf("/w"), setOf("/Users/me")))
+    val foreign = thread("h", "/w/other", ThreadState.WORKING, worktree = "/w/shop/sub")
+    assertEquals(listOf("Title h"), projectBusy("/w/shop", listOf(foreign), emptySet(), emptySet())?.threads)
+    val ownIdle = thread("i", "/w/shop", worktree = "/w/.wt/shop-i")
+    val inOwnWorktree = thread("j", "/w/other", ThreadState.WORKING, worktree = "/w/.wt/shop-i/x")
+    assertEquals(listOf("Title j"), projectBusy("/w/shop", listOf(ownIdle, inOwnWorktree), emptySet(), emptySet())?.threads)
+  }
+
+  @Test
+  fun `Codex on ee7475c61999 - a cut never splits a character of two code units`() {
+    val name = "n".repeat(78) + "\uD83D\uDE00" + "more"
+    val title = removalQuestion(name, "/w", "/h", 0, 0, false, emptyList()).title
+    assertEquals("Remove ${"n".repeat(78)}\u2026 from j3?", title)
+  }
 }

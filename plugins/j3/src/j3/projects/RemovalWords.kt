@@ -83,7 +83,10 @@ private const val SHOWN_MAX = 80
 /** One line of [text], 80 characters at most, with `…` where it was cut. */
 private fun cut(text: String): String {
   val line = j3.git.lineOf(text, SHOWN_MAX + 1)
-  return if (line.length > SHOWN_MAX) line.take(SHOWN_MAX - 1) + "…" else line
+  if (line.length <= SHOWN_MAX) return line
+  // Not inside a character of two code units.
+  val kept = line.take(SHOWN_MAX - 1)
+  return (if (Character.isHighSurrogate(kept.last())) kept.dropLast(1) else kept) + "…"
 }
 
 private fun shownFolder(folder: String, home: String): String {
