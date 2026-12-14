@@ -297,7 +297,7 @@ fun changesAsk(act: FileAct, target: FileTarget): ChangesAsk? {
   val threadId = target.root.threadId ?: return ChangesAsk.Say(
     if (!commit) WHY_NO_THREAD_CHANGES else if (folder) WHY_NO_THREAD_COMMIT_FOLDER else WHY_NO_THREAD_COMMIT_FILE,
   )
-  return ChangesAsk.Open(ChangesFilter.Path(threadId, if (target.kind == RowKind.TOP) "" else target.path, folder), commit)
+  return ChangesAsk.Open(ChangesFilter.Path(threadId, if (target.kind == RowKind.TOP) "" else target.path, folder, workDir = target.root.folder), commit)
 }
 
 /**

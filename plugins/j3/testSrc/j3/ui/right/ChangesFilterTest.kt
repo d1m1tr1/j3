@@ -116,16 +116,16 @@ class ChangesFilterTest {
   @Test
   fun `Commit File and Commit Folder open Changes with that row alone, or say that a thread is needed`() {
     val feed = FileTarget(root, "internal/pricing/feed.go", RowKind.FILE, ignored = false)
-    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "internal/pricing/feed.go", folder = false), commit = true), changesAsk(FileAct.COMMIT, feed))
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "internal/pricing/feed.go", folder = false, workDir = "/work/shop"), commit = true), changesAsk(FileAct.COMMIT, feed))
     assertEquals(ChangesAsk.Say("Open a thread to commit this file."), changesAsk(FileAct.COMMIT, feed.copy(root = noThread)))
     val docs = FileTarget(root, "docs", RowKind.FOLDER, ignored = false)
-    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "docs", folder = true), commit = true), changesAsk(FileAct.COMMIT, docs))
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "docs", folder = true, workDir = "/work/shop"), commit = true), changesAsk(FileAct.COMMIT, docs))
     assertEquals(ChangesAsk.Say("Open a thread to commit this folder."), changesAsk(FileAct.COMMIT, docs.copy(root = noThread)))
     // A folder's Show Changes keeps the scope and the focus in the list.
-    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "docs", folder = true), commit = false), changesAsk(FileAct.CHANGES, docs))
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "docs", folder = true, workDir = "/work/shop"), commit = false), changesAsk(FileAct.CHANGES, docs))
     assertEquals(ChangesAsk.Say("Open a thread to see its changes."), changesAsk(FileAct.CHANGES, docs.copy(root = noThread)))
     // The top row: everything, as today's Commit.
-    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "", folder = true), commit = true), changesAsk(FileAct.COMMIT, FileTarget(root, "", RowKind.TOP, ignored = false)))
+    assertEquals(ChangesAsk.Open(ChangesFilter.Path("t1", "", folder = true, workDir = "/work/shop"), commit = true), changesAsk(FileAct.COMMIT, FileTarget(root, "", RowKind.TOP, ignored = false)))
     // A file's Show Changes stays as today: no filter.
     assertNull(changesAsk(FileAct.CHANGES, feed))
   }
@@ -187,5 +187,15 @@ class ChangesFilterTest {
     assertTrue(filterEmptySaid(path, anyChange = false, read = true))
     assertFalse(filterEmptySaid(ChangesFilter.Turn("t1", 1, setOf("a.md")), anyChange = false, read = true))
     assertTrue(filterEmptySaid(ChangesFilter.Turn("t1", 1, setOf("a.md")), anyChange = true, read = true))
+  }
+
+  @Test
+  fun `Codex on issue 46 - a path filter is of the folder it was made for, and goes when the thread works in another`() {
+    val made = ChangesFilter.Path("t1", "internal/pricing/feed.go", folder = false, workDir = "/w/shop")
+    assertEquals(made, filterFor(made, "t1", "/w/shop/"))
+    assertNull(filterFor(made, "t1", "/trees/shop/fix"))
+    // Commit File… makes it with the folder of the row.
+    val feed = FileTarget(root, "internal/pricing/feed.go", RowKind.FILE, ignored = false)
+    assertEquals("/work/shop", ((changesAsk(FileAct.COMMIT, feed) as ChangesAsk.Open).filter).workDir)
   }
 }

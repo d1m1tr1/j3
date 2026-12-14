@@ -1759,7 +1759,7 @@ internal class FilesTab(
           val copies = ArrayList<j3.git.RollBackCopy>()
           val end = withContext(Dispatchers.IO) {
             try {
-              j3.git.rollBackFolder(ready.files) { copies += it }
+              j3.git.rollBackFolder(ready.files, folder = ready.folder) { copies += it }
             }
             finally {
               LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(real))?.let { com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, it) }

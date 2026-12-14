@@ -114,4 +114,31 @@ class FolderRollBackTest {
     assertEquals("", insideRepository("libs", "libs"))
     assertEquals("libsx/a.md", insideRepository("libsx/a.md", ""))
   }
+
+  @Test
+  fun `Codex on issue 46 - a repository made below while the question is open is not rolled back through the outer one`(@TempDir dir: Path) {
+    val repo = repo(dir, "docs/a.md", "docs/inner/f.md")
+    write(repo, "docs/a.md", "new\n")
+    write(repo, "docs/inner/f.md", "new\n")
+    val read = readFolderRollBack(repo.toString(), "docs") as FolderRollBackRead.Ready
+    assertEquals(listOf("docs/a.md", "docs/inner/f.md"), read.files.map { it.path })
+    // While the question is open, docs/inner becomes a repository of its own.
+    git(repo.resolve("docs/inner").also { Files.createDirectories(it) }, "init", "-q")
+    val end = rollBackFolder(read.files, folder = "docs") {}
+    assertEquals(listOf("docs/inner/f.md"), end.left)
+    assertEquals("new\n", Files.readString(repo.resolve("docs/inner/f.md")))
+    assertEquals("old\n", Files.readString(repo.resolve("docs/a.md")))
+  }
+
+  @Test
+  fun `Codex on issue 46 - a change that is only staged is rolled back too`(@TempDir dir: Path) {
+    val repo = repo(dir, "docs/a.md")
+    write(repo, "docs/a.md", "new\n")
+    git(repo, "add", "docs/a.md")
+    write(repo, "docs/a.md", "old\n")
+    val read = readFolderRollBack(repo.toString(), "docs") as FolderRollBackRead.Ready
+    assertEquals(listOf("docs/a.md"), read.files.map { it.path })
+    assertEquals(FolderRollBackEnd(done = 1, left = emptyList(), stopped = null), rollBackFolder(read.files, folder = "docs") {})
+    assertEquals("", git(repo, "diff", "--cached", "--name-only"))
+  }
 }

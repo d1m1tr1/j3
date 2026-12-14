@@ -151,4 +151,18 @@ class GitAddTest {
     assertEquals(AddEnd.Refused("a.md is a folder now, so j3 does not add it."), add(repo, "docs", folder = true))
     assertEquals(listOf("docs/b.md"), staged(repo))
   }
+
+  @Test
+  fun `Codex on issue 46 - a file that another program staged after the read keeps what it staged`(@TempDir dir: Path) {
+    val repo = repo(dir)
+    for (name in listOf("a.md", "b.md")) write(repo, "docs/$name")
+    afterFolderCheck = {
+      write(repo, "docs/b.md", "staged\n")
+      git(repo, "add", "docs/b.md")
+      write(repo, "docs/b.md", "on the disk\n")
+    }
+    assertEquals(AddEnd.Added(1), add(repo, "docs", folder = true))
+    assertEquals("staged", git(repo, "show", ":docs/b.md"))
+    assertEquals(listOf("docs/a.md", "docs/b.md"), staged(repo))
+  }
 }

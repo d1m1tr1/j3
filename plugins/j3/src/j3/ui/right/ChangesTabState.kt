@@ -360,7 +360,8 @@ sealed interface ChangesFilter {
   data class Turn(override val threadId: String, val turn: Int, val paths: Set<String>) : ChangesFilter
 
   /** One file, or one folder ([folder]; the top for an empty [path]), from the top of the thread's folder. Commit takes what it lists. */
-  data class Path(override val threadId: String, val path: String, val folder: Boolean) : ChangesFilter
+  /** [workDir]: the folder the thread worked in when the filter was made; in another one the path names another file. */
+  data class Path(override val threadId: String, val path: String, val folder: Boolean, val workDir: String = "") : ChangesFilter
 }
 
 /**
@@ -439,7 +440,10 @@ const val FILTER_OFF = "Show all changes"
 fun filterAfterScopePicked(filter: ChangesFilter?): ChangesFilter? = null
 
 /** [filter] while the thread [threadId] is in front; none for another thread and for no thread: the filter is dropped with its thread. */
-fun filterFor(filter: ChangesFilter?, threadId: String?): ChangesFilter? = filter?.takeIf { it.threadId == threadId }
+fun filterFor(filter: ChangesFilter?, threadId: String?, folder: String? = null): ChangesFilter? = filter?.takeIf {
+  // A path filter is also of the folder it was made for: a thread that works in a worktree now drops it.
+  it.threadId == threadId && (it !is ChangesFilter.Path || it.workDir.isEmpty() || folder == null || it.workDir.trimEnd('/') == folder.trimEnd('/'))
+}
 
 /** What Changes says when no change of [filter] is listed in the scope that is shown; [uncommitted] when that is Uncommitted. */
 fun filterEmpty(filter: ChangesFilter, uncommitted: Boolean = true, top: String = ""): String = when (filter) {

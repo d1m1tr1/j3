@@ -8,7 +8,7 @@ import java.nio.file.Path
 /** What a roll back of a folder would do: the files that differ from the last commit, each read; or why not. */
 internal sealed interface FolderRollBackRead {
   /** [files] go back; [newStay] are staged as new, which no commit has: they stay, and the question names them. */
-  data class Ready(val files: List<RollBackFacts>, val newStay: List<String>) : FolderRollBackRead
+  data class Ready(val files: List<RollBackFacts>, val newStay: List<String>, val folder: String = "") : FolderRollBackRead
   data class Refused(val reason: String) : FolderRollBackRead
 }
 
@@ -33,8 +33,11 @@ internal fun readFolderRollBack(repository: String, folder: String, max: Int = 1
   val env = mapOf("GIT_LITERAL_PATHSPECS" to "1") + (top.parent?.let { mapOf("GIT_CEILING_DIRECTORIES" to it.toString()) } ?: emptyMap())
   val paths = try {
     oneGitAtATime(dir) {
-      val diff = showGit(dir, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", "HEAD", "--", folder.trimEnd('/'), extraEnvironment = env)
-      diff.takeIf { it.ok && !it.cut }?.fields()
+      // What differs on the disk, and what differs in the index alone: a change that is staged while the disk is as
+      // the last commit has it is a change all the same.
+      val disk = showGit(dir, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", "HEAD", "--", folder.trimEnd('/'), extraEnvironment = env)
+      val index = showGit(dir, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", "HEAD", "--", folder.trimEnd('/'), extraEnvironment = env)
+      if (disk.ok && !disk.cut && index.ok && !index.cut) (disk.fields() + index.fields()).distinct().sorted() else null
     }
   }
   catch (_: GitUnavailable) {
@@ -57,17 +60,22 @@ internal fun readFolderRollBack(repository: String, folder: String, max: Int = 1
   if (ready.isEmpty()) return FolderRollBackRead.Refused(
     "Nothing in $name differs from the last commit." + if (newStay.isEmpty()) "" else " Its new files stay as they are: ${newStay.joinToString(", ") { lineOf(it.substringAfterLast('/'), 120) }}.",
   )
-  return FolderRollBackRead.Ready(ready, newStay)
+  return FolderRollBackRead.Ready(ready, newStay, folder.trimEnd('/'))
 }
 
 /**
  * Rolls back each file of [files] as [rollBack] does, with its copy to [kept]. A file that changed after the
  * question is left; any other refusal stops the rest and is said. Runs git: not for the UI thread.
  */
-internal fun rollBackFolder(files: List<RollBackFacts>, kept: (RollBackCopy) -> Unit): FolderRollBackEnd {
+internal fun rollBackFolder(files: List<RollBackFacts>, folder: String? = null, kept: (RollBackCopy) -> Unit): FolderRollBackEnd {
   var done = 0
   val left = ArrayList<String>()
   for (facts in files) {
+    // A repository made below the folder while the question was open: git would act through the outer one. Left.
+    if (folder != null && inRepositoryBelow(Path.of(facts.repository), folder, facts.path)) {
+      left += facts.path
+      continue
+    }
     val refusal = rollBack(facts, kept)
     when {
       refusal == null -> done++

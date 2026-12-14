@@ -64,24 +64,26 @@ internal fun addToGit(repository: String, path: String, folder: Boolean, max: In
       val before = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
       // What the index held before, by the names git wrote: what was staged then is not j3's to take back.
       val held = (if (before.ok) namesAsText(before.rawFields()) else null)?.toSet() ?: return@oneGitAtATime couldNot
+      // Only what the index did not hold: a file that another program staged meanwhile keeps what it staged.
+      val toAdd = paths.filter { it !in held }
+      if (toAdd.isEmpty()) return@oneGitAtATime AddEnd.Refused("$name is in Git already.")
       val add = runGit(
         dir, "add", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = env,
-        stdin = paths.joinToString("") { "$it\u0000" }.toByteArray(),
+        stdin = toAdd.joinToString("") { "$it\u0000" }.toByteArray(),
       )
       if (!add.ok) return@oneGitAtATime AddEnd.Refused(lastLines(add.output + "\n" + add.errors).joinToString(" ").ifEmpty { "Git did not add $name." })
       // What the index has under the row now: one that became a folder after the look took what is in it. That goes back out.
       val stuck = AddEnd.Refused("j3 added more than it read under $name and could not take it back. Look in Changes.")
       val after = showGit(dir, "ls-files", "-z", "--cached", "--", path, extraEnvironment = env)
       val now = (if (after.ok) namesAsText(after.rawFields()) else null) ?: return@oneGitAtATime stuck
-      val more = now - held - paths.toSet()
-      if (more.isEmpty()) return@oneGitAtATime AddEnd.Added(paths.size)
-      // Only what j3 staged now: the paths it read that the index did not hold before, and what came with them.
+      val more = now - held - toAdd.toSet()
+      if (more.isEmpty()) return@oneGitAtATime AddEnd.Added(toAdd.size)
       val back = runGit(
         dir, "rm", "--cached", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = env,
-        stdin = stagedAfterAdd(paths.filter { it !in held }, more).joinToString("") { "$it\u0000" }.toByteArray(),
+        stdin = stagedAfterAdd(toAdd, more).joinToString("") { "$it\u0000" }.toByteArray(),
       )
       if (!back.ok) return@oneGitAtATime stuck
-      val folderNow = paths.firstOrNull { path -> more.any { it.startsWith("$path/") } } ?: paths.first()
+      val folderNow = toAdd.firstOrNull { path -> more.any { it.startsWith("$path/") } } ?: toAdd.first()
       AddEnd.Refused("${lineOf(folderNow.substringAfterLast('/'), 120)} is a folder now, so j3 does not add it.")
     }
   }

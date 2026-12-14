@@ -1288,7 +1288,7 @@ internal class ChangesTab(
     this.thread = thread?.takeIf { !it.scratch }
     val now = this.thread
     // The filter is of the thread it was asked for: with another thread in front it is dropped.
-    filter = filterFor(filter, now?.threadId)
+    filter = filterFor(filter, now?.threadId, now?.folder)
     val turn = filter
     filterRow.isVisible = turn != null
     filterWords.text = turn?.let { filterChip(it, topName(now?.folder)) }.orEmpty()
