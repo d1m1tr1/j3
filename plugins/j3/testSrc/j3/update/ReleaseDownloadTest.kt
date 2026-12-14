@@ -230,4 +230,42 @@ class ReleaseDownloadTest {
     assertNull(sha256Line("$hex j3-aarch64.dmg", "j3-aarch64.dmg"))
     assertNull(sha256Line("", "j3-aarch64.dmg"))
   }
+
+  @Test
+  fun `Codex on cea04e35e203 - slow moves, each within the idle time, still download`() {
+    var base = ""
+    base = serve { exchange ->
+      Thread.sleep(300)
+      if (exchange.requestURI.path == path || exchange.requestURI.path.startsWith("/m/") && asked.size < 4) move(exchange, "$base/m/${asked.size}") else send(exchange, bytes)
+    }
+    assertTrue(get(base, with = download(idleMs = 500)) is Downloaded.Done)
+  }
+
+  @Test
+  fun `Codex on cea04e35e203 - a file put in the place of the part is not deleted`() {
+    val part = downloads.resolve("x.part")
+    Files.writeString(part, "ours")
+    val ours = fileKeyOf(part)
+    Files.delete(part)
+    Files.writeString(part, "theirs")
+    deleteIfOurs(part, ours)
+    assertEquals("theirs", Files.readString(part))
+    deleteIfOurs(part, fileKeyOf(part))
+    assertTrue(Files.notExists(part))
+  }
+
+  @Test
+  fun `Codex on cea04e35e203 - a sha256 file of another size than GitHub named is not read`() {
+    val line = "$hex *j3-aarch64.dmg\n"
+    val base = serve { send(it, line.toByteArray()) }
+    val sum = Asset("j3-aarch64.dmg.sha256", line.length + 1L, "$base$path.sha256", null)
+    assertNull(runBlocking { download().text(sum) })
+  }
+
+  @Test
+  fun `Codex on cea04e35e203 - a free room that cannot be read is said so, not as too little`() {
+    val base = serve { send(it, bytes) }
+    assertEquals(Downloaded.Failed(ROOM_UNKNOWN), get(base, with = download(room = { throw java.io.IOException("no") })))
+    assertTrue(asked.isEmpty())
+  }
 }
