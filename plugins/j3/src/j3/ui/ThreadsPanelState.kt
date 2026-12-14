@@ -533,6 +533,16 @@ fun hiddenLinkBar(threadId: String, folder: String): SettleBar {
   return SettleBar(threadId, words, canUndo = false, act = BarAct.AddProject(folder, threadId))
 }
 
+/** How many lines a bar about a project may take in a narrow panel: its words are not cut short. */
+const val BAR_WRAP_LINES: Int = 4
+
+/**
+ * The lines of [bar]: a bar about a project (a removal, its failure) or with a word of its own at its end (Undo, Add
+ * Project) wraps, as its words say what happened and what to do; the bar of a settled thread is one line, cut, with
+ * the whole of it in its tooltip.
+ */
+fun barMaxLines(bar: SettleBar): Int = if (bar.act != null || bar.threadId == REMOVAL_BAR) BAR_WRAP_LINES else 1
+
 /** The thread id of a bar that is about a project, not a thread: no thread has it. */
 const val REMOVAL_BAR: String = "j3:removal"
 

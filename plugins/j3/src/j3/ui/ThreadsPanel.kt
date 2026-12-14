@@ -226,13 +226,14 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        // The line cuts a long text short: the whole of it is in the tooltip.
+        // A settled thread's line cuts a long text short, the whole of it in the tooltip; a line about a project wraps.
         Box(Modifier.weight(1f)) {
-          org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(bar.full) }) { Text(bar.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+          org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(bar.full) }) { Text(bar.text, maxLines = barMaxLines(bar), overflow = TextOverflow.Ellipsis) }
         }
         val act = bar.act
-        if (act != null) Text(act.words, color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.barAct(act) })
-        else if (bar.canUndo) Text("Undo", color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.undoSettle(bar.threadId) })
+        val word = Modifier.padding(start = 12.dp)
+        if (act != null) Text(act.words, color = JewelTheme.globalColors.outlines.focused, maxLines = 1, softWrap = false, modifier = word.clickable { actions.barAct(act) })
+        else if (bar.canUndo) Text("Undo", color = JewelTheme.globalColors.outlines.focused, maxLines = 1, softWrap = false, modifier = word.clickable { actions.undoSettle(bar.threadId) })
       }
     }
   }

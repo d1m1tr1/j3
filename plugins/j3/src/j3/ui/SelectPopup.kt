@@ -57,6 +57,9 @@ internal fun popupRowsSaid(popup: ListPopup): List<String> {
   return values.map { value -> (if (chosenRow(value)) "*" else "") + (if (!rowEnabled(step, value)) "-" else "") + step.getTextFor(value) }
 }
 
+/** The submenu that a press of the row [value] of [popup] opens, with [step], made as the press makes it and not shown: for a dev run. */
+internal fun submenuForDev(popup: ListPopup, step: PopupStep<*>, value: Any?): ListPopupImpl? = (popup as? SelectActionPopup)?.submenu(step, value) as? ListPopupImpl
+
 private fun chosenRow(value: Any?): Boolean = (value as? PopupFactoryImpl.ActionItem)?.getClientProperty(Toggleable.SELECTED_KEY) == true
 
 private fun rowEnabled(step: ListPopupStep<Any?>, value: Any?): Boolean = step.isSelectable(value) && (value as? PopupFactoryImpl.ActionItem)?.isEnabled != false
@@ -120,6 +123,9 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
 
   override fun createPopup(parent: WizardPopup?, step: PopupStep<*>?, parentValue: Any?): WizardPopup =
     if (step is ListPopupStep<*>) SelectActionPopup(parent, step, context, multi, icons) else super.createPopup(parent, step, parentValue)
+
+  /** The submenu that a press of the row [value] opens, made the same way and not shown: for a dev run. */
+  fun submenu(step: PopupStep<*>, value: Any?): WizardPopup = createPopup(this, step, value)
 
   private fun dress() {
     val look = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = darkTheme()).list

@@ -182,8 +182,9 @@ private fun state(folder: String, store: j3.threads.ThreadStore, service: Worksp
 }
 
 /**
- * Opens the project menu, paints it with the submenu of the row [row] beside that row to `p45-<name>.png` in the dev
- * home, as the popups are, whether the app is in front or not, and closes it.
+ * Opens the project menu, makes the submenu of the row [row] as a press makes it, paints both, the submenu beside that
+ * row, to `p45-<name>.png` in the dev home, whether the app is in front or not, and closes them. Says the words each row
+ * of the submenu draws.
  */
 private suspend fun projectMenuOn(project: Project, row: String, name: String): String {
   val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.Project") as? com.intellij.openapi.wm.impl.ExpandableComboAction ?: return "no such action"
@@ -197,12 +198,12 @@ private suspend fun projectMenuOn(project: Project, row: String, name: String): 
   val texts = step.values.map { step.getTextFor(it) }
   val at = texts.indexOfFirst { it == row }
   if (at >= 0) popup.list.selectedIndex = at
+  // The submenu as a press of the row makes it: j3's popup with j3's rows, not the platform's plain list.
   val sub = if (at >= 0 && step.hasSubstep(step.values[at])) step.onChosen(step.values[at], false) else null
-  val subPopup = (sub as? com.intellij.openapi.ui.popup.ListPopupStep<*>)?.let { com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createListPopup(it) as? com.intellij.ui.popup.list.ListPopupImpl }
-  val subRows = (sub as? com.intellij.openapi.ui.popup.ListPopupStep<Any?>)?.let { s -> s.values.map { s.getTextFor(it) } }
-  val said = paintPopup(popup, subPopup?.let { it to at }, name)
-  subPopup?.let { com.intellij.openapi.util.Disposer.dispose(it) }
-  popup.cancel()
+  val child = sub?.let { j3.ui.submenuForDev(popup, it, step.values[at]) }
+  val subRows = child?.let { drawnRows(it.list) }
+  val said = paintPopup(popup, child?.let { it to at }, name)
+  child?.let { com.intellij.openapi.util.Disposer.dispose(it) }
   return "rows=$texts sub=$subRows $said"
 }
 
@@ -219,12 +220,11 @@ private fun paintPopup(popup: com.intellij.openapi.ui.popup.JBPopup, beside: Pai
   }
   val main = laid(popup.content)
   val list = (popup as? com.intellij.ui.popup.list.ListPopupImpl)?.list
-  // A submenu that was never shown has no window: its list is painted, with the menu's own border round it.
-  val subContent = beside?.first?.list?.let { list -> laid(javax.swing.JPanel(java.awt.BorderLayout()).apply {
-    border = com.intellij.util.ui.JBUI.Borders.compound(com.intellij.ui.IdeBorderFactory.createRoundedBorder(), com.intellij.util.ui.JBUI.Borders.empty(4))
-    background = list.background
-    add(list)
-  }) }
+  // The submenu: its own content, with its line and its rows. AWT lays out only what is displayable, and a row of a
+  // list is laid out when it is drawn: a content that is in no window gets one, packed and never shown, else each row
+  // draws its ground and none of its words.
+  val offscreen = beside?.first?.content?.takeIf { !it.isDisplayable }?.let { content -> javax.swing.JWindow().apply { contentPane.add(content); pack() } }
+  val subContent = beside?.first?.content?.let { laid(it) }
   val rowY = if (beside != null && list != null) (list.getCellBounds(beside.second, beside.second)?.y ?: 0) + javax.swing.SwingUtilities.convertPoint(list, 0, 0, main).y else 0
   val gap = 24
   val width = main.width + (subContent?.let { gap + it.width } ?: 0) + 2 * gap
@@ -241,6 +241,17 @@ private fun paintPopup(popup: com.intellij.openapi.ui.popup.JBPopup, beside: Pai
     at.dispose()
   }
   g.dispose()
+  offscreen?.dispose()
   ImageIO.write(image, "png", J3Paths.home().resolve("$name.png").toFile())
   return "$name=${width}x$height"
+}
+
+/** The words that each row of [list] draws, as its renderer makes them: an empty row says `''`. */
+private fun drawnRows(list: javax.swing.JList<*>): List<String> {
+  @Suppress("UNCHECKED_CAST") val renderer = list.cellRenderer as javax.swing.ListCellRenderer<Any?>
+  return (0 until list.model.size).map { index ->
+    val cell = renderer.getListCellRendererComponent(list as javax.swing.JList<Any?>, list.model.getElementAt(index), index, false, false)
+    val words = if (cell is javax.swing.JComponent) UIUtil.uiTraverser(cell).filter(javax.swing.JLabel::class.java).mapNotNull { it.text?.takeIf(String::isNotBlank) }.toList() else emptyList()
+    words.joinToString(" ").ifEmpty { "''" }
+  }
 }

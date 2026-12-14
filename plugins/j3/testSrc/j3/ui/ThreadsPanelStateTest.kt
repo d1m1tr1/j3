@@ -1560,4 +1560,12 @@ class ThreadsPanelStateTest {
     clock = 10_001
     assertFalse(bars.take(bar.act!!))
   }
+
+  @Test
+  fun `issue 10 - the line of a removal, of a link and of a failed removal wraps in a narrow panel, the line of a settled thread is one line`() {
+    assertEquals(BAR_WRAP_LINES, barMaxLines(removalBar(removedPlaces("/w/shop"), "shop")))
+    assertEquals(BAR_WRAP_LINES, barMaxLines(hiddenLinkBar("t1", "/w/shop")))
+    assertEquals(BAR_WRAP_LINES, barMaxLines(SettleBar(REMOVAL_BAR, "j3 could not remove shop: projects.json could not be written. Nothing was changed.", canUndo = false)))
+    assertEquals(1, barMaxLines(SettleBar("t1", "Settled Fix the price feed", canUndo = true)))
+  }
 }
