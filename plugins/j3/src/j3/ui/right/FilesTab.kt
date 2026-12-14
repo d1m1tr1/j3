@@ -1927,6 +1927,7 @@ internal class FilesTab(
       FileAct.EXPAND_BELOW -> hand.find(RowKey(at.place, if (target.kind == RowKind.TOP) RowKey.TOP else target.path, true))?.let { expandBelow(it) }
       FileAct.RELOAD -> reload()
       FileAct.COMMIT -> openChanges(act, target, at)
+      FileAct.COMPARE_BRANCH -> if (target.kind == RowKind.FILE) compareWithBranch(target, at)
       FileAct.GIT_ADD, FileAct.GIT_IGNORE -> if (target.kind != RowKind.TOP) gitAct(act, target, at)
       FileAct.CHANGES -> if (folderRow) openChanges(act, target, at) else {
         val threadId = at.threadId ?: return say(WHY_NO_THREAD_CHANGES)
@@ -1996,6 +1997,63 @@ internal class FilesTab(
     }
     FileAct.GIT_IGNORE -> j3.git.addToIgnore(top, inside, folder)
     else -> ""
+  }
+
+  /** The picker of Compare with Branch… that is open; a second press opens no other. */
+  private var openPicker: com.intellij.openapi.ui.popup.ListPopup? = null
+
+  /** Whether the refs for a picker are being read. */
+  private var comparing = false
+
+  /**
+   * Compare with Branch… (board frame 4): the refs of the repository that holds the file are read off the UI thread,
+   * 2 s at most, and then the picker shows. A pick reads the file on that ref again, by the commit the ref names then.
+   */
+  private fun compareWithBranch(target: FileTarget, at: FilesRoot) {
+    if (comparing || openPicker?.isVisible == true) return
+    comparing = true
+    val name = target.path.substringAfterLast('/')
+    val list = listed?.get(at.place)
+    val repos = list?.repos?.map { it.first }.orEmpty()
+    val topRepository = list?.topRepository == true
+    scope.launch {
+      try {
+        val found: Any = withContext(Dispatchers.IO) {
+          when (val look = lookAgain(target)) {
+            is Look.Refused -> look.reason
+            is Look.Found -> repositoryFor(target.path, repos, topRepository)?.let { repo ->
+              look.at.root.resolve(repo).toString() to (if (repo.isEmpty()) target.path else target.path.removePrefix("$repo/"))
+            } ?: "$name is not in a repository."
+          }
+        }
+        @Suppress("UNCHECKED_CAST") val (top, inside) = found as? Pair<String, String> ?: return@launch say(found as String)
+        val read = scope.async(Dispatchers.IO) { j3.git.readRefs(top)?.let { it to j3.git.readCurrentBranch(top) } }
+        val refs = kotlinx.coroutines.withTimeoutOrNull(2_000) { read.await() } ?: return@launch say(REFS_NOT_READ)
+        if (refs.first.isEmpty()) return@launch say(NO_REFS)
+        if (at !in roots) return@launch
+        val context = com.intellij.ide.DataManager.getInstance().getDataContext(tree)
+        val popup = comparePicker(name, j3.git.pickerRows(refs.first, refs.second), context) { row -> showComparison(target, at, top, inside, name, row) }
+        openPicker = popup
+        popup.showInBestPositionFor(context)
+      }
+      finally {
+        comparing = false
+      }
+    }
+  }
+
+  /** Reads the file of [target] on the ref of [row] and shows it against the live file, in a diff tab of its own. */
+  private fun showComparison(target: FileTarget, at: FilesRoot, top: String, inside: String, name: String, row: j3.git.PickerRow) {
+    scope.launch {
+      val left = withContext(Dispatchers.IO) { j3.git.readLeft(top, row.ref.full, inside, row.ref.name) }
+      if (left is j3.git.LeftSide.Refused) return@launch say(left.reason)
+      // The right side is the file the menu saw, no link: found again off the UI thread.
+      val file = withContext(Dispatchers.IO) {
+        (lookAgain(target) as? Look.Found)?.at?.file?.takeIf { !java.nio.file.Files.isSymbolicLink(it) }?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }
+      } ?: return@launch say("$name is gone, or it is a link now: no diff is shown.")
+      if (at !in roots) return@launch
+      showCompare(project, name, row.ref.name, left as j3.git.LeftSide.Text, file)
+    }
   }
 
   /**
@@ -2160,7 +2218,7 @@ internal class FilesTab(
       FileAct.OPEN, FileAct.OPEN_RIGHT, FileAct.EDIT, FileAct.ADD, FileAct.NEW, FileAct.NEW_FILE, FileAct.NEW_FOLDER, FileAct.COPY_PATH, FileAct.PATH_WHOLE,
       FileAct.PATH_INSIDE, FileAct.PATH_NAME, FileAct.OPEN_IN, FileAct.FINDER, FileAct.TERMINAL, FileAct.DEFAULT_APP, FileAct.EXPAND_BELOW, FileAct.RELOAD,
       FileAct.CHANGES, FileAct.HISTORY, FileAct.RENAME, FileAct.CUT, FileAct.COPY, FileAct.PASTE, FileAct.TRASH, FileAct.ROLL_BACK, FileAct.REMOVE_PROJECT,
-      FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE,
+      FileAct.COMMIT, FileAct.GIT_ADD, FileAct.GIT_IGNORE, FileAct.COMPARE_BRANCH,
     )
 
     /** The acts that a folder row gets only when a later task builds them for a folder. */
