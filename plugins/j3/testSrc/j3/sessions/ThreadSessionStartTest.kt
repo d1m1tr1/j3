@@ -257,14 +257,17 @@ class ThreadSessionStartTest {
 
   @Test
   fun `the starter stops the thread it started with the id of its reply, Stopped by stands in it, and a second stop finds it not running`() = run(Level.ALLOWED, Level.ALLOWED) { f ->
-    // The started thread gets the starter's slow model: its turn of "long" takes some seconds.
-    val a = f.thread("Alpha", model = j3.agents.replay.ReplayAgent.SLOW)
-    f.session(a).start(startLine("long", "Long work"))
+    // The started thread's turn asks for an approval that nobody answers: it runs, held, until the stop comes.
+    val a = f.thread("Alpha")
+    f.session(a).start(startLine("two-asks", "Long work"))
     val id = idIn(f.reply(a, 1).output!!)
     f.idle(a)
     val b = f.startedBy(a).single()
     assertEquals(b.id, id)
-    f.until("B works") { f.store.get(id)?.state == ThreadState.WORKING && f.heard[id]?.isNotEmpty() == true }
+    f.until("B waits for its approval") {
+      f.heard[id]?.isNotEmpty() == true && f.items(id).any { it is TranscriptItem.Permission && !it.resolved } &&
+        f.store.get(id)?.let { it.state == ThreadState.WAITING && it.turnStartedAt != null } == true
+    }
     // The second prompt carries the id read from the first reply.
     f.session(a).start(stopLine(id))
     assertEquals(j3.talk.stoppedReply("Long work"), f.reply(a, 2).output)
