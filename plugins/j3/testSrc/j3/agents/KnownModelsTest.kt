@@ -263,4 +263,22 @@ class KnownModelsTest {
     assertEquals(Known(models, efforts), KnownModels(file).of("custom-1", command))
     assertFalse(Files.readString(file).contains("a-high") && Files.readString(file).substringAfter("\"custom\"").contains("a-high"))
   }
+
+  @Test
+  fun `a list that could not be kept still says it was short`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    val kept = KnownModels(file)
+    kept.putListed("antigravity", four)
+    val before = Files.readString(file)
+    Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("---------"))
+    try {
+      assertTrue(kept.putListed("antigravity", four.take(2)))
+    }
+    finally {
+      Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+    }
+    assertEquals(before, Files.readString(file))
+    // The rows seen are left as they were: the next short list is still short.
+    assertTrue(kept.putListed("antigravity", four.take(2)))
+  }
 }

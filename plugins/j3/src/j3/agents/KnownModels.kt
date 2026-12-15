@@ -87,8 +87,11 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
    * True when the list was shorter: the caller asks again sooner.
    */
   fun putListed(agentId: String, models: List<ModelChoice>): Boolean = synchronized(lock) {
-    val kept = readForWrite() ?: return false
-    keep(kept, agentId, plain(models), null, null, mergeSeen = true)
+    val listed = plain(models)
+    // Short against the rows seen, whether or not the file can be written: the caller asks again sooner either way.
+    val shorter = listed.size < seenThisRun[agentId].orEmpty().size
+    val kept = readForWrite() ?: return shorter
+    keep(kept, agentId, listed, null, null, mergeSeen = true)
   }
 
   /**
