@@ -52,9 +52,12 @@ private fun keyLines(theme: String, dark: Boolean): List<String> = KIT_THEME_KEY
     key.token != null -> "#%06X".format(value)
     else -> value.toString()
   }
-  val verdict = when (got) {
-    null -> "theme-only"
-    want -> "ok"
+  // A name of the theme's `colors` is no key of the app; any other key the app does not have is a failure.
+  val themeOnly = !key.key.contains('.')
+  val verdict = when {
+    got == null && themeOnly -> "theme-only"
+    got == null -> "MISSING"
+    got == want -> "ok"
     else -> "MISMATCH"
   }
   "$theme $verdict ${key.key}${APP_KEY_OF[key.key]?.let { " ($it)" } ?: ""}: wants ${shown(want)}, app has ${shown(got)}"
@@ -92,7 +95,7 @@ internal suspend fun kitGallery(@Suppress("UNUSED_PARAMETER") project: Project):
         val dark = com.intellij.ui.JBColor.isBright().not()
         if (name != "hc") {
           val lines = keyLines(name, dark)
-          mismatches += lines.count { "MISMATCH" in it }
+          mismatches += lines.count { "MISMATCH" in it || "MISSING" in it }
           lines.forEach { GALLERY_LOG.info("j3 dev kit-keys $it") }
         }
         kit?.let { values ->

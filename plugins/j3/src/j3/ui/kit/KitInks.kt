@@ -109,6 +109,9 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   }
   add("mark prMerged on surfaceControl", c.prMerged, c.surfaceControl, QUIET_CONTRAST)
   add("mark prMerged on selection", markOnSelection(KitMark.PrMerged, c.prMerged, mode, c), c.selection, QUIET_CONTRAST)
+  add("mark run glyph on surfaceIsland", runGlyphColor(ButtonKind.Default, true, c), c.surfaceIsland, QUIET_CONTRAST)
+  add("mark run glyph on surfaceControl", runGlyphColor(ButtonKind.Default, true, c), c.surfaceControl, QUIET_CONTRAST)
+  add("mark run glyph on accent", runGlyphColor(ButtonKind.Primary, true, c), c.accent, QUIET_CONTRAST)
   add("focus focusRing on surfaceIsland", c.focusRing, c.surfaceIsland, QUIET_CONTRAST)
   add("focus focusRing on surfaceFrame", c.focusRing, c.surfaceFrame, QUIET_CONTRAST)
   // The thumb carries the state of a toggle that is off; its track is the user's `borderStrong` (not a pair: see toggleOffTrack).

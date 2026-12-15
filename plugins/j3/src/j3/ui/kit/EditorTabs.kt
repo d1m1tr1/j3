@@ -61,6 +61,12 @@ data class TabLook(val ink: Color, val underline: Color?)
 /** An editor or island tab's look: open (chosen), `ink` over a 2 px `accentText` underline; the others `inkMuted`. */
 fun kitTabLook(open: Boolean, colors: KitColors): TabLook = if (open) TabLook(colors.ink, colors.accentText) else TabLook(colors.inkMuted, null)
 
+/** What an editor tab says: its title, and a thread's state ("working to 0.2.0, Working"). */
+fun editorTabSaid(tab: EditorTab): String = when (val kind = tab.kind) {
+  is EditorTabKind.Thread -> "${tab.title}, ${kind.state.name}"
+  else -> tab.title
+}
+
 /** The mark of a markdown document. */
 const val MARKDOWN_MARK = "M↓"
 
@@ -100,7 +106,8 @@ fun EditorTabs(tabs: List<EditorTab>, open: Int, onOpen: (Int) -> Unit, onClose:
     var hidden by remember { mutableStateOf(emptyList<Int>()) }
     Layout(
       content = {
-        tabs.forEachIndexed { index, tab -> EditorTabCell(tab, index == open, { onOpen(index) }, { onClose(index) }) }
+        // A click on a tab also gives the strip the focus, so the arrows go on from there.
+        tabs.forEachIndexed { index, tab -> EditorTabCell(tab, index == open, { onOpen(index); strip.requestFocus() }, { onClose(index) }) }
         Box { MenuTrigger("", menuOpen, { menuOpen = !menuOpen }, said = "More tabs") }
       },
       modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -149,7 +156,12 @@ private fun EditorTabCell(tab: EditorTab, open: Boolean, onOpen: () -> Unit, onC
   Column(
     Modifier.fillMaxHeight().width(androidx.compose.foundation.layout.IntrinsicSize.Max).hoverable(source).focusProperties { canFocus = false }
       .clickable(interactionSource = source, indication = null, role = Role.Tab, onClick = onOpen)
-      .semantics { selected = open; role = Role.Tab },
+      .semantics {
+        selected = open
+        role = Role.Tab
+        // A thread's state is said with its name: the dot alone says nothing.
+        contentDescription = editorTabSaid(tab)
+      },
   ) {
     Row(
       Modifier.weight(1f).padding(horizontal = KitSpace.dp.s3),

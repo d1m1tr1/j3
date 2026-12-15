@@ -76,4 +76,13 @@ class KitButtonTest {
   fun `the white words of the primary button read on its hover too`() {
     for (c in themes) assertTrue(j3.ui.contrast(c.inkOnAccent.kitRgb(), buttonLook(ButtonKind.Primary, true, false, true, c).ground.kitRgb()) >= 4.5)
   }
+
+  @Test
+  fun `the run glyph is success, white on a primary button, inkSubtle disabled`() {
+    for (c in themes) {
+      assertEquals(c.success, runGlyphColor(ButtonKind.Default, enabled = true, colors = c))
+      assertEquals(c.inkOnAccent, runGlyphColor(ButtonKind.Primary, enabled = true, colors = c))
+      assertEquals(c.inkSubtle, runGlyphColor(ButtonKind.Primary, enabled = false, colors = c))
+    }
+  }
 }

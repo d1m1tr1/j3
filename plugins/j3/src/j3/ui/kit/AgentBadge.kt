@@ -46,6 +46,13 @@ fun badgeLetter(agentId: String, name: String): String =
   AGENT_CATALOG.firstOrNull { it.id == agentId }?.mark
     ?: if (agentId == REPLAY_AGENT) "R" else name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 
+/** What a badge's letter needs round its line: 3 over and under at Large (20 at 13), 1 at Inline (16 at 13). */
+private const val BADGE_ROOM_LARGE = 6
+private const val BADGE_ROOM_INLINE = 2
+
+/** The side of a badge of [size] for the `badge` line [line]: the user's 20 and 16 at 13, more when the font grows. */
+fun badgeSide(size: BadgeSize, line: Int): Int = maxOf(size.px, line + if (size == BadgeSize.Large) BADGE_ROOM_LARGE else BADGE_ROOM_INLINE)
+
 /**
  * An agent's badge: a square of [size] in its colour, corner `radius-control`, its letter in `badge`. The only form
  * the colour of an agent takes. It says the agent's [name].
@@ -55,7 +62,7 @@ fun AgentBadge(agentId: String, name: String, modifier: Modifier = Modifier, siz
   val look = badgeLook(agentId, Kit.colors)
   val shape = RoundedCornerShape(KitRadius.dp.control)
   Box(
-    modifier.size(size.px.dp).clip(shape).background(look.ground, shape).clearAndSetSemantics { contentDescription = name },
+    modifier.size(badgeSide(size, Kit.px.badge.line).dp).clip(shape).background(look.ground, shape).clearAndSetSemantics { contentDescription = name },
     contentAlignment = Alignment.Center,
   ) { BasicText(badgeLetter(agentId, name), style = Kit.type.badge.copy(color = look.ink), maxLines = 1) }
 }

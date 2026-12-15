@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -50,10 +51,11 @@ fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modi
   val colors = Kit.colors
   var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
   val current by androidx.compose.runtime.rememberUpdatedState(chosen)
+  val strip = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
   Row(
     // The strip is one Tab stop: its ring shows while it has the focus (the underline stays when it goes).
     modifier.height(ISLAND_TABS_H.dp).kitFocusRing(j3.ui.LocalShown.current?.focused ?: focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON)
-      .onFocusChanged { focused = it.isFocused }
+      .focusRequester(strip).onFocusChanged { focused = it.isFocused }
       .onKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
         val next = segmentedMove(current, tabs.map { true }, event.key) ?: return@onKeyEvent false
@@ -67,7 +69,7 @@ fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modi
       val look = kitTabLook(index == chosen, colors)
       // As wide as the words: the underline fills the tab's own width.
       Column(
-        Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).focusProperties { canFocus = false }.clickable(indication = null, interactionSource = null, onClick = { onChoose(index) })
+        Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).focusProperties { canFocus = false }.clickable(indication = null, interactionSource = null, onClick = { onChoose(index); strip.requestFocus() })
           .clearAndSetSemantics {
             contentDescription = islandTabSaid(tab, index == chosen)
             selected = index == chosen

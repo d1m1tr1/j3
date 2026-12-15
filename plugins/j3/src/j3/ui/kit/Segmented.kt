@@ -95,7 +95,9 @@ fun Segmented(options: List<String>, chosen: Int, onChoose: (Int) -> Unit, modif
   val edge = segmentEdge(enabled, colors)
   // The options are controlH − 2 high inside the 1 px edge: the control is controlH high, as bundle.css draws it.
   val optionH = Kit.size.controlH - 2
-  var row = modifier.height(IntrinsicSize.Min).kitFocusRing(focused && !byPointer, shape, FOCUS_OFFSET_BUTTON).clip(shape).border(1.dp, edge, shape)
+  // Pictures force the ring, and the pointer over the option after the chosen one ([j3.ui.LocalShown]).
+  val forced = j3.ui.LocalShown.current
+  var row = modifier.height(IntrinsicSize.Min).kitFocusRing(forced?.focused ?: (focused && !byPointer), shape, FOCUS_OFFSET_BUTTON).clip(shape).border(1.dp, edge, shape)
   if (enabled) {
     row = row
       .focusRequester(requester)
@@ -114,7 +116,7 @@ fun Segmented(options: List<String>, chosen: Int, onChoose: (Int) -> Unit, modif
       if (index > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(edge))
       val source = remember { MutableInteractionSource() }
       val hovered by source.collectIsHoveredAsState()
-      val look = segmentLook(index == chosen, hovered, enabled, colors)
+      val look = segmentLook(index == chosen, if (forced?.hovered == true) index == (chosen + 1) % options.size else hovered, enabled, colors)
       var cell = Modifier.height(optionH.dp).background(look.ground)
       if (look.inset != null) cell = cell.border(1.dp, look.inset)
       if (enabled) {

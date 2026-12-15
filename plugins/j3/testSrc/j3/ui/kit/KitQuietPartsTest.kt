@@ -90,4 +90,13 @@ class KitQuietPartsTest {
     assertEquals(HeaderWidths(title = 168, aside = 0, actions = 24), islandHeaderWidths(room = 200, title = 500, aside = 120, actions = 24, gap = 8))
     assertEquals(HeaderWidths(title = 60, aside = 32, actions = 0), islandHeaderWidths(room = 100, title = 60, aside = 120, actions = 0, gap = 8))
   }
+
+  @Test
+  fun `a badge is the user's 20 and 16 at 13 and grows with the font so its letter fits`() {
+    assertEquals(20, badgeSide(BadgeSize.Large, kitType(13).badge.line))
+    assertEquals(16, badgeSide(BadgeSize.Inline, kitType(13).badge.line))
+    val line18 = kitType(18).badge.line
+    assertTrue(badgeSide(BadgeSize.Large, line18) >= line18 + 6)
+    assertTrue(badgeSide(BadgeSize.Inline, line18) >= line18 + 2)
+  }
 }

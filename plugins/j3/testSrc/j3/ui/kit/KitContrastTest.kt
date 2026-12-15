@@ -90,6 +90,9 @@ class KitContrastTest {
     for (project in 1..8) for (ground in listOf("surfaceIsland", "surfaceControl", "selection")) pairs["mark project$project on $ground"] = quiet
     pairs["mark prMerged on surfaceControl"] = quiet
     pairs["mark prMerged on selection"] = quiet
+    pairs["mark run glyph on surfaceIsland"] = quiet
+    pairs["mark run glyph on surfaceControl"] = quiet
+    pairs["mark run glyph on accent"] = quiet
     pairs["focus focusRing on surfaceIsland"] = quiet
     pairs["focus focusRing on surfaceFrame"] = quiet
     pairs["toggle thumb ink on the off track"] = quiet

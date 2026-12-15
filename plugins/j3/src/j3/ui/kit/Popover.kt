@@ -36,6 +36,18 @@ fun Modifier.kitPopupFrame(): Modifier {
 /** The colour of [spec], with its opacity. */
 fun kitShadowColor(spec: KitShadowSpec): androidx.compose.ui.graphics.Color = kitColor(spec.rgb).copy(alpha = spec.alphaPercent / 100f)
 
+/** What a tooltip shows: [text] and its [shortcut] in the popup frame (the gallery draws it too). */
+@Composable
+fun KitTooltipBody(text: String, shortcut: String? = null) {
+  Row(
+    Modifier.kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1),
+    horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    BasicText(text, style = Kit.type.secondary.copy(color = Kit.colors.ink))
+    if (shortcut != null) BasicText(shortcut, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+  }
+}
+
 /**
  * The kit's tooltip: [text] in `secondary` `ink` and the [shortcut] in `inkMuted`, in the popup frame with padding
  * `s1` × `s2`. Built on Compose's tooltip area, the one Jewel's tooltip stands on: Jewel's own draws its frame in
@@ -44,15 +56,7 @@ fun kitShadowColor(spec: KitShadowSpec): androidx.compose.ui.graphics.Color = ki
 @Composable
 fun KitTooltip(text: String, shortcut: String? = null, content: @Composable () -> Unit) {
   TooltipArea(
-    tooltip = {
-      Row(
-        Modifier.kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1),
-        horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
-      ) {
-        BasicText(text, style = Kit.type.secondary.copy(color = Kit.colors.ink))
-        if (shortcut != null) BasicText(shortcut, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
-      }
-    },
+    tooltip = { KitTooltipBody(text, shortcut) },
     delayMillis = TOOLTIP_DELAY_MS,
     tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(0.dp, TOOLTIP_OFFSET.dp)),
   ) { Box { content() } }

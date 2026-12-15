@@ -108,7 +108,7 @@ fun KitButton(
       .padding(horizontal = KitSpace.dp.s3),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
   ) {
-    if (run) PlayGlyph(if (enabled) colors.success else colors.inkSubtle)
+    if (run) PlayGlyph(runGlyphColor(kind, enabled, colors))
     BasicText(label, style = style, maxLines = 1)
   }
 }
@@ -125,6 +125,13 @@ val LocalKitDialog = androidx.compose.runtime.staticCompositionLocalOf<KitDialog
 fun Modifier.kitDialogEnter(dialog: KitDialog): Modifier = onKeyEvent { event ->
   val enter = event.key == androidx.compose.ui.input.key.Key.Enter || event.key == androidx.compose.ui.input.key.Key.NumPadEnter
   if (enter && event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) dialog.defaultAction?.let { it(); true } ?: false else false
+}
+
+/** The run glyph's colour: `success`, but `inkOnAccent` on a primary button (green on the accent is under 3 to 1), `inkSubtle` disabled. */
+fun runGlyphColor(kind: ButtonKind, enabled: Boolean, colors: KitColors): Color = when {
+  !enabled -> colors.inkSubtle
+  kind == ButtonKind.Primary -> colors.inkOnAccent
+  else -> colors.success
 }
 
 /** The play glyph of a run button: a triangle [PLAY_W] × [PLAY_H] pointing right. */

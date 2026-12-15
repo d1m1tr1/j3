@@ -64,9 +64,10 @@ fun Island(title: String, modifier: Modifier = Modifier, aside: String? = null, 
       val actionsP = actionsM.measure(fixed(widths.actions))
       layout(constraints.maxWidth, height) {
         fun middle(h: Int) = (height - h) / 2
-        titleP.place(0, middle(titleP.height))
-        if (widths.aside > 0) asideP.place(widths.title + gap, middle(asideP.height))
-        actionsP.place(constraints.maxWidth - widths.actions, middle(actionsP.height))
+        // Relative: a right-to-left window mirrors the header.
+        titleP.placeRelative(0, middle(titleP.height))
+        if (widths.aside > 0) asideP.placeRelative(widths.title + gap, middle(asideP.height))
+        actionsP.placeRelative(constraints.maxWidth - widths.actions, middle(actionsP.height))
       }
     }
     Box(Modifier.padding(start = KitSpace.dp.s3, end = KitSpace.dp.s3, bottom = KitSpace.dp.s3)) { body() }

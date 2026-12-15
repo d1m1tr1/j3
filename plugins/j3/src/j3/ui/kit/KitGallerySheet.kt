@@ -370,10 +370,7 @@ fun GalleryComponents() {
         listOf(MenuItem("Open", GalleryIcons.file, "↵"), MenuItem("New", GalleryIcons.plus, submenu = listOf(listOf(MenuItem("File", GalleryIcons.file), MenuItem("Folder", GalleryIcons.folder))))),
         listOf(MenuItem("Copy path", GalleryIcons.copy, "⌥⌘C"), MenuItem("Rename…", GalleryIcons.rename, "⇧F6"), MenuItem("Move to Trash", GalleryIcons.trash, enabled = false)),
       ), onClose = {}, shownNav = MenuNav(focused = 1, sub = 1, subFocused = 0))
-      Row(Modifier.kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
-        BasicText("Stop the turn", style = Kit.type.secondary.copy(color = c.ink))
-        BasicText("⌘.", style = Kit.type.secondary.copy(color = c.inkMuted))
-      }
+      KitTooltipBody("Stop the turn", "⌘.")
     }
     GalleryIsland("Window", "tool strip · live pill · status bar · empty state") {
       Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4), verticalAlignment = Alignment.Top) {

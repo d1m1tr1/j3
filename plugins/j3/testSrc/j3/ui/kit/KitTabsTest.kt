@@ -34,4 +34,10 @@ class KitTabsTest {
     assertEquals(PartLook(c.surfaceControl, null, c.ink), toolButtonLook(false, true, c))
     assertEquals(PartLook(c.selection, null, c.ink), toolButtonLook(true, true, c))
   }
+
+  @Test
+  fun `a thread tab says its state with its name`() {
+    assertEquals("working to 0.2.0, Working", editorTabSaid(EditorTab("working to 0.2.0", EditorTabKind.Thread(DotState.Working))))
+    assertEquals("DECISIONS.md", editorTabSaid(EditorTab("DECISIONS.md", EditorTabKind.Document(true))))
+  }
 }
