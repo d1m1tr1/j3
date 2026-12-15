@@ -4,6 +4,7 @@ import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionConfigOptionCategory
 import com.agentclientprotocol.model.SessionConfigSelectOptions
 import com.agentclientprotocol.rpc.ACPJson
+import j3.agents.KnownModels
 import j3.agents.ModelChoice
 import j3.agents.OPTIONS_NO_MODELS
 import j3.agents.SessionOptions
@@ -29,7 +30,8 @@ internal fun sessionOptionsParams(cwd: Path, meta: JsonObject?): JsonObject = bu
 /**
  * What an answer to [SESSION_OPTIONS] gives. The model select is the one of category `model`, else the one with the
  * id `model`. The effort select is the one of category `thought_level`, else the one with the id `effort`. Each
- * option is read alone: an option that j3 cannot read is skipped. An answer with no model choices is not learned.
+ * option is read alone: an option that j3 cannot read is skipped. An answer with no model choice that j3 can keep
+ * ([KnownModels.plain]) is not learned, so the session way is asked.
  */
 internal fun sessionOptionsOf(result: JsonElement?): SessionOptions {
   val options = ((result as? JsonObject)?.get("configOptions") as? JsonArray).orEmpty()
@@ -44,7 +46,7 @@ internal fun sessionOptionsOf(result: JsonElement?): SessionOptions {
   fun pick(category: SessionConfigOptionCategory, id: String) = selects.firstOrNull { it.category == category } ?: selects.firstOrNull { it.id.value == id }
   val model = pick(SessionConfigOptionCategory.MODEL, "model")
   val models = choicesOf(model)
-  if (models.isEmpty()) return SessionOptions.NotLearned(OPTIONS_NO_MODELS)
+  if (KnownModels.plain(models).isEmpty()) return SessionOptions.NotLearned(OPTIONS_NO_MODELS)
   return SessionOptions.Listed(models, choicesOf(pick(SessionConfigOptionCategory.THOUGHT_LEVEL, "effort")), model?.currentValue?.value)
 }
 

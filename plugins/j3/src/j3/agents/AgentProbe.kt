@@ -158,17 +158,16 @@ class AgentProbe(private val limitMs: Long = 20_000) {
 
   /**
    * What `<agent's program> models` prints, run as [version] runs `--version`: no session, no prompt, [limitMs] at
-   * most, the first 64 KiB. Its errors are not read. Null for an agent with no such program, for one that is not
-   * there or cannot be started, and for one that did not answer in time.
+   * most, 64 KiB at most. Its errors are not read. Null for an agent with no such program, for one that is not
+   * there or cannot be started, for one that did not end in time, for one that did not end with 0, and for an output
+   * longer than 64 KiB: the list of a failed run, or a part of the list, is not the list.
    */
   suspend fun modelsOf(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = MODEL_CHECK_LIMIT_MS): String? =
-    listedBy(agentId, listOf("models"), env, located, limitMs)
+    listedBy(agentId, listOf("models"), env, located, limitMs, whole = true)
 
   /**
-   * What `<agent's program> conversations list` prints, run as [modelsOf] runs `models`. Only the dev command of
-   * issue #51 reads it, to compare the conversations of Antigravity before and after `agy models`. Null as for
-   * [modelsOf], and also when the output is longer than 64 KiB or the program did not end with 0: a part of the list
-   * or the list of a failed run is not the list.
+   * What `<agent's program> conversations list` prints, run as [modelsOf] runs `models`, and null as for [modelsOf].
+   * Only the dev command of issue #51 reads it, to compare the conversations of Antigravity before and after `agy models`.
    */
   suspend fun conversationsOf(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = MODEL_CHECK_LIMIT_MS): String? =
     listedBy(agentId, listOf("conversations", "list"), env, located, limitMs, whole = true)

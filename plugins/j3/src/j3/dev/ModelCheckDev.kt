@@ -186,7 +186,7 @@ internal suspend fun modelCheckRealDev(text: String): List<String> = withContext
 /**
  * Issue #51, Task 7: runs `agy models` as the app does ([AgentProbe.modelsOf] with [parseAgyModels], the same
  * environment and the program set in Settings), with `agy conversations list` before it and, after [SETTLE_MS], after
- * it. The lines say how many rows agy listed (`rows`, `unknown` when agy was not found, did not start or gave no output in time), the time of
+ * it. The lines say how many rows agy listed (`rows`, `unknown` when agy was not found, did not start, did not end in time, did not end with 0 or printed more than 64 KiB), the time of
  * `agy models` (`ms`) and of the whole command (`total_ms`), and [conversationsLine]: never a model, a title or an id.
  * It keeps nothing in the list of known models.
  */

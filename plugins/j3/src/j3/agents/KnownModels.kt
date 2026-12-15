@@ -156,12 +156,6 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
     return null
   }
 
-  /** Ids and names as short plain text: one line each, no control character. A choice without an id, or with an id too long to be one, is left out. */
-  private fun plain(choices: List<ModelChoice>): List<ModelChoice> = choices.asSequence()
-    .map { ModelChoice(it.id.trim(), it.label.replace(Regex("\\p{Cntrl}+"), " ").trim().take(MAX_CHARS)) }
-    .filter { it.id.isNotEmpty() && it.id.length <= MAX_CHARS && it.id.none { c -> c.isISOControl() } }
-    .take(MAX_CHOICES).toList()
-
   /** The file as it is; null when there is none, it is no plain file, it is too large, or it cannot be read. */
   private fun read(): Kept? = try {
     if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
@@ -227,12 +221,21 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
     }
   }
 
-  private companion object {
-    const val MAX_CHOICES = 200
-    const val MAX_CHARS = 200
-    const val MAX_BYTES = 1_000_000
+  internal companion object {
+    private const val MAX_CHOICES = 200
+    private const val MAX_CHARS = 200
+    private const val MAX_BYTES = 1_000_000
 
     /** How many models that left a list keep their names. */
-    const val MAX_DROPPED = 50
+    private const val MAX_DROPPED = 50
+
+    /**
+     * Ids and names as short plain text: one line each, no control character. A choice without an id, or with an id
+     * too long to be one, is left out. What the file keeps of a list; an answer with no such row lists no model that can be kept.
+     */
+    internal fun plain(choices: List<ModelChoice>): List<ModelChoice> = choices.asSequence()
+      .map { ModelChoice(it.id.trim(), it.label.replace(Regex("\\p{Cntrl}+"), " ").trim().take(MAX_CHARS)) }
+      .filter { it.id.isNotEmpty() && it.id.length <= MAX_CHARS && it.id.none { c -> c.isISOControl() } }
+      .take(MAX_CHOICES).toList()
   }
 }

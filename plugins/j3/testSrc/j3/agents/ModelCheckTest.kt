@@ -38,7 +38,10 @@ class ModelCheckTest {
   }
 
   /** [inner] with each call of interest counted in [counts]; [options] stands in for its `session/options` when given. */
-  private fun counted(inner: AgentConnection, counts: Counts, endAfterMs: Long = 0, options: (suspend (Path, JsonObject?) -> SessionOptions)? = null): AgentConnection {
+  private fun counted(
+    inner: AgentConnection, counts: Counts, endAfterMs: Long = 0, options: (suspend (Path, JsonObject?) -> SessionOptions)? = null,
+    checkStart: (suspend (Path, JsonObject?) -> SessionInfo)? = null,
+  ): AgentConnection {
     counts.made.incrementAndGet()
     // The end comes [endAfterMs] after the wait for it begins, as a slow stop of a process.
     val end = object : java.util.concurrent.CompletableFuture<AgentEnd>() {
@@ -58,7 +61,8 @@ class ModelCheckTest {
         inner.start(cwd, resumeSessionId, onStatus).also { counts.starts.incrementAndGet() }
       override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: AgentTools?) =
         inner.start(cwd, resumeSessionId, onStatus, tools).also { counts.starts.incrementAndGet() }
-      override suspend fun startForCheck(cwd: Path, meta: JsonObject?) = inner.startForCheck(cwd, meta).also { counts.checkStarts.incrementAndGet() }
+      override suspend fun startForCheck(cwd: Path, meta: JsonObject?) =
+        (checkStart?.invoke(cwd, meta) ?: inner.startForCheck(cwd, meta)).also { counts.checkStarts.incrementAndGet() }
       override fun prompt(text: String) = inner.prompt(text).also { counts.prompts.incrementAndGet() }
       override fun prompt(message: Message) = inner.prompt(message).also { counts.prompts.incrementAndGet() }
       override fun close() {
@@ -224,6 +228,56 @@ class ModelCheckTest {
   }
 
   @Test
+  fun `Codex on 35e6eb4 - options and a session whose models cannot be kept learn nothing, and a real empty list still does`() = withTempHome { home ->
+    agentTest { background ->
+      val oversized = listOf(ModelChoice("x".repeat(201), "X"), ModelChoice("y".repeat(201), "Y"))
+      val options = j3.agents.acp.sessionOptionsOf(Json.parseToJsonElement("""{"configOptions":[
+        {"type":"select","id":"model","name":"Model","category":"model","currentValue":"${"x".repeat(201)}","options":[
+          {"value":"${"x".repeat(201)}","name":"X"},{"value":"${"y".repeat(201)}","name":"Y"}]}
+      ]}"""))
+      // The session way: it fails, or it too lists only models that cannot be kept.
+      val fallbacks = listOf<suspend (Path, JsonObject?) -> SessionInfo>(
+        { _, _ -> error("no session") },
+        { _, _ -> SessionInfo("s", oversized, oversized[0].id) },
+      )
+      for ((i, way) in fallbacks.withIndex()) {
+        val asked = AtomicInteger()
+        val fallback: suspend (Path, JsonObject?) -> SessionInfo = { cwd, meta -> asked.incrementAndGet(); way(cwd, meta) }
+        val kept = KnownModels(home.resolve("agent-models-$i.json"))
+        kept.put("codex", null, listOf(ModelChoice("old", "Old")), listOf(ModelChoice("low", "Low")), current = "old")
+        kept.checked("codex", 1L, "1.0", listedNone = false)
+        val counts = Counts()
+        val checks = ModelChecks(background, kept, version = { "1.1" }, now = { 9L }, folder = { home.resolve("model-check") },
+                                 check = { _, place ->
+                                   checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = null), counts, options = { _, _ -> options }, checkStart = fallback) },
+                                               background, place)
+                                 })
+        checks.request("codex")?.join()
+        // The options way did not count as a list: the session way was asked.
+        assertEquals(1, counts.options.get())
+        assertEquals(1, asked.get(), "fallback $i")
+        val known = kept.of("codex", null)
+        assertEquals(listOf("old"), known?.models?.map { it.id }, "fallback $i")
+        assertEquals(listOf("low"), known?.efforts?.map { it.id }, "fallback $i")
+        assertEquals("old", known?.current, "fallback $i")
+        assertEquals(j3.agents.ModelCheckMark(1L, "1.0", listedNone = false), kept.lastCheck("codex"), "fallback $i")
+      }
+      // A session that lists no model at all is still a list of none.
+      val kept = KnownModels(home.resolve("agent-models-none.json"))
+      kept.put("codex", null, listOf(ModelChoice("old", "Old")), listOf(ModelChoice("low", "Low")))
+      val checks = ModelChecks(background, kept, version = { "1.1" }, now = { 9L }, folder = { home.resolve("model-check") },
+                               check = { _, place ->
+                                 checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = null), Counts(), options = { _, _ -> options },
+                                                                checkStart = { _, _ -> SessionInfo("s", emptyList(), null) }) },
+                                             background, place, graceMs = 10)
+                               })
+      checks.request("codex")?.join()
+      assertEquals(j3.agents.ModelCheckMark(9L, "1.1", listedNone = true), kept.lastCheck("codex"))
+      assertEquals(emptyList<ModelChoice>(), kept.of("codex", null)?.models.orEmpty())
+    }
+  }
+
+  @Test
   fun `a check is due once a day, again on a new version of the agent, and at once on Check again`() {
     assertTrue(modelCheckDue(null, "1.0", now = 5, again = false))
     val mark = j3.agents.ModelCheckMark(1_000, "1.0", listedNone = false)
@@ -301,6 +355,29 @@ class ModelCheckTest {
                                list = { lists.incrementAndGet(); listOf(ModelChoice("x".repeat(201), "X"), ModelChoice("y".repeat(201), "Y")) })
       checks.request("antigravity")?.join()
       assertEquals(1, lists.get())
+      val known = kept.of("antigravity", null)
+      assertEquals(listOf(a, b), known?.models)
+      assertEquals(listOf("low"), known?.efforts?.map { it.id })
+      assertEquals("a-high", known?.current)
+      assertEquals(j3.agents.ModelCheckMark(1L, "1.4", listedNone = false), kept.lastCheck("antigravity"))
+    }
+  }
+
+  @Test
+  fun `Codex on 35e6eb4 - an agy that prints a row and then fails keeps what is kept`() = withTempHome { home ->
+    agentTest { background ->
+      val bin = Files.createDirectories(home.resolve("bin"))
+      val agy = bin.resolve("agy")
+      Files.writeString(agy, "#!/bin/sh\nprintf 'b-low\\tB (Low)\\n'\nexit 1\n")
+      agy.toFile().setExecutable(true)
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      kept.put("antigravity", null, listOf(a, b), listOf(ModelChoice("low", "Low")), current = "a-high")
+      kept.checked("antigravity", 1L, "1.4", listedNone = false)
+      val env = mapOf("PATH" to "/usr/bin:/bin")
+      val checks = ModelChecks(background, kept, version = { "1.5" }, now = { 9L }, folder = { error("no folder") },
+                               check = { _, _ -> error("no session") },
+                               list = { id -> AgentProbe().modelsOf(id, env, agy.toString())?.let { parseAgyModels(it) } })
+      checks.request("antigravity")?.join()
       val known = kept.of("antigravity", null)
       assertEquals(listOf(a, b), known?.models)
       assertEquals(listOf("low"), known?.efforts?.map { it.id })

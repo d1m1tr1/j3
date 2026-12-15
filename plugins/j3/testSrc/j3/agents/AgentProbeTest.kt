@@ -128,6 +128,17 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `Codex on 35e6eb4 - agy models is read only from a run that ended with 0, and whole`(@TempDir dir: Path) {
+    val env = mapOf("PATH" to "/usr/bin:/bin")
+    // A row that could be kept, then a failed end: no list.
+    val failed = program(dir.resolve("failed"), "agy", "#!/bin/sh\nprintf 'a-low\\tA (Low)\\n'\nexit 1\n")
+    assertEquals(null, runBlocking { withTimeout(30_000) { AgentProbe().modelsOf("antigravity", env, failed.toString()) } })
+    // A list longer than 64 KiB is cut: a part of it is no list.
+    val long = program(dir.resolve("long"), "agy", "#!/bin/sh\ni=0\nwhile [ \$i -lt 5000 ]; do printf 'model-%05d\\tModel %05d\\n' \$i \$i; i=\$((i+1)); done\n")
+    assertEquals(null, runBlocking { withTimeout(30_000) { AgentProbe().modelsOf("antigravity", env, long.toString()) } })
+  }
+
+  @Test
   fun `agy conversations list is read whole and only from a run that ended with 0`(@TempDir dir: Path) {
     val asked = dir.resolve("asked")
     val env = mapOf("PATH" to "/usr/bin:/bin")

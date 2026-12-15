@@ -98,6 +98,22 @@ class AcpSessionOptionsTest {
   }
 
   @Test
+  fun `Codex on 35e6eb4 - an answer whose model rows cannot be kept is not learned`() {
+    val long = "x".repeat(201)
+    val answer = json("""{"configOptions":[
+      {"type":"select","id":"model","name":"Model","category":"model","currentValue":"$long","options":[
+        {"value":"$long","name":"Long"},{"value":"   ","name":"Blank"},{"value":"a\u0001b","name":"Control"}]},
+      {"type":"select","id":"reasoning_effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"}]}
+    ]}""")
+    assertEquals(SessionOptions.NotLearned(OPTIONS_NO_MODELS), sessionOptionsOf(answer))
+    // One row that can be kept is enough: the answer is listed as the agent gave it.
+    val oneGood = json("""{"configOptions":[
+      {"type":"select","id":"model","name":"Model","category":"model","currentValue":"a","options":[{"value":"$long","name":"Long"},{"value":"a","name":"A"}]}
+    ]}""")
+    assertEquals(SessionOptions.Listed(listOf(ModelChoice(long, "Long"), ModelChoice("a", "A")), emptyList(), "a"), sessionOptionsOf(oneGood))
+  }
+
+  @Test
   fun `an option of an unknown kind is skipped, not fatal`() {
     val model = """{"type":"select","id":"model","name":"Model","category":"model","currentValue":"a","options":[{"value":"a","name":"A"}]}"""
     val listed = SessionOptions.Listed(listOf(ModelChoice("a", "A")), emptyList(), "a")

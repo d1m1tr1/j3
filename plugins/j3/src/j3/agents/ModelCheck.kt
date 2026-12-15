@@ -175,7 +175,8 @@ private fun msSince(began: Long): Long = (System.nanoTime() - began) / 1_000_000
  * [folder], one fixed folder: an agent may note each folder it was started in. Off the UI thread.
  *
  * An agent of [listsModelsByCommand] is checked by [list] alone, and never by [check]. A list with no row is not
- * learned. A list shorter than the rows seen in this run makes the next check due [MODEL_RELIST_SHORT_MS] later.
+ * learned. A list of models of which the file can keep none is not learned either, by either way; only a list of no
+ * model is a list of none. A list shorter than the rows seen in this run makes the next check due [MODEL_RELIST_SHORT_MS] later.
  */
 class ModelChecks(
   private val scope: CoroutineScope, private val known: KnownModels,
@@ -214,6 +215,8 @@ class ModelChecks(
         }
         val place = ready(folder()) ?: return@launch
         val found = check(agentId, place) ?: return@launch
+        // Models that the file cannot keep are no models: a list of only such models is not learned. Only a list of none is none.
+        if (found.models.isNotEmpty() && known.keepable(found.models).isEmpty()) return@launch
         // What the agent answered is its list now, also none: a list kept before is not offered any more.
         known.put(agentId, null, found.models, found.efforts, found.current)
         known.checked(agentId, at, agentVersion, listedNone = found.models.isEmpty())
