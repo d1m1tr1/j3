@@ -756,7 +756,7 @@ class SettingsPagesTest {
     settings.pick(row, TalkSetting.START, j3.talk.Level.ALLOWED)
     runBlocking { withTimeout(10_000) { settings.handled.first { it == 1 } } }
     val failed = settings.rows.value.single()
-    assertEquals(TalkSetting.START, failed.notStored)
+    assertEquals(setOf(TalkSetting.START), failed.notStored)
     assertEquals(j3.talk.Level.OFF, failed.start)
     // The file cannot be read: that is what the row says first.
     assertEquals(TALK_UNREADABLE_START, talkWarning(failed, TalkSetting.START))
@@ -766,5 +766,25 @@ class SettingsPagesTest {
     settings.pick(row, TalkSetting.START, j3.talk.Level.ALLOWED)
     runBlocking { withTimeout(10_000) { settings.handled.first { it == 2 } } }
     assertEquals(TalkRow("/w/shop", "shop", j3.talk.Level.OFF, j3.talk.Level.ALLOWED), settings.rows.value.single())
+  }
+  @Test
+  fun `issue 25 - each setting of each project keeps its own not-stored warning until a press of it is stored`() = withTalk { file, scope ->
+    val failing = java.util.concurrent.atomic.AtomicBoolean(true)
+    val settings = TalkSettings(scope, { listOf("/w/shop", "/w/docs") }, { j3.talk.TalkStore(file) }, Dispatchers.IO) { store, row, setting, level ->
+      !failing.get() && storeTalkPick(store, row, setting, level)
+    }
+    val shop = TalkRow("/w/shop", "shop", j3.talk.Level.OFF)
+    val docs = TalkRow("/w/docs", "docs", j3.talk.Level.OFF)
+    settings.pick(shop, TalkSetting.MESSAGE, j3.talk.Level.ALLOWED)
+    settings.pick(shop, TalkSetting.START, j3.talk.Level.ALLOWED)
+    settings.pick(docs, TalkSetting.START, j3.talk.Level.OFF)
+    runBlocking { withTimeout(10_000) { settings.handled.first { it == 3 } } }
+    fun warnings() = settings.rows.value.associate { it.project to listOf(talkWarning(it, TalkSetting.MESSAGE), talkWarning(it, TalkSetting.START)) }
+    assertEquals(mapOf("/w/shop" to listOf(TALK_NOT_STORED, TALK_NOT_STORED), "/w/docs" to listOf(null, TALK_NOT_STORED)), warnings())
+    // A stored press clears only its own project and setting.
+    failing.set(false)
+    settings.pick(shop, TalkSetting.START, j3.talk.Level.ALLOWED)
+    runBlocking { withTimeout(10_000) { settings.handled.first { it == 4 } } }
+    assertEquals(mapOf("/w/shop" to listOf(TALK_NOT_STORED, null), "/w/docs" to listOf(null, TALK_NOT_STORED)), warnings())
   }
 }

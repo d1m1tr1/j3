@@ -317,8 +317,8 @@ internal data class TalkRow(
   val project: String, val name: String, val level: j3.talk.Level, val start: j3.talk.Level = j3.talk.Level.ASK,
   /** False when j3 could not read talk.json: both levels then show Off, and the rows say why. */
   val readable: Boolean = true,
-  /** The setting of this row whose last press was not stored; null for none. */
-  val notStored: TalkSetting? = null,
+  /** The settings of this row whose last press was not stored. */
+  val notStored: Set<TalkSetting> = emptySet(),
 )
 
 internal const val TALK_UNREADABLE_MESSAGE = "j3 cannot read its settings file, so threads may not message each other."
@@ -328,7 +328,7 @@ internal const val TALK_NOT_STORED = "Not stored: j3 could not write its setting
 /** What a [setting] of [row] says in place of an ordinary Off: the file cannot be read, or the last press was not stored. Null for nothing. */
 internal fun talkWarning(row: TalkRow, setting: TalkSetting): String? = when {
   !row.readable -> if (setting == TalkSetting.START) TALK_UNREADABLE_START else TALK_UNREADABLE_MESSAGE
-  row.notStored == setting -> TALK_NOT_STORED
+  setting in row.notStored -> TALK_NOT_STORED
   else -> null
 }
 
@@ -351,8 +351,8 @@ internal class TalkSettings(
   val handled: kotlinx.coroutines.flow.StateFlow<Int> = _handled
   private class Press(val row: TalkRow, val setting: TalkSetting, val level: j3.talk.Level)
   private val presses = kotlinx.coroutines.channels.Channel<Press>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-  /** The project and setting whose last press was not stored. Only the one worker below reads and writes it. */
-  private var failed: Pair<String, TalkSetting>? = null
+  /** Each project and setting whose last press was not stored. Only the one worker below reads and writes it. */
+  private val failed = HashSet<Pair<String, TalkSetting>>()
 
   init {
     // One worker: the first read, then each press in turn.
@@ -360,8 +360,8 @@ internal class TalkSettings(
       reread()
       for (press in presses) {
         val kept = write(store(), press.row, press.setting, press.level)
-        val was = failed
-        failed = if (!kept) press.row.project to press.setting else if (was == press.row.project to press.setting) null else was
+        // Only a stored press of the same project and setting takes its mark away.
+        if (kept) failed -= press.row.project to press.setting else failed += press.row.project to press.setting
         reread()
         _handled.update { it + 1 }
       }
@@ -373,8 +373,7 @@ internal class TalkSettings(
   }
 
   private fun reread() {
-    val mark = failed
-    _rows.value = talkRowsOf(projects(), store()).map { if (mark != null && it.project == mark.first) it.copy(notStored = mark.second) else it }
+    _rows.value = talkRowsOf(projects(), store()).map { row -> row.copy(notStored = failed.filter { it.first == row.project }.mapTo(HashSet()) { it.second }) }
   }
 }
 
