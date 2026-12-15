@@ -116,6 +116,8 @@ internal suspend fun p25Start(
   val pictures = ArrayList<String>()
   val said = ArrayList<String>()
   var restored = false
+  // True once the run has a line of its own to say, which then says a failed restore.
+  var lineSaid = false
   val ended = try {
     level(messages = Level.ASK, starts = Level.ASK)
     val docs = thread("Docs for the API")
@@ -202,13 +204,16 @@ internal suspend fun p25Start(
     val stop = store.transcript(id).filterIsInstance<TranscriptItem.StartedStopped>().lastOrNull()
     said += "6=[${by?.let { j3.talk.stoppedByWords(it.byTitle, it.at) }} | ${stop?.let { j3.talk.startedStoppedWords(it.title, it.at) }} | " +
             "outcome=${third?.let { store.get(it)?.outcome }} | note=${notes(id).lastOrNull()?.text}] running=$running stopped=$stopped"
-    said.joinToString(" ") + " pictures=" + pictures.joinToString(",")
+    (said.joinToString(" ") + " pictures=" + pictures.joinToString(",")).also { lineSaid = true }
   }
   catch (_: P25LevelNotSet) {
+    lineSaid = true
     "a level of the dev repository could not be set; the run stopped. " + said.joinToString(" ")
   }
   finally {
     restored = withContext(NonCancellable) { write(messages = before.first, starts = before.second) }
+    // Whatever goes on from here: a failed restore is in the log.
+    p25RestoreLog(restored, lineSaid)?.let { com.intellij.openapi.diagnostic.Logger.getInstance("#j3.dev.P25Dev").warn(it) }
   }
   return ended + p25RestoreWords(restored)
 }
@@ -216,10 +221,13 @@ internal suspend fun p25Start(
 /** A level of the dev repository that was not kept: the run stops. */
 private class P25LevelNotSet : RuntimeException()
 
-
 /** Messaging and starting of [repository] as [snapshot] holds them; null when talk.json could not be read. */
 internal fun p25LevelsBefore(snapshot: j3.talk.TalkLevels?, repository: String): Pair<Level, Level>? =
   snapshot?.let { (it.levels[repository] ?: Level.OFF) to (it.starts[repository] ?: Level.ASK) }
 
 /** The words the line ends with when the levels were not put back; none when they were. */
 internal fun p25RestoreWords(restored: Boolean): String = if (restored) "" else " RESTORE FAILED: the levels of the dev repository were not put back"
+
+/** A dev log line for a restore that failed while the run itself failed, so that no line of the run says it; null otherwise. */
+internal fun p25RestoreLog(restored: Boolean, lineSaid: Boolean): String? =
+  if (restored || lineSaid) null else "j3 dev p25-start: the run failed;" + p25RestoreWords(false)

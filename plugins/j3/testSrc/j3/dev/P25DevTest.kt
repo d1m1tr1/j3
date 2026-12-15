@@ -20,4 +20,11 @@ class P25DevTest {
     assertEquals("", p25RestoreWords(true))
     assertEquals(" RESTORE FAILED: the levels of the dev repository were not put back", p25RestoreWords(false))
   }
+
+  @Test
+  fun `a failed restore is logged at once when the run failed, and only by the run's line when it ended`() {
+    assertEquals("j3 dev p25-start: the run failed; RESTORE FAILED: the levels of the dev repository were not put back", p25RestoreLog(restored = false, lineSaid = false))
+    assertNull(p25RestoreLog(restored = false, lineSaid = true), "the run's own line says it")
+    assertNull(p25RestoreLog(restored = true, lineSaid = false))
+  }
 }
