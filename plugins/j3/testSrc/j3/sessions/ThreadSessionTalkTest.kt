@@ -79,7 +79,7 @@ class ThreadSessionTalkTest {
     val levels = AtomicReference(level)
     lateinit var registry: SessionRegistry<ThreadSession>
     val prepare = AtomicReference<(ThreadSession) -> Unit>({})
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, dropped, note -> registry.get(to)?.deliverFromThread(from, text, dropped, note) },
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = sessionDeliverer { registry.get(it) },
                            levels = { levels.get() }, startLevels = { startLevel }, starting = startLevel != Level.OFF,
                            starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }),
                            stopper = { id -> registry.get(id)?.stopRunningTurn() ?: false })
@@ -275,7 +275,9 @@ class ThreadSessionTalkTest {
     val reply = f.talk.start(f.talk.facts(a)!!, j3.talk.StartAsk("count", "Counter", null, null))
     val b = f.store.list().single { it.startedBy?.threadId == a }.id
     assertEquals(j3.talk.startedReply("Counter", b), reply)
-    f.until("B's first turn over") { f.store.get(b)?.firstTurnNoted == true && !f.session(b).busy }
+    // Codex on ddf230d: the note waits in A's queue, so it is not told yet; its first outcome is kept.
+    f.until("B's first turn over") { f.store.get(b)?.firstOutcome != null && !f.session(b).busy }
+    assertTrue(!f.store.get(b)!!.firstTurnNoted)
     val sentence = j3.talk.noteText("Counter", b, j3.threads.TurnOutcome.DONE, canRead = true)
     // A still works: the note waits behind its turn.
     assertEquals(ThreadState.WORKING, f.store.get(a)!!.state)
@@ -289,6 +291,8 @@ class ThreadSessionTalkTest {
     assertTrue(items.indexOfFirst { it is TranscriptItem.AgentMessage } < items.indexOf(note), items.map { it.key }.toString())
     f.until("A's agent heard it") { f.heard[a]?.size == 2 }
     assertEquals(j3.talk.wrapNote(sentence), f.heard[a]!!.last())
+    // Written in A, and handed to its agent: now it is told.
+    f.until("B told") { f.store.get(b)?.firstTurnNoted == true }
     f.session(a).stop()
     f.idle(a)
     // No hop, no count of messages, and B is told nothing. The user's own "long" is the only hop.
@@ -312,7 +316,8 @@ class ThreadSessionTalkTest {
     delay(300)
     assertEquals(listOf(j3.talk.notTakenNoteText("Broken", b, canRead = true)), f.from(a).map { it.text })
     val now = f.store.get(b)!!
-    assertEquals(listOf(j3.threads.TurnOutcome.FAILED, j3.talk.FIRST_NOT_TAKEN, true), listOf(now.outcome, now.problem, now.firstTurnNoted))
+    // A was stopped around its note: the mark may wait for the next start of j3, which finds the note standing in A and sends no copy.
+    assertEquals(listOf(j3.threads.TurnOutcome.FAILED, j3.talk.FIRST_NOT_TAKEN, j3.threads.TurnOutcome.FAILED), listOf(now.outcome, now.problem, now.firstOutcome))
   }
 
   @Test

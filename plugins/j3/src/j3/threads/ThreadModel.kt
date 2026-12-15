@@ -116,6 +116,8 @@ data class J3Thread(
   val startedBy: StartedBy? = null,
   /** The starter was told how this thread's first turn ended (one note only). */
   val firstTurnNoted: Boolean = false,
+  /** For a thread that an agent started: how its first turn ended, for the note to the starter. Null before, and in an old file. */
+  val firstOutcome: TurnOutcome? = null,
   /**
    * The id of the thread whose conversation goes with the first message of this one, as text. Null for none.
    * Cleared when it is sent, and when that thread is found gone.

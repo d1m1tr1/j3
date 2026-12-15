@@ -731,7 +731,8 @@ class TalkService(
         if (it.firstTurnNoted || it.problem == FIRST_NOT_TAKEN) it
         else {
           marked = true
-          it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = FIRST_NOT_TAKEN, finishedAt = it.finishedAt ?: clock())
+          it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = FIRST_NOT_TAKEN, finishedAt = it.finishedAt ?: clock(),
+                  firstOutcome = it.firstOutcome ?: j3.threads.TurnOutcome.FAILED)
         }
       }
     }
@@ -753,9 +754,18 @@ class TalkService(
    * step with the look at it, so only the call that marks the thread sends; a later turn finds it marked.
    */
   override fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {
-    val thread = store.get(threadId) ?: return
-    if (thread.startedBy == null || thread.firstTurnNoted || !noting.add(threadId)) return
-    note(thread) { canRead -> noteText(thread.title, thread.id, outcome, canRead) }
+    val now = store.get(threadId) ?: return
+    if (now.startedBy == null || now.firstTurnNoted) return
+    // The first turn's outcome is kept: a note that comes later, also after a restart, tells that one.
+    val thread = try {
+      store.update(threadId) { if (it.firstOutcome == null) it.copy(firstOutcome = outcome) else it }
+    }
+    catch (_: IllegalStateException) {
+      return
+    }
+    if (!noting.add(threadId)) return
+    val first = thread.firstOutcome ?: outcome
+    note(thread) { canRead -> noteText(thread.title, thread.id, first, canRead) }
   }
 
   /**
@@ -764,14 +774,29 @@ class TalkService(
    */
   fun noteMissed() {
     for (thread in store.list()) {
-      val outcome = thread.outcome ?: continue
-      if (thread.startedBy == null || thread.firstTurnNoted) continue
+      // An old thread has no first outcome: its last one is the best j3 knows.
+      val outcome = thread.firstOutcome ?: thread.outcome ?: continue
+      val starter = thread.startedBy?.threadId ?: continue
+      if (thread.firstTurnNoted) continue
       if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) continue
       if (!noting.add(thread.id)) continue
+      // Saved in the starter, and j3 stopped before it set the mark: told now, with no second copy.
+      if (noteStands(starter, thread.id)) {
+        told(thread.id)
+        continue
+      }
       note(thread) { canRead ->
         if (thread.problem == FIRST_NOT_TAKEN) notTakenNoteText(thread.title, thread.id, canRead) else noteText(thread.title, thread.id, outcome, canRead)
       }
     }
+  }
+
+  /** Whether the transcript of [starter] holds j3's note about [started]. Reads the file of a transcript not in memory. */
+  private fun noteStands(starter: String, started: String): Boolean = try {
+    store.transcript(starter).any { it is TranscriptItem.FromThread && it.note && it.fromThread == started }
+  }
+  catch (_: Exception) {
+    false
   }
 
   /** [id]'s note is written in its starter, or none can ever come: it is not given again, also after a restart. */
@@ -795,7 +820,15 @@ class TalkService(
       if (starter == null || starter.archivedAt != null || starter.state == ThreadState.SETTLED) return told(started.id)
       // read_thread is a tool of messaging (R5): the note names it only while messaging is on.
       val text = sentence(levelOf(starter.projectPath) != Level.OFF)
-      deliverer.deliverNote(starter.id, factsOf(started), text, onWritten = { told(started.id) })
+      // Told by what the starter's transcript holds, once it is on the disk: a session that only says it took the note tells nothing.
+      deliverer.deliverNote(starter.id, factsOf(started), text, onWritten = {
+        try {
+          store.flush(starter.id)
+        }
+        catch (_: Exception) {
+        }
+        if (noteStands(starter.id, started.id)) told(started.id)
+      })
     }
     catch (e: Exception) {
       // A note is j3's word about a turn that is over: a failure here must not reach that turn's end.

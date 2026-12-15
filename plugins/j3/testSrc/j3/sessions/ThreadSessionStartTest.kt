@@ -100,7 +100,7 @@ class ThreadSessionStartTest {
     val starts = AtomicReference(startLevel)
     lateinit var registry: SessionRegistry<ThreadSession>
     // Starting is on here, as the app will have it: the level per project decides.
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, dropped, note -> registry.get(to)?.deliverFromThread(from, text, dropped, note) },
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = sessionDeliverer { registry.get(it) },
                            levels = { level }, startLevels = { starts.get() }, starting = true,
                            starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }),
                            stopper = { id -> registry.get(id)?.stopRunningTurn() ?: false })

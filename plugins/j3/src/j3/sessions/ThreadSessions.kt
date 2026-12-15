@@ -57,14 +57,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   val talk: j3.talk.TalkService = j3.talk.TalkService(
     store, j3.J3Paths.home(),
     agentName = { AgentDefinitions.orMissing(it).name },
-    deliverer = object : j3.talk.Deliverer {
-      override fun deliver(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? =
-        getOrNull(to)?.deliverFromThread(from, text, onDropped, note)
-
-      // A note counts as told only once it stands in the starter: one that waits in its queue is lost if j3 quits.
-      override fun deliverNote(to: String, from: j3.talk.ThreadFacts, text: String, onWritten: () -> Unit): Boolean? =
-        getOrNull(to)?.deliverFromThread(from, text, onDropped = {}, note = true, onAccepted = onWritten)
-    },
+    deliverer = sessionDeliverer(::getOrNull),
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },
     starting = j3.talk.AGENTS_START_THREADS,
@@ -178,4 +171,16 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   companion object {
     fun getInstance(): ThreadSessions = service()
   }
+}
+
+/**
+ * The [j3.talk.Deliverer] over the sessions that [session] gives. A note counts as written only when its session
+ * took it into the conversation: one that waits in the queue is lost if j3 quits.
+ */
+fun sessionDeliverer(session: (String) -> ThreadSession?): j3.talk.Deliverer = object : j3.talk.Deliverer {
+  override fun deliver(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? =
+    session(to)?.deliverFromThread(from, text, onDropped, note)
+
+  override fun deliverNote(to: String, from: j3.talk.ThreadFacts, text: String, onWritten: () -> Unit): Boolean? =
+    session(to)?.deliverFromThread(from, text, onDropped = {}, note = true, onAccepted = onWritten)
 }

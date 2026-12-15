@@ -304,6 +304,11 @@ class TalkServiceTest {
     /** Whether a note handed over is written into the starter at once; false keeps it in the starter's queue. */
     @Volatile var writes = true
 
+    /** Writes j3's note [text] about [from] into [to], as the starter's session does when it takes it. */
+    fun writeNote(to: String, from: ThreadFacts, text: String) {
+      store.append(to, TranscriptItem.FromThread("t-note-${java.util.UUID.randomUUID()}", from.id, from.title, from.agent, text, note = true))
+    }
+
     /** What writes the notes that the starter keeps in its queue, when the test lets them through. */
     val heldNotes = CopyOnWriteArrayList<() -> Unit>()
 
@@ -416,7 +421,9 @@ class TalkServiceTest {
 
                              override fun deliverNote(to: String, from: ThreadFacts, text: String, onWritten: () -> Unit): Boolean? {
                                val took = deliver(to, from, text, {}, note = true)
-                               if (took != null) { if (world.writes) onWritten() else world.heldNotes += onWritten }
+                               // As the session: the note stands in the starter's transcript, then it says so.
+                               val write = { world.writeNote(to, from, text); onWritten() }
+                               if (took != null) { if (world.writes) write() else world.heldNotes += write }
                                return took
                              }
                            },
@@ -1019,7 +1026,8 @@ class TalkServiceTest {
     val later = s.started(a, "Dropped later")
     s.call!!.notTaken(later.id)
     val until = System.currentTimeMillis() + 10_000
-    while (s.notes(a.id).size < 2 && System.currentTimeMillis() < until) Thread.sleep(5)
+    // The note is written by the thread of the marks, and told after it: waited for, so nothing writes after the test.
+    while ((s.notes(a.id).size < 2 || s.store.get(later.id)?.firstTurnNoted != true) && System.currentTimeMillis() < until) Thread.sleep(5)
     assertEquals(notTakenNoteText("Dropped later", later.id, canRead = false), s.notes(a.id).last().text)
     s.talk.turnEnded(later.id, j3.threads.TurnOutcome.DONE)
     assertEquals(2, s.handed.size)
@@ -1172,14 +1180,26 @@ class TalkServiceTest {
     s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
     assertEquals(1, s.notes(a.id).size)
     assertTrue(!s.store.get(made.id)!!.firstTurnNoted, "the note waits in the starter's queue: not told yet")
-    // In the same run no second note, whatever ends.
+    // In the same run no second note, whatever ends. Codex on ddf230d: the second turn fails, and the note keeps the first one's outcome.
+    s.store.update(made.id) { it.copy(outcome = j3.threads.TurnOutcome.FAILED) }
     s.talk.turnEnded(made.id, j3.threads.TurnOutcome.FAILED)
     s.talk.noteMissed()
     assertEquals(1, s.notes(a.id).size)
     // j3 quits before the starter took it. In the next run the note comes once.
     val handed = CopyOnWriteArrayList<Handed>()
-    val next = TalkService(s.store, home, agentName = { "Replay" }, deliverer = { to, from, text, _, note -> handed += Handed(to, from.id, text, note); false },
-                           levels = { Level.OFF })
+    val next = TalkService(s.store, home, agentName = { "Replay" }, deliverer = object : Deliverer {
+      override fun deliver(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? {
+        handed += Handed(to, from.id, text, note)
+        return false
+      }
+
+      override fun deliverNote(to: String, from: ThreadFacts, text: String, onWritten: () -> Unit): Boolean? {
+        deliver(to, from, text, {}, note = true)
+        s.writeNote(to, from, text)
+        onWritten()
+        return false
+      }
+    }, levels = { Level.OFF })
     try {
       next.noteMissed()
       next.noteMissed()
@@ -1197,6 +1217,32 @@ class TalkServiceTest {
       handed.clear()
       next.noteMissed()
       assertEquals(listOf(noteText("Cut off", cut.id, j3.threads.TurnOutcome.FAILED, canRead = false)), handed.map { it.text })
+    }
+    finally {
+      next.close()
+    }
+  }
+
+  @Test
+  fun `Codex on ddf230d - a note is told by what the starter's transcript holds`() = starts { s ->
+    val a = s.thread("Alpha")
+    // The first run lost this note: it waited in the starter's queue when j3 quit.
+    s.writes = false
+    val lost = s.started(a, "Said taken")
+    s.store.update(lost.id) { it.copy(outcome = j3.threads.TurnOutcome.DONE) }
+    s.talk.turnEnded(lost.id, j3.threads.TurnOutcome.DONE)
+    // The note was saved, and j3 failed before it set the mark: the next run sends no second copy, and marks it.
+    val saved = s.started(a, "Saved")
+    s.store.update(saved.id) { it.copy(outcome = j3.threads.TurnOutcome.DONE) }
+    s.writeNote(a.id, s.talk.facts(saved.id)!!, noteText("Saved", saved.id, j3.threads.TurnOutcome.DONE, canRead = false))
+    val handed = CopyOnWriteArrayList<String>()
+    val next = TalkService(s.store, home, agentName = { "Replay" }, deliverer = { _, _, text, _, _ -> handed += text; false }, levels = { Level.OFF })
+    try {
+      next.noteMissed()
+      assertTrue(s.store.get(saved.id)!!.firstTurnNoted)
+      assertEquals(listOf(noteText("Said taken", lost.id, j3.threads.TurnOutcome.DONE, canRead = false)), handed.toList(), "only the note that is not in the starter")
+      // This session says it took the note but writes none: no note stands in the starter, so it is not told.
+      assertTrue(!s.store.get(lost.id)!!.firstTurnNoted, "handed, never written: not told")
     }
     finally {
       next.close()
