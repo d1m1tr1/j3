@@ -92,13 +92,35 @@ class ThreadStarter(
     }
   }
 
-  /** The [Making] of the thread, or the [Started.Not] of why there is none. */
-  private fun make(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: j3.talk.StartCall): Any {
+  override fun foresee(from: ThreadFacts, ask: StartAsk, mode: PermissionMode): j3.talk.Foreseen {
+    val plan = try {
+      plan(from, ask, mode)
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      return j3.talk.Foreseen.Not(START_NOT_MADE)
+    }
+    if (plan is Started.Not) return j3.talk.Foreseen.Not(plan.reason)
+    plan as Plan
+    return j3.talk.Foreseen.Would(
+      plan.agentName, plan.agentId, j3.talk.startPlace(plan.project, plan.worktree, plan.base.branch), plan.mode,
+      ask.copy(agent = plan.agentId, worktree = plan.worktree),
+    )
+  }
+
+  /** What a start of [ask] makes, read now: the agent, the mode, the folder and the worktree with its base. */
+  private class Plan(val starter: J3Thread, val project: String, val agentId: String, val agentName: String, val mode: PermissionMode, val worktree: Boolean, val base: Base)
+
+  /** The [Plan] of a start, or the [Started.Not] of why there is none. Reads the disk and git; makes nothing. */
+  private fun plan(from: ThreadFacts, ask: StartAsk, mode: PermissionMode): Any {
     val starter = store.get(from.id) ?: return Started.Not(j3.talk.TOOLS_CLOSED)
     val project = from.project.trimEnd('/').ifEmpty { "/" }
     // Looked at the moment of making: a folder moved since the starter began is no place for a thread.
     if (!Files.isDirectory(Path.of(project))) return Started.Not(REFUSED_PROJECT_GONE)
-    val (agentId, names) = startAgent(ask.agent, starter.agentId, offered())
+    val agents = offered()
+    val (agentId, names) = startAgent(ask.agent, starter.agentId, agents)
     if (agentId == null) return Started.Not(noSuchAgent(names))
     val newMode = startedMode(mode, modesOf(agentId))
     val chosen = defaults(project)
@@ -110,12 +132,22 @@ class ThreadStarter(
     val base = if (!worktree) Base(null) else baseOf(project, starter.branch, chosen)
     // A branch git could not tell of is not taken for "no such branch": the worktree would start somewhere else.
     if (base.unread) return Started.Not(REFUSED_BRANCHES_UNREAD)
+    return Plan(starter, project, agentId, agents.firstOrNull { it.first == agentId }?.second ?: agentId, newMode, worktree, base)
+  }
+
+  /** The [Making] of the thread, or the [Started.Not] of why there is none. */
+  private fun make(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: j3.talk.StartCall): Any {
+    val plan = plan(from, ask, mode)
+    if (plan !is Plan) return plan
+    val starter = plan.starter
+    val agentId = plan.agentId
+    val newMode = plan.mode
     val sameAgent = agentId == starter.agentId
     // The socket is asked, and the thread made and marked, in one step: a call over a socket opened anew makes nothing.
     return call.ifLive {
       val made = store.create(
-        project, agentId, starter.modelId.takeIf { sameAgent }, ask.title, wantsWorktree = worktree, effortId = starter.effortId.takeIf { sameAgent },
-        permissionMode = newMode, baseBranch = base.branch, modeBeforePlan = PermissionMode.SUPERVISED.takeIf { newMode == PermissionMode.PLAN },
+        plan.project, agentId, starter.modelId.takeIf { sameAgent }, ask.title, wantsWorktree = plan.worktree, effortId = starter.effortId.takeIf { sameAgent },
+        permissionMode = newMode, baseBranch = plan.base.branch, modeBeforePlan = PermissionMode.SUPERVISED.takeIf { newMode == PermissionMode.PLAN },
       )
       // Marked before its first message: a start of its own asks the user from its first turn on. A failure here
       // leaves the thread made: it is a first message not taken.

@@ -2,6 +2,7 @@ package j3.talk
 
 import j3.git.lineOf
 import j3.permissions.PermissionMode
+import j3.permissions.label
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import kotlinx.serialization.json.JsonNull
@@ -191,3 +192,59 @@ fun noSuchAgent(names: List<String>): String = "j3 has no agent of that name. It
 
 /** The foot of the start card: `It waits for you · 2 more can start in this turn`. */
 fun startCardFoot(left: Int): String = "It waits for you · ${maxOf(left, 0)} more can start in this turn"
+
+/** The start card's words (the drawing, frame 1 and 2). */
+const val START_CARD_TITLE: String = "Start a new thread?"
+const val START_CARD_LINE: String = "The agent of this thread asks to start a new thread."
+const val STARTED_CARD_TITLE: String = "Started a new thread"
+const val DONT_START: String = "Don't start"
+const val START_BUTTON: String = "Start"
+
+/** The labels of the card's rows of facts, in their order. */
+val START_CARD_ROWS: List<String> = listOf("Agent", "Place", "Mode", "Title")
+
+/** The reply to a start that the user answered with `Don't start`. */
+const val START_DENIED: String = "Not started: the user said no."
+
+/** The quiet line of a card answered with `Don't start`. */
+private const val YOU_SAID_NO = "Not started: you said no."
+
+/**
+ * The Mode row of the card: the shown name of [mode], then `, as this thread` when it is [starterMode], else
+ * `, stricter than this thread`. Both are [PermissionMode] names. A mode that j3 does not know is shown as it is.
+ */
+fun startModeWords(mode: String, starterMode: String?): String {
+  val known = PermissionMode.entries.firstOrNull { it.name == mode }
+  val shown = known?.label ?: lineOf(mode, 40)
+  return when {
+    starterMode == null || known == null -> shown
+    starterMode == mode -> "$shown, as this thread"
+    else -> "$shown, stricter than this thread"
+  }
+}
+
+/** The project's name and where in it, of a [place] of [startPlace]: `shop` and `worktree of its own, from main`. */
+fun placeParts(place: String): Pair<String, String> = place.substringBefore(" · ") to place.substringAfter(" · ", "")
+
+/**
+ * The card after it was answered, as one quiet line: `Not started: you said no.`, `Not started: nobody answered.`,
+ * or the rule's [reason] after Start. Null while it waits and for a start: they are drawn as a card and as a line.
+ */
+fun startOutcome(state: String, reason: String?): String? = when (state) {
+  "asked", "started", "allowed" -> null
+  "denied" -> YOU_SAID_NO
+  "refused" -> reason ?: START_NOT_ANSWERED
+  else -> START_NOT_ANSWERED
+}
+
+private val CLOCK = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
+/** The time [at] as the lines of a start say it: `14:02`, on the 24-hour clock of [zone]. */
+fun startClock(at: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+  java.time.Instant.ofEpochMilli(at).atZone(zone).format(CLOCK)
+
+/** The last line of the started card: `You pressed Start at 14:02`. */
+fun pressedStart(at: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String = "You pressed $START_BUTTON at ${startClock(at, zone)}"
+
+/** What a screen reader says of the link to the thread [title]. */
+fun openWords(title: String): String = "Open $title"

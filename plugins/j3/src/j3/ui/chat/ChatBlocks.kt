@@ -401,8 +401,8 @@ private fun partOf(item: TranscriptItem): Int? {
  * an answer, the line that a piece of this thread was sent on, and what j3's messaging tools say.
  */
 fun fromAnotherThread(item: TranscriptItem): Boolean = item is TranscriptItem.AnswerOffer || (item is TranscriptItem.Notice && item.link != null && item.key.startsWith("sent-")) ||
-  // What j3's messaging tools say while a turn runs: the sender's card, a pause, a refusal. They stand after the turn's work.
-  item is TranscriptItem.TalkAsk || item is TranscriptItem.TalkPaused || (item is TranscriptItem.Notice && item.key.startsWith("talk-"))
+  // What j3's messaging tools say while a turn runs: the sender's card, a start card, a pause, a refusal. They stand after the turn's work.
+  item is TranscriptItem.TalkAsk || item is TranscriptItem.TalkStart || item is TranscriptItem.TalkPaused || (item is TranscriptItem.Notice && item.key.startsWith("talk-"))
 
 /**
  * Whether [item] is no part of the work of a turn and does not end that work: what another thread wrote

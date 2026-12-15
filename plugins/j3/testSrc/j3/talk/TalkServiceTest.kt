@@ -275,34 +275,62 @@ class TalkServiceTest {
     /** The call of the last start that reached the fake. */
     @Volatile var call: StartCall? = null
 
-    fun starter() = Starter { from, ask, mode, call ->
-      asked += mode
-      this.call = call
-      before()?.let { return@Starter it }
-      // As the real one: the socket is asked, and the thread made, in one step.
-      val made = call.ifLive {
-        making()
-        store.create(from.project, "replay", null, ask.title, permissionMode = mode).also { made ->
-          after()
-          store.update(made.id) { it.copy(startedBy = j3.threads.StartedBy(from.id, from.title)) }
-        }
-      } ?: return@Starter Started.Not(TOOLS_CLOSED)
-      Started.Made(made.id, made.title, taken)
+    /** What the fake foresees for a card: null foresees as the default does. */
+    @Volatile var foreseen: (() -> Foreseen?) = { null }
+
+    fun starter() = object : Starter {
+      override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: StartCall): Started {
+        asked += mode
+        this@Starts.call = call
+        before()?.let { return it }
+        // As the real one: the socket is asked, and the thread made, in one step.
+        val made = call.ifLive {
+          making()
+          store.create(from.project, "replay", null, ask.title, permissionMode = mode).also { made ->
+            after()
+            store.update(made.id) { it.copy(startedBy = j3.threads.StartedBy(from.id, from.title)) }
+          }
+        } ?: return Started.Not(TOOLS_CLOSED)
+        return Started.Made(made.id, made.title, taken)
+      }
+
+      override fun foresee(from: ThreadFacts, ask: StartAsk, mode: PermissionMode): Foreseen =
+        foreseen() ?: Foreseen.Would("Codex", "codex", startPlace(from.project, true, "main"), mode, ask)
     }
 
     fun thread(title: String, mode: PermissionMode = PermissionMode.SUPERVISED): ThreadFacts = talk.facts(store.create(project, "replay", null, title, permissionMode = mode).id)!!
     fun made(): List<String> = store.list().filter { it.startedBy != null }.map { it.title }
     fun lines(id: String) = store.transcript(id).filterIsInstance<TranscriptItem.TalkStart>()
+
+    /** The start cards of [id] as they stand now: the last word of each key. */
+    fun cards(id: String) = lines(id).groupBy { it.key }.map { it.value.last() }
+
+    /** Calls `start_thread` of [from] on a thread of its own; the reply comes in the reference. */
+    fun asking(from: ThreadFacts, title: String, generation: Long? = null): Pair<Thread, AtomicReference<String>> {
+      val reply = AtomicReference<String>()
+      val before = cards(from.id).size
+      val caller = Thread { reply.set(talk.start(from, StartAsk("Look at $title.", title, null, null), generation)) }.apply { start() }
+      val until = System.currentTimeMillis() + 10_000
+      while (cards(from.id).size == before && caller.isAlive && System.currentTimeMillis() < until) Thread.sleep(5)
+      return caller to reply
+    }
+
+    /** The card of [title] in [id] as it stands now. */
+    fun card(id: String, title: String) = cards(id).single { it.title == title }
   }
 
-  private fun starts(scratch: Boolean = false, starting: Boolean = true, block: (Starts) -> Unit) = withHome(home.toString()) {
+  private fun starts(scratch: Boolean = false, starting: Boolean = true, askLimitMs: Long = 10 * 60_000L, block: (Starts) -> Unit) = withHome(home.toString()) {
     val store = ThreadStore()
     val clock = AtomicLong(1_000_000_000L)
     val level = AtomicReference(Level.ALLOWED)
     val project = Files.createDirectories(home.resolve("shop")).toString()
     lateinit var world: Starts
     val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> false }, levels = { Level.OFF }, clock = { clock.get() },
-                           startLevels = { level.get() }, starting = starting, starter = { from, ask, mode, call -> world.starter().start(from, ask, mode, call) },
+                           startLevels = { level.get() }, starting = starting, askLimitMs = askLimitMs,
+                           starter = object : Starter {
+                             override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: StartCall) = world.starter().start(from, ask, mode, call)
+                             override fun foresee(from: ThreadFacts, ask: StartAsk, mode: PermissionMode) = world.starter().foresee(from, ask, mode)
+                           },
                            isScratch = { scratch })
     world = Starts(store, talk, clock, level, project)
     try {
@@ -393,10 +421,11 @@ class TalkServiceTest {
   }
 
   @Test
-  fun `issue 25 - a thread that an agent started asks before it starts one, also under Allowed, and counts nothing`() = starts { s ->
+  fun `issue 25 - a thread that an agent started asks before it starts one, also under Allowed, and counts nothing`() = starts(askLimitMs = 50) { s ->
     val a = s.thread("Alpha")
     s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get(), startedBy = j3.threads.StartedBy("t-0", "Root")) }
     repeat(4) { assertEquals(START_NOT_ANSWERED, s.talk.start(a, ask("chained $it"))) }
+    assertEquals(listOf("gone", "gone", "gone", "gone"), s.cards(a.id).map { it.state })
     assertTrue(s.asked.isEmpty(), "the starter was never reached")
     assertEquals(1, s.store.list().size, "no thread made")
     s.store.update(a.id) { it.copy(startedBy = null) }
@@ -539,5 +568,133 @@ class TalkServiceTest {
     s.making = {}
     assertEquals(TOOLS_CLOSED, s.talk.start(a, ask("after"), generation = old))
     assertEquals(listOf("in the gap"), s.made())
+  }
+
+  @Test
+  fun `issue 25 task 5 - under Ask nothing starts before Start, and Start makes the thread the card showed`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val (caller, reply) = s.asking(a, "Review the price feed")
+    val card = s.card(a.id, "Review the price feed")
+    assertEquals(listOf("asked", "Codex", "codex", "shop · worktree of its own, from main", PermissionMode.SUPERVISED.name, PermissionMode.SUPERVISED.name, 2, "Look at Review the price feed."),
+                 listOf(card.state, card.agent, card.agentId, card.place, card.mode, card.starterMode, card.left, card.text))
+    assertTrue(s.talk.isAsking(card.key))
+    Thread.sleep(100)
+    assertTrue(s.made().isEmpty(), "nothing before the answer")
+    assertTrue(s.asked.isEmpty(), "the starter was not reached")
+    s.clock.addAndGet(5_000)
+    s.talk.answerStart(a.id, card.key, start = true)
+    caller.join(10_000)
+    val made = s.store.list().single { it.startedBy != null }
+    assertEquals(startedReply("Review the price feed", made.id), reply.get())
+    val after = s.card(a.id, "Review the price feed")
+    assertEquals(listOf("started", made.id, s.clock.get()), listOf(after.state, after.newThread, after.at))
+    assertEquals(1, s.cards(a.id).size, "the card turned, no second line")
+    assertTrue(!s.talk.isAsking(card.key))
+    // A second press on a card that waits no more starts nothing.
+    s.talk.answerStart(a.id, card.key, start = true)
+    assertEquals(1, s.made().size)
+    assertEquals("started", s.card(a.id, "Review the price feed").state)
+  }
+
+  @Test
+  fun `issue 25 task 5 - Don't start makes none and the agent reads that the user said no`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    val (caller, reply) = s.asking(a, "No")
+    s.talk.answerStart(a.id, s.card(a.id, "No").key, start = false)
+    caller.join(10_000)
+    assertEquals(START_DENIED, reply.get())
+    assertEquals("denied", s.card(a.id, "No").state)
+    assertTrue(s.made().isEmpty())
+    // A no counts nothing: three more can start in the turn.
+    s.level.set(Level.ALLOWED)
+    repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
+  }
+
+  @Test
+  fun `issue 25 task 5 - no answer in the limit starts nothing, and a late Start neither`() = starts(askLimitMs = 200) { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    val (caller, reply) = s.asking(a, "Late")
+    caller.join(10_000)
+    assertEquals(START_NOT_ANSWERED, reply.get())
+    assertEquals("gone", s.card(a.id, "Late").state)
+    s.talk.answerStart(a.id, s.card(a.id, "Late").key, start = true)
+    assertTrue(s.made().isEmpty())
+    assertEquals("gone", s.card(a.id, "Late").state)
+  }
+
+  @Test
+  fun `issue 25 task 5 - a Stop of the starter while the card waits withdraws it, and Start after it starts nothing`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    val (caller, reply) = s.asking(a, "Stopped")
+    val key = s.card(a.id, "Stopped").key
+    s.talk.stopped(a.id)
+    s.talk.answerStart(a.id, key, start = true)
+    caller.join(10_000)
+    assertEquals(START_NOT_ANSWERED, reply.get())
+    assertEquals("gone", s.card(a.id, "Stopped").state)
+    assertTrue(s.made().isEmpty())
+    assertTrue(s.asked.isEmpty())
+  }
+
+  @Test
+  fun `issue 25 task 5 - Start after the project was turned Off, or after the socket was opened anew, starts nothing`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    val (caller, reply) = s.asking(a, "Off")
+    s.level.set(Level.OFF)
+    s.talk.answerStart(a.id, s.card(a.id, "Off").key, start = true)
+    caller.join(10_000)
+    assertEquals(REFUSED_START_OFF, reply.get())
+    assertEquals(listOf("refused", REFUSED_START_OFF), s.card(a.id, "Off").let { listOf(it.state, it.reason) })
+    s.level.set(Level.ASK)
+    val tools = s.talk.toolsFor(s.store.get(a.id)!!)!!
+    val old = s.talk.generationOf(a.id)!!
+    val (late, lateReply) = s.asking(a, "Old socket", generation = old)
+    tools.renew!!.invoke()!!
+    s.talk.answerStart(a.id, s.card(a.id, "Old socket").key, start = true)
+    late.join(10_000)
+    assertEquals(TOOLS_CLOSED, lateReply.get())
+    assertTrue(s.made().isEmpty())
+    assertTrue(s.asked.isEmpty())
+  }
+
+  @Test
+  fun `issue 25 task 5 - with three started in the turn while a card waits, its Start is refused`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val waiting = (1..4).map { s.asking(a, "card $it") }
+    assertEquals(4, s.cards(a.id).count { it.state == "asked" })
+    for (i in 1..3) {
+      s.talk.answerStart(a.id, s.card(a.id, "card $i").key, start = true)
+      waiting[i - 1].first.join(10_000)
+      assertTrue(waiting[i - 1].second.get().startsWith("Started"), waiting[i - 1].second.get())
+    }
+    s.talk.answerStart(a.id, s.card(a.id, "card 4").key, start = true)
+    waiting[3].first.join(10_000)
+    assertEquals(REFUSED_START_TURN, waiting[3].second.get())
+    assertEquals(3, s.made().size)
+    assertEquals("refused", s.card(a.id, "card 4").state)
+  }
+
+  @Test
+  fun `issue 25 task 5 - Start makes the thread no wider than the card said, and what cannot start asks nobody`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    val (caller, _) = s.asking(a, "Narrow")
+    assertEquals(PermissionMode.SUPERVISED.name, s.card(a.id, "Narrow").mode)
+    // The thread was given a wider mode while the card waited.
+    s.store.update(a.id) { it.copy(permissionMode = PermissionMode.AUTO_ACCEPT_EDITS) }
+    s.talk.answerStart(a.id, s.card(a.id, "Narrow").key, start = true)
+    caller.join(10_000)
+    assertEquals(listOf(PermissionMode.SUPERVISED), s.asked.toList())
+    s.foreseen = { Foreseen.Not(noSuchAgent(listOf("Replay"))) }
+    assertEquals(noSuchAgent(listOf("Replay")), s.talk.start(a, ask("Nobody")))
+    assertTrue(s.cards(a.id).none { it.title == "Nobody" }, "no card for what cannot start")
   }
 }

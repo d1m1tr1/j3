@@ -1,5 +1,6 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,24 +13,45 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import j3.threads.J3Thread
 import j3.threads.TranscriptItem
+import j3.ui.ThreadStatus
 import j3.ui.J3Palette
 import j3.ui.shadeColor
+import org.jetbrains.jewel.ui.component.DefaultButton
+import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 
 /*
@@ -128,6 +150,159 @@ internal fun TalkPausedNotice(item: TranscriptItem.TalkPaused, onContinue: () ->
     Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(j3.talk.pausedNotice(item.otherTitle), modifier = Modifier.weight(1f))
       if (!item.continued) PillButton(j3.talk.CONTINUE, primary = false, tip = "Your word: the two threads may go on messaging") { onContinue() }
+    }
+  }
+}
+
+/** A thread that this thread's agent started, as the started card draws it now: its agent, and its state. */
+data class StartedThread(val agentId: String, val agent: String, val status: ThreadStatus)
+
+/** The threads that the start items of [items] made, as they are in the store now ([get]); [name] gives an agent's shown name. */
+fun startedThreads(items: List<TranscriptItem>, get: (String) -> J3Thread?, name: (String) -> String?): Map<String, StartedThread> =
+  items.asSequence().filterIsInstance<TranscriptItem.TalkStart>().mapNotNull { it.newThread }.distinct()
+    .mapNotNull { id -> get(id)?.let { id to StartedThread(it.agentId, name(it.agentId) ?: it.agentId, j3.ui.threadStatus(it)) } }.toMap()
+
+/** The title of a started thread as a link that opens it, read as `Open <title>`; plain words when it cannot be opened. */
+@Composable
+private fun StartedLink(title: String, threadId: String?, open: ((String) -> Unit)?, modifier: Modifier = Modifier) {
+  if (open == null || threadId == null) Text(title, modifier = modifier, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+  else Text(title, color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            modifier = modifier.semantics { contentDescription = j3.talk.openWords(title) }.clickable(role = Role.Button) { open(threadId) })
+}
+
+/** An agent's badge, as a thread's tab draws it: its letter on its colour, 16 px. Silent: the name follows it. */
+@Composable
+private fun AgentBadge(agentId: String?, name: String) {
+  val mark = threadTabMark(agentId ?: name.lowercase(), name, ThreadStatus.IDLE) ?: return
+  Box(Modifier.size(16.dp).background(shadeColor(mark.ground), RoundedCornerShape(4.dp)).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    Text(mark.letter, color = shadeColor(mark.ink), fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+  }
+}
+
+/** A project's mark, 8 px with corners of 2, in the project's colour, and its name. */
+@Composable
+private fun ProjectMark(name: String) {
+  Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.size(8.dp).background(shadeColor(J3Palette.projects[j3.ui.projectColor(name)]), RoundedCornerShape(2.dp)))
+    Text(name, maxLines = 1, softWrap = false)
+  }
+}
+
+/** A thread's state: its dot and its word, in the colour the thread list gives it. */
+@Composable
+private fun StatusWord(status: ThreadStatus) {
+  val colour = j3.ui.subagentWordShade(status)?.let { shadeColor(it) } ?: shadeColor(J3Palette.dim)
+  Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.size(8.dp).background(colour, CircleShape))
+    Text(status.label, color = colour, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false)
+  }
+}
+
+/** The icon `started` of the drawing: an arrow up and to the right, 16 px, its lines 1.2 px. */
+@Composable
+private fun StartedIcon(ink: Color) {
+  Canvas(Modifier.size(16.dp).clearAndSetSemantics {}) {
+    val u = size.width / 16f
+    val stroke = Stroke(width = 1.2f * u, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+    val path = androidx.compose.ui.graphics.Path().apply {
+      moveTo(5 * u, 11 * u); lineTo(11 * u, 5 * u)
+      moveTo(6 * u, 5 * u); lineTo(11 * u, 5 * u); lineTo(11 * u, 10 * u)
+    }
+    drawPath(path, ink, style = stroke)
+  }
+}
+
+/** A row of facts of the card: the label at 90 px, then the value; a screen reader hears `<label>: <said>`. */
+@Composable
+private fun FactRow(label: String, said: String, value: @Composable () -> Unit) {
+  Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "$label: $said" }, verticalAlignment = Alignment.CenterVertically) {
+    Text(label, color = shadeColor(J3Palette.dim), fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.width(90.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { value() }
+  }
+}
+
+/**
+ * The drawing `StartThread`: under Ask each time the card that says what would start (frame 1), and after Start
+ * the card of what started, with its state now (frame 2). Under Allowed one line (frame 5): `Started <title>` and the
+ * time. A no and a card that waits no more are one quiet line ([j3.talk.startOutcome]). [started] is the new thread
+ * as it is now; null when it is gone. [answer] is true for `Start`.
+ */
+@Composable
+internal fun TalkStartCard(item: TranscriptItem.TalkStart, started: StartedThread?, open: ((String) -> Unit)?, answer: (Boolean) -> Unit) {
+  val dim = shadeColor(J3Palette.dim)
+  j3.talk.startOutcome(item.state, item.reason)?.let { said ->
+    Text(said, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    return
+  }
+  if (item.state == "allowed") {
+    // Frame 5: a step line of the turn.
+    Row(Modifier.widthIn(max = CARD_MAX).fillMaxWidth().height(24.dp).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      StartedIcon(dim)
+      Text("Started", color = dim, maxLines = 1, softWrap = false)
+      StartedLink(item.title, item.newThread, open, Modifier.weight(1f, fill = false))
+      Box(Modifier.weight(1f))
+      item.at?.let { Text(j3.talk.startClock(it), color = dim, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false) }
+    }
+    return
+  }
+  val shape = RoundedCornerShape(6.dp)
+  val waits = item.state == "asked"
+  Column(
+    Modifier.widthIn(max = CARD_MAX).fillMaxWidth().border(1.dp, shadeColor(J3Palette.strongLine), shape).padding(16.dp)
+      .semantics { isTraversalGroup = true }
+      // Start is the one primary: Enter presses it while the focus is in the card. Space presses the button that has the focus.
+      .onPreviewKeyEvent { event ->
+        val plain = !event.isShiftPressed && !event.isMetaPressed && !event.isCtrlPressed && !event.isAltPressed
+        if (waits && plain && event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+          answer(true)
+          true
+        }
+        else false
+      },
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    if (!waits) {
+      // Frame 2: what started, and its state now.
+      Text(j3.talk.STARTED_CARD_TITLE, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        StartedLink(item.title, item.newThread.takeIf { started != null }, open, Modifier.weight(1f, fill = false))
+        Text("·", color = dim)
+        AgentBadge(started?.agentId ?: item.agentId, started?.agent ?: item.agent)
+        Text(started?.agent ?: item.agent, maxLines = 1, softWrap = false)
+        started?.let {
+          Text("·", color = dim)
+          StatusWord(it.status)
+        }
+      }
+      item.at?.let { Text(j3.talk.pressedStart(it), color = dim, fontSize = 12.sp, lineHeight = 16.sp) }
+      return@Column
+    }
+    // Frame 1: everything that would start, and nothing starts before Start.
+    Text(j3.talk.START_CARD_TITLE, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+    Text(j3.talk.START_CARD_LINE, color = dim, fontSize = 12.sp, lineHeight = 16.sp)
+    val (project, where) = j3.talk.placeParts(item.place)
+    val mode = j3.talk.startModeWords(item.mode, item.starterMode)
+    val (agentRow, placeRow, modeRow, titleRow) = j3.talk.START_CARD_ROWS
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      FactRow(agentRow, item.agent) {
+        AgentBadge(item.agentId, item.agent)
+        Text(item.agent, maxLines = 1, softWrap = false)
+      }
+      FactRow(placeRow, item.place) {
+        ProjectMark(project)
+        if (where.isNotEmpty()) Text("· $where", maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+      FactRow(modeRow, mode) { Text(mode, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+      FactRow(titleRow, item.title) { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    }
+    SelectionContainer {
+      Text(item.text, fontSize = 14.sp, lineHeight = 22.sp,
+           modifier = Modifier.fillMaxWidth().background(shadeColor(J3Palette.surfaceSunken), shape).padding(horizontal = 12.dp, vertical = 8.dp))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(j3.talk.startCardFoot(item.left), color = dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
+      OutlinedButton(onClick = { answer(false) }) { Text(j3.talk.DONT_START) }
+      DefaultButton(onClick = { answer(true) }) { Text(j3.talk.START_BUTTON) }
     }
   }
 }

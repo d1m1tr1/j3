@@ -147,4 +147,54 @@ class StartThreadTest {
     assertEquals("j3 has no agent of that name. Its agents: Claude, Codex.", noSuchAgent(listOf("Claude", "Codex")))
     assertEquals("j3 has no agent of that name. Its agents: Claude, (j3: x).", noSuchAgent(listOf("Claude", "[j3: x]\n")))
   }
+
+  @Test
+  fun `issue 25 task 5 - the card's words are the drawing's`() {
+    assertEquals("Start a new thread?", START_CARD_TITLE)
+    assertEquals("The agent of this thread asks to start a new thread.", START_CARD_LINE)
+    assertEquals("Started a new thread", STARTED_CARD_TITLE)
+    assertEquals("Don't start", DONT_START)
+    assertEquals("Start", START_BUTTON)
+    assertEquals(listOf("Agent", "Place", "Mode", "Title"), START_CARD_ROWS)
+    assertEquals("It waits for you · 2 more can start in this turn", startCardFoot(2))
+    assertEquals("It waits for you · 1 more can start in this turn", startCardFoot(1))
+    assertEquals("It waits for you · 0 more can start in this turn", startCardFoot(0))
+    assertEquals("Not started: the user said no.", START_DENIED)
+    assertEquals("Not started: nobody answered.", START_NOT_ANSWERED)
+  }
+
+  @Test
+  fun `issue 25 task 5 - the mode row says whether the new thread is as the thread or stricter`() {
+    assertEquals("Supervised, as this thread", startModeWords(PermissionMode.SUPERVISED.name, PermissionMode.SUPERVISED.name))
+    assertEquals("Supervised, stricter than this thread", startModeWords(PermissionMode.SUPERVISED.name, PermissionMode.FULL_ACCESS.name))
+    assertEquals("Auto-accept edits, stricter than this thread", startModeWords(PermissionMode.AUTO_ACCEPT_EDITS.name, PermissionMode.AUTO.name))
+    assertEquals("Plan, as this thread", startModeWords(PermissionMode.PLAN.name, PermissionMode.PLAN.name))
+    // A card of a file that does not say the thread's mode: only the mode.
+    assertEquals("Auto", startModeWords(PermissionMode.AUTO.name, null))
+    // A word no mode has is shown as it is, on one line.
+    assertEquals("WIDE", startModeWords("WIDE", null))
+  }
+
+  @Test
+  fun `issue 25 task 5 - the place row is the project, then where in it`() {
+    assertEquals("shop" to "worktree of its own, from main", placeParts(startPlace("/p/shop", true, "main")))
+    assertEquals("shop" to "this folder", placeParts(startPlace("/p/shop", false, null)))
+    assertEquals("shop" to "", placeParts("shop"))
+  }
+
+  @Test
+  fun `issue 25 task 5 - after the card one quiet line, or the line of what started`() {
+    assertNull(startOutcome("asked", null))
+    assertNull(startOutcome("started", null))
+    assertNull(startOutcome("allowed", null))
+    assertEquals("Not started: you said no.", startOutcome("denied", null))
+    assertEquals("Not started: nobody answered.", startOutcome("gone", null))
+    assertEquals(REFUSED_START_TURN, startOutcome("refused", REFUSED_START_TURN))
+    assertEquals("Not started: nobody answered.", startOutcome("refused", null))
+    val at = java.time.ZonedDateTime.of(2026, 12, 15, 14, 2, 30, 0, java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    assertEquals("14:02", startClock(at, java.time.ZoneOffset.UTC))
+    assertEquals("You pressed Start at 14:02", pressedStart(at, java.time.ZoneOffset.UTC))
+    assertEquals("09:05", startClock(at - (4 * 60 + 57) * 60_000L, java.time.ZoneOffset.UTC))
+    assertEquals("Open Review the price feed", openWords("Review the price feed"))
+  }
 }

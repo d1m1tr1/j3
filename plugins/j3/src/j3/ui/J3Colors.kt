@@ -223,6 +223,9 @@ object J3Palette {
 
   /** The link mark of threads that messaged each other, and the arrows of a message from another thread (board `Talk`). */
   val talkMark = Shade(0x7B4FC4, 0xA571E6)
+
+  /** The design system's `surface-sunken`: a secondary area inside an island, such as the first message on a start card. */
+  val surfaceSunken = Shade(0xF7F8FA, 0x191A1C)
 }
 
 /**

@@ -396,12 +396,15 @@ sealed interface TranscriptItem {
 
   /**
    * A start asked or made by this thread's agent: [state] `asked` (the card waits), `started`, `allowed` (made under
-   * Allowed: drawn as one line), `denied`, `gone`. [newThread] once made. [at] when it started.
+   * Allowed: drawn as one line), `denied`, `gone`, `refused` (Start was pressed, and the rules said no for [reason]).
+   * [newThread] once made. [at] when it started. [agentId] is the id of [agent]. [starterMode] is the mode of this
+   * thread when the card was asked: the card says whether [mode] is the same or stricter.
    */
   @Serializable @SerialName("TalkStart")
   data class TalkStart(
     override val key: String, val agent: String, val place: String, val mode: String, val title: String, val text: String,
     val left: Int, val state: String = "asked", val newThread: String? = null, val at: Long? = null,
+    val agentId: String? = null, val starterMode: String? = null, val reason: String? = null,
   ) : TranscriptItem
 
   /** In the starter: `Stopped <title>`. */

@@ -192,4 +192,23 @@ class ThreadStarterTest {
     assertEquals(Started.Not(j3.talk.START_NOT_MADE), failing.start(facts(a), StartAsk("count", "Never", null, null), PermissionMode.SUPERVISED, Call()))
     assertEquals(2, store.list().size)
   }
+
+  @Test
+  fun `issue 25 task 5 - the card foresees the agent, the place and the mode that Start makes, and makes nothing`() = direct { store, project, facts ->
+    val a = store.create(project, "replay", null, "Alpha").id
+    store.update(a) { it.copy(branch = "feature") }
+    val starter = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
+                                git = Git(j3.worktrees.RepositoryRead.REPOSITORY, there = true))
+    val folder = StartAsk("Look.", "Here", null, null)
+    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · this folder", PermissionMode.SUPERVISED, folder.copy(agent = "replay", worktree = false)),
+                 starter.foresee(facts(a), folder, PermissionMode.SUPERVISED))
+    val tree = StartAsk("Look.", "Tree", "REPLAY", true)
+    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · worktree of its own, from feature", PermissionMode.SUPERVISED, tree.copy(agent = "replay")),
+                 starter.foresee(facts(a), tree, PermissionMode.FULL_ACCESS))
+    assertEquals(j3.talk.Foreseen.Not(noSuchAgent(listOf("Replay"))), starter.foresee(facts(a), StartAsk("Look.", "Who", "gemini", null), PermissionMode.SUPERVISED))
+    val none = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
+                             git = Git(j3.worktrees.RepositoryRead.NONE, there = null))
+    assertEquals(j3.talk.Foreseen.Not(REFUSED_NO_REPOSITORY), none.foresee(facts(a), tree, PermissionMode.SUPERVISED))
+    assertEquals(1, store.list().size, "nothing made")
+  }
 }

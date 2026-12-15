@@ -168,6 +168,8 @@ data class ChatState(
   /** For a review thread: what it reviews, and whether that thread is still there. */
   val reviewOf: j3.review.ReviewOf? = null,
   val reviewedThere: Boolean = false,
+  /** The threads that this thread's agent started, by id, as they are now: the started card draws their agent and state. */
+  val startedThreads: Map<String, StartedThread> = emptyMap(),
   /** For a review thread of a pull request: which one, and the reviewer's last answer, which `Post comment` shows before it posts it. */
   val reviewOfPull: j3.pulls.PullReview? = null,
   val lastAnswer: String? = null,
@@ -878,6 +880,9 @@ class ChatViewModel(
 
   /** The user's press on the sender's card [key] of j3's messaging tools: `Send once` ([send]) or `Deny`. */
   fun answerTalk(key: String, send: Boolean): Job = scope.launch(Dispatchers.IO) { talk()?.answerAsk(threadId, key, send) }
+
+  /** The user's press on the start card [key]: `Start` ([start]) or `Don't start`. */
+  fun answerStart(key: String, start: Boolean): Job = scope.launch(Dispatchers.IO) { talk()?.answerStart(threadId, key, start) }
 
   /** `Continue` on the paused notice [key]: the user's word that the two threads may go on. */
   fun continueTalk(key: String): Job = scope.launch(Dispatchers.IO) { talk()?.continueTalk(threadId, key) }
@@ -2128,6 +2133,7 @@ class ChatViewModel(
       stopping = stopping,
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
+      startedThreads = startedThreads(items, store::get) { id -> agents.firstOrNull { it.id == id }?.name },
       reviewOfPull = thread?.reviewOfPull,
       lastAnswer = if (thread?.reviewOfPull == null) null else j3.talk.lastAnswer(items, running),
       gone = gone,
