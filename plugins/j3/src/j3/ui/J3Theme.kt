@@ -74,7 +74,7 @@ private const val LIGHT_LIGHT_HEADER = "ExperimentalLightWithLightHeader"
 /** The id and the name of j3's own light theme: the platform's islands light theme with the user's light colours. */
 const val J3_LIGHT = "j3 Light"
 
-/** Set when j3 once moved users of [LIGHT_DARK_HEADER] to [LIGHT_LIGHT_HEADER]: the move before j3 Light. */
+/** Set when j3 decided, once, whether to move users of [LIGHT_DARK_HEADER] to [LIGHT_LIGHT_HEADER]: the move before j3 Light. */
 private const val LIGHT_HEADER_KEY = "j3.theme.lightHeader"
 
 /** Set when the move to [J3_LIGHT] was decided. */
@@ -82,9 +82,9 @@ private const val J3_LIGHT_KEY = "j3.theme.j3Light"
 
 /**
  * The theme a user on a light theme j3 offered before is moved to: [J3_LIGHT], once ([moved] says it was decided
- * before). A user on [LIGHT_LIGHT_HEADER] is moved; one on [LIGHT_DARK_HEADER] too, unless they went back to it after
- * the earlier move to the light header ([darkHeaderKept]): their choice is not overridden twice. A user who picks one
- * of the old themes again afterwards keeps it.
+ * before). A user on [LIGHT_LIGHT_HEADER] is moved; one on [LIGHT_DARK_HEADER] too, unless the earlier move to the
+ * light header was already decided ([darkHeaderKept]): such a user is on the dark header by their own choice, or may
+ * be, and is not moved a second time. A user who picks one of the old themes again afterwards keeps it.
  */
 fun j3LightTheme(current: String?, moved: Boolean, darkHeaderKept: Boolean): String? = when {
   moved -> null

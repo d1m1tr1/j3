@@ -94,11 +94,12 @@ internal object ThemeFiles {
     }
   }
 
+  /** `#RRGGBB`, or `#RRGGBBAA` when it is opaque, as `0xRRGGBB`; a colour that lets the ground through is none of the kit's. */
   private fun hexOf(value: String): Int? {
     val digits = value.removePrefix("#")
-    return when (digits.length) {
-      6 -> digits.toIntOrNull(16)
-      8 -> digits.substring(0, 6).toIntOrNull(16)
+    return when {
+      digits.length == 6 -> digits.toIntOrNull(16)
+      digits.length == 8 && digits.substring(6).equals("FF", ignoreCase = true) -> digits.substring(0, 6).toIntOrNull(16)
       else -> null
     }
   }
