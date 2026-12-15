@@ -7,9 +7,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * Theme files read as the platform reads them, for tests: a theme and its `parentTheme` chain, `colors` and `ui`
- * merged child over parent. A `ui` key `A.b` is found as `ui["A"]["b"]` or `ui["A.b"]` (both are flattened to
- * `A.b`), else as the default `ui["*"]["b"]` (the last part of the key). A value is followed through the names of
+ * Theme files read as the platform reads them, for tests: a theme and its `parentTheme` chain, `colors` merged
+ * child over parent, `ui` applied parent first and in each file's order. A `ui` key `A.b` is found as
+ * `ui["A"]["b"]` or `ui["A.b"]` (both are flattened to `A.b`), else as the default `ui["*"]["b"]` (the last part of
+ * the key); a later file's `*` default also replaces what an earlier file set for a key with that ending. A value is followed through the names of
  * `colors` until a `#hex`. The platform also remaps islands themes at run time: the kit gallery checks the running
  * app, which this stands for.
  */
@@ -37,13 +38,35 @@ internal object ThemeFiles {
   /** A theme with its parents, the theme itself first. */
   class Chain(val steps: List<Step>) {
     private val colors: Map<String, String> = steps.reversed().fold(emptyMap()) { merged, step -> merged + step.colors }
-    private val ui: Map<String, String> = steps.reversed().fold(emptyMap()) { merged, step -> merged + step.ui }
 
-    /** The raw value of [key] and the `ui` key it was found under: itself, or its `*` default. */
+    /** The `ui` keys as the platform applies them: parent first, each file's entries in order. */
+    private val ui: Map<String, Pair<String, String>>
+    private val stars: Map<String, String>
+
+    init {
+      val concrete = LinkedHashMap<String, Pair<String, String>>()
+      val defaults = LinkedHashMap<String, String>()
+      for (step in steps.reversed()) {
+        for ((key, value) in step.ui) {
+          if (key.startsWith("*.")) {
+            // A default of a later file is put on every key with that ending that an earlier one set.
+            val ending = key.removePrefix("*.")
+            defaults[ending] = value
+            for (named in concrete.keys.filter { it.substringAfterLast('.') == ending }) concrete[named] = value to key
+          }
+          else concrete[key] = value to key
+        }
+      }
+      ui = concrete
+      stars = defaults
+    }
+
+    /** The raw value of [key] and the `ui` key that gave it: itself, or a `*` default. */
     private fun raw(key: String): Pair<String, String>? {
-      ui[key]?.let { return it to key }
+      if (key.startsWith("*.")) return stars[key.removePrefix("*.")]?.let { it to key }
+      ui[key]?.let { return it }
       val star = "*." + key.substringAfterLast('.')
-      return ui[star]?.let { it to star }
+      return stars[key.substringAfterLast('.')]?.let { it to star }
     }
 
     /** [key] as `0xRRGGBB` (a colour) or a whole number (`Island.arc`), or null when the chain has none. */

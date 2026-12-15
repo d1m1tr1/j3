@@ -257,16 +257,23 @@ private fun currentThemeId(): String? = runCatching {
   else com.intellij.ide.ui.LafManager.getInstance().currentUIThemeLookAndFeel?.id
 }.getOrNull()
 
-/** The value of a key of [HcKeys] in the theme that is on: a colour as `0xRRGGBB`, or a number. */
+/** The keys of [HcKeys] that are numbers, not colours. */
+private val HC_NUMBER_KEYS = setOf(HcKeys.ARC, HcKeys.GAP)
+
+/**
+ * The value of a key of [HcKeys] in the theme that is on: a colour as `0xRRGGBB`, or a number. A colour is asked as
+ * the platform's named colours are, which fall back to the theme's `*` default when the key itself is not set.
+ */
 private fun appKey(key: String): Int? {
   val name = HC_APP_KEYS[key] ?: key
-  val value = runCatching { javax.swing.UIManager.get(name) }.getOrNull()
-  return when (value) {
-    is java.awt.Color -> value.rgb and 0xFFFFFF
-    is Number -> value.toInt()
-    is String -> value.toIntOrNull()
-    else -> null
+  if (key in HC_NUMBER_KEYS) {
+    return when (val value = runCatching { javax.swing.UIManager.get(name) }.getOrNull()) {
+      is Number -> value.toInt()
+      is String -> value.toIntOrNull()
+      else -> null
+    }
   }
+  return runCatching { com.intellij.ui.JBColor.namedColorOrNull(name)?.rgb?.and(0xFFFFFF) }.getOrNull()
 }
 
 /**
@@ -277,8 +284,10 @@ private fun appKey(key: String): Int? {
 @Composable
 fun ProvideKit(base: Int? = null, mode: KitMode? = null, content: @Composable () -> Unit) {
   val dark = JewelTheme.isDark
-  var themeId by remember(dark) { mutableStateOf(currentThemeId()) }
-  DisposableEffect(Unit) {
+  // Made again when light and dark change; the listener follows the state that is read now.
+  val themeIdState = remember(dark) { mutableStateOf(currentThemeId()) }
+  var themeId by themeIdState
+  DisposableEffect(themeIdState) {
     val app = com.intellij.openapi.application.ApplicationManager.getApplication()
     val connection = app?.messageBus?.connect()
     connection?.subscribe(com.intellij.ide.ui.LafManagerListener.TOPIC, com.intellij.ide.ui.LafManagerListener { themeId = currentThemeId() })

@@ -93,6 +93,13 @@ class KitThemeTest {
   }
 
   @Test
+  fun `the keys the running app is asked give what the spec's keys give, in High Contrast`() {
+    val chain = ThemeFiles.chain("/themes/islands/HighContrast.theme.json")
+    for ((spec, app) in HC_APP_KEYS) assertEquals(chain.value(spec), chain.value(app), "$app for $spec: ${chain.origin(app)}")
+    assertEquals(0x50A661, chain.value("Label.successForeground"))
+  }
+
+  @Test
   fun `a theme without the keys of High Contrast gets the dark kit, never a transparent colour`() {
     val hc = hcColors { null }
     val dark = kitColors(dark = true)
