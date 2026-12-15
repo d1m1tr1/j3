@@ -228,4 +228,11 @@ class StartThreadTest {
     assertEquals("Stopped by Review the price feed · 14:09", stoppedByWords("Review the price feed", at, java.time.ZoneOffset.UTC))
     assertEquals("Stopped Review the price feed · 14:09", startedStoppedWords("Review the price feed", at, java.time.ZoneOffset.UTC))
   }
+
+  @Test
+  fun `Codex on the whole - a text that begins with many spaces still gives its title`() {
+    val text = " ".repeat(240) + "Review the tests"
+    assertEquals("Review the tests", (startAsk(params { put("text", text) }) as StartAsk).title)
+    assertEquals("Not started: this thread was stopped.", START_STOPPED)
+  }
 }

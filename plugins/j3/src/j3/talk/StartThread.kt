@@ -57,7 +57,8 @@ data class StartCounts(val thisTurn: Int, val lastHour: Int)
 
 /** [text] on one line, at most [max] characters, never half of a character that takes two places. */
 private fun oneLine(text: String, max: Int): String {
-  val line = lineOf(text.take(4 * max), max).trim()
+  // Trimmed before the bound: leading spaces must not fill the room of the words.
+  val line = lineOf(text.trimStart().take(4 * max), max).trim()
   return if (line.isNotEmpty() && line.last().isHighSurrogate()) line.dropLast(1) else line
 }
 
@@ -292,3 +293,6 @@ const val START_SETTING_CHANGED: String = "Not started: the setting changed. Sta
 
 /** The reply to a start under Allowed whose thread changed its mode while the thread was about to be made. */
 const val START_MODE_CHANGED: String = "Not started: this thread's mode changed. Start it again."
+
+/** The reply to a start under Allowed whose thread was stopped while the new thread was prepared. */
+const val START_STOPPED: String = "Not started: this thread was stopped."

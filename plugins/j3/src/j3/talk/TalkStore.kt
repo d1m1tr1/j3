@@ -128,10 +128,26 @@ class TalkStore(private val file: Path = talkFile()) {
     else now.copy(levels = if (level == Level.OFF) now.levels - project else now.levels + (project to level))
   }
 
-  /** Sets [project]'s level of starting threads, with the same rules as [setLevel]. */
-  fun setStartLevel(project: String, level: Level): Boolean = change(project) { now ->
-    if ((now.starts[project] ?: Level.ASK) == level) null
-    else now.copy(starts = if (level == Level.ASK) now.starts - project else now.starts + (project to level))
+  /**
+   * How often [project]'s start level was turned Off in this process, by any store of this file. A card that waits
+   * reads it, and a later Start that finds it moved starts nothing: Off and on again withdraws the card.
+   */
+  fun startOffs(project: String): Long = OFFS[offsKey(project)]?.get() ?: 0L
+
+  private fun offsKey(project: String) = file.toAbsolutePath().normalize().toString() + "\u0000" + project
+
+  /** Sets [project]'s level of starting threads, with the same rules as [setLevel]. A turn to Off is counted ([startOffs]) under the same lock. */
+  fun setStartLevel(project: String, level: Level): Boolean = synchronized(lock) {
+    var turnedOff = false
+    val kept = change(project) { now ->
+      if ((now.starts[project] ?: Level.ASK) == level) null
+      else {
+        turnedOff = level == Level.OFF
+        now.copy(starts = if (level == Level.ASK) now.starts - project else now.starts + (project to level))
+      }
+    }
+    if (kept && turnedOff) OFFS.computeIfAbsent(offsKey(project)) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
+    kept
   }
 
   /** [next] gives the file's new content, or null when nothing changes. */
@@ -175,5 +191,8 @@ class TalkStore(private val file: Path = talkFile()) {
 
   private companion object {
     val LOCKS = ConcurrentHashMap<Path, Any>()
+
+    /** The counts of [startOffs], by file and project. */
+    val OFFS = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
   }
 }

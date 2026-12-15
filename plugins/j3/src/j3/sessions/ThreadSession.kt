@@ -810,9 +810,10 @@ class ThreadSession(
    * the next message, nothing else. Null when the thread takes no message now; else whether it waits. A [note] is
    * j3's note about [from], a thread that this thread started: written as such, and handed over under j3's own line
    * for notes ([j3.talk.wrapNote]). [onHeld] is called each time the message goes back to the queue unsent.
+   * [onAccepted] is called once the message is written in this thread and on its way to the agent.
    */
-  fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean = false, onHeld: () -> Unit = {}): Boolean? =
-    submit(Message(text), onAccepted = {}, onDropped = onDropped, from = from, note = note, onHeld = onHeld)?.waiting
+  fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean = false, onHeld: () -> Unit = {}, onAccepted: () -> Unit = {}): Boolean? =
+    submit(Message(text), onAccepted = onAccepted, onDropped = onDropped, from = from, note = note, onHeld = onHeld)?.waiting
 
   private fun submit(
     message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}, from: j3.talk.ThreadFacts?,

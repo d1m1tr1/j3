@@ -298,6 +298,15 @@ class TalkServiceTest {
     /** The level of messaging of the project: Off unless a test turns it on. */
     val messaging = AtomicReference(Level.OFF)
 
+    /** How often the start level was turned Off, as the file of levels counts it. */
+    val offs = AtomicLong()
+
+    /** Whether a note handed over is written into the starter at once; false keeps it in the starter's queue. */
+    @Volatile var writes = true
+
+    /** What writes the notes that the starter keeps in its queue, when the test lets them through. */
+    val heldNotes = CopyOnWriteArrayList<() -> Unit>()
+
     /** What the service handed to a session: messages and notes. */
     val handed = CopyOnWriteArrayList<Handed>()
 
@@ -399,9 +408,20 @@ class TalkServiceTest {
     val level = AtomicReference(Level.ALLOWED)
     val project = Files.createDirectories(home.resolve("shop")).toString()
     lateinit var world: Starts
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, _, note -> world.handed += Handed(to, from.id, text, note); world.takes },
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = object : Deliverer {
+                             override fun deliver(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? {
+                               world.handed += Handed(to, from.id, text, note)
+                               return world.takes
+                             }
+
+                             override fun deliverNote(to: String, from: ThreadFacts, text: String, onWritten: () -> Unit): Boolean? {
+                               val took = deliver(to, from, text, {}, note = true)
+                               if (took != null) { if (world.writes) onWritten() else world.heldNotes += onWritten }
+                               return took
+                             }
+                           },
                            levels = { world.messaging.get() }, clock = { clock.get() },
-                           startLevels = { level.get() }, startLevelLock = { world.levelLock }, starting = starting, askLimitMs = askLimitMs,
+                           startLevels = { level.get() }, startLevelLock = { world.levelLock }, startLevelOffs = { world.offs.get() }, starting = starting, askLimitMs = askLimitMs,
                            starter = object : Starter {
                              override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: StartCall) = world.starter().start(from, ask, mode, call)
                              override fun foresee(from: ThreadFacts, ask: StartAsk, mode: PermissionMode) = world.starter().foresee(from, ask, mode)
@@ -1112,5 +1132,74 @@ class TalkServiceTest {
     assertTrue(s.stopped.isEmpty())
     assertTrue(s.stoppedBy(made.id).isEmpty())
     assertEquals(stoppedReply("Running"), s.talk.stop(a, made.id, generation = s.talk.generationOf(a.id)))
+  }
+
+  @Test
+  fun `Codex on the whole - an Allowed start stopped while it is prepared makes nothing and counts nothing`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    s.before = { s.talk.stopped(a.id); null }
+    assertEquals(START_STOPPED, s.talk.start(a, ask("stopped meanwhile")))
+    assertTrue(s.made().isEmpty())
+    s.before = { null }
+    repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
+  }
+
+  @Test
+  fun `Codex on the whole - Off and on again while a card waits, or while an Allowed start is prepared, starts nothing`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    val (caller, reply) = s.asking(a, "Waits")
+    // The user turns the project Off and then back to Ask while the card waits.
+    s.level.set(Level.OFF); s.offs.incrementAndGet(); s.level.set(Level.ASK)
+    s.talk.answerStart(a.id, s.card(a.id, "Waits").key, start = true)
+    caller.join(10_000)
+    assertEquals(START_SETTING_CHANGED, reply.get())
+    assertEquals(listOf("refused", START_SETTING_CHANGED), s.card(a.id, "Waits").let { listOf(it.state, it.reason) })
+    s.level.set(Level.ALLOWED)
+    s.before = { s.offs.incrementAndGet(); null }
+    assertEquals(START_SETTING_CHANGED, s.talk.start(a, ask("allowed")))
+    assertTrue(s.made().isEmpty())
+  }
+
+  @Test
+  fun `Codex on the whole - a note counts as told only once it is written in the starter, and a restart gives a lost one once`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.writes = false
+    val made = s.started(a, "Queued")
+    // As the session writes it at the end of the turn, before it tells the service.
+    s.store.update(made.id) { it.copy(outcome = j3.threads.TurnOutcome.DONE) }
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+    assertEquals(1, s.notes(a.id).size)
+    assertTrue(!s.store.get(made.id)!!.firstTurnNoted, "the note waits in the starter's queue: not told yet")
+    // In the same run no second note, whatever ends.
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.FAILED)
+    s.talk.noteMissed()
+    assertEquals(1, s.notes(a.id).size)
+    // j3 quits before the starter took it. In the next run the note comes once.
+    val handed = CopyOnWriteArrayList<Handed>()
+    val next = TalkService(s.store, home, agentName = { "Replay" }, deliverer = { to, from, text, _, note -> handed += Handed(to, from.id, text, note); false },
+                           levels = { Level.OFF })
+    try {
+      next.noteMissed()
+      next.noteMissed()
+      assertEquals(listOf(noteText("Queued", made.id, j3.threads.TurnOutcome.DONE, canRead = false)), handed.map { it.text })
+      assertTrue(s.store.get(made.id)!!.firstTurnNoted)
+      // A first turn that a restart found cut off (failed), and a thread whose turn did not end: as the store says.
+      val cut = s.started(a, "Cut off")
+      s.store.update(cut.id) { it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = "j3 was closed while this turn was running.") }
+      val running = s.started(a, "Running")
+      s.store.update(running.id) { it.copy(state = j3.threads.ThreadState.WORKING) }
+      val ofSettled = s.thread("Settled")
+      val quiet = s.started(ofSettled, "Of settled")
+      s.store.update(quiet.id) { it.copy(outcome = j3.threads.TurnOutcome.DONE) }
+      s.store.update(ofSettled.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+      handed.clear()
+      next.noteMissed()
+      assertEquals(listOf(noteText("Cut off", cut.id, j3.threads.TurnOutcome.FAILED, canRead = false)), handed.map { it.text })
+    }
+    finally {
+      next.close()
+    }
   }
 }

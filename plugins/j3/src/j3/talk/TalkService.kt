@@ -51,6 +51,14 @@ fun interface Deliverer {
    * which [to] started: it is written and handed to the agent as j3's, not as a message of that thread's agent.
    */
   fun deliver(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean?
+
+  /**
+   * Hands j3's note [text] about the thread [from] to the session of [to], as [deliver] does with `note`. [onWritten]
+   * is called once the note stands in [to]'s transcript: a note that only waits in the session's queue is lost when
+   * j3 quits. The default takes a note that was taken as written.
+   */
+  fun deliverNote(to: String, from: ThreadFacts, text: String, onWritten: () -> Unit): Boolean? =
+    deliver(to, from, text, {}, note = true).also { if (it != null) onWritten() }
 }
 
 /** How a started thread is made and gets its first message. Not for the UI thread: it reads the disk and git. */
@@ -181,6 +189,8 @@ class TalkService(
    * holds it, so no Off is written between that look and the making. Taken only under [lock], never the other way.
    */
   private val startLevelLock: (project: String) -> Any = { TalkStore().changeLock },
+  /** How often a project's start level was turned Off ([TalkStore.startOffs]): read under [startLevelLock]. */
+  private val startLevelOffs: (project: String) -> Long = { TalkStore().startOffs(it) },
   /** Whether threads may start threads at all: false keeps `start_thread` and `stop_thread` from every thread. */
   private val starting: Boolean = false,
   /** Makes a thread that a thread starts under Allowed. */
@@ -418,6 +428,9 @@ class TalkService(
     return StartCounts(startTurns[id]?.takeIf { it.first == turnStart }?.second ?: 0, times?.size ?: 0)
   }
 
+  /** What a start call read when it came: the starter's stops, and the turns of its project's start level to Off. */
+  private data class Seen(val stops: Long, val offs: Long)
+
   /** A start that the rules let go, its count taken: when, in which turn, how many more the turn has, and the mode its thread gets at most. */
   private data class Taken(val at: Long, val turnStart: Long, val left: Int, val mode: j3.permissions.PermissionMode)
 
@@ -457,13 +470,15 @@ class TalkService(
    */
   override fun start(from: ThreadFacts, ask: StartAsk, generation: Long?): String {
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED
+    // Read before any slow step: a Stop, or an Off, after this starts nothing.
+    val seen = synchronized(lock) { Seen(stops[from.id] ?: 0L, startLevelOffs(from.project)) }
     // Read off the lock: it looks at the disk.
     val scratch = isScratch(from.project)
     val (decision, taken) = decideStart(from, scratch, generation)
     return when (decision) {
-      Delivery.Deliver -> make(from, ask, taken!!, generation)
+      Delivery.Deliver -> make(from, ask, taken!!, generation, seen = seen)
       is Delivery.Refuse -> decision.reason
-      Delivery.Ask -> askStart(from, ask, generation)
+      Delivery.Ask -> askStart(from, ask, generation, seen)
       // The rules of starts never pause.
       Delivery.Paused -> START_NOT_ANSWERED
     }
@@ -474,9 +489,9 @@ class TalkService(
    * rules are asked again, as of that moment: a Stop, a project turned Off, a limit reached, a socket opened anew
    * start nothing. No answer in [askLimitMs] starts nothing. Not for the UI thread.
    */
-  private fun askStart(from: ThreadFacts, ask: StartAsk, generation: Long?): String {
+  private fun askStart(from: ThreadFacts, ask: StartAsk, generation: Long?, seen: Seen): String {
     // Read before the slow foresight: a Stop while git is read is seen at the registration.
-    val stopsSeen = synchronized(lock) { stops[from.id] ?: 0L }
+    val stopsSeen = seen.stops
     val starterMode = store.get(from.id)?.permissionMode ?: return TOOLS_CLOSED
     val requested = startedMode(starterMode, j3.permissions.PermissionMode.entries.toSet())
     val would = when (val seen = starter.foresee(from, ask, requested)) {
@@ -535,7 +550,7 @@ class TalkService(
         setStart(from.id, card, "refused", START_CHANGED)
         return START_CHANGED
       }
-      return make(now, pinned, taken.copy(mode = would.mode), generation, card, stopsSeen, requested)
+      return make(now, pinned, taken.copy(mode = would.mode), generation, card, seen, requested)
     }
     finally {
       asks.remove(key)
@@ -544,13 +559,15 @@ class TalkService(
   }
 
   /**
-   * Why a start of [from] may not be made now, after its decision: a Stop since the card ([stopsSeen]), a starter
+   * Why a start of [from] may not be made now, after its decision: a Stop or a turn to Off since the call came ([seen]), a starter
    * settled or gone, a mode of the starter that gives another mode than [requested], a level turned Off, or, for a
    * start that no card asked ([asked] false), a level that asks now.
    * Null when it may. Under [lock]. The count of the start is taken already.
    */
-  private fun stillMay(from: ThreadFacts, asked: Boolean, stopsSeen: Long?, requested: j3.permissions.PermissionMode): String? {
-    if (stopsSeen != null && (stops[from.id] ?: 0L) != stopsSeen) return START_NOT_ANSWERED
+  private fun stillMay(from: ThreadFacts, asked: Boolean, seen: Seen?, requested: j3.permissions.PermissionMode): String? {
+    if (seen != null && (stops[from.id] ?: 0L) != seen.stops) return if (asked) START_NOT_ANSWERED else START_STOPPED
+    // Turned Off since the call came, also when it is on again now: what was asked of the user, or allowed, is withdrawn.
+    if (seen != null && startLevelOffs(from.project) != seen.offs) return START_SETTING_CHANGED
     val thread = store.get(from.id) ?: return TOOLS_CLOSED
     if (thread.archivedAt != null || thread.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED
     // The mode the new thread gets comes from the starter's mode now: another one than decided starts nothing.
@@ -595,7 +612,7 @@ class TalkService(
    * tool. [card] is the card the user pressed Start on: it turns `started`; with none the line is that of Allowed.
    */
   private fun make(
-    from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?, card: TranscriptItem.TalkStart? = null, stopsSeen: Long? = null,
+    from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?, card: TranscriptItem.TalkStart? = null, seen: Seen? = null,
     requested: j3.permissions.PermissionMode = taken.mode,
   ): String {
     // Why the last look before the making said no; null when it did not.
@@ -607,7 +624,7 @@ class TalkService(
       override fun <T> ifLive(make: () -> T): T? = synchronized(lock) {
         if (!live(from.id, generation)) return@synchronized null
         synchronized(startLevelLock(from.project)) {
-          refused = stillMay(from, asked = card != null, stopsSeen = stopsSeen, requested = requested)
+          refused = stillMay(from, asked = card != null, seen = seen, requested = requested)
           if (refused == null) make() else null
         }
       }
@@ -711,39 +728,59 @@ class TalkService(
     var marked = false
     val thread = try {
       store.update(id) {
-        if (it.firstTurnNoted) it
+        if (it.firstTurnNoted || it.problem == FIRST_NOT_TAKEN) it
         else {
           marked = true
-          it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = FIRST_NOT_TAKEN, finishedAt = it.finishedAt ?: clock(), firstTurnNoted = true)
+          it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = FIRST_NOT_TAKEN, finishedAt = it.finishedAt ?: clock())
         }
       }
     }
     catch (_: IllegalStateException) {
       return false
     }
-    if (marked) note(thread) { canRead -> notTakenNoteText(thread.title, thread.id, canRead) }
+    if (marked && noting.add(id)) note(thread) { canRead -> notTakenNoteText(thread.title, thread.id, canRead) }
     return marked
   }
+
+  /**
+   * The started threads whose note is on its way in this run: claimed in one step, so that one note goes, whatever
+   * ends next. The stored mark ([j3.threads.J3Thread.firstTurnNoted]) comes only when the note is written.
+   */
+  private val noting: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
   /**
    * The first turn of a started thread ended: its starter gets one note with [outcome]. The mark comes first, in one
    * step with the look at it, so only the call that marks the thread sends; a later turn finds it marked.
    */
   override fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {
-    var marked = false
-    val thread = try {
-      store.update(threadId) {
-        if (it.startedBy == null || it.firstTurnNoted) it
-        else {
-          marked = true
-          it.copy(firstTurnNoted = true)
-        }
+    val thread = store.get(threadId) ?: return
+    if (thread.startedBy == null || thread.firstTurnNoted || !noting.add(threadId)) return
+    note(thread) { canRead -> noteText(thread.title, thread.id, outcome, canRead) }
+  }
+
+  /**
+   * At the start of j3: a started thread whose first turn ended and whose note was never written in its starter (j3
+   * quit before, or cut the turn off) gets it now, once. Not for the UI thread.
+   */
+  fun noteMissed() {
+    for (thread in store.list()) {
+      val outcome = thread.outcome ?: continue
+      if (thread.startedBy == null || thread.firstTurnNoted) continue
+      if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) continue
+      if (!noting.add(thread.id)) continue
+      note(thread) { canRead ->
+        if (thread.problem == FIRST_NOT_TAKEN) notTakenNoteText(thread.title, thread.id, canRead) else noteText(thread.title, thread.id, outcome, canRead)
       }
     }
-    catch (_: IllegalStateException) {
-      return
+  }
+
+  /** [id]'s note is written in its starter, or none can ever come: it is not given again, also after a restart. */
+  private fun told(id: String) {
+    try {
+      store.update(id) { if (it.firstTurnNoted) it else it.copy(firstTurnNoted = true) }
     }
-    if (marked) note(thread) { canRead -> noteText(thread.title, thread.id, outcome, canRead) }
+    catch (_: IllegalStateException) {
+    }
   }
 
   /**
@@ -753,11 +790,12 @@ class TalkService(
    */
   private fun note(started: J3Thread, sentence: (canRead: Boolean) -> String) {
     try {
-      val starter = started.startedBy?.let { store.get(it.threadId) } ?: return
-      if (starter.archivedAt != null || starter.state == ThreadState.SETTLED) return
+      val starter = started.startedBy?.let { store.get(it.threadId) }
+      // None comes to a starter that is gone, settled or archived: told, so that no later look sends one.
+      if (starter == null || starter.archivedAt != null || starter.state == ThreadState.SETTLED) return told(started.id)
       // read_thread is a tool of messaging (R5): the note names it only while messaging is on.
       val text = sentence(levelOf(starter.projectPath) != Level.OFF)
-      deliverer.deliver(starter.id, factsOf(started), text, onDropped = {}, note = true)
+      deliverer.deliverNote(starter.id, factsOf(started), text, onWritten = { told(started.id) })
     }
     catch (e: Exception) {
       // A note is j3's word about a turn that is over: a failure here must not reach that turn's end.

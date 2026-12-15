@@ -57,7 +57,14 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   val talk: j3.talk.TalkService = j3.talk.TalkService(
     store, j3.J3Paths.home(),
     agentName = { AgentDefinitions.orMissing(it).name },
-    deliverer = { to, from, text, onDropped, note -> getOrNull(to)?.deliverFromThread(from, text, onDropped, note) },
+    deliverer = object : j3.talk.Deliverer {
+      override fun deliver(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? =
+        getOrNull(to)?.deliverFromThread(from, text, onDropped, note)
+
+      // A note counts as told only once it stands in the starter: one that waits in its queue is lost if j3 quits.
+      override fun deliverNote(to: String, from: j3.talk.ThreadFacts, text: String, onWritten: () -> Unit): Boolean? =
+        getOrNull(to)?.deliverFromThread(from, text, onDropped = {}, note = true, onAccepted = onWritten)
+    },
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },
     starting = j3.talk.AGENTS_START_THREADS,
@@ -99,6 +106,19 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       onLimit = { j3.settings.J3SettingsService.getInstance().let { if (it.isLoaded) it.values.value.onLimit else j3.settings.OnLimit.PAUSE } },
       talk = talk,
     )
+  }
+
+  init {
+    // Below [sessions]: the notes that a quit or a crash lost are given once, off the UI thread.
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      try {
+        talk.noteMissed()
+      }
+      catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3 talk: the notes left from before were not given: ${e.javaClass.simpleName}")
+      }
+    }
   }
 
   /** The session of [threadId]. Fails for a thread that does not exist or is being deleted: see [getOrNull]. */

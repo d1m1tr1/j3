@@ -130,4 +130,19 @@ class TalkStoreTest {
     }
     assertEquals(Level.ALLOWED, inner.startLevel("/p"))
   }
+
+  @Test
+  fun `Codex on the whole - each turn of a project's start level to Off is counted, in every store of the file`() = withTempHome {
+    val store = TalkStore()
+    assertEquals(0L, store.startOffs("/p"))
+    assertTrue(store.setStartLevel("/p", Level.ALLOWED))
+    assertEquals(0L, store.startOffs("/p"))
+    assertTrue(store.setStartLevel("/p", Level.OFF))
+    assertTrue(store.setStartLevel("/p", Level.OFF))
+    assertEquals(1L, TalkStore().startOffs("/p"), "counted once: the second Off changed nothing")
+    assertTrue(store.setStartLevel("/p", Level.ASK))
+    assertTrue(store.setStartLevel("/p", Level.OFF))
+    assertEquals(2L, store.startOffs("/p"))
+    assertEquals(0L, store.startOffs("/q"))
+  }
 }
