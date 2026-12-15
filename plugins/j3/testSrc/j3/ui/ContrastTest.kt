@@ -8,9 +8,11 @@ import org.junit.jupiter.api.Test
 class ContrastTest {
   @Test
   fun `the known exception is white on the accent, in each theme, down to its own ratio`() {
-    assertEquals(setOf("main button", "Allow once"), KNOWN_LOW_CONTRAST.map { it.name }.toSet())
+    assertEquals(setOf("main button", "Allow once", "primary button"), KNOWN_LOW_CONTRAST.map { it.name }.toSet())
     for (known in KNOWN_LOW_CONTRAST) {
-      assertEquals(0xFFFFFF to 0x3574F0, known.text to known.ground, known.name)
+      // The kit's primary button is white on the user's accent of its theme; the two older ones on the platform's blue.
+      val accent = if (known.name == "primary button" && known.dark) 0x4573E8 else 0x3574F0
+      assertEquals(0xFFFFFF to accent, known.text to known.ground, known.name)
       // The colours of the entry have the ratio the entry accepts: an entry cannot name a ratio its own colours do not reach.
       assertTrue(contrast(known.text, known.ground) >= known.least, known.name)
       assertTrue(known.least > 4.2 && known.least < TEXT_CONTRAST, known.name)

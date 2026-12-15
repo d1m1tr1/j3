@@ -44,11 +44,16 @@ data class LowContrast(val name: String, val dark: Boolean, val text: Int, val g
 /**
  * The inks that are known to be under their limit: the boards draw them so, and the user decides. White on the
  * accent is the one exception. An entry holds for its theme, its two colours and its ratio only: an ink of that
- * name in another colour, or with less contrast, is not accepted ([acceptedLow]).
+ * name in another colour, or with less contrast, is not accepted ([acceptedLow]). The kit's `primary button` is the
+ * pair the user's README flags: white on the user's dark accent `#4573E8` (4.31) and light accent `#3574F0` (4.28).
+ * The two older entries stay while panels draw the old accent.
  */
 val KNOWN_LOW_CONTRAST: List<LowContrast> = listOf(true, false).flatMap { dark ->
   listOf("main button", "Allow once").map { LowContrast(it, dark, text = 0xFFFFFF, ground = 0x3574F0, least = 4.27) }
-}
+} + listOf(
+  LowContrast(j3.ui.kit.PRIMARY_BUTTON, dark = true, text = j3.ui.kit.KitColor.InkOnAccent.dark, ground = j3.ui.kit.KitColor.Accent.dark, least = 4.31),
+  LowContrast(j3.ui.kit.PRIMARY_BUTTON, dark = false, text = j3.ui.kit.KitColor.InkOnAccent.light, ground = j3.ui.kit.KitColor.Accent.light, least = 4.27),
+)
 
 /** Whether [ink], which is under its limit in the theme that is [dark] or light, is one of [KNOWN_LOW_CONTRAST]: by name, theme, both colours and ratio. */
 fun acceptedLow(ink: Ink, dark: Boolean, known: List<LowContrast> = KNOWN_LOW_CONTRAST): Boolean =
