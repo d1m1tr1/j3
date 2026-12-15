@@ -23,8 +23,7 @@ import java.security.MessageDigest
 import java.util.Collections
 
 /** Holds the file at [path] open as j3 holds its part, with the keys of [keyOf]. */
-internal fun holdFile(path: Path, keyOf: (Path) -> Any? = ::fileKeyOf): OwnFile =
-  OwnFile.of(FileChannel.open(path, StandardOpenOption.WRITE), keyOf(path), keyOf)!!
+internal fun holdFile(path: Path, keyOf: (Path) -> Any? = ::fileKeyOf): OwnFile = OwnFile.open(path, keyOf)!!
 
 /**
  * The keys of the disk as Linux gives them: a file that is deleted and closed gives its key to the next new file. On
@@ -295,6 +294,26 @@ class ReleaseDownloadTest {
     assertFalse(own.isAt(got.part))
     deleteIfOurs(got.part, own)
     assertTrue(Files.exists(got.part))
+  }
+
+  @Test
+  fun `Codex on b31d4a6 - an interrupt of a write does not let the part go, and the part is still deleted`() {
+    val part = downloads.resolve("x.part")
+    val writer = FileChannel.open(part, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    val own = holdFile(part)
+    Thread.currentThread().interrupt()
+    try {
+      runCatching { writer.write(java.nio.ByteBuffer.wrap(bytes)) }
+    }
+    finally {
+      Thread.interrupted()
+    }
+    // The interrupt closed the channel that wrote, as a Cancel does.
+    assertFalse(writer.isOpen)
+    assertTrue(own.held)
+    deleteIfOurs(part, own)
+    own.close()
+    assertTrue(Files.notExists(part))
   }
 
   @Test

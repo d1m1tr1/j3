@@ -253,11 +253,8 @@ internal fun placeFile(part: Path, asset: Asset, version: String, own: OwnFile?)
     catch (_: Exception) {
       return null
     }
-    // The name is of the file that was proven, or it goes again.
-    if (!own.isAt(target)) {
-      runCatching { Files.delete(target) }
-      return null
-    }
+    // The name is of the file that was proven. Another file put at the name meanwhile is not j3's to delete.
+    if (!own.isAt(target)) return null
     deleteIfOurs(part, own)
     return target
   }

@@ -221,7 +221,7 @@ class ReleaseDownload(
       val making = withContext(NonCancellable + Dispatchers.IO) {
         makePart(part).also { result ->
           made = result.getOrNull()
-          made?.let { own = OwnFile.of(it, fileKeyOf(part)) }
+          if (made != null) own = OwnFile.open(part)
         }
       }
       making.exceptionOrNull()?.let { return Downloaded.Failed(it.message ?: DOWNLOADS_NOT_WRITTEN) }
@@ -237,10 +237,13 @@ class ReleaseDownload(
     }
     finally {
       withContext(NonCancellable + Dispatchers.IO) {
-        // Only the file that j3 made: one put in its place meanwhile is not deleted. It is deleted before it is closed.
-        if (!kept) deleteIfOurs(part, own)
-        // A part that is kept stays open: the hold goes to the caller with it.
-        if (!kept || own == null) runCatching { made?.close() }
+        runCatching { made?.close() }
+        // Only the file that j3 made: one put in its place meanwhile is not deleted. It is deleted before it is let go.
+        if (!kept) {
+          deleteIfOurs(part, own)
+          own?.close()
+        }
+        // A part that is kept stays held: the hold goes to the caller with it.
       }
     }
   }
@@ -308,7 +311,8 @@ internal fun fileKeyOf(path: Path): Any? =
 /**
  * A file that j3 made, by its [key] ([fileKeyOf]), and held open by [channel] from when j3 made it. Linux gives the key
  * of a file that is deleted and closed to the next new file at once. While j3 holds the file, its key goes to no other
- * file. [keyOf] reads the key of a path.
+ * file. [keyOf] reads the key of a path. Nothing is read or written through [channel]: an interrupt of a write does
+ * not close it.
  */
 class OwnFile private constructor(private val channel: FileChannel, private val key: Any, private val keyOf: (Path) -> Any?) : AutoCloseable {
   /** Whether j3 still holds the file. */
@@ -323,8 +327,16 @@ class OwnFile private constructor(private val channel: FileChannel, private val 
   }
 
   internal companion object {
-    /** The hold of [channel], open on the file of [key]; null when the disk gives no key. */
-    fun of(channel: FileChannel, key: Any?, keyOf: (Path) -> Any? = ::fileKeyOf): OwnFile? = key?.let { OwnFile(channel, it, keyOf) }
+    /** The hold of the file that j3 just made at [path], not through a link; null when the disk gives no key or it cannot be opened. */
+    fun open(path: Path, keyOf: (Path) -> Any? = ::fileKeyOf): OwnFile? {
+      val channel = runCatching { FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS) }.getOrNull() ?: return null
+      val key = keyOf(path)
+      if (key == null) {
+        runCatching { channel.close() }
+        return null
+      }
+      return OwnFile(channel, key, keyOf)
+    }
   }
 }
 
