@@ -12,11 +12,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.ByteBuffer
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardOpenOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 
@@ -28,6 +32,9 @@ internal const val MODEL_CHECK_HOOKS_SETTINGS = """{"hooks":{"SessionStart":[{"h
 
 /** How long the command waits after the check before it looks: a hook or a write of the agent can come late. */
 private const val SETTLE_MS = 2_000L
+
+/** A file opened only when no name, and no link, stands there yet; written through this one handle. */
+private val NEW_FILE: Set<java.nio.file.OpenOption> = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
 
 /** The room for the names of the changed paths in one log line: the dev script shows about 270 signs of a line. */
 private const val NAMES_ROOM = 200
@@ -172,11 +179,13 @@ internal suspend fun modelCheckRealDev(text: String): List<String> = withContext
 }
 
 /**
- * Writes [MODEL_CHECK_HOOKS_SETTINGS] to `.claude/settings.json` of [folder], through a temporary file in `.claude`
- * and a move over the old file. It refuses, and writes nothing, when a link stands at `.claude` or at
- * `settings.json`, or when they are not a folder and a file of [folder]. The reason when it refuses, else null.
+ * Writes [MODEL_CHECK_HOOKS_SETTINGS] to `.claude/settings.json` of [folder], through a new file [tempName] in
+ * `.claude`, made and written through one handle that does not follow a link, and a move over the old file. Where
+ * the system gives a [SecureDirectoryStream], both are done by name in `.claude` opened in the open [folder]. It
+ * refuses, and writes nothing, when a link stands at `.claude`, at `settings.json` or at [tempName], or when they are
+ * not a folder and a file of [folder]. The reason when it refuses, else null.
  */
-internal fun writeHooksSettings(folder: Path): String? {
+internal fun writeHooksSettings(folder: Path, tempName: String = "settings-${java.util.UUID.randomUUID()}.json"): String? {
   if (Files.isSymbolicLink(folder) || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return "the hooks folder is not a folder of its own; nothing was written"
   val claude = folder.resolve(".claude")
   if (Files.isSymbolicLink(claude)) return "a link stands at .claude of the hooks folder; nothing was written"
@@ -188,15 +197,42 @@ internal fun writeHooksSettings(folder: Path): String? {
   if (Files.isSymbolicLink(settings) || (Files.exists(settings, LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(settings, LinkOption.NOFOLLOW_LINKS))) {
     return "a link or a folder stands at .claude/settings.json of the hooks folder; nothing was written"
   }
-  val temp = Files.createTempFile(claude, "settings", ".json")
-  try {
-    Files.writeString(temp, MODEL_CHECK_HOOKS_SETTINGS)
-    // The move puts the file in the place of the name; it does not follow a link that came there since the look.
-    Files.move(temp, settings, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+  val bytes = ByteBuffer.wrap(MODEL_CHECK_HOOKS_SETTINGS.toByteArray())
+  val written = try {
+    Files.newDirectoryStream(folder).use { outer ->
+      if (outer is SecureDirectoryStream<Path>) {
+        // `.claude` is opened in the open hooks folder without following a link, and the file is made and moved by
+        // name in it: a folder or a link put in the place of either since the look is not followed.
+        outer.newDirectoryStream(Path.of(".claude"), LinkOption.NOFOLLOW_LINKS).use { claudeStream ->
+          val name = Path.of(tempName)
+          try {
+            claudeStream.newByteChannel(name, NEW_FILE).use { it.write(bytes) }
+            claudeStream.move(name, claudeStream, Path.of("settings.json"))
+          }
+          catch (e: IOException) {
+            if (e !is FileAlreadyExistsException) runCatching { claudeStream.deleteFile(name) }
+            throw e
+          }
+        }
+      }
+      else {
+        val temp = claude.resolve(tempName)
+        try {
+          Files.newByteChannel(temp, NEW_FILE).use { it.write(bytes) }
+          Files.move(temp, settings, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+        catch (e: IOException) {
+          if (e !is FileAlreadyExistsException) runCatching { Files.deleteIfExists(temp) }
+          throw e
+        }
+      }
+    }
+    true
   }
-  finally {
-    Files.deleteIfExists(temp)
+  catch (_: IOException) {
+    false
   }
+  if (!written) return "the hooks settings could not be written as a new file of .claude; nothing was written"
   return null
 }
 

@@ -76,6 +76,10 @@ class ModelCheckDevTest {
     assertEquals(names, lines.flatMap { it.substringAfter(": ").split(", ") })
     assertEquals(listOf("codex changed 1/1: a, b"), changedLines(listOf("a", "b"), 200))
     assertEquals(emptyList<String>(), changedLines(emptyList(), 200))
+    // A name longer than the room has a line of its own, whole.
+    val long = "sessions/" + "x".repeat(250) + ".jsonl"
+    val withLong = changedLines(listOf("a", long, "b"), 200)
+    assertEquals(listOf("codex changed 1/3: a", "codex changed 2/3: $long", "codex changed 3/3: b"), withLong)
   }
 
   @Test
@@ -115,5 +119,17 @@ class ModelCheckDevTest {
     assertNotNull(writeHooksSettings(folder))
     assertEquals("theirs", Files.readString(target))
     assertTrue(Files.isSymbolicLink(folder.resolve(".claude/settings.json")))
+  }
+
+  @Test
+  fun `a link at the name of the temporary file is not written through`(@TempDir temp: Path) {
+    val target = Files.writeString(Files.createDirectories(temp.resolve("outside")).resolve("target.json"), "theirs")
+    val folder = Files.createDirectories(temp.resolve("model-check-hooks"))
+    Files.createSymbolicLink(Files.createDirectories(folder.resolve(".claude")).resolve("settings-fixed.json"), target)
+    val said = writeHooksSettings(folder, tempName = "settings-fixed.json")
+    assertNotNull(said)
+    assertTrue(said!!.contains("nothing was written"), said)
+    assertEquals("theirs", Files.readString(target))
+    assertTrue(Files.notExists(folder.resolve(".claude/settings.json")))
   }
 }
