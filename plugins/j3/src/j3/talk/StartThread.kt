@@ -118,13 +118,27 @@ fun outcomeWords(outcome: TurnOutcome): String = when (outcome) {
 private const val NOT_TAKEN_WORDS = "failed (its first message was not taken)"
 
 private fun noteSentence(title: String, id: String, words: String, canRead: Boolean): String =
-  "Started thread \"${inHead(title)}\" (id ${inHead(id)}) ended its first turn: $words." + if (canRead) " Read it with $TOOL_READ." else ""
+  "Started thread \"${inHead(title)}\" (id ${inHead(id)}$NOTE_MARK$words." + if (canRead) " Read it with $TOOL_READ." else ""
 
 /**
  * The note's sentence: `Started thread "Fix the tests" (id t-41) ended its first turn: finished.` With [canRead]
  * (the starter has `read_thread`), ` Read it with read_thread.` follows.
  */
 fun noteText(title: String, id: String, outcome: TurnOutcome, canRead: Boolean): String = noteSentence(title, id, outcomeWords(outcome), canRead)
+
+/** What the chat says after the title of the thread that a note is about. */
+const val NOTE_FROM_J3: String = " · note from j3"
+
+/** The note's [sentence] in three parts: before the outcome word, the word, after it. Null for a text that is no note. */
+fun noteParts(sentence: String): Triple<String, String, String>? {
+  // The last mark: a title can say the same words, and it stands before the outcome.
+  val at = sentence.lastIndexOf(NOTE_MARK).takeIf { it >= 0 } ?: return null
+  val from = at + NOTE_MARK.length
+  val end = sentence.indexOf('.', from).takeIf { it > from } ?: return null
+  return Triple(sentence.substring(0, from), sentence.substring(from, end), sentence.substring(end))
+}
+
+private const val NOTE_MARK = ") ended its first turn: "
 
 /** The note's sentence for a new thread whose first message was not taken. */
 fun notTakenNoteText(title: String, id: String, canRead: Boolean): String = noteSentence(title, id, NOT_TAKEN_WORDS, canRead)

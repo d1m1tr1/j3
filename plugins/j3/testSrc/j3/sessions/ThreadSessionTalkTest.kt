@@ -72,23 +72,24 @@ class ThreadSessionTalkTest {
     suspend fun idle(id: String) = until("$id idle") { !session(id).busy && store.get(id)?.state != ThreadState.WORKING }
   }
 
-  private fun fixture(background: CoroutineScope, level: Level): Fixture {
+  private fun fixture(background: CoroutineScope, level: Level, startLevel: Level = Level.OFF): Fixture {
     val project = Files.createDirectories(home.resolve("p")).toString()
     val store = ThreadStore()
     val heard = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     val levels = AtomicReference(level)
     lateinit var registry: SessionRegistry<ThreadSession>
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, dropped -> registry.get(to)?.deliverFromThread(from, text, dropped) },
-                           levels = { levels.get() })
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, dropped, note -> registry.get(to)?.deliverFromThread(from, text, dropped, note) },
+                           levels = { levels.get() }, startLevels = { startLevel }, starting = startLevel != Level.OFF,
+                           starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }))
     registry = SessionRegistry { id ->
       ThreadSession(id, store, AgentDefinitions.replay, background, talk = talk).also { it.sentToAgent = { text -> heard.getOrPut(id) { CopyOnWriteArrayList() } += text } }
     }
     return Fixture(store, talk, registry, project, levels, heard)
   }
 
-  private fun run(level: Level, block: suspend (Fixture) -> Unit) = withHome(home.toString()) {
+  private fun run(level: Level, startLevel: Level = Level.OFF, block: suspend (Fixture) -> Unit) = withHome(home.toString()) {
     agentTest { background ->
-      val f = fixture(background, level)
+      val f = fixture(background, level, startLevel)
       try {
         block(f)
       }
@@ -260,5 +261,37 @@ class ThreadSessionTalkTest {
     launchDeletion(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO), f.registry, b, delete = { f.store.delete(it) }, notice = {})!!.join()
     assertNull(f.store.get(b))
     assertTrue("Not delivered: the message was dropped before \"Bravo\" read it." in f.notices(a), f.notices(a).toString())
+  }
+
+  @Test
+  fun `issue 25 task 6 - the note waits behind the starter's running turn and comes after it, as j3's note`() = run(Level.ALLOWED, startLevel = Level.ALLOWED) { f ->
+    // The starter works on the slow model: its turn of 200 pieces takes some seconds.
+    val a = f.store.create(f.project, "replay", j3.agents.replay.ReplayAgent.SLOW, "Alpha").id
+    f.store.append(a, TranscriptItem.UserMessage("t0-u", "earlier"))
+    f.session(a).start("long")
+    f.until("A works") { f.store.get(a)?.state == ThreadState.WORKING && f.session(a).busy }
+    val reply = f.talk.start(f.talk.facts(a)!!, j3.talk.StartAsk("count", "Counter", null, null))
+    val b = f.store.list().single { it.startedBy?.threadId == a }.id
+    assertEquals(j3.talk.startedReply("Counter", b), reply)
+    f.until("B's first turn over") { f.store.get(b)?.firstTurnNoted == true && !f.session(b).busy }
+    val sentence = j3.talk.noteText("Counter", b, j3.threads.TurnOutcome.DONE, canRead = true)
+    // A still works: the note waits behind its turn.
+    assertEquals(ThreadState.WORKING, f.store.get(a)!!.state)
+    assertTrue(f.from(a).isEmpty())
+    assertEquals(listOf(sentence), f.session(a).queued.value.map { it.text })
+    f.until("the note in A") { f.from(a).isNotEmpty() }
+    val note = f.from(a).single()
+    assertEquals(listOf(b, "Counter", true, sentence), listOf(note.fromThread, note.fromTitle, note.note, note.text))
+    // After the turn that ran: the note's item stands after the answer of "long".
+    val items = f.items(a)
+    assertTrue(items.indexOfFirst { it is TranscriptItem.AgentMessage } < items.indexOf(note), items.map { it.key }.toString())
+    f.until("A's agent heard it") { f.heard[a]?.size == 2 }
+    assertEquals(j3.talk.wrapNote(sentence), f.heard[a]!!.last())
+    f.session(a).stop()
+    f.idle(a)
+    // No hop, no count of messages, and B is told nothing. The user's own "long" is the only hop.
+    assertTrue(f.talk.hops().none { !it.byUser }, f.talk.hops().toString())
+    assertTrue(f.store.get(a)!!.talked.isEmpty())
+    assertEquals(1, f.from(b).size)
   }
 }

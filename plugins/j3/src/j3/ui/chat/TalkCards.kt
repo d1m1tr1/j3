@@ -85,7 +85,11 @@ private fun TalkFrame(content: @Composable () -> Unit) {
   ) { content() }
 }
 
-/** Board `Talk` 1: `⇄ From <title> · <agent>`, `not from you` at the right, and the text under a line of 2 at its left. */
+/**
+ * Board `Talk` 1: `⇄ From <title> · <agent>`, `not from you` at the right, and the text under a line of 2 at its left.
+ * j3's note about a thread that this thread started (`StartThread` 5): `From <title>` and dim ` · note from j3`, the
+ * outcome word of the sentence bold.
+ */
 @Composable
 internal fun FromThreadCard(item: TranscriptItem.FromThread, open: ((String) -> Unit)?) {
   TalkFrame {
@@ -94,13 +98,24 @@ internal fun FromThreadCard(item: TranscriptItem.FromThread, open: ((String) -> 
       Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
         Text("From ", maxLines = 1, softWrap = false)
         ThreadLink(item.fromTitle, item.fromThread, open)
-        Text(" · ${item.fromAgent}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        if (item.note) Text(j3.talk.NOTE_FROM_J3, color = shadeColor(J3Palette.dim), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        else Text(" · ${item.fromAgent}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
       }
       Text(j3.talk.NOT_FROM_YOU, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
     Row(Modifier.height(IntrinsicSize.Min)) {
       Box(Modifier.width(2.dp).fillMaxHeight().background(shadeColor(J3Palette.strongLine)))
-      SelectionContainer { Text(item.text, modifier = Modifier.padding(start = 10.dp)) }
+      val parts = if (item.note) j3.talk.noteParts(item.text) else null
+      SelectionContainer {
+        if (parts == null) Text(item.text, modifier = Modifier.padding(start = 10.dp))
+        else Text(androidx.compose.ui.text.buildAnnotatedString {
+          append(parts.first)
+          pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
+          append(parts.second)
+          pop()
+          append(parts.third)
+        }, modifier = Modifier.padding(start = 10.dp))
+      }
     }
   }
 }

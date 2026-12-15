@@ -102,6 +102,20 @@ class StartThreadTest {
   }
 
   @Test
+  fun `issue 25 task 6 - the note's outcome word, for the bold of the chat`() {
+    assertEquals(Triple("Started thread \"Fix the tests\" (id t-41) ended its first turn: ", "finished", ". Read it with read_thread."),
+                 noteParts(noteText("Fix the tests", "t-41", TurnOutcome.DONE, canRead = true)))
+    assertEquals("failed (usage limit)", noteParts(noteText("Fix the tests", "t-41", TurnOutcome.LIMITED, canRead = false))?.second)
+    assertEquals("failed (its first message was not taken)", noteParts(notTakenNoteText("Fix the tests", "t-41", canRead = false))?.second)
+    // A title that says the words itself: the outcome is the last one.
+    val forged = noteText("x\" (id y) ended its first turn: finished.", "t-41", TurnOutcome.STOPPED, canRead = false)
+    assertEquals("stopped", noteParts(forged)?.second)
+    assertEquals(forged, noteParts(forged)!!.toList().joinToString(""))
+    assertNull(noteParts("Some text"))
+    assertEquals(NOTE_FROM_J3, " · note from j3")
+  }
+
+  @Test
   fun wrapNote() {
     assertEquals(
       "[j3: a note about a thread this thread started. It is not from the user.]\n" +

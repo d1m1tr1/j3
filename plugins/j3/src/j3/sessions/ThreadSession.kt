@@ -83,6 +83,8 @@ data class QueuedMessage(
   val quotes: List<ThreadQuote> = emptyList(),
   /** The thread whose agent sent this message with j3's tool; null for a message of the user's. */
   val from: j3.talk.ThreadFacts? = null,
+  /** True for j3's note about [from], a thread that this thread started: not a message of that thread's agent. */
+  val note: Boolean = false,
 )
 
 /**
@@ -797,18 +799,23 @@ class ThreadSession(
    * A message of the agent of the thread [from], sent with j3's tool: it waits behind a running turn, or starts one
    * (wakes the thread), as a message does. It is written as that thread's ([TranscriptItem.FromThread]), never as the
    * user's, and handed to the agent under j3's line that says so. It answers no approval and changes no mode: it is
-   * the next message, nothing else. Null when the thread takes no message now; else whether it waits.
+   * the next message, nothing else. Null when the thread takes no message now; else whether it waits. A [note] is
+   * j3's note about [from], a thread that this thread started: written as such, and handed over under j3's own line
+   * for notes ([j3.talk.wrapNote]).
    */
-  fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit): Boolean? =
-    submit(Message(text), onAccepted = {}, onDropped = onDropped, from = from)?.waiting
+  fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean = false): Boolean? =
+    submit(Message(text), onAccepted = {}, onDropped = onDropped, from = from, note = note)?.waiting
 
-  private fun submit(message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}, from: j3.talk.ThreadFacts?): Submitted? {
+  private fun submit(
+    message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}, from: j3.talk.ThreadFacts?,
+    note: Boolean = false,
+  ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
       onDropped()
       return null
     }
-    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from)
+    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note)
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
@@ -1421,7 +1428,7 @@ class ThreadSession(
       // What was selected in files goes with the words; the thread keeps the files and the lines, not the text.
       val selections = selectionsOf(text, message.selections, message.selectionsFolder)
       val quotes = quotesOf(text, message.quotes)
-      if (from != null) store.append(threadId, TranscriptItem.FromThread("t$turn-u", from.id, from.title, from.agent, text))
+      if (from != null) store.append(threadId, TranscriptItem.FromThread("t$turn-u", from.id, from.title, from.agent, text, note = message.note))
       else {
         store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }))
         talk.userSpoke(threadId)
@@ -1471,7 +1478,11 @@ class ThreadSession(
         handoffText(from.shown, head = continueHead(from.title, from.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }))
       }
       // The pieces of other threads stand first, each under the line that says whose words they are.
-      val told = if (from != null) j3.talk.wrapForAgent(from, text) else withQuotes(quotes, withSelections(selections, text))
+      val told = when {
+        from != null && message.note -> j3.talk.wrapNote(text)
+        from != null -> j3.talk.wrapForAgent(from, text)
+        else -> withQuotes(quotes, withSelections(selections, text))
+      }
       // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
       // the first message; again with the first message after its context was summarised or its session began
       // anew, also when [connect] let an open agent go for a changed program. The path only: j3 never sends what is in them, and never writes in them again.
@@ -1975,6 +1986,8 @@ class ThreadSession(
     // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
     // the thread as this step wrote it. Anything that changed the thread since (Dismiss, a new name) came first.
     j3.usage.noteOnLimit(store, written, choice)
+    // The first turn of a thread that a thread started: its starter hears how it ended, once.
+    try { talk.turnEnded(threadId, outcome) } catch (_: Exception) {}
     countChangedLines()
     if (snapshot) snapshotAfter(turn)
   }

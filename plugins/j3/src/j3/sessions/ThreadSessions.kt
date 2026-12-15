@@ -57,7 +57,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   val talk: j3.talk.TalkService = j3.talk.TalkService(
     store, j3.J3Paths.home(),
     agentName = { AgentDefinitions.orMissing(it).name },
-    deliverer = { to, from, text, onDropped -> getOrNull(to)?.deliverFromThread(from, text, onDropped) },
+    deliverer = { to, from, text, onDropped, note -> getOrNull(to)?.deliverFromThread(from, text, onDropped, note) },
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },
     starting = false,

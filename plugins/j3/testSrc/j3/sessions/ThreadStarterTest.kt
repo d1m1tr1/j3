@@ -49,7 +49,7 @@ class ThreadStarterTest {
       val store = ThreadStore()
       lateinit var registry: SessionRegistry<ThreadSession>
       val starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null })
-      val talk = TalkService(store, home, agentName = { AgentDefinitions.orMissing(it).name }, deliverer = { to, from, text, dropped -> registry.get(to)?.deliverFromThread(from, text, dropped) },
+      val talk = TalkService(store, home, agentName = { AgentDefinitions.orMissing(it).name }, deliverer = { to, from, text, dropped, note -> registry.get(to)?.deliverFromThread(from, text, dropped, note) },
                              levels = { Level.OFF }, startLevels = { Level.ALLOWED }, starting = true, starter = starter)
       registry = SessionRegistry { id -> ThreadSession(id, store, AgentDefinitions.replay, background, talk = talk) }
       try {

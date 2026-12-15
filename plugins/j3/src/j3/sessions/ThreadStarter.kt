@@ -80,7 +80,7 @@ class ThreadStarter(
   private fun deliver(from: ThreadFacts, ask: StartAsk, made: J3Thread, call: j3.talk.StartCall): Started {
     return try {
       // A refusal now and a drop later go the same way.
-      val taken = session(made.id)?.deliverFromThread(from, ask.text) { call.notTaken(made.id) }
+      val taken = session(made.id)?.deliverFromThread(from, ask.text, onDropped = { call.notTaken(made.id) })
       if (taken == null) call.notTaken(made.id)
       Started.Made(made.id, made.title, taken = taken != null)
     }

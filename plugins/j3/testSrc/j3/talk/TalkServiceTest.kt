@@ -31,7 +31,7 @@ class TalkServiceTest {
     val clock = AtomicLong(1_000_000_000L)
     val level = AtomicReference(Level.ALLOWED)
     val delivered = CopyOnWriteArrayList<String>()
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, _, text, _ -> delivered += "$to:$text"; false },
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, _, text, _, _ -> delivered += "$to:$text"; false },
                            levels = { level.get() }, clock = { clock.get() })
     try {
       block(store, talk, clock, level, delivered)
@@ -94,7 +94,7 @@ class TalkServiceTest {
   fun `a message that was not taken gives its place in the turn back`() = withHome(home.toString()) {
     val store = ThreadStore()
     var takes = false
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> if (takes) false else null }, levels = { Level.ALLOWED })
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> if (takes) false else null }, levels = { Level.ALLOWED })
     try {
       val a = talk.facts(store.create("/p", "replay", null, "A").id)!!
       val b = talk.facts(store.create("/p", "replay", null, "B").id)!!
@@ -167,7 +167,7 @@ class TalkServiceTest {
     val removed = AtomicReference(emptySet<String>())
     val fresh = AtomicReference(emptySet<String>())
     val delivered = CopyOnWriteArrayList<String>()
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, _, text, _ -> delivered += "$to:$text"; false },
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, _, text, _, _ -> delivered += "$to:$text"; false },
                            levels = { Level.ALLOWED }, removed = { removed.get() }, removedNow = { removed.get() + fresh.get() })
     try {
       val shopThread = store.create("/w/shop", "replay", null, "In shop")
@@ -205,7 +205,7 @@ class TalkServiceTest {
     val store = ThreadStore()
     val messaging = AtomicReference(Level.OFF)
     val starts = AtomicReference(Level.OFF)
-    fun service(starting: Boolean) = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> false },
+    fun service(starting: Boolean) = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> false },
                                                 levels = { messaging.get() }, startLevels = { starts.get() }, starting = starting)
     val talk = service(starting = true)
     try {
@@ -255,6 +255,9 @@ class TalkServiceTest {
     }
   }
 
+  /** One delivery of the service: to [to], of the thread [from], [text], and whether it is j3's [note]. */
+  private data class Handed(val to: String, val from: String, val text: String, val note: Boolean)
+
   /** A start's world: a fake [Starter] that makes the thread in the store, and what it was asked for. */
   private class Starts(val store: ThreadStore, val talk: TalkService, val clock: AtomicLong, val level: AtomicReference<Level>, val project: String) {
     /** The lock that a write of the start level holds, as the file of levels has one. */
@@ -268,6 +271,24 @@ class TalkServiceTest {
         level.set(to)
       }
     }.apply { start() }
+
+    /** The level of messaging of the project: Off unless a test turns it on. */
+    val messaging = AtomicReference(Level.OFF)
+
+    /** What the service handed to a session: messages and notes. */
+    val handed = CopyOnWriteArrayList<Handed>()
+
+    /** What the receiving session says of a delivery: false starts a turn, true waits, null takes none. */
+    @Volatile var takes: Boolean? = false
+
+    /** The notes handed to [id]. */
+    fun notes(id: String) = handed.filter { it.to == id && it.note }
+
+    /** A thread started by [from] under Allowed, as the store has it now. */
+    fun started(from: ThreadFacts, title: String): j3.threads.J3Thread {
+      assertTrue(talk.start(from, StartAsk("Look at $title.", title, null, null)).startsWith("Started"))
+      return store.list().single { it.title == title && it.startedBy != null }
+    }
 
     /** The modes the fake was asked to make threads in, one per call that reached it. */
     val asked = CopyOnWriteArrayList<PermissionMode>()
@@ -341,7 +362,8 @@ class TalkServiceTest {
     val level = AtomicReference(Level.ALLOWED)
     val project = Files.createDirectories(home.resolve("shop")).toString()
     lateinit var world: Starts
-    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> false }, levels = { Level.OFF }, clock = { clock.get() },
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, _, note -> world.handed += Handed(to, from.id, text, note); world.takes },
+                           levels = { world.messaging.get() }, clock = { clock.get() },
                            startLevels = { level.get() }, startLevelLock = { world.levelLock }, starting = starting, askLimitMs = askLimitMs,
                            starter = object : Starter {
                              override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: StartCall) = world.starter().start(from, ask, mode, call)
@@ -832,5 +854,115 @@ class TalkServiceTest {
     assertTrue(s.made().isEmpty())
     s.making = {}
     repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
+  }
+
+  @Test
+  fun `issue 25 task 6 - a first turn that ends gives one note in the starter, with its outcome, and a second turn none`() = starts { s ->
+    val a = s.thread("Alpha")
+    val made = s.started(a, "Review the price feed")
+    // The answer of the started thread is in its transcript: the note carries nothing of it.
+    s.store.append(made.id, TranscriptItem.AgentMessage("t1-a", "The secret answer is 42."))
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+    val note = s.notes(a.id).single()
+    assertEquals(Handed(a.id, made.id, noteText("Review the price feed", made.id, j3.threads.TurnOutcome.DONE, canRead = false), note = true), note)
+    assertEquals("Started thread \"Review the price feed\" (id ${made.id}) ended its first turn: finished.", note.text)
+    assertTrue("42" !in note.text && "secret" !in note.text)
+    assertTrue(s.store.get(made.id)!!.firstTurnNoted)
+    // A second turn, and the same end told twice: no second note.
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.FAILED)
+    assertEquals(1, s.handed.size)
+    // A thread that no agent started gets no note, and is not marked.
+    s.talk.turnEnded(a.id, j3.threads.TurnOutcome.DONE)
+    assertEquals(1, s.handed.size)
+    assertTrue(!s.store.get(a.id)!!.firstTurnNoted)
+  }
+
+  @Test
+  fun `issue 25 task 6 - the words of failed, stopped and a usage limit, and Read it only with messaging on`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val outcomes = listOf(j3.threads.TurnOutcome.FAILED, j3.threads.TurnOutcome.STOPPED, j3.threads.TurnOutcome.LIMITED)
+    val made = outcomes.map { s.started(a, "T $it") }
+    s.messaging.set(Level.ASK)
+    for ((thread, outcome) in made.zip(outcomes)) s.talk.turnEnded(thread.id, outcome)
+    assertEquals(listOf("failed", "stopped", "failed (usage limit)"), s.notes(a.id).map { noteParts(it.text)!!.second })
+    assertTrue(s.notes(a.id).all { it.text.endsWith(" Read it with read_thread.") }, s.notes(a.id).toString())
+  }
+
+  @Test
+  fun `issue 25 task 6 - the note comes also with messaging and starting Off after the start`() = starts { s ->
+    s.messaging.set(Level.ALLOWED)
+    val a = s.thread("Alpha")
+    val made = s.started(a, "Later off")
+    s.level.set(Level.OFF)
+    s.messaging.set(Level.OFF)
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+    assertEquals(listOf(noteText("Later off", made.id, j3.threads.TurnOutcome.DONE, canRead = false)), s.notes(a.id).map { it.text })
+  }
+
+  @Test
+  fun `issue 25 task 6 - no note to a starter that is gone, settled or archived, and nothing throws`() = starts { s ->
+    val gone = s.thread("Gone")
+    val settled = s.thread("Settled")
+    val archived = s.thread("Archived")
+    val toGone = s.started(gone, "of gone")
+    val toSettled = s.started(settled, "of settled")
+    val toArchived = s.started(archived, "of archived")
+    s.store.delete(gone.id)
+    s.store.update(settled.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+    s.store.update(archived.id) { it.copy(state = j3.threads.ThreadState.SETTLED, archivedAt = s.clock.get()) }
+    for (thread in listOf(toGone, toSettled, toArchived)) s.talk.turnEnded(thread.id, j3.threads.TurnOutcome.DONE)
+    assertTrue(s.handed.isEmpty(), s.handed.toString())
+    // Told once: the starter back from settled gets no late note.
+    s.store.update(settled.id) { it.copy(state = j3.threads.ThreadState.IDLE) }
+    s.talk.turnEnded(toSettled.id, j3.threads.TurnOutcome.DONE)
+    assertTrue(s.handed.isEmpty())
+    // A started thread that is gone itself, and a starter's session that throws: nothing throws.
+    s.talk.turnEnded("no-such-thread", j3.threads.TurnOutcome.DONE)
+    val a = s.thread("Alpha")
+    val made = s.started(a, "Throws")
+    s.takes = null
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+    assertEquals(1, s.notes(a.id).size)
+  }
+
+  @Test
+  fun `issue 25 task 6 - the note makes no hop and counts against no limit of messages`() = starts { s ->
+    s.messaging.set(Level.ALLOWED)
+    val a = s.thread("Alpha")
+    val b = s.thread("Bravo")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val made = s.started(a, "Counted")
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+    assertEquals(1, s.notes(a.id).size)
+    assertTrue(s.talk.hops().isEmpty(), s.talk.hops().toString())
+    assertTrue(s.store.get(a.id)!!.talked.isEmpty())
+    assertTrue(s.store.get(made.id)!!.talked.isEmpty())
+    // The starter still has its three messages of the turn.
+    repeat(3) { assertEquals(delivered("Bravo"), s.talk.send(s.talk.facts(a.id)!!, b, "m$it")) }
+    assertEquals(REFUSED_TURN, s.talk.send(s.talk.facts(a.id)!!, b, "fourth"))
+  }
+
+  @Test
+  fun `issue 25 task 6 - a first message not taken gives its note at once, once, and a later end none`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.taken = false
+    assertTrue(s.talk.start(a, ask("Lost")).contains("but its first message was not taken"))
+    val made = s.store.list().single { it.startedBy != null }
+    assertEquals(listOf(notTakenNoteText("Lost", made.id, canRead = false)), s.notes(a.id).map { it.text })
+    assertEquals(made.id, s.notes(a.id).single().from)
+    s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+    assertEquals(false, s.talk.firstMessageNotTaken(made.id))
+    assertEquals(1, s.handed.size)
+    // Taken, then dropped later: the note comes from the thread that writes the mark.
+    s.taken = true
+    val later = s.started(a, "Dropped later")
+    s.call!!.notTaken(later.id)
+    val until = System.currentTimeMillis() + 10_000
+    while (s.notes(a.id).size < 2 && System.currentTimeMillis() < until) Thread.sleep(5)
+    assertEquals(notTakenNoteText("Dropped later", later.id, canRead = false), s.notes(a.id).last().text)
+    s.talk.turnEnded(later.id, j3.threads.TurnOutcome.DONE)
+    assertEquals(2, s.handed.size)
   }
 }

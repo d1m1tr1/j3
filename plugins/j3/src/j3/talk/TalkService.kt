@@ -34,6 +34,9 @@ interface TalkLink {
   /** The user stopped [threadId]'s turn: a card of it that waits for the user is withdrawn, and sends nothing. */
   fun stopped(threadId: String) {}
 
+  /** A turn of [threadId] ended with [outcome]. Touches files: not for the UI thread. */
+  fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {}
+
   companion object {
     val NONE: TalkLink = object : TalkLink {}
   }
@@ -44,9 +47,10 @@ fun interface Deliverer {
   /**
    * Hands [text] of the thread [from] to the session of [to]: null when it takes none (settled, deleted, being
    * deleted), true when the message waits behind a running turn, false when it starts a turn now. [onDropped] is
-   * called when a message that was taken never reaches the agent.
+   * called when a message that was taken never reaches the agent. A [note] is j3's note about the thread [from],
+   * which [to] started: it is written and handed to the agent as j3's, not as a message of that thread's agent.
    */
-  fun deliver(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit): Boolean?
+  fun deliver(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean?
 }
 
 /** How a started thread is made and gets its first message. Not for the UI thread: it reads the disk and git. */
@@ -649,7 +653,7 @@ class TalkService(
    */
   fun firstMessageNotTaken(id: String): Boolean {
     var marked = false
-    try {
+    val thread = try {
       store.update(id) {
         if (it.firstTurnNoted) it
         else {
@@ -661,7 +665,48 @@ class TalkService(
     catch (_: IllegalStateException) {
       return false
     }
+    if (marked) note(thread) { canRead -> notTakenNoteText(thread.title, thread.id, canRead) }
     return marked
+  }
+
+  /**
+   * The first turn of a started thread ended: its starter gets one note with [outcome]. The mark comes first, in one
+   * step with the look at it, so only the call that marks the thread sends; a later turn finds it marked.
+   */
+  override fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {
+    var marked = false
+    val thread = try {
+      store.update(threadId) {
+        if (it.startedBy == null || it.firstTurnNoted) it
+        else {
+          marked = true
+          it.copy(firstTurnNoted = true)
+        }
+      }
+    }
+    catch (_: IllegalStateException) {
+      return
+    }
+    if (marked) note(thread) { canRead -> noteText(thread.title, thread.id, outcome, canRead) }
+  }
+
+  /**
+   * j3's note about the started thread [started] to the thread that started it: the [sentence], whose end says
+   * `Read it with read_thread` only while the starter has that tool. It comes whatever the levels say. It makes no
+   * hop and counts against no limit. None to a starter that is gone, settled or archived. Nothing throws.
+   */
+  private fun note(started: J3Thread, sentence: (canRead: Boolean) -> String) {
+    try {
+      val starter = started.startedBy?.let { store.get(it.threadId) } ?: return
+      if (starter.archivedAt != null || starter.state == ThreadState.SETTLED) return
+      // read_thread is a tool of messaging (R5): the note names it only while messaging is on.
+      val text = sentence(levelOf(starter.projectPath) != Level.OFF)
+      deliverer.deliver(starter.id, factsOf(started), text, onDropped = {}, note = true)
+    }
+    catch (e: Exception) {
+      // A note is j3's word about a turn that is over: a failure here must not reach that turn's end.
+      LOG.warn("j3 talk: a note was not given: ${e.javaClass.simpleName}")
+    }
   }
 
   /** Gives the message to the receiver's session, in one step with a last look that the sender's socket is still its own; the reply for the tool. */
@@ -673,10 +718,10 @@ class TalkService(
         closed = true
         null
       }
-      else deliverer.deliver(to.id, from, text) {
+      else deliverer.deliver(to.id, from, text, onDropped = {
         // Only a message that was taken and then never reached the agent: a refusal is answered below.
         if (taken.get()) notice(from.id, goneNotice(to.title))
-      }
+      }, note = false)
     }
     if (waits == null) {
       synchronized(lock) {
