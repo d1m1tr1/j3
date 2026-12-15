@@ -14,6 +14,7 @@ fun meterColor(level: MeterLevel): Color = when (level) {
 }
 
 /** [shade] for Compose, in the shade of the theme that is on. */
+@Deprecated("Kit.colors: the token that the shade becomes (spec 3.8, #48); goes with J3Palette in step 11")
 @Composable
 fun shadeColor(shade: Shade): Color = Color(shade.argb(JewelTheme.isDark))
 
@@ -21,6 +22,7 @@ fun shadeColor(shade: Shade): Color = Color(shade.argb(JewelTheme.isDark))
  * The colour the theme has under [key], for Compose; [shade] for a theme that does not have the key. Read again each
  * time it is drawn, so it follows a change of theme.
  */
+@Deprecated("Kit.colors: the kit bypasses theme keys (spec 3.6, #48); goes in step 11")
 @Composable
 fun themeColor(key: String, shade: Shade): Color {
   val fallback = com.intellij.ui.JBColor(shade.light, shade.dark)
@@ -28,6 +30,7 @@ fun themeColor(key: String, shade: Shade): Color {
 }
 
 /** The colour of a status word, from [J3Palette]; a status that says nothing new is in the theme's dim text. */
+@Deprecated("Kit.colors success, warning, danger or inkMuted; on a selected row the word takes ink (spec 3.8, #48); moves in step 1")
 @Composable
 fun statusColor(status: ThreadStatus): Color = when (status) {
   ThreadStatus.WORKING -> shadeColor(J3Palette.green)
