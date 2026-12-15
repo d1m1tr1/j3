@@ -155,10 +155,13 @@ class ThreadStarter(
     val sameAgent = agentId == starter.agentId
     // The socket is asked, and the thread made and marked, in one step: a call over a socket opened anew makes nothing.
     return call.ifLive {
-      val made = store.create(
+      // The starter is looked at last in the store's own step: a mode written meanwhile is seen, or comes after.
+      val (made, refusal) = store.createIf(
+        from.id, call::lastLook,
         plan.project, agentId, starter.modelId.takeIf { sameAgent }, ask.title, wantsWorktree = plan.worktree, effortId = starter.effortId.takeIf { sameAgent },
         permissionMode = newMode, baseBranch = plan.base.branch, modeBeforePlan = PermissionMode.SUPERVISED.takeIf { newMode == PermissionMode.PLAN },
       )
+      if (made == null) return@ifLive Started.Not(refusal ?: START_NOT_MADE)
       // Marked before its first message: a start of its own asks the user from its first turn on. A failure here
       // leaves the thread made: it is a first message not taken.
       val marked = try {

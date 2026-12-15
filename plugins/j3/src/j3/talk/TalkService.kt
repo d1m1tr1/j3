@@ -87,6 +87,12 @@ interface StartCall {
    */
   fun <T> ifLive(make: () -> T): T?
 
+  /**
+   * The last look at the starter, as it is in the thread store's own step that makes the thread (the store holds
+   * its lock): why nothing may be made now, or null. A change of the starter's mode is serialized with it.
+   */
+  fun lastLook(starter: J3Thread?): String? = null
+
   /** The new thread [id] did not take its first message, now or later. */
   fun notTaken(id: String)
 }
@@ -589,6 +595,11 @@ class TalkService(
           refused = stillMay(from, asked = card != null, stopsSeen = stopsSeen, requested = requested)
           if (refused == null) make() else null
         }
+      }
+      override fun lastLook(starter: J3Thread?): String? {
+        if (starter == null) return TOOLS_CLOSED
+        if (startedMode(starter.permissionMode, j3.permissions.PermissionMode.entries.toSet()) != requested) return if (card != null) START_CHANGED else START_MODE_CHANGED
+        return null
       }
       // A drop can be told on the UI thread (a message taken out of the queue): the write goes to a thread of its own.
       override fun notTaken(id: String) {

@@ -1729,4 +1729,18 @@ class ThreadStoreTest {
     store.remove(id, "a1")
     assertEquals(listOf(later, stopped), Files.readAllLines(file))
   }
+
+  @Test
+  fun `issue 25 - createIf looks at a thread in the step that makes the new one, and a refusal makes nothing`() = withTempHome {
+    val store = ThreadStore()
+    val a = store.create("/p", "replay", null, "A")
+    val (none, why) = store.createIf(a.id, { now -> if (now?.title == "A") "no" else null }, "/p", "replay", null, "B")
+    assertEquals(null to "no", none to why)
+    assertEquals(1, store.list().size)
+    val (made, nothing) = store.createIf(a.id, { null }, "/p", "replay", null, "C")
+    assertEquals(null, nothing)
+    assertEquals("C", store.get(made!!.id)?.title)
+    // A thread that is not there is looked at as null.
+    assertEquals(null to "gone", store.createIf("t-none", { now -> if (now == null) "gone" else null }, "/p", "replay", null, "D"))
+  }
 }

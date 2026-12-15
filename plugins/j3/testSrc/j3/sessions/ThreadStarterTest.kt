@@ -123,8 +123,9 @@ class ThreadStarterTest {
   }
 
   /** A call whose socket is [live], and the ids it was told were not taken. */
-  private class Call(val live: Boolean = true, val afterMaking: () -> Unit = {}) : j3.talk.StartCall {
+  private class Call(val live: Boolean = true, val afterMaking: () -> Unit = {}, val look: (j3.threads.J3Thread?) -> String? = { null }) : j3.talk.StartCall {
     val dropped = java.util.concurrent.CopyOnWriteArrayList<String>()
+    override fun lastLook(starter: j3.threads.J3Thread?): String? = look(starter)
     override fun <T> ifLive(make: () -> T): T? = if (live) make().also { afterMaking() } else null
     override fun notTaken(id: String) {
       dropped += id
@@ -230,5 +231,16 @@ class ThreadStarterTest {
     assertEquals(1, store.list().size, "nothing made")
     assertTrue(starter.start(facts(a), pinned, PermissionMode.SUPERVISED, Call()) is Started.Made)
     assertEquals("feature", store.list().single { it.id != a }.baseBranch)
+  }
+
+  @Test
+  fun `Codex on 950fdd9 - the last look at the starter is in the store's step that makes the thread`() = direct { store, project, facts ->
+    val a = store.create(project, "replay", null, "Alpha").id
+    val starter = ThreadStarter(store, session = { null }, offered = { listOf("replay" to "Replay") }, defaults = { null })
+    val seen = java.util.concurrent.CopyOnWriteArrayList<String?>()
+    val call = Call(look = { now -> seen += now?.id; j3.talk.START_CHANGED })
+    assertEquals(Started.Not(j3.talk.START_CHANGED), starter.start(facts(a), StartAsk("count", "Never", null, null), PermissionMode.SUPERVISED, call))
+    assertEquals(listOf<String?>(a), seen.toList())
+    assertEquals(1, store.list().size, "nothing made")
   }
 }

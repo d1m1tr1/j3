@@ -298,11 +298,15 @@ class TalkServiceTest {
         // As the real one: the socket is asked, and the thread made, in one step.
         val made = call.ifLive {
           making()
-          store.create(from.project, "replay", null, ask.title, permissionMode = mode).also { made ->
+          // As the real one: the starter is looked at last in the store's own step that makes the thread.
+          val (made, refusal) = store.createIf(from.id, call::lastLook, from.project, "replay", null, ask.title, permissionMode = mode)
+          made?.also { made ->
             after()
             store.update(made.id) { it.copy(startedBy = j3.threads.StartedBy(from.id, from.title)) }
-          }
+          } ?: refusal
         } ?: return Started.Not(TOOLS_CLOSED)
+        if (made is String) return Started.Not(made)
+        made as j3.threads.J3Thread
         return Started.Made(made.id, made.title, taken)
       }
 
@@ -807,6 +811,26 @@ class TalkServiceTest {
     assertEquals(START_MODE_CHANGED, s.talk.start(a, ask("allowed")))
     assertTrue(s.made().isEmpty())
     s.before = { null }
+    repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
+  }
+
+  @Test
+  fun `Codex on 950fdd9 - a mode written after the last check of the service, before the making, makes nothing`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha", PermissionMode.AUTO_ACCEPT_EDITS)
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val (caller, reply) = s.asking(a, "Edits")
+    // In the step that makes the thread, after the service looked: the user sets the thread to Supervised.
+    s.making = { s.store.update(a.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) } }
+    s.talk.answerStart(a.id, s.card(a.id, "Edits").key, start = true)
+    caller.join(10_000)
+    assertEquals(START_CHANGED, reply.get())
+    assertEquals("refused", s.card(a.id, "Edits").state)
+    s.store.update(a.id) { it.copy(permissionMode = PermissionMode.AUTO_ACCEPT_EDITS) }
+    s.level.set(Level.ALLOWED)
+    assertEquals(START_MODE_CHANGED, s.talk.start(a, ask("allowed")))
+    assertTrue(s.made().isEmpty())
+    s.making = {}
     repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
   }
 }

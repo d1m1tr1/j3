@@ -179,17 +179,31 @@ open class ThreadStore(
     effortId: String? = null, permissionMode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED, baseBranch: String? = null,
     /** For a thread that starts in Plan mode: the mode it goes on with after the plan. */
     modeBeforePlan: j3.permissions.PermissionMode? = null,
-  ): J3Thread {
+  ): J3Thread = createIf(null, { null }, projectPath, agentId, modelId, title, wantsWorktree, effortId, permissionMode, baseBranch, modeBeforePlan).first!!
+
+  /**
+   * As [create], in one step with the changes of the thread [about]: [check] looks at it as it is then (null when it
+   * is not there), and a reason from it makes nothing. The new thread and null, or null and the reason.
+   */
+  fun createIf(
+    about: String?, check: (J3Thread?) -> String?,
+    projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false,
+    effortId: String? = null, permissionMode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED, baseBranch: String? = null,
+    modeBeforePlan: j3.permissions.PermissionMode? = null,
+  ): Pair<J3Thread?, String?> {
     val now = System.currentTimeMillis()
     val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now,
                           permissionMode = permissionMode, effortId = effortId, wantsWorktree = wantsWorktree, baseBranch = baseBranch,
                           modeBeforePlan = modeBeforePlan.takeIf { permissionMode == j3.permissions.PermissionMode.PLAN })
-    settled(thread.id) {
+    val refusal = settled(thread.id) {
+      check(about?.let { threads[it] })?.let { return@settled it }
       write(thread)
       threads[thread.id] = thread
+      null
     }
+    if (refusal != null) return null to refusal
     changed(thread.id)
-    return thread
+    return thread to null
   }
 
   fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
