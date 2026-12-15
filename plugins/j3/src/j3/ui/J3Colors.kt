@@ -329,7 +329,7 @@ object J3Colors {
   val red: JBColor = of(J3Palette.red)
   @Deprecated("KitSwing.color of the token of J3Palette.amber (spec 3.8, #48); moves in step 2")
   val amber: JBColor = of(J3Palette.amber)
-  @Deprecated("KitSwing.color of the token of J3Palette.blue (spec 3.8, #48); moves in step 1")
+  @Deprecated("Removed in the kit, as J3Palette.blue: unread is the heavier title, other blue words take KitSwing.color(KitColor.AccentText) (spec 3.8, #48); goes in step 1")
   val blue: JBColor = of(J3Palette.blue)
   @Deprecated("KitSwing.color of the token of J3Palette.dim (spec 3.8, #48); moves in step 1")
   val dim: JBColor = themed(ThemeKeys.DIM, J3Palette.dim)
