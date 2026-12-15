@@ -44,7 +44,7 @@ internal object StatesSheet {
     var height = 0
     val scene = androidx.compose.ui.ImageComposeScene(width, maxHeight, Density(1f)) {
       org.jetbrains.jewel.bridge.theme.SwingBridgeTheme {
-        Box(Modifier.fillMaxWidth().onGloballyPositioned { height = it.size.height }) { content() }
+        j3.ui.kit.ProvideKit { Box(Modifier.fillMaxWidth().onGloballyPositioned { height = it.size.height }) { content() } }
       }
     }
     try {

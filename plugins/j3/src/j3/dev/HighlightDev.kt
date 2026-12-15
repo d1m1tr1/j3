@@ -261,7 +261,7 @@ private suspend fun settledCompose(width: Int, maxHeight: Int, content: @Composa
     val scene = withContext(Dispatchers.EDT) {
       androidx.compose.ui.ImageComposeScene(width, maxHeight, Density(1f)) {
         org.jetbrains.jewel.bridge.theme.SwingBridgeTheme {
-          Box(Modifier.fillMaxWidth().onGloballyPositioned { height = it.size.height }) { content() }
+          j3.ui.kit.ProvideKit { Box(Modifier.fillMaxWidth().onGloballyPositioned { height = it.size.height }) { content() } }
         }
       }.also { made = it }
     }

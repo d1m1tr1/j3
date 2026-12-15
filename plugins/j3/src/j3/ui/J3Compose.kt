@@ -28,22 +28,26 @@ fun <C : JComponent> keepWheel(surface: C): C {
 /** The Swing panel that holds the Compose content around it. A popup that must open under a part of the content uses it. It is null before the panel exists. */
 val LocalHostPanel = androidx.compose.runtime.staticCompositionLocalOf<() -> JComponent?> { { null } }
 
-/** A Compose surface of j3 as a Swing component: Jewel's own panel, whose wheel turns stay in it ([keepWheel]). Every Compose surface of j3 is made here. */
+/**
+ * A Compose surface of j3 as a Swing component: Jewel's own panel, whose wheel turns stay in it ([keepWheel]), with
+ * the kit of the theme that is on ([j3.ui.kit.ProvideKit]). Every Compose surface of j3 is made here.
+ */
 fun j3ComposePanel(content: @Composable () -> Unit): JComponent {
   var panel: JComponent? = null
-  panel = JewelComposePanel(content = { androidx.compose.runtime.CompositionLocalProvider(LocalHostPanel provides { panel }) { content() } })
+  panel = JewelComposePanel(content = { androidx.compose.runtime.CompositionLocalProvider(LocalHostPanel provides { panel }) { j3.ui.kit.ProvideKit { content() } } })
   return keepWheel(panel)
 }
 
 /**
  * A tab of a tool window that is a Compose surface of j3: Jewel's own, whose wheel turns stay in it ([keepWheel]).
- * The content has [LocalHostPanel]: the panel of the tab, which a popup under a part of the content needs.
+ * The content has [LocalHostPanel]: the panel of the tab, which a popup under a part of the content needs, and the
+ * kit of the theme that is on ([j3.ui.kit.ProvideKit]).
  */
 fun ToolWindow.addJ3ComposeTab(name: String, content: @Composable ToolWindowScope.() -> Unit) {
   val before = contentManager.contents.toSet()
   var host: JComponent? = null
   addComposeTab(name) {
-    androidx.compose.runtime.CompositionLocalProvider(LocalHostPanel provides { host }) { content() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalHostPanel provides { host }) { j3.ui.kit.ProvideKit { content() } }
   }
   for (added in contentManager.contents) {
     if (added !in before) {
