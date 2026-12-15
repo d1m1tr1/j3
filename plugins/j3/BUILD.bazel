@@ -260,6 +260,12 @@ jvm_library(
         "//platform/platform-impl:ide-impl",
         "//platform/util:util-ui",
         "//platform/util:util-ui_test_lib",
+        "//platform/vcs-api:vcs",
+        "//platform/vcs-api:vcs_test_lib",
+        "//platform/vcs-impl",
+        "//platform/vcs-impl:vcs-impl_test_lib",
+        "//platform/diff-impl",
+        "//platform/diff-impl:diff-impl_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end

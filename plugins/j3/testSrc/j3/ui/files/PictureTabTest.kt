@@ -152,4 +152,66 @@ class PictureTabTest {
     }
     org.junit.jupiter.api.Assertions.assertNull(read, "read ${read?.toList()}")
   }
+
+  // Issue #49: a picture of a commit, as the Git log hands it to the diff or to Open Repository Version, carries its own bytes.
+  private val svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\"/></svg>".toByteArray()
+
+  private class Revision(private val path: String, private val bytes: ByteArray) : com.intellij.openapi.vcs.changes.ByteBackedContentRevision {
+    override fun getContentAsBytes(): ByteArray = bytes
+    override fun getContent(): String = bytes.decodeToString()
+    override fun getFile(): com.intellij.openapi.vcs.FilePath = com.intellij.openapi.vcs.LocalFilePath(path, false)
+    override fun getRevisionNumber(): com.intellij.openapi.vcs.history.VcsRevisionNumber = com.intellij.openapi.vcs.history.VcsRevisionNumber.NULL
+  }
+
+  /** A file of no file system j3 knows, with bytes of its own: what a diff marks as its temporary side. */
+  private class Marked(private val name: String, private val bytes: ByteArray) : com.intellij.openapi.vfs.VirtualFile() {
+    override fun getName(): String = name
+    // A file system that is not the local one.
+    override fun getFileSystem(): com.intellij.openapi.vfs.VirtualFileSystem = com.intellij.testFramework.BinaryLightVirtualFile("x").fileSystem
+    override fun getPath(): String = "/mem/$name"
+    override fun isWritable(): Boolean = false
+    override fun isDirectory(): Boolean = false
+    override fun isValid(): Boolean = true
+    override fun getParent(): com.intellij.openapi.vfs.VirtualFile? = null
+    override fun getChildren(): Array<com.intellij.openapi.vfs.VirtualFile> = emptyArray()
+    override fun getOutputStream(requestor: Any?, newModificationStamp: Long, newTimeStamp: Long): java.io.OutputStream = throw java.io.IOException("read only")
+    override fun contentsToByteArray(): ByteArray = bytes
+    override fun getTimeStamp(): Long = 0
+    override fun getLength(): Long = bytes.size.toLong()
+    override fun refresh(asynchronous: Boolean, recursive: Boolean, postRunnable: Runnable?) {}
+    override fun getInputStream(): java.io.InputStream = bytes.inputStream()
+  }
+
+  @Test
+  fun `issue 49 - the tab takes a picture of a commit that carries its own bytes, in a workspace and in the diff's default project`() {
+    val light = com.intellij.testFramework.BinaryLightVirtualFile("logo.svg", svg)
+    val version = com.intellij.openapi.vcs.vfs.ContentRevisionVirtualFile.create(Revision("/repo/pics/logo.svg", svg))
+    val marked = Marked("dot.png", byteArrayOf(1)).also { it.putUserData(com.intellij.diff.util.DiffUtil.TEMP_FILE_KEY, true) }
+    for (file in listOf(light, version, marked)) {
+      assertTrue(pictureTabTakes(file, workspace = { true }, defaultProject = false), file.javaClass.simpleName)
+      // The diff of a log with no project of its own asks the default project.
+      assertTrue(pictureTabTakes(file, workspace = { false }, defaultProject = true), file.javaClass.simpleName)
+      assertFalse(pictureTabTakes(file, workspace = { false }, defaultProject = false), file.javaClass.simpleName)
+    }
+  }
+
+  @Test
+  fun `issue 49 - a file of a commit that is no picture, or a file of no known kind, is still refused`() {
+    assertFalse(pictureTabTakes(com.intellij.testFramework.BinaryLightVirtualFile("notes.txt", svg), workspace = { true }, defaultProject = true))
+    assertFalse(pictureTabTakes(com.intellij.openapi.vcs.vfs.ContentRevisionVirtualFile.create(Revision("/repo/Main.kt", svg)), workspace = { true }, defaultProject = false))
+    // Not a light file, no revision, no mark: neither its bytes nor its path are taken.
+    assertFalse(pictureTabTakes(Marked("dot.png", byteArrayOf(1)), workspace = { true }, defaultProject = true))
+  }
+
+  @Test
+  fun `issue 49 - a picture of a commit is read from its own bytes, never from the disk, and not past the cap`() {
+    val light = com.intellij.testFramework.BinaryLightVirtualFile("logo.svg", svg)
+    assertTrue(svg.contentEquals(pictureFileBytes(light, 1000)))
+    val version = com.intellij.openapi.vcs.vfs.ContentRevisionVirtualFile.create(Revision("/nowhere-on-disk/logo.svg", svg))
+    assertTrue(svg.contentEquals(pictureFileBytes(version, 1000)))
+    org.junit.jupiter.api.Assertions.assertNull(pictureFileBytes(light, svg.size - 1))
+    org.junit.jupiter.api.Assertions.assertNull(pictureFileBytes(version, svg.size - 1))
+    // What the tab gets is a picture j3 draws, never the words of a file that cannot be read.
+    assertEquals(PictureType.SVG, j3.ui.chat.pictureType(pictureFileBytes(version, 1000)!!))
+  }
 }

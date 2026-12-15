@@ -280,7 +280,7 @@ internal class PictureTabPanel(private val read: Pair<BufferedImage, j3.ui.chat.
 internal fun pictureMissing(name: String, read: Boolean): String = if (!read) "$name cannot be read." else "$name is no picture j3 can draw."
 
 /**
- * The tab of a picture file. The file is read (at most [j3.ui.chat.PICTURE_MAX_BYTES], through no link) and drawn
+ * The tab of a picture file. The file is read ([pictureFileBytes]: at most [j3.ui.chat.PICTURE_MAX_BYTES], through no link) and drawn
  * off the UI thread; the tab says `Reading…` until then.
  */
 internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolderBase(), FileEditor {
@@ -291,7 +291,7 @@ internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolder
 
   init {
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-      val bytes = try { file.toNioPath().let { readPictureFile(it, j3.ui.chat.PICTURE_MAX_BYTES, trustedRoots() + attachedRoots(it)) } } catch (_: Exception) { null }
+      val bytes = pictureFileBytes(file)
       val drawn = bytes?.let { pictureImage(it) }
       val missing = pictureMissing(file.name, bytes != null)
       com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
@@ -319,10 +319,43 @@ internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolder
   override fun dispose() {}
 }
 
-/** PNG, JPEG, GIF, WebP and SVG files of the j3 window open in [PictureFileEditor]. */
+/**
+ * Whether [file] holds its bytes itself and is no file on the disk: a side of a diff, or a version of a commit that
+ * the Git log opens. Such bytes come from git, so no root is asked for them.
+ */
+internal fun carriesOwnBytes(file: VirtualFile): Boolean =
+  file is com.intellij.testFramework.LightVirtualFileBase || file is com.intellij.openapi.vcs.vfs.ContentRevisionVirtualFile ||
+  file.getUserData(com.intellij.diff.util.DiffUtil.TEMP_FILE_KEY) == true
+
+/**
+ * Whether the picture tab opens [file]: a picture by its name, of the j3 window ([workspace]). A picture that carries
+ * its own bytes ([carriesOwnBytes]) is also taken for the default project, which the diff asks when its window gives
+ * it no project. A file on the disk must be in the local file system; any other file is refused.
+ */
+internal fun pictureTabTakes(file: VirtualFile, workspace: () -> Boolean, defaultProject: Boolean): Boolean {
+  if (file.isDirectory || !isPictureName(file.name)) return false
+  if (carriesOwnBytes(file)) return defaultProject || workspace()
+  return file.isInLocalFileSystem && workspace()
+}
+
+/**
+ * The bytes of the picture [file], at most [max]; null for a file past [max], or one that cannot be read. A file that
+ * carries its own bytes gives them; a file on the disk is read as [readPictureFile] reads it. Off the UI thread.
+ */
+internal fun pictureFileBytes(file: VirtualFile, max: Int = j3.ui.chat.PICTURE_MAX_BYTES): ByteArray? = try {
+  if (carriesOwnBytes(file)) {
+    if (file.length > max) null else file.contentsToByteArray().takeIf { it.isNotEmpty() && it.size <= max }
+  }
+  else file.toNioPath().let { readPictureFile(it, max, trustedRoots() + attachedRoots(it)) }
+}
+catch (_: Exception) {
+  null
+}
+
+/** PNG, JPEG, GIF, WebP and SVG files of the j3 window, also those of a commit, open in [PictureFileEditor]. */
 internal class PictureFileEditorProvider : FileEditorProvider, DumbAware {
   override fun accept(project: Project, file: VirtualFile): Boolean =
-    file.isInLocalFileSystem && !file.isDirectory && isPictureName(file.name) && J3Workspace.isWorkspace(project)
+    pictureTabTakes(file, workspace = { J3Workspace.isWorkspace(project) }, defaultProject = project.isDefault)
 
   override fun acceptRequiresReadAction(): Boolean = false
   override fun createEditor(project: Project, file: VirtualFile): FileEditor = PictureFileEditor(file)
