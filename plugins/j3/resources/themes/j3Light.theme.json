@@ -1,0 +1,43 @@
+{
+  "name": "j3 Light",
+  "dark": false,
+  "author": "j3",
+  "parentTheme": "Islands Light",
+  "editorScheme": "Light",
+
+  "colors": {
+    "text-default": "#1E1F22",
+    "text-muted": "#5F6370",
+    "text-secondary": "#6C707E",
+
+    "main-window-bg": "#F2F3F5",
+    "tool-window-bg": "#FFFFFF",
+    "layer-0-border": "#E1E3E8",
+    "layer-1-border": "#C9CCD3",
+    "control-bg-raised": "#EBECF0",
+    "control-border": "#C9CCD3",
+    "toolbar-bg-hovered": "#EBECF0",
+
+    "accent-brand-bg": "#3574F0",
+    "accent-brand-border": "#3574F0",
+
+    "selection-bg-active": "#D4E2FF",
+    "toolbar-selected-bg": "#D4E2FF"
+  },
+
+  "ui": {
+    "*": {
+      "foreground": "text-default"
+    },
+    "Island": {
+      "arc": 20,
+      "borderWidth": 6
+    },
+    "Panel.background": "tool-window-bg",
+    "Borders.color": "layer-0-border",
+    "Label.infoForeground": "text-secondary",
+    "Popup.borderColor": "control-border",
+    "ToolWindow.Button.selectedBackground": "selection-bg-active",
+    "ToolWindow.Button.selectedForeground": "text-default"
+  }
+}

@@ -32,7 +32,7 @@ class J3ThemeTest {
   }
 
   @Test
-  fun `the theme file names the platform's islands dark theme as its parent and has the values of the boards`() {
+  fun `the theme file names the platform's islands dark theme as its parent and has the user's values`() {
     val file = javaClass.getResource("/themes/j3Dark.theme.json")
     assertNotNull(file)
     val text = file!!.readText()
@@ -40,7 +40,7 @@ class J3ThemeTest {
     assertEquals(J3_DARK, value("name"))
     assertEquals("Islands Dark", value("parentTheme"))
     assertEquals(
-      listOf("#131416", "#1E1F22", "#2B2D30", "#393B40", "#4E5157", "#3574F0", "#2E436E", "#9DA0A8", "#B4B8BF"),
+      listOf("#131416", "#1E1F22", "#2B2D30", "#393B40", "#4F5156", "#4573E8", "#32426B", "#868A91", "#9EA0A7"),
       listOf("main-window-bg", "layer-0-bg", "layer-1-bg", "layer-0-border", "control-border", "accent-brand-bg", "selection-bg-active", "text-secondary", "text-muted").map(::value),
     )
     // A radius of 10 and a gap of 6: the theme counts the corner by its whole width.
@@ -66,15 +66,22 @@ class J3ThemeTest {
   }
 
   @Test
-  fun `the button of an open tool window has the selection colour of the boards, stated in the theme`() {
+  fun `the button of an open tool window has the user's selection colour, stated in the theme`() {
     val text = javaClass.getResource("/themes/j3Dark.theme.json")!!.readText()
-    assertEquals("#2E436E", Regex("\"ToolWindow.Button.selectedBackground\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
+    assertEquals("#32426B", Regex("\"ToolWindow.Button.selectedBackground\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
   }
 
   @Test
-  fun `the line round a popup is the line of a select's list, stated in the theme`() {
+  fun `the line round a popup is the user's strong border, stated in the theme`() {
     val text = javaClass.getResource("/themes/j3Dark.theme.json")!!.readText()
-    val line = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = true).list.line
-    assertEquals("#%06X".format(line), Regex("\"Popup.borderColor\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
+    assertEquals("#%06X".format(j3.ui.kit.KitColor.BorderStrong.dark), Regex("\"Popup.borderColor\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
+  }
+
+  @Test
+  fun `j3 Light names the platform's islands light theme as its parent`() {
+    val text = javaClass.getResource("/themes/j3Light.theme.json")?.readText()
+    assertNotNull(text)
+    assertEquals("Islands Light", Regex("\"parentTheme\"\\s*:\\s*\"([^\"]+)\"").find(text!!)?.groupValues?.get(1))
+    assertEquals(J3_LIGHT, Regex("\"name\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
   }
 }

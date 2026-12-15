@@ -69,9 +69,12 @@ internal object ThemeFiles {
       return stars[key.substringAfterLast('.')]?.let { it to star }
     }
 
-    /** [key] as `0xRRGGBB` (a colour) or a whole number (`Island.arc`), or null when the chain has none. */
+    /**
+     * [key] as `0xRRGGBB` (a colour) or a whole number (`Island.arc`), or null when the chain has none. A key that is
+     * a name of `colors` (`main-window-bg`) and no `ui` key is that colour.
+     */
     fun value(key: String): Int? {
-      var value = raw(key)?.first ?: return null
+      var value = raw(key)?.first ?: (if (key in colors) key else return null)
       val seen = HashSet<String>()
       while (!value.startsWith("#")) {
         value.toIntOrNull()?.let { return it }
@@ -83,6 +86,7 @@ internal object ThemeFiles {
 
     /** Which file set [key], and under which `ui` key and value: for a message that says where a wrong colour comes from. */
     fun origin(key: String): String {
+      if (raw(key) == null && key in colors) return "$key: a colour set in ${steps.firstOrNull { key in it.colors }?.resource}"
       val (value, under) = raw(key) ?: return "$key: no file of the chain has it"
       val file = steps.firstOrNull { under in it.ui }?.resource
       val colorFile = steps.firstOrNull { value in it.colors }?.resource

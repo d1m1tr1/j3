@@ -6,31 +6,38 @@ import org.junit.jupiter.api.Test
 class ThemeOfferTest {
   private val installed = listOf(
     "Darcula", "IntelliJ", "JetBrainsLightTheme", "ExperimentalLight", "ExperimentalLightWithLightHeader", "ExperimentalDark",
-    "JetBrainsHighContrastTheme", "Islands Dark", "Islands Light", "Islands Darcula", "j3 Dark",
+    "JetBrainsHighContrastTheme", "Islands Dark", "Islands Light", "Islands Darcula", "j3 Dark", "j3 Light",
   )
 
   @Test
-  fun `the list offers j3's theme, the light one with its light header, the dark one and the one of high contrast, in this order`() {
+  fun `the list offers j3's dark and light themes, the dark one and the one of high contrast, in this order`() {
     val offer = offeredThemes(installed, current = "j3 Dark")
-    assertEquals(listOf("j3 Dark", "ExperimentalLightWithLightHeader", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
+    assertEquals(listOf("j3 Dark", "j3 Light", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
     assertEquals(null, offer.kept)
   }
 
   @Test
   fun `a user on a theme that is not offered keeps it, as an entry of their own list`() {
-    for (theirs in listOf("Darcula", "JetBrainsLightTheme", "IntelliJ", "Islands Dark")) {
+    for (theirs in listOf("Darcula", "JetBrainsLightTheme", "IntelliJ", "Islands Dark", "ExperimentalLightWithLightHeader")) {
       val offer = offeredThemes(installed, current = theirs)
-      assertEquals(listOf("j3 Dark", "ExperimentalLightWithLightHeader", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
+      assertEquals(listOf("j3 Dark", "j3 Light", "ExperimentalDark", "JetBrainsHighContrastTheme"), offer.offered)
       assertEquals(theirs, offer.kept)
     }
   }
 
   @Test
-  fun `a user on the light theme j3 offered before, with its dark header, is moved to its light header once`() {
-    assertEquals("ExperimentalLightWithLightHeader", lightHeaderTheme("ExperimentalLight", moved = false))
-    assertEquals(null, lightHeaderTheme("ExperimentalLight", moved = true))
-    for (other in listOf("j3 Dark", "ExperimentalDark", "Islands Light", "ExperimentalLightWithLightHeader", null)) {
-      assertEquals(null, lightHeaderTheme(other, moved = false))
+  fun `a user on a light theme j3 offered before is moved to j3 Light once`() {
+    // The light theme with the light header was j3's Light; the one with the dark header was before it.
+    assertEquals("j3 Light", j3LightTheme("ExperimentalLightWithLightHeader", moved = false, darkHeaderKept = false))
+    assertEquals("j3 Light", j3LightTheme("ExperimentalLight", moved = false, darkHeaderKept = false))
+    // Once: a user who moved and went back keeps it.
+    assertEquals(null, j3LightTheme("ExperimentalLightWithLightHeader", moved = true, darkHeaderKept = false))
+    assertEquals(null, j3LightTheme("ExperimentalLight", moved = true, darkHeaderKept = true))
+    // A user who was moved to the light header before and went back to the dark one chose it: never moved twice.
+    assertEquals(null, j3LightTheme("ExperimentalLight", moved = false, darkHeaderKept = true))
+    assertEquals("j3 Light", j3LightTheme("ExperimentalLightWithLightHeader", moved = false, darkHeaderKept = true))
+    for (other in listOf("j3 Dark", "j3 Light", "ExperimentalDark", "Islands Light", null)) {
+      assertEquals(null, j3LightTheme(other, moved = false, darkHeaderKept = false))
     }
   }
 
