@@ -38,10 +38,12 @@ class ModelCheckTest {
   }
 
   /** [inner] with each call of interest counted in [counts]; [options] stands in for its `session/options` when given. */
-  private fun counted(inner: AgentConnection, counts: Counts, options: (suspend (Path, JsonObject?) -> SessionOptions)? = null): AgentConnection {
+  private fun counted(inner: AgentConnection, counts: Counts, endAfterMs: Long = 0, options: (suspend (Path, JsonObject?) -> SessionOptions)? = null): AgentConnection {
     counts.made.incrementAndGet()
+    // The end comes [endAfterMs] after the wait for it begins, as a slow stop of a process.
     val end = object : java.util.concurrent.CompletableFuture<AgentEnd>() {
       override fun get(timeout: Long, unit: java.util.concurrent.TimeUnit): AgentEnd {
+        Thread.sleep(endAfterMs)
         counts.endWaits.incrementAndGet()
         return AgentEnd()
       }
@@ -66,7 +68,34 @@ class ModelCheckTest {
     }
   }
 
-  private fun replay(scope: CoroutineScope, shape: ReplayShape?, counts: Counts) = counted(ReplayAgent.connect(scope, shape = shape), counts)
+  private fun replay(scope: CoroutineScope, shape: ReplayShape?, counts: Counts, endAfterMs: Long = 0) = counted(ReplayAgent.connect(scope, shape = shape), counts, endAfterMs)
+
+  @Test
+  fun `an options answer in time is kept when the close takes longer than the limit`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val counts = Counts()
+      val known = checkModels({ scope -> replay(scope, ReplayShape.OPTIONS, counts, endAfterMs = 600) }, background, folder, limitMs = 300)
+      assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), known?.models?.map { it.id })
+      assertEquals(1, counts.made.get())
+      assertEquals(1, counts.closes.get())
+      assertEquals(1, counts.endWaits.get())
+    }
+  }
+
+  @Test
+  fun `a session answer in time is kept when the closes take longer than the limit`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val counts = Counts()
+      val known = checkModels({ scope -> replay(scope, ReplayShape.OPTIONS_NO_MODELS, counts, endAfterMs = 600) }, background, folder, limitMs = 300)
+      assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), known?.models?.map { it.id })
+      assertEquals(2, counts.made.get())
+      assertEquals(1, counts.checkStarts.get())
+      assertEquals(2, counts.closes.get())
+      assertEquals(2, counts.endWaits.get())
+    }
+  }
 
   @Test
   fun `a check asks session options and opens no session when they list models`() = withTempHome { home ->
@@ -133,7 +162,7 @@ class ModelCheckTest {
       val folder = Files.createDirectories(home.resolve("model-check"))
       val counts = Counts()
       val said = java.util.concurrent.CopyOnWriteArrayList<String>()
-      val known = checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = ReplayShape.OPTIONS), counts) { _, _ -> awaitCancellation() } },
+      val known = checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = ReplayShape.OPTIONS), counts, options = { _, _ -> awaitCancellation() }) },
                               background, folder, limitMs = 300, said = { said.add(it) })
       assertNull(known)
       assertEquals(1, counts.made.get())
@@ -151,7 +180,7 @@ class ModelCheckTest {
       val folder = Files.createDirectories(home.resolve("model-check"))
       val counts = Counts()
       val said = java.util.concurrent.CopyOnWriteArrayList<String>()
-      val known = checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = ReplayShape.OPTIONS), counts) { _, _ -> throw IllegalStateException("no such program /secret/path") } },
+      val known = checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = ReplayShape.OPTIONS), counts, options = { _, _ -> throw IllegalStateException("no such program /secret/path") }) },
                               background, folder, said = { said.add(it) })
       assertNull(known)
       assertEquals(1, counts.made.get())

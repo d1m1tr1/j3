@@ -86,7 +86,7 @@ suspend fun checkModels(
   val optionsBegan = System.nanoTime()
   // Null when the call did not answer in time or threw: then the check ends. A second start of the same program would fail too.
   val options = try {
-    withTimeoutOrNull(limitMs) { connected(connect, scope) { made -> made.sessionOptions(folder, meta) } }
+    connected(connect, scope, limitMs) { made -> made.sessionOptions(folder, meta) }
       .also { if (it == null) said("way=options result=$OPTIONS_TIMED_OUT ms=${msSince(optionsBegan)}") }
   }
   catch (_: CancellationException) {
@@ -109,21 +109,19 @@ suspend fun checkModels(
   }
   val sessionBegan = System.nanoTime()
   val known = try {
-    withTimeoutOrNull(limitMs) {
-      connected(connect, scope) { made ->
-        val info = made.startForCheck(folder, meta)
-        var models = info.models
-        var efforts = info.efforts
-        var current = info.currentModelId
-        if (models.size <= 1) {
-          withTimeoutOrNull(graceMs) { made.modelAnnouncements.first { it.models != null && it.models.size > models.size } }?.let { later ->
-            models = later.models ?: models
-            efforts = later.efforts ?: efforts
-            current = later.currentModelId ?: current
-          }
+    connected(connect, scope, limitMs) { made ->
+      val info = made.startForCheck(folder, meta)
+      var models = info.models
+      var efforts = info.efforts
+      var current = info.currentModelId
+      if (models.size <= 1) {
+        withTimeoutOrNull(graceMs) { made.modelAnnouncements.first { it.models != null && it.models.size > models.size } }?.let { later ->
+          models = later.models ?: models
+          efforts = later.efforts ?: efforts
+          current = later.currentModelId ?: current
         }
-        Known(models, efforts, current)
       }
+      Known(models, efforts, current)
     }
   }
   catch (e: CancellationException) {
@@ -137,13 +135,14 @@ suspend fun checkModels(
 }
 
 /**
- * Runs [use] on a new connection, then closes the connection and waits a few seconds for its end, in any case. A
- * failure of [connect] or [use] goes to the caller.
+ * Makes a new connection and runs [use] on it, both within [limitMs]; null when they took longer. Then it closes the
+ * connection and waits a few seconds for its end, in any case. The close and the wait are not in the limit: an
+ * answer that came in time is kept. A failure of [connect] or [use] goes to the caller.
  */
-private suspend fun <T> connected(connect: suspend (CoroutineScope) -> AgentConnection, scope: CoroutineScope, use: suspend (AgentConnection) -> T): T {
+private suspend fun <T : Any> connected(connect: suspend (CoroutineScope) -> AgentConnection, scope: CoroutineScope, limitMs: Long, use: suspend (AgentConnection) -> T): T? {
   var connection: AgentConnection? = null
   try {
-    return use(connect(scope).also { connection = it })
+    return withTimeoutOrNull(limitMs) { use(connect(scope).also { connection = it }) }
   }
   finally {
     connection?.let { made ->
