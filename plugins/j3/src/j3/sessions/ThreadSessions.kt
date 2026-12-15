@@ -41,6 +41,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /**
    * The checks of the agents' models before their first thread (part 46): a session with no prompt in one fixed
    * folder of the j3 home, at most once a day per agent, again on a new version of the agent and on Check Again.
+   * Antigravity is checked by `agy models` instead, never by a session.
    */
   val modelChecks = j3.agents.ModelChecks(
     scope, knownModels,
@@ -55,6 +56,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
                               said = { com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).info("j3 model check $id: $it") })
       }
     },
+    // Antigravity: `agy models` of the stored program, with the same environment as the version above. No session.
+    list = { id -> j3.agents.AgentProbe().modelsOf(id, j3.agents.agentEnv(), j3.settings.programOf(j3.settings.J3SettingsService.getInstance().values.value.agentPrograms, id))?.let { j3.agents.parseAgyModels(it) } },
   )
 
   private val ending = EndingAgents()

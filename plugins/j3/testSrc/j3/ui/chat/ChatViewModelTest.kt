@@ -1382,17 +1382,40 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `Antigravity says it is looking while its list is checked`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val checks = j3.agents.ModelChecks(background, kept, version = { null }, folder = { home.resolve("model-check") },
+                                         check = { _, _ -> error("no session") },
+                                         list = { gate.await(); listOf(j3.agents.ModelChoice("a-high", "A (High)")) })
+      val agy = AgentDefinition("antigravity", "Antigravity") { error("never started") }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "antigravity", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, agy, background), "Antigravity", emptyList(), background, agents = listOf(agy), known = kept, checks = checks)
+      val looking = model.await { it.modelsNote == ModelsNote.LOOKING }
+      assertTrue("antigravity" in checks.running.value)
+      assertEquals(emptyList<j3.agents.ModelChoice>(), looking.models)
+      gate.complete(Unit)
+      val filled = model.await { it.models.isNotEmpty() }
+      assertEquals(listOf("A (High)"), filled.models.map { it.label })
+      assertEquals(null, filled.modelsNote)
+    }
+  }
+
+  @Test
   fun `an agent that j3 does not check says why its list comes later, and a pick that left the list is named over the box`() = withTempHome { home ->
     agentTest { background ->
       val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
       val checks = j3.agents.ModelChecks(background, kept, version = { null }, folder = { home.resolve("model-check") }, check = { _, _ -> error("never checked") })
-      val agy = AgentDefinition("antigravity", "Antigravity") { error("never started") }
+      val gemini = AgentDefinition("gemini", "Gemini CLI") { error("never started") }
       val codex = AgentDefinition("codex", "Codex") { error("never started") }
       val store = ThreadStore()
-      val id = store.create("/tmp", "antigravity", null, "New thread").id
-      val model = ChatViewModel(id, store, ThreadSession(id, store, agy, background), "Antigravity", emptyList(), background, agents = listOf(agy, codex), known = kept, checks = checks)
+      val id = store.create("/tmp", "gemini", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, gemini, background), "Gemini CLI", emptyList(), background, agents = listOf(gemini, codex), known = kept, checks = checks)
       assertEquals(ModelsNote.NOT_CHECKED, model.await { it.modelsNote == ModelsNote.NOT_CHECKED }.modelsNote)
-      assertTrue(model.state.value.modelsLeaveHistory)
+      // A check of Gemini CLI was not seen to leave a conversation: the note says it could.
+      assertFalse(model.state.value.modelsLeaveHistory)
       // Codex: a pick from its list before, and a newer list without it.
       kept.put("codex", null, listOf(j3.agents.ModelChoice("gpt-6.2-astra", "GPT-6.2 Astra"), j3.agents.ModelChoice("gpt-6.2-sol", "GPT-6.2 Sol")), emptyList(), current = "gpt-6.2-sol")
       kept.checked("codex", System.currentTimeMillis(), null, listedNone = false)

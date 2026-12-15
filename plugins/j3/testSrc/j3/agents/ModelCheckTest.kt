@@ -236,10 +236,93 @@ class ModelCheckTest {
   }
 
   @Test
-  fun `only the agents whose session with no prompt leaves no history are checked`() {
+  fun `a short list asks again after five minutes`() {
+    val t = 1_000_000L
+    val mark = j3.agents.ModelCheckMark(t - 1_000, "1", listedNone = false)
+    assertFalse(modelCheckDue(mark, "1", now = t, again = false, relistAt = t + 1))
+    assertTrue(modelCheckDue(mark, "1", now = t, again = false, relistAt = t))
+    assertFalse(modelCheckDue(mark, "1", now = t, again = false, relistAt = null))
+    assertEquals(5 * 60 * 1000L, MODEL_RELIST_SHORT_MS)
+  }
+
+  private val a = ModelChoice("a-low", "A (Low)")
+  private val b = ModelChoice("a-high", "A (High)")
+  private val c = ModelChoice("b-low", "B (Low)")
+  private val d = ModelChoice("b-high", "B (High)")
+
+  @Test
+  fun `Antigravity is checked by its list command and never by a session`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      kept.put("antigravity", null, listOf(ModelChoice("old", "Old")), listOf(ModelChoice("low", "Low")))
+      val lists = AtomicInteger()
+      val checks = ModelChecks(background, kept, version = { "1.5" }, now = { 9L }, folder = { error("no folder") },
+                               check = { _, _ -> error("no session") }, list = { lists.incrementAndGet(); listOf(a, b) })
+      checks.request("antigravity")?.join()
+      assertEquals(1, lists.get())
+      assertEquals(listOf(a, b), kept.of("antigravity", null)?.models)
+      assertEquals(listOf("low"), kept.of("antigravity", null)?.efforts?.map { it.id })
+      assertEquals(j3.agents.ModelCheckMark(9L, "1.5", listedNone = false), kept.lastCheck("antigravity"))
+    }
+  }
+
+  @Test
+  fun `an agy that prints nothing usable keeps what is kept`() = withTempHome { home ->
+    agentTest { background ->
+      for (answer in listOf<List<ModelChoice>?>(emptyList(), null)) {
+        val kept = KnownModels(home.resolve("agent-models-${answer == null}.json"))
+        kept.put("antigravity", null, listOf(a, b), listOf(ModelChoice("low", "Low")))
+        kept.checked("antigravity", 1L, "1.4", listedNone = false)
+        val lists = AtomicInteger()
+        val checks = ModelChecks(background, kept, version = { "1.5" }, now = { 9L }, folder = { error("no folder") },
+                                 check = { _, _ -> error("no session") }, list = { lists.incrementAndGet(); answer })
+        checks.request("antigravity")?.join()
+        assertEquals(1, lists.get())
+        assertEquals(listOf(a, b), kept.of("antigravity", null)?.models)
+        assertEquals(listOf("low"), kept.of("antigravity", null)?.efforts?.map { it.id })
+        assertEquals(j3.agents.ModelCheckMark(1L, "1.4", listedNone = false), kept.lastCheck("antigravity"))
+      }
+    }
+  }
+
+  @Test
+  fun `a short list asks again sooner, a full one does not`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      val minute = 60 * 1000L
+      var now = 10_000L
+      var answer = listOf(a, b, c, d)
+      val lists = AtomicInteger()
+      val checks = ModelChecks(background, kept, version = { "1.5" }, now = { now }, folder = { error("no folder") },
+                               check = { _, _ -> error("no session") }, list = { lists.incrementAndGet(); answer })
+      checks.request("antigravity")?.join()
+      assertEquals(1, lists.get())
+      answer = listOf(a, b)
+      checks.request("antigravity", again = true)?.join()
+      assertEquals(2, lists.get())
+      assertEquals(listOf(a, b, c, d).map { it.id }.toSet(), kept.of("antigravity", null)?.models?.map { it.id }?.toSet())
+      now += 4 * minute
+      checks.request("antigravity")?.join()
+      assertEquals(2, lists.get())
+      now += minute
+      answer = listOf(a, b, c, d)
+      checks.request("antigravity")?.join()
+      assertEquals(3, lists.get())
+      // The full list cleared the earlier relist: the next plain request within the day runs no check.
+      now += 10 * minute
+      checks.request("antigravity")?.join()
+      assertEquals(3, lists.get())
+    }
+  }
+
+  @Test
+  fun `only the agents whose check leaves no history are checked`() {
     assertTrue(checksModels("claude"))
     assertTrue(checksModels("codex"))
-    assertFalse(checksModels("antigravity"))
+    assertTrue(checksModels("antigravity"))
+    assertTrue(listsModelsByCommand("antigravity"))
+    assertFalse(listsModelsByCommand("codex"))
+    assertFalse(listsModelsByCommand("claude"))
     assertFalse(checksModels("replay"))
     assertFalse(checksModels("my-own-agent"))
     assertTrue(checkLeavesHistory("antigravity"))
@@ -323,7 +406,7 @@ class ModelCheckTest {
       withTimeout(10_000) { while (runs.get() < 2 || "codex" in checks.running.value) delay(10) }
       assertEquals(2, runs.get())
       assertEquals(listOf("new"), kept.of("codex", null)?.models?.map { it.id })
-      // An agent whose check would leave history is never checked.
+      // Antigravity is never checked by a session: its session would leave history.
       checks.request("antigravity", again = true)
       delay(200)
       assertEquals(2, runs.get())

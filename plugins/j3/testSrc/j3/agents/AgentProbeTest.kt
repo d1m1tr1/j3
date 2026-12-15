@@ -112,6 +112,31 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `models are read from the program's models command`(@TempDir dir: Path) {
+    val asked = dir.resolve("asked")
+    val input = dir.resolve("input")
+    val agy = program(dir.resolve("bin"), "agy", "#!/bin/sh\necho \"$# $*\" >> '$asked'\ncat > '$input'\n" +
+                                                  "[ \"$1\" = models ] || exit 3\nprintf 'a-low\\tA (Low)\\na-high\\tA (High)\\n'\n")
+    val printed = runBlocking { withTimeout(30_000) { AgentProbe().modelsOf("antigravity", mapOf("PATH" to "/usr/bin:/bin"), agy.toString()) } }
+    assertEquals("a-low\tA (Low)\na-high\tA (High)\n", printed)
+    assertEquals(listOf("1 models"), Files.readAllLines(asked))
+    assertEquals(0L, Files.size(input))
+    // No program of its own, none found, or one that has gone: nothing.
+    assertEquals(null, runBlocking { AgentProbe().modelsOf("replay", mapOf("PATH" to "/usr/bin:/bin"), null) })
+    assertEquals(null, runBlocking { AgentProbe().modelsOf("antigravity", mapOf("PATH" to dir.resolve("empty").toString()), null) })
+    assertEquals(null, runBlocking { AgentProbe().modelsOf("antigravity", mapOf("PATH" to "/usr/bin:/bin"), dir.resolve("gone/agy").toString()) })
+  }
+
+  @Test
+  fun `an agy that does not answer in time gives nothing`(@TempDir dir: Path) {
+    val agy = program(dir.resolve("bin"), "agy", "#!/bin/sh\nprintf 'a-low\\tA (Low)\\n'\nsleep 60\n")
+    val began = System.nanoTime()
+    val printed = runBlocking { withTimeout(30_000) { AgentProbe().modelsOf("antigravity", mapOf("PATH" to "/usr/bin:/bin"), agy.toString(), limitMs = 300) } }
+    assertEquals(null, printed)
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 15_000)
+  }
+
+  @Test
   fun `a program that does not answer in time is stopped with what it started, and is found with no version`(@TempDir dir: Path) {
     val pids = dir.resolve("pids")
     val slow = program(dir.resolve("bin"), "claude", "#!/bin/sh\necho $$ >> '$pids'\nsleep 60 &\necho $! >> '$pids'\nwait\n")

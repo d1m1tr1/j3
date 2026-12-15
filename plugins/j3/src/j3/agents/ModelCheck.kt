@@ -31,18 +31,28 @@ const val MODEL_LIST_GRACE_MS = 5_000L
 /** How long a check counts: the next one is due a day later, unless the agent's version changed. */
 const val MODEL_CHECK_EVERY_MS = 24L * 60 * 60 * 1000
 
+/** When a list is shorter than the rows seen in this run, the next check is due this much later. */
+const val MODEL_RELIST_SHORT_MS = 5 * 60 * 1000L
+
 /**
  * The agents whose session with no prompt leaves no conversation in their own history, proven with the real agents
  * on 2026-12-12 (plan of part 46, step 2): Codex wrote nothing to any of its places; Claude Code wrote no transcript,
  * only the empty folder of the working folder (so the check uses one fixed folder). Only these are checked.
+ * Antigravity is checked by `agy models`, never by a session: its session leaves a conversation.
  */
-private val CHECKED = setOf("claude", "codex")
+private val CHECKED = setOf("claude", "codex", "antigravity")
+
+/** The agents whose models come from a list command of their own program, not from a session. */
+private val LISTED_BY_COMMAND = setOf("antigravity")
 
 /** The agents whose session with no prompt was seen to leave a conversation: Antigravity saves one, also after `session/close`. */
 private val LEAVES_HISTORY = setOf("antigravity")
 
-/** Whether j3 learns the models of [agentId] before its first thread, by a session with no prompt. */
+/** Whether j3 learns the models of [agentId] before its first thread: by a session with no prompt, or by its list command. */
 fun checksModels(agentId: String): Boolean = agentId in CHECKED
+
+/** Whether j3 learns the models of [agentId] by the list command of its program (`agy models`), and never by a session. */
+fun listsModelsByCommand(agentId: String): Boolean = agentId in LISTED_BY_COMMAND
 
 /** Whether a session with no prompt of [agentId] was seen to leave a conversation in its history. */
 fun checkLeavesHistory(agentId: String): Boolean = agentId in LEAVES_HISTORY
@@ -50,10 +60,12 @@ fun checkLeavesHistory(agentId: String): Boolean = agentId in LEAVES_HISTORY
 /**
  * Whether a check of an agent's models is due: never checked, a day after the [last] check, at once on a new
  * [version] of the agent, and [again] when the user asked for it. A version that cannot be read says nothing new.
+ * A check is also due from [relistAt] on: the time set after a short list.
  */
-fun modelCheckDue(last: ModelCheckMark?, version: String?, now: Long, again: Boolean): Boolean = when {
+fun modelCheckDue(last: ModelCheckMark?, version: String?, now: Long, again: Boolean, relistAt: Long? = null): Boolean = when {
   again || last == null -> true
   now - last.at >= MODEL_CHECK_EVERY_MS -> true
+  relistAt != null && now >= relistAt -> true
   else -> version != null && version != last.version
 }
 
@@ -161,13 +173,21 @@ private fun msSince(began: Long): Long = (System.nanoTime() - began) / 1_000_000
  * when [modelCheckDue] says so. What a check finds goes into [known] with its mark; a check that fails keeps what is
  * kept and leaves no mark, so the next request tries again. [running] holds the agents checked now. The check runs in
  * [folder], one fixed folder: an agent may note each folder it was started in. Off the UI thread.
+ *
+ * An agent of [listsModelsByCommand] is checked by [list] alone, and never by [check]. A list with no row is not
+ * learned. A list shorter than the rows seen in this run makes the next check due [MODEL_RELIST_SHORT_MS] later.
  */
 class ModelChecks(
   private val scope: CoroutineScope, private val known: KnownModels,
   /** The version of the agent's program now; it may run the program with `--version`, off the UI thread. */
   private val version: suspend (String) -> String?, private val now: () -> Long = System::currentTimeMillis,
   private val folder: () -> Path, private val check: suspend (String, Path) -> Known?,
+  /** The rows of the agent's list command; null when it did not answer. It may run the program, off the UI thread. */
+  private val list: suspend (String) -> List<ModelChoice>? = { null },
 ) {
+  /** Per agent: the time from which a check is due again, after a short list. In memory only, for this run. */
+  private val relistAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
   private val _running = MutableStateFlow<Set<String>>(emptySet())
 
   /** The agents whose models are checked now, by id. */
@@ -187,7 +207,11 @@ class ModelChecks(
         val at = now()
         val agentVersion = try { version(agentId) } catch (_: Exception) { null }
         val last = try { known.lastCheck(agentId) } catch (_: Exception) { null }
-        if (!modelCheckDue(last, agentVersion, at, again)) return@launch
+        if (!modelCheckDue(last, agentVersion, at, again, relistAt[agentId])) return@launch
+        if (listsModelsByCommand(agentId)) {
+          listed(agentId, at, agentVersion)
+          return@launch
+        }
         val place = ready(folder()) ?: return@launch
         val found = check(agentId, place) ?: return@launch
         // What the agent answered is its list now, also none: a list kept before is not offered any more.
@@ -198,6 +222,26 @@ class ModelChecks(
         _running.update { it - agentId }
       }
     }
+  }
+
+  /**
+   * Checks [agentId] by its list command. No row, or no answer, is not learned: what is kept stays, and no mark is
+   * written. Rows are kept with the efforts and the agent's own model of before, and the check is marked.
+   */
+  private suspend fun listed(agentId: String, at: Long, agentVersion: String?) {
+    val rows = try {
+      list(agentId)
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      null
+    }
+    if (rows.isNullOrEmpty()) return
+    val shorter = known.putListed(agentId, rows)
+    known.checked(agentId, at, agentVersion, listedNone = false)
+    if (shorter) relistAt[agentId] = at + MODEL_RELIST_SHORT_MS else relistAt.remove(agentId)
   }
 
   /** [place] as a folder of its own, made when it is not there; null when something else stands there, a link too. */

@@ -157,6 +157,25 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   }
 
   /**
+   * What `<agent's program> models` prints, run as [version] runs `--version`: no session, no prompt, [limitMs] at
+   * most, the first 64 KiB. Its errors are not read. Null for an agent with no such program, for one that is not
+   * there or cannot be started, and for one that did not answer in time.
+   */
+  suspend fun modelsOf(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = MODEL_CHECK_LIMIT_MS): String? = withContext(Dispatchers.IO) {
+    val name = j3.settings.cliName(agentId) ?: return@withContext null
+    val path = located ?: resolveCommand(name, env["PATH"] ?: System.getenv("PATH")) ?: return@withContext null
+    if (j3.settings.programProblem(path) != null) return@withContext null
+    val folder = Files.createTempDirectory("j3-probe")
+    try {
+      printed(listOf(path, "models"), env, folder, limitMs, HELP_READ, withErrors = false)
+    }
+    finally {
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      try { folder.deleteRecursively() } catch (_: Exception) {}
+    }
+  }
+
+  /**
    * What [helpArgv] of [command] prints (`agy acp --help`, `gemini --help`), its errors with it (a usage often goes there), as [cli] runs `--version`: in an
    * empty folder, sent nothing, for [limitMs] at most, the first 64 KiB. Only [offersAcp] reads it; nothing of it is
    * kept or logged. Null for a program that did not start or did not answer in time.
