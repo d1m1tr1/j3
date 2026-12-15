@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
@@ -107,6 +108,10 @@ class KitListUiTest {
     onNodeWithTag("list").performKeyInput { pressKey(Key.B) }
     waitForIdle()
     assertEquals(1, state.focused, "round to the top")
+    // After the repeats the word is the one letter: a next letter makes a word with it.
+    onNodeWithTag("list").performKeyInput { pressKey(Key.R) }
+    waitForIdle()
+    assertEquals(4, state.focused, "b, b, r is br")
   }
 
   @Test
@@ -190,5 +195,65 @@ class KitListUiTest {
     waitForIdle()
     assertEquals(1, shrinking.focused)
     assertEquals(1, shrinking.selected, "the list selects the row it focuses")
+  }
+
+  @Test
+  fun `a selection that goes is dropped while the focus stays, and a disabled selected row is not where the focus starts`() = runComposeUiTest {
+    var count by mutableStateOf(5)
+    val shrinking = KitListState(focused = 1, selected = 4)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        KitList(count, shrinking, Modifier.height(200.dp).testTag("list"), label = { names[it] }) { index, shown ->
+          KitRow(AnnotatedString(names[index]), inList = shown)
+        }
+      }
+    }
+    count = 3
+    waitForIdle()
+    assertEquals(1, shrinking.focused)
+    assertEquals(null, shrinking.selected)
+  }
+
+  @Test
+  fun `the first focus passes over a selected row that is disabled`() = runComposeUiTest {
+    val disabled = KitListState(selected = 1)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        KitList(names.size, disabled, Modifier.height(200.dp).testTag("list"), selectable = true, enabled = { it != 1 }, label = { names[it] }) { index, shown ->
+          KitRow(AnnotatedString(names[index]), inList = shown)
+        }
+      }
+    }
+    onNodeWithTag("list").requestFocus()
+    waitForIdle()
+    assertEquals(0, disabled.focused)
+  }
+
+  @Test
+  fun `a hovered row shows its actions, and Tab from the list goes to the actions of the row the focus is on`() = runComposeUiTest {
+    val withActions = KitListState()
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Column(Modifier.width(300.dp)) {
+          KitList(names.size, withActions, Modifier.height(200.dp).testTag("list"), label = { names[it] }) { index, shown ->
+            KitRow(
+              AnnotatedString(names[index]), Modifier.testTag("row$index"), inList = shown,
+              actions = { Box(Modifier.size(16.dp).testTag("act$index").focusable()) },
+            )
+          }
+          Box(Modifier.size(10.dp).testTag("after").focusable())
+        }
+      }
+    }
+    onNodeWithTag("list").requestFocus()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown); pressKey(Key.DirectionDown) }
+    waitForIdle()
+    onNodeWithTag("row0").performMouseInput { moveTo(center) }
+    waitForIdle()
+    onNodeWithTag("act0", useUnmergedTree = true).assertExists()
+    onNodeWithTag("act2", useUnmergedTree = true).assertExists()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    onNodeWithTag("act2", useUnmergedTree = true).assertIsFocused()
   }
 }

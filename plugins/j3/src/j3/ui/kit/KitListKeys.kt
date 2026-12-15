@@ -40,15 +40,15 @@ fun listMove(current: Int, enabled: List<Boolean>, key: ListKey, page: Int): Int
 }
 
 /**
- * Typing jumps: the first row at or after [from] whose label starts with [typed] (case-insensitive), wrapping round
- * to the top; null when none does. A list passes its focused row while the typed word grows, and the row after it
+ * Typing jumps: the first [enabled] row at or after [from] whose label starts with [typed] (case-insensitive),
+ * wrapping round to the top; null when none does. A list passes its focused row while the typed word grows, and the row after it
  * when the same letter is typed again.
  */
-fun typeJump(labels: List<String>, typed: String, from: Int): Int? {
+fun typeJump(labels: List<String>, typed: String, from: Int, enabled: (Int) -> Boolean = { true }): Int? {
   if (typed.isEmpty() || labels.isEmpty()) return null
   // Past the last row is round to the top.
   val start = Math.floorMod(from, labels.size)
-  return (labels.indices).map { (start + it) % labels.size }.firstOrNull { labels[it].startsWith(typed, ignoreCase = true) }
+  return (labels.indices).map { (start + it) % labels.size }.firstOrNull { enabled(it) && labels[it].startsWith(typed, ignoreCase = true) }
 }
 
 /** How long typed letters are kept as one word before a new one starts, in ms. */

@@ -93,6 +93,9 @@ fun KitList(
 ) {
   val requester = remember { FocusRequester() }
   var listFocused by remember { mutableStateOf(false) }
+  var listFocusedSelf by remember { mutableStateOf(false) }
+  val actionsFocus = remember { FocusRequester() }
+  var actionsHere by remember { mutableStateOf(false) }
   var byPointer by remember { mutableStateOf(false) }
   var word by remember { mutableStateOf("") }
   var wordAt by remember { mutableLongStateOf(0L) }
@@ -122,6 +125,11 @@ fun KitList(
 
   fun handle(event: KeyEvent): Boolean {
     byPointer = false
+    // Tab from the list goes to the actions of the row the focus is on, before any other row's.
+    if (event.key == Key.Tab && event.type == KeyEventType.KeyDown && !event.isShiftPressed && listFocusedSelf && actionsHere) {
+      actionsFocus.requestFocus()
+      return true
+    }
     val listKey = listKeyOf(event.key, event.type, event.isShiftPressed)
     if (listKey == null) {
       if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
@@ -133,9 +141,10 @@ fun KitList(
           val repeat = grown.length > 1 && grown.all { it.equals(letter, ignoreCase = true) }
           val next = if (repeat) letter.toString() else grown
           val from = if (repeat || (grown.length == 1 && word.equals(grown, ignoreCase = true))) state.focused + 1 else state.focused
-          word = if (repeat) grown else next
+          // After a repeat the word is the one letter again, so a next letter makes a word with it (`b`, `b`, `r`: `br`).
+          word = next
           wordAt = now
-          typeJump((0 until count).map(label), next, maxOf(from, 0))?.let(::focus)
+          typeJump((0 until count).map(label), next, maxOf(from, 0), isEnabled)?.let(::focus)
           return true
         }
       }
@@ -170,8 +179,10 @@ fun KitList(
     .focusRequester(requester)
     .onFocusChanged {
       listFocused = it.hasFocus
+      listFocusedSelf = it.isFocused
       if (it.isFocused && state.focused !in 0 until count) {
-        focus(state.selected?.takeIf { selected -> selected in 0 until count } ?: listMove(-1, (0 until count).map(enabled), ListKey.Home, 1))
+        val kept = state.selected?.takeIf { selected -> selected in 0 until count && enabled(selected) }
+        focus(kept ?: listMove(-1, (0 until count).map(enabled), ListKey.Home, 1))
       }
     }
     .onKeyEvent(::handle)
@@ -185,7 +196,9 @@ fun KitList(
     items(count) { index ->
       val focusedRow = listFocused && index == state.focused
       val selectedRow = selectable && state.selected == index
-      val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow, inside = focusedRow, listFocused = listFocused)
+      val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow, inside = focusedRow, listFocused = listFocused,
+        actionsFocus = if (index == state.focused) actionsFocus else null,
+        actionsShown = if (index == state.focused) { here -> actionsHere = here } else null)
       Box(
         Modifier
           .pointerInput(index) {

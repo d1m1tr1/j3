@@ -61,6 +61,8 @@ class KitListKeysTest {
     assertEquals(1, typeJump(labels, "b", labels.size), "past the last row is round to the top")
     assertEquals(null, typeJump(labels, "z", 0))
     assertEquals(null, typeJump(labels, "", 0))
+    // A disabled row that matches is passed over.
+    assertEquals(2, typeJump(labels, "b", 0, enabled = { it != 1 }))
   }
 
   @Test

@@ -33,9 +33,16 @@ import j3.ui.LocalShown
 
 /**
  * What a row shows: hovered ([over]), the focus ring ([ring]: focus that came by key, not by pointer), focus anywhere
- * inside ([inside]). In a list, [listFocused] says that the list has the focus, on this row or another one.
+ * inside ([inside]). In a list, [listFocused] says that the list has the focus, on this row or another one, and
+ * [actionsFocus] is set on the row the focus is on.
  */
-data class RowShown(val over: Boolean, val ring: Boolean, val inside: Boolean, val listFocused: Boolean = false)
+data class RowShown(
+  val over: Boolean, val ring: Boolean, val inside: Boolean, val listFocused: Boolean = false,
+  /** In a list, on the row the focus is on: where Tab from the list goes, the row's actions. */
+  val actionsFocus: androidx.compose.ui.focus.FocusRequester? = null,
+  /** In a list, on the row the focus is on: told whether the row shows actions that [actionsFocus] can reach. */
+  val actionsShown: ((Boolean) -> Unit)? = null,
+)
 
 /**
  * The state behind [kitRowBehaviour]: the pointer over the row, its own focus, focus inside it, and whether the last
