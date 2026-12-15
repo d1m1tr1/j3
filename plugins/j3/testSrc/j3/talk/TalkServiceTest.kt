@@ -266,6 +266,9 @@ class TalkServiceTest {
     /** Whether the fake says its first message was taken. */
     @Volatile var taken = true
 
+    /** What the fake does in the step that makes the thread, before it makes it. */
+    @Volatile var making: () -> Unit = {}
+
     /** What the fake does after it made the thread. */
     @Volatile var after: () -> Unit = {}
 
@@ -276,11 +279,14 @@ class TalkServiceTest {
       asked += mode
       this.call = call
       before()?.let { return@Starter it }
-      // As the real one: the socket is asked again right before the thread is made.
-      if (!call.live()) return@Starter Started.Not(TOOLS_CLOSED)
-      val made = store.create(from.project, "replay", null, ask.title, permissionMode = mode)
-      after()
-      store.update(made.id) { it.copy(startedBy = j3.threads.StartedBy(from.id, from.title)) }
+      // As the real one: the socket is asked, and the thread made, in one step.
+      val made = call.ifLive {
+        making()
+        store.create(from.project, "replay", null, ask.title, permissionMode = mode).also { made ->
+          after()
+          store.update(made.id) { it.copy(startedBy = j3.threads.StartedBy(from.id, from.title)) }
+        }
+      } ?: return@Starter Started.Not(TOOLS_CLOSED)
       Started.Made(made.id, made.title, taken)
     }
 
@@ -477,7 +483,15 @@ class TalkServiceTest {
     assertTrue(s.talk.start(a, ask("Dropped later")).startsWith("Started"))
     val made = s.store.list().single { it.startedBy != null }
     assertEquals(null, made.outcome)
+    // Codex on aeac2a6: a drop can be told on the UI thread, so the mark is written on another one.
+    val writers = CopyOnWriteArrayList<Thread>()
+    s.store.onThread = { _, now -> if (now.id == made.id && now.firstTurnNoted) writers += Thread.currentThread() }
     s.call!!.notTaken(made.id)
+    val deadline = System.currentTimeMillis() + 10_000
+    while (s.store.get(made.id)?.firstTurnNoted != true && System.currentTimeMillis() < deadline) Thread.sleep(10)
+    assertEquals(1, writers.size)
+    assertTrue(writers.single() != Thread.currentThread(), "not written on the thread that told the drop")
+    s.store.onThread = null
     val now = s.store.get(made.id)!!
     assertEquals(listOf(j3.threads.TurnOutcome.FAILED, FIRST_NOT_TAKEN, true), listOf(now.outcome, now.problem, now.firstTurnNoted))
     // One path, once: a second drop and an end already noted change nothing.
@@ -497,5 +511,27 @@ class TalkServiceTest {
     s.after = {}
     repeat(2) { assertTrue(s.talk.start(a, ask("more $it")).startsWith("Started")) }
     assertEquals(REFUSED_START_TURN, s.talk.start(a, ask("fourth")))
+  }
+
+  @Test
+  fun `Codex on aeac2a6 - a socket opened anew waits for a making under way, and the old socket makes nothing after it`() = starts { s ->
+    val a = s.thread("Alpha")
+    val tools = s.talk.toolsFor(s.store.get(a.id)!!)!!
+    val old = s.talk.generationOf(a.id)!!
+    val renewal = AtomicReference<Thread>()
+    s.making = {
+      // Inside the step that checked the socket: a renewal now cannot end before the thread is made.
+      val renewing = Thread { tools.renew!!.invoke() }.apply { start() }
+      renewal.set(renewing)
+      renewing.join(300)
+      assertTrue(renewing.isAlive, "the renewal waits for the making")
+      assertEquals(old, s.talk.generationOf(a.id))
+    }
+    assertTrue(s.talk.start(a, ask("in the gap"), generation = old).startsWith("Started"))
+    renewal.get().join(10_000)
+    assertTrue(s.talk.generationOf(a.id) != old)
+    s.making = {}
+    assertEquals(TOOLS_CLOSED, s.talk.start(a, ask("after"), generation = old))
+    assertEquals(listOf("in the gap"), s.made())
   }
 }

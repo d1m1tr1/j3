@@ -61,8 +61,11 @@ fun interface Starter {
 
 /** What a [Starter] asks of the call it serves. */
 interface StartCall {
-  /** Whether the socket of the call is still the thread's own: false makes nothing. */
-  fun live(): Boolean
+  /**
+   * Runs [make] when the socket of the call is still the thread's own, in one step against a renewal of it; null,
+   * and nothing run, when it is not. [make] must be short: it holds back the thread's tools.
+   */
+  fun <T> ifLive(make: () -> T): T?
 
   /** The new thread [id] did not take its first message, now or later. */
   fun notTaken(id: String)
@@ -165,6 +168,9 @@ class TalkService(
 
   /** Per thread, the start of the turn its counts are of and the messages sent in it: no pruning of hops reaches it. */
   private val turnCounts = HashMap<String, Pair<Long, Int>>()
+
+  /** Writes the marks of first messages that were not taken, off the thread that told of them, in their order. */
+  private val marks = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "j3 talk marks").apply { isDaemon = true } }
 
   /** Per thread, the times of the starts it made in the last hour. Guarded by [lock]. */
   private val startTimes = HashMap<String, ArrayList<Long>>()
@@ -409,12 +415,14 @@ class TalkService(
   /** Makes the thread of a start whose count is [taken], writes the line in the starter, and gives the reply for the tool. */
   private fun make(from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?): String {
     val call = object : StartCall {
-      override fun live(): Boolean = synchronized(lock) { live(from.id, generation) }
+      // Under [lock]: a renewal marks the old socket dead under it too, so it waits for a making under way.
+      override fun <T> ifLive(make: () -> T): T? = synchronized(lock) { if (live(from.id, generation)) make() else null }
+      // A drop can be told on the UI thread (a message taken out of the queue): the write goes to a thread of its own.
       override fun notTaken(id: String) {
-        firstMessageNotTaken(id)
+        marks.execute { firstMessageNotTaken(id) }
       }
     }
-    // An exception keeps the count: a thread may have been made before it.
+    // The starter says Not for a failure before its thread exists; an exception it could not place keeps the count.
     val result = starter.start(from, ask, taken.mode, call)
     if (result is Started.Not) {
       giveBack(from.id, taken)
@@ -582,6 +590,8 @@ class TalkService(
   override fun close() {
     // A card that waits is nobody's answer: nothing is sent, and it is marked as gone.
     for ((_, waiting) in asks.values) waiting.cancel(false)
+    // The marks told already are still written.
+    marks.shutdown()
     server.close()
   }
 

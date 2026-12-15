@@ -3,6 +3,7 @@ package j3.sessions
 import j3.permissions.PermissionMode
 import j3.talk.REFUSED_BRANCHES_UNREAD
 import j3.talk.REFUSED_NO_REPOSITORY
+import j3.talk.START_NOT_MADE
 import j3.talk.REFUSED_PROJECT_GONE
 import j3.talk.StartAsk
 import j3.talk.Started
@@ -11,6 +12,7 @@ import j3.talk.ThreadFacts
 import j3.talk.noSuchAgent
 import j3.talk.startAgent
 import j3.talk.startedMode
+import j3.threads.J3Thread
 import j3.threads.StartedBy
 import j3.threads.ThreadStore
 import j3.ui.chat.NewThreadStart
@@ -51,6 +53,47 @@ class ThreadStarter(
   private val git: StartGit = StartGit.OF_DISK,
 ) : Starter {
   override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: j3.talk.StartCall): Started {
+    val made = try {
+      make(from, ask, mode, call)
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      // Before the thread exists, or in its making: nothing was made, and the count goes back.
+      return Started.Not(START_NOT_MADE)
+    }
+    if (made !is Making) return made as Started
+    // A thread not marked as started by an agent would start threads without asking: it gets no first message.
+    if (!made.marked) {
+      call.notTaken(made.thread.id)
+      return Started.Made(made.thread.id, made.thread.title, taken = false)
+    }
+    return deliver(from, ask, made.thread, call)
+  }
+
+  /** The thread [made] and whether it was marked as started by an agent. */
+  private class Making(val thread: J3Thread, val marked: Boolean)
+
+  /** Hands [made] its first message. From here the thread is made: a failure is a first message not taken, never a start given back. */
+  private fun deliver(from: ThreadFacts, ask: StartAsk, made: J3Thread, call: j3.talk.StartCall): Started {
+    return try {
+      // A refusal now and a drop later go the same way.
+      val taken = session(made.id)?.deliverFromThread(from, ask.text) { call.notTaken(made.id) }
+      if (taken == null) call.notTaken(made.id)
+      Started.Made(made.id, made.title, taken = taken != null)
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      call.notTaken(made.id)
+      Started.Made(made.id, made.title, taken = false)
+    }
+  }
+
+  /** The [Making] of the thread, or the [Started.Not] of why there is none. */
+  private fun make(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: j3.talk.StartCall): Any {
     val starter = store.get(from.id) ?: return Started.Not(j3.talk.TOOLS_CLOSED)
     val project = from.project.trimEnd('/').ifEmpty { "/" }
     // Looked at the moment of making: a folder moved since the starter began is no place for a thread.
@@ -67,29 +110,24 @@ class ThreadStarter(
     val base = if (!worktree) Base(null) else baseOf(project, starter.branch, chosen)
     // A branch git could not tell of is not taken for "no such branch": the worktree would start somewhere else.
     if (base.unread) return Started.Not(REFUSED_BRANCHES_UNREAD)
-    // Asked again right before the making: a call over a socket opened anew since makes nothing.
-    if (!call.live()) return Started.Not(j3.talk.TOOLS_CLOSED)
     val sameAgent = agentId == starter.agentId
-    val made = store.create(
-      project, agentId, starter.modelId.takeIf { sameAgent }, ask.title, wantsWorktree = worktree, effortId = starter.effortId.takeIf { sameAgent },
-      permissionMode = newMode, baseBranch = base.branch, modeBeforePlan = PermissionMode.SUPERVISED.takeIf { newMode == PermissionMode.PLAN },
-    )
-    // From here the thread is made: a failure is a first message not taken, never an exception that gives the count back.
-    return try {
-      // Marked before its first message: a start of its own asks the user from its first turn on.
-      store.update(made.id) { it.copy(startedBy = StartedBy(from.id, from.title)) }
-      // A refusal now and a drop later go the same way.
-      val taken = session(made.id)?.deliverFromThread(from, ask.text) { call.notTaken(made.id) }
-      if (taken == null) call.notTaken(made.id)
-      Started.Made(made.id, made.title, taken = taken != null)
-    }
-    catch (e: kotlinx.coroutines.CancellationException) {
-      throw e
-    }
-    catch (_: Exception) {
-      call.notTaken(made.id)
-      Started.Made(made.id, made.title, taken = false)
-    }
+    // The socket is asked, and the thread made and marked, in one step: a call over a socket opened anew makes nothing.
+    return call.ifLive {
+      val made = store.create(
+        project, agentId, starter.modelId.takeIf { sameAgent }, ask.title, wantsWorktree = worktree, effortId = starter.effortId.takeIf { sameAgent },
+        permissionMode = newMode, baseBranch = base.branch, modeBeforePlan = PermissionMode.SUPERVISED.takeIf { newMode == PermissionMode.PLAN },
+      )
+      // Marked before its first message: a start of its own asks the user from its first turn on. A failure here
+      // leaves the thread made: it is a first message not taken.
+      val marked = try {
+        store.update(made.id) { it.copy(startedBy = StartedBy(from.id, from.title)) }
+        true
+      }
+      catch (_: Exception) {
+        false
+      }
+      Making(made, marked)
+    } ?: Started.Not(j3.talk.TOOLS_CLOSED)
   }
 
   /** The base of a new worktree: a [branch] or none; [unread] when git could not tell. */

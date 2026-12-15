@@ -134,6 +134,9 @@ const val REFUSED_PROJECT_GONE: String = "Refused: the project folder is gone."
 /** The reply to a start with a worktree when git could not tell which branches the project has. */
 const val REFUSED_BRANCHES_UNREAD: String = "Refused: j3 could not read the project's branches, so the thread cannot have a worktree now."
 
+/** The reply to a start that failed before its thread was made. */
+const val START_NOT_MADE: String = "Not started: j3 could not make the thread."
+
 /** The reply to a start that asked the user and got no answer. */
 const val START_NOT_ANSWERED: String = "Not started: nobody answered."
 
