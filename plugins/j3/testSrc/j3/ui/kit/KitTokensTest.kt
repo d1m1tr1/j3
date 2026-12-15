@@ -80,19 +80,31 @@ class KitTokensTest {
     assertEquals(KitColor.DiffRemoved, KitColor.entries.first { it.cssName == "diff-removed" })
   }
 
+  /**
+   * The `const val`s of [holder] (a kit object), by Kotlin name. Every one is listed, so an extra one is seen; the
+   * Compose compiler's own `$stable` field is not one.
+   */
+  private fun constants(holder: Class<*>): Map<String, Int> =
+    holder.declaredFields.filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType && !it.name.contains('$') }
+      .associate { it.name to it.getInt(null) }
+
+  /** The Compose values of a `dp` object in px, by Kotlin name: its getters, whose names Kotlin may mangle after a `-`. */
+  private fun dps(holder: Any): Map<String, Int> =
+    holder.javaClass.declaredMethods.filter { it.name.startsWith("get") && it.parameterCount == 0 }.associate { getter ->
+      getter.name.removePrefix("get").substringBefore('-').replaceFirstChar { it.lowercase() } to (getter.invoke(holder) as Float).toInt()
+    }
+
+  /** `s1_5` as the user's `space-1.5`; `card` as `radius-card`. */
+  private fun spaceName(name: String) = "space-" + name.removePrefix("s").replace('_', '.')
+
   @Test
-  fun `every space and radius equals the user's file`() {
-    assertEquals(
-      pxTokens(user, "spacing"),
-      mapOf(
-        "space-0.5" to KitSpace.s0_5, "space-1" to KitSpace.s1, "space-1.5" to KitSpace.s1_5, "space-2" to KitSpace.s2,
-        "space-3" to KitSpace.s3, "space-4" to KitSpace.s4, "space-6" to KitSpace.s6, "space-8" to KitSpace.s8,
-      ),
-    )
-    assertEquals(
-      pxTokens(user, "radius"),
-      mapOf("radius-control" to KitRadius.control, "radius-card" to KitRadius.card, "radius-popup" to KitRadius.popup, "radius-panel" to KitRadius.panel),
-    )
+  fun `every space and radius equals the user's file, the kit has no other, and the Compose values are the same`() {
+    val spaces = constants(KitSpace::class.java)
+    assertEquals(pxTokens(user, "spacing"), spaces.mapKeys { spaceName(it.key) })
+    assertEquals(spaces, dps(KitSpace.dp))
+    val radii = constants(KitRadius::class.java)
+    assertEquals(pxTokens(user, "radius"), radii.mapKeys { "radius-" + it.key })
+    assertEquals(radii, dps(KitRadius.dp))
   }
 
   @Test
