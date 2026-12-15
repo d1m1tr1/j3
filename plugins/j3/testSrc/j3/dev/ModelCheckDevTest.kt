@@ -5,6 +5,9 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
 
 class ModelCheckDevTest {
   @Test
@@ -65,16 +68,52 @@ class ModelCheckDevTest {
   }
 
   @Test
-  fun `a long list of names is cut, and says how many more`() {
-    assertEquals("[]", cappedNames(emptyList(), 40))
-    assertEquals("[a, b]", cappedNames(listOf("a", "b"), 40))
-    val names = (1..20).map { "log/file-$it.txt" }
-    val cut = cappedNames(names, 60)
-    assertTrue(cut.length <= 60 + " +20 more".length, cut)
-    assertTrue(Regex("""^\[.*] \+\d+ more$""").matches(cut), cut)
-    val shown = cut.substringAfter('[').substringBefore(']').split(", ").size
-    assertTrue(cut.endsWith("] +${20 - shown} more"), cut)
-    // A single name longer than the room is still named, cut.
-    assertEquals("[aaaaaaaaa…] +1 more", cappedNames(listOf("a".repeat(30), "b"), 10))
+  fun `every changed path is named, over lines that fit the cut of the log`() {
+    val names = (1..40).map { "sessions/2026/12/15/rollout-2026-12-15T10-00-$it-0199aaaa-bbbb-cccc-dddd-eeeeffff0000.jsonl" }
+    val lines = changedLines(names, 200)
+    assertTrue(lines.size > 1, "$lines")
+    lines.forEach { assertTrue(it.length <= 230, it) }
+    assertEquals(names, lines.flatMap { it.substringAfter(": ").split(", ") })
+    assertEquals(listOf("codex changed 1/1: a, b"), changedLines(listOf("a", "b"), 200))
+    assertEquals(emptyList<String>(), changedLines(emptyList(), 200))
+  }
+
+  @Test
+  fun `a home read that failed before or after makes the Codex line inconclusive`() {
+    val before = HomeLook(mapOf("models_cache.json" to (1L to 1L)), unread = 0)
+    val after = HomeLook(mapOf("models_cache.json" to (1L to 2L), "sessions/2026/12/15/r.jsonl" to (1L to 2L)), unread = 0)
+    assertEquals("codex sessions=new:1 gone=0 unread=0 changed=2", codexSummary(before, after))
+    // A sessions folder that could not be read before can look new after: no count is given.
+    assertEquals("codex inconclusive unreadBefore=1 unreadAfter=0 changed=2", codexSummary(HomeLook(before.files, unread = 1), after))
+    assertEquals("codex inconclusive unreadBefore=0 unreadAfter=3 changed=2", codexSummary(before, HomeLook(after.files, unread = 3)))
+  }
+
+  @Test
+  fun `the hooks settings are written in the hooks folder only`(@TempDir temp: Path) {
+    val folder = Files.createDirectories(temp.resolve("model-check-hooks"))
+    assertNull(writeHooksSettings(folder))
+    assertEquals(MODEL_CHECK_HOOKS_SETTINGS, Files.readString(folder.resolve(".claude/settings.json")))
+    // Written again over the file of the last run.
+    assertNull(writeHooksSettings(folder))
+    assertEquals(MODEL_CHECK_HOOKS_SETTINGS, Files.readString(folder.resolve(".claude/settings.json")))
+  }
+
+  @Test
+  fun `a linked claude folder is refused and nothing is written outside`(@TempDir temp: Path) {
+    val outside = Files.createDirectories(temp.resolve("outside"))
+    val folder = Files.createDirectories(temp.resolve("model-check-hooks"))
+    Files.createSymbolicLink(folder.resolve(".claude"), outside)
+    assertNotNull(writeHooksSettings(folder))
+    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+  }
+
+  @Test
+  fun `a linked settings file is refused and nothing is written outside`(@TempDir temp: Path) {
+    val target = Files.writeString(Files.createDirectories(temp.resolve("outside")).resolve("settings.json"), "theirs")
+    val folder = Files.createDirectories(temp.resolve("model-check-hooks"))
+    Files.createSymbolicLink(Files.createDirectories(folder.resolve(".claude")).resolve("settings.json"), target)
+    assertNotNull(writeHooksSettings(folder))
+    assertEquals("theirs", Files.readString(target))
+    assertTrue(Files.isSymbolicLink(folder.resolve(".claude/settings.json")))
   }
 }

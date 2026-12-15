@@ -17,6 +17,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 
 /** The file that the hook of [MODEL_CHECK_HOOKS_SETTINGS] makes when Claude Code runs it. */
@@ -28,8 +29,8 @@ internal const val MODEL_CHECK_HOOKS_SETTINGS = """{"hooks":{"SessionStart":[{"h
 /** How long the command waits after the check before it looks: a hook or a write of the agent can come late. */
 private const val SETTLE_MS = 2_000L
 
-/** The room for the names of the changed paths in one log line. */
-private const val NAMES_ROOM = 160
+/** The room for the names of the changed paths in one log line: the dev script shows about 270 signs of a line. */
+private const val NAMES_ROOM = 200
 
 /**
  * The words of `model-check-real <claude|codex> [hooks=kept] [folder=hooks]`: [hooksKept] sends no meta (the control
@@ -63,24 +64,6 @@ internal fun projectEntryWord(before: Boolean?, after: Boolean?): String = when 
   before -> "was-there"
   after -> "new"
   else -> "none"
-}
-
-/**
- * [names] as `[a, b]` in about [room] signs. The names that do not fit are counted as ` +<k> more`. The first name
- * is always given, cut to [room] when it is longer.
- */
-internal fun cappedNames(names: List<String>, room: Int): String {
-  val shown = ArrayList<String>()
-  var length = 2
-  for (name in names) {
-    val cut = if (name.length > room) name.take(room - 1) + "…" else name
-    val added = cut.length + if (shown.isEmpty()) 0 else 2
-    if (shown.isNotEmpty() && length + added > room) break
-    shown += cut
-    length += added
-  }
-  val more = names.size - shown.size
-  return shown.joinToString(", ", "[", "]") + if (more > 0) " +$more more" else ""
 }
 
 /** What a look at a home found: each file by its path in the home with its size and time of change, and how many entries could not be read. */
@@ -131,8 +114,8 @@ private fun there(path: Path): Boolean? = when {
  * - Claude Code: whether [MODEL_CHECK_HOOK_MARKER] is there after the check (it is deleted before), and whether the
  *   entry of the folder in `projects/` of Claude Code was there before, is new, or is not there. Only that one name
  *   is looked at.
- * - Codex: the paths under `CODEX_HOME` (else `~/.codex`) that are new or changed, by name only, and the count of
- *   new files under `sessions/` and `archived_sessions/`.
+ * - Codex: the count of new files under `sessions/` and `archived_sessions/` of `CODEX_HOME` (else `~/.codex`), or
+ *   `inconclusive` when a look could not read an entry, then every path there that is new or changed, by name only.
  * Each item is one short line, without the prefix of the log. The folder and the marker are not deleted here.
  */
 internal suspend fun modelCheckRealDev(text: String): List<String> = withContext(Dispatchers.IO) {
@@ -143,10 +126,7 @@ internal suspend fun modelCheckRealDev(text: String): List<String> = withContext
   val folder = J3Paths.home().resolve(if (args.hooksFolder) "model-check-hooks" else "model-check")
   if (Files.isSymbolicLink(folder)) return@withContext listOf("not run: a link stands at the check folder")
   Files.createDirectories(folder)
-  if (args.hooksFolder) {
-    val settings = Files.createDirectories(folder.resolve(".claude")).resolve("settings.json")
-    Files.writeString(settings, MODEL_CHECK_HOOKS_SETTINGS)
-  }
+  if (args.hooksFolder) writeHooksSettings(folder)?.let { return@withContext listOf("not run: $it") }
   val env = agentEnv()
   val claudeEntry = (env["CLAUDE_CONFIG_DIR"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) } ?: Path.of(userHome, ".claude"))
     .resolve("projects").resolve(claudeProjectEntryName(folder.toRealPath().toString()))
@@ -180,13 +160,73 @@ internal suspend fun modelCheckRealDev(text: String): List<String> = withContext
     }
     "codex" -> {
       val homeAfter = lookAtHome(codexHome)
-      lines += if (homeBefore == null || homeAfter == null) "codex codexHome=unread (${if (homeBefore == null) "before" else "after"})"
+      if (homeBefore == null || homeAfter == null) lines += "codex codexHome=unread (${if (homeBefore == null) "before" else "after"})"
       else {
-        val changed = changedPaths(homeBefore.files, homeAfter.files)
-        "codex sessions=new:${newSessionFiles(homeBefore.files, homeAfter.files)} gone=${homeBefore.files.keys.count { it !in homeAfter.files }}" +
-        " unread=${homeAfter.unread} changed=${cappedNames(changed, NAMES_ROOM)}"
+        lines += codexSummary(homeBefore, homeAfter)
+        // Every changed name, over as many short lines as needed.
+        lines += changedLines(changedPaths(homeBefore.files, homeAfter.files), NAMES_ROOM)
       }
     }
   }
   lines
+}
+
+/**
+ * Writes [MODEL_CHECK_HOOKS_SETTINGS] to `.claude/settings.json` of [folder], through a temporary file in `.claude`
+ * and a move over the old file. It refuses, and writes nothing, when a link stands at `.claude` or at
+ * `settings.json`, or when they are not a folder and a file of [folder]. The reason when it refuses, else null.
+ */
+internal fun writeHooksSettings(folder: Path): String? {
+  if (Files.isSymbolicLink(folder) || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return "the hooks folder is not a folder of its own; nothing was written"
+  val claude = folder.resolve(".claude")
+  if (Files.isSymbolicLink(claude)) return "a link stands at .claude of the hooks folder; nothing was written"
+  if (!Files.exists(claude, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(claude)
+  if (Files.isSymbolicLink(claude) || !Files.isDirectory(claude, LinkOption.NOFOLLOW_LINKS) || claude.toRealPath().parent != folder.toRealPath()) {
+    return ".claude of the hooks folder is not a folder in it; nothing was written"
+  }
+  val settings = claude.resolve("settings.json")
+  if (Files.isSymbolicLink(settings) || (Files.exists(settings, LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(settings, LinkOption.NOFOLLOW_LINKS))) {
+    return "a link or a folder stands at .claude/settings.json of the hooks folder; nothing was written"
+  }
+  val temp = Files.createTempFile(claude, "settings", ".json")
+  try {
+    Files.writeString(temp, MODEL_CHECK_HOOKS_SETTINGS)
+    // The move puts the file in the place of the name; it does not follow a link that came there since the look.
+    Files.move(temp, settings, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+  }
+  finally {
+    Files.deleteIfExists(temp)
+  }
+  return null
+}
+
+/**
+ * The Codex line of two looks at its home. When an entry could not be read in either look, a file there can look
+ * new: then the line says `inconclusive` with both counts, and gives no count of new sessions.
+ */
+internal fun codexSummary(before: HomeLook, after: HomeLook): String {
+  val changed = changedPaths(before.files, after.files).size
+  if (before.unread > 0 || after.unread > 0) return "codex inconclusive unreadBefore=${before.unread} unreadAfter=${after.unread} changed=$changed"
+  return "codex sessions=new:${newSessionFiles(before.files, after.files)} gone=${before.files.keys.count { it !in after.files }} unread=0 changed=$changed"
+}
+
+/**
+ * Every name of [names], over as many lines as needed, each `codex changed <i>/<n>: a, b` with names in about [room]
+ * signs. A name longer than [room] has a line of its own and is not cut.
+ */
+internal fun changedLines(names: List<String>, room: Int): List<String> {
+  val groups = ArrayList<MutableList<String>>()
+  var length = 0
+  for (name in names) {
+    val last = groups.lastOrNull()
+    if (last == null || length + 2 + name.length > room) {
+      groups += mutableListOf(name)
+      length = name.length
+    }
+    else {
+      last += name
+      length += 2 + name.length
+    }
+  }
+  return groups.mapIndexed { i, group -> "codex changed ${i + 1}/${groups.size}: ${group.joinToString(", ")}" }
 }
