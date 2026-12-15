@@ -1,0 +1,19 @@
+{
+  "name": "j3",
+  "version": 1,
+  "meta": {"source": "Tokens the user asked for on 2026-12-14 (Rulings of spec 2026-12-14-j3-design-system-v2-design.md), in the style of tokens.json; values from NEW of docs/design/2026-12-14-kit/generate.py, approved with Kit.png."},
+  "color": {
+    "tokens": [
+      {"name": "project-1", "value": {"dark": "#5fa3c9", "light": "#2c6f94"}, "usage": "Project mark, first of the ramp."},
+      {"name": "project-2", "value": {"dark": "#b593e0", "light": "#7247b8"}, "usage": "Project mark."},
+      {"name": "project-3", "value": {"dark": "#d98a9e", "light": "#a8435d"}, "usage": "Project mark."},
+      {"name": "project-4", "value": {"dark": "#c9a25a", "light": "#865f12"}, "usage": "Project mark."},
+      {"name": "project-5", "value": {"dark": "#6db39b", "light": "#2b7a62"}, "usage": "Project mark."},
+      {"name": "project-6", "value": {"dark": "#8a9de0", "light": "#4256b8"}, "usage": "Project mark."},
+      {"name": "project-7", "value": {"dark": "#c47fc0", "light": "#94418f"}, "usage": "Project mark."},
+      {"name": "project-8", "value": {"dark": "#a3a86a", "light": "#5f6420"}, "usage": "Project mark, last of the ramp."},
+      {"name": "pr-merged", "value": {"dark": "#b294f2", "light": "#7247c4"}, "usage": "The merge glyph of a merged pull request; the chip stays neutral."},
+      {"name": "diff-removed", "value": {"dark": "#432a2c", "light": "#fbe4e4"}, "usage": "Removed lines and deleted-file panes in diffs; pairs diff-added."}
+    ]
+  }
+}
