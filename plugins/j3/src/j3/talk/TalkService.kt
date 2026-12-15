@@ -666,12 +666,16 @@ class TalkService(
   override fun stop(from: ThreadFacts, target: String, generation: Long?): String {
     val (reply, stopped) = synchronized(lock) {
       if (!live(from.id, generation)) return@synchronized TOOLS_CLOSED to null
-      val thread = store.get(target)
-      val running = thread != null && (thread.state == ThreadState.WORKING || (thread.state == ThreadState.WAITING && thread.turnStartedAt != null))
-      stopRefusal(from, thread?.let(::factsOf), thread?.startedBy?.threadId, running)?.let { return@synchronized it to null }
-      // Lock order: this lock, then the session's own. The session takes this lock again only on this thread.
-      val caught = try {
-        stopper.stop(target)
+      // The level's own lock is held for the look and the stop, as in a making: a write of Off waits, or is seen here.
+      // Lock order: this lock, then the level's. The stopper takes neither again on this thread.
+      synchronized(startLevelLock(from.project)) {
+        if (!startsOn(from.project)) return@synchronized REFUSED_START_OFF to null
+        val thread = store.get(target)
+        val running = thread != null && (thread.state == ThreadState.WORKING || (thread.state == ThreadState.WAITING && thread.turnStartedAt != null))
+        stopRefusal(from, thread?.let(::factsOf), thread?.startedBy?.threadId, running)?.let { return@synchronized it to null }
+        // Lock order: this lock, then the session's own. The session takes this lock again only on this thread.
+        val caught = try {
+          stopper.stop(target)
       }
       catch (e: Exception) {
         LOG.warn("j3 talk: a thread was not stopped: ${e.javaClass.simpleName}")
@@ -679,6 +683,7 @@ class TalkService(
       }
       // The session found no turn that runs: the store was a moment behind it.
       if (!caught) REFUSED_NOT_RUNNING to null else stoppedReply(thread!!.title) to thread
+      }
     }
     if (stopped == null) return reply
     val at = clock()

@@ -1078,6 +1078,19 @@ class TalkServiceTest {
   }
 
   @Test
+  fun `Codex on 2a6c05b - Off written after the tool server's look and before stop stops nothing`() = starts { s ->
+    val a = s.thread("Alpha")
+    val made = s.started(a, "Running")
+    s.running(made.id)
+    // The tool server looked while starting was on; the user's Off comes before stop() is entered.
+    s.level.set(Level.OFF)
+    assertEquals(REFUSED_START_OFF, s.talk.stop(a, made.id))
+    assertTrue(s.stopped.isEmpty(), "the child keeps running")
+    assertTrue(s.stoppedBy(made.id).isEmpty())
+    assertTrue(s.startedStopped(a.id).isEmpty())
+  }
+
+  @Test
   fun `issue 25 task 7 - an unknown id and a thread of another project are no such thread`() = starts { s ->
     val a = s.thread("Alpha")
     assertEquals("No such thread.", s.talk.stop(a, "t-none"))
