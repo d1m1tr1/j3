@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.json.JsonElement
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -82,7 +83,13 @@ import java.util.concurrent.atomic.AtomicInteger
  * decoded by the same [AcpAgentConnection] that talks to real agents.
  */
 /** A shape an agent can have, which Replay then plays: what such an agent does not offer, or how it fails. */
-enum class ReplayShape { NO_MODES, NO_MODELS, NO_USAGE, NO_RESUME, UNKNOWN_OPTION_KIND, EXIT_DURING_INITIALIZE, AUTH_REQUIRED, AUTH_REQUIRED_AT_START, ONE_MODEL_THEN_LIST }
+enum class ReplayShape {
+  NO_MODES, NO_MODELS, NO_USAGE, NO_RESUME, UNKNOWN_OPTION_KIND, EXIT_DURING_INITIALIZE, AUTH_REQUIRED, AUTH_REQUIRED_AT_START, ONE_MODEL_THEN_LIST,
+  /** Replay answers `session/options` with its model and effort selects. Without this shape it has no such call. */
+  OPTIONS,
+  /** Replay answers `session/options` with its modes only, as Codex does for a client it turns the options off for. */
+  OPTIONS_NO_MODELS,
+}
 
 object ReplayAgent {
   /** Sessions this agent still "remembers": session id to the number of prompts it has seen. Lives as long as the app. */
@@ -117,6 +124,56 @@ object ReplayAgent {
 
   private const val STEERING = "_session/steering"
 
+  /** The methods whose params [lastRequests] keeps. */
+  private val RECORDED = setOf("initialize", "session/new", "session/resume", "session/options")
+
+  /**
+   * For tests: the params of the last request of each method in [RECORDED] that a Replay agent got, by method. It
+   * does not keep `mcpServers`: their environment holds a session's secret.
+   */
+  internal val lastRequests = ConcurrentHashMap<String, JsonObject>()
+
+  /** For tests: the params of the last request of [method] that a Replay agent got. Null when it got none. */
+  internal fun lastParams(method: String): JsonObject? = lastRequests[method]
+
+  /** Keeps the params of [line] in [lastRequests] when it is a request of a method in [RECORDED]. */
+  private fun record(line: String) {
+    // A cheap look first: a prompt line can be long, and it is not parsed for nothing.
+    if (RECORDED.none { "\"$it\"" in line }) return
+    val message = try { kotlinx.serialization.json.Json.parseToJsonElement(line) as? JsonObject } catch (_: Exception) { null } ?: return
+    val method = (message["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in RECORDED } ?: return
+    val params = message["params"] as? JsonObject ?: JsonObject(emptyMap())
+    lastRequests[method] = JsonObject(params - "mcpServers")
+  }
+
+  /** Replay's answer to `session/options` for [shape]; null when Replay has no such call. */
+  private fun optionsAnswer(shape: ReplayShape?): JsonElement? {
+    val modes = buildJsonObject {
+      put("currentModeId", "auto")
+      put("availableModes", kotlinx.serialization.json.buildJsonArray { add(buildJsonObject { put("id", "auto"); put("name", "Auto") }) })
+    }
+    return when (shape) {
+      ReplayShape.OPTIONS -> buildJsonObject {
+        put("modes", modes)
+        put("configOptions", com.agentclientprotocol.rpc.ACPJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(SessionConfigOption.serializer()), REPLAY_OPTIONS))
+      }
+      ReplayShape.OPTIONS_NO_MODELS -> buildJsonObject { put("modes", modes) }
+      else -> null
+    }
+  }
+
+  /** The model and effort selects of [ReplayShape.OPTIONS], as a session of Replay offers them at its start. */
+  private val REPLAY_OPTIONS = listOf(
+    SessionConfigOption.Select(
+      id = SessionConfigId("model"), name = "Model", category = SessionConfigOptionCategory.MODEL, currentValue = SessionConfigValueId(FAST),
+      options = SessionConfigSelectOptions.Flat(listOf(SessionConfigSelectOption(SessionConfigValueId(FAST), "Replay Fast"), SessionConfigSelectOption(SessionConfigValueId(SLOW), "Replay Slow"))),
+    ),
+    SessionConfigOption.Select(
+      id = SessionConfigId("effort"), name = "Effort", category = SessionConfigOptionCategory.THOUGHT_LEVEL, currentValue = SessionConfigValueId("low"),
+      options = SessionConfigSelectOptions.Flat(listOf(SessionConfigSelectOption(SessionConfigValueId("low"), "Low"), SessionConfigSelectOption(SessionConfigValueId("high"), "High"))),
+    ),
+  )
+
   /** The option Replay adds for [ReplayShape.UNKNOWN_OPTION_KIND], as the library writes it before its kind is changed. */
   private val LATER_ON_WIRE = Regex("\"optionId\"\\s*:\\s*\"later\"\\s*,\\s*\"name\"\\s*:\\s*\"Ask me later\"\\s*,\\s*\"kind\"\\s*:\\s*\"reject_once\"")
   const val FAST = "replay-fast"
@@ -137,7 +194,7 @@ object ReplayAgent {
     // An option of a kind the protocol does not name: it travels as the agent wrote it.
     val toClient: suspend (String) -> Unit = if (shape != ReplayShape.UNKNOWN_OPTION_KIND) agentToClient::send
                                              else { line -> agentToClient.send(line.replace(LATER_ON_WIRE, "\"optionId\":\"later\",\"name\":\"Ask me later\",\"kind\":\"ask_later\"")) }
-    val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), toClient, "j3-replay-agent")
+    val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow().onEach(::record), toClient, "j3-replay-agent")
     val agentProtocol = Protocol(connectionScope, agentTransport)
     val support = ReplaySupport(modelsAsConfigOption, shape, connectionScope)
     Agent(agentProtocol, support)
@@ -147,6 +204,10 @@ object ReplayAgent {
       val session = ((params?.get("sessionId") as? JsonPrimitive)?.content)?.let { support.sessions[it] }
       val text = (params?.get("prompt") as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }.joinToString(" ")
       buildJsonObject { put("outcome", if (session != null && session.steer(text)) "injected" else "promptRequired") }
+    }
+    optionsAnswer(shape)?.let { answer ->
+      // Also an extension: the library has no method for it. A raw handler does not use the two serializers.
+      agentProtocol.setRequestHandlerRaw(AcpMethod.AcpRequestResponseMethod("session/options", PromptRequest.serializer(), PromptResponse.serializer())) { answer }
     }
     agentProtocol.start()
     // Read as a real agent's lines are ([j3.agents.acp.normaliseIncoming]).

@@ -28,7 +28,6 @@ import com.agentclientprotocol.model.RequestPermissionResponse
 import com.agentclientprotocol.model.SessionConfigId
 import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionConfigOptionCategory
-import com.agentclientprotocol.model.SessionConfigSelectOptions
 import com.agentclientprotocol.model.SessionConfigValueId
 import com.agentclientprotocol.model.SessionId
 import com.agentclientprotocol.model.SessionModeId
@@ -54,6 +53,10 @@ import j3.agents.ModelChoice
 import j3.agents.PermissionChoice
 import j3.agents.PlanEntry
 import j3.agents.SessionInfo
+import j3.agents.SessionOptions
+import j3.agents.OPTIONS_ERROR
+import j3.agents.OPTIONS_UNSUPPORTED
+import com.agentclientprotocol.agent.AgentInfo
 import j3.agents.SteerOutcome
 import com.agentclientprotocol.rpc.MethodName
 import kotlinx.serialization.json.JsonObject
@@ -1050,8 +1053,38 @@ class AcpAgentConnection(
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
-  @OptIn(UnstableApi::class)
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo =
+    open(cwd, resumeSessionId, tools, null)
+
+  override suspend fun startForCheck(cwd: Path, meta: JsonObject?): SessionInfo = open(cwd, null, null, meta)
+
+  override suspend fun sessionOptions(cwd: Path, meta: JsonObject?): SessionOptions {
+    return try {
+      greet()
+      val protocol = this.protocol ?: return SessionOptions.NotLearned(OPTIONS_ERROR)
+      sessionOptionsOf(protocol.sendRequestRaw(MethodName(SESSION_OPTIONS), sessionOptionsParams(cwd, meta)))
+    }
+    catch (e: CancellationException) {
+      // A protocol that closes under a request ends it with a cancellation. Only the caller's own cancellation is one.
+      currentCoroutineContext().ensureActive()
+      LOG.info("j3 agent options: no answer: ${errorForLog(e)}")
+      SessionOptions.NotLearned(OPTIONS_ERROR)
+    }
+    catch (e: com.agentclientprotocol.protocol.JsonRpcException) {
+      LOG.info("j3 agent options: ${errorForLog(e)}")
+      SessionOptions.NotLearned(if (e.code == com.agentclientprotocol.rpc.JsonRpcErrorCode.METHOD_NOT_FOUND.code) OPTIONS_UNSUPPORTED else OPTIONS_ERROR)
+    }
+    catch (e: Exception) {
+      LOG.info("j3 agent options: ${errorForLog(e)}")
+      SessionOptions.NotLearned(OPTIONS_ERROR)
+    }
+  }
+
+  /**
+   * Starts the protocol and greets the agent. It sets [protocol], [implementation] and [canSteer]. The greeting is
+   * the same for a thread and for a check.
+   */
+  private suspend fun greet(): Pair<Client, AgentInfo> {
     val protocol = Protocol(scope, WatchedTransport(transport(scope)))
     this.protocol = protocol
     val client = Client(protocol)
@@ -1067,8 +1100,15 @@ class AcpAgentConnection(
     }
     implementation = agent.implementation?.let { it.name to it.version }
     canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
+    return client to agent
+  }
+
+  /** [start], with [meta] as the `_meta` of a new session. A thread gives no [meta]; only a check gives one. */
+  @OptIn(UnstableApi::class)
+  private suspend fun open(cwd: Path, resumeSessionId: String?, tools: j3.agents.AgentTools?, meta: JsonObject?): SessionInfo {
+    val (client, agent) = greet()
     val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
-    val parameters = SessionCreationParameters(cwd.toString(), toolServers(tools))
+    val parameters = SessionCreationParameters(cwd.toString(), toolServers(tools), _meta = meta)
     var resumed = false
     val session = if (resumeSessionId != null && agent.capabilities.sessionCapabilities.resume != null) {
       try {
@@ -1124,11 +1164,7 @@ class AcpAgentConnection(
   private fun modeNames(session: ClientSession): Map<String, String> =
     if (session.modesSupported) session.availableModes.associate { it.id.value to it.name } else emptyMap()
 
-  private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {
-    is SessionConfigSelectOptions.Flat -> options.options
-    is SessionConfigSelectOptions.Grouped -> options.groups.flatMap { it.options }
-    null -> emptyList()
-  }.map { ModelChoice(it.value.value, it.name) }
+  private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = choicesOf(option)
 
   override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text))
 

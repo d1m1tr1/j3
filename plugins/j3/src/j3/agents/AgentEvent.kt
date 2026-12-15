@@ -3,6 +3,7 @@ package j3.agents
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -280,6 +281,24 @@ class AgentTools(
  */
 data class ModelsListed(val models: List<ModelChoice>?, val currentModelId: String?, val efforts: List<ModelChoice>?, val currentEffortId: String?)
 
+/** What `session/options` gave: the lists, or why nothing was learned (for the log only). */
+sealed interface SessionOptions {
+  /** The agent's models and effort levels, in its own words. [current] is the id of the model the agent would take. */
+  data class Listed(val models: List<ModelChoice>, val efforts: List<ModelChoice>, val current: String?) : SessionOptions
+
+  /** Nothing was learned. This is not "no models". [why] is one of the `OPTIONS_` words, for the log only. */
+  data class NotLearned(val why: String) : SessionOptions
+}
+
+/** The agent answered `-32601`, or the connection has no `session/options` call. */
+const val OPTIONS_UNSUPPORTED: String = "unsupported"
+
+/** The answer has no model option, or a model option with no choices. */
+const val OPTIONS_NO_MODELS: String = "no model options"
+
+/** The call failed in a different way. */
+const val OPTIONS_ERROR: String = "error"
+
 /**
  * A turn that the agent starts by itself, with no prompt. The connection opens it at the first content update or
  * request that comes while no prompt is open.
@@ -339,6 +358,18 @@ interface AgentConnection {
    * or null for none. A connection that cannot hand a tool server over starts without it.
    */
   suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo = start(cwd, resumeSessionId, onStatus)
+
+  /**
+   * Greets the agent and asks it for its session options in [cwd], with [meta] as the request's `_meta`. It opens
+   * no session. Use it for a model check only, never for a thread. A connection that has no such call does not learn.
+   */
+  suspend fun sessionOptions(cwd: Path, meta: JsonObject?): SessionOptions = SessionOptions.NotLearned(OPTIONS_UNSUPPORTED)
+
+  /**
+   * [start] for a model check: a new session with no tools, and [meta] as the `_meta` of `session/new`. Never use it
+   * for a thread. A connection that cannot send the meta starts as [start] does.
+   */
+  suspend fun startForCheck(cwd: Path, meta: JsonObject?): SessionInfo = start(cwd)
 
   /** The flow completes after [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It never throws for agent or transport errors. */
   fun prompt(text: String): Flow<AgentEvent>
