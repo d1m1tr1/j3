@@ -157,6 +157,11 @@ class TalkService(
   private val removedNow: () -> Set<String> = removed,
   /** The level of `Threads may start threads` per project. */
   private val startLevels: (project: String) -> Level = { TalkStore().startLevel(it) },
+  /**
+   * The lock that a write of a project's start level holds ([TalkStore.changeLock]). The last look before a making
+   * holds it, so no Off is written between that look and the making. Taken only under [lock], never the other way.
+   */
+  private val startLevelLock: (project: String) -> Any = { TalkStore().changeLock },
   /** Whether threads may start threads at all: false keeps `start_thread` and `stop_thread` from every thread. */
   private val starting: Boolean = false,
   /** Makes a thread that a thread starts under Allowed. */
@@ -509,7 +514,7 @@ class TalkService(
         setStart(from.id, card, "refused", START_CHANGED)
         return START_CHANGED
       }
-      return make(now, pinned, taken.copy(mode = would.mode), generation, card, stopsSeen)
+      return make(now, pinned, taken.copy(mode = would.mode), generation, card, stopsSeen, requested)
     }
     finally {
       asks.remove(key)
@@ -519,13 +524,16 @@ class TalkService(
 
   /**
    * Why a start of [from] may not be made now, after its decision: a Stop since the card ([stopsSeen]), a starter
-   * settled or gone, a level turned Off, or, for a start that no card asked ([asked] false), a level that asks now.
+   * settled or gone, a mode of the starter that gives another mode than [requested], a level turned Off, or, for a
+   * start that no card asked ([asked] false), a level that asks now.
    * Null when it may. Under [lock]. The count of the start is taken already.
    */
-  private fun stillMay(from: ThreadFacts, asked: Boolean, stopsSeen: Long?): String? {
+  private fun stillMay(from: ThreadFacts, asked: Boolean, stopsSeen: Long?, requested: j3.permissions.PermissionMode): String? {
     if (stopsSeen != null && (stops[from.id] ?: 0L) != stopsSeen) return START_NOT_ANSWERED
     val thread = store.get(from.id) ?: return TOOLS_CLOSED
     if (thread.archivedAt != null || thread.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED
+    // The mode the new thread gets comes from the starter's mode now: another one than decided starts nothing.
+    if (startedMode(thread.permissionMode, j3.permissions.PermissionMode.entries.toSet()) != requested) return if (asked) START_CHANGED else START_MODE_CHANGED
     val level = startLevelOf(from.project)
     if (level == Level.OFF) return REFUSED_START_OFF
     if (!asked && (level != Level.ALLOWED || thread.startedBy != null)) return START_SETTING_CHANGED
@@ -565,16 +573,22 @@ class TalkService(
    * Makes the thread of a start whose count is [taken], writes the line in the starter, and gives the reply for the
    * tool. [card] is the card the user pressed Start on: it turns `started`; with none the line is that of Allowed.
    */
-  private fun make(from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?, card: TranscriptItem.TalkStart? = null, stopsSeen: Long? = null): String {
+  private fun make(
+    from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?, card: TranscriptItem.TalkStart? = null, stopsSeen: Long? = null,
+    requested: j3.permissions.PermissionMode = taken.mode,
+  ): String {
     // Why the last look before the making said no; null when it did not.
     var refused: String? = null
     val call = object : StartCall {
       // Under [lock]: a renewal marks the old socket dead under it too, so it waits for a making under way. The rules
       // are looked at again in the same step: a Stop or a level turned down since the decision makes nothing.
+      // The level's own lock is held too: a write of Off waits for the making, or the making sees it.
       override fun <T> ifLive(make: () -> T): T? = synchronized(lock) {
         if (!live(from.id, generation)) return@synchronized null
-        refused = stillMay(from, asked = card != null, stopsSeen = stopsSeen)
-        if (refused == null) make() else null
+        synchronized(startLevelLock(from.project)) {
+          refused = stillMay(from, asked = card != null, stopsSeen = stopsSeen, requested = requested)
+          if (refused == null) make() else null
+        }
       }
       // A drop can be told on the UI thread (a message taken out of the queue): the write goes to a thread of its own.
       override fun notTaken(id: String) {

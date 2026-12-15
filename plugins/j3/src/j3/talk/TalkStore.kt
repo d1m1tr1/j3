@@ -107,6 +107,9 @@ class TalkStore(private val file: Path = talkFile()) {
     }
   }
 
+  /** The lock that every read and write of [file] holds in this process. */
+  val changeLock: Any get() = lock
+
   /** The level of [project]: [Level.OFF] unless the user set another, and when the file cannot be read. */
   fun level(project: String): Level = synchronized(lock) { read()?.levels?.get(project) ?: Level.OFF }
 

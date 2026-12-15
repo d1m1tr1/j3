@@ -257,6 +257,18 @@ class TalkServiceTest {
 
   /** A start's world: a fake [Starter] that makes the thread in the store, and what it was asked for. */
   private class Starts(val store: ThreadStore, val talk: TalkService, val clock: AtomicLong, val level: AtomicReference<Level>, val project: String) {
+    /** The lock that a write of the start level holds, as the file of levels has one. */
+    val levelLock = Any()
+
+    /** Writes the start level [to] as the settings do: under [levelLock], after [hold] ms in it. */
+    fun writeLevel(to: Level, hold: Long, held: java.util.concurrent.CountDownLatch): Thread = Thread {
+      synchronized(levelLock) {
+        held.countDown()
+        Thread.sleep(hold)
+        level.set(to)
+      }
+    }.apply { start() }
+
     /** The modes the fake was asked to make threads in, one per call that reached it. */
     val asked = CopyOnWriteArrayList<PermissionMode>()
 
@@ -326,7 +338,7 @@ class TalkServiceTest {
     val project = Files.createDirectories(home.resolve("shop")).toString()
     lateinit var world: Starts
     val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> false }, levels = { Level.OFF }, clock = { clock.get() },
-                           startLevels = { level.get() }, starting = starting, askLimitMs = askLimitMs,
+                           startLevels = { level.get() }, startLevelLock = { world.levelLock }, starting = starting, askLimitMs = askLimitMs,
                            starter = object : Starter {
                              override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: StartCall) = world.starter().start(from, ask, mode, call)
                              override fun foresee(from: ThreadFacts, ask: StartAsk, mode: PermissionMode) = world.starter().foresee(from, ask, mode)
@@ -757,5 +769,44 @@ class TalkServiceTest {
     s.talk.answerStart(a.id, key, start = false)
     caller.join(10_000)
     assertEquals(START_DENIED, reply.get())
+  }
+
+  @Test
+  fun `Codex on 99b21b3 - Off written while the thread is about to be made makes nothing`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    // The write of Off holds the level's lock in the gap before the making, and sets Off only after a while.
+    s.before = {
+      val held = java.util.concurrent.CountDownLatch(1)
+      s.writeLevel(Level.OFF, hold = 300, held = held)
+      assertTrue(held.await(10, java.util.concurrent.TimeUnit.SECONDS))
+      null
+    }
+    assertEquals(REFUSED_START_OFF, s.talk.start(a, ask("in the gap")))
+    assertTrue(s.made().isEmpty())
+    s.before = { null }
+    s.level.set(Level.ALLOWED)
+    repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
+  }
+
+  @Test
+  fun `Codex on 99b21b3 - a mode changed before the making starts nothing, after a card and under Allowed`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha", PermissionMode.AUTO_ACCEPT_EDITS)
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val (caller, reply) = s.asking(a, "Edits")
+    assertEquals(PermissionMode.AUTO_ACCEPT_EDITS.name, s.card(a.id, "Edits").mode)
+    // After the decision, while the starter reads git: the user sets the thread to Supervised.
+    s.before = { s.store.update(a.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }; null }
+    s.talk.answerStart(a.id, s.card(a.id, "Edits").key, start = true)
+    caller.join(10_000)
+    assertEquals(START_CHANGED, reply.get())
+    assertEquals("refused", s.card(a.id, "Edits").state)
+    s.store.update(a.id) { it.copy(permissionMode = PermissionMode.AUTO_ACCEPT_EDITS) }
+    s.level.set(Level.ALLOWED)
+    assertEquals(START_MODE_CHANGED, s.talk.start(a, ask("allowed")))
+    assertTrue(s.made().isEmpty())
+    s.before = { null }
+    repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
   }
 }

@@ -263,3 +263,6 @@ fun startCardEnter(dontStartFocused: Boolean): Boolean = !dontStartFocused
 
 /** The reply to a start under Allowed whose project asks now, or whose level changed while the thread was about to be made. */
 const val START_SETTING_CHANGED: String = "Not started: the setting changed. Start it again to be asked."
+
+/** The reply to a start under Allowed whose thread changed its mode while the thread was about to be made. */
+const val START_MODE_CHANGED: String = "Not started: this thread's mode changed. Start it again."
