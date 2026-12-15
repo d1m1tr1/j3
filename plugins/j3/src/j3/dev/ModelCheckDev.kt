@@ -2,9 +2,11 @@ package j3.dev
 
 import j3.J3Paths
 import j3.agents.AgentDefinitions
+import j3.agents.AgentProbe
 import j3.agents.agentEnv
 import j3.agents.checkModels
 import j3.agents.modelCheckMeta
+import j3.agents.parseAgyModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,16 +42,17 @@ private val NEW_FILE: Set<java.nio.file.OpenOption> = setOf(StandardOpenOption.C
 private const val NAMES_ROOM = 200
 
 /**
- * The words of `model-check-real <claude|codex> [hooks=kept] [folder=hooks]`: [hooksKept] sends no meta (the control
- * run), [hooksFolder] checks in the folder with the hook.
+ * The words of `model-check-real <claude|codex|antigravity> [hooks=kept] [folder=hooks]`: [hooksKept] sends no meta
+ * (the control run), [hooksFolder] checks in the folder with the hook. The two words are not for Antigravity.
  */
 internal data class ModelCheckRealArgs(val agentId: String, val hooksKept: Boolean, val hooksFolder: Boolean)
 
-/** The words after `model-check-real`; null for an agent that is not Claude Code or Codex, or for an unknown word. */
+/** The words after `model-check-real`; null for an agent that is not Claude Code, Codex or Antigravity, or for an unknown word. */
 internal fun modelCheckRealArgs(text: String): ModelCheckRealArgs? {
   val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-  val agentId = words.firstOrNull()?.takeIf { it == "claude" || it == "codex" } ?: return null
+  val agentId = words.firstOrNull()?.takeIf { it == "claude" || it == "codex" || it == "antigravity" } ?: return null
   val rest = words.drop(1)
+  if (agentId == "antigravity") return if (rest.isEmpty()) ModelCheckRealArgs(agentId, hooksKept = false, hooksFolder = false) else null
   if (rest.any { it != "hooks=kept" && it != "folder=hooks" }) return null
   return ModelCheckRealArgs(agentId, hooksKept = "hooks=kept" in rest, hooksFolder = "folder=hooks" in rest)
 }
@@ -123,12 +126,14 @@ private fun there(path: Path): Boolean? = when {
  *   is looked at.
  * - Codex: the count of new files under `sessions/` and `archived_sessions/` of `CODEX_HOME` (else `~/.codex`), or
  *   `inconclusive` when a look could not read an entry, then every path there that is new or changed, by name only.
+ * - Antigravity: see [antigravityCheckDev].
  * Each item is one short line, without the prefix of the log. The folder and the marker are not deleted here.
  */
 internal suspend fun modelCheckRealDev(text: String): List<String> = withContext(Dispatchers.IO) {
   val userHome = System.getProperty("user.home")
   devHomeProblem(System.getProperty("j3.home"), userHome)?.let { return@withContext listOf("not run: $it") }
-  val args = modelCheckRealArgs(text) ?: return@withContext listOf("not run: usage model-check-real <claude|codex> [hooks=kept] [folder=hooks]")
+  val args = modelCheckRealArgs(text) ?: return@withContext listOf("not run: usage model-check-real <claude|codex> [hooks=kept] [folder=hooks] | antigravity")
+  if (args.agentId == "antigravity") return@withContext antigravityCheckDev()
   val definition = AgentDefinitions.byId(args.agentId) ?: return@withContext listOf("not run: ${args.agentId} is not an agent of this home")
   val folder = J3Paths.home().resolve(if (args.hooksFolder) "model-check-hooks" else "model-check")
   if (Files.isSymbolicLink(folder)) return@withContext listOf("not run: a link stands at the check folder")
@@ -176,6 +181,32 @@ internal suspend fun modelCheckRealDev(text: String): List<String> = withContext
     }
   }
   lines
+}
+
+/**
+ * Issue #51, Task 7: runs `agy models` as the app does ([AgentProbe.modelsOf] with [parseAgyModels], the same
+ * environment and the program set in Settings), with `agy conversations list` before it and, after [SETTLE_MS], after
+ * it. The lines say how many rows agy listed (`rows`, `unknown` when agy was not found, did not start or gave no output in time), the time of
+ * `agy models` (`ms`) and of the whole command (`total_ms`), and [conversationsLine]: never a model, a title or an id.
+ * It keeps nothing in the list of known models.
+ */
+private suspend fun antigravityCheckDev(): List<String> {
+  val agentId = "antigravity"
+  val env = agentEnv()
+  val located = j3.settings.programOf(j3.settings.J3SettingsService.getInstance().values.value.agentPrograms, agentId)
+  val probe = AgentProbe()
+  val began = System.nanoTime()
+  val before = probe.conversationsOf(agentId, env, located)
+  val modelsBegan = System.nanoTime()
+  val printed = probe.modelsOf(agentId, env, located)
+  val modelsMs = (System.nanoTime() - modelsBegan) / 1_000_000
+  delay(SETTLE_MS)
+  val after = probe.conversationsOf(agentId, env, located)
+  val totalMs = (System.nanoTime() - began) / 1_000_000
+  return listOf(
+    "agent=$agentId rows=${printed?.let { parseAgyModels(it).size } ?: "unknown"} ms=$modelsMs total_ms=$totalMs",
+    conversationsLine(before, after),
+  )
 }
 
 /**
@@ -266,3 +297,22 @@ internal fun changedLines(names: List<String>, room: Int): List<String> {
   }
   return groups.mapIndexed { i, group -> "codex changed ${i + 1}/${groups.size}: ${group.joinToString(", ")}" }
 }
+
+/**
+ * The line that compares two outputs of `agy conversations list`: how many lines that are not blank each has, and
+ * whether a SHA-256 of their sorted lines is the same. It holds no text of the lists and not the digest. A list that
+ * could not be read ([before] or [after] is null) gives `conversations unknown`.
+ */
+internal fun conversationsLine(before: String?, after: String?): String {
+  if (before == null || after == null) return "conversations unknown"
+  val a = conversationLines(before)
+  val b = conversationLines(after)
+  return "conversations before=${a.size} after=${b.size} same=${digestOf(a).contentEquals(digestOf(b))}"
+}
+
+/** The lines of [text] that are not blank, trimmed and sorted. */
+private fun conversationLines(text: String): List<String> = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+
+/** A SHA-256 of [lines], each with the end of a line after it. */
+private fun digestOf(lines: List<String>): ByteArray =
+  java.security.MessageDigest.getInstance("SHA-256").digest(lines.joinToString("") { it + "\n" }.toByteArray(Charsets.UTF_8))

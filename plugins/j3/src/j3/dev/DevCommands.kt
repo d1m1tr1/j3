@@ -156,7 +156,7 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev p45 remove-project: $line")
           return@watched
         }
-        // Issue #51: `model-check-real <claude|codex> [hooks=kept] [folder=hooks]`, in the dev home only. A few short lines.
+        // Issue #51: `model-check-real <claude|codex> [hooks=kept] [folder=hooks]` or `model-check-real antigravity`, in the dev home only. A few short lines.
         if (command == "model-check-real" || command.startsWith("model-check-real ")) {
           for (line in modelCheckRealDev(command.removePrefix("model-check-real"))) LOG.info("j3 dev model-check-real: $line")
           return@watched

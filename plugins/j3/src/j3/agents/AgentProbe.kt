@@ -161,13 +161,29 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * most, the first 64 KiB. Its errors are not read. Null for an agent with no such program, for one that is not
    * there or cannot be started, and for one that did not answer in time.
    */
-  suspend fun modelsOf(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = MODEL_CHECK_LIMIT_MS): String? = withContext(Dispatchers.IO) {
+  suspend fun modelsOf(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = MODEL_CHECK_LIMIT_MS): String? =
+    listedBy(agentId, listOf("models"), env, located, limitMs)
+
+  /**
+   * What `<agent's program> conversations list` prints, run as [modelsOf] runs `models`. Only the dev command of
+   * issue #51 reads it, to compare the conversations of Antigravity before and after `agy models`. Null as for
+   * [modelsOf], and also when the output is longer than 64 KiB or the program did not end with 0: a part of the list
+   * or the list of a failed run is not the list.
+   */
+  suspend fun conversationsOf(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = MODEL_CHECK_LIMIT_MS): String? =
+    listedBy(agentId, listOf("conversations", "list"), env, located, limitMs, whole = true)
+
+  /**
+   * What the agent's program prints with [args], as [modelsOf] says. With [whole], also null when the output is longer
+   * than 64 KiB or the program did not end with 0.
+   */
+  private suspend fun listedBy(agentId: String, args: List<String>, env: Map<String, String>, located: String?, limitMs: Long, whole: Boolean = false): String? = withContext(Dispatchers.IO) {
     val name = j3.settings.cliName(agentId) ?: return@withContext null
     val path = located ?: resolveCommand(name, env["PATH"] ?: System.getenv("PATH")) ?: return@withContext null
     if (j3.settings.programProblem(path) != null) return@withContext null
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      printed(listOf(path, "models"), env, folder, limitMs, HELP_READ, withErrors = false)
+      printed(listOf(path) + args, env, folder, limitMs, HELP_READ, withErrors = false, whole = whole)
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -192,8 +208,11 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     }
   }
 
-  /** What [argv] prints, the first [read] bytes in whole words; null for a program that did not start and for one that did not answer in [limitMs]. */
-  private fun printed(argv: List<String>, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean): String? {
+  /**
+   * What [argv] prints, the first [read] bytes in whole words; null for a program that did not start and for one that
+   * did not answer in [limitMs]. With [whole], also null when it printed more than [read] bytes or did not end with 0.
+   */
+  private fun printed(argv: List<String>, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean, whole: Boolean = false): String? {
     val (launch, grouped) = j3.git.inOwnGroup(argv)
     val builder = ProcessBuilder(launch).directory(folder.toFile())
     if (withErrors) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
@@ -222,10 +241,13 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       }
     }
     val output = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val over = java.util.concurrent.atomic.AtomicBoolean(false)
     val reader = thread(isDaemon = true, name = "j3-probe-version") {
       try {
         // The first bytes and one byte more, which says whether the output went on.
-        output.set(j3.settings.wholeWords(process.inputStream.readNBytes(read + 1), read))
+        val bytes = process.inputStream.readNBytes(read + 1)
+        over.set(bytes.size > read)
+        output.set(j3.settings.wholeWords(bytes, read))
       }
       catch (_: IOException) {
       }
@@ -234,6 +256,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     try {
       reader.join(limitMs)
       inTime = !reader.isAlive
+      // The output ended: the program ends now too. Its exit value is read before it is stopped below.
+      if (inTime && whole) inTime = !over.get() && process.waitFor(EXIT_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) && process.exitValue() == 0
     }
     catch (_: InterruptedException) {
       Thread.currentThread().interrupt()
@@ -419,6 +443,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
 
     /** How much of what a program prints for `--help` is read. */
     const val HELP_READ = 65_536
+
+    /** How long [printed] waits for the exit value of a program whose output ended. */
+    private const val EXIT_WAIT_MS = 2_000L
 
     /** How often what the program started is looked for and stopped before the program itself is. */
     const val STOP_ROUNDS = 3

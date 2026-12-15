@@ -128,6 +128,21 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `agy conversations list is read whole and only from a run that ended with 0`(@TempDir dir: Path) {
+    val asked = dir.resolve("asked")
+    val env = mapOf("PATH" to "/usr/bin:/bin")
+    val agy = program(dir.resolve("bin"), "agy", "#!/bin/sh\necho \"$# $*\" >> '$asked'\nprintf 'T1\\tc-1\\n'\n")
+    assertEquals("T1\tc-1\n", runBlocking { withTimeout(30_000) { AgentProbe().conversationsOf("antigravity", env, agy.toString()) } })
+    assertEquals(listOf("2 conversations list"), Files.readAllLines(asked))
+    // A run that failed, as one that is not signed in, gives no list.
+    val failed = program(dir.resolve("failed"), "agy", "#!/bin/sh\nprintf 'T1\\tc-1\\n'\nexit 1\n")
+    assertEquals(null, runBlocking { withTimeout(30_000) { AgentProbe().conversationsOf("antigravity", env, failed.toString()) } })
+    // A list longer than 64 KiB is cut: a part of it is no list.
+    val long = program(dir.resolve("long"), "agy", "#!/bin/sh\ni=0\nwhile [ \$i -lt 5000 ]; do printf 'Title %05d\\tconversation-%05d\\n' \$i \$i; i=\$((i+1)); done\n")
+    assertEquals(null, runBlocking { withTimeout(30_000) { AgentProbe().conversationsOf("antigravity", env, long.toString()) } })
+  }
+
+  @Test
   fun `an agy that does not answer in time gives nothing`(@TempDir dir: Path) {
     val agy = program(dir.resolve("bin"), "agy", "#!/bin/sh\nprintf 'a-low\\tA (Low)\\n'\nsleep 60\n")
     val began = System.nanoTime()

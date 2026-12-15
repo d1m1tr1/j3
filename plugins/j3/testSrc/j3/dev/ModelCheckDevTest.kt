@@ -44,7 +44,11 @@ class ModelCheckDevTest {
     assertEquals(ModelCheckRealArgs("claude", hooksKept = true, hooksFolder = true), modelCheckRealArgs("claude folder=hooks hooks=kept"))
     assertEquals(ModelCheckRealArgs("claude", hooksKept = false, hooksFolder = true), modelCheckRealArgs(" claude  folder=hooks "))
     assertNull(modelCheckRealArgs(""))
-    assertNull(modelCheckRealArgs("antigravity"))
+    assertEquals(ModelCheckRealArgs("antigravity", hooksKept = false, hooksFolder = false), modelCheckRealArgs(" antigravity "))
+    // Antigravity runs no hooks and has no hooks folder: the two words are not for it.
+    assertNull(modelCheckRealArgs("antigravity hooks=kept"))
+    assertNull(modelCheckRealArgs("antigravity folder=hooks"))
+    assertNull(modelCheckRealArgs("gemini"))
     assertNull(modelCheckRealArgs("claude hooks=off"))
   }
 
@@ -131,5 +135,23 @@ class ModelCheckDevTest {
     assertTrue(said!!.contains("nothing was written"), said)
     assertEquals("theirs", Files.readString(target))
     assertTrue(Files.notExists(folder.resolve(".claude/settings.json")))
+  }
+
+  @Test
+  fun `the conversation lists are compared by count and digest only`() {
+    val before = "Fix the parser\tabc-123\nPlan the release\tdef-456\n"
+    assertEquals("conversations before=2 after=2 same=true", conversationsLine(before, before))
+    // The order of the lines does not count, and blank lines are no conversations.
+    assertEquals("conversations before=2 after=2 same=true", conversationsLine(before, "\nPlan the release\tdef-456\nFix the parser\tabc-123\n\n"))
+    val after = before + "Secret title\tghi-789\n"
+    val line = conversationsLine(before, after)
+    assertEquals("conversations before=2 after=3 same=false", line)
+    // A changed line with the same count is not the same.
+    assertEquals("conversations before=2 after=2 same=false", conversationsLine(before, "Fix the parser\tabc-123\nPlan the release\tdef-457\n"))
+    for (word in listOf("Fix", "parser", "abc", "Plan", "def", "Secret", "ghi")) assertTrue(word !in line, line)
+    // A list that could not be read before or after is not known: no count, no `same`.
+    assertEquals("conversations unknown", conversationsLine(null, after))
+    assertEquals("conversations unknown", conversationsLine(before, null))
+    assertEquals("conversations before=0 after=0 same=true", conversationsLine("", "\n"))
   }
 }
