@@ -44,6 +44,12 @@ class KitRowUiTest {
     }
   }
 
+  /** Lets a frame that the closed scene left on a Swing timer end before the test does ([awaitSwingTimers]). */
+  @org.junit.jupiter.api.AfterEach
+  fun settle() {
+    awaitSwingTimers()
+  }
+
   private class Counts {
     var clicks = 0
     var menus = 0

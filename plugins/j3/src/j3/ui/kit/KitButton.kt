@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +24,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import j3.ui.chat.LineIcon
@@ -74,14 +79,22 @@ fun Modifier.partFrame(look: PartLook, shape: androidx.compose.ui.graphics.Shape
 
 /**
  * A text button: [label] in `body` (primary 600), `controlH` high, padding 0 × `s3`, corner `radius-control`, focus
- * ring 1 out. [run] puts the play glyph before the word. Enter and Space act on key up. [default] marks the primary
- * button that Enter in its dialog presses (no dialog of j3 uses it yet).
+ * ring 1 out. [run] puts the play glyph before the word. Enter and Space act on key up. [default] makes it the button
+ * that Enter anywhere in its dialog presses ([LocalKitDialog], [kitDialogEnter]; no dialog of j3 uses it yet).
  */
 @Composable
 fun KitButton(
   label: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: ButtonKind = ButtonKind.Default, run: Boolean = false,
-  enabled: Boolean = true, @Suppress("UNUSED_PARAMETER") default: Boolean = false, state: RowShownState = rememberRowShown(),
+  enabled: Boolean = true, default: Boolean = false, state: RowShownState = rememberRowShown(),
 ) {
+  // The default button of a dialog: Enter in the dialog presses it ([kitDialogEnter]).
+  val dialog = LocalKitDialog.current
+  val press by androidx.compose.runtime.rememberUpdatedState(onClick)
+  androidx.compose.runtime.DisposableEffect(dialog, default, enabled) {
+    val action = { press() }
+    if (default && enabled && dialog != null) dialog.defaultAction = action
+    onDispose { if (dialog?.defaultAction === action) dialog.defaultAction = null }
+  }
   val colors = Kit.colors
   val shown = state.partShown()
   val look = buttonLook(kind, shown.hovered, shown.pressed, enabled, colors)
@@ -99,6 +112,20 @@ fun KitButton(
     if (run) PlayGlyph(if (enabled) colors.success else colors.inkSubtle)
     BasicText(label, style = style, maxLines = 1)
   }
+}
+
+/** A dialog of the kit: the action its default button gives Enter. */
+class KitDialog {
+  var defaultAction: (() -> Unit)? = null
+}
+
+/** The dialog a button stands in, or null outside one. */
+val LocalKitDialog = androidx.compose.runtime.staticCompositionLocalOf<KitDialog?> { null }
+
+/** The root of a kit dialog: Enter (on key up) that no part inside took presses the default button of [dialog]. */
+fun Modifier.kitDialogEnter(dialog: KitDialog): Modifier = onKeyEvent { event ->
+  val enter = event.key == androidx.compose.ui.input.key.Key.Enter || event.key == androidx.compose.ui.input.key.Key.NumPadEnter
+  if (enter && event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) dialog.defaultAction?.let { it(); true } ?: false else false
 }
 
 /** The play glyph of a run button: a triangle [PLAY_W] × [PLAY_H] pointing right. */
@@ -224,8 +251,17 @@ fun MenuTrigger(label: String, open: Boolean, onClick: () -> Unit, modifier: Mod
   val shown = state.partShown()
   val look = menuTriggerLook(shown.hovered || shown.pressed, open, enabled, colors)
   val shape = RoundedCornerShape(KitRadius.dp.control)
+  val openMenu by androidx.compose.runtime.rememberUpdatedState(onClick)
   Row(
     modifier.height(Kit.size.controlH.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape)
+      // Down opens the menu too, as the platform's menu buttons do.
+      .onPreviewKeyEvent { event ->
+        if (enabled && !open && event.key == androidx.compose.ui.input.key.Key.DirectionDown && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+          openMenu()
+          true
+        }
+        else false
+      }
       .kitPress(state, label, Role.Button, enabled, onClick).padding(horizontal = KitSpace.dp.s2),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
   ) {

@@ -1,6 +1,8 @@
 package j3.ui.kit
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -17,6 +19,10 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
@@ -34,6 +40,12 @@ class KitControlsTest {
     fun startSkia() {
       androidx.compose.ui.graphics.ImageBitmap(1, 1)
     }
+  }
+
+  /** Lets a frame that the closed scene left on a Swing timer end before the test does ([awaitSwingTimers]). */
+  @org.junit.jupiter.api.AfterEach
+  fun settle() {
+    awaitSwingTimers()
   }
 
   private val dark = kitColors(dark = true)
@@ -59,6 +71,11 @@ class KitControlsTest {
     // The chosen option is selection with an accent inset.
     assertEquals(SegmentLook(dark.selection, dark.accent, dark.ink), segmentLook(chosen = true, hovered = false, enabled = true, colors = dark))
     assertEquals(SegmentLook(dark.surfaceControl, null, dark.ink), segmentLook(chosen = false, hovered = true, enabled = true, colors = dark))
+    // Not enabled: no fill, no inset, border lines; High Contrast hovers with an outline.
+    assertEquals(SegmentLook(androidx.compose.ui.graphics.Color.Transparent, null, dark.inkSubtle), segmentLook(chosen = true, hovered = false, enabled = false, colors = dark))
+    assertEquals(dark.border, segmentEdge(enabled = false, colors = dark))
+    assertEquals(dark.borderStrong, segmentEdge(enabled = true, colors = dark))
+    assertEquals(SegmentLook(androidx.compose.ui.graphics.Color.Transparent, hc.hoverOutline, hc.ink), segmentLook(chosen = false, hovered = true, enabled = true, colors = hc))
   }
 
   @Test
@@ -122,5 +139,46 @@ class KitControlsTest {
     onNodeWithTag("seg").performKeyInput { pressKey(Key.DirectionRight) }
     waitForIdle()
     assertEquals(1, chosen)
+  }
+
+  @Test
+  fun `Enter in a dialog presses its default button, and Down opens a menu trigger`() = runComposeUiTest {
+    var committed by mutableIntStateOf(0)
+    var opened by mutableIntStateOf(0)
+    val dialog = KitDialog()
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark), LocalKitDialog provides dialog) {
+        Column(Modifier.kitDialogEnter(dialog)) {
+          androidx.compose.foundation.layout.Box(Modifier.size(10.dp).testTag("quiet").focusable())
+          KitButton("Commit", { committed++ }, kind = ButtonKind.Primary, default = true)
+          MenuTrigger("This turn", open = false, onClick = { opened++ }, modifier = Modifier.testTag("trigger"))
+        }
+      }
+    }
+    onNodeWithTag("trigger").requestFocus()
+    onNodeWithTag("trigger").performKeyInput { pressKey(Key.DirectionDown) }
+    waitForIdle()
+    assertEquals(1, opened)
+    onNodeWithTag("trigger").performKeyInput { pressKey(Key.Escape) }
+    // Enter on a part that does not take it goes to the dialog's default button.
+    onNodeWithTag("quiet").requestFocus()
+    onNodeWithTag("quiet").performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(1, committed)
+  }
+
+  @Test
+  fun `a click on a segmented option chooses it and gives the control the focus`() = runComposeUiTest {
+    var chosen by mutableIntStateOf(0)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Segmented(listOf("Side by side", "Unified"), chosen, { chosen = it }, Modifier.testTag("seg"))
+      }
+    }
+    onNode(androidx.compose.ui.test.hasText("Unified")).performClick()
+    waitForIdle()
+    assertEquals(1, chosen)
+    onNodeWithTag("seg").assertIsFocused()
+    onNodeWithTag("seg").assertHeightIsEqualTo(28.dp)
   }
 }
