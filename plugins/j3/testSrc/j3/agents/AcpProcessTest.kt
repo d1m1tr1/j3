@@ -645,6 +645,101 @@ class ProcessAgentConnectionTest {
     assertEquals("Could not download the Claude agent: timeout", error?.message)
   }
 
+  /**
+   * A program that answers `initialize` and then `session/options` with a model select of two models. It writes
+   * the method of each line it reads to the file `methods` in [folder]. With [exitAfterGreeting], it exits after its
+   * answer to `initialize` instead.
+   */
+  private fun optionsAgent(folder: java.nio.file.Path, exitAfterGreeting: Boolean = false): String {
+    val file = folder.resolve("options-agent.sh")
+    val methods = folder.resolve("methods")
+    val options = """{"configOptions":[{"type":"select","id":"model","name":"Model","category":"model","currentValue":"m1",""" +
+                  """"options":[{"value":"m1","name":"Model One"},{"value":"m2","name":"Model Two"}]}]}"""
+    java.nio.file.Files.writeString(file, """#!/bin/sh
+while read line; do
+  id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  method=$(printf '%s' "${'$'}line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  echo "${'$'}method" >> '$methods'
+  case "${'$'}method" in
+    initialize)
+      echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+      ${if (exitAfterGreeting) "exit 4" else ":"} ;;
+    session/options)
+      echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":$options}' ;;
+  esac
+done
+sleep 60
+""")
+    file.toFile().setExecutable(true)
+    return file.toString()
+  }
+
+  @Test
+  fun `session options run the agent's process, ask once, and end it`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = optionsAgent(folder)
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
+    val options = try {
+      withTimeout(10_000) { connection.sessionOptions(folder, null) }
+    }
+    finally {
+      connection.close()
+    }
+    assertEquals(
+      SessionOptions.Listed(listOf(ModelChoice("m1", "Model One"), ModelChoice("m2", "Model Two")), emptyList(), "m1"),
+      options,
+    )
+    assertEquals(listOf("initialize", "session/options"), java.nio.file.Files.readAllLines(folder.resolve("methods")))
+    withContext(kotlinx.coroutines.Dispatchers.IO) { connection.ended!!.get(5, java.util.concurrent.TimeUnit.SECONDS) }
+  }
+
+  @Test
+  fun `a process that exits before it answers is not learned`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = optionsAgent(folder, exitAfterGreeting = true)
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
+    try {
+      assertEquals(SessionOptions.NotLearned(OPTIONS_ERROR), withTimeout(10_000) { connection.sessionOptions(folder, null) })
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun `a close while the command is resolved starts no process`() = agentTest { background ->
+    val resolving = CompletableDeferred<Unit>()
+    val resolved = CompletableDeferred<Unit>()
+    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, _ ->
+      resolving.complete(Unit)
+      resolved.await()
+      listOf("/bin/sh", "-c", "sleep 60")
+    }
+    val options = async { runCatching { connection.sessionOptions(Path.of("/tmp"), null) } }
+    withTimeout(10_000) { resolving.await() }
+    connection.close()
+    resolved.complete(Unit)
+    val result = withTimeout(10_000) { options.await() }
+    assertEquals("The agent was closed before it started.", result.exceptionOrNull()?.message)
+    assertNull(connection.started)
+  }
+
+  @Test
+  fun `the start limit passes session options on`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = optionsAgent(folder)
+    val connection = StartLimit(
+      j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }, 10_000, "too long",
+    )
+    val options = try {
+      withTimeout(10_000) { connection.sessionOptions(folder, null) }
+    }
+    finally {
+      connection.close()
+    }
+    assertEquals(
+      SessionOptions.Listed(listOf(ModelChoice("m1", "Model One"), ModelChoice("m2", "Model Two")), emptyList(), "m1"),
+      options,
+    )
+  }
+
   /** A program that answers the first two requests of the agent protocol and then says it changed its mode. */
   private fun modeAgent(folder: java.nio.file.Path): String {
     val file = folder.resolve("mode-agent.sh")

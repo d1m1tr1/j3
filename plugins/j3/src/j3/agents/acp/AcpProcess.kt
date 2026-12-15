@@ -9,6 +9,8 @@ import j3.agents.BoundedLines
 import j3.agents.Message
 import j3.agents.SteerOutcome
 import j3.agents.SessionInfo
+import j3.agents.SessionOptions
+import j3.agents.OPTIONS_ERROR
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -382,6 +384,40 @@ class ProcessAgentConnection(
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
+    val connection = launch(cwd, onStatus)
+    return whileRunning { connection.start(cwd, resumeSessionId, {}, tools) }
+  }
+
+  /**
+   * Starts the agent's process and asks it for its session options, as [AcpAgentConnection.sessionOptions] does. A
+   * process that ends before it answers gives "not learned". A close while the command is resolved fails as [start] does.
+   */
+  override suspend fun sessionOptions(cwd: Path, meta: kotlinx.serialization.json.JsonObject?): SessionOptions {
+    val connection = launch(cwd) {}
+    return try {
+      whileRunning { connection.sessionOptions(cwd, meta) }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      // The message is j3's own: the exit code of the process. The delegate keeps each failure of the agent to itself.
+      LOG.info("j3 agent options: no answer: ${e.message ?: e.javaClass.simpleName}")
+      SessionOptions.NotLearned(OPTIONS_ERROR)
+    }
+  }
+
+  /** Starts the agent's process and a session for a model check, as [AcpAgentConnection.startForCheck] does. It fails as [start] does. */
+  override suspend fun startForCheck(cwd: Path, meta: kotlinx.serialization.json.JsonObject?): SessionInfo {
+    val connection = launch(cwd) {}
+    return whileRunning { connection.startForCheck(cwd, meta) }
+  }
+
+  /**
+   * Resolves the command and makes the connection to the agent's process, which starts with the first request.
+   * A close while the command is resolved, or before the connection was set, fails with [CLOSED_BEFORE_START].
+   */
+  private suspend fun launch(cwd: Path, onStatus: (String) -> Unit): AcpAgentConnection {
     // The wait for the command ends with a close. What the command waits for, as a download, may go on.
     val resolved = coroutineScope {
       val resolving = async { command(cwd, onStatus) }
@@ -403,34 +439,40 @@ class ProcessAgentConnection(
       connection.close()
       throw IllegalStateException(CLOSED_BEFORE_START)
     }
-    return coroutineScope {
-      // Caught where it happens: a failed start must not end this scope before the process's exit has been asked about.
-      val started = async {
-        try {
-          Result.success(connection.start(cwd, resumeSessionId, {}, tools))
-        }
-        catch (e: kotlinx.coroutines.CancellationException) {
-          // The protocol library reports a closed conversation as a cancellation. Only a cancel of this start is one.
-          if (!isActive) throw e
-          Result.failure(IllegalStateException(e.message ?: "The agent closed the conversation.", e))
-        }
-        catch (e: Exception) {
-          Result.failure(e)
+    return connection
+  }
+
+  /**
+   * The result of [work], or a failure that names the exit code when the agent's process ends first. A failure of
+   * [work] is passed on, or the exit code when the process ends a moment after it.
+   */
+  private suspend fun <T> whileRunning(work: suspend () -> T): T = coroutineScope {
+    // Caught where it happens: a failed start must not end this scope before the process's exit has been asked about.
+    val running = async {
+      try {
+        Result.success(work())
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        // The protocol library reports a closed conversation as a cancellation. Only a cancel of this work is one.
+        if (!isActive) throw e
+        Result.failure(IllegalStateException(e.message ?: "The agent closed the conversation.", e))
+      }
+      catch (e: Exception) {
+        Result.failure(e)
+      }
+    }
+    select {
+      running.onAwait { result ->
+        result.getOrElse { failure ->
+          // A process that died closes the conversation too, and that can be noticed first. The exit code says
+          // more than "closed", so it is waited for a moment before the failure is passed on as it is.
+          val code = withTimeoutOrNull(EXIT_NOTICED_MS) { exit.await() }
+          throw if (code != null) IllegalStateException(exitMessage(code)) else failure
         }
       }
-      select {
-        started.onAwait { result ->
-          result.getOrElse { failure ->
-            // A process that died closes the conversation too, and that can be noticed first. The exit code says
-            // more than "closed", so it is waited for a moment before the failure is passed on as it is.
-            val code = withTimeoutOrNull(EXIT_NOTICED_MS) { exit.await() }
-            throw if (code != null) IllegalStateException(exitMessage(code)) else failure
-          }
-        }
-        exit.onAwait { code ->
-          started.cancelAndJoin()
-          throw IllegalStateException(exitMessage(code))
-        }
+      exit.onAwait { code ->
+        running.cancelAndJoin()
+        throw IllegalStateException(exitMessage(code))
       }
     }
   }
