@@ -26,7 +26,9 @@ data class KitSizes(val row1: Int, val row2: Int, val controlH: Int, val headerH
 /**
  * Spec 3.4, from [type]: `row1 = max(24, body.line + 6)`, `row2 = max(40, body.line + secondary.line + 6)`,
  * `controlH = max(28, body.line + 10)`, `headerH = max(40, heading.line + 20)`. At 13 they are the user's 24, 40, 28
- * and 40; they grow with the Appearance font, so nothing clips at 15 or 18.
+ * and 40; they grow with the Appearance font, so nothing clips at 15 or 18. At 18 they are 31, 54, 35 and 48: the
+ * spec's table says 52 and 46 for `row2` and `headerH`, which are errors of arithmetic in the table (its own lines,
+ * body 25, secondary 23, heading 28, give 54 and 48). The formula is kept (the lead's ruling).
  */
 fun kitSize(type: KitTypeSet): KitSizes = KitSizes(
   row1 = maxOf(KitSizes.ROW1, type.body.line + KitSizes.ROW_ROOM),
