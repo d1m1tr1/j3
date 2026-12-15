@@ -685,9 +685,14 @@ class SettingsPagesTest {
         TalkRow("/w/shop", "shop", j3.talk.Level.ALLOWED, j3.talk.Level.ASK),
         TalkRow("/w/docs", "docs", j3.talk.Level.OFF, j3.talk.Level.OFF),
       ), rows)
-      // A file that cannot be read shows both rows off, as the messaging row does.
+      assertEquals(null, talkWarning(rows[0], TalkSetting.START))
+      assertEquals(null, talkWarning(rows[0], TalkSetting.MESSAGE))
+      // A file that cannot be read shows both rows off, and each row says that j3 cannot read it: not an ordinary Off.
       java.nio.file.Files.writeString(dir.resolve("talk.json"), "not json")
-      assertEquals(listOf(TalkRow("/w/shop", "shop", j3.talk.Level.OFF, j3.talk.Level.OFF)), talkRowsOf(listOf("/w/shop"), store))
+      val unread = talkRowsOf(listOf("/w/shop"), store).single()
+      assertEquals(TalkRow("/w/shop", "shop", j3.talk.Level.OFF, j3.talk.Level.OFF, readable = false), unread)
+      assertEquals(TALK_UNREADABLE_START, talkWarning(unread, TalkSetting.START))
+      assertEquals(TALK_UNREADABLE_MESSAGE, talkWarning(unread, TalkSetting.MESSAGE))
     }
     finally {
       dir.toFile().deleteRecursively()
@@ -711,5 +716,55 @@ class SettingsPagesTest {
     finally {
       dir.toFile().deleteRecursively()
     }
+  }
+  private fun <T> withTalk(body: (java.nio.file.Path, CoroutineScope) -> T): T {
+    val dir = java.nio.file.Files.createTempDirectory("j3-talk")
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      return body(dir.resolve("talk.json"), scope)
+    }
+    finally {
+      scope.cancel()
+      dir.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `issue 25 - presses on the setting are stored in the order they were made, the last one wins`() = withTalk { file, scope ->
+    val order = java.util.Collections.synchronizedList(ArrayList<j3.talk.Level>())
+    val first = AtomicInteger()
+    val settings = TalkSettings(scope, { listOf("/w/shop") }, { j3.talk.TalkStore(file) }, Dispatchers.IO) { store, row, setting, level ->
+      // The first write is slow: a later press must still be stored after it.
+      if (first.getAndIncrement() == 0) Thread.sleep(300)
+      order += level
+      storeTalkPick(store, row, setting, level)
+    }
+    val row = TalkRow("/w/shop", "shop", j3.talk.Level.OFF)
+    settings.pick(row, TalkSetting.START, j3.talk.Level.ALLOWED)
+    settings.pick(row, TalkSetting.START, j3.talk.Level.OFF)
+    runBlocking { withTimeout(10_000) { settings.handled.first { it == 2 } } }
+    assertEquals(listOf(j3.talk.Level.ALLOWED, j3.talk.Level.OFF), order.toList())
+    assertEquals(j3.talk.Level.OFF, j3.talk.TalkStore(file).startLevel("/w/shop"))
+    assertEquals(j3.talk.Level.OFF, settings.rows.value.single().start)
+  }
+
+  @Test
+  fun `issue 25 - a press that was not stored says so on its row, and the next stored press takes that away`() = withTalk { file, scope ->
+    java.nio.file.Files.writeString(file, "not json")
+    val settings = TalkSettings(scope, { listOf("/w/shop") }, { j3.talk.TalkStore(file) }, Dispatchers.IO)
+    val row = TalkRow("/w/shop", "shop", j3.talk.Level.OFF)
+    settings.pick(row, TalkSetting.START, j3.talk.Level.ALLOWED)
+    runBlocking { withTimeout(10_000) { settings.handled.first { it == 1 } } }
+    val failed = settings.rows.value.single()
+    assertEquals(TalkSetting.START, failed.notStored)
+    assertEquals(j3.talk.Level.OFF, failed.start)
+    // The file cannot be read: that is what the row says first.
+    assertEquals(TALK_UNREADABLE_START, talkWarning(failed, TalkSetting.START))
+    assertEquals(TALK_NOT_STORED, talkWarning(failed.copy(readable = true), TalkSetting.START))
+    assertEquals(null, talkWarning(failed.copy(readable = true), TalkSetting.MESSAGE))
+    java.nio.file.Files.delete(file)
+    settings.pick(row, TalkSetting.START, j3.talk.Level.ALLOWED)
+    runBlocking { withTimeout(10_000) { settings.handled.first { it == 2 } } }
+    assertEquals(TalkRow("/w/shop", "shop", j3.talk.Level.OFF, j3.talk.Level.ALLOWED), settings.rows.value.single())
   }
 }

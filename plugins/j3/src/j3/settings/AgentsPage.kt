@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -312,7 +313,70 @@ internal object PathSkipDev {
 }
 
 /** One project's `Threads may message each other`: its path, its name as shown, and its level now. */
-internal data class TalkRow(val project: String, val name: String, val level: j3.talk.Level, val start: j3.talk.Level = j3.talk.Level.ASK)
+internal data class TalkRow(
+  val project: String, val name: String, val level: j3.talk.Level, val start: j3.talk.Level = j3.talk.Level.ASK,
+  /** False when j3 could not read talk.json: both levels then show Off, and the rows say why. */
+  val readable: Boolean = true,
+  /** The setting of this row whose last press was not stored; null for none. */
+  val notStored: TalkSetting? = null,
+)
+
+internal const val TALK_UNREADABLE_MESSAGE = "j3 cannot read its settings file, so threads may not message each other."
+internal const val TALK_UNREADABLE_START = "j3 cannot read its settings file, so threads may not start threads."
+internal const val TALK_NOT_STORED = "Not stored: j3 could not write its settings file."
+
+/** What a [setting] of [row] says in place of an ordinary Off: the file cannot be read, or the last press was not stored. Null for nothing. */
+internal fun talkWarning(row: TalkRow, setting: TalkSetting): String? = when {
+  !row.readable -> if (setting == TalkSetting.START) TALK_UNREADABLE_START else TALK_UNREADABLE_MESSAGE
+  row.notStored == setting -> TALK_NOT_STORED
+  else -> null
+}
+
+/**
+ * The rows of `Threads may message each other` and `Threads may start threads`, read off the UI thread. Presses are
+ * stored one after another in the order they were made, so the last press is what the file keeps; after each the
+ * rows are read again, and a press that was not stored stays marked on its row until a press of that row is stored.
+ */
+internal class TalkSettings(
+  private val scope: kotlinx.coroutines.CoroutineScope,
+  private val projects: () -> List<String>,
+  private val store: () -> j3.talk.TalkStore = { j3.talk.TalkStore() },
+  private val io: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
+  private val write: (j3.talk.TalkStore, TalkRow, TalkSetting, j3.talk.Level) -> Boolean = ::storeTalkPick,
+) {
+  private val _rows = kotlinx.coroutines.flow.MutableStateFlow(emptyList<TalkRow>())
+  val rows: kotlinx.coroutines.flow.StateFlow<List<TalkRow>> = _rows
+  /** How many presses were handled: for tests. */
+  private val _handled = kotlinx.coroutines.flow.MutableStateFlow(0)
+  val handled: kotlinx.coroutines.flow.StateFlow<Int> = _handled
+  private class Press(val row: TalkRow, val setting: TalkSetting, val level: j3.talk.Level)
+  private val presses = kotlinx.coroutines.channels.Channel<Press>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+  /** The project and setting whose last press was not stored. Only the one worker below reads and writes it. */
+  private var failed: Pair<String, TalkSetting>? = null
+
+  init {
+    // One worker: the first read, then each press in turn.
+    scope.launch(io) {
+      reread()
+      for (press in presses) {
+        val kept = write(store(), press.row, press.setting, press.level)
+        val was = failed
+        failed = if (!kept) press.row.project to press.setting else if (was == press.row.project to press.setting) null else was
+        reread()
+        _handled.update { it + 1 }
+      }
+    }
+  }
+
+  fun pick(row: TalkRow, setting: TalkSetting, level: j3.talk.Level) {
+    presses.trySend(Press(row, setting, level))
+  }
+
+  private fun reread() {
+    val mark = failed
+    _rows.value = talkRowsOf(projects(), store()).map { if (mark != null && it.project == mark.first) it.copy(notStored = mark.second) else it }
+  }
+}
 
 /** The two settings of a project's rows: `Threads may message each other` and `Threads may start threads` (#25). */
 internal enum class TalkSetting { MESSAGE, START }
@@ -321,8 +385,13 @@ internal enum class TalkSetting { MESSAGE, START }
  * The rows of [projects] as [store] holds them now: the level of messaging, and that of starting ([j3.talk.TalkStore.startLevel]:
  * Ask each time where the file names no level). A file that cannot be read shows both off. Reads the file: not on the UI thread.
  */
-internal fun talkRowsOf(projects: List<String>, store: j3.talk.TalkStore): List<TalkRow> =
-  projects.map { TalkRow(it, j3.talk.projectName(it), store.level(it), store.startLevel(it)) }
+internal fun talkRowsOf(projects: List<String>, store: j3.talk.TalkStore): List<TalkRow> {
+  val now = store.levelsNow()
+  return projects.map { project ->
+    if (now == null) TalkRow(project, j3.talk.projectName(project), j3.talk.Level.OFF, j3.talk.Level.OFF, readable = false)
+    else TalkRow(project, j3.talk.projectName(project), now.levels[project] ?: j3.talk.Level.OFF, now.starts[project] ?: j3.talk.Level.ASK)
+  }
+}
 
 /** Stores the press on a segment of [row]: each setting writes only its own map. False when it was not kept. Writes the file: not on the UI thread. */
 internal fun storeTalkPick(store: j3.talk.TalkStore, row: TalkRow, setting: TalkSetting, level: j3.talk.Level): Boolean = when (setting) {
@@ -346,45 +415,59 @@ internal fun talkProjects(threads: List<j3.threads.J3Thread>, max: Int = 6): Lis
  */
 @Composable
 private fun TalkRows(rows: List<TalkRow>, pick: (TalkRow, TalkSetting, j3.talk.Level) -> Unit) {
-  val line = shadeColor(FRAME_LINE)
-  val frame = RoundedCornerShape(10.dp)
-  Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame)) {
+  // Frame 4 of #25: each setting a card of its own, 12 between the cards.
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
     for (row in rows) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-          Text(j3.talk.TALK_SETTING)
-          Text("${row.name} · ${j3.talk.TALK_KEPT}", color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text(j3.talk.TALK_WHEN, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        TalkSegments(row.level) { pick(row, TalkSetting.MESSAGE, it) }
+      TalkCard(row.level, talkWarning(row, TalkSetting.MESSAGE), { pick(row, TalkSetting.MESSAGE, it) }) {
+        Text(j3.talk.TALK_SETTING)
+        Text("${row.name} · ${j3.talk.TALK_KEPT}", color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(j3.talk.TALK_WHEN, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
-      Box(Modifier.fillMaxWidth().height(1.dp).background(line))
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-          Text(j3.talk.START_SETTING)
-          Text(j3.talk.START_SETTING_LINE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
-        }
-        TalkSegments(row.start) { pick(row, TalkSetting.START, it) }
+      TalkCard(row.start, talkWarning(row, TalkSetting.START), { pick(row, TalkSetting.START, it) }) {
+        Text(j3.talk.START_SETTING)
+        Text(j3.talk.START_SETTING_LINE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
       }
-      Box(Modifier.fillMaxWidth().height(1.dp).background(line))
     }
-    Text(j3.talk.TALK_LIMITS_LINE, color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+    Text(j3.talk.TALK_LIMITS_LINE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
+  }
+}
+
+/**
+ * A settings card of the design system: 1 px `border-strong`, corners of `radius-card`, 16 inside, the words and
+ * the segments 16 apart. A [warning] (the file cannot be read, or the press was not stored) is a line of its own under the words.
+ */
+@Composable
+private fun TalkCard(chosen: j3.talk.Level, warning: String?, pick: (j3.talk.Level) -> Unit, words: @Composable () -> Unit) {
+  val shape = RoundedCornerShape(6.dp)
+  Row(
+    Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.borderStrong), shape).padding(16.dp),
+    horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(Modifier.weight(1f)) {
+      words()
+      warning?.let { Text(it, color = shadeColor(J3Palette.stateAmber), fontSize = 12.sp) }
+    }
+    TalkSegments(chosen, pick)
   }
 }
 
 const val REVIEWER_SETTING = "Reviewer"
 const val REVIEWER_NOTE = "Runs only when you press Review. Automatic picks a ready agent other than the thread's own."
 
-/** `Off | Ask each time | Allowed` as segments, [chosen] on the ground of what is picked; each a radio button with its words. */
+/**
+ * `Off | Ask each time | Allowed` as the design system's segmented control: `border-strong` round it and between the
+ * segments, corners of `radius-control`, the chosen one on `selection` with 1 px of `accent` inside; each a radio button with its words.
+ */
 @Composable
 private fun TalkSegments(chosen: j3.talk.Level, pick: (j3.talk.Level) -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  Row(Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min).selectableGroup()) {
+  val shape = RoundedCornerShape(4.dp)
+  val edge = shadeColor(J3Palette.borderStrong)
+  Row(Modifier.clip(shape).border(1.dp, edge, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min).selectableGroup()) {
     j3.talk.Level.entries.forEachIndexed { i, level ->
-      if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(shadeColor(J3Palette.strongLine)))
+      if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(edge))
       Text(level.label, maxLines = 1, softWrap = false,
-           modifier = Modifier.then(if (level == chosen) Modifier.background(shadeColor(J3Palette.selection)) else Modifier)
-             .selectable(selected = level == chosen, role = Role.RadioButton) { pick(level) }.padding(horizontal = 10.dp, vertical = 2.dp))
+           modifier = Modifier.then(if (level == chosen) Modifier.background(shadeColor(J3Palette.selection)).border(1.dp, shadeColor(J3Palette.accent)) else Modifier)
+             .selectable(selected = level == chosen, role = Role.RadioButton) { pick(level) }.padding(horizontal = 12.dp, vertical = 2.dp))
     }
   }
 }
@@ -725,27 +808,19 @@ internal class J3AgentsConfigurable(
       val reviewer = Triple(reviewerChoices(reviewers), stored.reviewerAgent) { id: String? ->
         J3SettingsService.getInstance().change { it.copy(reviewerAgent = id) }
       }
-      // Read off the UI thread when the page opens, and again after each press: what the file holds is what is shown.
+      // Read off the UI thread when the page opens, and again after each press, stored in the order of the presses: what the file holds is what is shown.
       val talkScope = androidx.compose.runtime.rememberCoroutineScope()
-      var talkRows by androidx.compose.runtime.remember { mutableStateOf(emptyList<TalkRow>()) }
-      val readTalk: suspend () -> Unit = {
-        talkRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-          talkRowsOf(talkProjects(j3.projects.shownThreads(j3.sessions.ThreadSessions.getInstance().store.list())), j3.talk.TalkStore())
-        }
+      val talk = androidx.compose.runtime.remember {
+        TalkSettings(talkScope, { talkProjects(j3.projects.shownThreads(j3.sessions.ThreadSessions.getInstance().store.list())) })
       }
-      androidx.compose.runtime.LaunchedEffect(Unit) { readTalk() }
+      val talkRows by talk.rows.collectAsState()
       // The agents' PATH is read off the UI thread when the page opens: the login shell's answer may wait.
       val pathSkip = androidx.compose.runtime.produceState<String?>(null) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           j3.agents.pathSkipLine(j3.agents.skippedPathEntries(PathSkipDev.path ?: j3.agents.agentEnv()["PATH"], home), home)
         }
       }.value
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook, pickTalk = { row, setting, level ->
-        talkScope.launch {
-          kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { storeTalkPick(j3.talk.TalkStore(), row, setting, level) }
-          readTalk()
-        }
-      })
+      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook, pickTalk = talk::pick)
     }.also {
       // As high as its rows until they were measured; the section below follows 18 under them ([J3AgentsSection]).
       it.preferredSize = java.awt.Dimension(560, 200)

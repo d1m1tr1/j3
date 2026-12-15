@@ -458,11 +458,11 @@ internal class ThreadsController(private val project: Project, private val scope
     val marked = marks.value
     val shown = threadsPanelState(
       filterThreads(all, projectFilter.value, marked.labels, marked.unreadOnly, selected), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value, doing = doingNow(all),
-      archived = archivedCount,
+      archived = archivedCount, known = everyone,
     ).copy(filtered = marked.narrows)
     if (projectFilter.value == null && !marked.narrows) return shown
     // What needs the user is about every thread, whichever project is being looked at.
-    val everything = threadsPanelState(all, selectedId = selected)
+    val everything = threadsPanelState(all, selectedId = selected, known = everyone)
     return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId, needsYouCount = everything.needsYouCount, workingCount = everything.workingCount)
   }
 

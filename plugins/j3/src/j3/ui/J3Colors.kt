@@ -226,6 +226,9 @@ object J3Palette {
 
   /** The design system's `surface-sunken`: a secondary area inside an island, such as the first message on a start card. */
   val surfaceSunken = Shade(0xF7F8FA, 0x191A1C)
+
+  /** The design system's `border-strong`: the edges of controls and of settings cards. */
+  val borderStrong = Shade(0xC9CCD3, 0x4F5156)
 }
 
 /**

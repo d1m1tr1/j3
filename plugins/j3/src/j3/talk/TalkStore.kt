@@ -113,6 +113,9 @@ class TalkStore(private val file: Path = talkFile()) {
   /** The level of [project]: [Level.OFF] unless the user set another, and when the file cannot be read. */
   fun level(project: String): Level = synchronized(lock) { read()?.levels?.get(project) ?: Level.OFF }
 
+  /** Both maps as the file holds them now, in one read; null when the file cannot be read. */
+  internal fun levelsNow(): TalkLevels? = synchronized(lock) { read() }
+
   /** Whether the file can be read; false means every project reads as off and nothing is written. */
   fun readable(): Boolean = synchronized(lock) { read() != null }
 

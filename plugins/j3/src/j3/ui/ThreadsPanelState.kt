@@ -942,6 +942,8 @@ fun threadsPanelState(
   doing: Map<String, ThreadNow> = emptyMap(),
   /** How many threads are archived where the list looks: the link under Settled says it ([j3.threads.archivedLink]). */
   archived: Int = 0,
+  /** Every thread the store has, archived ones and those the filters leave out: a starter among them is not gone. */
+  known: List<J3Thread> = given,
 ): ThreadsPanelState {
   // An archived thread is in no section: the sections are built from the rest.
   val threads = j3.threads.listed(given) { it.archivedAt }
@@ -951,8 +953,8 @@ fun threadsPanelState(
     if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
   val statuses = threads.associate { it.id to threadStatus(it, selected = it.id == selectedId, nowMs = nowMs) }
-  // A starter that is archived is still there to open; one that was deleted is not.
-  val present = given.associateBy { it.id }
+  // A starter that is archived or filtered out is still there to open; one that was deleted is not.
+  val present = known.associateBy { it.id }
   // The starter's title as it is now, or as it was when it started the thread; a review row stays as it is.
   fun starter(thread: J3Thread): StarterLink? = thread.startedBy?.takeIf { !thread.isReview && it.threadId != thread.id }?.let { by ->
     val now = present[by.threadId]

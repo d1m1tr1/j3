@@ -1611,4 +1611,17 @@ class ThreadsPanelStateTest {
     assertEquals(plain, marked)
     assertNull(rowOf(threadsPanelState(listOf(reviewed), now), "a").startedBy)
   }
+  @Test
+  fun `issue 25 - a starter that the filters leave out, or that is archived, keeps its link`() {
+    // The starter was read; the started thread was not: `Unread only` shows the started thread alone.
+    val starter = thread("s", "/x/shop", ThreadState.IDLE).copy(title = "Fix the price feed", finishedAt = 10, readAt = 20)
+    val started = thread("n", "/x/shop", ThreadState.IDLE).copy(finishedAt = 30, startedBy = j3.threads.StartedBy("s", "Fix the price feed"))
+    for (everyone in listOf(listOf(starter, started), listOf(starter.copy(archivedAt = 5), started))) {
+      // As the list's window calls it: the filtered threads, and every thread the store has.
+      val shown = threadsPanelState(filterThreads(j3.threads.listed(everyone) { it.archivedAt }, null, unreadOnly = true), now, known = everyone)
+      val rows = shown.groups.flatMap { it.rows }
+      assertEquals(listOf("n"), rows.map { it.threadId })
+      assertEquals(StarterLink("Fix the price feed", "s"), rows.single().startedBy)
+    }
+  }
 }
