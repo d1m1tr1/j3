@@ -139,6 +139,17 @@ class AgentProbeTest {
   }
 
   @Test
+  fun `Codex on 9cc096b - agy models counts only when its output and its end both come within the limit`(@TempDir dir: Path) {
+    val env = mapOf("PATH" to "/usr/bin:/bin")
+    // A row, its output closed in time, and an end with 0 after the limit: no list.
+    val late = program(dir.resolve("late"), "agy", "#!/bin/sh\nprintf 'a-low\\tA (Low)\\n'\nexec 1>&-\nsleep 1\nexit 0\n")
+    assertEquals(null, runBlocking { withTimeout(30_000) { AgentProbe().modelsOf("antigravity", env, late.toString(), limitMs = 300) } })
+    // One that ends in time still gives its text.
+    val fast = program(dir.resolve("fast"), "agy", "#!/bin/sh\nprintf 'a-low\\tA (Low)\\n'\n")
+    assertEquals("a-low\tA (Low)\n", runBlocking { withTimeout(30_000) { AgentProbe().modelsOf("antigravity", env, fast.toString(), limitMs = 3_000) } })
+  }
+
+  @Test
   fun `agy conversations list is read whole and only from a run that ended with 0`(@TempDir dir: Path) {
     val asked = dir.resolve("asked")
     val env = mapOf("PATH" to "/usr/bin:/bin")

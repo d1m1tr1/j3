@@ -209,7 +209,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
 
   /**
    * What [argv] prints, the first [read] bytes in whole words; null for a program that did not start and for one that
-   * did not answer in [limitMs]. With [whole], also null when it printed more than [read] bytes or did not end with 0.
+   * did not answer in [limitMs]. With [whole], also null when it printed more than [read] bytes, or did not end with 0
+   * within the same [limitMs].
    */
   private fun printed(argv: List<String>, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean, whole: Boolean = false): String? {
     val (launch, grouped) = j3.git.inOwnGroup(argv)
@@ -252,11 +253,16 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       }
     }
     var inTime = false
+    val until = System.nanoTime() + limitMs * 1_000_000
     try {
       reader.join(limitMs)
       inTime = !reader.isAlive
-      // The output ended: the program ends now too. Its exit value is read before it is stopped below.
-      if (inTime && whole) inTime = !over.get() && process.waitFor(EXIT_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) && process.exitValue() == 0
+      // With [whole], the end of the program is in the same limit as its output: an end that comes later is no answer.
+      // Its exit value is read before it is stopped below.
+      if (inTime && whole) {
+        val left = maxOf(0L, until - System.nanoTime())
+        inTime = !over.get() && process.waitFor(left, java.util.concurrent.TimeUnit.NANOSECONDS) && process.exitValue() == 0
+      }
     }
     catch (_: InterruptedException) {
       Thread.currentThread().interrupt()
@@ -442,9 +448,6 @@ class AgentProbe(private val limitMs: Long = 20_000) {
 
     /** How much of what a program prints for `--help` is read. */
     const val HELP_READ = 65_536
-
-    /** How long [printed] waits for the exit value of a program whose output ended. */
-    private const val EXIT_WAIT_MS = 2_000L
 
     /** How often what the program started is looked for and stopped before the program itself is. */
     const val STOP_ROUNDS = 3
