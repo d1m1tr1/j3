@@ -38,6 +38,21 @@ class J3UpdatesTest {
     var looks = 0
     var downloadCancelled = false
     val part: Path = folder.resolve("j3-0.1.4-aarch64.dmg.part")
+    /** The keys of the disk, as Linux gives them. */
+    val keys = LinuxKeys()
+    /** j3's hold on its part, once the download made it. */
+    var own: OwnFile? = null
+    /** Whether j3 held its part while the proofs ran. */
+    var heldInProofs: Boolean? = null
+
+    /** Another file is put in the place of the part. On Linux it can get the part's key when j3 let the part go. */
+    fun swap() {
+      val key = keys(part)!!
+      Files.delete(part)
+      Files.writeString(part, "another's")
+      keys.madeAfter(part, key, own!!.held)
+    }
+
     val updates = J3Updates(
       scope.backgroundScope,
       on = {
@@ -60,14 +75,12 @@ class J3UpdatesTest {
           }
         }
         Files.writeString(part, "bytes")
-        val key = fileKeyOf(part)
-        if (swap) {
-          Files.delete(part)
-          Files.writeString(part, "another's")
-        }
-        Downloaded.Done(part, HEX, key)
+        own = holdFile(part, keys)
+        if (swap) swap()
+        Downloaded.Done(part, HEX, own)
       },
       proofs = { _, _, _ ->
+        heldInProofs = own?.held
         // As the programs do: they do not end at a Cancel.
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { proofGate?.await() }
         results
@@ -230,7 +243,7 @@ class J3UpdatesTest {
   fun `the final name never writes over a file, and takes the next free one`() {
     Files.writeString(folder.resolve("j3-0.1.4-aarch64.dmg"), "the user's")
     val part = Files.writeString(folder.resolve("j3-0.1.4-aarch64.dmg.part"), "new")
-    assertEquals(folder.resolve("j3-0.1.4-aarch64 (2).dmg"), placeFile(part, asset.first, "0.1.4", fileKeyOf(part)))
+    assertEquals(folder.resolve("j3-0.1.4-aarch64 (2).dmg"), holdFile(part).use { placeFile(part, asset.first, "0.1.4", it) })
     assertEquals("the user's", Files.readString(folder.resolve("j3-0.1.4-aarch64.dmg")))
     assertEquals("new", Files.readString(folder.resolve("j3-0.1.4-aarch64 (2).dmg")))
     assertFalse(Files.exists(part))
@@ -245,8 +258,7 @@ class J3UpdatesTest {
     f.updates.download()
     f.run()
     // The part is replaced by another file while the proofs run: it is not j3's to delete.
-    Files.delete(f.part)
-    Files.writeString(f.part, "another's")
+    f.swap()
     f.updates.cancel()
     gate.complete(Unit)
     f.run()
@@ -301,12 +313,72 @@ class J3UpdatesTest {
 
   @Test
   fun `whole review - a final name is given only to the file that j3 wrote`() {
+    val keys = LinuxKeys()
     val part = Files.writeString(folder.resolve("j3-0.1.4-aarch64.dmg.part"), "ours")
-    val ours = fileKeyOf(part)
-    Files.delete(part)
-    Files.writeString(part, "another's")
-    assertEquals(null, placeFile(part, asset.first, "0.1.4", ours))
+    holdFile(part, keys).use { ours ->
+      val key = keys(part)!!
+      Files.delete(part)
+      Files.writeString(part, "another's")
+      keys.madeAfter(part, key, ours.held)
+      assertEquals(null, placeFile(part, asset.first, "0.1.4", ours))
+    }
     assertFalse(Files.exists(folder.resolve("j3-0.1.4-aarch64.dmg")))
     assertEquals(null, placeFile(part, asset.first, "0.1.4", null))
+  }
+
+  @Test
+  fun `CI on Linux - a part that j3 let go gets no final name, though its key is the same`() {
+    val keys = LinuxKeys()
+    val part = Files.writeString(folder.resolve("j3-0.1.4-aarch64.dmg.part"), "ours")
+    val ours = holdFile(part, keys)
+    ours.close()
+    assertEquals(null, placeFile(part, asset.first, "0.1.4", ours))
+    assertEquals("ours", Files.readString(part))
+    assertFalse(Files.exists(folder.resolve("j3-0.1.4-aarch64.dmg")))
+  }
+
+  @Test
+  fun `CI on Linux - j3 holds its part while the proofs run, and lets it go when it is named`() {
+    val f = Fixture()
+    f.updates.check()
+    f.run()
+    f.updates.download()
+    f.run()
+    assertTrue(f.updates.state.value is UpdateState.Ready)
+    assertEquals(true, f.heldInProofs)
+    assertFalse(f.own!!.held)
+  }
+
+  @Test
+  fun `CI on Linux - j3 lets its part go after a failed proof, a Cancel, a name not given and the end of the app`() {
+    /** Downloads with [f], ends it with [end], and checks that the part is gone and j3 holds it no more. */
+    fun ends(f: Fixture, end: () -> Unit = {}) {
+      f.updates.check()
+      f.run()
+      f.updates.download()
+      f.run()
+      end()
+      assertFalse(f.own!!.held)
+      assertFalse(Files.exists(f.part))
+    }
+    ends(Fixture(results = listOf(ProofResult.Failed(Proof.CHECKSUM, "The checksum differs from GitHub's."))))
+    ends(Fixture(placeable = false))
+    val gate = CompletableDeferred<Unit>()
+    val cancelled = Fixture(proofGate = gate)
+    ends(cancelled) {
+      cancelled.updates.cancel()
+      gate.complete(Unit)
+      cancelled.run()
+    }
+    val last = CompletableDeferred<Unit>()
+    val ended = Fixture(proofGate = last)
+    ends(ended) {
+      ended.updates.stop()
+      ended.run()
+      // The programs of the proofs do not end at a stop: j3 holds its part until they end.
+      assertTrue(ended.own!!.held)
+      last.complete(Unit)
+      ended.run()
+    }
   }
 }

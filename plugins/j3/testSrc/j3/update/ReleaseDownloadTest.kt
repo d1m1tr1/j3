@@ -9,15 +9,37 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetSocketAddress
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Collections
+
+/** Holds the file at [path] open as j3 holds its part, with the keys of [keyOf]. */
+internal fun holdFile(path: Path, keyOf: (Path) -> Any? = ::fileKeyOf): OwnFile =
+  OwnFile.of(FileChannel.open(path, StandardOpenOption.WRITE), keyOf(path), keyOf)!!
+
+/**
+ * The keys of the disk as Linux gives them: a file that is deleted and closed gives its key to the next new file. On
+ * macOS this does not occur, so the test says it with [madeAfter].
+ */
+internal class LinuxKeys : (Path) -> Any? {
+  private val same = HashMap<Any, Any>()
+
+  override fun invoke(path: Path): Any? = fileKeyOf(path)?.let { same[it] ?: it }
+
+  /** [path] was made after the file of [old] was deleted: it gets [old] when no one held that file open ([held]). */
+  fun madeAfter(path: Path, old: Any, held: Boolean) {
+    if (!held) same[fileKeyOf(path)!!] = old
+  }
+}
 
 class ReleaseDownloadTest {
   @TempDir
@@ -32,8 +54,12 @@ class ReleaseDownloadTest {
   /** Lets a handler of the server that holds its answer back go: at the end of each test, so no thread is left. */
   private val release = java.util.concurrent.CountDownLatch(1)
 
+  /** The parts that the downloads of a test hold: let go at its end. */
+  private val holds: MutableList<OwnFile> = Collections.synchronizedList(ArrayList())
+
   @AfterEach
   fun stop() {
+    holds.forEach { it.close() }
     release.countDown()
     server?.stop(0)
   }
@@ -73,7 +99,7 @@ class ReleaseDownloadTest {
 
   private fun get(base: String, size: Long = bytes.size.toLong(), with: ReleaseDownload = download(), url: String = base + path): Downloaded = runBlocking {
     withTimeout(30_000) { with.get(Asset("j3-aarch64.dmg", size, url, hex), "0.1.4", downloads, "j3-0.1.4-aarch64.dmg") {} }
-  }
+  }.also { got -> (got as? Downloaded.Done)?.own?.let { holds += it } }
 
   private fun parts() = Files.list(downloads).use { list -> list.map { it.fileName.toString() }.toList() }
 
@@ -243,15 +269,49 @@ class ReleaseDownloadTest {
 
   @Test
   fun `Codex on cea04e35e203 - a file put in the place of the part is not deleted`() {
+    val keys = LinuxKeys()
     val part = downloads.resolve("x.part")
     Files.writeString(part, "ours")
-    val ours = fileKeyOf(part)
+    val ours = holdFile(part, keys)
+    val key = keys(part)!!
     Files.delete(part)
     Files.writeString(part, "theirs")
+    keys.madeAfter(part, key, ours.held)
     deleteIfOurs(part, ours)
     assertEquals("theirs", Files.readString(part))
-    deleteIfOurs(part, fileKeyOf(part))
+    ours.close()
+    holdFile(part, keys).use { deleteIfOurs(part, it) }
     assertTrue(Files.notExists(part))
+  }
+
+  @Test
+  fun `CI on Linux - a part is held from when it is made, and a file that is let go is never j3's`() {
+    val got = get(serve { send(it, bytes) }) as Downloaded.Done
+    val own = got.own!!
+    assertTrue(own.held)
+    assertTrue(own.isAt(got.part))
+    own.close()
+    // A key that the disk could now give to another file is no proof.
+    assertFalse(own.isAt(got.part))
+    deleteIfOurs(got.part, own)
+    assertTrue(Files.exists(got.part))
+  }
+
+  @Test
+  fun `CI on Linux - with the keys of Linux, a file put in place of a part that j3 let go is not deleted`() {
+    val keys = LinuxKeys()
+    val part = downloads.resolve("x.part")
+    Files.writeString(part, "ours")
+    val ours = holdFile(part, keys)
+    val key = keys(part)!!
+    ours.close()
+    Files.delete(part)
+    Files.writeString(part, "theirs")
+    keys.madeAfter(part, key, ours.held)
+    // The other file has j3's old key now, as on Linux: only the hold tells them apart.
+    assertEquals(key, keys(part))
+    deleteIfOurs(part, ours)
+    assertEquals("theirs", Files.readString(part))
   }
 
   @Test

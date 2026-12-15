@@ -50,7 +50,7 @@ class J3Updates(
   private val look: suspend () -> Look,
   private val download: suspend (Release, Pair<Asset, Asset>, (Long) -> Unit) -> Downloaded,
   private val proofs: suspend (Release, Pair<Asset, Asset>, Downloaded.Done) -> List<ProofResult>,
-  private val place: suspend (Release, Asset, Path, Any?) -> Path?,
+  private val place: suspend (Release, Asset, Path, OwnFile?) -> Path?,
   /** Where the work runs: the IO threads in the app, a test's own in a test. */
   private val io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -108,15 +108,15 @@ class J3Updates(
 
   private suspend fun downloadNow(release: Release, asset: Pair<Asset, Asset>) {
     var part: Path? = null
-    var ours: Any? = null
+    var own: OwnFile? = null
     var placed = false
     try {
       val got = download(release, asset) { done -> _state.update { if (it is UpdateState.Downloading && it.release == release) it.copy(done = done) else it } }
       // The part is j3's from here on, also when a Cancel comes now: the cleanup knows it, and only it.
       if (got is Downloaded.Done) {
         part = got.part
-        // What the downloader made, not what is at the path now.
-        ours = got.key
+        // What the downloader made and holds, not what is at the path now.
+        own = got.own
       }
       // A Cancel meanwhile: nothing more is done or said.
       currentCoroutineContext().ensureActive()
@@ -133,7 +133,7 @@ class J3Updates(
             return
           }
           currentCoroutineContext().ensureActive()
-          val file = place(release, asset.first, got.part, ours)
+          val file = place(release, asset.first, got.part, own)
           if (file == null) {
             _state.value = UpdateState.Failed(release, DOWNLOADS_NOT_WRITTEN, asset = asset)
             return
@@ -143,14 +143,18 @@ class J3Updates(
           val kept = synchronized(lock) {
             (me?.isActive == true).also { if (it) _state.value = UpdateState.Ready(release, file, results) }
           }
-          if (!kept) deleteIfOurs(file, ours)
+          if (!kept) deleteIfOurs(file, own)
           placed = true
         }
       }
     }
     finally {
       // A stop while the proofs run, a failed proof, a name that could not be given: the `.part` goes.
-      if (!placed) part?.let { withContext(NonCancellable) { deleteIfOurs(it, ours) } }
+      // Then j3 lets the file go, in each end: only after the delete, so that no other file can have its key before.
+      withContext(NonCancellable) {
+        if (!placed) part?.let { deleteIfOurs(it, own) }
+        own?.close()
+      }
     }
   }
 
@@ -232,11 +236,11 @@ private fun partName(release: Release, asset: Asset): String =
 /**
  * Gives the proven [part] its final name (Calls made 4): the first free one, made as a new link that never replaces
  * anything, then the `.part` goes; when that name was taken meanwhile, the next free one is tried once. Only the file
- * that j3 wrote, [ours] by [fileKeyOf], gets a name: one put in its place gets none. Null when none could be given.
+ * that j3 wrote and holds, [own], gets a name: one put in its place gets none. Null when none could be given.
  */
-internal fun placeFile(part: Path, asset: Asset, version: String, ours: Any?): Path? {
+internal fun placeFile(part: Path, asset: Asset, version: String, own: OwnFile?): Path? {
   val folder = part.parent ?: return null
-  if (ours == null || fileKeyOf(part) != ours) return null
+  if (own == null || !own.isAt(part)) return null
   repeat(2) {
     val name = downloadName(asset, version) { Files.exists(folder.resolve(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) } ?: return null
     val target = folder.resolve(name)
@@ -250,11 +254,11 @@ internal fun placeFile(part: Path, asset: Asset, version: String, ours: Any?): P
       return null
     }
     // The name is of the file that was proven, or it goes again.
-    if (fileKeyOf(target) != ours) {
+    if (!own.isAt(target)) {
       runCatching { Files.delete(target) }
       return null
     }
-    deleteIfOurs(part, ours)
+    deleteIfOurs(part, own)
     return target
   }
   return null

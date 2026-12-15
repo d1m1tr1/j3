@@ -63,8 +63,11 @@ fun noRoomWords(version: String, size: Long): String = "There is not room for j3
 
 /** How a download ended. */
 sealed interface Downloaded {
-  /** The [part] that j3 made and wrote, its hash, and what the disk calls it ([fileKeyOf]): it is j3's while it is that file. */
-  data class Done(val part: Path, val sha256: String, val key: Any? = null) : Downloaded
+  /**
+   * The [part] that j3 made and wrote, its hash, and [own], j3's hold on it: null when the disk gives no key. The one
+   * that gets [own] must close it when the part is placed or deleted.
+   */
+  data class Done(val part: Path, val sha256: String, val own: OwnFile? = null) : Downloaded
   data class Failed(val words: String) : Downloaded
   data object Stopped : Downloaded
 }
@@ -210,7 +213,7 @@ class ReleaseDownload(
     val part = real.resolve("$name.part")
     if (part.parent != real) return Downloaded.Failed(DOWNLOADS_NOT_WRITTEN)
     var made: FileChannel? = null
-    var ours: Any? = null
+    var own: OwnFile? = null
     var kept = false
     try {
       // Made, and kept open, in one step with the cleanup's: a stop right after it still deletes it.
@@ -218,7 +221,7 @@ class ReleaseDownload(
       val making = withContext(NonCancellable + Dispatchers.IO) {
         makePart(part).also { result ->
           made = result.getOrNull()
-          if (made != null) ours = fileKeyOf(part)
+          made?.let { own = OwnFile.of(it, fileKeyOf(part)) }
         }
       }
       making.exceptionOrNull()?.let { return Downloaded.Failed(it.message ?: DOWNLOADS_NOT_WRITTEN) }
@@ -228,15 +231,16 @@ class ReleaseDownload(
       val channel = made!!
       val got = withStream(stream, last, idle) { copy(asset, channel, stream, last, idle, progress) }
       kotlin.coroutines.coroutineContext.ensureActive()
-      val result = (got ?: Downloaded.Failed(DOWNLOAD_STOPPED)).let { if (it is Downloaded.Done) it.copy(part = part, key = ours) else it }
+      val result = (got ?: Downloaded.Failed(DOWNLOAD_STOPPED)).let { if (it is Downloaded.Done) it.copy(part = part, own = own) else it }
       kept = result is Downloaded.Done
       return result
     }
     finally {
       withContext(NonCancellable + Dispatchers.IO) {
-        runCatching { made?.close() }
-        // Only the file that j3 made: one put in its place meanwhile is not deleted.
-        if (!kept && ours != null) deleteIfOurs(part, ours)
+        // Only the file that j3 made: one put in its place meanwhile is not deleted. It is deleted before it is closed.
+        if (!kept) deleteIfOurs(part, own)
+        // A part that is kept stays open: the hold goes to the caller with it.
+        if (!kept || own == null) runCatching { made?.close() }
       }
     }
   }
@@ -301,8 +305,31 @@ class ReleaseDownload(
 internal fun fileKeyOf(path: Path): Any? =
   runCatching { Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() }.getOrNull()
 
-/** Deletes [path] only when it is still the file [ours] (by [fileKeyOf]) and a plain file. */
-internal fun deleteIfOurs(path: Path, ours: Any?) {
-  if (ours == null || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || fileKeyOf(path) != ours) return
+/**
+ * A file that j3 made, by its [key] ([fileKeyOf]), and held open by [channel] from when j3 made it. Linux gives the key
+ * of a file that is deleted and closed to the next new file at once. While j3 holds the file, its key goes to no other
+ * file. [keyOf] reads the key of a path.
+ */
+class OwnFile private constructor(private val channel: FileChannel, private val key: Any, private val keyOf: (Path) -> Any?) : AutoCloseable {
+  /** Whether j3 still holds the file. */
+  internal val held: Boolean get() = channel.isOpen
+
+  /** Whether [path] is this file itself, not a link and not a file put in its place. False when j3 holds it no more. */
+  fun isAt(path: Path): Boolean = channel.isOpen && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && keyOf(path) == key
+
+  /** Lets the file go. After this, [isAt] is false. */
+  override fun close() {
+    runCatching { channel.close() }
+  }
+
+  internal companion object {
+    /** The hold of [channel], open on the file of [key]; null when the disk gives no key. */
+    fun of(channel: FileChannel, key: Any?, keyOf: (Path) -> Any? = ::fileKeyOf): OwnFile? = key?.let { OwnFile(channel, it, keyOf) }
+  }
+}
+
+/** Deletes [path] only when it is still the file [own] and a plain file. */
+internal fun deleteIfOurs(path: Path, own: OwnFile?) {
+  if (own == null || !own.isAt(path)) return
   runCatching { Files.delete(path) }
 }
