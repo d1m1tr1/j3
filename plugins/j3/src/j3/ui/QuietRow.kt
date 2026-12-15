@@ -2,10 +2,6 @@ package j3.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -16,24 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
@@ -42,15 +25,15 @@ import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import j3.ui.kit.kitRowBehaviour
+import j3.ui.kit.rememberRowShown
+import j3.ui.kit.shown
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
@@ -103,15 +86,13 @@ fun QuietRow(
   actions: (@Composable RowScope.() -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null, lead: (@Composable () -> Unit)? = null,
   expanded: Boolean? = null, onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  var focused by remember { mutableStateOf(false) }
-  var inside by remember { mutableStateOf(false) }
-  // A press of the mouse also gives the row the focus: no ring then, until a key is used.
-  var byPointer by remember { mutableStateOf(false) }
+  // The quiet row's tested keys and states are the kit's row behaviour; its look stays its own until its panels move.
+  val state = rememberRowShown()
+  val seen = state.shown()
   val shown = LocalShown.current
-  val over = shown?.hovered ?: hovered
-  val ring = shown?.focused ?: (focused && !byPointer)
+  val over = seen.over
+  val ring = seen.ring
+  val inside = seen.inside
   val quiet = shadeColor(J3Palette.quiet)
   val shape = RoundedCornerShape(QuietRowLook.CORNER.dp)
   val ground = when {
@@ -120,40 +101,9 @@ fun QuietRow(
     else -> Color.Transparent
   }
   val said = quietRowSaid(name.text, tail.text, fact, expanded)
-  val menu by androidx.compose.runtime.rememberUpdatedState(onMenu)
   var row = modifier.fillMaxWidth().height(QuietRowLook.HEIGHT.dp).clip(shape).background(ground, shape)
   if (ring) row = row.border(1.dp, shadeColor(J3Palette.focus), shape)
-  row = row
-    .onFocusChanged {
-      focused = it.isFocused
-      inside = it.hasFocus
-      if (!it.hasFocus) byPointer = false
-    }
-    .pointerInput(Unit) {
-      awaitPointerEventScope {
-        while (true) {
-          val event = awaitPointerEvent(PointerEventPass.Initial)
-          if (event.type != PointerEventType.Press) continue
-          byPointer = true
-          // The right button opens the row's menu.
-          if (event.buttons.isSecondaryPressed) menu?.invoke()
-        }
-      }
-    }
-    .hoverable(source)
-  if (onClick != null) {
-    row = row
-      .onPreviewKeyEvent { event ->
-        byPointer = false
-        // Only the row's own focus: a button inside the row that has the focus gets its keys.
-        if (!focused) return@onPreviewKeyEvent false
-        val press = event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar
-        if (press && event.type == KeyEventType.KeyUp) onClick()
-        press
-      }
-      .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
-  }
-  row = row.semantics(mergeDescendants = true) { contentDescription = said }.padding(horizontal = QuietRowLook.PAD.dp)
+  row = row.kitRowBehaviour(state, said, onMenu, onClick).padding(horizontal = QuietRowLook.PAD.dp)
   val content = @Composable {
     QuietLine(row, icon, lead, quiet) {
       Text(name, color = if (strong) shadeColor(J3Palette.text) else shadeColor(J3Palette.dim), fontSize = QuietRowLook.NAME.sp, maxLines = 1, softWrap = false,

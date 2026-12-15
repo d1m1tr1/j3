@@ -266,6 +266,8 @@ jvm_library(
         "//platform/vcs-impl:vcs-impl_test_lib",
         "//platform/diff-impl",
         "//platform/diff-impl:diff-impl_test_lib",
+        "//libraries/compose-foundation-desktop-junit",
+        "//libraries/compose-foundation-desktop-junit:compose-foundation-desktop-junit_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end
