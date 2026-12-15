@@ -407,8 +407,9 @@ class TalkServiceTest {
     fun startedStopped(id: String) = store.transcript(id).filterIsInstance<TranscriptItem.StartedStopped>()
   }
 
-  private fun starts(scratch: Boolean = false, starting: Boolean = true, askLimitMs: Long = 10 * 60_000L, block: (Starts) -> Unit) = withHome(home.toString()) {
-    val store = ThreadStore()
+  private fun starts(scratch: Boolean = false, starting: Boolean = true, askLimitMs: Long = 10 * 60_000L, storeOf: () -> ThreadStore = { ThreadStore() },
+                     block: (Starts) -> Unit) = withHome(home.toString()) {
+    val store = storeOf()
     val clock = AtomicLong(1_000_000_000L)
     val level = AtomicReference(Level.ALLOWED)
     val project = Files.createDirectories(home.resolve("shop")).toString()
@@ -1246,6 +1247,60 @@ class TalkServiceTest {
     }
     finally {
       next.close()
+    }
+  }
+
+  /** A store whose flush fails while [flushFails], and whose first read of a transcript fails while [readFails]. */
+  private class Failing : ThreadStore() {
+    @Volatile var flushFails = false
+    @Volatile var readFails = false
+
+    override fun flush(id: String) {
+      if (flushFails) throw java.io.IOException("disk full")
+      super.flush(id)
+    }
+
+    override fun transcript(id: String): List<TranscriptItem> {
+      if (readFails) throw java.io.IOException("not readable now")
+      return super.transcript(id)
+    }
+  }
+
+  @Test
+  fun `Codex on d04924c - a note is told only when its flush worked, and an unread transcript sends no second note`() {
+    lateinit var failing: Failing
+    starts(storeOf = { Failing().also { failing = it } }) { s ->
+      val a = s.thread("Alpha")
+      val made = s.started(a, "Flush fails")
+      s.store.update(made.id) { it.copy(outcome = j3.threads.TurnOutcome.DONE) }
+      failing.flushFails = true
+      s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+      assertEquals(1, s.notes(a.id).size)
+      assertTrue(!s.store.get(made.id)!!.firstTurnNoted, "the note is in memory only: not told")
+      failing.flushFails = false
+      // The next start of j3 cannot read A's transcript: it sends nothing and decides at a later start.
+      failing.readFails = true
+      val handed = CopyOnWriteArrayList<String>()
+      val next = TalkService(s.store, home, agentName = { "Replay" }, deliverer = { _, _, text, _, _ -> handed += text; false }, levels = { Level.OFF })
+      try {
+        next.noteMissed()
+        assertTrue(handed.isEmpty(), handed.toString())
+        assertTrue(!s.store.get(made.id)!!.firstTurnNoted)
+      }
+      finally {
+        next.close()
+      }
+      // A later start reads it: the note stands, so it is only marked.
+      failing.readFails = false
+      val later = TalkService(s.store, home, agentName = { "Replay" }, deliverer = { _, _, text, _, _ -> handed += text; false }, levels = { Level.OFF })
+      try {
+        later.noteMissed()
+        assertTrue(handed.isEmpty(), handed.toString())
+        assertTrue(s.store.get(made.id)!!.firstTurnNoted)
+      }
+      finally {
+        later.close()
+      }
     }
   }
 }

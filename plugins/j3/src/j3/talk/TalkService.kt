@@ -781,9 +781,17 @@ class TalkService(
       if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) continue
       if (!noting.add(thread.id)) continue
       // Saved in the starter, and j3 stopped before it set the mark: told now, with no second copy.
-      if (noteStands(starter, thread.id)) {
-        told(thread.id)
-        continue
+      when (noteStands(starter, thread.id)) {
+        true -> {
+          told(thread.id)
+          continue
+        }
+        // Not read: no note, which could be a second one, and no mark. The next start of j3 looks again.
+        null -> {
+          noting.remove(thread.id)
+          continue
+        }
+        false -> {}
       }
       note(thread) { canRead ->
         if (thread.problem == FIRST_NOT_TAKEN) notTakenNoteText(thread.title, thread.id, canRead) else noteText(thread.title, thread.id, outcome, canRead)
@@ -792,11 +800,13 @@ class TalkService(
   }
 
   /** Whether the transcript of [starter] holds j3's note about [started]. Reads the file of a transcript not in memory. */
-  private fun noteStands(starter: String, started: String): Boolean = try {
+  /** True when it stands, false when it does not, null when the transcript could not be read: j3 does not know. */
+  private fun noteStands(starter: String, started: String): Boolean? = try {
     store.transcript(starter).any { it is TranscriptItem.FromThread && it.note && it.fromThread == started }
   }
-  catch (_: Exception) {
-    false
+  catch (e: Exception) {
+    LOG.warn("j3 talk: a starter's transcript was not read: ${e.javaClass.simpleName}")
+    null
   }
 
   /** [id]'s note is written in its starter, or none can ever come: it is not given again, also after a restart. */
@@ -822,12 +832,16 @@ class TalkService(
       val text = sentence(levelOf(starter.projectPath) != Level.OFF)
       // Told by what the starter's transcript holds, once it is on the disk: a session that only says it took the note tells nothing.
       deliverer.deliverNote(starter.id, factsOf(started), text, onWritten = {
-        try {
+        // A flush that failed leaves the note in memory only: not told, and the next start of j3 decides.
+        val flushed = try {
           store.flush(starter.id)
+          true
         }
-        catch (_: Exception) {
+        catch (e: Exception) {
+          LOG.warn("j3 talk: a note was not written to the disk: ${e.javaClass.simpleName}")
+          false
         }
-        if (noteStands(starter.id, started.id)) told(started.id)
+        if (flushed && noteStands(starter.id, started.id) == true) told(started.id)
       })
     }
     catch (e: Exception) {

@@ -422,7 +422,7 @@ open class ThreadStore(
   }
 
   /** Writes the latest item to disk if it is not there yet. Call at the points where losing it would matter. */
-  fun flush(id: String) {
+  open fun flush(id: String) {
     synchronized(lock) {
       if (id in stale) rewrite(id) else unwritten[id]?.let { writeLine(id, it) }
       unwritten.remove(id)
