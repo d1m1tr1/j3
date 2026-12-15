@@ -90,7 +90,8 @@ internal suspend fun p49LogPicture(project: Project, repository: String, frame: 
     com.intellij.openapi.fileEditor.ex.FileEditorProviderManager.getInstance().getProviderList(project, file).map { it.editorTypeId }.toString()
 
   val said = ArrayList<String>()
-  for ((name, short) in files) {
+  // Each tab is opened in each theme anew: a tab drawn before a change of theme is not what the user sees.
+  inBothThemes { theme -> for ((name, short) in files) {
     val path = "$dir/$name"
     val filePath = com.intellij.vcsUtil.VcsUtil.getFilePath(Path.of(repository, path), false)
     val (was, now) = withContext(Dispatchers.IO) {
@@ -100,7 +101,7 @@ internal suspend fun p49LogPicture(project: Project, repository: String, frame: 
     val after = P49Revision(filePath, now, commit)
     val change = com.intellij.openapi.vcs.changes.Change(before, after)
     val producer = com.intellij.openapi.vcs.changes.actions.diff.ChangeDiffRequestProducer.create(project, change)
-    if (producer == null) { said += "$name: no diff"; continue }
+    if (producer == null) { if (theme == "light") said += "$name: no diff"; continue }
     // The file of a side as the diff makes it, and the editors the platform has for it.
     val side = withContext(Dispatchers.IO) {
       val request = producer.process(com.intellij.openapi.util.UserDataHolderBase(), com.intellij.openapi.progress.EmptyProgressIndicator())
@@ -122,7 +123,7 @@ internal suspend fun p49LogPicture(project: Project, repository: String, frame: 
       }
       " viewer=${processor?.activeViewer?.javaClass?.simpleName} contents=$contents"
     }
-    inBothThemes { theme -> delay(500); frame("p49-diff-$short-$theme") }
+    frame("p49-diff-$short-$theme")
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(diffFile) }
     // An SVG has text, so the diff shows its text first; the diff's binary viewer, picked in its toolbar, shows the sides' editors.
     val binaryShows = if (!name.endsWith(".svg")) "" else {
@@ -137,7 +138,7 @@ internal suspend fun p49LogPicture(project: Project, repository: String, frame: 
         val processor = (FileEditorManager.getInstance(project).getSelectedEditor(binaryFile) as? com.intellij.diff.editor.DiffEditorViewerFileEditor)?.editorViewer as? com.intellij.diff.impl.DiffRequestProcessor
         " viewer=${processor?.activeViewer?.javaClass?.simpleName}"
       }
-      inBothThemes { theme -> delay(500); frame("p49-binary-$short-$theme") }
+      frame("p49-binary-$short-$theme")
       withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(binaryFile) }
       " binary[$shown]"
     }
@@ -147,9 +148,9 @@ internal suspend fun p49LogPicture(project: Project, repository: String, frame: 
     delay(3000)
     val versionShows = shows()
     val versionEditor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).getSelectedEditor(version)?.javaClass?.simpleName }
-    inBothThemes { theme -> delay(500); frame("p49-version-$short-$theme") }
+    frame("p49-version-$short-$theme")
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(version) }
-    said += "$name: diff[$sideLine shows ${diffShows}]$binaryShows version[providers=${providers(version)} editor=$versionEditor shows $versionShows]"
-  }
+    if (theme == "light") said += "$name: diff[$sideLine shows ${diffShows}]$binaryShows version[providers=${providers(version)} editor=$versionEditor shows $versionShows]"
+  } }
   return "commit=${commit.take(7)} " + said.joinToString(" | ")
 }
