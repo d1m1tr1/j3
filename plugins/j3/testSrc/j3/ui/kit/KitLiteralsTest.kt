@@ -134,29 +134,57 @@ private const val NUMBER = """-?\d+(?:\.\d+)?f?"""
 /** A number that is not part of a name or of another number before it. */
 private const val FREE = """(?<![\w.])"""
 
+/** An opening parenthesis, after spaces or line breaks (a stripped comment is spaces too). */
+private const val OPEN = """\s*\(\s*"""
+
 private val PATTERNS: Map<String, Regex> = mapOf(
   "dp" to Regex("""$FREE($NUMBER)\.dp\b"""),
-  "sp" to Regex("""$FREE($NUMBER)\.sp\b"""),
-  "em" to Regex("""$FREE($NUMBER)\.em\b"""),
+  "sp" to Regex("""$FREE$NUMBER\.sp\b"""),
+  "em" to Regex("""$FREE$NUMBER\.em\b"""),
   "color" to Regex(
-    """java\.awt\.Color\(|(?<!\w)JBColor\(\s*(?:0[xX]|Color\()|(?<!\w)Color\(\s*(?:0[xX]|-?\d)|(?<!\w)Shade\(\s*0[xX]"""
+    """java\.awt\.Color$OPEN|(?<!\w)JBColor$OPEN(?:0[xX]|Color$OPEN)|(?<!\w)Color$OPEN(?:0[xX]|-?\d)|(?<!\w)Shade${OPEN}0[xX]"""
   ),
-  "shape" to Regex("""(?<![\w.])RoundedCornerShape\(\s*-?\d"""),
+  "shape" to Regex("""(?<![\w.])RoundedCornerShape$OPEN-?\d"""),
   "swing" to Regex(
-    """JBUI\.scale\(\s*-?\d|JBUI\.Borders\.empty\(\s*-?\d|JBUI\.insets\(\s*-?\d|(?<![\w.])JBInsets\(\s*-?\d|""" +
-    """(?<![\w])Font\([^()\n]*,\s*$NUMBER\s*\)|deriveFont\(\s*-?\d"""
+    """JBUI\s*\.\s*scale$OPEN-?\d|JBUI\s*\.\s*Borders\s*\.\s*empty$OPEN-?\d|JBUI\s*\.\s*insets$OPEN-?\d|(?<![\w.])JBInsets$OPEN-?\d|deriveFont$OPEN-?\d"""
   ),
 )
+
+/** `Font(` as a constructor call, not `deriveFont(` or `JBFont(`. */
+private val FONT_CALL = Regex("""(?<!\w)Font\s*\(""")
+
+private val WHOLE_NUMBER = Regex("""\s*$NUMBER\s*""")
+
+/**
+ * The calls `Font(…, <number>)` in [code]: the last argument at the call's own depth is a number. Arguments may hold
+ * calls of their own and run over several lines.
+ */
+private fun fontSizes(code: String): Int = FONT_CALL.findAll(code).count { match ->
+  var depth = 0
+  var lastComma = -1
+  var index = match.range.last + 1
+  var end = -1
+  while (index < code.length && end < 0) {
+    when (code[index]) {
+      '(', '[', '{' -> depth++
+      ')', ']', '}' -> if (depth == 0) end = index else depth--
+      ',' -> if (depth == 0) lastComma = index
+    }
+    index++
+  }
+  end > 0 && lastComma > 0 && WHOLE_NUMBER.matches(code.substring(lastComma + 1, end))
+}
 
 /** The literals of spec section 6 in [code] (already stripped), by kind. A kind with none is left out. */
 internal fun literalsIn(code: String): Map<String, Int> {
   val counts = LinkedHashMap<String, Int>()
   for ((kind, pattern) in PATTERNS) {
-    val found = pattern.findAll(code).count { match ->
-      // `0.dp` is no size: it is the absence of one.
+    var found = pattern.findAll(code).count { match ->
+      // `0.dp` is no size: it is the absence of one. Only `dp` has this exception (spec section 6).
       val number = if (match.groups.size > 1) match.groups[1]?.value else null
       number == null || number.trimEnd('f').toDouble() != 0.0
     }
+    if (kind == "swing") found += fontSizes(code)
     if (found > 0) counts[kind] = found
   }
   return counts
@@ -294,6 +322,15 @@ class KitLiteralsTest {
     assertEquals(mapOf("swing" to 1), literalsIn("label.font = label.font.deriveFont(13f)"))
     assertEquals(mapOf("swing" to 1), literalsIn("Font(\"Inter\", Font.PLAIN, 13)"))
     assertEquals(mapOf("swing" to 4), literalsIn("JBUI.scale(8); JBUI.Borders.empty(4, 8); JBUI.insets(2); JBInsets(1, 2, 3, 4)"))
+    // Only `0.dp` is let through: a text size of 0 is still a literal.
+    assertEquals(mapOf("sp" to 1, "em" to 1), literalsIn("TextStyle(fontSize = 0.sp, letterSpacing = 0.em)"))
+    // Spaces, line breaks and a comment between a name and its parenthesis hide nothing.
+    assertEquals(mapOf("color" to 1, "swing" to 1), literalsIn(stripCommentsAndStrings("Color (0xFF112233); JBUI.scale/* size */(8)")))
+    assertEquals(mapOf("color" to 1), literalsIn("Shade(\n  0x1, 0x2)"))
+    // A font with a call in its arguments, and one over several lines.
+    assertEquals(mapOf("swing" to 1), literalsIn("Font(getFamily(), Font.PLAIN, 13)"))
+    assertEquals(mapOf("swing" to 1), literalsIn("Font(\n  name,\n  Font.PLAIN,\n  13f,\n)".replace(",\n)", "\n)")))
+    assertEquals(emptyMap<String, Int>(), literalsIn("Font(name, Font.PLAIN, size); JBFont.create(font, 13); deriveFont(Font.BOLD)"))
   }
 
   @Test

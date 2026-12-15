@@ -2,7 +2,7 @@
 src/j3/actions/ProjectCommandsDialog.kt	0	0	0	0	0	6
 src/j3/actions/WorktreeFilesPanel.kt	0	0	0	0	0	22
 src/j3/code/ui/NavBoards.kt	0	0	0	2	0	0
-src/j3/code/ui/NavLook.kt	0	0	0	5	0	1
+src/j3/code/ui/NavLook.kt	0	0	0	5	0	2
 src/j3/dev/DevCommands.kt	51	4	0	7	0	12
 src/j3/dev/HighlightDev.kt	2	0	0	0	0	0
 src/j3/dev/ModelShotsDev.kt	3	0	0	0	0	0
