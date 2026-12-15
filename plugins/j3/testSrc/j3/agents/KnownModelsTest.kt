@@ -195,4 +195,72 @@ class KnownModelsTest {
     }
     assertEquals(before, Files.readString(file))
   }
+
+  private fun row(id: String) = ModelChoice(id, id.uppercase())
+  private val four = listOf(row("a-high"), row("a-low"), row("b-high"), row("b-low"))
+
+  @Test
+  fun `a listed check keeps the efforts and the agent's own model`() = withTempHome { home ->
+    val kept = KnownModels(home.resolve("agent-models.json"))
+    kept.put("antigravity", null, listOf(row("a-high"), row("a-low")), listOf(ModelChoice("low", "Low"), ModelChoice("high", "High")), current = "a-high")
+    assertFalse(kept.putListed("antigravity", listOf(row("a-high"), row("a-low"), row("b-high"))))
+    val known = kept.of("antigravity", null)!!
+    assertEquals(listOf(row("a-high"), row("a-low"), row("b-high")), known.models)
+    assertEquals(listOf(ModelChoice("low", "Low"), ModelChoice("high", "High")), known.efforts)
+    assertEquals("a-high", known.current)
+  }
+
+  @Test
+  fun `a shorter list in the same run keeps the rows seen`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    val kept = KnownModels(file)
+    assertFalse(kept.putListed("antigravity", four))
+    assertTrue(kept.putListed("antigravity", listOf(row("b-high"), row("a-low"))))
+    assertEquals(listOf(row("b-high"), row("a-low"), row("a-high"), row("b-low")), kept.of("antigravity", null)?.models)
+    // A list as long as the rows seen is taken as it is, and the file has exactly those rows.
+    val again = listOf(row("c-1"), row("c-2"), row("c-3"), row("c-4"))
+    assertFalse(kept.putListed("antigravity", again))
+    assertEquals(again, KnownModels(file).of("antigravity", null)?.models)
+  }
+
+  @Test
+  fun `rows a thread listed in this run count as seen`() = withTempHome { home ->
+    val kept = KnownModels(home.resolve("agent-models.json"))
+    kept.put("antigravity", null, four, emptyList())
+    assertTrue(kept.putListed("antigravity", four.take(3)))
+    assertEquals(four, kept.of("antigravity", null)?.models)
+  }
+
+  @Test
+  fun `a new run takes the list as it is`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    val first = KnownModels(file)
+    first.putListed("antigravity", four)
+    assertTrue(first.putListed("antigravity", four.take(2)))
+    val next = KnownModels(file)
+    assertFalse(next.putListed("antigravity", four.take(2)))
+    val known = next.of("antigravity", null)!!
+    assertEquals(four.take(2), known.models)
+    assertEquals(four.drop(2).toSet(), known.dropped.toSet())
+  }
+
+  @Test
+  fun `a model that left the list is dropped from current`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    KnownModels(file).put("antigravity", null, four, emptyList(), current = "b-low")
+    val next = KnownModels(file)
+    next.putListed("antigravity", four.take(2))
+    assertNull(next.of("antigravity", null)?.current)
+  }
+
+  @Test
+  fun `an agent added by the user is never listed this way`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    val kept = KnownModels(file)
+    val command = listOf("/opt/agent/bin/agent")
+    kept.put("custom-1", command, models, efforts)
+    kept.putListed("custom-1", four)
+    assertEquals(Known(models, efforts), KnownModels(file).of("custom-1", command))
+    assertFalse(Files.readString(file).contains("a-high") && Files.readString(file).substringAfter("\"custom\"").contains("a-high"))
+  }
 }

@@ -56,6 +56,9 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
 
+  /** Of the built-in agents, by id: the models they listed in this run, in the order listed. Never written. Under [lock]. */
+  private val seenThisRun = HashMap<String, List<ModelChoice>>()
+
   /** Of the agents the user added, by id: the command each was listed with, and what it listed. */
   private val ofCommands = HashMap<String, Pair<List<String>, Known>>()
 
@@ -74,17 +77,40 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
         else ownerOnly(file)
         return
       }
-      val before = kept.agents[agentId]
-      val ids = known.models.map { it.id }.toSet()
-      // The names of the models that left the list: a pick of one is named, not shown as an id.
-      val left = before?.models.orEmpty().filter { it.id !in ids }
-      val dropped = (left + before?.dropped.orEmpty()).filter { it.id !in ids }.distinctBy { it.id }.take(MAX_DROPPED)
-      val entry = (before ?: Entry()).copy(models = known.models.map { Choice(it.id, it.label) }, efforts = known.efforts.map { Choice(it.id, it.label) },
-                                           current = current ?: before?.current?.takeIf { it in ids }, dropped = dropped)
-      // Unchanged: nothing to write, but a file that others could read is the user's alone from here on, as above.
-      if (before == entry) return ownerOnly(file)
-      write(kept.copy(agents = kept.agents + (agentId to entry)))
+      keep(kept, agentId, known.models, known.efforts, current, mergeSeen = false)
     }
+  }
+
+  /**
+   * Keeps the models that a check by command listed for the built-in agent [agentId] (Antigravity's `agy models`).
+   * The efforts and the agent's own model that are kept stay. A list shorter than the rows seen in this run keeps those rows too.
+   * True when the list was shorter: the caller asks again sooner.
+   */
+  fun putListed(agentId: String, models: List<ModelChoice>): Boolean = synchronized(lock) {
+    val kept = readForWrite() ?: return false
+    keep(kept, agentId, plain(models), null, null, mergeSeen = true)
+  }
+
+  /**
+   * Writes the list of the built-in agent [agentId]. [efforts] null keeps the efforts that are kept. With [mergeSeen], a list
+   * shorter than the rows seen in this run is joined with them. The result is what is seen in this run from now. True when
+   * the list was shorter. Under the lock.
+   */
+  private fun keep(kept: Kept, agentId: String, models: List<ModelChoice>, efforts: List<ModelChoice>?, current: String?, mergeSeen: Boolean): Boolean {
+    val seen = seenThisRun[agentId].orEmpty()
+    val shorter = mergeSeen && models.size < seen.size
+    val listed = if (shorter) plain(models + seen.filter { row -> models.none { it.id == row.id } }) else models
+    seenThisRun[agentId] = listed
+    val before = kept.agents[agentId]
+    val ids = listed.map { it.id }.toSet()
+    // The names of the models that left the list: a pick of one is named, not shown as an id.
+    val left = before?.models.orEmpty().filter { it.id !in ids }
+    val dropped = (left + before?.dropped.orEmpty()).filter { it.id !in ids }.distinctBy { it.id }.take(MAX_DROPPED)
+    val entry = (before ?: Entry()).copy(models = listed.map { Choice(it.id, it.label) }, efforts = efforts?.map { Choice(it.id, it.label) } ?: before?.efforts.orEmpty(),
+                                         current = current ?: before?.current?.takeIf { it in ids }, dropped = dropped)
+    // Unchanged: nothing to write, but a file that others could read is the user's alone from here on, as above.
+    if (before == entry) ownerOnly(file) else write(kept.copy(agents = kept.agents + (agentId to entry)))
+    return shorter
   }
 
   /** Notes a check of the models of the built-in agent [agentId] at [at], with its [version], and whether it [listedNone]. */
