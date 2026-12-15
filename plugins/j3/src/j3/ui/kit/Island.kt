@@ -34,9 +34,10 @@ fun Island(title: String, modifier: Modifier = Modifier, aside: String? = null, 
       Modifier.fillMaxWidth().height(Kit.size.headerH.dp).padding(horizontal = KitSpace.dp.s3),
       horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
     ) {
-      BasicText(title, Modifier.semantics { heading() }, style = Kit.type.bodyStrong.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-      if (aside != null) BasicText(aside, Modifier.weight(1f, fill = true), style = Kit.type.body.copy(color = colors.inkMuted), maxLines = 1, overflow = TextOverflow.Ellipsis)
-      else Box(Modifier.weight(1f))
+      // The title and the aside share what the actions leave: the actions are measured first and always stand.
+      BasicText(title, Modifier.weight(1f, fill = false).semantics { heading() }, style = Kit.type.bodyStrong.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+      if (aside != null) BasicText(aside, Modifier.weight(1f, fill = false), style = Kit.type.body.copy(color = colors.inkMuted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Box(Modifier.weight(1f))
       actions?.invoke(this)
     }
     Box(Modifier.padding(start = KitSpace.dp.s3, end = KitSpace.dp.s3, bottom = KitSpace.dp.s3)) { body() }

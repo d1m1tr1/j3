@@ -16,8 +16,13 @@ class KitQuietPartsTest {
     assertEquals(mapOf("claude" to "C", "codex" to "X", "opencode" to "O", "cursor" to "U", "gemini" to "G", "copilot" to "P", "grok" to "K", "antigravity" to "A"), letters)
     assertEquals("R", badgeLetter(REPLAY_AGENT, "Replay"))
     for (c in listOf(dark, light)) {
-      assertEquals(PartLook(c.agentClaude, null, c.inkOnAgent), badgeLook("claude", c))
-      assertEquals(PartLook(c.agentAntigravity, null, c.inkOnAgent), badgeLook("antigravity", c))
+      val expected = mapOf(
+        "claude" to c.agentClaude, "codex" to c.agentCodex, "opencode" to c.agentOpencode, "gemini" to c.agentGemini,
+        "copilot" to c.agentCopilot, "grok" to c.agentGrok, "antigravity" to c.agentAntigravity,
+      )
+      for ((agent, ground) in expected) assertEquals(PartLook(ground, null, c.inkOnAgent), badgeLook(agent, c), agent)
+      // Cursor has no colour of its own: Replay's neutral badge.
+      assertEquals(PartLook(c.agentReplay, null, c.ink), badgeLook("cursor", c))
       assertEquals(PartLook(c.agentReplay, null, c.ink), badgeLook(REPLAY_AGENT, c))
       for (entry in AGENT_CATALOG) {
         val look = badgeLook(entry.id, c)
@@ -54,6 +59,15 @@ class KitQuietPartsTest {
     assertTrue("…" in cut)
     assertEquals(path, middleCut(path, path.length))
     assertEquals("…", middleCut(path, 1))
+  }
+
+  @Test
+  fun `a folding section label is ink on surfaceControl under the pointer, an outline in High Contrast`() {
+    assertEquals(PartLook(Color.Transparent, null, dark.inkMuted), sectionLabelLook(SectionTone.Quiet, hovered = false, colors = dark))
+    assertEquals(PartLook(dark.surfaceControl, null, dark.ink), sectionLabelLook(SectionTone.Quiet, hovered = true, colors = dark))
+    assertEquals(PartLook(dark.surfaceControl, null, dark.warning), sectionLabelLook(SectionTone.Warning, hovered = true, colors = dark))
+    val hc = hcColors(ThemeFiles.resolve("/themes/islands/HighContrast.theme.json"))
+    assertEquals(hc.hoverOutline, sectionLabelLook(SectionTone.Quiet, hovered = true, colors = hc).edge)
   }
 
   @Test

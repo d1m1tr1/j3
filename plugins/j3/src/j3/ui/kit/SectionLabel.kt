@@ -18,6 +18,19 @@ const val SECTION_BOTTOM = KitSpace.s1
 /** The tone of a section label: quiet, or `warning` for "Needs you". */
 enum class SectionTone { Quiet, Warning }
 
+/**
+ * A section label's look: `secondary` words in `inkMuted` (or `warning`); a label that folds is `ink` on
+ * `surfaceControl` under the pointer (High Contrast: an outline), as the drawing has it.
+ */
+fun sectionLabelLook(tone: SectionTone, hovered: Boolean, colors: KitColors): PartLook {
+  val ink = if (tone == SectionTone.Warning) colors.warning else colors.inkMuted
+  return when {
+    hovered && colors.hoverOutline != null -> PartLook(androidx.compose.ui.graphics.Color.Transparent, colors.hoverOutline, if (tone == SectionTone.Warning) ink else colors.ink)
+    hovered -> PartLook(colors.surfaceControl, null, if (tone == SectionTone.Warning) ink else colors.ink)
+    else -> PartLook(androidx.compose.ui.graphics.Color.Transparent, null, ink)
+  }
+}
+
 /** What a section label says: its text, its count, and expanded or collapsed when it folds ("Documents, 43, expanded"). */
 fun sectionLabelSaid(text: String, count: Int?, expanded: Boolean?): String = quietRowSaid(text, "", count?.toString().orEmpty(), expanded)
 
@@ -29,13 +42,16 @@ fun sectionLabelSaid(text: String, count: Int?, expanded: Boolean?): String = qu
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier, tone: SectionTone = SectionTone.Quiet, count: Int? = null, expanded: Boolean? = null, onToggle: (() -> Unit)? = null) {
   val colors = Kit.colors
-  val ink = if (tone == SectionTone.Warning) colors.warning else colors.inkMuted
   val state = rememberRowShown()
+  val shown = state.shown()
+  val look = sectionLabelLook(tone, onToggle != null && shown.over, colors)
+  val ink = look.ink
+  val shape = androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control)
   var line = modifier.fillMaxWidth()
-  if (onToggle != null) line = line.kitFocusRing(state.shown().ring, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control))
+  if (onToggle != null) line = line.kitFocusRing(shown.ring, shape).partFrame(look, shape)
   line = line.kitRowBehaviour(state, sectionLabelSaid(text, count, expanded), null, onToggle).padding(top = SECTION_TOP.dp, bottom = SECTION_BOTTOM.dp)
   Row(line, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
-    if (onToggle != null && expanded != null) FoldChevron(expanded, colors.inkMuted)
+    if (onToggle != null && expanded != null) FoldChevron(expanded, ink)
     BasicText(text, style = Kit.type.secondary.copy(color = ink), maxLines = 1)
     if (count != null) BasicText(count.toString(), style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
   }

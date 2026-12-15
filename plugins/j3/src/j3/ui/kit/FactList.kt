@@ -10,6 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -60,6 +62,7 @@ private fun FittedPath(path: String, style: TextStyle) {
     while (room > 1 && !fits(middleCut(path, room))) room--
     val shown = middleCut(path, room)
     if (shown == path) BasicText(path, style = style, maxLines = 1)
-    else KitTooltip(path) { BasicText(shown, style = style, maxLines = 1) }
+    // The whole path is said, and shown in the tooltip: only the eye gets the cut one.
+    else KitTooltip(path) { BasicText(shown, Modifier.clearAndSetSemantics { contentDescription = path }, style = style, maxLines = 1) }
   }
 }
