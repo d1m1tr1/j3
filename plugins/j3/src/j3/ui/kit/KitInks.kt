@@ -41,6 +41,12 @@ fun toggleOffTrack(mode: KitMode, colors: KitColors): Color = if (mode == KitMod
 const val PRIMARY_BUTTON = "primary button"
 
 /**
+ * The track of a toggle that is disabled: the user's `border`. High Contrast draws the platform's black track with
+ * its disabled outline, so the `inkSubtle` thumb (HC's orange) stands on black.
+ */
+fun toggleDisabledTrack(mode: KitMode, colors: KitColors): Color = if (mode == KitMode.HighContrast) colors.surfaceIsland else colors.border
+
+/**
  * Every ink a part of the kit draws on the ground it stands on, in [mode], with its floor: 4.5 to 1 for words,
  * 3 to 1 for placeholders, disabled words and marks that are not words. The names begin with what the pair is
  * (`text`, `placeholder`, `disabled`, `state`, `link`, `primary button`, `agent`, `chip`, `live`, `diff`, `tint`, `mark`,
@@ -82,6 +88,7 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   add("agent replay ink", c.ink, c.agentReplay)
   add("chip ink on surfaceControl", c.ink, c.surfaceControl)
   add("live success on successSurface", c.success, c.successSurface)
+  add("live ink on successSurface", c.ink, c.successSurface)
   for ((name, ground) in listOf("diffAdded" to c.diffAdded, "diffRemoved" to c.diffRemoved)) {
     add("diff ink on $name", c.ink, ground)
     add("diff inkMuted on $name", c.inkMuted, ground)
@@ -107,5 +114,9 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   // The thumb carries the state of a toggle that is off; its track is the user's `borderStrong` (not a pair: see toggleOffTrack).
   add("toggle thumb ink on the off track", c.ink, toggleOffTrack(mode, c), QUIET_CONTRAST)
   add("toggle thumb inkOnAccent on accent", c.inkOnAccent, c.accent, QUIET_CONTRAST)
+  add("toggle disabled thumb inkSubtle on its track", c.inkSubtle, toggleDisabledTrack(mode, c), QUIET_CONTRAST)
+  // Not here: the disabled round button of bundle.css, a `surfaceIsland` glyph on a `borderStrong` disc (1.6 light,
+  // 2.1 dark). A disabled control that is not words has no floor in WCAG 1.4.11; its look is the user's question
+  // (Task 10 builds it).
   return inks
 }

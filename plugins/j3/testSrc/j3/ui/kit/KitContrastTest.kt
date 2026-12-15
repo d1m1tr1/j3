@@ -47,30 +47,63 @@ class KitContrastTest {
     }
   }
 
-  @Test
-  fun `the list is not quietly short, every kind of pair is there in each mode`() {
-    val kinds = listOf(
-      "text ink on surfaceIsland", "text ink on surfaceFrame", "text ink on surfaceControl", "text ink on surfaceSunken",
-      "text inkMuted on surfaceIsland", "text inkMuted on surfaceFrame", "text inkMuted on surfaceControl", "text inkMuted on surfaceSunken",
-      "text ink on selection", "text inkOnSelectionMuted on selection", "text inkSubtle on surfaceIsland",
-      "placeholder inkSubtle on surfaceIsland", "placeholder inkSubtle on surfaceFrame", "disabled inkSubtle on surfaceIsland",
-      "state success on", "state warning on", "state danger on", "state success word on selection",
-      "link link on surfaceIsland", "link link on surfaceControl", "link accentText on surfaceIsland", "link accentText on surfaceControl",
-      PRIMARY_BUTTON, "$PRIMARY_BUTTON hover",
-      "agent claude", "agent codex", "agent opencode", "agent gemini", "agent copilot", "agent grok", "agent antigravity", "agent replay",
-      "chip ink on surfaceControl",
-      "mark dot Working on selection", "mark dot Idle on selection", "mark project1 on", "mark project8 on selection",
-      "mark prMerged on surfaceControl", "mark prMerged on selection", "focus focusRing on surfaceIsland", "focus focusRing on surfaceFrame",
-      "toggle thumb ink on the off track",
-    )
-    val tints = listOf("live success on successSurface", "diff ink on diffAdded", "diff inkMuted on diffRemoved", "tint ink on selectionQuiet", "tint ink on repoTag1", "tint ink on repoTag2")
-    for ((mode, colors, _) in modes) {
-      val names = kitInks(mode, colors).map(Ink::name)
-      for (kind in kinds + if (mode == KitMode.HighContrast) emptyList() else tints) {
-        assertTrue(names.any { it.startsWith(kind) }, "$mode lacks $kind")
+  /**
+   * Every pair the parts of spec sections 4 and 5 draw, by name, with its floor: typed here apart from [kitInks], so
+   * a pair that goes missing there, or whose floor goes down, fails. High Contrast has no tints.
+   */
+  private fun expected(mode: KitMode): Map<String, Double> {
+    val text = 4.5
+    val quiet = 3.0
+    val pairs = LinkedHashMap<String, Double>()
+    for (ground in listOf("surfaceIsland", "surfaceFrame", "surfaceControl", "surfaceSunken")) {
+      pairs["text ink on $ground"] = text
+      pairs["text inkMuted on $ground"] = text
+    }
+    pairs["text ink on selection"] = text
+    pairs["text inkOnSelectionMuted on selection"] = text
+    pairs["text inkSubtle on surfaceIsland"] = text
+    pairs["placeholder inkSubtle on surfaceIsland"] = quiet
+    pairs["placeholder inkSubtle on surfaceFrame"] = quiet
+    pairs["disabled inkSubtle on surfaceIsland"] = quiet
+    for (state in listOf("success", "warning", "danger")) {
+      for (ground in listOf("surfaceIsland", "surfaceFrame", "surfaceControl")) pairs["state $state on $ground"] = text
+      pairs["state $state word on selection"] = text
+    }
+    for (link in listOf("link", "accentText")) for (ground in listOf("surfaceIsland", "surfaceControl")) pairs["link $link on $ground"] = text
+    pairs[PRIMARY_BUTTON] = text
+    pairs["$PRIMARY_BUTTON hover"] = text
+    for (agent in listOf("claude", "codex", "opencode", "gemini", "copilot", "grok", "antigravity")) pairs["agent $agent inkOnAgent"] = text
+    pairs["agent replay ink"] = text
+    pairs["chip ink on surfaceControl"] = text
+    if (mode != KitMode.HighContrast) {
+      pairs["live success on successSurface"] = text
+      pairs["live ink on successSurface"] = text
+      for (ground in listOf("diffAdded", "diffRemoved")) {
+        pairs["diff ink on $ground"] = text
+        pairs["diff inkMuted on $ground"] = text
       }
-      assertEquals(3 * 8 + 0, names.count { it.startsWith("mark project") }, "$mode: each project on three grounds")
-      assertEquals(names.size, names.toSet().size, "$mode: no pair twice")
+      pairs["tint ink on selectionQuiet"] = text
+    }
+    // The repository tags keep the dark kit's grounds in High Contrast.
+    for (ground in listOf("repoTag1", "repoTag2")) pairs["tint ink on $ground"] = text
+    for (dot in KitMark.entries.take(4)) for (ground in listOf("surfaceIsland", "surfaceControl", "selection")) pairs["mark dot $dot on $ground"] = quiet
+    for (project in 1..8) for (ground in listOf("surfaceIsland", "surfaceControl", "selection")) pairs["mark project$project on $ground"] = quiet
+    pairs["mark prMerged on surfaceControl"] = quiet
+    pairs["mark prMerged on selection"] = quiet
+    pairs["focus focusRing on surfaceIsland"] = quiet
+    pairs["focus focusRing on surfaceFrame"] = quiet
+    pairs["toggle thumb ink on the off track"] = quiet
+    pairs["toggle thumb inkOnAccent on accent"] = quiet
+    pairs["toggle disabled thumb inkSubtle on its track"] = quiet
+    return pairs
+  }
+
+  @Test
+  fun `the list is not quietly short, every pair of the parts is there with its floor, in each mode`() {
+    for ((mode, colors, _) in modes) {
+      val inks = kitInks(mode, colors)
+      assertEquals(inks.size, inks.map(Ink::name).toSet().size, "$mode: no pair twice")
+      assertEquals(expected(mode), inks.associate { it.name to it.limit }, "$mode")
     }
   }
 
