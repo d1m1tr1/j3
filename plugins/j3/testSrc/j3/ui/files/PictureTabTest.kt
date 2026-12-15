@@ -206,7 +206,7 @@ class PictureTabTest {
 
   @Test
   fun `Codex on 87ba201 - a marked diff file on the disk is read as a file on the disk, never by its bytes`() {
-    // The diff also marks real temporary files: such a file goes through the checked reader, which reads no file outside a root.
+    // The diff also marks real temporary files: such a file goes through the checked reader, with its cap and its look at links.
     val marked = Marked("dot.png", byteArrayOf(1, 2, 3), local = true).also { it.putUserData(com.intellij.diff.util.DiffUtil.TEMP_FILE_KEY, true) }
     assertFalse(carriesOwnBytes(marked))
     org.junit.jupiter.api.Assertions.assertNull(pictureFileBytes(marked, 100))

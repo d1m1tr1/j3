@@ -130,8 +130,9 @@ class PicturesTest {
     assertEquals(PictureType.SVG, pictureType(withComment(SVG_HEAD_BYTES - 4).toByteArray()))
     assertNull(pictureType(withComment(SVG_HEAD_BYTES - 3).toByteArray()))
     // Letters of three bytes in the comment, and the bound cut through one of them.
-    val wide = "<!--" + "ü€".repeat(SVG_HEAD_BYTES / 6) + "-->" + svg
-    assertEquals(wide.toByteArray().size > SVG_HEAD_BYTES, pictureType(wide.toByteArray()) == null)
+    val wide = "<!--" + "€".repeat(SVG_HEAD_BYTES / 3) + "-->" + svg
+    assertTrue(wide.toByteArray().size > SVG_HEAD_BYTES)
+    assertNull(pictureType(wide.toByteArray()))
     assertEquals(PictureType.SVG, pictureType(("<!--" + "€".repeat(1000) + "-->" + svg).toByteArray()))
   }
 
