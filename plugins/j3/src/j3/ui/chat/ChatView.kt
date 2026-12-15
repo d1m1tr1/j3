@@ -586,8 +586,8 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.TalkStart -> TalkStartCard(item, item.newThread?.let { model.state.collectAsState().value.startedThreads[it] }, LocalOpenThread.current) { start ->
       model.answerStart(item.key, start)
     }
-    // Drawn in Task 7 of issue #25.
-    is TranscriptItem.StartedStopped, is TranscriptItem.StoppedBy -> {}
+    is TranscriptItem.StartedStopped -> StartedStoppedLine(item, item.thread in model.state.collectAsState().value.startedThreads, LocalOpenThread.current)
+    is TranscriptItem.StoppedBy -> StoppedByLine(item, item.byThread in model.state.collectAsState().value.startedThreads, LocalOpenThread.current)
     // The state of a background command is no row of the conversation.
     is TranscriptItem.Background -> {}
     is TranscriptItem.CommandEnded -> CommandEndedLine(item)

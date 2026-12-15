@@ -354,6 +354,20 @@ class TalkServiceTest {
 
     /** The card of [title] in [id] as it stands now. */
     fun card(id: String, title: String) = cards(id).single { it.title == title }
+
+    /** The threads the fake stopper was asked to stop, in order. */
+    val stopped = CopyOnWriteArrayList<String>()
+
+    /** What the fake stopper says of a thread: true when a turn of it ran, and was stopped. */
+    @Volatile var stops: (String) -> Boolean = { true }
+
+    /** [id] as the store has it while a turn of it runs: working, or waiting with its turn. */
+    fun running(id: String, state: j3.threads.ThreadState = j3.threads.ThreadState.WORKING) {
+      store.update(id) { it.copy(state = state, turnStartedAt = clock.get()) }
+    }
+
+    fun stoppedBy(id: String) = store.transcript(id).filterIsInstance<TranscriptItem.StoppedBy>()
+    fun startedStopped(id: String) = store.transcript(id).filterIsInstance<TranscriptItem.StartedStopped>()
   }
 
   private fun starts(scratch: Boolean = false, starting: Boolean = true, askLimitMs: Long = 10 * 60_000L, block: (Starts) -> Unit) = withHome(home.toString()) {
@@ -369,7 +383,8 @@ class TalkServiceTest {
                              override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: StartCall) = world.starter().start(from, ask, mode, call)
                              override fun foresee(from: ThreadFacts, ask: StartAsk, mode: PermissionMode) = world.starter().foresee(from, ask, mode)
                            },
-                           isScratch = { scratch })
+                           isScratch = { scratch },
+                           stopper = { id -> world.stopped += id; world.stops(id) })
     world = Starts(store, talk, clock, level, project)
     try {
       block(world)
@@ -965,5 +980,101 @@ class TalkServiceTest {
     assertEquals(notTakenNoteText("Dropped later", later.id, canRead = false), s.notes(a.id).last().text)
     s.talk.turnEnded(later.id, j3.threads.TurnOutcome.DONE)
     assertEquals(2, s.handed.size)
+  }
+
+  @Test
+  fun `issue 25 task 7 - a running thread that this thread started is stopped, and both threads say so`() = starts { s ->
+    val a = s.thread("Alpha")
+    val made = s.started(a, "Review the price feed")
+    s.running(made.id)
+    s.clock.set(1_000_060_000L)
+    assertEquals("Stopped \"Review the price feed\".", s.talk.stop(a, made.id))
+    assertEquals(listOf(made.id), s.stopped.toList())
+    val by = s.stoppedBy(made.id).single()
+    assertEquals(listOf(a.id, "Alpha", 1_000_060_000L), listOf(by.byThread, by.byTitle, by.at))
+    val line = s.startedStopped(a.id).single()
+    assertEquals(listOf(made.id, "Review the price feed", 1_000_060_000L), listOf(line.thread, line.title, line.at))
+    // Nothing is deleted. Waiting with a turn also runs.
+    assertTrue(s.store.get(made.id) != null)
+    s.running(made.id, j3.threads.ThreadState.WAITING)
+    assertEquals(stoppedReply("Review the price feed"), s.talk.stop(a, made.id))
+    assertEquals(2, s.stopped.size)
+  }
+
+  @Test
+  fun `issue 25 task 7 - a thread it did not start, one its started thread started, and itself are refused`() = starts { s ->
+    val a = s.thread("Alpha")
+    val other = s.thread("Other")
+    val ofOther = s.started(other, "Of other")
+    val plain = s.thread("Plain")
+    val child = s.started(a, "Child")
+    // A thread that the started thread started (its own start asks the user, so it is made here as it would be).
+    val grandchild = s.store.get(s.thread("Grandchild").id)!!
+    s.store.update(grandchild.id) { it.copy(startedBy = j3.threads.StartedBy(child.id, "Child")) }
+    for (id in listOf(ofOther.id, plain.id, grandchild.id, a.id)) {
+      s.running(id)
+      assertEquals(REFUSED_NOT_STARTER, s.talk.stop(a, id))
+    }
+    assertTrue(s.stopped.isEmpty())
+    assertTrue(listOf(ofOther.id, plain.id, grandchild.id, a.id).all { s.stoppedBy(it).isEmpty() })
+    assertTrue(s.startedStopped(a.id).isEmpty())
+  }
+
+  @Test
+  fun `issue 25 task 7 - an own thread that is idle, settled, archived or waiting with no turn is not running`() = starts { s ->
+    val a = s.thread("Alpha")
+    val idle = s.started(a, "Idle")
+    assertEquals(REFUSED_NOT_RUNNING, s.talk.stop(a, idle.id))
+    val settled = s.started(a, "Settled")
+    s.store.update(settled.id) { it.copy(state = j3.threads.ThreadState.SETTLED, turnStartedAt = s.clock.get()) }
+    assertEquals(REFUSED_NOT_RUNNING, s.talk.stop(a, settled.id))
+    val archived = s.started(a, "Archived")
+    // Only a settled thread is archived: the store takes the archive back from any other.
+    s.store.update(archived.id) { it.copy(state = j3.threads.ThreadState.SETTLED, archivedAt = s.clock.get(), turnStartedAt = s.clock.get()) }
+    assertEquals(REFUSED_NOT_RUNNING, s.talk.stop(a, archived.id))
+    // A turn of its own starts 3 at most: the fourth is of a new turn.
+    s.clock.addAndGet(1_000)
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val waiting = s.started(a, "Waiting")
+    s.store.update(waiting.id) { it.copy(state = j3.threads.ThreadState.WAITING, turnStartedAt = null) }
+    assertEquals(REFUSED_NOT_RUNNING, s.talk.stop(a, waiting.id))
+    assertTrue(s.stopped.isEmpty())
+    assertTrue(s.startedStopped(a.id).isEmpty())
+  }
+
+  @Test
+  fun `issue 25 task 7 - a turn that ended before the stopper reached it is not running, and nobody says it was stopped`() = starts { s ->
+    val a = s.thread("Alpha")
+    val made = s.started(a, "Ended")
+    s.running(made.id)
+    s.stops = { false }
+    assertEquals(REFUSED_NOT_RUNNING, s.talk.stop(a, made.id))
+    assertEquals(listOf(made.id), s.stopped.toList())
+    assertTrue(s.stoppedBy(made.id).isEmpty())
+    assertTrue(s.startedStopped(a.id).isEmpty())
+  }
+
+  @Test
+  fun `issue 25 task 7 - an unknown id and a thread of another project are no such thread`() = starts { s ->
+    val a = s.thread("Alpha")
+    assertEquals("No such thread.", s.talk.stop(a, "t-none"))
+    val elsewhere = s.store.create(java.nio.file.Files.createDirectories(home.resolve("other")).toString(), "replay", null, "Elsewhere")
+    s.store.update(elsewhere.id) { it.copy(startedBy = j3.threads.StartedBy(a.id, "Alpha"), state = j3.threads.ThreadState.WORKING, turnStartedAt = s.clock.get()) }
+    assertEquals("No such thread.", s.talk.stop(a, elsewhere.id))
+    assertTrue(s.stopped.isEmpty())
+  }
+
+  @Test
+  fun `issue 25 task 7 - a stop over an old socket acts on nothing`() = starts { s ->
+    val a = s.thread("Alpha")
+    val made = s.started(a, "Running")
+    s.running(made.id)
+    val tools = s.talk.toolsFor(s.store.get(a.id)!!)!!
+    val old = s.talk.generationOf(a.id)!!
+    tools.renew!!.invoke()!!
+    assertEquals(TOOLS_CLOSED, s.talk.stop(a, made.id, generation = old))
+    assertTrue(s.stopped.isEmpty())
+    assertTrue(s.stoppedBy(made.id).isEmpty())
+    assertEquals(stoppedReply("Running"), s.talk.stop(a, made.id, generation = s.talk.generationOf(a.id)))
   }
 }

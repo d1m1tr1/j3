@@ -175,16 +175,28 @@ internal fun TalkPausedNotice(item: TranscriptItem.TalkPaused, onContinue: () ->
 /** A thread that this thread's agent started, as the started card draws it now: its agent, and its state. */
 data class StartedThread(val agentId: String, val agent: String, val status: ThreadStatus)
 
-/** The threads that the start items of [items] made, as they are in the store now ([get]); [name] gives an agent's shown name. */
+/**
+ * The threads that the talk items of [items] link to, as they are in the store now ([get]): those the start items
+ * made, and those a stop's lines name. [name] gives an agent's shown name. A thread that is gone is not in it.
+ */
 fun startedThreads(items: List<TranscriptItem>, get: (String) -> J3Thread?, name: (String) -> String?): Map<String, StartedThread> =
-  items.asSequence().filterIsInstance<TranscriptItem.TalkStart>().mapNotNull { it.newThread }.distinct()
+  items.asSequence().mapNotNull {
+    when (it) {
+      is TranscriptItem.TalkStart -> it.newThread
+      is TranscriptItem.StartedStopped -> it.thread
+      is TranscriptItem.StoppedBy -> it.byThread
+      else -> null
+    }
+  }.distinct()
     .mapNotNull { id -> get(id)?.let { id to StartedThread(it.agentId, name(it.agentId) ?: it.agentId, j3.ui.threadStatus(it)) } }.toMap()
 
 /** The title of a started thread as a link that opens it, read as `Open <title>`; plain words when it cannot be opened. */
 @Composable
-private fun StartedLink(title: String, threadId: String?, open: ((String) -> Unit)?, modifier: Modifier = Modifier) {
-  if (open == null || threadId == null) Text(title, modifier = modifier, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-  else Text(title, color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+private fun StartedLink(title: String, threadId: String?, open: ((String) -> Unit)?, modifier: Modifier = Modifier, small: Boolean = false) {
+  val size = if (small) 12.sp else androidx.compose.ui.unit.TextUnit.Unspecified
+  val height = if (small) 16.sp else androidx.compose.ui.unit.TextUnit.Unspecified
+  if (open == null || threadId == null) Text(title, modifier = modifier, fontSize = size, lineHeight = height, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+  else Text(title, color = shadeColor(J3Palette.link), fontSize = size, lineHeight = height, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             modifier = modifier.semantics { contentDescription = j3.talk.openWords(title) }.clickable(role = Role.Button) { open(threadId) })
 }
 
@@ -230,6 +242,46 @@ private fun StartedIcon(ink: Color) {
   }
 }
 
+/** The icon `stopped` of the drawing: a square with round corners, 7 px in 16, its lines 1.2 px. */
+@Composable
+private fun StoppedIcon(ink: Color) {
+  Canvas(Modifier.size(16.dp).clearAndSetSemantics {}) {
+    val u = size.width / 16f
+    drawRoundRect(ink, topLeft = androidx.compose.ui.geometry.Offset(4.5f * u, 4.5f * u), size = androidx.compose.ui.geometry.Size(7 * u, 7 * u),
+                  cornerRadius = androidx.compose.ui.geometry.CornerRadius(1 * u), style = Stroke(width = 1.2f * u))
+  }
+}
+
+/** A step line of the turn (frames 5 and 6): the [icon], the muted [word], the title as a link, and the time at the right. */
+@Composable
+private fun StepLine(icon: @Composable (Color) -> Unit, word: String, title: String, threadId: String?, at: Long?, open: ((String) -> Unit)?) {
+  val dim = shadeColor(J3Palette.dim)
+  Row(Modifier.widthIn(max = CARD_MAX).fillMaxWidth().height(24.dp).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    icon(dim)
+    Text(word, color = dim, maxLines = 1, softWrap = false)
+    StartedLink(title, threadId, open, Modifier.weight(1f, fill = false))
+    Box(Modifier.weight(1f))
+    at?.let { Text(j3.talk.startClock(it), color = dim, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false) }
+  }
+}
+
+/** Frame 6, in the starter: `Stopped <title>` and the time. [there] is false when the stopped thread is gone: no link then. */
+@Composable
+internal fun StartedStoppedLine(item: TranscriptItem.StartedStopped, there: Boolean, open: ((String) -> Unit)?) {
+  StepLine({ StoppedIcon(it) }, j3.talk.STOPPED_WORD, item.title, item.thread.takeIf { there }, item.at, open)
+}
+
+/** Frame 6, in the stopped thread: the muted line `Stopped by <starter> · 14:09`. [there] is false when the starter is gone: no link then. */
+@Composable
+internal fun StoppedByLine(item: TranscriptItem.StoppedBy, there: Boolean, open: ((String) -> Unit)?) {
+  val dim = shadeColor(J3Palette.dim)
+  Row(Modifier.widthIn(max = CARD_MAX).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text(j3.talk.STOPPED_BY, color = dim, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false)
+    StartedLink(item.byTitle, item.byThread.takeIf { there }, open, Modifier.weight(1f, fill = false), small = true)
+    Text("· ${j3.talk.startClock(item.at)}", color = dim, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false)
+  }
+}
+
 /** A row of facts of the card: the label at 90 px, then the value; a screen reader hears `<label>: <said>`. */
 @Composable
 private fun FactRow(label: String, said: String, value: @Composable () -> Unit) {
@@ -254,13 +306,7 @@ internal fun TalkStartCard(item: TranscriptItem.TalkStart, started: StartedThrea
   }
   if (item.state == "allowed") {
     // Frame 5: a step line of the turn.
-    Row(Modifier.widthIn(max = CARD_MAX).fillMaxWidth().height(24.dp).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      StartedIcon(dim)
-      Text("Started", color = dim, maxLines = 1, softWrap = false)
-      StartedLink(item.title, item.newThread, open, Modifier.weight(1f, fill = false))
-      Box(Modifier.weight(1f))
-      item.at?.let { Text(j3.talk.startClock(it), color = dim, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false) }
-    }
+    StepLine({ StartedIcon(it) }, "Started", item.title, item.newThread, item.at, open)
     return
   }
   val shape = RoundedCornerShape(6.dp)

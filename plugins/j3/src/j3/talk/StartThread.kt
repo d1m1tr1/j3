@@ -191,6 +191,18 @@ fun stopRefusal(self: ThreadFacts, target: ThreadFacts?, startedBy: String?, run
   else -> null
 }
 
+/** The head of the muted line in a stopped thread: `Stopped by <starter> · 14:09`. */
+const val STOPPED_BY: String = "Stopped by"
+
+/** The word of the step line in the starter after a stop: `Stopped <title>`, the time at the right. */
+const val STOPPED_WORD: String = "Stopped"
+
+/** The line in the thread that [title] stopped at [at], as one text: for a screen reader and for find. */
+fun stoppedByWords(title: String, at: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String = "$STOPPED_BY $title · ${startClock(at, zone)}"
+
+/** The step line in the starter that stopped the thread [title] at [at], as one text: for a screen reader and for find. */
+fun startedStoppedWords(title: String, at: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String = "$STOPPED_WORD $title · ${startClock(at, zone)}"
+
 /** The reply to the starter's agent after a stop. */
 fun stoppedReply(title: String): String = "Stopped \"${shown(title)}\"."
 

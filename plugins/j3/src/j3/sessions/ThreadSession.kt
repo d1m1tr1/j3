@@ -3388,6 +3388,27 @@ class ThreadSession(
 
   suspend fun stop() = stop(null)
 
+  /**
+   * Stops the turn that runs now, without a question: the stop of the thread that started this one
+   * ([j3.talk.TalkService.stop]). False, and nothing stopped, when no turn runs now or a Stop of it is under way. The
+   * check and the mark of the Stop are one step under the gate, so the turn's outcome is STOPPED. A card of j3's
+   * tools in this thread is withdrawn, as for the user's Stop. The agent is cancelled on the session's scope: this
+   * does not wait for it.
+   */
+  fun stopRunningTurn(): Boolean {
+    val turn = synchronized(gate) {
+      if (!workerActive || !running.get() || stopRequested) return false
+      stops++
+      stopRequested = true
+      preempt = false
+      turnNumber
+    }
+    talk.stopped(threadId)
+    folderWait?.complete(Unit)
+    scope.launch { cancelTurn(turn) }
+    return true
+  }
+
   /** Stops the turn that runs. With [only] it stops nothing when that turn is over. */
   private suspend fun stop(only: Long?) {
     if (only != null && synchronized(gate) { turnNumber != only || !running.get() }) return

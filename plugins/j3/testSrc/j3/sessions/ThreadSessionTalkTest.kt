@@ -80,7 +80,8 @@ class ThreadSessionTalkTest {
     lateinit var registry: SessionRegistry<ThreadSession>
     val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, dropped, note -> registry.get(to)?.deliverFromThread(from, text, dropped, note) },
                            levels = { levels.get() }, startLevels = { startLevel }, starting = startLevel != Level.OFF,
-                           starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }))
+                           starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }),
+                           stopper = { id -> registry.get(id)?.stopRunningTurn() ?: false })
     registry = SessionRegistry { id ->
       ThreadSession(id, store, agentOf(store.get(id)!!.title), background, talk = talk).also { it.sentToAgent = { text -> heard.getOrPut(id) { CopyOnWriteArrayList() } += text } }
     }
@@ -331,5 +332,51 @@ class ThreadSessionTalkTest {
     assertEquals(listOf("count"), f.session(b).queued.value.map { it.text })
     assertEquals(0, dropped.get())
     assertTrue(f.from(b).isEmpty())
+  }
+
+  @Test
+  fun `issue 25 task 7 - the starter stops the thread it started while it runs, its turn ends stopped, and the note says stopped`() = run(Level.ALLOWED, startLevel = Level.ALLOWED) { f ->
+    // The started thread works on the slow model, as its starter: its turn of 200 pieces takes some seconds.
+    val a = f.store.create(f.project, "replay", j3.agents.replay.ReplayAgent.SLOW, "Alpha").id
+    f.store.append(a, TranscriptItem.UserMessage("t0-u", "earlier"))
+    f.talk.start(f.talk.facts(a)!!, j3.talk.StartAsk("long", "Long work", null, null))
+    val b = f.store.list().single { it.startedBy?.threadId == a }.id
+    // Its agent has the first message: the turn runs at the agent.
+    f.until("B works") { f.store.get(b)?.state == ThreadState.WORKING && f.heard[b]?.isNotEmpty() == true }
+    assertEquals(j3.talk.stoppedReply("Long work"), f.talk.stop(f.talk.facts(a)!!, b))
+    f.until("B's turn over") { f.store.get(b)?.firstTurnNoted == true && !f.session(b).busy }
+    assertEquals(j3.threads.TurnOutcome.STOPPED, f.store.get(b)!!.outcome)
+    assertEquals(listOf(a to "Alpha"), f.items(b).filterIsInstance<TranscriptItem.StoppedBy>().map { it.byThread to it.byTitle })
+    assertEquals(listOf(b to "Long work"), f.items(a).filterIsInstance<TranscriptItem.StartedStopped>().map { it.thread to it.title })
+    f.until("the note in A") { f.from(a).isNotEmpty() }
+    assertEquals(j3.talk.noteText("Long work", b, j3.threads.TurnOutcome.STOPPED, canRead = true), f.from(a).single().text)
+    f.session(a).stop()
+    f.idle(a)
+    // Over now: a second stop finds nothing that runs, and nothing is deleted.
+    assertEquals(j3.talk.REFUSED_NOT_RUNNING, f.talk.stop(f.talk.facts(a)!!, b))
+    assertTrue(f.store.get(b) != null)
+  }
+
+  @Test
+  fun `issue 25 task 7 - a stop while a card of the stopped thread waits withdraws the card, and nothing starts`() = run(Level.ALLOWED, startLevel = Level.ALLOWED) { f ->
+    val a = f.thread("Alpha")
+    // The started thread asks to start one of its own: a thread that an agent started always asks, so its card waits.
+    val asks = "talk: start_thread " + kotlinx.serialization.json.buildJsonObject {
+      put("text", kotlinx.serialization.json.JsonPrimitive("count")); put("title", kotlinx.serialization.json.JsonPrimitive("Grand"))
+    }
+    f.talk.start(f.talk.facts(a)!!, j3.talk.StartAsk(asks, "Asker", null, null))
+    val b = f.store.list().single { it.startedBy?.threadId == a }.id
+    f.until("the card in B") { f.items(b).any { it is TranscriptItem.TalkStart && it.state == "asked" } }
+    assertEquals(j3.talk.stoppedReply("Asker"), f.talk.stop(f.talk.facts(a)!!, b))
+    f.until("B's turn over") { f.store.get(b)?.firstTurnNoted == true && !f.session(b).busy }
+    val card = f.items(b).filterIsInstance<TranscriptItem.TalkStart>().last()
+    assertEquals("gone", card.state)
+    // The agent's call is over: its card waits no more.
+    assertTrue(!f.talk.isAsking(card.key))
+    assertEquals(j3.threads.TurnOutcome.STOPPED, f.store.get(b)!!.outcome)
+    assertTrue(f.store.list().none { it.title == "Grand" })
+    f.until("the note in A") { f.from(a).isNotEmpty() }
+    f.session(a).stop()
+    f.idle(a)
   }
 }

@@ -83,6 +83,15 @@ sealed interface Foreseen {
   data class Not(val reason: String) : Foreseen
 }
 
+/** How the running turn of a thread is stopped for the thread that started it. */
+fun interface Stopper {
+  /**
+   * Stops the turn of [threadId] that runs now, without a question. False, and nothing stopped, when no turn of it
+   * runs now. It does not wait for the agent: the turn ends after it.
+   */
+  fun stop(threadId: String): Boolean
+}
+
 /** What a [Starter] asks of the call it serves. */
 interface StartCall {
   /**
@@ -178,6 +187,8 @@ class TalkService(
   private val starter: Starter = Starter { _, _, _, _ -> Started.Not(REFUSED_START_OFF) },
   /** Whether a folder is no project ([j3.threads.Scratch.isScratch]). Reads the disk. */
   private val isScratch: (String) -> Boolean = j3.threads.Scratch::isScratch,
+  /** Stops the running turn of a thread that a thread started ([stop]). */
+  private val stopper: Stopper = Stopper { false },
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -644,6 +655,46 @@ class TalkService(
     if (made.taken) return startedReply(made.title, made.id)
     firstMessageNotTaken(made.id)
     return notTakenReply(made.title, made.id)
+  }
+
+  /**
+   * `stop_thread` of [from]: it stops the turn that runs now in the thread [target], only when [from] started that
+   * thread. The user allowed this, so nobody is asked. The look at the store and the call to [stopper] are one step
+   * under [lock], so a turn that ended meanwhile is not running. Both threads get a line. Nothing is deleted.
+   * Not for the UI thread.
+   */
+  override fun stop(from: ThreadFacts, target: String, generation: Long?): String {
+    val (reply, stopped) = synchronized(lock) {
+      if (!live(from.id, generation)) return@synchronized TOOLS_CLOSED to null
+      val thread = store.get(target)
+      val running = thread != null && (thread.state == ThreadState.WORKING || (thread.state == ThreadState.WAITING && thread.turnStartedAt != null))
+      stopRefusal(from, thread?.let(::factsOf), thread?.startedBy?.threadId, running)?.let { return@synchronized it to null }
+      // Lock order: this lock, then the session's own. The session takes this lock again only on this thread.
+      val caught = try {
+        stopper.stop(target)
+      }
+      catch (e: Exception) {
+        LOG.warn("j3 talk: a thread was not stopped: ${e.javaClass.simpleName}")
+        false
+      }
+      // The session found no turn that runs: the store was a moment behind it.
+      if (!caught) REFUSED_NOT_RUNNING to null else stoppedReply(thread!!.title) to thread
+    }
+    if (stopped == null) return reply
+    val at = clock()
+    val byTitle = store.get(from.id)?.title ?: from.title
+    line(stopped.id, TranscriptItem.StoppedBy("talk-stopped-by-${UUID.randomUUID()}", from.id, byTitle, at))
+    line(from.id, TranscriptItem.StartedStopped("talk-stopped-${UUID.randomUUID()}", stopped.id, stopped.title, at))
+    return reply
+  }
+
+  /** Writes [item] in [threadId]; nothing when the thread is gone. */
+  private fun line(threadId: String, item: TranscriptItem) {
+    try {
+      if (store.get(threadId) != null) store.append(threadId, item)
+    }
+    catch (_: IllegalStateException) {
+    }
   }
 
   /**

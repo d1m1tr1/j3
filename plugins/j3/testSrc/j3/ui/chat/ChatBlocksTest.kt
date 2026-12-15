@@ -673,4 +673,18 @@ class ChatBlocksTest {
     val items = listOf(user(1), launcher, agent("a", state = "finished"), message("t1-m1"), child("c1"), agentEnded("a"))
     assertEquals(listOf("t1-u", "Activity(t1-tool-a,t1-tool-c1)", "t1-m1", "bg-end-t1-tool-a"), shape(chatBlocks(items, turnRunning = false)))
   }
+
+  @Test
+  fun `issue 25 task 7 - the lines of a stop stand with the talk items, after the turn's work`() {
+    assertTrue(fromAnotherThread(TranscriptItem.StoppedBy("talk-stopped-by-1", "a", "Alpha", 1L)))
+    assertTrue(fromAnotherThread(TranscriptItem.StartedStopped("talk-stopped-1", "b", "Bravo", 1L)))
+  }
+
+  @Test
+  fun `issue 25 task 7 - the threads a stop's lines link to are looked up, and a thread that is gone is not`() {
+    val there = j3.threads.J3Thread("a", "Alpha", "/p", "replay", null, sessionId = null, createdAt = 0, updatedAt = 0)
+    val items = listOf(TranscriptItem.StoppedBy("k1", "a", "Alpha", 1L), TranscriptItem.StartedStopped("k2", "gone", "Gone", 1L))
+    val found = startedThreads(items, { id -> there.takeIf { it.id == id } }) { "Replay" }
+    assertEquals(setOf("a"), found.keys)
+  }
 }

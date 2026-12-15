@@ -219,4 +219,13 @@ class StartThreadTest {
     assertEquals("Not started: the thread changed after the card was shown.", START_CHANGED)
     assertEquals(START_CHANGED, startOutcome("refused", START_CHANGED))
   }
+
+  @Test
+  fun `issue 25 task 7 - the stop's words are the drawing's`() {
+    val at = java.time.ZonedDateTime.of(2026, 12, 15, 14, 9, 10, 0, java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    assertEquals("Stopped by", STOPPED_BY)
+    assertEquals("Stopped", STOPPED_WORD)
+    assertEquals("Stopped by Review the price feed · 14:09", stoppedByWords("Review the price feed", at, java.time.ZoneOffset.UTC))
+    assertEquals("Stopped Review the price feed · 14:09", startedStoppedWords("Review the price feed", at, java.time.ZoneOffset.UTC))
+  }
 }

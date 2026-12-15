@@ -73,6 +73,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
         j3.ui.chat.newThreadDefaults(store.list(), project, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
       },
     ),
+    // `stop_thread`: the running turn of a thread that the caller started, stopped without a question.
+    stopper = { id -> getOrNull(id)?.stopRunningTurn() ?: false },
   )
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
