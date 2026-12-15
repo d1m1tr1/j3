@@ -127,9 +127,12 @@ object ReplayAgent {
   /** The methods whose params [lastRequests] keeps. */
   private val RECORDED = setOf("initialize", "session/new", "session/resume", "session/options")
 
+  /** What [lastRequests] keeps in place of the value of `mcpServers`. */
+  internal const val REDACTED: String = "<redacted>"
+
   /**
    * For tests: the params of the last request of each method in [RECORDED] that a Replay agent got, by method. It
-   * does not keep `mcpServers`: their environment holds a session's secret.
+   * keeps [REDACTED] in place of the value of `mcpServers`: their environment holds a session's secret.
    */
   internal val lastRequests = ConcurrentHashMap<String, JsonObject>()
 
@@ -143,7 +146,7 @@ object ReplayAgent {
     val message = try { kotlinx.serialization.json.Json.parseToJsonElement(line) as? JsonObject } catch (_: Exception) { null } ?: return
     val method = (message["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in RECORDED } ?: return
     val params = message["params"] as? JsonObject ?: JsonObject(emptyMap())
-    lastRequests[method] = JsonObject(params - "mcpServers")
+    lastRequests[method] = JsonObject(if ("mcpServers" in params) params + ("mcpServers" to JsonPrimitive(REDACTED)) else params)
   }
 
   /** Replay's answer to `session/options` for [shape]; null when Replay has no such call. */

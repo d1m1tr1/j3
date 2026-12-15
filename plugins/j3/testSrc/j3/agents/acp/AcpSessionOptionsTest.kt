@@ -165,6 +165,14 @@ class AcpSessionOptionsTest {
   }
 
   @Test
+  fun `Replay records that tool servers were sent, without their values`() = connected(null) { c ->
+    c.start(Path.of("/tmp"), null, {}, j3.agents.AgentTools(listOf("/bin/true"), mapOf("J3_SECRET" to "s3cret-value")))
+    val sessionNew = ReplayAgent.lastParams("session/new") ?: error("no session/new")
+    assertEquals(JsonPrimitive(ReplayAgent.REDACTED), sessionNew["mcpServers"])
+    assertFalse("s3cret-value" in sessionNew.toString(), "$sessionNew")
+  }
+
+  @Test
   fun `startForCheck sends the meta with session new`() = connected(null) { c ->
     val info = c.startForCheck(Path.of("/tmp"), hooksOff)
     assertEquals(hooksOff, ReplayAgent.lastParams("session/new")?.get("_meta"))
