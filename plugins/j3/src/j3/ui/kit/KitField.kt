@@ -50,8 +50,13 @@ const val FIELD_STRONG_EDGE = 2
 fun fieldLook(state: FieldState, focused: Boolean, hovered: Boolean, enabled: Boolean, colors: KitColors): FieldLook {
   if (!enabled) return FieldLook(colors.border, 1, colors.inkSubtle, colors.inkSubtle, null)
   return when (state) {
-    is FieldState.Error -> FieldLook(colors.danger, FIELD_STRONG_EDGE, colors.ink, colors.inkSubtle, colors.danger)
-    is FieldState.Warning -> FieldLook(colors.warning, FIELD_STRONG_EDGE, colors.ink, colors.inkSubtle, colors.warning)
+    // High Contrast takes the platform's edges, focused and not; the message keeps the state's colour, which reads.
+    is FieldState.Error -> FieldLook(
+      (if (focused) colors.fieldErrorFocus else colors.fieldErrorInactive) ?: colors.danger, FIELD_STRONG_EDGE, colors.ink, colors.inkSubtle, colors.danger,
+    )
+    is FieldState.Warning -> FieldLook(
+      (if (focused) colors.fieldWarningFocus else colors.fieldWarningInactive) ?: colors.warning, FIELD_STRONG_EDGE, colors.ink, colors.inkSubtle, colors.warning,
+    )
     FieldState.Normal -> when {
       focused -> FieldLook(colors.focusRing, FIELD_STRONG_EDGE, colors.ink, colors.inkSubtle, null)
       hovered -> FieldLook(colors.inkSubtle, 1, colors.ink, colors.inkSubtle, null)

@@ -28,4 +28,15 @@ class KitFieldTest {
     assertEquals(WARNING_ICON, fieldMessageIcon(FieldState.Warning("x")))
     assertEquals(null, fieldMessageIcon(FieldState.Normal))
   }
+
+  @Test
+  fun `in High Contrast the edge of an error or a warning is the platform's, focused and not, and the message keeps its colour`() {
+    val hc = hcColors(ThemeFiles.resolve("/themes/islands/HighContrast.theme.json"))
+    fun hex(color: androidx.compose.ui.graphics.Color) = "#%06X".format(color.kitRgb())
+    assertEquals("#E6194B", hex(fieldLook(FieldState.Error("x"), focused = true, hovered = false, enabled = true, colors = hc).edge))
+    assertEquals("#800002", hex(fieldLook(FieldState.Error("x"), focused = false, hovered = false, enabled = true, colors = hc).edge))
+    assertEquals("#F58231", hex(fieldLook(FieldState.Warning("x"), true, false, true, hc).edge))
+    assertEquals("#804605", hex(fieldLook(FieldState.Warning("x"), false, false, true, hc).edge))
+    assertEquals(hc.danger, fieldLook(FieldState.Error("x"), false, false, true, hc).message)
+  }
 }

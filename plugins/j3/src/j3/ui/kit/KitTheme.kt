@@ -85,6 +85,11 @@ data class KitColors(
   val shadow: KitShadowSpec?,
   val radiusPanel: Int,
   val frameGap: Int,
+  /** High Contrast's edges of a field with an error or a warning, focused and not (the platform's `Component.*FocusColor`); null elsewhere. */
+  val fieldErrorFocus: Color? = null,
+  val fieldErrorInactive: Color? = null,
+  val fieldWarningFocus: Color? = null,
+  val fieldWarningInactive: Color? = null,
 )
 
 /** `0xRRGGBB` as an opaque Compose colour. */
@@ -135,6 +140,10 @@ object HcKeys {
   const val BORDER = "Borders.color"
   const val ARC = "Island.arc"
   const val GAP = "Islands.emptyGap"
+  const val ERROR_FOCUS = "Component.errorFocusColor"
+  const val ERROR_INACTIVE = "Component.inactiveErrorFocusColor"
+  const val WARNING_FOCUS = "Component.warningFocusColor"
+  const val WARNING_INACTIVE = "Component.inactiveWarningFocusColor"
 }
 
 /** For the running app: the key that is asked in place of a `*.x` key of [HcKeys], which the app has only under full names. */
@@ -175,6 +184,8 @@ fun hcColors(key: (String) -> Int?): KitColors {
     successSurface = null, selectionQuiet = null, diffAdded = null, diffRemoved = null, shadow = null,
     hoverOutline = c(HcKeys.HOVER, accent), accentHover = kitColor(accentHover(accent.rgb())),
     radiusPanel = key(HcKeys.ARC)?.let { it / 2 } ?: dark.radiusPanel, frameGap = key(HcKeys.GAP) ?: dark.frameGap,
+    fieldErrorFocus = key(HcKeys.ERROR_FOCUS)?.let(::kitColor), fieldErrorInactive = key(HcKeys.ERROR_INACTIVE)?.let(::kitColor),
+    fieldWarningFocus = key(HcKeys.WARNING_FOCUS)?.let(::kitColor), fieldWarningInactive = key(HcKeys.WARNING_INACTIVE)?.let(::kitColor),
   )
 }
 

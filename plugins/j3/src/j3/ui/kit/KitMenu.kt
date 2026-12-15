@@ -139,6 +139,24 @@ fun menuKeyOf(key: Key): MenuKey? = when (key) {
   else -> null
 }
 
+/** The height of a separator with its margins: 1 px and `s1` over and under it. */
+const val MENU_SEPARATOR_H = 1 + 2 * KitSpace.s1
+
+/** How far down the row at [index] stands in a menu of [groups] with rows [row] high: its rows and separators before it. */
+fun submenuTop(groups: List<List<MenuItem>>, index: Int, row: Int): Int {
+  var seen = 0
+  var top = 0
+  for ((groupIndex, group) in groups.withIndex()) {
+    if (groupIndex > 0) top += MENU_SEPARATOR_H
+    for (item in group) {
+      if (seen == index) return top
+      top += row
+      seen++
+    }
+  }
+  return top
+}
+
 /** A menu row's colours: its ground, its words, its icon, its shortcut. */
 data class MenuRowLook(val ground: Color, val label: Color, val icon: Color, val shortcut: Color)
 
@@ -185,11 +203,14 @@ fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifie
         val key = menuKeyOf(event.key)
         if (key == null) {
           val letter = event.utf16CodePoint.toChar()
-          if (!letter.isLetterOrDigit() || nav.sub != null) return@onKeyEvent false
+          if (!letter.isLetterOrDigit()) return@onKeyEvent false
           val now = System.currentTimeMillis()
           word = typedWord(word, letter, wordAt, now)
           wordAt = now
-          typeJump(items.map { it.label }, word, maxOf(nav.focused, 0)) { items[it].enabled }?.let { nav = nav.copy(focused = it) }
+          // Typing jumps in the level that has the keys: the open submenu, else the menu.
+          val sub = nav.sub?.let { items[it].submenu?.flatten() }
+          if (sub != null) typeJump(sub.map { it.label }, word, maxOf(nav.subFocused, 0)) { sub[it].enabled }?.let { nav = nav.copy(subFocused = it) }
+          else typeJump(items.map { it.label }, word, maxOf(nav.focused, 0)) { items[it].enabled }?.let { nav = nav.copy(focused = it) }
           return@onKeyEvent true
         }
         when (val result = menuKey(rows, nav, key)) {
@@ -205,8 +226,8 @@ fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifie
     )
     val open = nav.sub?.let { items.getOrNull(it)?.submenu }
     if (open != null) {
-      // Beside its row: as far down as the row stands in the menu (separators aside).
-      MenuColumn(open, focused = nav.subFocused, Modifier.padding(top = (nav.sub!! * Kit.size.row1).dp), onHover = { nav = nav.copy(subFocused = it) }, onRun = { run(it, inSub = true) })
+      // Beside its row: as far down as the row stands in the menu, the separators before it counted.
+      MenuColumn(open, focused = nav.subFocused, Modifier.padding(top = submenuTop(groups, nav.sub!!, Kit.size.row1).dp), onHover = { nav = nav.copy(subFocused = it) }, onRun = { run(it, inSub = true) })
     }
   }
 }
@@ -215,7 +236,8 @@ fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifie
 @Composable
 private fun MenuColumn(groups: List<List<MenuItem>>, focused: Int, modifier: Modifier, onHover: (Int) -> Unit, onRun: (Int) -> Unit) {
   val colors = Kit.colors
-  Column(modifier.widthIn(min = MENU_MIN_W.dp).kitPopupFrame().padding(KitSpace.dp.s1)) {
+  // As wide as its widest row, 260 at least: each level is measured on its own.
+  Column(modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).widthIn(min = MENU_MIN_W.dp).kitPopupFrame().padding(KitSpace.dp.s1)) {
     var index = 0
     groups.forEachIndexed { groupIndex, group ->
       if (groupIndex > 0) {

@@ -244,9 +244,12 @@ fun menuTriggerLook(hovered: Boolean, open: Boolean, enabled: Boolean, colors: K
   else -> PartLook(Color.Transparent, null, colors.ink)
 }
 
-/** A menu trigger: [label] and a 12 chevron, down, up while the menu is [open]. Said as the label, a button. */
+/** A menu trigger: [label] and a 12 chevron, down, up while the menu is [open]. Said as [said] (the label), a button. */
 @Composable
-fun MenuTrigger(label: String, open: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, state: RowShownState = rememberRowShown()) {
+fun MenuTrigger(
+  label: String, open: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, said: String = label,
+  state: RowShownState = rememberRowShown(),
+) {
   val colors = Kit.colors
   val shown = state.partShown()
   val look = menuTriggerLook(shown.hovered || shown.pressed, open, enabled, colors)
@@ -262,7 +265,7 @@ fun MenuTrigger(label: String, open: Boolean, onClick: () -> Unit, modifier: Mod
         }
         else false
       }
-      .kitPress(state, label, Role.Button, enabled, onClick).padding(horizontal = KitSpace.dp.s2),
+      .kitPress(state, said, Role.Button, enabled, onClick).padding(horizontal = KitSpace.dp.s2),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
   ) {
     BasicText(label, style = Kit.type.body.copy(color = look.ink), maxLines = 1)

@@ -17,6 +17,10 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -85,5 +89,28 @@ class KitMenuUiTest {
     assertEquals(1, chosen)
     onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("All, 1200, selected"))).assertExists()
     onNode(SemanticsMatcher.expectValue(SemanticsProperties.Error, "Name taken")).assertExists()
+  }
+
+  @Test
+  fun `island tabs stand side by side, each as wide as its words, and a menu and its submenu are each 260 wide at least`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Column(Modifier.width(600.dp)) {
+          IslandTabs(listOf(IslandTab("Changed", 190), IslandTab("All", 1200)), 0, {}, Modifier.testTag("tabs"))
+          KitMenu(listOf(listOf(MenuItem("New", submenu = listOf(listOf(MenuItem("File")))))), onClose = {}, modifier = Modifier.testTag("menu"))
+        }
+      }
+    }
+    waitForIdle()
+    val changed = onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Changed, 190, selected"))).getBoundsInRoot()
+    val all = onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("All, 1200"))).getBoundsInRoot()
+    assertTrue(changed.right.value - changed.left.value > 0f && all.right.value - all.left.value > 0f, "$changed $all")
+    assertTrue(all.left.value >= changed.right.value, "$changed $all")
+    onNodeWithTag("menu").performKeyInput { pressKey(Key.DirectionDown); pressKey(Key.DirectionRight) }
+    waitForIdle()
+    val file = onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("File"))).getBoundsInRoot()
+    val new = onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("New"))).getBoundsInRoot()
+    assertTrue(file.left.value >= new.right.value, "the submenu stands beside the menu: $new $file")
+    assertTrue(file.right.value - file.left.value >= MENU_MIN_W - 2 * KitSpace.s1 - 2, "$file")
   }
 }

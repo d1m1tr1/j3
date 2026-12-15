@@ -38,6 +38,13 @@ class KitMenuKeysTest {
   }
 
   @Test
+  fun `a submenu opens level with its row, the separators before it counted`() {
+    val groups = listOf(listOf(MenuItem("Open"), MenuItem("Copy")), listOf(MenuItem("New")))
+    assertEquals(0, submenuTop(groups, 0, 24))
+    assertEquals(48 + MENU_SEPARATOR_H, submenuTop(groups, 2, 24))
+  }
+
+  @Test
   fun `typing jumps to a menu row, passing over a disabled one`() {
     val labels = listOf("Open", "Opus (off)", "Rename", "Reveal")
     assertEquals(2, typeJump(labels, "re", 0) { it != 1 })

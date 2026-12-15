@@ -14,6 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -44,12 +48,16 @@ fun islandTabSaid(tab: IslandTab, chosen: Boolean): String = listOfNotNull(tab.l
 @Composable
 fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modifier: Modifier = Modifier) {
   val colors = Kit.colors
+  var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+  val current by androidx.compose.runtime.rememberUpdatedState(chosen)
   Row(
-    modifier.height(ISLAND_TABS_H.dp)
+    // The strip is one Tab stop: its ring shows while it has the focus (the underline stays when it goes).
+    modifier.height(ISLAND_TABS_H.dp).kitFocusRing(focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON)
+      .onFocusChanged { focused = it.isFocused }
       .onKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-        val next = segmentedMove(chosen, tabs.map { true }, event.key) ?: return@onKeyEvent false
-        if (next >= 0 && next != chosen) onChoose(next)
+        val next = segmentedMove(current, tabs.map { true }, event.key) ?: return@onKeyEvent false
+        if (next >= 0 && next != current) onChoose(next)
         true
       }
       .focusable().semantics { selectableGroup() },
@@ -57,8 +65,9 @@ fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modi
   ) {
     tabs.forEachIndexed { index, tab ->
       val look = kitTabLook(index == chosen, colors)
+      // As wide as the words: the underline fills the tab's own width.
       Column(
-        Modifier.focusProperties { canFocus = false }.clickable(indication = null, interactionSource = null, onClick = { onChoose(index) })
+        Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).focusProperties { canFocus = false }.clickable(indication = null, interactionSource = null, onClick = { onChoose(index) })
           .clearAndSetSemantics {
             contentDescription = islandTabSaid(tab, index == chosen)
             selected = index == chosen

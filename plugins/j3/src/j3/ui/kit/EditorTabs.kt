@@ -23,6 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -76,13 +79,19 @@ fun editorTabsShown(widths: List<Int>, gap: Int, room: Int, more: Int, open: Int
 @Composable
 fun EditorTabs(tabs: List<EditorTab>, open: Int, onOpen: (Int) -> Unit, onClose: (Int) -> Unit, modifier: Modifier = Modifier) {
   var menuOpen by remember { mutableStateOf(false) }
+  var focused by remember { mutableStateOf(false) }
+  val strip = remember { androidx.compose.ui.focus.FocusRequester() }
+  val current by androidx.compose.runtime.rememberUpdatedState(open)
   val gap = KitSpace.s1
   Row(
-    modifier.height(Kit.size.headerH.dp).padding(horizontal = KitSpace.dp.s2)
+    // The strip is one Tab stop: its ring shows while it has the focus.
+    modifier.height(Kit.size.headerH.dp).kitFocusRing(focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control))
+      .padding(horizontal = KitSpace.dp.s2)
+      .focusRequester(strip).onFocusChanged { focused = it.isFocused }
       .onKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-        val next = segmentedMove(open, tabs.map { true }, event.key) ?: return@onKeyEvent false
-        if (next >= 0 && next != open) onOpen(next)
+        val next = segmentedMove(current, tabs.map { true }, event.key) ?: return@onKeyEvent false
+        if (next >= 0 && next != current) onOpen(next)
         true
       }
       .focusable().semantics { selectableGroup() },
@@ -92,7 +101,7 @@ fun EditorTabs(tabs: List<EditorTab>, open: Int, onOpen: (Int) -> Unit, onClose:
     Layout(
       content = {
         tabs.forEachIndexed { index, tab -> EditorTabCell(tab, index == open, { onOpen(index) }, { onClose(index) }) }
-        Box { MenuTrigger("", menuOpen, { menuOpen = !menuOpen }) }
+        Box { MenuTrigger("", menuOpen, { menuOpen = !menuOpen }, said = "More tabs") }
       },
       modifier = Modifier.weight(1f).fillMaxHeight(),
     ) { measurables, constraints ->
@@ -114,9 +123,16 @@ fun EditorTabs(tabs: List<EditorTab>, open: Int, onOpen: (Int) -> Unit, onClose:
         if (off.isNotEmpty()) more.place(x, (constraints.maxHeight - more.height) / 2)
       }
     }
-    if (menuOpen && hidden.isNotEmpty()) {
-      androidx.compose.ui.window.Popup(onDismissRequest = { menuOpen = false }) {
-        KitMenu(listOf(hidden.map { index -> MenuItem(tabs[index].title, run = { onOpen(index) }) }), onClose = { menuOpen = false })
+    // The tabs that are off the strip now: a tab that went since the last layout is left out.
+    val off = hidden.filter { it in tabs.indices }
+    if (menuOpen && off.isNotEmpty()) {
+      // A popup that takes the keys; when it closes the focus goes back to the strip.
+      val close: () -> Unit = {
+        menuOpen = false
+        strip.requestFocus()
+      }
+      androidx.compose.ui.window.Popup(onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+        KitMenu(listOf(off.map { index -> MenuItem(tabs[index].title, run = { onOpen(index) }) }), onClose = close)
       }
     }
   }
@@ -128,8 +144,9 @@ private fun EditorTabCell(tab: EditorTab, open: Boolean, onOpen: () -> Unit, onC
   val look = kitTabLook(open, colors)
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
+  // As wide as the words: the underline fills the tab's own width.
   Column(
-    Modifier.fillMaxHeight().hoverable(source).focusProperties { canFocus = false }
+    Modifier.fillMaxHeight().width(androidx.compose.foundation.layout.IntrinsicSize.Max).hoverable(source).focusProperties { canFocus = false }
       .clickable(interactionSource = source, indication = null, role = Role.Tab, onClick = onOpen)
       .semantics { selected = open; role = Role.Tab },
   ) {
