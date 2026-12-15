@@ -631,6 +631,12 @@ class ThreadSession(
   /** A seam for tests: runs in an answer after it took its request, and before it writes a mode or calls the agent. */
   internal var afterClaim: (suspend () -> Unit)? = null
 
+  /** A seam for tests: runs in the worker when a turn is over, before it is marked as no longer running. */
+  internal var beforeTurnEnds: (() -> Unit)? = null
+
+  /** A seam for tests: runs in [stopRunningTurn] after it saw a turn that runs, before it marks the Stop. */
+  internal var stopSawRunning: (() -> Unit)? = null
+
   /** A seam for tests and dev runs: told the text of each message as it goes to the agent. */
   internal var sentToAgent: ((String) -> Unit)? = null
 
@@ -1651,7 +1657,10 @@ class ThreadSession(
         store.flush(threadId)
       }
       finally {
-        running.set(false)
+        beforeTurnEnds?.invoke()
+        // Under the gate a thread's stop checks [running] and marks the Stop under: the stop comes wholly before
+        // this, and the turn ends STOPPED, or after it, and finds no turn that runs.
+        synchronized(gate) { running.set(false) }
         // No turn started: nothing of a turn is finished, and what the thread says of its last turn stays.
         val endedNormally = taken?.endedNormally == true
         if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshots, handed = handed)
@@ -1738,7 +1747,8 @@ class ThreadSession(
         store.flush(threadId)
       }
       finally {
-        running.set(false)
+        // As for a turn of a message: one step against a thread's stop ([stopRunningTurn]).
+        synchronized(gate) { running.set(false) }
         ownRead = null
         // No answer is offered to another thread: no message of this turn asked for one.
         finishTurn(turn, taken?.endedNormally == true && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshot = true, part = part)
@@ -3398,6 +3408,7 @@ class ThreadSession(
   fun stopRunningTurn(): Boolean {
     val turn = synchronized(gate) {
       if (!workerActive || !running.get() || stopRequested) return false
+      stopSawRunning?.invoke()
       stops++
       stopRequested = true
       preempt = false

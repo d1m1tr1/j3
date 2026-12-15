@@ -42,7 +42,7 @@ class ThreadSessionTalkTest {
   }
 
   private class Fixture(val store: ThreadStore, val talk: TalkService, val registry: SessionRegistry<ThreadSession>, val project: String, val level: AtomicReference<Level>,
-                        val heard: ConcurrentHashMap<String, CopyOnWriteArrayList<String>>) {
+                        val heard: ConcurrentHashMap<String, CopyOnWriteArrayList<String>>, val prepare: AtomicReference<(ThreadSession) -> Unit>) {
     fun session(id: String): ThreadSession = registry.get(id)!!
     fun items(id: String) = store.transcript(id)
     fun from(id: String) = items(id).filterIsInstance<TranscriptItem.FromThread>()
@@ -78,14 +78,15 @@ class ThreadSessionTalkTest {
     val heard = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     val levels = AtomicReference(level)
     lateinit var registry: SessionRegistry<ThreadSession>
+    val prepare = AtomicReference<(ThreadSession) -> Unit>({})
     val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { to, from, text, dropped, note -> registry.get(to)?.deliverFromThread(from, text, dropped, note) },
                            levels = { levels.get() }, startLevels = { startLevel }, starting = startLevel != Level.OFF,
                            starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }),
                            stopper = { id -> registry.get(id)?.stopRunningTurn() ?: false })
     registry = SessionRegistry { id ->
-      ThreadSession(id, store, agentOf(store.get(id)!!.title), background, talk = talk).also { it.sentToAgent = { text -> heard.getOrPut(id) { CopyOnWriteArrayList() } += text } }
+      ThreadSession(id, store, agentOf(store.get(id)!!.title), background, talk = talk).also { it.sentToAgent = { text -> heard.getOrPut(id) { CopyOnWriteArrayList() } += text }; prepare.get()(it) }
     }
-    return Fixture(store, talk, registry, project, levels, heard)
+    return Fixture(store, talk, registry, project, levels, heard, prepare)
   }
 
   private fun run(level: Level, startLevel: Level = Level.OFF, agentOf: (title: String) -> j3.agents.AgentDefinition = { AgentDefinitions.replay }, block: suspend (Fixture) -> Unit) = withHome(home.toString()) {
@@ -376,6 +377,40 @@ class ThreadSessionTalkTest {
     assertEquals(j3.threads.TurnOutcome.STOPPED, f.store.get(b)!!.outcome)
     assertTrue(f.store.list().none { it.title == "Grand" })
     f.until("the note in A") { f.from(a).isNotEmpty() }
+    f.session(a).stop()
+    f.idle(a)
+  }
+
+  @Test
+  fun `Codex on df7e86a - a stop that meets the end of the turn is told only when it stopped the turn`() = run(Level.ALLOWED, startLevel = Level.ALLOWED) { f ->
+    val a = f.thread("Alpha")
+    val atEnd = java.util.concurrent.CountDownLatch(1)
+    val go = java.util.concurrent.CountDownLatch(1)
+    // The started thread's turn is over at the agent and waits before it is marked as over; the stop then sees it run
+    // and lets the turn end in the moment before it marks the stop.
+    f.prepare.set { session ->
+      session.beforeTurnEnds = { atEnd.countDown(); go.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+      session.stopSawRunning = { go.countDown(); Thread.sleep(500) }
+    }
+    f.talk.start(f.talk.facts(a)!!, j3.talk.StartAsk("count", "Counter", null, null))
+    f.prepare.set {}
+    val b = f.store.list().single { it.startedBy?.threadId == a }.id
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { assertTrue(atEnd.await(20, java.util.concurrent.TimeUnit.SECONDS)) }
+    val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { f.talk.stop(f.talk.facts(a)!!, b) }
+    f.until("B's turn over") { f.store.get(b)?.firstTurnNoted == true && !f.session(b).busy }
+    val outcome = f.store.get(b)!!.outcome
+    // Exactly one wins: a stop that is told stopped the turn, and a turn that ended first is not running.
+    if (reply == j3.talk.stoppedReply("Counter")) {
+      assertEquals(j3.threads.TurnOutcome.STOPPED, outcome)
+      assertEquals(1, f.items(b).filterIsInstance<TranscriptItem.StoppedBy>().size)
+    }
+    else {
+      assertEquals(j3.talk.REFUSED_NOT_RUNNING, reply)
+      assertEquals(j3.threads.TurnOutcome.DONE, outcome)
+      assertTrue(f.items(a).filterIsInstance<TranscriptItem.StartedStopped>().isEmpty())
+    }
+    f.until("the note in A") { f.from(a).isNotEmpty() }
+    assertEquals(j3.talk.noteText("Counter", b, outcome!!, canRead = true), f.from(a).single().text)
     f.session(a).stop()
     f.idle(a)
   }
