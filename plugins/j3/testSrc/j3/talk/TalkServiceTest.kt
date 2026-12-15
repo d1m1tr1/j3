@@ -255,6 +255,29 @@ class TalkServiceTest {
     }
   }
 
+  @Test
+  fun `issue 25 - the production switch lists the start tools to a project with messaging Off and starting Ask, and none to a project with both Off`() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val messaging = AtomicReference(Level.OFF)
+    val starts = AtomicReference(Level.ASK)
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> false },
+                           levels = { messaging.get() }, startLevels = { starts.get() }, starting = AGENTS_START_THREADS)
+    try {
+      val thread = store.create("/p", "replay", null, "A")
+      val a = talk.facts(thread.id)!!
+      assertEquals(setOf(TOOL_START, TOOL_STOP), talk.tools(a))
+      val tools = talk.toolsFor(thread)
+      assertTrue(tools != null, "starting on gives a tool server while messaging is Off")
+      tools!!.release()
+      starts.set(Level.OFF)
+      assertEquals(emptySet<String>(), talk.tools(a))
+      assertEquals(null, talk.toolsFor(thread), "both Off: no tool server")
+    }
+    finally {
+      talk.close()
+    }
+  }
+
   /** One delivery of the service: to [to], of the thread [from], [text], and whether it is j3's [note]. */
   private data class Handed(val to: String, val from: String, val text: String, val note: Boolean)
 

@@ -60,7 +60,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     deliverer = { to, from, text, onDropped, note -> getOrNull(to)?.deliverFromThread(from, text, onDropped, note) },
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },
-    starting = false,
+    starting = j3.talk.AGENTS_START_THREADS,
     starter = ThreadStarter(
       store, session = ::getOrNull,
       offered = {
