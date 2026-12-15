@@ -56,4 +56,43 @@ class TalkStoreTest {
     assertTrue(store.readable())
     assertTrue(Files.size(talkFile()) <= 1 shl 20)
   }
+
+  @Test
+  fun `an old file with only levels reads Ask each time for starting, and setting it keeps both maps`() = withTempHome {
+    Files.writeString(talkFile(), """{"levels":{"/p":"ALLOWED"}}""")
+    val store = TalkStore()
+    assertEquals(Level.ASK, store.startLevel("/p"))
+    assertEquals(Level.ASK, store.startLevel("/other"))
+    assertTrue(store.setStartLevel("/p", Level.OFF))
+    assertEquals(Level.OFF, TalkStore().startLevel("/p"))
+    assertEquals(Level.ASK, store.startLevel("/q"))
+    assertEquals(Level.ALLOWED, store.level("/p"))
+    assertTrue(store.setStartLevel("/q", Level.ALLOWED))
+    assertTrue(store.setLevel("/p", Level.ASK))
+    assertEquals(Level.OFF, store.startLevel("/p"), "setLevel keeps starts")
+    assertEquals(Level.ALLOWED, store.startLevel("/q"))
+    assertTrue(store.setStartLevel("/p", Level.ASK))
+    assertEquals(Level.ASK, store.startLevel("/p"))
+    assertEquals(Level.ASK, store.level("/p"))
+  }
+
+  @Test
+  fun `a file that is not JSON starts nothing, and is not written over`() = withTempHome {
+    Files.writeString(talkFile(), "not json")
+    val store = TalkStore()
+    assertEquals(Level.OFF, store.startLevel("/p"))
+    assertEquals(Level.OFF, store.level("/p"))
+    assertFalse(store.setStartLevel("/p", Level.ALLOWED))
+    assertEquals("not json", Files.readString(talkFile()))
+    Files.writeString(talkFile(), """{"levels":{},"starts":[1]}""")
+    assertEquals(Level.OFF, TalkStore().startLevel("/p"))
+  }
+
+  @Test
+  fun `a missing file reads Ask each time for starting, and a project that is no path is not kept`() = withTempHome {
+    val store = TalkStore()
+    assertEquals(Level.ASK, store.startLevel("/p"))
+    assertFalse(store.setStartLevel("", Level.OFF))
+    assertFalse(store.setStartLevel("/a\nb", Level.OFF))
+  }
 }

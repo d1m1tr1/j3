@@ -40,38 +40,55 @@ private const val PROJECT_MAX = 4_096
 
 private val JSON = Json { ignoreUnknownKeys = true }
 
-/** The levels by project in [json]; null when [json] is not such a file. */
-internal fun levelsOf(json: String): Map<String, Level>? {
-  val element = try { JSON.parseToJsonElement(json) } catch (_: Exception) { return null }
-  val root = element as? JsonObject ?: return null
-  val levels = root["levels"] ?: return emptyMap()
-  if (levels !is JsonObject) return null
-  return levels.entries.mapNotNull { (project, value) ->
+/** What the file holds: the levels of messaging and the levels of starting, by project. */
+internal data class TalkLevels(val levels: Map<String, Level>, val starts: Map<String, Level>)
+
+private fun levelMap(root: JsonObject, key: String): Map<String, Level>? {
+  val map = root[key] ?: return emptyMap()
+  if (map !is JsonObject) return null
+  return map.entries.mapNotNull { (project, value) ->
     val name = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
     Level.entries.firstOrNull { it.name == name }?.let { project to it }
   }.toMap()
 }
 
-/** [levels] as the file holds them; an `OFF` is not written, as it is what a missing project reads as. */
-internal fun levelsJson(levels: Map<String, Level>): String = buildJsonObject {
-  putJsonObject("levels") { for ((project, level) in levels.toSortedMap()) if (level != Level.OFF) put(project, level.name) }
+/** Both maps in [json]; null when [json] is not such a file. */
+internal fun talkLevelsOf(json: String): TalkLevels? {
+  val element = try { JSON.parseToJsonElement(json) } catch (_: Exception) { return null }
+  val root = element as? JsonObject ?: return null
+  return TalkLevels(levelMap(root, "levels") ?: return null, levelMap(root, "starts") ?: return null)
+}
+
+/** The levels of messaging by project in [json]; null when [json] is not such a file. */
+internal fun levelsOf(json: String): Map<String, Level>? = talkLevelsOf(json)?.levels
+
+/**
+ * [all] as the file holds it. An `OFF` of messaging is not written, as it is what a missing project reads as. Starting
+ * reads as `ASK` when missing, so each word of it is written, `OFF` too; a map with nothing in it is not written.
+ */
+internal fun talkJson(all: TalkLevels): String = buildJsonObject {
+  putJsonObject("levels") { for ((project, level) in all.levels.toSortedMap()) if (level != Level.OFF) put(project, level.name) }
+  if (all.starts.isNotEmpty()) putJsonObject("starts") { for ((project, level) in all.starts.toSortedMap()) put(project, level.name) }
 }.toString()
+
+/** [levels] as the file holds them; an `OFF` is not written, as it is what a missing project reads as. */
+internal fun levelsJson(levels: Map<String, Level>): String = talkJson(TalkLevels(levels, emptyMap()))
 
 /** The levels of the projects, in [file]. Reads and writes go through one lock per file in this process. */
 class TalkStore(private val file: Path = talkFile()) {
   private val lock: Any = LOCKS.computeIfAbsent(file.toAbsolutePath().normalize()) { Any() }
 
   /** What the file holds; null when it cannot be read as the file of levels. */
-  private fun read(): Map<String, Level>? {
+  private fun read(): TalkLevels? {
     try {
-      if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return emptyMap()
+      if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return TalkLevels(emptyMap(), emptyMap())
       if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null
       Files.newByteChannel(file, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
         val size = channel.size()
         if (size > FILE_MAX) return null
         val bytes = ByteBuffer.allocate(size.toInt())
         while (bytes.hasRemaining() && channel.read(bytes) >= 0) Unit
-        return levelsOf(String(bytes.array(), 0, bytes.position(), StandardCharsets.UTF_8))
+        return talkLevelsOf(String(bytes.array(), 0, bytes.position(), StandardCharsets.UTF_8))
       }
     }
     catch (_: IOException) {
@@ -83,19 +100,33 @@ class TalkStore(private val file: Path = talkFile()) {
   }
 
   /** The level of [project]: [Level.OFF] unless the user set another, and when the file cannot be read. */
-  fun level(project: String): Level = synchronized(lock) { read()?.get(project) ?: Level.OFF }
+  fun level(project: String): Level = synchronized(lock) { read()?.levels?.get(project) ?: Level.OFF }
 
   /** Whether the file can be read; false means every project reads as off and nothing is written. */
   fun readable(): Boolean = synchronized(lock) { read() != null }
 
-  /** Sets [project]'s level. False when it was not kept: the file could not be read or written, or [project] is no path. */
-  fun setLevel(project: String, level: Level): Boolean = synchronized(lock) {
+  /** The level of starting threads in [project]: [Level.ASK] when the file has no word for it, [Level.OFF] when the file cannot be read. */
+  fun startLevel(project: String): Level = synchronized(lock) { read()?.let { it.starts[project] ?: Level.ASK } ?: Level.OFF }
+
+  /** Sets [project]'s level of messaging. False when it was not kept: the file could not be read or written, or [project] is no path. */
+  fun setLevel(project: String, level: Level): Boolean = change(project) { now ->
+    if ((now.levels[project] ?: Level.OFF) == level) null
+    else now.copy(levels = if (level == Level.OFF) now.levels - project else now.levels + (project to level))
+  }
+
+  /** Sets [project]'s level of starting threads, with the same rules as [setLevel]. */
+  fun setStartLevel(project: String, level: Level): Boolean = change(project) { now ->
+    if ((now.starts[project] ?: Level.ASK) == level) null
+    else now.copy(starts = if (level == Level.ASK) now.starts - project else now.starts + (project to level))
+  }
+
+  /** [next] gives the file's new content, or null when nothing changes. */
+  private fun change(project: String, next: (TalkLevels) -> TalkLevels?): Boolean = synchronized(lock) {
     if (project.isEmpty() || project.length > PROJECT_MAX || project.any { it.isISOControl() }) return@synchronized false
     val now = read() ?: return@synchronized false
-    if ((now[project] ?: Level.OFF) == level) return@synchronized true
-    val next = if (level == Level.OFF) now - project else now + (project to level)
-    if (next.size > PROJECTS_MAX) return@synchronized false
-    val text = levelsJson(next)
+    val after = next(now) ?: return@synchronized true
+    if (after.levels.size > PROJECTS_MAX || after.starts.size > PROJECTS_MAX) return@synchronized false
+    val text = talkJson(after)
     // What could not be read back is not written.
     if (text.toByteArray(StandardCharsets.UTF_8).size > FILE_MAX) return@synchronized false
     write(text)

@@ -34,6 +34,10 @@ enum class TurnOutcome {
   LIMITED,
 }
 
+/** The thread that started another with `start_thread`, and its title when that happened. */
+@Serializable
+data class StartedBy(val threadId: String, val title: String)
+
 /** One conversation with one agent about one project folder. */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -108,6 +112,10 @@ data class J3Thread(
    * and carries the conversation that is kept, as text. Cleared when that message went to the agent.
    */
   val handoffDue: Boolean = false,
+  /** The thread whose agent started this thread with `start_thread`; null for a thread that the user made. */
+  val startedBy: StartedBy? = null,
+  /** The starter was told how this thread's first turn ended (one note only). */
+  val firstTurnNoted: Boolean = false,
   /**
    * The id of the thread whose conversation goes with the first message of this one, as text. Null for none.
    * Cleared when it is sent, and when that thread is found gone.
@@ -370,7 +378,10 @@ sealed interface TranscriptItem {
    * own card, and handed to the agent under j3's line that says so ([j3.talk.wrapForAgent]).
    */
   @Serializable @SerialName("FromThread")
-  data class FromThread(override val key: String, val fromThread: String, val fromTitle: String, val fromAgent: String, val text: String) : TranscriptItem
+  data class FromThread(override val key: String, val fromThread: String, val fromTitle: String, val fromAgent: String, val text: String,
+    /** A note of j3 about a thread that [fromThread] started, not a message of that thread's agent. */
+    val note: Boolean = false,
+  ) : TranscriptItem
 
   /**
    * The sender's card under `Ask each time`: this thread's agent ([agent]) asks to send [text] to [toThread], called
@@ -382,6 +393,24 @@ sealed interface TranscriptItem {
     override val key: String, val toThread: String, val toTitle: String, val toAgent: String, val toProject: String, val text: String, val agent: String,
     val state: String = "asked",
   ) : TranscriptItem
+
+  /**
+   * A start asked or made by this thread's agent: [state] `asked` (the card waits), `started`, `allowed` (made under
+   * Allowed: drawn as one line), `denied`, `gone`. [newThread] once made. [at] when it started.
+   */
+  @Serializable @SerialName("TalkStart")
+  data class TalkStart(
+    override val key: String, val agent: String, val place: String, val mode: String, val title: String, val text: String,
+    val left: Int, val state: String = "asked", val newThread: String? = null, val at: Long? = null,
+  ) : TranscriptItem
+
+  /** In the starter: `Stopped <title>`. */
+  @Serializable @SerialName("StartedStopped")
+  data class StartedStopped(override val key: String, val thread: String, val title: String, val at: Long) : TranscriptItem
+
+  /** In the started thread: `Stopped by <title> · 14:09`. */
+  @Serializable @SerialName("StoppedBy")
+  data class StoppedBy(override val key: String, val byThread: String, val byTitle: String, val at: Long) : TranscriptItem
 
   /**
    * Six messages in a row between this thread and [otherThread], called [otherTitle], without the user: nothing more is

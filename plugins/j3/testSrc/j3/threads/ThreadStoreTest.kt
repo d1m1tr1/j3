@@ -1679,4 +1679,54 @@ class ThreadStoreTest {
     assertEquals(listOf("u2", "u3"), store.transcript(id).map { it.key })
     assertEquals(listOf("u2", "u3"), ThreadStore().transcript(id).map { it.key })
   }
+
+  @Test
+  fun `a thread file and a transcript from before starting threads read with no link and no note`() = withTempHome { home ->
+    val old = "00000000-0000-4000-8000-0000000000c1"
+    val dir = home.resolve("threads").resolve(old)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$old","title":"Old","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2}""")
+    Files.writeString(dir.resolve("transcript.jsonl"), """{"type":"FromThread","key":"f1","fromThread":"x","fromTitle":"X","fromAgent":"replay","text":"hi"}""" + "\n")
+    val store = ThreadStore()
+    val thread = store.get(old)!!
+    assertEquals(null, thread.startedBy)
+    assertFalse(thread.firstTurnNoted)
+    assertEquals(listOf(TranscriptItem.FromThread("f1", "x", "X", "replay", "hi")), store.transcript(old))
+    assertFalse((store.transcript(old).single() as TranscriptItem.FromThread).note)
+  }
+
+  @Test
+  fun `the link to the starter and the three items of starting are written and read back`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "Child").id
+    store.update(id) { it.copy(startedBy = StartedBy("t-1", "Parent"), firstTurnNoted = true) }
+    val items = listOf(
+      TranscriptItem.TalkStart("s1", "replay", "worktree", "SUPERVISED", "Review", "Look", 2, "started", "t-2", 5L),
+      TranscriptItem.TalkStart("s2", "replay", "this folder", "AUTO", "Review", "Look", 1),
+      TranscriptItem.StartedStopped("s3", "t-2", "Review", 7L),
+      TranscriptItem.StoppedBy("s4", "t-1", "Parent", 8L),
+      TranscriptItem.FromThread("s5", "t-2", "Review", "replay", "It ended.", note = true),
+    )
+    for (item in items) store.append(id, item)
+    store.flush(id)
+    val again = ThreadStore()
+    assertEquals(StartedBy("t-1", "Parent"), again.get(id)!!.startedBy)
+    assertTrue(again.get(id)!!.firstTurnNoted)
+    assertEquals(items, again.transcript(id))
+  }
+
+  @Test
+  fun `a line of a kind of a later build stays unread next to the starting items, and is kept in the file`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    val later = """{"type":"StartedLater","key":"k"}"""
+    val stopped = kotlinx.serialization.json.Json.encodeToString(TranscriptItem.serializer(), TranscriptItem.StoppedBy("s4", "t-1", "Parent", 8L))
+    Files.writeString(file, later + "\n" + stopped + "\n")
+    assertEquals(listOf(TranscriptItem.StoppedBy("s4", "t-1", "Parent", 8L)), store.transcript(id))
+    store.append(id, TranscriptItem.AgentMessage("a1", "b"))
+    store.remove(id, "a1")
+    assertEquals(listOf(later, stopped), Files.readAllLines(file))
+  }
 }
