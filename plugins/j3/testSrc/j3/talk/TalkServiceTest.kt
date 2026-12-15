@@ -485,10 +485,16 @@ class TalkServiceTest {
     assertEquals(null, made.outcome)
     // Codex on aeac2a6: a drop can be told on the UI thread, so the mark is written on another one.
     val writers = CopyOnWriteArrayList<Thread>()
-    s.store.onThread = { _, now -> if (now.id == made.id && now.firstTurnNoted) writers += Thread.currentThread() }
+    val written = java.util.concurrent.CountDownLatch(1)
+    s.store.onThread = { _, now ->
+      if (now.id == made.id && now.firstTurnNoted) {
+        writers += Thread.currentThread()
+        written.countDown()
+      }
+    }
     s.call!!.notTaken(made.id)
-    val deadline = System.currentTimeMillis() + 10_000
-    while (s.store.get(made.id)?.firstTurnNoted != true && System.currentTimeMillis() < deadline) Thread.sleep(10)
+    // The store shows the change before it tells its listener: the wait is for the listener.
+    assertTrue(written.await(10, java.util.concurrent.TimeUnit.SECONDS), "the mark was written")
     assertEquals(1, writers.size)
     assertTrue(writers.single() != Thread.currentThread(), "not written on the thread that told the drop")
     s.store.onThread = null
