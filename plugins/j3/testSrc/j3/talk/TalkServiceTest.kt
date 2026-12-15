@@ -134,12 +134,12 @@ class TalkServiceTest {
   fun `a project turned off is said once in the thread and refused at every call`() = run { store, talk, _, level, _ ->
     val a = talk.facts(store.create("/p", "replay", null, "A").id)!!
     level.set(Level.OFF)
-    repeat(5) { assertEquals(REFUSED_OFF, talk.refusal(a)) }
+    repeat(5) { assertEquals(REFUSED_OFF, talk.refusal(a, TOOL_SEND)) }
     assertEquals(1, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_OFF })
     level.set(Level.ALLOWED)
-    assertEquals(null, talk.refusal(a))
+    assertEquals(null, talk.refusal(a, TOOL_SEND))
     level.set(Level.OFF)
-    talk.refusal(a)
+    talk.refusal(a, TOOL_SEND)
     assertEquals(2, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_OFF })
   }
 
@@ -176,9 +176,9 @@ class TalkServiceTest {
       assertEquals(setOf("Elsewhere", "Race"), talk.all().map { it.title }.toSet())
       // Its own agent: refused with the words of a project turned off, and given no tools.
       val self = talk.facts(shopThread.id)!!
-      assertEquals(REFUSED_OFF, talk.refusal(self))
+      assertEquals(REFUSED_OFF, talk.refusal(self, TOOL_LIST))
       assertEquals(null, talk.toolsFor(shopThread))
-      assertEquals(null, talk.refusal(other))
+      assertEquals(null, talk.refusal(other, TOOL_READ))
       // Named from a list given before the removal: no read, no message.
       assertEquals(GONE_FROM_J3, talk.read(self, 5))
       assertEquals(GONE_FROM_J3, talk.send(other, self, "hello"))
@@ -192,10 +192,63 @@ class TalkServiceTest {
       // Added again: as before.
       removed.set(emptySet())
       assertEquals(3, talk.all().size)
-      assertEquals(null, talk.refusal(self))
+      assertEquals(null, talk.refusal(self, TOOL_LIST))
     }
     finally {
       talk.close()
+    }
+  }
+
+  @Test
+  fun `issue 25 - each level gives its tools, both off give no tool server, and Off refuses its own tools at once`() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val messaging = AtomicReference(Level.OFF)
+    val starts = AtomicReference(Level.OFF)
+    fun service(starting: Boolean) = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> false },
+                                                levels = { messaging.get() }, startLevels = { starts.get() }, starting = starting)
+    val talk = service(starting = true)
+    try {
+      val thread = store.create("/p", "replay", null, "A")
+      val a = talk.facts(thread.id)!!
+      assertEquals(emptySet<String>(), talk.tools(a))
+      assertEquals(null, talk.toolsFor(thread), "both Off: no tool server")
+      starts.set(Level.ASK)
+      assertEquals(setOf(TOOL_START, TOOL_STOP), talk.tools(a))
+      val tools = talk.toolsFor(thread)
+      assertTrue(tools != null, "starting on alone gives a tool server")
+      tools!!.release()
+      // read_thread is a tool of messaging (ruling R5): with messaging Off it is refused as the other two.
+      for (tool in listOf(TOOL_LIST, TOOL_SEND, TOOL_READ)) assertEquals(REFUSED_OFF, talk.refusal(a, tool))
+      assertEquals(null, talk.refusal(a, TOOL_START))
+      assertEquals(1, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_OFF }, "the notice of messaging, once")
+      messaging.set(Level.ALLOWED)
+      starts.set(Level.OFF)
+      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ), talk.tools(a))
+      assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_START))
+      assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_STOP))
+      assertEquals(null, talk.refusal(a, TOOL_READ))
+      assertEquals(0, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_START_OFF }, "no notice for starting")
+      starts.set(Level.ALLOWED)
+      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_START, TOOL_STOP), talk.tools(a))
+    }
+    finally {
+      talk.close()
+    }
+    // Not yet on for users: without starting, the two tools are never given and the tool server follows messaging alone.
+    val before = service(starting = false)
+    try {
+      val thread = store.create("/p", "replay", null, "B")
+      val b = before.facts(thread.id)!!
+      messaging.set(Level.OFF)
+      starts.set(Level.ALLOWED)
+      assertEquals(emptySet<String>(), before.tools(b))
+      assertEquals(null, before.toolsFor(thread))
+      assertEquals(REFUSED_START_OFF, before.refusal(b, TOOL_START))
+      messaging.set(Level.ASK)
+      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ), before.tools(b))
+    }
+    finally {
+      before.close()
     }
   }
 }

@@ -101,6 +101,10 @@ class TalkService(
   private val removed: () -> Set<String> = { emptySet() },
   /** The same, read from the file now: for a read and a message, so that a removal of a moment ago counts. */
   private val removedNow: () -> Set<String> = removed,
+  /** The level of `Threads may start threads` per project. */
+  private val startLevels: (project: String) -> Level = { TalkStore().startLevel(it) },
+  /** Whether threads may start threads at all: false keeps `start_thread` and `stop_thread` from every thread. */
+  private val starting: Boolean = false,
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -170,8 +174,24 @@ class TalkService(
   override fun read(of: ThreadFacts, last: Int): String =
     if (j3.projects.hiddenByRemoval(of.project, removedNow())) GONE_FROM_J3 else readThread(store.transcript(of.id), last)
 
-  // A project turned off after its sessions got their tools: no list, no read, no message from then on.
-  override fun refusal(self: ThreadFacts): String? {
+  /** Whether [project] lets its threads start threads now: never while [starting] is false. */
+  private fun startsOn(project: String): Boolean =
+    starting && !j3.projects.hiddenByRemoval(project, removed()) && startLevels(project) != Level.OFF
+
+  override fun tools(self: ThreadFacts): Set<String> = buildSet {
+    if (levelOf(self.project) != Level.OFF) addAll(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ))
+    if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP))
+  }
+
+  // A level turned off after its sessions got their tools: its tools are refused from then on. Messaging's Off is
+  // said once in the thread; starting's is told to the agent alone.
+  override fun refusal(self: ThreadFacts, tool: String): String? = when (tool) {
+    TOOL_LIST, TOOL_SEND, TOOL_READ -> messagingRefusal(self)
+    TOOL_START, TOOL_STOP -> if (startsOn(self.project)) null else REFUSED_START_OFF
+    else -> null
+  }
+
+  private fun messagingRefusal(self: ThreadFacts): String? {
     if (levelOf(self.project) != Level.OFF) {
       toldOff -= self.id
       return null
@@ -181,7 +201,7 @@ class TalkService(
   }
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
-    if (levelOf(thread.projectPath) == Level.OFF) return null
+    if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath)) return null
     return Lease(thread.id).open()
   }
 

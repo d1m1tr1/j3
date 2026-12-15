@@ -266,7 +266,7 @@ fun readThread(given: List<TranscriptItem>, last: Int = 5, maxChars: Int = 8_000
   return if (blocks.isEmpty()) "(no messages)" else blocks.asReversed().joinToString("\n\n")
 }
 
-/** What j3 does with a call of one of its three tools. */
+/** What j3 does with a call of one of its tools. */
 sealed interface ToolReply {
   /** The reply itself. */
   data class Text(val text: String) : ToolReply
@@ -279,6 +279,12 @@ sealed interface ToolReply {
 
   /** The call is answered with an error of this text. */
   data class Error(val message: String) : ToolReply
+
+  /** A new thread as [ask] says: whether it starts is [mayStart]'s word, with the counts of that moment. */
+  data class Start(val ask: StartAsk) : ToolReply
+
+  /** A stop of the thread [id]: whether it may is [stopRefusal]'s word. */
+  data class Stop(val id: String) : ToolReply
 }
 
 const val TOOL_LIST: String = "list_threads"
@@ -287,7 +293,6 @@ const val TOOL_READ: String = "read_thread"
 const val MESSAGE_MAX: Int = 20_000
 
 private const val LISTED_MAX = 200
-private const val NO_TOOL = "j3 has no tool of that name. Its tools: $TOOL_LIST, $TOOL_SEND, $TOOL_READ."
 private const val NO_THREAD = "No such thread."
 
 private fun text(params: JsonObject, key: String): String? = (params[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -317,10 +322,11 @@ private fun named(id: String, self: ThreadFacts, all: List<ThreadFacts>): Any {
  * most 200);
  * `send_message(to, text)` a message for a thread of the same project, settled or not, since the sender is told
  * why nothing was delivered; `read_thread(id, last)` a thread of the same project to read, `last` within 1 to 20
- * and 5 when it is no number. Any other name, a missing or wrong parameter, an unknown thread, one of another
- * project and a text over 20,000 characters are errors. Nothing of another project is ever named.
+ * and 5 when it is no number; `start_thread` the start that [startAsk] reads; `stop_thread(id)` a stop of that id,
+ * which the host judges. Any other name (the error names [tools]), a missing or wrong parameter, an unknown thread,
+ * one of another project and a text over 20,000 characters are errors. Nothing of another project is ever named.
  */
-fun toolAnswer(method: String, params: JsonObject, self: ThreadFacts, all: List<ThreadFacts>): ToolReply = when (method) {
+fun toolAnswer(method: String, params: JsonObject, self: ThreadFacts, all: List<ThreadFacts>, tools: Collection<String> = listOf(TOOL_LIST, TOOL_SEND, TOOL_READ)): ToolReply = when (method) {
   TOOL_LIST -> {
     val list = threadList(all, self).filter { LISTED_ID.matches(it.id) }.take(LISTED_MAX)
     ToolReply.Text(if (list.isEmpty()) "No other thread of this project is open." else list.joinToString("\n") { listLine(it) })
@@ -344,5 +350,10 @@ fun toolAnswer(method: String, params: JsonObject, self: ThreadFacts, all: List<
       else -> thread as ToolReply
     }
   }
-  else -> ToolReply.Error(NO_TOOL)
+  TOOL_START -> when (val ask = startAsk(params)) {
+    is StartAsk -> ToolReply.Start(ask)
+    else -> ask as ToolReply
+  }
+  TOOL_STOP -> text(params, "id")?.let { ToolReply.Stop(it) } ?: ToolReply.Error("$TOOL_STOP needs \"id\".")
+  else -> ToolReply.Error(if (tools.isEmpty()) "j3 has no tool of that name." else "j3 has no tool of that name. Its tools: ${tools.joinToString(", ")}.")
 }

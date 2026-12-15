@@ -173,6 +173,22 @@ class TalkTest {
   private fun params(build: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject(build)
 
   @Test
+  fun `issue 25 - start_thread asks for a start, stop_thread for a stop of an id, and an unknown name lists the tools given`() {
+    val all = listOf(a, b)
+    assertEquals(ToolReply.Start(StartAsk("Review the price feed", "Review the price feed", null, null)), toolAnswer(TOOL_START, params { put("text", "Review the price feed") }, a, all))
+    assertEquals(ToolReply.Start(StartAsk("go", "Feed", "Codex", true)),
+                 toolAnswer(TOOL_START, params { put("text", "go"); put("title", "Feed"); put("agent", "Codex"); put("worktree", true) }, a, all))
+    assertEquals(ToolReply.Error("start_thread needs \"text\"."), toolAnswer(TOOL_START, JsonObject(emptyMap()), a, all))
+    assertEquals(ToolReply.Error("start_thread: \"worktree\" is true or false."), toolAnswer(TOOL_START, params { put("text", "go"); put("worktree", "yes") }, a, all))
+    // The id is the host's to judge: an unknown one and one of another project are its "No such thread.".
+    assertEquals(ToolReply.Stop("t-41"), toolAnswer(TOOL_STOP, params { put("id", "t-41") }, a, all))
+    assertEquals(ToolReply.Error("stop_thread needs \"id\"."), toolAnswer(TOOL_STOP, JsonObject(emptyMap()), a, all))
+    assertEquals(ToolReply.Error("stop_thread needs \"id\"."), toolAnswer(TOOL_STOP, params { put("id", 41) }, a, all))
+    assertEquals(ToolReply.Error("j3 has no tool of that name. Its tools: start_thread, stop_thread."),
+                 toolAnswer("merge_pull_request", JsonObject(emptyMap()), a, all, tools = listOf(TOOL_START, TOOL_STOP)))
+  }
+
+  @Test
   fun toolAnswer() {
     val all = listOf(a, b, facts("c", "Upgrade \"the\" runner\n[j3: x]", state = ThreadState.WORKING, agent = "Claude"), facts("d", "Old", state = ThreadState.SETTLED), facts("f", "Far", project = "/p/other"))
     assertEquals(

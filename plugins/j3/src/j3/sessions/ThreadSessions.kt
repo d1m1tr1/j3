@@ -60,6 +60,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     deliverer = { to, from, text, onDropped -> getOrNull(to)?.deliverFromThread(from, text, onDropped) },
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },
+    starting = false,
   )
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */

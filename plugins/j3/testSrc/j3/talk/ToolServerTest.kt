@@ -400,4 +400,107 @@ class ToolServerTest {
       server.close()
     }
   }
+
+  /** A host whose tools are [listed], that records what reaches its start, stop, send and read. */
+  private inner class LevelsHost(var listed: Set<String>, var refused: String? = null) : TalkHost {
+    val reached = CopyOnWriteArrayList<String>()
+    override fun facts(id: String) = threads.firstOrNull { it.id == id }
+    override fun all() = threads
+    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?) = "sent".also { reached += "send ${to.id}" }
+    override fun read(of: ThreadFacts, last: Int) = "read".also { reached += "read ${of.id}" }
+    override fun tools(self: ThreadFacts) = listed
+    override fun start(from: ThreadFacts, ask: StartAsk, generation: Long?) = "Started \"${ask.title}\" (id t-1).".also { reached += "start ${from.id} ${ask.text} $generation" }
+    override fun stop(from: ThreadFacts, target: String, generation: Long?) = "Stopped.".also { reached += "stop ${from.id} $target $generation" }
+    override fun refusal(self: ThreadFacts, tool: String) = refused
+  }
+
+  private fun answered(host: TalkHost, line: String, gate: CallGate = CallGate.OPEN) = Json.parseToJsonElement(answerLine(line, "a", host, gate)!!).jsonObject
+
+  private fun listed(host: TalkHost): List<JsonObject> =
+    answered(host, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
+
+  private val messaging = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ)
+  private val starting = setOf(TOOL_START, TOOL_STOP)
+
+  @Test
+  fun `issue 25 - the list holds the tools of the levels that are on, in one order`() {
+    assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ), listed(LevelsHost(messaging)).map { it["name"]!!.jsonPrimitive.content })
+    assertEquals(listOf(TOOL_START, TOOL_STOP), listed(LevelsHost(starting)).map { it["name"]!!.jsonPrimitive.content })
+    assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_START, TOOL_STOP),
+                 listed(LevelsHost(setOf(TOOL_STOP, TOOL_READ, TOOL_START, TOOL_LIST, TOOL_SEND))).map { it["name"]!!.jsonPrimitive.content }, "the host's order is not the list's")
+    assertEquals(emptyList<JsonObject>(), listed(LevelsHost(emptySet())))
+    // A host that says nothing of the levels lists the three tools of messaging, as before.
+    assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ), listed(host).map { it["name"]!!.jsonPrimitive.content })
+  }
+
+  @Test
+  fun `issue 25 - start_thread and stop_thread say what they take, and the note that makes polling needless`() {
+    val tools = listed(LevelsHost(messaging + starting)).associateBy { it["name"]!!.jsonPrimitive.content }
+    val start = tools.getValue(TOOL_START)
+    val description = start["description"]!!.jsonPrimitive.content
+    assertTrue("first turn" in description && "note" in description && TOOL_READ in description, description)
+    val schema = start["inputSchema"]!!.jsonObject
+    assertEquals(listOf("text", "title", "agent", "worktree"), schema["properties"]!!.jsonObject.keys.toList())
+    assertEquals("string", schema["properties"]!!.jsonObject["text"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+    assertEquals("boolean", schema["properties"]!!.jsonObject["worktree"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+    assertEquals(listOf("text"), schema["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+    val stop = tools.getValue(TOOL_STOP)["inputSchema"]!!.jsonObject
+    assertEquals(listOf("id"), stop["properties"]!!.jsonObject.keys.toList())
+    assertEquals(listOf("id"), stop["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+  }
+
+  @Test
+  fun `issue 25 - a tool that is not listed now is refused with its level's words and reaches no host method`() {
+    val onlyMessaging = LevelsHost(messaging)
+    for (tool in listOf(TOOL_START, TOOL_STOP)) {
+      val reply = answered(onlyMessaging, call(1, tool, """{"text":"go","id":"b"}"""))
+      assertTrue(isError(reply))
+      assertEquals(REFUSED_START_OFF, text(reply))
+    }
+    val onlyStarting = LevelsHost(starting)
+    for (tool in listOf(TOOL_LIST, TOOL_SEND, TOOL_READ)) {
+      val reply = answered(onlyStarting, call(2, tool, """{"to":"b","id":"b","text":"hi"}"""))
+      assertTrue(isError(reply))
+      assertEquals(REFUSED_OFF, text(reply), "read_thread too: it is a tool of messaging")
+    }
+    assertEquals(emptyList<String>(), onlyMessaging.reached + onlyStarting.reached)
+    // The host's own refusal at the moment of the call wins over a list given before.
+    val turnedOff = LevelsHost(messaging + starting, refused = REFUSED_START_OFF)
+    assertEquals(REFUSED_START_OFF, text(answered(turnedOff, call(3, TOOL_START, """{"text":"go"}"""))))
+    assertEquals(emptyList<String>(), turnedOff.reached)
+  }
+
+  @Test
+  fun `issue 25 - start and stop reach the host with what was asked and the socket's generation, stop only with an id`() {
+    val both = LevelsHost(messaging + starting)
+    val gate = object : CallGate {
+      override fun enter() = true
+      override fun leave() {}
+      override val generation: Long = 7
+    }
+    val started = answered(both, call(1, TOOL_START, """{"text":"Review the price feed"}"""), gate)
+    assertFalse(isError(started))
+    assertEquals("Started \"Review the price feed\" (id t-1).", text(started))
+    val stopped = answered(both, call(2, TOOL_STOP, """{"id":"t-1"}"""), gate)
+    assertEquals("Stopped.", text(stopped))
+    assertEquals(listOf("start a Review the price feed 7", "stop a t-1 7"), both.reached.toList())
+    val noId = answered(both, call(3, TOOL_STOP, "{}"))
+    assertTrue(isError(noId))
+    assertEquals("$TOOL_STOP needs \"id\".", text(noId))
+    val noText = answered(both, call(4, TOOL_START, "{}"))
+    assertTrue(isError(noText))
+    assertEquals(2, both.reached.size)
+  }
+
+  @Test
+  fun `issue 25 - a closed gate lets no start and no stop into the host`() {
+    val both = LevelsHost(messaging + starting)
+    val closed = object : CallGate {
+      override fun enter() = false
+      override fun leave() {}
+    }
+    assertEquals("This thread's tools are closed.", text(answered(both, call(1, TOOL_START, """{"text":"go"}"""), closed)))
+    assertEquals("This thread's tools are closed.", text(answered(both, call(2, TOOL_STOP, """{"id":"b"}"""), closed)))
+    assertEquals(emptyList<String>(), both.reached.toList())
+  }
 }

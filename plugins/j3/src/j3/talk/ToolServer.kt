@@ -2,12 +2,12 @@ package j3.talk
 
 import com.intellij.openapi.diagnostic.Logger
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -38,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
  * of it is logged.
  */
 
-/** What the server asks of j3: the threads as they are now, and the two things a tool call can ask for. */
+/** What the server asks of j3: the threads as they are now, the tools each may use, and what a tool call can ask for. */
 interface TalkHost {
   /** The thread [id] as it is now; null when it is gone. */
   fun facts(id: String): ThreadFacts?
@@ -57,8 +57,17 @@ interface TalkHost {
   /** [of]'s last [last] messages as `readThread` gives them. */
   fun read(of: ThreadFacts, last: Int): String
 
-  /** Why [self] may use no tool now (its project turned off), as the reply; null when it may. Asked at every call. */
-  fun refusal(self: ThreadFacts): String? = null
+  /** The tools [self] may use now, by its project's levels: `tools/list` lists them, a call of another is refused. */
+  fun tools(self: ThreadFacts): Set<String> = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ)
+
+  /** A start for [from]: the reply for the agent. May wait for the user, as [send] does. */
+  fun start(from: ThreadFacts, ask: StartAsk, generation: Long? = null): String = REFUSED_START_OFF
+
+  /** A stop of [target] for [from]: the reply. */
+  fun stop(from: ThreadFacts, target: String, generation: Long? = null): String = REFUSED_START_OFF
+
+  /** Why [self] may not use [tool] now; null when it may. */
+  fun refusal(self: ThreadFacts, tool: String): String? = null
 }
 
 /** The folder of the sockets in [home]. */
@@ -107,18 +116,36 @@ private const val PROTOCOL = "2025-06-18"
 
 private val JSON = Json { ignoreUnknownKeys = true }
 
-/** The three tools as they are listed to the agent. */
-private val TOOLS: JsonElement = buildJsonArray {
-  add(tool(TOOL_LIST, "List the other open threads of this project in j3: id, title, agent, state, branch.") {})
-  add(tool(TOOL_SEND, "Send a message to another thread of this project in j3. The user's settings decide whether it is delivered.") {
+/** The tools of messaging: a project's `Threads may message each other` gives them. */
+private val MESSAGING_TOOLS = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ)
+
+/** Every tool as it is listed to the agent, in the order of the list. */
+private val TOOLS: List<JsonObject> = listOf(
+  tool(TOOL_LIST, "List the other open threads of this project in j3: id, title, agent, state, branch.") {},
+  tool(TOOL_SEND, "Send a message to another thread of this project in j3. The user's settings decide whether it is delivered.") {
     putJsonObject("to") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
     putJsonObject("text") { put("type", "string"); put("description", "The message, at most 20,000 characters.") }
-  })
-  add(tool(TOOL_READ, "Read the last messages of another thread of this project in j3.") {
+  },
+  tool(TOOL_READ, "Read the last messages of another thread of this project in j3.") {
     putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
     putJsonObject("last") { put("type", "integer"); put("description", "How many of its last messages, 1 to 20.") }
-  })
-}
+  },
+  tool(TOOL_START, "Start a new thread of this project in j3, with its first message. The user's settings decide whether it starts. " +
+                   "When the new thread's first turn ends, j3 gives this thread one note with the outcome, so there is no need to poll it with $TOOL_READ.") {
+    putJsonObject("text") { put("type", "string"); put("description", "The first message of the new thread, at most 20,000 characters.") }
+    putJsonObject("title") { put("type", "string"); put("description", "The title of the new thread, one line. None: the first line of text.") }
+    putJsonObject("agent") { put("type", "string"); put("description", "The name of the agent of the new thread. None: this thread's agent.") }
+    putJsonObject("worktree") { put("type", "boolean"); put("description", "True for a worktree of its own, false for the project's folder. None: the user's default.") }
+  },
+  tool(TOOL_STOP, "Stop the running turn of a thread that this thread started.") {
+    putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from start_thread's reply.") }
+  },
+)
+
+private val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
+
+/** The words of a call of [tool] that its level does not allow now. */
+private fun offWords(tool: String): String = if (tool in MESSAGING_TOOLS) REFUSED_OFF else REFUSED_START_OFF
 
 private fun tool(name: String, description: String, properties: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject {
   put("name", name)
@@ -128,7 +155,8 @@ private fun tool(name: String, description: String, properties: kotlinx.serializ
     putJsonObject("properties", properties)
     when (name) {
       TOOL_SEND -> putJsonArray("required") { add("to"); add("text") }
-      TOOL_READ -> putJsonArray("required") { add("id") }
+      TOOL_READ, TOOL_STOP -> putJsonArray("required") { add("id") }
+      TOOL_START -> putJsonArray("required") { add("text") }
     }
   }
 }
@@ -167,7 +195,11 @@ internal fun answerLine(line: String, threadId: String, host: TalkHost, gate: Ca
       })
     }
     "ping" -> reply(id, JsonObject(emptyMap()))
-    "tools/list" -> reply(id, buildJsonObject { put("tools", TOOLS) })
+    "tools/list" -> {
+      // Asked of the levels at this moment; a thread that is gone gets none.
+      val allowed = try { host.facts(threadId)?.let(host::tools).orEmpty() } catch (_: Exception) { emptySet() }
+      reply(id, buildJsonObject { put("tools", JsonArray(TOOLS.filterIndexed { k, _ -> TOOL_NAMES[k] in allowed })) })
+    }
     "tools/call" -> {
       val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return error(id, -32602, "Invalid params")
       val arguments = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
@@ -209,12 +241,19 @@ private inline fun gated(gate: CallGate, block: () -> JsonObject): JsonObject {
 private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, gate: CallGate): JsonObject {
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
-    host.refusal(self)?.let { return toolResult(it, true) }
-    when (val answer = toolAnswer(name, arguments, self, host.all())) {
+    val allowed = host.tools(self)
+    if (name in TOOL_NAMES) {
+      // Checked again at every call: a level turned Off refuses at once, whatever the list said before.
+      val refused = host.refusal(self, name) ?: if (name in allowed) null else offWords(name)
+      if (refused != null) return toolResult(refused, true)
+    }
+    when (val answer = toolAnswer(name, arguments, self, host.all(), TOOL_NAMES.filter { it in allowed })) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)
       is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text, gate.generation), false) }
       is ToolReply.Read -> gated(gate) { toolResult(host.read(answer.of, answer.last), false) }
+      is ToolReply.Start -> gated(gate) { toolResult(host.start(self, answer.ask, gate.generation), false) }
+      is ToolReply.Stop -> gated(gate) { toolResult(host.stop(self, answer.id, gate.generation), false) }
     }
   }
   catch (e: InterruptedException) {
