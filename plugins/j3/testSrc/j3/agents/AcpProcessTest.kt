@@ -646,13 +646,14 @@ class ProcessAgentConnectionTest {
   }
 
   /**
-   * A program that answers `initialize` and then `session/options` with a model select of two models. It writes
-   * the method of each line it reads to the file `methods` in [folder]. With [exitAfterGreeting], it exits after its
+   * A program that answers `initialize`, `session/options` with a model select of two models, and `session/new`. It
+   * writes the method of each line it reads to the file `methods` in [folder], and the line itself to `lines`. With [exitAfterGreeting], it exits after its
    * answer to `initialize` instead.
    */
   private fun optionsAgent(folder: java.nio.file.Path, exitAfterGreeting: Boolean = false): String {
     val file = folder.resolve("options-agent.sh")
     val methods = folder.resolve("methods")
+    val lines = folder.resolve("lines")
     val options = """{"configOptions":[{"type":"select","id":"model","name":"Model","category":"model","currentValue":"m1",""" +
                   """"options":[{"value":"m1","name":"Model One"},{"value":"m2","name":"Model Two"}]}]}"""
     java.nio.file.Files.writeString(file, """#!/bin/sh
@@ -660,12 +661,15 @@ while read line; do
   id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   method=$(printf '%s' "${'$'}line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   echo "${'$'}method" >> '$methods'
+  printf '%s\n' "${'$'}line" >> '$lines'
   case "${'$'}method" in
     initialize)
       echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"protocolVersion":1,"agentCapabilities":{}}}'
       ${if (exitAfterGreeting) "exit 4" else ":"} ;;
     session/options)
       echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":$options}' ;;
+    session/new)
+      echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"sessionId":"s1"}}' ;;
   esac
 done
 sleep 60
@@ -738,6 +742,48 @@ sleep 60
       SessionOptions.Listed(listOf(ModelChoice("m1", "Model One"), ModelChoice("m2", "Model Two")), emptyList(), "m1"),
       options,
     )
+  }
+
+  /** The `_meta` of the last request of [method] that [optionsAgent] in [folder] read; null when it had none. */
+  private fun sentMeta(folder: java.nio.file.Path, method: String): kotlinx.serialization.json.JsonElement? =
+    java.nio.file.Files.readAllLines(folder.resolve("lines"))
+      .map { kotlinx.serialization.json.Json.parseToJsonElement(it) as kotlinx.serialization.json.JsonObject }
+      .last { (it["method"] as? kotlinx.serialization.json.JsonPrimitive)?.content == method }
+      .let { (it["params"] as kotlinx.serialization.json.JsonObject)["_meta"] }
+
+  private val hooksOff = kotlinx.serialization.json.Json.parseToJsonElement(
+    """{"claudeCode":{"options":{"settings":{"disableAllHooks":true}}}}""",
+  ) as kotlinx.serialization.json.JsonObject
+
+  @Test
+  fun `session options through the start limit send the check's meta`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = optionsAgent(folder)
+    val connection = StartLimit(
+      j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }, 10_000, "too long",
+    )
+    try {
+      assertEquals(true, withTimeout(10_000) { connection.sessionOptions(folder, hooksOff) } is SessionOptions.Listed)
+    }
+    finally {
+      connection.close()
+    }
+    assertEquals(hooksOff, sentMeta(folder, "session/options"))
+  }
+
+  @Test
+  fun `a start for a check through the start limit sends the check's meta with the new session`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = optionsAgent(folder)
+    val connection = StartLimit(
+      j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }, 10_000, "too long",
+    )
+    try {
+      assertEquals("s1", withTimeout(10_000) { connection.startForCheck(folder, hooksOff) }.sessionId)
+    }
+    finally {
+      connection.close()
+    }
+    assertEquals(listOf("initialize", "session/new"), java.nio.file.Files.readAllLines(folder.resolve("methods")))
+    assertEquals(hooksOff, sentMeta(folder, "session/new"))
   }
 
   /** A program that answers the first two requests of the agent protocol and then says it changed its mode. */
