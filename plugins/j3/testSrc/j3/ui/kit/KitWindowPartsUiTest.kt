@@ -14,6 +14,11 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.unit.dp
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -80,5 +85,21 @@ class KitWindowPartsUiTest {
     val minus = onNode(androidx.compose.ui.test.hasText("−1"), useUnmergedTree = true).getBoundsInRoot()
     org.junit.jupiter.api.Assertions.assertTrue(minus.right.value <= row.right.value && minus.left.value > row.left.value, "$minus in $row")
     onNode(androidx.compose.ui.test.hasText("…/", substring = true), useUnmergedTree = true).assertExists()
+  }
+
+  @Test
+  fun `the live pill opens its thread on Enter and its stop says what it stops`() = runComposeUiTest {
+    var opened by androidx.compose.runtime.mutableIntStateOf(0)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        LivePill("plan.md", "working · 14h 3m", { opened++ }, {}, Modifier.testTag("pill"))
+      }
+    }
+    onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Stop plan.md"))).assertExists()
+    val pill = onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("plan.md, working · 14h 3m, open the thread")))
+    pill.requestFocus()
+    pill.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
+    waitForIdle()
+    assertEquals(1, opened)
   }
 }

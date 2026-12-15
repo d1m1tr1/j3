@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -32,15 +32,28 @@ fun treeViews(nodes: List<KitTreeNode>): List<TreeNodeView> = nodes.mapIndexed {
   TreeNodeView(index, node.depth, node.expandable, node.expanded, parent, child)
 }
 
-/** A fold chevron in [color]: pointing right when closed, down when open. */
+/** The turn of a chevron that points up: a menu trigger whose menu is open. */
+private const val CHEVRON_UP_TURN = 270f
+
+/**
+ * A fold chevron in [color]: pointing right when closed, down when [open], up with [up]. It is turned as it is
+ * drawn, not by a turned layer: a turned layer leaves a frame on a Swing timer when its window closes.
+ */
 @Composable
-fun FoldChevron(open: Boolean, color: Color, modifier: Modifier = Modifier) {
-  Canvas(modifier.size(CHEVRON.dp).rotate(if (open) CHEVRON_OPEN_TURN else 0f)) {
+fun FoldChevron(open: Boolean, color: Color, modifier: Modifier = Modifier, up: Boolean = false) {
+  val turn = when {
+    up -> CHEVRON_UP_TURN
+    open -> CHEVRON_OPEN_TURN
+    else -> 0f
+  }
+  Canvas(modifier.size(CHEVRON.dp)) {
     val w = size.width
     val stroke = CHEVRON_STROKE.dp.toPx()
     // A right-pointing chevron, a third of the box wide.
-    drawLine(color, Offset(w * 0.375f, w * 0.25f), Offset(w * 0.625f, w * 0.5f), stroke, StrokeCap.Round)
-    drawLine(color, Offset(w * 0.625f, w * 0.5f), Offset(w * 0.375f, w * 0.75f), stroke, StrokeCap.Round)
+    rotate(turn) {
+      drawLine(color, Offset(w * 0.375f, w * 0.25f), Offset(w * 0.625f, w * 0.5f), stroke, StrokeCap.Round)
+      drawLine(color, Offset(w * 0.625f, w * 0.5f), Offset(w * 0.375f, w * 0.75f), stroke, StrokeCap.Round)
+    }
   }
 }
 

@@ -17,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -269,6 +268,6 @@ fun MenuTrigger(
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
   ) {
     BasicText(label, style = Kit.type.body.copy(color = look.ink), maxLines = 1)
-    FoldChevron(open = true, color = look.ink, modifier = Modifier.size(TRIGGER_CHEVRON.dp).rotate(if (open) 180f else 0f))
+    FoldChevron(open = true, color = look.ink, modifier = Modifier.size(TRIGGER_CHEVRON.dp), up = open)
   }
 }
