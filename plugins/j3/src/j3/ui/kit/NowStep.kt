@@ -37,9 +37,11 @@ data class NowLook(val ground: Color, val outline: Color?, val ring: Color, val 
 /**
  * A NOW step's look: live, the `successSurface` ground (High Contrast: no tint, a 1 px `success` outline), a ring with
  * a gap in `success`, the time in `success`; done, a hollow ring in `inkMuted` and the time in `inkMuted`; under the
- * pointer `surfaceControl`.
+ * pointer `surfaceControl`, live or not.
  */
 fun nowLook(live: Boolean, hovered: Boolean, colors: KitColors): NowLook = when {
+  // Under the pointer a live step has the hover ground too, and keeps its colours.
+  live && hovered && colors.hoverOutline == null -> NowLook(colors.surfaceControl, null, colors.success, colors.success, colors.ink)
   live -> NowLook(colors.successSurface ?: Color.Transparent, if (colors.successSurface == null) colors.success else null, colors.success, colors.success, colors.ink)
   hovered && colors.hoverOutline == null -> NowLook(colors.surfaceControl, null, colors.inkMuted, colors.inkMuted, colors.ink)
   hovered -> NowLook(Color.Transparent, colors.hoverOutline, colors.inkMuted, colors.inkMuted, colors.ink)

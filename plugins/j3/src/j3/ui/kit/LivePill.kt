@@ -49,7 +49,7 @@ fun LivePill(name: String, words: String, onOpen: () -> Unit, onStop: () -> Unit
       StatusDot(DotState.Working)
       BasicText(name, style = Kit.type.body.copy(color = colors.ink), maxLines = 1)
       BasicText(words, style = Kit.type.secondaryTnum.copy(color = colors.success), maxLines = 1)
-      FoldChevron(false, colors.inkMuted, Modifier.size(TRIGGER_CHEVRON.dp))
+      FoldChevron(true, colors.inkMuted, Modifier.size(TRIGGER_CHEVRON.dp))
     }
     StopButton(pillStopSaid(name), onStop)
   }

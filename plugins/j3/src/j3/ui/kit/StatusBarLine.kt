@@ -53,5 +53,6 @@ fun StatusItem(text: String, onClick: (() -> Unit)? = null) {
   val shape = RoundedCornerShape(KitRadius.dp.control)
   var item: Modifier = Modifier
   if (onClick != null) item = item.kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape).kitPress(state, text, Role.Button, true, onClick)
-  BasicText(text, item.clip(shape).padding(horizontal = KitSpace.dp.s1), style = Kit.type.secondary.copy(color = look.ink), maxLines = 1)
+  // No padding of its own: the line's padding (12) and gap (16) are the room round its words.
+  BasicText(text, item.clip(shape), style = Kit.type.secondary.copy(color = look.ink), maxLines = 1)
 }

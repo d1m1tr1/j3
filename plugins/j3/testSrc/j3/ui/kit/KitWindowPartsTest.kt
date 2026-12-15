@@ -30,6 +30,14 @@ class KitWindowPartsTest {
     assertEquals(dark.inkMuted, changeKindColor(ChangeKind.Modified, false, dark))
     assertEquals(dark.inkOnSelectionMuted, changeKindColor(ChangeKind.Modified, true, dark))
     assertEquals(dark.danger, changeKindColor(ChangeKind.Deleted, false, dark))
+    // On a selected row the state letters are words on the selection: ink.
+    assertEquals(dark.ink, changeKindColor(ChangeKind.Added, true, dark))
+    assertEquals(dark.ink, changeKindColor(ChangeKind.Deleted, true, dark))
+    val hc = hcColors(ThemeFiles.resolve("/themes/islands/HighContrast.theme.json"))
+    assertEquals(hc.selectionInactive, changeRowGround(selected = true, over = false, listFocused = false, colors = hc))
+    assertEquals(androidx.compose.ui.graphics.Color.Transparent, changeRowGround(selected = false, over = true, listFocused = true, colors = hc))
+    assertEquals(hc.hoverOutline, changeRowOutline(selected = false, over = true, colors = hc))
+    assertEquals(dark.surfaceControl, changeRowGround(selected = false, over = true, listFocused = true, colors = dark))
   }
 
   @Test
@@ -42,6 +50,7 @@ class KitWindowPartsTest {
   fun `a live NOW step is successSurface with its time in success, and in High Contrast an outline in success`() {
     assertEquals(NowLook(dark.successSurface!!, null, dark.success, dark.success, dark.ink), nowLook(live = true, hovered = false, colors = dark))
     assertEquals(NowLook(androidx.compose.ui.graphics.Color.Transparent, null, dark.inkMuted, dark.inkMuted, dark.ink), nowLook(false, false, dark))
+    assertEquals(NowLook(dark.surfaceControl, null, dark.success, dark.success, dark.ink), nowLook(live = true, hovered = true, colors = dark))
     val hc = hcColors(ThemeFiles.resolve("/themes/islands/HighContrast.theme.json"))
     assertEquals(hc.success, nowLook(true, false, hc).outline)
   }

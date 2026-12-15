@@ -14,6 +14,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.unit.dp
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeAll
@@ -65,5 +66,19 @@ class KitWindowPartsUiTest {
     }
     waitForIdle()
     onNodeWithTag("more").assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Show 12 more")))
+  }
+
+  @Test
+  fun `in a narrow change row the counts stand and the folder is cut from the left`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        ChangeRow(ChangeKind.Modified, "AVeryLongFileNameThatGoesOnAndOn.kt", "plugins/j3/src/j3/ui/kit", added = 3, removed = 1, modifier = Modifier.width(260.dp).testTag("change"))
+      }
+    }
+    waitForIdle()
+    val row = onNodeWithTag("change").getBoundsInRoot()
+    val minus = onNode(androidx.compose.ui.test.hasText("−1"), useUnmergedTree = true).getBoundsInRoot()
+    org.junit.jupiter.api.Assertions.assertTrue(minus.right.value <= row.right.value && minus.left.value > row.left.value, "$minus in $row")
+    onNode(androidx.compose.ui.test.hasText("…/", substring = true), useUnmergedTree = true).assertExists()
   }
 }
