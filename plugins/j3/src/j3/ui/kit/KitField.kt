@@ -89,8 +89,12 @@ fun KitField(
 ) {
   val colors = Kit.colors
   val source = remember { MutableInteractionSource() }
-  val focused by source.collectIsFocusedAsState()
-  val hovered by source.collectIsHoveredAsState()
+  val isFocused by source.collectIsFocusedAsState()
+  val isHovered by source.collectIsHoveredAsState()
+  // Pictures force the pointer and the focus ([j3.ui.LocalShown]).
+  val forced = j3.ui.LocalShown.current
+  val focused = forced?.focused ?: isFocused
+  val hovered = forced?.hovered ?: isHovered
   val look = fieldLook(state, focused, hovered, enabled, colors)
   val shape = RoundedCornerShape(KitRadius.dp.control)
   val message = (state as? FieldState.Error)?.message ?: (state as? FieldState.Warning)?.message

@@ -52,7 +52,7 @@ fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modi
   val current by androidx.compose.runtime.rememberUpdatedState(chosen)
   Row(
     // The strip is one Tab stop: its ring shows while it has the focus (the underline stays when it goes).
-    modifier.height(ISLAND_TABS_H.dp).kitFocusRing(focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON)
+    modifier.height(ISLAND_TABS_H.dp).kitFocusRing(j3.ui.LocalShown.current?.focused ?: focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON)
       .onFocusChanged { focused = it.isFocused }
       .onKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false

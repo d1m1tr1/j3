@@ -275,6 +275,7 @@ internal class DevCommands : ProjectActivity {
           "subagents-real" -> LOG.info("j3 dev subagents-real: " + subagentsReal(project))
           "subagent-view" -> LOG.info("j3 dev subagent-view: " + subagentViewShots(project))
           "about-shots" -> LOG.info("j3 dev about-shots: " + aboutShots(project))
+          "kit-gallery" -> LOG.info("j3 dev kit-gallery: " + kitGallery(project))
           "home-project-shots" -> LOG.info("j3 dev home-project-shots: " + homeProjectShots(project))
           "path-skip-shots" -> {
             // Made-up entries, named by their paths only: the line reads them, and no folder of them is looked into.

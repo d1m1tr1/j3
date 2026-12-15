@@ -176,18 +176,19 @@ private fun views(groups: List<List<MenuItem>>): List<MenuRowView> = groups.flat
  * A menu (the user's ContextMenu): the popup frame, padding `s1`, at least 260 wide; rows of `row1`, padding 0 × `s2`,
  * gap `s2`, corner `radius-control`; a 16 icon slot in every row; the shortcut at the right; a 12 chevron for a
  * submenu, which opens beside its row; separators of 1 px `border` between [groups], with a margin of `s1` × `s2`. It
- * takes the focus when it opens; [onClose] is called after a row runs or on Escape, and the caller gives the focus
+ * takes the focus when it opens (a picture passes [shownNav] and keeps it); [onClose] is called after a row runs or on Escape, and the caller gives the focus
  * back to the opener. Typing jumps to a row.
  */
 @Composable
-fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifier = Modifier, shownNav: MenuNav? = null) {
   val items = groups.flatten()
   val rows = views(groups)
-  var nav by remember { mutableStateOf(MenuNav(focused = -1)) }
+  // A picture starts the menu where [shownNav] says: a row under the keys, a submenu open.
+  var nav by remember { mutableStateOf(shownNav ?: MenuNav(focused = -1)) }
   var word by remember { mutableStateOf("") }
   var wordAt by remember { mutableStateOf(0L) }
   val requester = remember { FocusRequester() }
-  LaunchedEffect(Unit) { requester.requestFocus() }
+  LaunchedEffect(Unit) { if (shownNav == null) requester.requestFocus() }
   fun run(index: Int, inSub: Boolean) {
     val item = if (inSub) nav.sub?.let { items[it].submenu?.flatten()?.getOrNull(index) } else items.getOrNull(index)
     if (item != null && item.enabled) {

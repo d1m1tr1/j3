@@ -97,9 +97,11 @@ fun ChangeRow(
     .padding(horizontal = KitSpace.dp.s2)
   Row(row, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
     BasicText(kind.letter, Modifier.width(CHANGE_KIND_W.dp), style = Kit.type.secondary.copy(color = changeKindColor(kind, selected, colors)))
-    // The counts are measured first and always stand; the name and the folder share what is left.
-    BasicText(name, Modifier.weight(1f, fill = false), style = Kit.type.body.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    FittedFolder(folder, Kit.type.secondary.copy(color = if (selected) colors.inkOnSelectionMuted else colors.inkMuted), Modifier.weight(1f))
+    // The counts are measured first and always stand at the end; the name has what they leave, the folder the rest.
+    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+      BasicText(name, style = Kit.type.body.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+      FittedFolder(folder, Kit.type.secondary.copy(color = if (selected) colors.inkOnSelectionMuted else colors.inkMuted), Modifier.weight(1f))
+    }
     for (count in counts) {
       val ink = if (count.startsWith("+")) colors.success else colors.danger
       BasicText(count, style = Kit.type.code.copy(color = if (selected) stateWordOnSelection(colors) else ink, fontFeatureSettings = "tnum"))

@@ -82,4 +82,12 @@ class KitQuietPartsTest {
     for (c in listOf(dark, light)) assertEquals(PartLook(c.surfaceControl, null, c.ink), chipLook(c))
     assertTrue(chipLook(dark).ground != Color.Transparent)
   }
+
+  @Test
+  fun `an island's header gives the actions their width first, then the title, then the aside`() {
+    assertEquals(HeaderWidths(title = 60, aside = 120, actions = 24), islandHeaderWidths(room = 400, title = 60, aside = 120, actions = 24, gap = 8))
+    // A long title is cut before the actions are.
+    assertEquals(HeaderWidths(title = 168, aside = 0, actions = 24), islandHeaderWidths(room = 200, title = 500, aside = 120, actions = 24, gap = 8))
+    assertEquals(HeaderWidths(title = 60, aside = 32, actions = 0), islandHeaderWidths(room = 100, title = 60, aside = 120, actions = 0, gap = 8))
+  }
 }

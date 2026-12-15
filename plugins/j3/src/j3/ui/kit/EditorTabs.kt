@@ -85,7 +85,7 @@ fun EditorTabs(tabs: List<EditorTab>, open: Int, onOpen: (Int) -> Unit, onClose:
   val gap = KitSpace.s1
   Row(
     // The strip is one Tab stop: its ring shows while it has the focus.
-    modifier.height(Kit.size.headerH.dp).kitFocusRing(focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control))
+    modifier.height(Kit.size.headerH.dp).kitFocusRing(j3.ui.LocalShown.current?.focused ?: focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control))
       .padding(horizontal = KitSpace.dp.s2)
       .focusRequester(strip).onFocusChanged { focused = it.isFocused }
       .onKeyEvent { event ->
@@ -143,7 +143,8 @@ private fun EditorTabCell(tab: EditorTab, open: Boolean, onOpen: () -> Unit, onC
   val colors = Kit.colors
   val look = kitTabLook(open, colors)
   val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
+  val isHovered by source.collectIsHoveredAsState()
+  val hovered = j3.ui.LocalShown.current?.hovered ?: isHovered
   // As wide as the words: the underline fills the tab's own width.
   Column(
     Modifier.fillMaxHeight().width(androidx.compose.foundation.layout.IntrinsicSize.Max).hoverable(source).focusProperties { canFocus = false }
