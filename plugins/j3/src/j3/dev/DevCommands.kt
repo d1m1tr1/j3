@@ -156,6 +156,22 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev p45 remove-project: $line")
           return@watched
         }
+        // Issue #49: `p49 log-picture`, in the dev home only: pictures of a commit as the Git log opens them.
+        if (command.trim() == "p49 log-picture") {
+          val repository = devRepository()
+          val line = if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) "not the dev repository, nothing was done"
+          else try {
+            p49LogPicture(project, repository) { name -> frame(project, name, quiet = true) }
+          }
+          catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+          }
+          catch (e: Exception) {
+            "failed: ${e.javaClass.simpleName}" + e.stackTrace.firstOrNull { it.className.startsWith("j3.") }?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+          }
+          LOG.info("j3 dev p49 log-picture: $line")
+          return@watched
+        }
         // Issue #51: `model-check-real <claude|codex> [hooks=kept] [folder=hooks]` or `model-check-real antigravity`, in the dev home only. A few short lines.
         if (command == "model-check-real" || command.startsWith("model-check-real ")) {
           for (line in modelCheckRealDev(command.removePrefix("model-check-real"))) LOG.info("j3 dev model-check-real: $line")
