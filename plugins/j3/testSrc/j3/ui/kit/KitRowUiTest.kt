@@ -79,6 +79,8 @@ class KitRowUiTest {
     waitForIdle()
     assertEquals(1, counts.clicks, "key up")
     onNodeWithTag("row").performKeyInput { keyDown(Key.Spacebar) }
+    waitForIdle()
+    assertEquals(1, counts.clicks, "Space down")
     onNodeWithTag("row").performKeyInput { keyUp(Key.Spacebar) }
     waitForIdle()
     assertEquals(2, counts.clicks)
@@ -90,13 +92,17 @@ class KitRowUiTest {
     onNodeWithTag("row").performMouseInput { moveTo(center); press(); release() }
     waitForIdle()
     assertTrue(state.byPointer, "the press is known")
-    onNodeWithTag("row").requestFocus()
-    waitForIdle()
-    assertTrue(state.focused)
-    assertFalse(state.focused && !state.byPointer, "no ring after a press")
+    assertTrue(state.focused, "the press gave the row the focus")
+    val ring = kitColors(dark = true).focusRing
+    fun edge(): androidx.compose.ui.graphics.Color {
+      val image = onNodeWithTag("row").captureToImage()
+      return image.toPixelMap()[0, image.height / 2]
+    }
+    assertTrue(edge() != ring, "no ring drawn after a press")
     onNodeWithTag("row").performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
     waitForIdle()
     assertTrue(state.focused && !state.byPointer, "the ring after a key")
+    assertEquals(ring, edge(), "the ring drawn after a key")
   }
 
   @Test
@@ -134,6 +140,7 @@ class KitRowUiTest {
     onNodeWithTag("action").performKeyInput { keyDown(Key.Enter); keyUp(Key.Enter) }
     waitForIdle()
     assertEquals(0, counts.clicks, "the row did not act")
+    assertEquals(1, counts.actions, "the button inside did")
   }
 
   @Test
