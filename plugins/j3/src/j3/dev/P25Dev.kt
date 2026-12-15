@@ -72,7 +72,8 @@ private suspend fun p25Settings(project: Project, name: String): String {
  * `p25-start` (issue #25, drawing `StartThread`): in the dev repository [repository], the Replay threads `Fix the
  * price feed` (Supervised) and `Docs for the API` (done). Its agent calls j3's tools through the real tool server as an
  * agent does; no real agent is started. Messaging is Ask each time for the run; starting is Ask each time, then Allowed.
- * Both levels are set back at the end. Frames, each in J3 Light and J3 Dark, to `p25-start-<n>-<theme>.png`:
+ * Both levels are set back at the end, as the file held them; an unreadable talk.json changes nothing, a level not kept
+ * stops the run, and the line says when the levels could not be put back. Frames, each in J3 Light and J3 Dark, to `p25-start-<n>-<theme>.png`:
  * 1 the card, 2 the line after `Start`, 3 the thread list, 4 Settings › Agents (messaging Off as drawn), 5 under Allowed
  * the step line and the note, 6 the stopped thread (and `6s`, the starter after the stop). The line says the words of
  * each frame. [thread] makes a Replay thread of the dev repository with its tab in front; [remember] records a thread
@@ -84,10 +85,17 @@ internal suspend fun p25Start(
   val sessions = ThreadSessions.getInstance()
   val store = sessions.store
   val levels = j3.talk.TalkStore()
-  val before = withContext(Dispatchers.IO) { levels.level(repository) to levels.startLevel(repository) }
-  suspend fun level(messages: Level? = null, starts: Level? = null) = withContext(Dispatchers.IO) {
-    messages?.let { levels.setLevel(repository, it) }
-    starts?.let { levels.setStartLevel(repository, it) }
+  // The levels as the file holds them, in one read: a file that cannot be read is no Off, and then nothing is changed.
+  val before = p25LevelsBefore(withContext(Dispatchers.IO) { levels.levelsNow() }, repository)
+    ?: return "talk.json cannot be read, nothing was done"
+  /** Sets the levels given; false when one of them was not kept. */
+  suspend fun write(messages: Level? = null, starts: Level? = null): Boolean = withContext(Dispatchers.IO) {
+    val kept = messages?.let { levels.setLevel(repository, it) } ?: true
+    kept and (starts?.let { levels.setStartLevel(repository, it) } ?: true)
+  }
+  /** Sets the levels given; a level not kept stops the run, which then puts back what it can. */
+  suspend fun level(messages: Level? = null, starts: Level? = null) {
+    if (!write(messages, starts)) throw P25LevelNotSet()
   }
   suspend fun until(check: () -> Boolean): Boolean = withTimeoutOrNull(90_000) { while (!check()) delay(100); true } ?: false
   fun idle(id: String) = store.get(id)?.state.let { it != ThreadState.WORKING } && sessions.getOrNull(id)?.busy != true
@@ -107,7 +115,8 @@ internal suspend fun p25Start(
   }
   val pictures = ArrayList<String>()
   val said = ArrayList<String>()
-  try {
+  var restored = false
+  val ended = try {
     level(messages = Level.ASK, starts = Level.ASK)
     val docs = thread("Docs for the API")
     store.update(docs.id) { it.copy(finishedAt = System.currentTimeMillis() - 3_600_000, outcome = j3.threads.TurnOutcome.DONE, sessionId = "p25-docs") }
@@ -193,10 +202,24 @@ internal suspend fun p25Start(
     val stop = store.transcript(id).filterIsInstance<TranscriptItem.StartedStopped>().lastOrNull()
     said += "6=[${by?.let { j3.talk.stoppedByWords(it.byTitle, it.at) }} | ${stop?.let { j3.talk.startedStoppedWords(it.title, it.at) }} | " +
             "outcome=${third?.let { store.get(it)?.outcome }} | note=${notes(id).lastOrNull()?.text}] running=$running stopped=$stopped"
-    return said.joinToString(" ") + " pictures=" + pictures.joinToString(",")
+    said.joinToString(" ") + " pictures=" + pictures.joinToString(",")
+  }
+  catch (_: P25LevelNotSet) {
+    "a level of the dev repository could not be set; the run stopped. " + said.joinToString(" ")
   }
   finally {
-    withContext(NonCancellable) { level(messages = before.first, starts = before.second) }
+    restored = withContext(NonCancellable) { write(messages = before.first, starts = before.second) }
   }
+  return ended + p25RestoreWords(restored)
 }
 
+/** A level of the dev repository that was not kept: the run stops. */
+private class P25LevelNotSet : RuntimeException()
+
+
+/** Messaging and starting of [repository] as [snapshot] holds them; null when talk.json could not be read. */
+internal fun p25LevelsBefore(snapshot: j3.talk.TalkLevels?, repository: String): Pair<Level, Level>? =
+  snapshot?.let { (it.levels[repository] ?: Level.OFF) to (it.starts[repository] ?: Level.ASK) }
+
+/** The words the line ends with when the levels were not put back; none when they were. */
+internal fun p25RestoreWords(restored: Boolean): String = if (restored) "" else " RESTORE FAILED: the levels of the dev repository were not put back"

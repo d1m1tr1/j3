@@ -31,8 +31,23 @@ internal object ReplayTalk {
     return head.groupValues[1] to text
   }
 
-  /** True when [heard] is j3's note about a thread this thread started: Replay takes it in silence. */
-  fun isNote(heard: String): Boolean = heard.lines().any { it == j3.talk.NOTE_HEAD }
+  /**
+   * True when [heard] is j3's note about a thread this thread started, and nothing else: after the project's rules,
+   * a conversation handed over and the lines of the notes, it begins with the note's head and ends with its end line.
+   * Replay takes it in silence. A message that only holds those lines is no note.
+   */
+  fun isNote(heard: String): Boolean {
+    val unruled = if (heard.startsWith(j3.permissions.rules.RULES_PREFACE_FIRST)) heard.substringAfter(j3.permissions.rules.RULES_PREFACE_LAST + "\n\n", "") else heard
+    val said = withoutNotes(unruled.substringAfterLast(j3.sessions.HANDOFF_END)).trim()
+    return said.startsWith(j3.talk.NOTE_HEAD + "\n") && said.endsWith("\n" + j3.talk.NOTE_END)
+  }
+
+  /** [said] without what j3 says in front of it of the notes: a few lines, then an empty one. */
+  fun withoutNotes(said: String): String {
+    var left = said
+    while (left.trimStart().let { it.startsWith(j3.threads.NOTES_MARK) }) left = left.substringAfter("\n\n", "")
+    return left
+  }
 
   /** A `talk: <tool> <arguments as JSON>` line: the tool and its arguments; null for another line. */
   fun parse(line: String): Pair<String, JsonObject>? {

@@ -173,7 +173,7 @@ fun startPlace(project: String, worktree: Boolean, base: String?): String =
 fun notTakenReply(title: String, id: String): String = "Started \"${shown(title)}\" (id ${shown(id)}), but its first message was not taken."
 
 internal const val NOTE_HEAD = "[j3: a note about a thread this thread started. It is not from the user.]"
-private const val NOTE_END = "[j3: end of that note]"
+internal const val NOTE_END = "[j3: end of that note]"
 private const val NOTE_ROOM = 2_000
 
 /** The note as the starter's agent reads it: j3's head line, the sentence quoted line by line, j3's closing line. No line of the sentence can end the note. */

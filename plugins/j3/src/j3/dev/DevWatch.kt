@@ -51,6 +51,7 @@ internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let {
   "files-calm", "files-calm-own", "files-keep", "files-terminal" -> 120_000L
   "files-shots" -> 180_000L
   "p45 remove-project" -> 300_000L
+  "p25-start" -> 300_000L
   "subagents-shots" -> 240_000L
   "worklog-shots" -> 300_000L
   "subagents-real" -> 420_000L

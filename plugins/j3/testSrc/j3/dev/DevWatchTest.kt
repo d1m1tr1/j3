@@ -61,6 +61,8 @@ class DevWatchTest {
     assertEquals(300_000L, devLimitMs("worklog-shots"))
     // The start of the agent, the subagent of 20 seconds and the last answer, each with its own limit.
     assertEquals(420_000L, devLimitMs("subagents-real"))
+    // The six frames of #25 in two themes, with three started threads and a 30 s turn each: dev-clean waits for it.
+    assertEquals(300_000L, devLimitMs("p25-start"))
     // `net-watch` has its seconds and a minute more.
     assertEquals(90_000L, devLimitMs("net-watch 30"))
   }
