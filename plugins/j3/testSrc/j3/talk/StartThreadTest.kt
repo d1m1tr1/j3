@@ -197,4 +197,12 @@ class StartThreadTest {
     assertEquals("09:05", startClock(at - (4 * 60 + 57) * 60_000L, java.time.ZoneOffset.UTC))
     assertEquals("Open Review the price feed", openWords("Review the price feed"))
   }
+
+  @Test
+  fun `Codex on 35d5bd2 - Enter presses the focused button, else Start, and a change after the card has its words`() {
+    assertEquals(false, startCardEnter(dontStartFocused = true))
+    assertEquals(true, startCardEnter(dontStartFocused = false))
+    assertEquals("Not started: the thread changed after the card was shown.", START_CHANGED)
+    assertEquals(START_CHANGED, startOutcome("refused", START_CHANGED))
+  }
 }

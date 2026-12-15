@@ -449,18 +449,24 @@ class TalkService(
    * start nothing. No answer in [askLimitMs] starts nothing. Not for the UI thread.
    */
   private fun askStart(from: ThreadFacts, ask: StartAsk, generation: Long?): String {
+    // Read before the slow foresight: a Stop while git is read is seen at the registration.
+    val stopsSeen = synchronized(lock) { stops[from.id] ?: 0L }
     val starterMode = store.get(from.id)?.permissionMode ?: return TOOLS_CLOSED
-    val would = when (val seen = starter.foresee(from, ask, startedMode(starterMode, j3.permissions.PermissionMode.entries.toSet()))) {
+    val requested = startedMode(starterMode, j3.permissions.PermissionMode.entries.toSet())
+    val would = when (val seen = starter.foresee(from, ask, requested)) {
       is Foreseen.Not -> return seen.reason
       is Foreseen.Would -> seen
     }
+    // Start makes what the card says, or nothing: the agent, the worktree, the base and the mode are pinned.
+    val pinned = would.ask.copy(mode = would.ask.mode ?: would.mode)
     val key = "talk-start-${UUID.randomUUID()}"
     val answer = CompletableFuture<Boolean>()
-    // Registered in one step with reading the thread's stops and its count: a Stop after this sees the card.
-    val (stopsSeen, left) = synchronized(lock) {
+    // Registered in one step with a look at the thread's stops and its count: a Stop after this sees the card.
+    val left = synchronized(lock) {
+      if ((stops[from.id] ?: 0L) != stopsSeen) return START_NOT_ANSWERED
       asks[key] = from.id to answer
       val now = clock()
-      (stops[from.id] ?: 0L) to START_TURN_LIMIT - startCounts(from.id, turnStart(from.id, now), now).thisTurn - 1
+      START_TURN_LIMIT - startCounts(from.id, turnStart(from.id, now), now).thisTurn - 1
     }
     try {
       val card = TranscriptItem.TalkStart(key, would.agent, would.place, would.mode.name, ask.title, ask.text, maxOf(left, 0),
@@ -497,14 +503,33 @@ class TalkService(
         if (reason == START_NOT_ANSWERED) setStart(from.id, card, "gone") else setStart(from.id, card, "refused", reason)
         return reason
       }
-      // Never wider than the card said: the thread's mode may have changed while it waited.
-      val mode = minOf(would.mode, taken!!.mode)
-      return make(now, would.ask, taken.copy(mode = mode), generation, card)
+      // The thread's mode changed while the card waited: the card no longer says what would start.
+      if (taken!!.mode != requested) {
+        giveBack(from.id, taken)
+        setStart(from.id, card, "refused", START_CHANGED)
+        return START_CHANGED
+      }
+      return make(now, pinned, taken.copy(mode = would.mode), generation, card, stopsSeen)
     }
     finally {
       asks.remove(key)
       pressed -= key
     }
+  }
+
+  /**
+   * Why a start of [from] may not be made now, after its decision: a Stop since the card ([stopsSeen]), a starter
+   * settled or gone, a level turned Off, or, for a start that no card asked ([asked] false), a level that asks now.
+   * Null when it may. Under [lock]. The count of the start is taken already.
+   */
+  private fun stillMay(from: ThreadFacts, asked: Boolean, stopsSeen: Long?): String? {
+    if (stopsSeen != null && (stops[from.id] ?: 0L) != stopsSeen) return START_NOT_ANSWERED
+    val thread = store.get(from.id) ?: return TOOLS_CLOSED
+    if (thread.archivedAt != null || thread.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED
+    val level = startLevelOf(from.project)
+    if (level == Level.OFF) return REFUSED_START_OFF
+    if (!asked && (level != Level.ALLOWED || thread.startedBy != null)) return START_SETTING_CHANGED
+    return null
   }
 
   /** The card [card] of thread [threadId], answered: [state], and the [reason] of a refusal after Start. Only a card that still waits. */
@@ -523,6 +548,8 @@ class TalkService(
    */
   fun answerStart(threadId: String, key: String, start: Boolean) {
     val waiting = asks[key]
+    // Only the thread the card is in answers it.
+    if (waiting != null && waiting.first != threadId) return
     if (waiting != null) {
       // A second press on a card that is being answered changes nothing.
       waiting.second.complete(start)
@@ -538,10 +565,17 @@ class TalkService(
    * Makes the thread of a start whose count is [taken], writes the line in the starter, and gives the reply for the
    * tool. [card] is the card the user pressed Start on: it turns `started`; with none the line is that of Allowed.
    */
-  private fun make(from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?, card: TranscriptItem.TalkStart? = null): String {
+  private fun make(from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?, card: TranscriptItem.TalkStart? = null, stopsSeen: Long? = null): String {
+    // Why the last look before the making said no; null when it did not.
+    var refused: String? = null
     val call = object : StartCall {
-      // Under [lock]: a renewal marks the old socket dead under it too, so it waits for a making under way.
-      override fun <T> ifLive(make: () -> T): T? = synchronized(lock) { if (live(from.id, generation)) make() else null }
+      // Under [lock]: a renewal marks the old socket dead under it too, so it waits for a making under way. The rules
+      // are looked at again in the same step: a Stop or a level turned down since the decision makes nothing.
+      override fun <T> ifLive(make: () -> T): T? = synchronized(lock) {
+        if (!live(from.id, generation)) return@synchronized null
+        refused = stillMay(from, asked = card != null, stopsSeen = stopsSeen)
+        if (refused == null) make() else null
+      }
       // A drop can be told on the UI thread (a message taken out of the queue): the write goes to a thread of its own.
       override fun notTaken(id: String) {
         marks.execute { firstMessageNotTaken(id) }
@@ -558,8 +592,9 @@ class TalkService(
     }
     if (result is Started.Not) {
       giveBack(from.id, taken)
-      if (card != null) setStart(from.id, card, "refused", result.reason)
-      return result.reason
+      val reason = refused ?: result.reason
+      if (card != null) setStart(from.id, card, if (reason == START_NOT_ANSWERED) "gone" else "refused", reason.takeIf { it != START_NOT_ANSWERED })
+      return reason
     }
     val made = result as Started.Made
     val thread = store.get(made.id)

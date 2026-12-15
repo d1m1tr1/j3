@@ -3,6 +3,7 @@ package j3.sessions
 import j3.permissions.PermissionMode
 import j3.talk.REFUSED_BRANCHES_UNREAD
 import j3.talk.REFUSED_NO_REPOSITORY
+import j3.talk.START_CHANGED
 import j3.talk.START_NOT_MADE
 import j3.talk.REFUSED_PROJECT_GONE
 import j3.talk.StartAsk
@@ -106,7 +107,7 @@ class ThreadStarter(
     plan as Plan
     return j3.talk.Foreseen.Would(
       plan.agentName, plan.agentId, j3.talk.startPlace(plan.project, plan.worktree, plan.base.branch), plan.mode,
-      ask.copy(agent = plan.agentId, worktree = plan.worktree),
+      ask.copy(agent = plan.agentId, worktree = plan.worktree, base = plan.base.branch, mode = plan.mode),
     )
   }
 
@@ -123,13 +124,22 @@ class ThreadStarter(
     val (agentId, names) = startAgent(ask.agent, starter.agentId, agents)
     if (agentId == null) return Started.Not(noSuchAgent(names))
     val newMode = startedMode(mode, modesOf(agentId))
+    // A start that a card showed ([StartAsk.mode] pinned) makes what the card said, or nothing.
+    val pinned = ask.mode != null
+    if (pinned && newMode != ask.mode) return Started.Not(START_CHANGED)
     val chosen = defaults(project)
     val wantsWorktree = ask.worktree ?: chosen?.wantsWorktree ?: false
     // Asked of git now. A folder that git could not read keeps the worktree asked for: the first message then says why it was not made.
     val read = if (wantsWorktree) runCatching { git.repositoryRead(project) }.getOrDefault(RepositoryRead.UNREAD) else RepositoryRead.NONE
     if (ask.worktree == true && read == RepositoryRead.NONE) return Started.Not(REFUSED_NO_REPOSITORY)
     val worktree = wantsWorktree && read != RepositoryRead.NONE
-    val base = if (!worktree) Base(null) else baseOf(project, starter.branch, chosen)
+    val base = when {
+      !worktree -> Base(null)
+      !pinned || ask.base == null -> if (pinned) Base(null) else baseOf(project, starter.branch, chosen)
+      // The card's base is gone, or git cannot tell: not what the card said.
+      runCatching { git.branchThere(project, ask.base) }.getOrNull() == true -> Base(ask.base)
+      else -> return Started.Not(START_CHANGED)
+    }
     // A branch git could not tell of is not taken for "no such branch": the worktree would start somewhere else.
     if (base.unread) return Started.Not(REFUSED_BRANCHES_UNREAD)
     return Plan(starter, project, agentId, agents.firstOrNull { it.first == agentId }?.second ?: agentId, newMode, worktree, base)

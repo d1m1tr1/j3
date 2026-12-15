@@ -44,7 +44,13 @@ private const val TEXT_TITLE_MAX = 60
 private const val NAME_MAX = 60
 
 /** What a `start_thread` call asks for, checked. [agent] and [worktree] are null when the call does not say: the caller's defaults apply. */
-data class StartAsk(val text: String, val title: String, val agent: String?, val worktree: Boolean?)
+data class StartAsk(
+  val text: String, val title: String, val agent: String?, val worktree: Boolean?,
+  /** The base branch that the card named: Start makes the worktree from it, or nothing. Null for none named. */
+  val base: String? = null,
+  /** The mode that the card named: Start makes the thread in it, or nothing. Null when no card was shown. */
+  val mode: PermissionMode? = null,
+)
 
 /** What a starter started before the start that is asked about: since its turn began, and in the last hour. */
 data class StartCounts(val thisTurn: Int, val lastHour: Int)
@@ -248,3 +254,12 @@ fun pressedStart(at: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefau
 
 /** What a screen reader says of the link to the thread [title]. */
 fun openWords(title: String): String = "Open $title"
+
+/** The reply, and the quiet line, when Start would make something other than the card showed. Nothing counts. */
+const val START_CHANGED: String = "Not started: the thread changed after the card was shown."
+
+/** What Enter presses on the card: the focused button, so `Don't start` when it has the focus ([dontStartFocused]), else Start. True for Start. */
+fun startCardEnter(dontStartFocused: Boolean): Boolean = !dontStartFocused
+
+/** The reply to a start under Allowed whose project asks now, or whose level changed while the thread was about to be made. */
+const val START_SETTING_CHANGED: String = "Not started: the setting changed. Start it again to be asked."

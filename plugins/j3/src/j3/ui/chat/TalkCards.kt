@@ -23,6 +23,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -247,14 +250,16 @@ internal fun TalkStartCard(item: TranscriptItem.TalkStart, started: StartedThrea
   }
   val shape = RoundedCornerShape(6.dp)
   val waits = item.state == "asked"
+  // Enter presses the focused button: `Don't start` when it has the focus, else Start, the one primary.
+  var dontStartFocused by androidx.compose.runtime.remember(item.key) { androidx.compose.runtime.mutableStateOf(false) }
   Column(
     Modifier.widthIn(max = CARD_MAX).fillMaxWidth().border(1.dp, shadeColor(J3Palette.strongLine), shape).padding(16.dp)
       .semantics { isTraversalGroup = true }
-      // Start is the one primary: Enter presses it while the focus is in the card. Space presses the button that has the focus.
+      // Only while the focus is in the card: Enter in the message box never starts a thread.
       .onPreviewKeyEvent { event ->
         val plain = !event.isShiftPressed && !event.isMetaPressed && !event.isCtrlPressed && !event.isAltPressed
         if (waits && plain && event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
-          answer(true)
+          answer(j3.talk.startCardEnter(dontStartFocused))
           true
         }
         else false
@@ -301,7 +306,7 @@ internal fun TalkStartCard(item: TranscriptItem.TalkStart, started: StartedThrea
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(j3.talk.startCardFoot(item.left), color = dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
-      OutlinedButton(onClick = { answer(false) }) { Text(j3.talk.DONT_START) }
+      OutlinedButton(onClick = { answer(false) }, modifier = Modifier.onFocusChanged { dontStartFocused = it.isFocused }) { Text(j3.talk.DONT_START) }
       DefaultButton(onClick = { answer(true) }) { Text(j3.talk.START_BUTTON) }
     }
   }

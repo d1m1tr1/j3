@@ -200,15 +200,35 @@ class ThreadStarterTest {
     val starter = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
                                 git = Git(j3.worktrees.RepositoryRead.REPOSITORY, there = true))
     val folder = StartAsk("Look.", "Here", null, null)
-    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · this folder", PermissionMode.SUPERVISED, folder.copy(agent = "replay", worktree = false)),
+    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · this folder", PermissionMode.SUPERVISED, folder.copy(agent = "replay", worktree = false, mode = PermissionMode.SUPERVISED)),
                  starter.foresee(facts(a), folder, PermissionMode.SUPERVISED))
     val tree = StartAsk("Look.", "Tree", "REPLAY", true)
-    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · worktree of its own, from feature", PermissionMode.SUPERVISED, tree.copy(agent = "replay")),
+    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · worktree of its own, from feature", PermissionMode.SUPERVISED,
+                                        tree.copy(agent = "replay", base = "feature", mode = PermissionMode.SUPERVISED)),
                  starter.foresee(facts(a), tree, PermissionMode.FULL_ACCESS))
     assertEquals(j3.talk.Foreseen.Not(noSuchAgent(listOf("Replay"))), starter.foresee(facts(a), StartAsk("Look.", "Who", "gemini", null), PermissionMode.SUPERVISED))
     val none = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
                              git = Git(j3.worktrees.RepositoryRead.NONE, there = null))
     assertEquals(j3.talk.Foreseen.Not(REFUSED_NO_REPOSITORY), none.foresee(facts(a), tree, PermissionMode.SUPERVISED))
     assertEquals(1, store.list().size, "nothing made")
+  }
+
+  @Test
+  fun `Codex on 35d5bd2 - Start makes what the card said or nothing, when its base is gone or unread or its mode differs`() = direct { store, project, facts ->
+    val a = store.create(project, "replay", null, "Alpha").id
+    store.update(a) { it.copy(branch = "main") }
+    val pinned = StartAsk("Look.", "Tree", "replay", true, base = "feature", mode = PermissionMode.SUPERVISED)
+    for (there in listOf(false, null)) {
+      val starter = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
+                                  git = Git(j3.worktrees.RepositoryRead.REPOSITORY, there = there))
+      assertEquals(Started.Not(j3.talk.START_CHANGED), starter.start(facts(a), pinned, PermissionMode.SUPERVISED, Call()), "base there: $there")
+    }
+    val starter = ThreadStarter(store, session = { null }, offered = { listOf("replay" to "Replay") }, defaults = { null },
+                                git = Git(j3.worktrees.RepositoryRead.REPOSITORY, there = true))
+    // Pinned to Plan, the agent would now get Supervised: not what the card said.
+    assertEquals(Started.Not(j3.talk.START_CHANGED), starter.start(facts(a), pinned.copy(mode = PermissionMode.PLAN), PermissionMode.SUPERVISED, Call()))
+    assertEquals(1, store.list().size, "nothing made")
+    assertTrue(starter.start(facts(a), pinned, PermissionMode.SUPERVISED, Call()) is Started.Made)
+    assertEquals("feature", store.list().single { it.id != a }.baseBranch)
   }
 }

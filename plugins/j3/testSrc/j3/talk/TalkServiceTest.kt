@@ -686,15 +686,76 @@ class TalkServiceTest {
   fun `issue 25 task 5 - Start makes the thread no wider than the card said, and what cannot start asks nobody`() = starts { s ->
     s.level.set(Level.ASK)
     val a = s.thread("Alpha")
-    val (caller, _) = s.asking(a, "Narrow")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val (caller, reply) = s.asking(a, "Narrow")
     assertEquals(PermissionMode.SUPERVISED.name, s.card(a.id, "Narrow").mode)
-    // The thread was given a wider mode while the card waited.
+    // Codex on 35d5bd2: the thread was given another mode while the card waited. Nothing starts, and nothing counts.
     s.store.update(a.id) { it.copy(permissionMode = PermissionMode.AUTO_ACCEPT_EDITS) }
     s.talk.answerStart(a.id, s.card(a.id, "Narrow").key, start = true)
     caller.join(10_000)
-    assertEquals(listOf(PermissionMode.SUPERVISED), s.asked.toList())
+    assertEquals(START_CHANGED, reply.get())
+    assertEquals(listOf("refused", START_CHANGED), s.card(a.id, "Narrow").let { listOf(it.state, it.reason) })
+    assertTrue(s.asked.isEmpty())
+    s.level.set(Level.ALLOWED)
+    repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
+    s.level.set(Level.ASK)
+    s.clock.addAndGet(1_000)
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
     s.foreseen = { Foreseen.Not(noSuchAgent(listOf("Replay"))) }
     assertEquals(noSuchAgent(listOf("Replay")), s.talk.start(a, ask("Nobody")))
     assertTrue(s.cards(a.id).none { it.title == "Nobody" }, "no card for what cannot start")
+  }
+
+  @Test
+  fun `Codex on 35d5bd2 - a Stop while the card is foreseen asks nobody and starts nothing`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    s.foreseen = { s.talk.stopped(a.id); null }
+    assertEquals(START_NOT_ANSWERED, s.talk.start(a, ask("Slow")))
+    assertTrue(s.cards(a.id).isEmpty(), "no card after the Stop")
+    assertTrue(s.made().isEmpty())
+  }
+
+  @Test
+  fun `Codex on 35d5bd2 - a Stop or Off after Start, before the making, makes nothing and counts nothing`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val (stopped, stoppedReply) = s.asking(a, "Stopped")
+    s.before = { s.talk.stopped(a.id); null }
+    s.talk.answerStart(a.id, s.card(a.id, "Stopped").key, start = true)
+    stopped.join(10_000)
+    assertEquals(START_NOT_ANSWERED, stoppedReply.get())
+    assertEquals("gone", s.card(a.id, "Stopped").state)
+    val (off, offReply) = s.asking(a, "Off")
+    s.before = { s.level.set(Level.OFF); null }
+    s.talk.answerStart(a.id, s.card(a.id, "Off").key, start = true)
+    off.join(10_000)
+    assertEquals(REFUSED_START_OFF, offReply.get())
+    assertEquals("refused", s.card(a.id, "Off").state)
+    // Under Allowed the same: turned Off while the thread was about to be made.
+    s.level.set(Level.ALLOWED)
+    s.before = { s.level.set(Level.OFF); null }
+    assertEquals(REFUSED_START_OFF, s.talk.start(a, ask("allowed, then off")))
+    assertTrue(s.made().isEmpty())
+    s.before = { null }
+    s.level.set(Level.ALLOWED)
+    repeat(3) { assertTrue(s.talk.start(a, ask("after $it")).startsWith("Started")) }
+  }
+
+  @Test
+  fun `Codex on 35d5bd2 - a press for a card of another thread does nothing`() = starts { s ->
+    s.level.set(Level.ASK)
+    val a = s.thread("Alpha")
+    val b = s.thread("Beta")
+    val (caller, reply) = s.asking(a, "Mine")
+    val key = s.card(a.id, "Mine").key
+    s.talk.answerStart(b.id, key, start = true)
+    Thread.sleep(100)
+    assertEquals("asked", s.card(a.id, "Mine").state)
+    assertTrue(s.talk.isAsking(key))
+    s.talk.answerStart(a.id, key, start = false)
+    caller.join(10_000)
+    assertEquals(START_DENIED, reply.get())
   }
 }
