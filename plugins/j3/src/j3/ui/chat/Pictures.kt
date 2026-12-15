@@ -81,9 +81,17 @@ fun pictureType(bytes: ByteArray): PictureType? {
     ascii(0, "RIFF") && ascii(8, "WEBP") -> PictureType.WEBP
     else -> {
       val head = String(bytes, 0, minOf(bytes.size, SVG_HEAD_BYTES), Charsets.UTF_8).trimStart('﻿', ' ', '\t', '\r', '\n')
-      val rest = if (head.startsWith("<?xml")) head.substringAfter("?>").trimStart() else head
-      val noComments = rest.replace(Regex("^(<!--[\\s\\S]*?-->\\s*)+"), "")
-      if (noComments.startsWith("<svg") || noComments.startsWith("<!DOCTYPE svg")) PictureType.SVG else null
+      val rest = if (head.startsWith("<?xml")) head.substringAfter("?>") else head
+      // Comments are passed one after the other, not by a pattern: thousands of them in the head need no stack.
+      var at = 0
+      while (true) {
+        while (at < rest.length && rest[at].isWhitespace()) at++
+        if (!rest.startsWith("<!--", at)) break
+        val end = rest.indexOf("-->", at + 4)
+        if (end < 0) return null
+        at = end + 3
+      }
+      if (rest.startsWith("<svg", at) || rest.startsWith("<!DOCTYPE svg", at)) PictureType.SVG else null
     }
   }
 }

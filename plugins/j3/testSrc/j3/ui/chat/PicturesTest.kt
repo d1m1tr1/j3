@@ -115,6 +115,27 @@ class PicturesTest {
   }
 
   @Test
+  fun `Codex on 8750b8d - many short comments before svg are passed without running out of stack`() {
+    assertEquals(PictureType.SVG, pictureType(("<!---->".repeat(9000) + "<svg/>").toByteArray()))
+    assertEquals(PictureType.SVG, pictureType(("<?xml version=\"1.0\"?>" + "<!-- a -->\n".repeat(5000) + "<svg/>").toByteArray()))
+    // A comment that is not closed is no picture.
+    assertNull(pictureType("<!-- a --><!-- not closed <svg/>".toByteArray()))
+  }
+
+  @Test
+  fun `Codex on 8750b8d - the head of an svg ends exactly at its bound, also within a letter of more than one byte`() {
+    val svg = "<svg/>"
+    fun withComment(length: Int) = "<!--" + "x".repeat(length - 7) + "-->" + svg
+    // The `<svg` must start within the bound: its last byte in the bound is enough to see `<svg`, one past is not.
+    assertEquals(PictureType.SVG, pictureType(withComment(SVG_HEAD_BYTES - 4).toByteArray()))
+    assertNull(pictureType(withComment(SVG_HEAD_BYTES - 3).toByteArray()))
+    // Letters of three bytes in the comment, and the bound cut through one of them.
+    val wide = "<!--" + "ü€".repeat(SVG_HEAD_BYTES / 6) + "-->" + svg
+    assertEquals(wide.toByteArray().size > SVG_HEAD_BYTES, pictureType(wide.toByteArray()) == null)
+    assertEquals(PictureType.SVG, pictureType(("<!--" + "€".repeat(1000) + "-->" + svg).toByteArray()))
+  }
+
+  @Test
   fun `a picture of the folder is read only inside it, and only up to the limit`() {
     val folder = Files.createDirectories(dir.resolve("proj"))
     Files.write(folder.resolve("a.png"), png)
