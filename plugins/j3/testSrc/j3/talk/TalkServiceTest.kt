@@ -220,6 +220,8 @@ class TalkServiceTest {
       // read_thread is a tool of messaging (ruling R5): with messaging Off it is refused as the other two.
       for (tool in listOf(TOOL_LIST, TOOL_SEND, TOOL_READ)) assertEquals(REFUSED_OFF, talk.refusal(a, tool))
       assertEquals(null, talk.refusal(a, TOOL_START))
+      // Codex on a3cf1bd: a name that is no tool of j3's gets messaging's Off, as before starting was there.
+      assertEquals(REFUSED_OFF, talk.refusal(a, "merge_pull_request"))
       assertEquals(1, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_OFF }, "the notice of messaging, once")
       messaging.set(Level.ALLOWED)
       starts.set(Level.OFF)

@@ -184,11 +184,11 @@ class TalkService(
   }
 
   // A level turned off after its sessions got their tools: its tools are refused from then on. Messaging's Off is
-  // said once in the thread; starting's is told to the agent alone.
+  // said once in the thread; starting's is told to the agent alone. A name that is no tool of j3's gets messaging's
+  // answer, as before starting was there.
   override fun refusal(self: ThreadFacts, tool: String): String? = when (tool) {
-    TOOL_LIST, TOOL_SEND, TOOL_READ -> messagingRefusal(self)
     TOOL_START, TOOL_STOP -> if (startsOn(self.project)) null else REFUSED_START_OFF
-    else -> null
+    else -> messagingRefusal(self)
   }
 
   private fun messagingRefusal(self: ThreadFacts): String? {

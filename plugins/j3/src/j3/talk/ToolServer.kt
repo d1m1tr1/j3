@@ -196,8 +196,10 @@ internal fun answerLine(line: String, threadId: String, host: TalkHost, gate: Ca
     }
     "ping" -> reply(id, JsonObject(emptyMap()))
     "tools/list" -> {
-      // Asked of the levels at this moment; a thread that is gone gets none.
-      val allowed = try { host.facts(threadId)?.let(host::tools).orEmpty() } catch (_: Exception) { emptySet() }
+      // Asked of the levels at this moment; a thread that is gone gets none, a lookup that failed is an error.
+      val allowed = try { host.facts(threadId)?.let(host::tools).orEmpty() }
+      catch (e: InterruptedException) { Thread.currentThread().interrupt(); return error(id, -32603, "j3 could not list its tools.") }
+      catch (_: Exception) { return error(id, -32603, "j3 could not list its tools.") }
       reply(id, buildJsonObject { put("tools", JsonArray(TOOLS.filterIndexed { k, _ -> TOOL_NAMES[k] in allowed })) })
     }
     "tools/call" -> {
@@ -242,11 +244,10 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
     val allowed = host.tools(self)
-    if (name in TOOL_NAMES) {
-      // Checked again at every call: a level turned Off refuses at once, whatever the list said before.
-      val refused = host.refusal(self, name) ?: if (name in allowed) null else offWords(name)
-      if (refused != null) return toolResult(refused, true)
-    }
+    // Checked again at every call: a level turned Off refuses at once, whatever the list said before. A name that is
+    // no tool of j3's is the host's to refuse too (messaging Off answers it with its own words).
+    val refused = host.refusal(self, name) ?: if (name !in TOOL_NAMES || name in allowed) null else offWords(name)
+    if (refused != null) return toolResult(refused, true)
     when (val answer = toolAnswer(name, arguments, self, host.all(), TOOL_NAMES.filter { it in allowed })) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)

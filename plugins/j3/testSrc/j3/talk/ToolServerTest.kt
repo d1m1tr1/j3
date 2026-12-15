@@ -503,4 +503,29 @@ class ToolServerTest {
     assertEquals("This thread's tools are closed.", text(answered(both, call(2, TOOL_STOP, """{"id":"b"}"""), closed)))
     assertEquals(emptyList<String>(), both.reached.toList())
   }
+
+  @Test
+  fun `Codex on a3cf1bd - a failed lookup of the tools is an error, a thread that is gone gets none`() {
+    val broken = object : TalkHost by host {
+      override fun tools(self: ThreadFacts): Set<String> = throw IllegalStateException("store")
+    }
+    val reply = answered(broken, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
+    assertEquals(null, reply["result"], "no list that says there are no tools")
+    assertEquals(-32603, reply["error"]!!.jsonObject["code"]!!.jsonPrimitive.int)
+    val gone = object : TalkHost by host {
+      override fun facts(id: String): ThreadFacts? = null
+    }
+    assertEquals(emptyList<JsonObject>(), listed(gone))
+  }
+
+  @Test
+  fun `Codex on a3cf1bd - a name that is no tool of j3's is asked of the host's refusal too`() {
+    val asked = CopyOnWriteArrayList<String>()
+    val off = object : TalkHost by host {
+      override fun tools(self: ThreadFacts) = emptySet<String>()
+      override fun refusal(self: ThreadFacts, tool: String) = REFUSED_OFF.also { asked += tool }
+    }
+    assertEquals(REFUSED_OFF, text(answered(off, call(1, "merge_pull_request", "{}"))))
+    assertEquals(listOf("merge_pull_request"), asked.toList())
+  }
 }
