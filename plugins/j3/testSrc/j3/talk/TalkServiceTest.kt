@@ -1,5 +1,6 @@
 package j3.talk
 
+import j3.permissions.PermissionMode
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withHome
@@ -252,5 +253,190 @@ class TalkServiceTest {
     finally {
       before.close()
     }
+  }
+
+  /** A start's world: a fake [Starter] that makes the thread in the store, and what it was asked for. */
+  private class Starts(val store: ThreadStore, val talk: TalkService, val clock: AtomicLong, val level: AtomicReference<Level>, val project: String) {
+    /** The modes the fake was asked to make threads in, one per call that reached it. */
+    val asked = CopyOnWriteArrayList<PermissionMode>()
+
+    /** What the fake does after it was reached, before it makes the thread: null makes it. */
+    @Volatile var before: () -> Started? = { null }
+
+    /** Whether the fake says its first message was taken. */
+    @Volatile var taken = true
+
+    fun starter() = Starter { from, ask, mode ->
+      asked += mode
+      before()?.let { return@Starter it }
+      val made = store.create(from.project, "replay", null, ask.title, permissionMode = mode)
+      store.update(made.id) { it.copy(startedBy = j3.threads.StartedBy(from.id, from.title)) }
+      Started.Made(made.id, made.title, taken)
+    }
+
+    fun thread(title: String, mode: PermissionMode = PermissionMode.SUPERVISED): ThreadFacts = talk.facts(store.create(project, "replay", null, title, permissionMode = mode).id)!!
+    fun made(): List<String> = store.list().filter { it.startedBy != null }.map { it.title }
+    fun lines(id: String) = store.transcript(id).filterIsInstance<TranscriptItem.TalkStart>()
+  }
+
+  private fun starts(scratch: Boolean = false, starting: Boolean = true, block: (Starts) -> Unit) = withHome(home.toString()) {
+    val store = ThreadStore()
+    val clock = AtomicLong(1_000_000_000L)
+    val level = AtomicReference(Level.ALLOWED)
+    val project = Files.createDirectories(home.resolve("shop")).toString()
+    lateinit var world: Starts
+    val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> false }, levels = { Level.OFF }, clock = { clock.get() },
+                           startLevels = { level.get() }, starting = starting, starter = { from, ask, mode -> world.starter().start(from, ask, mode) },
+                           isScratch = { scratch })
+    world = Starts(store, talk, clock, level, project)
+    try {
+      block(world)
+    }
+    finally {
+      talk.close()
+    }
+  }
+
+  private fun ask(title: String) = StartAsk("Look at $title.", title, null, null)
+
+  @Test
+  fun `issue 25 - under Allowed a start makes one thread, in a stricter mode than Full access, and writes the line in the starter`() = starts { s ->
+    val a = s.thread("Alpha", PermissionMode.FULL_ACCESS)
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val reply = s.talk.start(a, ask("Review the price feed"))
+    val made = s.store.list().single { it.startedBy != null }
+    assertEquals(startedReply("Review the price feed", made.id), reply)
+    assertEquals("Started \"Review the price feed\" (id ${made.id}). One note comes when its first turn ends.", reply)
+    assertEquals(listOf(PermissionMode.SUPERVISED), s.asked.toList())
+    assertEquals(j3.threads.StartedBy(a.id, "Alpha"), made.startedBy)
+    val line = s.lines(a.id).single()
+    assertEquals(listOf("allowed", made.id, s.clock.get(), 2, "Replay", "Review the price feed", "Look at Review the price feed."),
+                 listOf(line.state, line.newThread, line.at, line.left, line.agent, line.title, line.text))
+    assertEquals("shop · this folder", line.place)
+    assertEquals(PermissionMode.SUPERVISED.name, line.mode)
+  }
+
+  @Test
+  fun `issue 25 - the fourth start in a turn and the eleventh in an hour are refused and make nothing`() = starts { s ->
+    val a = s.thread("Alpha")
+    var turn = 0
+    fun newTurn() {
+      s.clock.addAndGet(60_000)
+      s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+      turn++
+    }
+    newTurn()
+    repeat(3) { assertTrue(s.talk.start(a, ask("T$turn-$it")).startsWith("Started"), "start $it") }
+    assertEquals(REFUSED_START_TURN, s.talk.start(a, ask("fourth")))
+    assertEquals(3, s.made().size)
+    newTurn()
+    repeat(3) { s.talk.start(a, ask("T$turn-$it")) }
+    newTurn()
+    repeat(3) { s.talk.start(a, ask("T$turn-$it")) }
+    newTurn()
+    assertTrue(s.talk.start(a, ask("tenth")).startsWith("Started"))
+    assertEquals(REFUSED_START_HOUR, s.talk.start(a, ask("eleventh")))
+    assertEquals(10, s.made().size)
+    // An hour after the first ones: the oldest no longer count.
+    s.clock.addAndGet(3_600_000L - 4 * 60_000L + 1)
+    newTurn()
+    assertTrue(s.talk.start(a, ask("later")).startsWith("Started"))
+    assertEquals(11, s.made().size)
+  }
+
+  @Test
+  fun `issue 25 - two starts at once with 2 left make 2, with 1 left make 1`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    s.talk.start(a, ask("first"))
+    // Both must be inside the starter at the same time: neither holds the other back while it makes its thread.
+    val both = java.util.concurrent.CountDownLatch(2)
+    s.before = { both.countDown(); assertTrue(both.await(10, java.util.concurrent.TimeUnit.SECONDS), "both at once"); null }
+    val replies = CopyOnWriteArrayList<String>()
+    val callers = List(2) { i -> Thread { replies += s.talk.start(a, ask("at once $i")) }.apply { start() } }
+    callers.forEach { it.join(15_000) }
+    assertEquals(2, replies.count { it.startsWith("Started") }, replies.toString())
+    assertEquals(REFUSED_START_TURN, s.talk.start(a, ask("fourth")))
+    // A new turn with 2 taken: the one in the starter holds its count, so the second call cannot pass the limit.
+    s.clock.addAndGet(1_000)
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    s.before = { null }
+    s.talk.start(a, ask("n1"))
+    s.talk.start(a, ask("n2"))
+    val inside = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    s.before = { inside.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS); null }
+    val reply = AtomicReference<String>()
+    val caller = Thread { reply.set(s.talk.start(a, ask("n3"))) }.apply { start() }
+    assertTrue(inside.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals(REFUSED_START_TURN, s.talk.start(a, ask("n4")))
+    release.countDown()
+    caller.join(15_000)
+    assertTrue(reply.get().startsWith("Started"), reply.get())
+    assertEquals(6, s.made().size)
+  }
+
+  @Test
+  fun `issue 25 - a thread that an agent started asks before it starts one, also under Allowed, and counts nothing`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get(), startedBy = j3.threads.StartedBy("t-0", "Root")) }
+    repeat(4) { assertEquals(START_NOT_ANSWERED, s.talk.start(a, ask("chained $it"))) }
+    assertTrue(s.asked.isEmpty(), "the starter was never reached")
+    assertEquals(1, s.store.list().size, "no thread made")
+    s.store.update(a.id) { it.copy(startedBy = null) }
+    repeat(3) { val r = s.talk.start(a, ask("own $it")); assertTrue(r.startsWith("Started"), r) }
+  }
+
+  @Test
+  fun `issue 25 - a start the starter could not make gives its count back`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    s.before = { Started.Not("Refused: the project folder is gone.") }
+    repeat(5) { assertEquals("Refused: the project folder is gone.", s.talk.start(a, ask("not $it"))) }
+    assertTrue(s.lines(a.id).isEmpty())
+    s.before = { null }
+    repeat(3) { assertTrue(s.talk.start(a, ask("made $it")).startsWith("Started")) }
+    assertEquals(REFUSED_START_TURN, s.talk.start(a, ask("fourth")))
+  }
+
+  @Test
+  fun `issue 25 - a thread made whose first message was not taken stays, failed and noted, and its start counts`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    s.taken = false
+    val reply = s.talk.start(a, ask("Lost"))
+    val made = s.store.list().single { it.startedBy != null }
+    assertEquals(notTakenReply("Lost", made.id), reply)
+    assertEquals(j3.threads.TurnOutcome.FAILED, made.outcome)
+    assertEquals(FIRST_NOT_TAKEN, made.problem)
+    assertTrue(made.firstTurnNoted, "no second note comes at the end of a turn")
+    assertEquals(made.id, s.lines(a.id).single().newThread)
+    repeat(2) { s.talk.start(a, ask("more $it")) }
+    assertEquals(REFUSED_START_TURN, s.talk.start(a, ask("fourth")))
+  }
+
+  @Test
+  fun `issue 25 - a start over an old socket, by a settled thread, off, or with no project starts nothing`() {
+    starts { s ->
+      val thread = s.thread("Alpha")
+      val tools = s.talk.toolsFor(s.store.get(thread.id)!!)!!
+      val old = s.talk.generationOf(thread.id)!!
+      tools.renew!!.invoke()!!
+      assertEquals(TOOLS_CLOSED, s.talk.start(thread, ask("late"), generation = old))
+      assertTrue(s.talk.start(thread, ask("now"), generation = s.talk.generationOf(thread.id)).startsWith("Started"))
+      val settled = s.thread("Settled")
+      s.store.update(settled.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+      assertEquals(REFUSED_SENDER_SETTLED, s.talk.start(s.talk.facts(settled.id)!!, ask("x")))
+      // Settled after the facts were read: the store's word at the start counts.
+      val late = s.thread("Late")
+      s.store.update(late.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+      assertEquals(REFUSED_SENDER_SETTLED, s.talk.start(late, ask("x")))
+      s.level.set(Level.OFF)
+      assertEquals(REFUSED_START_OFF, s.talk.start(thread, ask("off")))
+      s.level.set(Level.ALLOWED)
+      assertEquals(1, s.asked.size)
+    }
+    starts(scratch = true) { s -> assertEquals(REFUSED_NO_PROJECT, s.talk.start(s.thread("Scratch"), ask("x"))); assertTrue(s.asked.isEmpty()) }
+    starts(starting = false) { s -> assertEquals(REFUSED_START_OFF, s.talk.start(s.thread("Before"), ask("x"))); assertTrue(s.asked.isEmpty()) }
   }
 }

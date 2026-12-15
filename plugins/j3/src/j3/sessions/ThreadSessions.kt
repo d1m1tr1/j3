@@ -61,6 +61,18 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },
     starting = false,
+    starter = ThreadStarter(
+      store, session = ::getOrNull,
+      offered = {
+        val hidden = j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet()
+        j3.settings.pickerChoices(AgentDefinitions.all().map { it.id to it.name }, j3.settings.AgentStatesService.getInstance().states.checks.value, hidden, null).first
+      },
+      defaults = { project ->
+        // Once the settings file was read: a thread must not start on the defaults by accident.
+        val chosen = kotlinx.coroutines.runBlocking { j3.settings.J3SettingsService.getInstance().loadedValues().defaults }
+        j3.ui.chat.newThreadDefaults(store.list(), project, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+      },
+    ),
   )
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */

@@ -49,6 +49,21 @@ fun interface Deliverer {
   fun deliver(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit): Boolean?
 }
 
+/** How a started thread is made and gets its first message. Not for the UI thread: it reads the disk and git. */
+fun interface Starter {
+  /** Makes the thread that [from] asks for with [ask], in [mode] or a stricter one, and hands it its first message. */
+  fun start(from: ThreadFacts, ask: StartAsk, mode: j3.permissions.PermissionMode): Started
+}
+
+/** What came of a start. */
+sealed interface Started {
+  /** The thread [id] was made. [taken] is false when it did not take its first message. */
+  data class Made(val id: String, val title: String, val taken: Boolean = true) : Started
+
+  /** No thread was made, for [reason]: the reply to the agent. */
+  data class Not(val reason: String) : Started
+}
+
 /** The tool's reply, and the line in the sender, for a message the receiver took at once. */
 fun delivered(title: String): String = "Delivered to \"${oneLine(title)}\"."
 
@@ -83,6 +98,9 @@ private fun oneLine(title: String): String = j3.git.lineOf(title.take(480), 120)
 /** How long a hop is kept: the counts of a turn and of an hour need no older one. Rows and pauses are counted apart. */
 private const val HOPS_KEPT_MS = 24 * 3_600_000L
 
+/** The hour of `10 an hour` of starts. */
+private const val HOUR_MS = 3_600_000L
+
 /**
  * The messaging tools of every thread: the [ToolServer] in [home], the rules of [levels] per project, and the
  * record of what went from which thread to which ([Hop]s, in memory: an app restart starts the counts anew).
@@ -105,6 +123,10 @@ class TalkService(
   private val startLevels: (project: String) -> Level = { TalkStore().startLevel(it) },
   /** Whether threads may start threads at all: false keeps `start_thread` and `stop_thread` from every thread. */
   private val starting: Boolean = false,
+  /** Makes a thread that a thread starts under Allowed. */
+  private val starter: Starter = Starter { _, _, _ -> Started.Not(REFUSED_START_OFF) },
+  /** Whether a folder is no project ([j3.threads.Scratch.isScratch]). Reads the disk. */
+  private val isScratch: (String) -> Boolean = j3.threads.Scratch::isScratch,
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -130,6 +152,12 @@ class TalkService(
 
   /** Per thread, the start of the turn its counts are of and the messages sent in it: no pruning of hops reaches it. */
   private val turnCounts = HashMap<String, Pair<Long, Int>>()
+
+  /** Per thread, the times of the starts it made in the last hour. Guarded by [lock]. */
+  private val startTimes = HashMap<String, ArrayList<Long>>()
+
+  /** Per thread, the start of the turn its starts are counted in, and how many it made in it. Guarded by [lock]. */
+  private val startTurns = HashMap<String, Pair<Long, Int>>()
 
   /**
    * Per thread, the generation of the socket that j3's tools of its session use now; -1 while a socket is being
@@ -307,6 +335,103 @@ class TalkService(
       is Delivery.Refuse -> decision.reason.also { if (it != TOOLS_CLOSED) notice(from.id, it) }
       Delivery.Paused -> paused(from, to)
       Delivery.Ask -> ask(from, to, text, generation)
+    }
+  }
+
+  /** The level of starting of [project] now: Off while [starting] is false, and for a folder taken out of j3. */
+  private fun startLevelOf(project: String): Level =
+    if (!starting || j3.projects.hiddenByRemoval(project, removed())) Level.OFF else startLevels(project)
+
+  /** What [id] started since [turnStart] and in the hour before [now]. Under [lock]. */
+  private fun startCounts(id: String, turnStart: Long, now: Long): StartCounts {
+    val times = startTimes[id]
+    times?.removeAll { it <= now - HOUR_MS }
+    if (times != null && times.isEmpty()) startTimes.remove(id)
+    return StartCounts(startTurns[id]?.takeIf { it.first == turnStart }?.second ?: 0, times?.size ?: 0)
+  }
+
+  /** A start that the rules let go, its count taken: when, in which turn, how many more the turn has, and the mode its thread gets at most. */
+  private data class Taken(val at: Long, val turnStart: Long, val left: Int, val mode: j3.permissions.PermissionMode)
+
+  /** What the rules say now of a start by [from], and its count taken when it goes: one step under [lock]. */
+  private fun decideStart(from: ThreadFacts, scratch: Boolean, generation: Long?): Pair<Delivery, Taken?> = synchronized(lock) {
+    if (!live(from.id, generation)) return@synchronized Delivery.Refuse(TOOLS_CLOSED) to null
+    val thread = store.get(from.id) ?: return@synchronized Delivery.Refuse(TOOLS_CLOSED) to null
+    // Settled after the call read its facts: the store's word now counts.
+    if (thread.archivedAt != null || thread.state == ThreadState.SETTLED) return@synchronized Delivery.Refuse(REFUSED_SENDER_SETTLED) to null
+    val now = clock()
+    val start = turnStart(from.id, now)
+    val counts = startCounts(from.id, start, now)
+    val decision = mayStart(startLevelOf(from.project), from, thread.startedBy != null, counts, scratch)
+    if (decision != Delivery.Deliver) return@synchronized decision to null
+    startTimes.getOrPut(from.id) { ArrayList() } += now
+    startTurns[from.id] = start to counts.thisTurn + 1
+    val mode = startedMode(thread.permissionMode, j3.permissions.PermissionMode.entries.toSet())
+    decision to Taken(now, start, START_TURN_LIMIT - counts.thisTurn - 1, mode)
+  }
+
+  /** A start that made no thread: its count is given back. */
+  private fun giveBack(id: String, taken: Taken): Unit = synchronized(lock) {
+    startTimes[id]?.remove(taken.at)
+    startTurns[id]?.let { (start, count) -> if (start == taken.turnStart && count > 0) startTurns[id] = start to count - 1 }
+  }
+
+  /**
+   * `start_thread` of [from]: under Allowed the thread is made at once ([starter]), within 3 a turn and 10 an hour.
+   * A thread that an agent started asks the user, whatever the level. Not for the UI thread.
+   */
+  override fun start(from: ThreadFacts, ask: StartAsk, generation: Long?): String {
+    if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED
+    // Read off the lock: it looks at the disk.
+    val scratch = isScratch(from.project)
+    val (decision, taken) = decideStart(from, scratch, generation)
+    return when (decision) {
+      Delivery.Deliver -> make(from, ask, taken!!)
+      is Delivery.Refuse -> decision.reason
+      // The card of Ask each time comes with the next part of this work; until then nothing starts.
+      Delivery.Ask, Delivery.Paused -> START_NOT_ANSWERED
+    }
+  }
+
+  /** Makes the thread of a start whose count is [taken], writes the line in the starter, and gives the reply for the tool. */
+  private fun make(from: ThreadFacts, ask: StartAsk, taken: Taken): String {
+    val result = try {
+      starter.start(from, ask, taken.mode)
+    }
+    catch (e: Exception) {
+      giveBack(from.id, taken)
+      throw e
+    }
+    if (result is Started.Not) {
+      giveBack(from.id, taken)
+      return result.reason
+    }
+    val made = result as Started.Made
+    val thread = store.get(made.id)
+    val line = TranscriptItem.TalkStart(
+      "talk-start-${UUID.randomUUID()}", thread?.let { agentName(it.agentId) } ?: from.agent,
+      startPlace(from.project, thread?.wantsWorktree == true, thread?.baseBranch), (thread?.permissionMode ?: taken.mode).name,
+      made.title, ask.text, maxOf(taken.left, 0), state = "allowed", newThread = made.id, at = taken.at,
+    )
+    try {
+      if (store.get(from.id) != null) store.append(from.id, line)
+    }
+    catch (_: IllegalStateException) {
+    }
+    if (made.taken) return startedReply(made.title, made.id)
+    notTaken(made)
+    return notTakenReply(made.title, made.id)
+  }
+
+  /**
+   * A thread made whose first message was not taken: it stays, failed, and its first turn counts as told, so no
+   * second note comes. The note to the starter goes from here.
+   */
+  private fun notTaken(made: Started.Made) {
+    try {
+      store.update(made.id) { it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = FIRST_NOT_TAKEN, finishedAt = it.finishedAt ?: clock(), firstTurnNoted = true) }
+    }
+    catch (_: IllegalStateException) {
     }
   }
 

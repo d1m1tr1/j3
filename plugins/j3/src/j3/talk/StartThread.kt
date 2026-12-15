@@ -122,6 +122,26 @@ fun noteText(title: String, id: String, outcome: TurnOutcome, canRead: Boolean):
 /** The note's sentence for a new thread whose first message was not taken. */
 fun notTakenNoteText(title: String, id: String, canRead: Boolean): String = noteSentence(title, id, NOT_TAKEN_WORDS, canRead)
 
+/** The reply to the starter's agent when the new thread was made and took its first message. */
+fun startedReply(title: String, id: String): String = "Started \"${shown(title)}\" (id ${shown(id)}). One note comes when its first turn ends."
+
+/** The problem line of a new thread whose first message was not taken. */
+const val FIRST_NOT_TAKEN: String = "Its first message was not taken."
+
+/** The reply to a start whose project folder is no folder now. */
+const val REFUSED_PROJECT_GONE: String = "Refused: the project folder is gone."
+
+/** The reply to a start that asked the user and got no answer. */
+const val START_NOT_ANSWERED: String = "Not started: nobody answered."
+
+/** Where a new thread works, as the start's line and card say it: `shop · this folder`, `shop · worktree of its own, from main`. */
+fun startPlace(project: String, worktree: Boolean, base: String?): String =
+  projectName(project) + " · " + when {
+    !worktree -> "this folder"
+    base == null -> "worktree of its own"
+    else -> "worktree of its own, from $base"
+  }
+
 /** The reply to the starter's agent when the new thread was made but its first message was not taken. */
 fun notTakenReply(title: String, id: String): String = "Started \"${shown(title)}\" (id ${shown(id)}), but its first message was not taken."
 
@@ -146,6 +166,19 @@ fun stopRefusal(self: ThreadFacts, target: ThreadFacts?, startedBy: String?, run
 
 /** The reply to the starter's agent after a stop. */
 fun stoppedReply(title: String): String = "Stopped \"${shown(title)}\"."
+
+/**
+ * The agent of a new thread that [asked] names, by id or shown name, case aside, among [offered] (id and name, as
+ * the pickers offer them now); none asked: [starterAgent]. Replay is offered only to a Replay starter. The id, or
+ * null with the names that may be asked for.
+ */
+fun startAgent(asked: String?, starterAgent: String, offered: List<Pair<String, String>>): Pair<String?, List<String>> {
+  val replay = j3.agents.AgentDefinitions.replay.id
+  val choices = offered.filter { it.first != replay || starterAgent == replay }
+  if (asked == null) return starterAgent to choices.map { it.second }
+  val found = choices.firstOrNull { it.first.equals(asked, ignoreCase = true) } ?: choices.firstOrNull { it.second.equals(asked, ignoreCase = true) }
+  return found?.first to choices.map { it.second }
+}
 
 /** The error for an `agent` that names none of [names], the agents that the pickers offer now. */
 fun noSuchAgent(names: List<String>): String = "j3 has no agent of that name. Its agents: ${names.joinToString(", ") { inHead(it, NAME_MAX) }}."
