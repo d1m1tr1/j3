@@ -1568,4 +1568,47 @@ class ThreadsPanelStateTest {
     assertEquals(BAR_WRAP_LINES, barMaxLines(SettleBar(REMOVAL_BAR, "j3 could not remove shop: projects.json could not be written. Nothing was changed.", canUndo = false)))
     assertEquals(1, barMaxLines(SettleBar("t1", "Settled Fix the price feed", canUndo = true)))
   }
+  // --- #25: who started a thread ------------------------------------------------------------------------------------
+
+  private fun rowOf(state: ThreadsPanelState, id: String) = state.groups.flatMap { it.rows }.single { it.threadId == id }
+
+  @Test
+  fun `issue 25 - the row of a started thread says Started by its starter, with a link that opens the starter`() {
+    val starter = thread("s", "/x/shop", ThreadState.WORKING).copy(title = "Fix the price feed")
+    val started = thread("n", "/x/shop", ThreadState.WORKING).copy(title = "Review the price feed", branch = "j3/review", startedBy = j3.threads.StartedBy("s", "Old title"))
+    val row = rowOf(threadsPanelState(listOf(starter, started), now), "n")
+    // The starter's title as it is now, and its id for the link.
+    assertEquals(StarterLink("Fix the price feed", "s"), row.startedBy)
+    assertEquals(STARTED_BY, "Started by")
+    assertEquals("Open Fix the price feed", starterLinkSaid(row.startedBy!!))
+    // `Started by` takes the place of what the third line said; the tooltip says those words.
+    assertTrue(thirdLineShown(row))
+    assertEquals(false, worktreeMarkShown(row.copy(worktree = true)))
+    assertTrue(rowThirdLine(row) in rowTipWords(row), rowTipWords(row).toString())
+    // The starter's own row names no starter.
+    assertNull(rowOf(threadsPanelState(listOf(starter, started), now), "s").startedBy)
+  }
+
+  @Test
+  fun `issue 25 - a started thread whose starter is gone says Started by its title, with no link`() {
+    val started = thread("n", "/x/shop", ThreadState.IDLE).copy(startedBy = j3.threads.StartedBy("gone", "Fix the price feed"))
+    val row = rowOf(threadsPanelState(listOf(started), now), "n")
+    assertEquals(StarterLink("Fix the price feed", null), row.startedBy)
+    // An archived starter is still there: its link stays.
+    val archived = thread("s", "/x/shop", ThreadState.IDLE).copy(title = "Fix the price feed", archivedAt = 5)
+    val kept = rowOf(threadsPanelState(listOf(archived, started.copy(startedBy = j3.threads.StartedBy("s", "Fix the price feed"))), now), "n")
+    assertEquals(StarterLink("Fix the price feed", "s"), kept.startedBy)
+  }
+
+  @Test
+  fun `issue 25 - a review thread's row is as before, and a thread no agent started names no starter`() {
+    val reviewed = thread("a", "/x/shop", ThreadState.IDLE)
+    val review = thread("r", "/x/shop", ThreadState.IDLE).copy(reviewOf = j3.review.ReviewOf("a", "Title a", ""))
+    val plain = rowOf(threadsPanelState(listOf(reviewed, review), now), "r")
+    assertNull(plain.startedBy)
+    // Even with a starter written on it, a review row keeps its own second line.
+    val marked = rowOf(threadsPanelState(listOf(reviewed, review.copy(startedBy = j3.threads.StartedBy("a", "Title a"))), now), "r")
+    assertEquals(plain, marked)
+    assertNull(rowOf(threadsPanelState(listOf(reviewed), now), "a").startedBy)
+  }
 }

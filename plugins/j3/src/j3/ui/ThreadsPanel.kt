@@ -511,14 +511,33 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
       // The words give way to what is at the right: they are cut, and the state word and the menu stay.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (worktreeMarkShown(row)) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
+        // A started thread says who started it here (#25, frame 3); the tooltip then says what the line said.
+        val starter = row.startedBy
+        if (starter != null) StartedByLine(starter, soft, actions)
         // What a thread that works runs or waits for takes the place of the subtitle, which the tooltip then says.
-        rowThirdLine(row).takeIf { it.isNotEmpty() }?.let { Text(it, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
+        else rowThirdLine(row).takeIf { it.isNotEmpty() }?.let { Text(it, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
       }
       rowState(row)?.let { RowStateWord(row, it, soft) }
       // Everything else a thread can do is in its menu.
       if (RowControl.MENU in controls && !menuOnTitleLine(row)) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
     }
   }
+}
+
+/**
+ * `Started by <title>` (#25, frame 3): the title in the colour of a link, cut at the end, and a press on it opens the
+ * starter. A starter that is gone has its title in the words' own colour and no link.
+ */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.StartedByLine(starter: StarterLink, soft: Color, actions: ThreadsPanelActions) {
+  Text(STARTED_BY, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
+  val id = starter.threadId
+  val title = Modifier.weight(1f, fill = false)
+  if (id == null) Text(starter.title, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = title)
+  else Text(
+    starter.title, color = shadeColor(J3Palette.link), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+    modifier = title.semantics { contentDescription = starterLinkSaid(starter) }.clickable(role = Role.Button) { actions.open(id) },
+  )
 }
 
 /** The state word at the right of a row: a word, or its counts of lines in green and red. */

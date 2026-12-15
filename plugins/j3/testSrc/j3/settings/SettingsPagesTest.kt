@@ -673,4 +673,43 @@ class SettingsPagesTest {
     assertEquals(project.resolve("j3.json"), plain.file)
     assertEquals(listOf("Open a thread of a project to see its quick actions."), quickActionsOf(null).lines)
   }
+  @Test
+  fun `issue 25 - each project's rows read both levels, and starting is Ask each time where the file names no level`() {
+    val dir = java.nio.file.Files.createTempDirectory("j3-talk")
+    try {
+      val store = j3.talk.TalkStore(dir.resolve("talk.json"))
+      assertTrue(store.setLevel("/w/shop", j3.talk.Level.ALLOWED))
+      assertTrue(store.setStartLevel("/w/docs", j3.talk.Level.OFF))
+      val rows = talkRowsOf(listOf("/w/shop", "/w/docs"), store)
+      assertEquals(listOf(
+        TalkRow("/w/shop", "shop", j3.talk.Level.ALLOWED, j3.talk.Level.ASK),
+        TalkRow("/w/docs", "docs", j3.talk.Level.OFF, j3.talk.Level.OFF),
+      ), rows)
+      // A file that cannot be read shows both rows off, as the messaging row does.
+      java.nio.file.Files.writeString(dir.resolve("talk.json"), "not json")
+      assertEquals(listOf(TalkRow("/w/shop", "shop", j3.talk.Level.OFF, j3.talk.Level.OFF)), talkRowsOf(listOf("/w/shop"), store))
+    }
+    finally {
+      dir.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `issue 25 - the starting row stores only its own level`() {
+    val dir = java.nio.file.Files.createTempDirectory("j3-talk")
+    try {
+      val store = j3.talk.TalkStore(dir.resolve("talk.json"))
+      assertTrue(store.setLevel("/w/shop", j3.talk.Level.ASK))
+      val row = talkRowsOf(listOf("/w/shop"), store).single()
+      assertTrue(storeTalkPick(store, row, TalkSetting.START, j3.talk.Level.ALLOWED))
+      assertEquals(j3.talk.Level.ALLOWED, store.startLevel("/w/shop"))
+      assertEquals(j3.talk.Level.ASK, store.level("/w/shop"))
+      assertTrue(storeTalkPick(store, row, TalkSetting.MESSAGE, j3.talk.Level.OFF))
+      assertEquals(j3.talk.Level.OFF, store.level("/w/shop"))
+      assertEquals(j3.talk.Level.ALLOWED, store.startLevel("/w/shop"))
+    }
+    finally {
+      dir.toFile().deleteRecursively()
+    }
+  }
 }

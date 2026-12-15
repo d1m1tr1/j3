@@ -246,10 +246,21 @@ data class ThreadRow(
   val pullTone: j3.pulls.PullTone? = null,
   /** The thread's agent messaged another thread through j3's tools: the link mark at the row's right says with whom (`Talked to <title>`). Empty for none. */
   val talked: String = "",
+  /** The thread that started this one with `start_thread`: `Started by <title>` on the third line. Null for none. */
+  val startedBy: StarterLink? = null,
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
 }
+
+/** The words before the starter's title on the row of a started thread. */
+const val STARTED_BY = "Started by"
+
+/** The starter of a thread: its [title], and its [threadId] for the link; null when the starter is gone (no link). */
+data class StarterLink(val title: String, val threadId: String?)
+
+/** What a screen reader hears on the link to the starter. */
+fun starterLinkSaid(link: StarterLink): String = j3.talk.openWords(link.title)
 
 /**
  * A subagent under its thread's row: the [task] it was given in one line, a [word] for its state in the colour of
@@ -821,14 +832,14 @@ fun pullChipLook(tone: j3.pulls.PullTone?, selected: Boolean): PullChipLook = wh
  * Whether the mark of a worktree stands at the start of the third line of [row].
  * It gives way to the words of a thread that waits.
  */
-fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isEmpty()
+fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isEmpty() && row.startedBy == null
 
 /**
  * Whether [row] draws a third line. It has one when it has words or the mark of a worktree to put on it. Else the
  * row is two lines high. A state word alone does not make a line: it stands on the title line ([stateOnTitleLine]).
  * A settled row is always one line. The pointer, the selection and the focus do not change this.
  */
-fun thirdLineShown(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && (rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row))
+fun thirdLineShown(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && (row.startedBy != null || rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row))
 
 /** Whether the state word of [row] stands at the right end of its title line. That is so when it has a state word and no third line. */
 fun stateOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row) && rowState(row) != null
@@ -840,11 +851,13 @@ fun stateOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !
 fun menuOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row)
 
 /**
- * The words of the tooltip of [row] that its marks and its third line cannot show. These are four things. First, the
- * subtitle, when [ThreadRow.waiting] took its place. Then the agent in full, the checks, and the talk with the thread it was with.
+ * The words of the tooltip of [row] that its marks and its third line cannot show. First, the words of the third line
+ * when `Started by` ([ThreadRow.startedBy]) took their place, and the subtitle when [ThreadRow.waiting] took its place.
+ * Then the agent in full, the checks, and the talk with the thread it was with.
  */
 fun rowTipWords(row: ThreadRow): List<String> =
-  listOfNotNull(row.subtitle.takeIf { row.waiting.isNotEmpty() && it.isNotEmpty() }) +
+  listOfNotNull(rowThirdLine(row).takeIf { row.startedBy != null && it.isNotEmpty() }) +
+    listOfNotNull(row.subtitle.takeIf { row.waiting.isNotEmpty() && it.isNotEmpty() }) +
     listOfNotNull(row.agentTip.takeIf { row.agentMark.isNotEmpty() && it.isNotEmpty() }) + row.checkMarks.map { it.second } +
     (if (row.talked.isNotEmpty()) listOf("talks to other threads", row.talked) else emptyList())
 
@@ -938,6 +951,13 @@ fun threadsPanelState(
     if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
   val statuses = threads.associate { it.id to threadStatus(it, selected = it.id == selectedId, nowMs = nowMs) }
+  // A starter that is archived is still there to open; one that was deleted is not.
+  val present = given.associateBy { it.id }
+  // The starter's title as it is now, or as it was when it started the thread; a review row stays as it is.
+  fun starter(thread: J3Thread): StarterLink? = thread.startedBy?.takeIf { !thread.isReview && it.threadId != thread.id }?.let { by ->
+    val now = present[by.threadId]
+    StarterLink(j3.git.lineOf((now?.title ?: by.title).take(4_000), 1_000), now?.id)
+  }
   fun status(thread: J3Thread) = statuses.getValue(thread.id)
   fun since(atMs: Long?) = atMs?.let { age(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
   fun row(thread: J3Thread, kind: RowKind, inPinned: Boolean = false): ThreadRow {
@@ -964,6 +984,7 @@ fun threadsPanelState(
       // A check that runs is said before the count: it is what the thread is doing now.
       checkMarks = thread.checkedBy.take(CHECK_MARKS).map { agentMark(it) to "Checked by $it" },
       talked = thread.talked.firstOrNull()?.let { j3.talk.talkedTo(it.title) }.orEmpty(),
+      startedBy = starter(thread),
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectDot = if (scratch) null else projectColor(project(thread)),
       waiting = does.orEmpty(),
