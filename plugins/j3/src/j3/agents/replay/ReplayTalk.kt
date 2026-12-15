@@ -31,6 +31,9 @@ internal object ReplayTalk {
     return head.groupValues[1] to text
   }
 
+  /** True when [heard] is j3's note about a thread this thread started: Replay takes it in silence. */
+  fun isNote(heard: String): Boolean = heard.lines().any { it == j3.talk.NOTE_HEAD }
+
   /** A `talk: <tool> <arguments as JSON>` line: the tool and its arguments; null for another line. */
   fun parse(line: String): Pair<String, JsonObject>? {
     val rest = line.trim().removePrefix("talk:").trim()

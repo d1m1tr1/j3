@@ -67,6 +67,9 @@ internal sealed interface ReplayStep {
 /** The messages of the dev command `pictures`, in the words of board `Pictures`. Each gets one short answer. */
 internal val PICTURE_PROMPTS: List<String> = listOf("but you are working on it, right?", "compare these two, and see the log", "this is what I see")
 
+/** How the first message of the drawing `StartThread` begins (dev command `p25-start`): it picks [ReplayScenarios.reviewFeed]. */
+internal const val REVIEW_FEED_PROMPT = "Please review the price feed for stale quotes."
+
 /** Recorded turns. A scenario is picked by the text of the prompt; anything unknown plays [showcase]. */
 internal object ReplayScenarios {
   fun byPrompt(prompt: String): List<ReplayStep> =
@@ -74,6 +77,7 @@ internal object ReplayScenarios {
     // The first message of a review thread: findings in the asked form, made up, and nothing changed.
     else if (prompt.trim().startsWith("Review ") && "This is a review only." in prompt) message(REVIEW_FINDINGS, 3)
     else if (PICTURE_PROMPTS.any { prompt.trim().startsWith(it) }) message("I see it.", 1)
+    else if (prompt.trim().startsWith(REVIEW_FEED_PROMPT)) reviewFeed
     else when (prompt.trim().lowercase()) {
     "long" -> long
     "edit-outside" -> editOutside
@@ -1166,6 +1170,16 @@ internal object ReplayScenarios {
     ReplayStep.Ask("ev-push", "git push origin j3/main", allowed = listOf(stepDone("ev-push"), stepDone("ev-lint", "clean")) + message("Pushed.", 1),
                    refused = listOf(failed("ev-push"), stepDone("ev-lint", "clean")) + message("Not pushed.", 1)),
   )
+
+  /**
+   * The started thread of the drawing `StartThread`: it reads the feed, runs its tests, and works on for 30 seconds,
+   * long enough to be drawn while it works and to be stopped; then it answers. Nothing asks.
+   */
+  val reviewFeed: List<ReplayStep> = listOf(
+    step("rf-read", "Read internal/pricing/feed.go", ToolKind.READ, "internal/pricing/feed.go"), stepDone("rf-read", "package pricing"),
+    ran("rf-test", "go test ./internal/pricing/..."), stepDone("rf-test", "ok  \tshop/internal/pricing\t0.4s"),
+    ReplayStep.Hold(30_000),
+  ) + message("No stale quotes: the feed drops a quote older than a minute.", 2)
 
   /** A long answer in many small pieces, for testing stop and scrolling. */
   val long: List<ReplayStep> = List(200) { ReplayStep.Send(SessionUpdate.AgentMessageChunk(ContentBlock.Text("word "))) }

@@ -172,7 +172,7 @@ fun startPlace(project: String, worktree: Boolean, base: String?): String =
 /** The reply to the starter's agent when the new thread was made but its first message was not taken. */
 fun notTakenReply(title: String, id: String): String = "Started \"${shown(title)}\" (id ${shown(id)}), but its first message was not taken."
 
-private const val NOTE_HEAD = "[j3: a note about a thread this thread started. It is not from the user.]"
+internal const val NOTE_HEAD = "[j3: a note about a thread this thread started. It is not from the user.]"
 private const val NOTE_END = "[j3: end of that note]"
 private const val NOTE_ROOM = 2_000
 

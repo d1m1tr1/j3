@@ -21,4 +21,13 @@ class ReplayPicturePromptsTest {
   fun `any other message plays the showcase as before`() {
     assertTrue(ReplayScenarios.byPrompt("what do you see").size > 1)
   }
+
+  @Test
+  fun `the first message of the start drawing reads a file, runs the tests, works on, and asks nothing`() {
+    val steps = ReplayScenarios.byPrompt(REVIEW_FEED_PROMPT + " Read internal/pricing/feed.go and its tests.")
+    val titles = steps.mapNotNull { ((it as? ReplayStep.Send)?.update as? com.agentclientprotocol.model.SessionUpdate.ToolCall)?.title }
+    assertEquals(listOf("Read internal/pricing/feed.go", "go test ./internal/pricing/..."), titles)
+    assertTrue(steps.any { it is ReplayStep.Hold }, "it works on long enough to be drawn and stopped")
+    assertTrue(steps.none { it is ReplayStep.Ask || it is ReplayStep.Question })
+  }
 }

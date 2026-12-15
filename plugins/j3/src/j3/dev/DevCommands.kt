@@ -282,6 +282,7 @@ internal class DevCommands : ProjectActivity {
           "own-turn-real-supervised" -> LOG.info("j3 dev own-turn-real: " + ownTurnReal(project, supervised = true))
           "p11-archive" -> LOG.info("j3 dev p11-archive: " + p11Archive(project))
           "p11-talk" -> LOG.info("j3 dev p11-talk: " + p11Talk(project))
+          "p25-start" -> LOG.info("j3 dev p25-start: " + p25StartDev(project))
           "p11-gone" -> LOG.info("j3 dev p11-gone: " + p11Gone(project))
           "p11-pulls" -> LOG.info("j3 dev p11-pulls: " + p11Pulls(project))
           "p11-ship" -> LOG.info("j3 dev p11-ship: " + p11Ship(project))
@@ -8051,6 +8052,27 @@ internal class DevCommands : ProjectActivity {
     finally {
       level(j3.talk.Level.OFF)
     }
+  }
+
+  /**
+   * `p25-start`: [p25Start] in the dev repository, with this file's maker of threads. The
+   * line ends with the levels of the dev repository as they are after the run.
+   */
+  private suspend fun p25StartDev(project: Project): String {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return "not the dev home, nothing was done"
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    val said = p25Start(project, repository, thread = { title ->
+      // A thread that spoke before keeps its title; Supervised, as the drawing's starter.
+      val thread = p7lThread(project, title)
+      sessions.store.update(thread.id) { it.copy(permissionMode = j3.permissions.PermissionMode.SUPERVISED) }
+      sessions.get(thread.id).send("pwd")
+      sessions.store.update(thread.id) { it.copy(title = title) }
+      thread
+    }, remember = ::rememberDevThread)
+    val levels = j3.talk.TalkStore()
+    return said + withContext(Dispatchers.IO) { " levelsAfter=[messages=${levels.level(repository)} starts=${levels.startLevel(repository)}]" }
   }
 
   private suspend fun p11Archive(project: Project): String {

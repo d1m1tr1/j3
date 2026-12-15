@@ -94,7 +94,8 @@ private fun TalkFrame(content: @Composable () -> Unit) {
 internal fun FromThreadCard(item: TranscriptItem.FromThread, open: ((String) -> Unit)?) {
   TalkFrame {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("⇄", color = shadeColor(J3Palette.talkMark))
+      // A note of j3 (#25, frame 5) has the drawing's talk icon; a message of an agent keeps the mark of messages.
+      if (item.note) TalkIcon(shadeColor(J3Palette.dim)) else Text("⇄", color = shadeColor(J3Palette.talkMark))
       Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
         Text("From ", maxLines = 1, softWrap = false)
         ThreadLink(item.fromTitle, item.fromThread, open)
@@ -242,6 +243,20 @@ private fun StartedIcon(ink: Color) {
   }
 }
 
+/** The icon `talk` of the drawing: a speech box with its tail at the lower left, 16 px, its lines 1.2 px. */
+@Composable
+private fun TalkIcon(ink: Color) {
+  Canvas(Modifier.size(16.dp).clearAndSetSemantics {}) {
+    val u = size.width / 16f
+    val stroke = Stroke(width = 1.2f * u, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+    val path = androidx.compose.ui.graphics.Path().apply {
+      moveTo(3 * u, 4 * u); lineTo(13 * u, 4 * u); lineTo(13 * u, 11 * u); lineTo(7 * u, 11 * u)
+      lineTo(4 * u, 13.5f * u); lineTo(4 * u, 11 * u); lineTo(3 * u, 11 * u); close()
+    }
+    drawPath(path, ink, style = stroke)
+  }
+}
+
 /** The icon `stopped` of the drawing: a square with round corners, 7 px in 16, its lines 1.2 px. */
 @Composable
 private fun StoppedIcon(ink: Color) {
@@ -314,7 +329,8 @@ internal fun TalkStartCard(item: TranscriptItem.TalkStart, started: StartedThrea
   // Enter presses the focused button: `Don't start` when it has the focus, else Start, the one primary.
   var dontStartFocused by androidx.compose.runtime.remember(item.key) { androidx.compose.runtime.mutableStateOf(false) }
   Column(
-    Modifier.widthIn(max = CARD_MAX).fillMaxWidth().border(1.dp, shadeColor(J3Palette.strongLine), shape).padding(16.dp)
+    // On the island's ground, as drawn: the chat's ground in J3 Light is the sunken one, and the first message's box must show on the card.
+    Modifier.widthIn(max = CARD_MAX).fillMaxWidth().background(shadeColor(J3Palette.panel), shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).padding(16.dp)
       .semantics { isTraversalGroup = true }
       // Only while the focus is in the card: Enter in the message box never starts a thread.
       .onPreviewKeyEvent { event ->

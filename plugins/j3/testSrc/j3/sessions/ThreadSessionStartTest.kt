@@ -188,8 +188,9 @@ class ThreadSessionStartTest {
     f.until("B's first turn over") { f.store.get(b.id)?.firstTurnNoted == true && !f.session(b.id).busy }
     assertEquals(TurnOutcome.DONE, f.store.get(b.id)!!.outcome)
     f.until("the note in A") { f.from(a).isNotEmpty() }
-    f.session(a).stop()
     f.idle(a)
+    // Replay takes the note in silence, as the drawing's starter shows it: nothing of its own after the note.
+    assertTrue(f.items(a).dropWhile { it !is TranscriptItem.FromThread }.drop(1).none { it is TranscriptItem.AgentMessage || it is TranscriptItem.ToolCall })
     val note = f.from(a).single()
     assertEquals(listOf(b.id, "Review the price feed", true), listOf(note.fromThread, note.fromTitle, note.note))
     assertEquals("Started thread \"Review the price feed\" (id ${b.id}) ended its first turn: finished. Read it with read_thread.", note.text)

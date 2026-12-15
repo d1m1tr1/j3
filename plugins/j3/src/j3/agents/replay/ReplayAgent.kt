@@ -331,6 +331,11 @@ private class ReplaySession(
     val unquoted = heard.lines().filterNot { it.startsWith(">") || it.startsWith(j3.sessions.QUOTE_START) }.joinToString("\n")
     // The project's rules stand first of all, between their two marks.
     val unruled = if (unquoted.startsWith(j3.permissions.rules.RULES_PREFACE_FIRST)) unquoted.substringAfter(j3.permissions.rules.RULES_PREFACE_LAST + "\n\n", "") else unquoted
+    // j3's note about a thread this thread started: the turn ends, and the agent says nothing.
+    if (ReplayTalk.isNote(heard)) {
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
+      return@flow
+    }
     // A message of another thread, as j3 hands it over: its own text picks the scenario.
     val from = ReplayTalk.received(heard)
     val prompt = from?.second ?: unruled.substringAfterLast(j3.sessions.HANDOFF_END).let(::withoutNotes)
