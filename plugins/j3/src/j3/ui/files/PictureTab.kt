@@ -321,11 +321,12 @@ internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolder
 
 /**
  * Whether [file] holds its bytes itself and is no file on the disk: a side of a diff, or a version of a commit that
- * the Git log opens. Such bytes come from git, so no root is asked for them.
+ * the Git log opens. Such bytes come from git, so no root is asked for them. The diff also marks a real temporary file
+ * as its side: a file of the local file system is always read as a file on the disk.
  */
 internal fun carriesOwnBytes(file: VirtualFile): Boolean =
   file is com.intellij.testFramework.LightVirtualFileBase || file is com.intellij.openapi.vcs.vfs.ContentRevisionVirtualFile ||
-  file.getUserData(com.intellij.diff.util.DiffUtil.TEMP_FILE_KEY) == true
+  (file.getUserData(com.intellij.diff.util.DiffUtil.TEMP_FILE_KEY) == true && !file.isInLocalFileSystem)
 
 /**
  * Whether the picture tab opens [file]: a picture by its name, of the j3 window ([workspace]). A picture that carries

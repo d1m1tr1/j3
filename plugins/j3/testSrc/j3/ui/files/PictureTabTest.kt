@@ -164,7 +164,8 @@ class PictureTabTest {
   }
 
   /** A file of no file system j3 knows, with bytes of its own: what a diff marks as its temporary side. */
-  private class Marked(private val name: String, private val bytes: ByteArray) : com.intellij.openapi.vfs.VirtualFile() {
+  private class Marked(private val name: String, private val bytes: ByteArray, private val local: Boolean = false) : com.intellij.openapi.vfs.VirtualFile() {
+    override fun isInLocalFileSystem(): Boolean = local
     override fun getName(): String = name
     // A file system that is not the local one.
     override fun getFileSystem(): com.intellij.openapi.vfs.VirtualFileSystem = com.intellij.testFramework.BinaryLightVirtualFile("x").fileSystem
@@ -201,6 +202,16 @@ class PictureTabTest {
     assertFalse(pictureTabTakes(com.intellij.openapi.vcs.vfs.ContentRevisionVirtualFile.create(Revision("/repo/Main.kt", svg)), workspace = { true }, defaultProject = false))
     // Not a light file, no revision, no mark: neither its bytes nor its path are taken.
     assertFalse(pictureTabTakes(Marked("dot.png", byteArrayOf(1)), workspace = { true }, defaultProject = true))
+  }
+
+  @Test
+  fun `Codex on 87ba201 - a marked diff file on the disk is read as a file on the disk, never by its bytes`() {
+    // The diff also marks real temporary files: such a file goes through the checked reader, which reads no file outside a root.
+    val marked = Marked("dot.png", byteArrayOf(1, 2, 3), local = true).also { it.putUserData(com.intellij.diff.util.DiffUtil.TEMP_FILE_KEY, true) }
+    assertFalse(carriesOwnBytes(marked))
+    org.junit.jupiter.api.Assertions.assertNull(pictureFileBytes(marked, 100))
+    assertFalse(pictureTabTakes(marked, workspace = { false }, defaultProject = true))
+    assertTrue(pictureTabTakes(marked, workspace = { true }, defaultProject = false))
   }
 
   @Test
