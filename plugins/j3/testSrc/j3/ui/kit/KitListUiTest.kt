@@ -44,7 +44,7 @@ class KitListUiTest {
     }
   }
 
-  private val names = listOf("alpha", "beta", "gamma", "delta")
+  private val names = listOf("alpha", "beta", "gamma", "delta", "bravo")
   private val state = KitListState()
   private val opened = ArrayList<Int>()
   private val menus = ArrayList<Int>()
@@ -90,16 +90,27 @@ class KitListUiTest {
   fun `Enter opens the focused row on key up, and typing jumps to a row`() = runComposeUiTest {
     list()
     onNodeWithTag("list").requestFocus()
-    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown); pressKey(Key.Enter) }
+    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown); keyDown(Key.Enter) }
+    waitForIdle()
+    assertEquals(emptyList<Int>(), opened, "key down opens nothing")
+    onNodeWithTag("list").performKeyInput { keyUp(Key.Enter) }
     waitForIdle()
     assertEquals(listOf(1), opened)
     onNodeWithTag("list").performKeyInput { pressKey(Key.D) }
     waitForIdle()
     assertEquals(3, state.focused)
+    // After a pause a new word starts; the same letter again goes on to the next row with it.
+    Thread.sleep(TYPE_JUMP_RESET_MS + 100)
+    onNodeWithTag("list").performKeyInput { pressKey(Key.B) }
+    waitForIdle()
+    assertEquals(4, state.focused)
+    onNodeWithTag("list").performKeyInput { pressKey(Key.B) }
+    waitForIdle()
+    assertEquals(1, state.focused, "round to the top")
   }
 
   @Test
-  fun `Shift+F10 opens the row's menu and the focus stays on the list, on that row`() = runComposeUiTest {
+  fun `Shift+F10 asks for the row's menu and the focus stays on the list, on that row`() = runComposeUiTest {
     list()
     onNodeWithTag("list").requestFocus()
     onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown); withKeyDown(Key.ShiftLeft) { pressKey(Key.F10) } }
@@ -115,7 +126,17 @@ class KitListUiTest {
   fun `in a list that selects, Space selects and the row says it is selected, and the selection stays when the list loses focus`() = runComposeUiTest {
     list(selectable = true)
     onNodeWithTag("list").requestFocus()
-    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown); pressKey(Key.Spacebar) }
+    waitForIdle()
+    assertEquals(0, state.selected, "the first focus selects: the selection is the focus")
+    state.selected = null
+    onNodeWithTag("list").performKeyInput { keyDown(Key.Spacebar) }
+    waitForIdle()
+    assertEquals(null, state.selected, "Space acts on key up")
+    onNodeWithTag("list").performKeyInput { keyUp(Key.Spacebar) }
+    waitForIdle()
+    assertEquals(0, state.selected)
+    assertEquals(emptyList<Int>(), opened, "Space selects in a list that selects, it does not open")
+    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown) }
     waitForIdle()
     assertEquals(1, state.selected)
     onNodeWithTag("row1", useUnmergedTree = true).assert(isSelected())
@@ -150,6 +171,24 @@ class KitListUiTest {
     onNodeWithTag("tree").performKeyInput { pressKey(Key.DirectionLeft) }
     waitForIdle()
     assertEquals(1, nodes.size, "Left on an open node folds it")
+    assertEquals(0, treeState.focused, "the focus is on a row that is left")
     onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("src, collapsed"))).assertExists()
+  }
+
+  @Test
+  fun `when rows go, the focus goes to a row that is left and a selection that is gone is dropped`() = runComposeUiTest {
+    var count by mutableStateOf(5)
+    val shrinking = KitListState(focused = 4, selected = 4)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        KitList(count, shrinking, Modifier.height(200.dp).testTag("list"), selectable = true, label = { names[it] }) { index, shown ->
+          KitRow(AnnotatedString(names[index]), inList = shown)
+        }
+      }
+    }
+    count = 2
+    waitForIdle()
+    assertEquals(1, shrinking.focused)
+    assertEquals(1, shrinking.selected, "the list selects the row it focuses")
   }
 }

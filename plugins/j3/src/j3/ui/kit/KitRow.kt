@@ -50,10 +50,11 @@ data class RowLook(val ground: Color, val name: Color, val tail: Color, val fact
 /**
  * The colours of a row: hover `surfaceControl` (High Contrast: no ground, an outline), selected `selection` with
  * `inkOnSelectionMuted` meta and a state word in `ink` (the user's ruling), else no ground. A name that is not
- * [strong] is `inkMuted`.
+ * [strong] is `inkMuted`. A selected row of a list that is not [active] has the inactive selection.
  */
-fun rowLook(colors: KitColors, selected: Boolean, over: Boolean, strong: Boolean, tone: RowFact): RowLook {
+fun rowLook(colors: KitColors, selected: Boolean, over: Boolean, strong: Boolean, tone: RowFact, active: Boolean = true): RowLook {
   val ground = when {
+    selected && !active -> colors.selectionInactive
     selected -> colors.selection
     over && colors.hoverOutline == null -> colors.surfaceControl
     else -> Color.Transparent
@@ -97,7 +98,11 @@ fun KitRow(
   // In a list, the list has the focus: the ring and focus inside are the list's, the pointer the row's own.
   val own = state.shown()
   val shown = inList?.copy(over = own.over) ?: own
-  val look = rowLook(colors, selected, shown.over, strong, factTone)
+  // A list without the focus keeps its selection, in the inactive selection where the theme has one (High Contrast).
+  val look = rowLook(colors, selected, shown.over, strong, factTone, active = inList == null || inList.listFocused)
+  // In a list that has the focus, only the row the focus is on shows its actions, so Tab goes to them and to no
+  // other row's.
+  val showActions = if (inList != null && inList.listFocused) shown.inside else shown.over || shown.inside
   val shape = RoundedCornerShape(KitRadius.dp.control)
   var row = modifier.fillMaxWidth().height(size.row1.dp).clip(shape).background(look.ground, shape)
   if (shown.over && !selected && colors.hoverOutline != null) row = row.border(1.dp, colors.hoverOutline, shape)
@@ -113,7 +118,7 @@ fun KitRow(
     BasicText(name, style = type.body.copy(color = look.name), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     BasicText(tail, style = type.secondary.copy(color = look.tail), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     Row(Modifier.clipToBounds(), horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically) {
-      if (actions != null && (shown.over || shown.inside)) actions()
+      if (actions != null && showActions) actions()
       else if (fact.isNotEmpty()) BasicText(fact, style = type.secondaryTnum.copy(color = look.fact), maxLines = 1, softWrap = false)
       trailing?.invoke(this)
     }

@@ -51,6 +51,9 @@ class KitRowTest {
   fun `in High Contrast a row under the pointer has no ground, its outline says it`() {
     val hc = hcColors(ThemeFiles.resolve("/themes/islands/HighContrast.theme.json"))
     assertEquals(Color.Transparent, rowLook(hc, selected = false, over = true, strong = true, tone = RowFact.QUIET).ground)
+    // A list that lost the focus keeps its selection, in High Contrast's inactive selection.
+    assertEquals(hc.selectionInactive, rowLook(hc, selected = true, over = false, strong = true, tone = RowFact.QUIET, active = false).ground)
+    assertEquals(dark.selection, rowLook(dark, selected = true, over = false, strong = true, tone = RowFact.QUIET, active = false).ground)
   }
 
   @Test

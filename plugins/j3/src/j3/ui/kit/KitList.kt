@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 
 /**
  * The state of a kit list across focus: the row that has the list's focus ([focused], -1 before the first), the
@@ -99,11 +100,24 @@ fun KitList(
   val menu by rememberUpdatedState(onMenu)
   val key by rememberUpdatedState(onKey)
   val source = remember { MutableInteractionSource() }
+  val isEnabled by rememberUpdatedState(enabled)
+  val rows by rememberUpdatedState(count)
 
+  /** Focuses [index], and selects it in a list that selects: the selection is the focus. A disabled row is not taken. */
   fun focus(index: Int) {
-    if (index !in 0 until count) return
+    if (index !in 0 until rows || !isEnabled(index)) return
     state.focused = index
     if (selectable) state.selected = index
+  }
+
+  // Rows that went (a tree folded, a list got shorter): the focus goes to the nearest row that is left, the selection
+  // that is gone is dropped.
+  LaunchedEffect(count) {
+    if (state.selected?.let { it >= count } == true) state.selected = null
+    if (state.focused >= count) {
+      state.focused = -1
+      focus(listMove(-1, (0 until count).map(enabled), ListKey.End, 1))
+    }
   }
 
   fun handle(event: KeyEvent): Boolean {
@@ -114,9 +128,12 @@ fun KitList(
         val letter = event.utf16CodePoint.toChar()
         if (letter.isLetterOrDigit()) {
           val now = System.currentTimeMillis()
-          val next = typedWord(word, letter, wordAt, now)
-          val from = if (next.length == 1 && next == word) state.focused + 1 else state.focused
-          word = next
+          val grown = typedWord(word, letter, wordAt, now)
+          // The same letter again (`b`, `b`) goes on to the next row with it, as the platform's lists do.
+          val repeat = grown.length > 1 && grown.all { it.equals(letter, ignoreCase = true) }
+          val next = if (repeat) letter.toString() else grown
+          val from = if (repeat || (grown.length == 1 && word.equals(grown, ignoreCase = true))) state.focused + 1 else state.focused
+          word = if (repeat) grown else next
           wordAt = now
           typeJump((0 until count).map(label), next, maxOf(from, 0))?.let(::focus)
           return true
@@ -154,17 +171,21 @@ fun KitList(
     .onFocusChanged {
       listFocused = it.hasFocus
       if (it.isFocused && state.focused !in 0 until count) {
-        state.focused = state.selected ?: listMove(-1, (0 until count).map(enabled), ListKey.Home, 1)
+        focus(state.selected?.takeIf { selected -> selected in 0 until count } ?: listMove(-1, (0 until count).map(enabled), ListKey.Home, 1))
       }
     }
     .onKeyEvent(::handle)
     .focusable(interactionSource = source)
-    .semantics { collectionInfo = CollectionInfo(rowCount = count, columnCount = 1) }
+    .semantics {
+      collectionInfo = CollectionInfo(rowCount = count, columnCount = 1)
+      // The row the list's focus is on, said as the list's state: the list keeps the keyboard focus itself.
+      state.focused.takeIf { it in 0 until count }?.let { stateDescription = label(it) }
+    }
   LazyColumn(list, state = state.scroll) {
     items(count) { index ->
       val focusedRow = listFocused && index == state.focused
       val selectedRow = selectable && state.selected == index
-      val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow, inside = focusedRow)
+      val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow, inside = focusedRow, listFocused = listFocused)
       Box(
         Modifier
           .pointerInput(index) {

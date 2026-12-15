@@ -36,6 +36,10 @@ class KitListKeysTest {
     // A disabled row where the page lands: the nearest enabled one toward the start row.
     val enabled = listOf(true, true, true, true, true, false, true, true)
     assertEquals(4, listMove(0, enabled, ListKey.PageDown, 5))
+    // A page of disabled rows only: on to the next enabled row past it, never stuck.
+    val gap = listOf(true, false, false, false, true)
+    assertEquals(4, listMove(0, gap, ListKey.PageDown, 3))
+    assertEquals(0, listMove(4, gap, ListKey.PageUp, 3))
   }
 
   @Test
@@ -54,6 +58,7 @@ class KitListKeysTest {
     assertEquals(2, typeJump(labels, "B", 2))
     assertEquals(4, typeJump(labels, "be", 2))
     assertEquals(1, typeJump(labels, "be", 5 % labels.size), "round to the top")
+    assertEquals(1, typeJump(labels, "b", labels.size), "past the last row is round to the top")
     assertEquals(null, typeJump(labels, "z", 0))
     assertEquals(null, typeJump(labels, "", 0))
   }

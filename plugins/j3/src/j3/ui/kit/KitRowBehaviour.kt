@@ -31,8 +31,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import j3.ui.LocalShown
 
-/** What a row shows: hovered ([over]), the focus ring ([ring]: focus that came by key, not by pointer), focus anywhere inside ([inside]). */
-data class RowShown(val over: Boolean, val ring: Boolean, val inside: Boolean)
+/**
+ * What a row shows: hovered ([over]), the focus ring ([ring]: focus that came by key, not by pointer), focus anywhere
+ * inside ([inside]). In a list, [listFocused] says that the list has the focus, on this row or another one.
+ */
+data class RowShown(val over: Boolean, val ring: Boolean, val inside: Boolean, val listFocused: Boolean = false)
 
 /**
  * The state behind [kitRowBehaviour]: the pointer over the row, its own focus, focus inside it, and whether the last

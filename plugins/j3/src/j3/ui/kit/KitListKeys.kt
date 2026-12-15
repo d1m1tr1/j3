@@ -25,9 +25,16 @@ fun listMove(current: Int, enabled: List<Boolean>, key: ListKey, page: Int): Int
     ListKey.Down -> (current + 1..rows.last).firstOrNull { enabled[it] } ?: current
     ListKey.Home -> first
     ListKey.End -> last
-    // A page back: the first enabled row at or after the row a page up, not past the current one.
-    ListKey.PageUp -> (maxOf(0, current - step)..current).firstOrNull { enabled[it] } ?: current
-    ListKey.PageDown -> (minOf(rows.last, current + step) downTo current).firstOrNull { enabled[it] } ?: current
+    // A page back: the first enabled row at or after the row a page up, not past the current one; when the page
+    // holds only disabled rows, the first enabled row before it.
+    ListKey.PageUp -> {
+      val target = maxOf(0, current - step)
+      (target until current).firstOrNull { enabled[it] } ?: (target - 1 downTo 0).firstOrNull { enabled[it] } ?: current
+    }
+    ListKey.PageDown -> {
+      val target = minOf(rows.last, current + step)
+      (target downTo current + 1).firstOrNull { enabled[it] } ?: (target + 1..rows.last).firstOrNull { enabled[it] } ?: current
+    }
     else -> current
   }
 }
@@ -39,7 +46,8 @@ fun listMove(current: Int, enabled: List<Boolean>, key: ListKey, page: Int): Int
  */
 fun typeJump(labels: List<String>, typed: String, from: Int): Int? {
   if (typed.isEmpty() || labels.isEmpty()) return null
-  val start = from.coerceIn(0, labels.size - 1)
+  // Past the last row is round to the top.
+  val start = Math.floorMod(from, labels.size)
   return (labels.indices).map { (start + it) % labels.size }.firstOrNull { labels[it].startsWith(typed, ignoreCase = true) }
 }
 
