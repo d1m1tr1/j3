@@ -1286,6 +1286,11 @@ class TalkServiceTest {
         next.noteMissed()
         assertTrue(handed.isEmpty(), handed.toString())
         assertTrue(!s.store.get(made.id)!!.firstTurnNoted)
+        // Codex on df60966: in that run another turn of the started thread ends. It stays held: no second note.
+        failing.readFails = false
+        next.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
+        assertTrue(handed.isEmpty(), handed.toString())
+        assertTrue(!s.store.get(made.id)!!.firstTurnNoted)
       }
       finally {
         next.close()

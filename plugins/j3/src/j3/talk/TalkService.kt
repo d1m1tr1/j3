@@ -786,11 +786,9 @@ class TalkService(
           told(thread.id)
           continue
         }
-        // Not read: no note, which could be a second one, and no mark. The next start of j3 looks again.
-        null -> {
-          noting.remove(thread.id)
-          continue
-        }
+        // Not read: no note, which could be a second one, and no mark. It stays held for this run, also when another
+        // turn of it ends: the next start of j3 looks again.
+        null -> continue
         false -> {}
       }
       note(thread) { canRead ->
