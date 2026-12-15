@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -109,6 +110,39 @@ fun Modifier.kitRowBehaviour(
         if (rowActs(event.key, event.type, shown.focused)) onClick()
         isRowPress(event.key)
       }
+      .clickable(interactionSource = shown.source, indication = null, role = Role.Button, onClick = onClick)
+  }
+  return row.semantics(mergeDescendants = true) {
+    contentDescription = said
+    if (customActions.isNotEmpty()) this.customActions = customActions
+    if (selected != null) this.selected = selected
+  }
+}
+
+/**
+ * The behaviour of a row inside a [KitList]: the list holds the focus and the keys, so the row is no Tab stop of its
+ * own. It follows the pointer, opens [onMenu] on the secondary button, acts on a click and says [said] as one
+ * sentence with [customActions]; [selected] is said as its state.
+ */
+@Composable
+fun Modifier.kitListRowBehaviour(
+  shown: RowShownState, said: String, onMenu: (() -> Unit)?, onClick: (() -> Unit)?,
+  customActions: List<CustomAccessibilityAction> = emptyList(), selected: Boolean? = null,
+): Modifier {
+  val menu by rememberUpdatedState(onMenu)
+  var row = this
+    .pointerInput(Unit) {
+      awaitPointerEventScope {
+        while (true) {
+          val event = awaitPointerEvent(PointerEventPass.Initial)
+          if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) menu?.invoke()
+        }
+      }
+    }
+    .hoverable(shown.source)
+  if (onClick != null) {
+    row = row
+      .focusProperties { canFocus = false }
       .clickable(interactionSource = shown.source, indication = null, role = Role.Button, onClick = onClick)
   }
   return row.semantics(mergeDescendants = true) {

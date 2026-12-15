@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -80,7 +80,8 @@ fun rowLook(colors: KitColors, selected: Boolean, over: Boolean, strong: Boolean
  * in `secondary` with tabular figures in its tone; [actions] stand in the fact's place while the pointer is over the
  * row or focus is inside it. Padding and gap `s2`, corner `radius-control`. The widths are those of
  * [quietRowWidths]. The row keeps the quiet row's tested keys ([kitRowBehaviour]) and its 2 px ring ([kitFocusRing]).
- * [state] is what the row shows; a list that draws its rows itself keeps it.
+ * [state] is what the row shows; a list that draws its rows itself keeps it. In a [KitList], [inList] is what the list
+ * shows of the row, and the row is no Tab stop of its own.
  */
 @Composable
 fun KitRow(
@@ -88,19 +89,25 @@ fun KitRow(
   fact: String = "", factTone: RowFact = RowFact.QUIET, selected: Boolean = false, strong: Boolean = true, expanded: Boolean? = null,
   actions: (@Composable RowScope.() -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null,
   customActions: List<CustomAccessibilityAction> = emptyList(), onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
-  state: RowShownState = rememberRowShown(),
+  state: RowShownState = rememberRowShown(), inList: RowShown? = null,
 ) {
   val colors = Kit.colors
   val type = Kit.type
   val size = Kit.size
-  val shown = state.shown()
+  // In a list, the list has the focus: the ring and focus inside are the list's, the pointer the row's own.
+  val own = state.shown()
+  val shown = inList?.copy(over = own.over) ?: own
   val look = rowLook(colors, selected, shown.over, strong, factTone)
   val shape = RoundedCornerShape(KitRadius.dp.control)
   var row = modifier.fillMaxWidth().height(size.row1.dp).clip(shape).background(look.ground, shape)
   if (shown.over && !selected && colors.hoverOutline != null) row = row.border(1.dp, colors.hoverOutline, shape)
   row = row
     .kitFocusRing(shown.ring, shape, FOCUS_OFFSET_ROW)
-    .kitRowBehaviour(state, quietRowSaid(name.text, tail.text, fact, expanded), onMenu, onClick, customActions, selected = selected)
+    .let {
+      val said = quietRowSaid(name.text, tail.text, fact, expanded)
+      if (inList != null) it.kitListRowBehaviour(state, said, onMenu, onClick, customActions, selected = selected)
+      else it.kitRowBehaviour(state, said, onMenu, onClick, customActions, selected = selected)
+    }
     .padding(horizontal = KitSpace.dp.s2)
   KitRowLine(row, lead) {
     BasicText(name, style = type.body.copy(color = look.name), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -117,16 +124,17 @@ fun KitRow(
 @Composable
 private fun KitRowLine(modifier: Modifier, lead: (@Composable () -> Unit)?, parts: @Composable () -> Unit) {
   val size = Kit.size
-  val policy = remember(size) { kitRowPolicy(size.row1, size.icon) }
+  val policy = remember(size) { kitRowPolicy(size.row1) }
   Layout(content = {
     // The row says its own words: a mark in the lead is not said a second time.
-    if (lead != null) Box(Modifier.size(size.icon.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) { lead() }
+    // The slot is 16 wide at least; a tree puts its fold chevron in it too.
+    if (lead != null) Box(Modifier.widthIn(min = size.icon.dp).height(size.icon.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) { lead() }
     else Spacer(Modifier)
     parts()
   }, modifier = modifier, measurePolicy = policy)
 }
 
-private fun kitRowPolicy(rowHeight: Int, icon: Int): MeasurePolicy = object : MeasurePolicy {
+private fun kitRowPolicy(rowHeight: Int): MeasurePolicy = object : MeasurePolicy {
   fun widths(room: Int?, measurables: List<IntrinsicMeasurable>, height: Int, gap: Int, tailMin: Int): QuietWidths {
     val (mark, name, tail, end) = measurables
     return quietRowWidths(room, mark.maxIntrinsicWidth(height), gap, name.maxIntrinsicWidth(height), tail.maxIntrinsicWidth(height), end.maxIntrinsicWidth(height), tailMin)
@@ -139,7 +147,7 @@ private fun kitRowPolicy(rowHeight: Int, icon: Int): MeasurePolicy = object : Me
     val shared = widths(room, measurables, height, gap, ROW_TAIL_MIN.dp.roundToPx())
     val (mark, name, tail, end) = measurables
     fun fixed(width: Int) = Constraints(maxWidth = width, maxHeight = height)
-    val markPlaced = mark.measure(Constraints(maxWidth = icon.dp.roundToPx(), maxHeight = height))
+    val markPlaced = mark.measure(Constraints(maxHeight = height))
     val namePlaced = name.measure(fixed(shared.name))
     val tailPlaced = tail.measure(fixed(shared.tail))
     val endPlaced = end.measure(fixed(shared.end))

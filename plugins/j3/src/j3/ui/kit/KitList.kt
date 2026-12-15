@@ -1,0 +1,188 @@
+package j3.ui.kit
+
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CollectionInfo
+import androidx.compose.ui.semantics.CollectionItemInfo
+import androidx.compose.ui.semantics.collectionInfo
+import androidx.compose.ui.semantics.collectionItemInfo
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+
+/**
+ * The state of a kit list across focus: the row that has the list's focus ([focused], -1 before the first), the
+ * selected row of a list that selects ([selected]), and where it is scrolled. Kept by the panel, so Tab back into
+ * the list returns to the last focused row.
+ */
+@Stable
+class KitListState(focused: Int = -1, selected: Int? = null) {
+  var focused: Int by mutableIntStateOf(focused)
+  var selected: Int? by mutableStateOf(selected)
+  val scroll: LazyListState = LazyListState()
+}
+
+/** The list's key for [event], or null when the list does not take it. Moves act on key down; Open on key up, as a row does. */
+fun listKeyOf(key: Key, type: KeyEventType, shift: Boolean): ListKey? {
+  val down = type == KeyEventType.KeyDown
+  return when {
+    key == Key.DirectionUp && down -> ListKey.Up
+    key == Key.DirectionDown && down -> ListKey.Down
+    key == Key.MoveHome && down -> ListKey.Home
+    key == Key.MoveEnd && down -> ListKey.End
+    key == Key.PageUp && down -> ListKey.PageUp
+    key == Key.PageDown && down -> ListKey.PageDown
+    key == Key.DirectionLeft && down -> ListKey.Left
+    key == Key.DirectionRight && down -> ListKey.Right
+    (key == Key.F10 && shift || key == Key.Menu) && down -> ListKey.Menu
+    isRowPress(key) && type == KeyEventType.KeyUp -> ListKey.Open
+    else -> null
+  }
+}
+
+/** Whether [key] is one the list handles on its other half of the press (so it is not passed on either). */
+private fun isListKey(key: Key): Boolean = key in setOf(
+  Key.DirectionUp, Key.DirectionDown, Key.MoveHome, Key.MoveEnd, Key.PageUp, Key.PageDown, Key.DirectionLeft, Key.DirectionRight,
+) || isRowPress(key)
+
+/**
+ * A kit list (spec 4.1, "Added in KitList"): one Tab stop that returns to its last focused row; Up and Down, Home
+ * and End, PageUp and PageDown with no wrap (as the platform's lists); Enter and Space open, and in a [selectable]
+ * list Space selects; Shift+F10 and the menu key open the row's menu ([onMenu]), and the focus stays on the list, so
+ * it is back on the row when the menu closes; typing jumps to a row by its [label]. Left and Right go to [onKey]
+ * first (a tree folds with them). In a list that selects, the selection is the focus: the selected row draws no ring
+ * while the list has focus, and keeps its selection when the list loses it. Each [row] is drawn with what it shows
+ * ([RowShown]); its pointer and its menu stay its own.
+ */
+@Composable
+fun KitList(
+  count: Int, state: KitListState, modifier: Modifier = Modifier, selectable: Boolean = false, enabled: (Int) -> Boolean = { true },
+  label: (Int) -> String, onOpen: (Int) -> Unit = {}, onMenu: ((Int) -> Unit)? = null, onKey: ((Int, ListKey) -> Boolean)? = null,
+  row: @Composable (index: Int, shown: RowShown) -> Unit,
+) {
+  val requester = remember { FocusRequester() }
+  var listFocused by remember { mutableStateOf(false) }
+  var byPointer by remember { mutableStateOf(false) }
+  var word by remember { mutableStateOf("") }
+  var wordAt by remember { mutableLongStateOf(0L) }
+  val open by rememberUpdatedState(onOpen)
+  val menu by rememberUpdatedState(onMenu)
+  val key by rememberUpdatedState(onKey)
+  val source = remember { MutableInteractionSource() }
+
+  fun focus(index: Int) {
+    if (index !in 0 until count) return
+    state.focused = index
+    if (selectable) state.selected = index
+  }
+
+  fun handle(event: KeyEvent): Boolean {
+    byPointer = false
+    val listKey = listKeyOf(event.key, event.type, event.isShiftPressed)
+    if (listKey == null) {
+      if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
+        val letter = event.utf16CodePoint.toChar()
+        if (letter.isLetterOrDigit()) {
+          val now = System.currentTimeMillis()
+          val next = typedWord(word, letter, wordAt, now)
+          val from = if (next.length == 1 && next == word) state.focused + 1 else state.focused
+          word = next
+          wordAt = now
+          typeJump((0 until count).map(label), next, maxOf(from, 0))?.let(::focus)
+          return true
+        }
+      }
+      // The other half of a press the list took is not passed on either.
+      return isListKey(event.key)
+    }
+    val current = state.focused
+    if (current in 0 until count && key?.invoke(current, listKey) == true) return true
+    when (listKey) {
+      ListKey.Open -> if (current in 0 until count && enabled(current)) {
+        if (selectable && event.key == Key.Spacebar) state.selected = current else open(current)
+      }
+      ListKey.Menu -> if (current in 0 until count) menu?.invoke(current)
+      ListKey.Left, ListKey.Right -> {}
+      else -> {
+        val page = maxOf(1, state.scroll.layoutInfo.visibleItemsInfo.size - 1)
+        focus(listMove(current, (0 until count).map(enabled), listKey, page))
+      }
+    }
+    return true
+  }
+
+  LaunchedEffect(state.focused) {
+    val index = state.focused
+    if (index !in 0 until count) return@LaunchedEffect
+    val visible = state.scroll.layoutInfo.visibleItemsInfo
+    val inSight = visible.any { it.index == index && it.offset >= 0 && it.offset + it.size <= state.scroll.layoutInfo.viewportEndOffset }
+    if (!inSight) state.scroll.scrollToItem(index)
+  }
+
+  val list = modifier
+    .focusRequester(requester)
+    .onFocusChanged {
+      listFocused = it.hasFocus
+      if (it.isFocused && state.focused !in 0 until count) {
+        state.focused = state.selected ?: listMove(-1, (0 until count).map(enabled), ListKey.Home, 1)
+      }
+    }
+    .onKeyEvent(::handle)
+    .focusable(interactionSource = source)
+    .semantics { collectionInfo = CollectionInfo(rowCount = count, columnCount = 1) }
+  LazyColumn(list, state = state.scroll) {
+    items(count) { index ->
+      val focusedRow = listFocused && index == state.focused
+      val selectedRow = selectable && state.selected == index
+      val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow, inside = focusedRow)
+      Box(
+        Modifier
+          .pointerInput(index) {
+            awaitPointerEventScope {
+              while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type != PointerEventType.Press) continue
+                byPointer = true
+                focus(index)
+                requester.requestFocus()
+              }
+            }
+          }
+          .semantics {
+            collectionItemInfo = CollectionItemInfo(rowIndex = index, rowSpan = 1, columnIndex = 0, columnSpan = 1)
+            if (selectable) selected = selectedRow
+          },
+      ) { row(index, shown) }
+    }
+  }
+}
