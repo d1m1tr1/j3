@@ -42,7 +42,7 @@ class WorkspaceStoreTest {
   }
 
   @Test
-  fun `a second workspace of the same name is refused, of a near name gets the next id`() = withTempHome { home ->
+  fun `a second workspace of the same name is refused, of a near name gets the next id`(): Unit = withTempHome { home ->
     val store = WorkspaceStore(home)
     store.create("Home")
     val refused = assertThrows(IllegalArgumentException::class.java) { store.create("HOME") }
