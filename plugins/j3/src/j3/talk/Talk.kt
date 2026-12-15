@@ -74,14 +74,14 @@ private const val TITLE_SHOWN = 120
 private const val NAME_SHOWN = 60
 
 /** A title inside a sentence of j3's: one line, clipped, and no quote mark of its own to end the quotes it stands in. */
-private fun shown(title: String, max: Int = TITLE_SHOWN): String {
+internal fun shown(title: String, max: Int = TITLE_SHOWN): String {
   val line = lineOf(title.take(4 * max), max).replace('"', '\'')
   // Never half of a character that takes two places where the title was clipped.
   return if (line.isNotEmpty() && line.last().isHighSurrogate()) line.dropLast(1) else line
 }
 
 /** As [shown], and no bracket: it stands inside a line of j3's that brackets open and close. */
-private fun inHead(text: String, max: Int = TITLE_SHOWN): String = shown(text, max).replace('[', '(').replace(']', ')')
+internal fun inHead(text: String, max: Int = TITLE_SHOWN): String = shown(text, max).replace('[', '(').replace(']', ')')
 
 /** The sender's notice and the tool's reply for a receiver that was settled (an archived thread is a settled one). */
 fun notDelivered(title: String): String = "Not delivered: \"${shown(title)}\" was settled."
@@ -178,7 +178,7 @@ private const val NOTHING = "> (nothing)"
  * line's end where there is one, with `[cut]`. Blanks before the text are no part of it. Reads no more of the
  * text than the room and the blanks before it.
  */
-private fun quoteWithin(text: String, room: Int): String {
+internal fun quoteWithin(text: String, room: Int): String {
   var from = 0
   while (from < text.length && text[from].isWhitespace()) from++
   if (from == text.length) return NOTHING

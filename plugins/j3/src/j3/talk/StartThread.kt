@@ -1,0 +1,154 @@
+package j3.talk
+
+import j3.git.lineOf
+import j3.permissions.PermissionMode
+import j3.threads.ThreadState
+import j3.threads.TurnOutcome
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+
+/*
+ * A thread whose agent starts a new thread, the pure parts: what a `start_thread` call asks for, whether it may
+ * start one now, the mode of the new thread, the note that tells the starter how the first turn ended, and
+ * whether a thread may stop a thread. Nothing here makes, stores or stops a thread.
+ *
+ * The new thread gets no wider rights than its starter: the same project, the starter's mode or a stricter one,
+ * never Full access. A thread that an agent started always asks the user before it starts one.
+ */
+
+const val TOOL_START: String = "start_thread"
+const val TOOL_STOP: String = "stop_thread"
+const val START_SETTING: String = "Threads may start threads"
+const val START_SETTING_LINE: String = "In the same project, in the mode of the thread that asks or a stricter one. A thread that an agent started always asks."
+const val START_TURN_LIMIT: Int = 3
+const val START_HOUR_LIMIT: Int = 10
+
+const val REFUSED_START_OFF: String = "Refused: threads may not start threads in this project."
+const val REFUSED_START_TURN: String = "Refused: $START_TURN_LIMIT threads in one turn is the limit."
+const val REFUSED_START_HOUR: String = "Refused: $START_HOUR_LIMIT threads in one hour is the limit."
+const val REFUSED_NO_PROJECT: String = "Refused: a thread with no project does not start threads."
+const val REFUSED_NO_REPOSITORY: String = "Refused: the project is no Git repository, so the thread cannot have a worktree."
+const val REFUSED_NOT_STARTER: String = "Refused: this thread did not start that thread."
+const val REFUSED_NOT_RUNNING: String = "Refused: that thread is not running."
+
+private const val NEEDS_TEXT = "$TOOL_START needs \"text\"."
+private const val TOO_LONG = "The first message is too long: 20,000 characters is the limit."
+private const val WORKTREE_WORD = "$TOOL_START: \"worktree\" is true or false."
+private const val AGENT_WORD = "$TOOL_START: \"agent\" is the name of an agent."
+private const val NO_SUCH_THREAD = "No such thread."
+private const val GIVEN_TITLE_MAX = 120
+private const val TEXT_TITLE_MAX = 60
+private const val NAME_MAX = 60
+
+/** What a `start_thread` call asks for, checked. [agent] and [worktree] are null when the call does not say: the caller's defaults apply. */
+data class StartAsk(val text: String, val title: String, val agent: String?, val worktree: Boolean?)
+
+/** What a starter started before the start that is asked about: since its turn began, and in the last hour. */
+data class StartCounts(val thisTurn: Int, val lastHour: Int)
+
+/** [text] on one line, at most [max] characters, never half of a character that takes two places. */
+private fun oneLine(text: String, max: Int): String {
+  val line = lineOf(text.take(4 * max), max).trim()
+  return if (line.isNotEmpty() && line.last().isHighSurrogate()) line.dropLast(1) else line
+}
+
+/**
+ * The arguments of a `start_thread` call, or the error for the agent. `text` is required, not blank, at most
+ * 20,000 characters. `title` is one line of at most 120; none or a blank one: the first line of `text` that is
+ * not blank, cut at 60. `agent` is a name or nothing. `worktree` is true, false or nothing.
+ */
+fun startAsk(params: JsonObject): Any {
+  val text = string(params["text"])
+  if (text == null || text.isBlank()) return ToolReply.Error(NEEDS_TEXT)
+  if (text.length > MESSAGE_MAX) return ToolReply.Error(TOO_LONG)
+  val agentValue = params["agent"]?.takeIf { it !is JsonNull }
+  val agent = if (agentValue == null) null else string(agentValue) ?: return ToolReply.Error(AGENT_WORD)
+  val worktreeValue = params["worktree"]?.takeIf { it !is JsonNull }
+  val worktree = if (worktreeValue == null) null
+  else (worktreeValue as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: return ToolReply.Error(WORKTREE_WORD)
+  val given = string(params["title"])?.let { oneLine(it, GIVEN_TITLE_MAX) }.orEmpty()
+  val title = given.ifEmpty { oneLine(text.lineSequence().first { it.isNotBlank() }, TEXT_TITLE_MAX) }
+  return StartAsk(text, title, agent?.trim()?.ifEmpty { null }, worktree)
+}
+
+private fun string(value: Any?): String? = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/**
+ * Whether [self] may start a thread now, by its project's [level] and what it started before ([counts]). What can
+ * never start is refused first, so the user is not asked about it: a thread with no project ([scratch], or no
+ * path), a level that is off, the fourth start of a turn, the eleventh of an hour. Then a thread that an agent
+ * started ([startedByAgent]) asks whatever the level; else the level asks or lets it start.
+ */
+fun mayStart(level: Level, self: ThreadFacts, startedByAgent: Boolean, counts: StartCounts, scratch: Boolean): Delivery = when {
+  scratch || self.project.isBlank() -> Delivery.Refuse(REFUSED_NO_PROJECT)
+  level == Level.OFF -> Delivery.Refuse(REFUSED_START_OFF)
+  counts.thisTurn >= START_TURN_LIMIT -> Delivery.Refuse(REFUSED_START_TURN)
+  counts.lastHour >= START_HOUR_LIMIT -> Delivery.Refuse(REFUSED_START_HOUR)
+  level == Level.ASK || startedByAgent -> Delivery.Ask
+  else -> Delivery.Deliver
+}
+
+/**
+ * The mode of a new thread that a thread in mode [starter] starts, for an agent that has [modes]. Full access
+ * becomes Supervised; any other mode stays. A mode that the agent does not have becomes Supervised. Never Full
+ * access. A Plan thread keeps Supervised as its mode after the plan; the caller sets that.
+ */
+fun startedMode(starter: PermissionMode, modes: Set<PermissionMode>): PermissionMode {
+  val wanted = if (starter == PermissionMode.FULL_ACCESS) PermissionMode.SUPERVISED else starter
+  return if (wanted in modes) wanted else PermissionMode.SUPERVISED
+}
+
+/** The words of the note for [outcome]. */
+fun outcomeWords(outcome: TurnOutcome): String = when (outcome) {
+  TurnOutcome.DONE -> "finished"
+  TurnOutcome.FAILED -> "failed"
+  TurnOutcome.STOPPED -> "stopped"
+  TurnOutcome.LIMITED -> "failed (usage limit)"
+}
+
+private const val NOT_TAKEN_WORDS = "failed (its first message was not taken)"
+
+private fun noteSentence(title: String, id: String, words: String, canRead: Boolean): String =
+  "Started thread \"${inHead(title)}\" (id ${inHead(id)}) ended its first turn: $words." + if (canRead) " Read it with $TOOL_READ." else ""
+
+/**
+ * The note's sentence: `Started thread "Fix the tests" (id t-41) ended its first turn: finished.` With [canRead]
+ * (the starter has `read_thread`), ` Read it with read_thread.` follows.
+ */
+fun noteText(title: String, id: String, outcome: TurnOutcome, canRead: Boolean): String = noteSentence(title, id, outcomeWords(outcome), canRead)
+
+/** The note's sentence for a new thread whose first message was not taken. */
+fun notTakenNoteText(title: String, id: String, canRead: Boolean): String = noteSentence(title, id, NOT_TAKEN_WORDS, canRead)
+
+/** The reply to the starter's agent when the new thread was made but its first message was not taken. */
+fun notTakenReply(title: String, id: String): String = "Started \"${shown(title)}\" (id ${shown(id)}), but its first message was not taken."
+
+private const val NOTE_HEAD = "[j3: a note about a thread this thread started. It is not from the user.]"
+private const val NOTE_END = "[j3: end of that note]"
+private const val NOTE_ROOM = 2_000
+
+/** The note as the starter's agent reads it: j3's head line, the sentence quoted line by line, j3's closing line. No line of the sentence can end the note. */
+fun wrapNote(sentence: String): String = NOTE_HEAD + "\n" + quoteWithin(sentence, NOTE_ROOM) + "\n" + NOTE_END
+
+/**
+ * Why [self] may not stop [target] (null when it may). [startedBy] is the id of the thread that started [target];
+ * [running] says whether a turn of it runs. An unknown thread and one of another project are no such thread.
+ * Only a thread that [self] itself started, and only while a turn of it runs.
+ */
+fun stopRefusal(self: ThreadFacts, target: ThreadFacts?, startedBy: String?, running: Boolean): String? = when {
+  target == null || target.project != self.project -> NO_SUCH_THREAD
+  startedBy != self.id || target.id == self.id -> REFUSED_NOT_STARTER
+  !running || target.archived || target.state == ThreadState.SETTLED -> REFUSED_NOT_RUNNING
+  else -> null
+}
+
+/** The reply to the starter's agent after a stop. */
+fun stoppedReply(title: String): String = "Stopped \"${shown(title)}\"."
+
+/** The error for an `agent` that names none of [names], the agents that the pickers offer now. */
+fun noSuchAgent(names: List<String>): String = "j3 has no agent of that name. Its agents: ${names.joinToString(", ") { inHead(it, NAME_MAX) }}."
+
+/** The foot of the start card: `It waits for you · 2 more can start in this turn`. */
+fun startCardFoot(left: Int): String = "It waits for you · ${maxOf(left, 0)} more can start in this turn"
