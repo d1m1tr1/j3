@@ -211,6 +211,18 @@ class KnownModelsTest {
   }
 
   @Test
+  fun `a listed check with no row that can be kept writes nothing`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    val kept = KnownModels(file)
+    kept.put("antigravity", null, listOf(row("a-high"), row("a-low")), listOf(ModelChoice("low", "Low")), current = "a-high")
+    val before = Files.readString(file)
+    val long = listOf(row("x".repeat(201)), row("y".repeat(201)))
+    assertEquals(emptyList<ModelChoice>(), kept.keepable(long))
+    assertFalse(KnownModels(file).putListed("antigravity", long))
+    assertEquals(before, Files.readString(file))
+  }
+
+  @Test
   fun `a shorter list in the same run keeps the rows seen`() = withTempHome { home ->
     val file = home.resolve("agent-models.json")
     val kept = KnownModels(file)

@@ -81,13 +81,18 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
     }
   }
 
+  /** Of [models], the rows that can be kept: ids and names in the limits of the file. No row means nothing to keep. */
+  fun keepable(models: List<ModelChoice>): List<ModelChoice> = plain(models)
+
   /**
    * Keeps the models that a check by command listed for the built-in agent [agentId] (Antigravity's `agy models`).
    * The efforts and the agent's own model that are kept stay. A list shorter than the rows seen in this run keeps those rows too.
-   * True when the list was shorter: the caller asks again sooner.
+   * True when the list was shorter: the caller asks again sooner. A list with no row that can be kept is not
+   * learned: nothing is written, and the result is false.
    */
   fun putListed(agentId: String, models: List<ModelChoice>): Boolean = synchronized(lock) {
     val listed = plain(models)
+    if (listed.isEmpty()) return false
     // Short against the rows seen, whether or not the file can be written: the caller asks again sooner either way.
     val shorter = listed.size < seenThisRun[agentId].orEmpty().size
     val kept = readForWrite() ?: return shorter

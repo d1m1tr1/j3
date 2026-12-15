@@ -225,8 +225,8 @@ class ModelChecks(
   }
 
   /**
-   * Checks [agentId] by its list command. No row, or no answer, is not learned: what is kept stays, and no mark is
-   * written. Rows are kept with the efforts and the agent's own model of before, and the check is marked.
+   * Checks [agentId] by its list command. No row that can be kept, or no answer, is not learned: what is kept stays,
+   * and no mark is written. Rows are kept with the efforts and the agent's own model of before, and the check is marked.
    */
   private suspend fun listed(agentId: String, at: Long, agentVersion: String?) {
     val rows = try {
@@ -238,8 +238,10 @@ class ModelChecks(
     catch (_: Exception) {
       null
     }
-    if (rows.isNullOrEmpty()) return
-    val shorter = known.putListed(agentId, rows)
+    // Rows that the file cannot keep are no rows: an answer of only such rows is not learned.
+    val keepable = known.keepable(rows.orEmpty())
+    if (keepable.isEmpty()) return
+    val shorter = known.putListed(agentId, keepable)
     known.checked(agentId, at, agentVersion, listedNone = false)
     if (shorter) relistAt[agentId] = at + MODEL_RELIST_SHORT_MS else relistAt.remove(agentId)
   }

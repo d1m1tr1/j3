@@ -286,6 +286,30 @@ class ModelCheckTest {
   }
 
   @Test
+  fun `an agy whose rows cannot be kept keeps what is kept`() = withTempHome { home ->
+    agentTest { background ->
+      val file = home.resolve("agent-models.json")
+      KnownModels(file).apply {
+        put("antigravity", null, listOf(a, b), listOf(ModelChoice("low", "Low")), current = "a-high")
+        checked("antigravity", 1L, "1.4", listedNone = false)
+      }
+      // A new run: no rows seen yet.
+      val kept = KnownModels(file)
+      val lists = AtomicInteger()
+      val checks = ModelChecks(background, kept, version = { "1.5" }, now = { 9L }, folder = { error("no folder") },
+                               check = { _, _ -> error("no session") },
+                               list = { lists.incrementAndGet(); listOf(ModelChoice("x".repeat(201), "X"), ModelChoice("y".repeat(201), "Y")) })
+      checks.request("antigravity")?.join()
+      assertEquals(1, lists.get())
+      val known = kept.of("antigravity", null)
+      assertEquals(listOf(a, b), known?.models)
+      assertEquals(listOf("low"), known?.efforts?.map { it.id })
+      assertEquals("a-high", known?.current)
+      assertEquals(j3.agents.ModelCheckMark(1L, "1.4", listedNone = false), kept.lastCheck("antigravity"))
+    }
+  }
+
+  @Test
   fun `a short list asks again sooner, a full one does not`() = withTempHome { home ->
     agentTest { background ->
       val kept = KnownModels(home.resolve("agent-models.json"))
