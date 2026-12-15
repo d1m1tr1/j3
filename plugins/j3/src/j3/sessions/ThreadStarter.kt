@@ -1,6 +1,7 @@
 package j3.sessions
 
 import j3.permissions.PermissionMode
+import j3.talk.REFUSED_BRANCHES_UNREAD
 import j3.talk.REFUSED_NO_REPOSITORY
 import j3.talk.REFUSED_PROJECT_GONE
 import j3.talk.StartAsk
@@ -18,6 +19,22 @@ import j3.worktrees.WorktreeManager
 import java.nio.file.Files
 import java.nio.file.Path
 
+/** What a [ThreadStarter] asks of git. */
+interface StartGit {
+  fun repositoryRead(folder: String): RepositoryRead
+
+  /** Whether [repository] has the local branch [branch]; null when git could not tell. */
+  fun branchThere(repository: String, branch: String): Boolean?
+
+  companion object {
+    /** Git as it is on the disk now. */
+    val OF_DISK: StartGit = object : StartGit {
+      override fun repositoryRead(folder: String): RepositoryRead = WorktreeManager().repositoryRead(folder)
+      override fun branchThere(repository: String, branch: String): Boolean? = WorktreeManager().branchThere(repository, branch)
+    }
+  }
+}
+
 /**
  * The [Starter] of the app: makes the thread that a thread's agent starts, in the starter's project, and hands it its
  * first message as a message of the starter's ([TranscriptItem.FromThread][j3.threads.TranscriptItem.FromThread]),
@@ -31,9 +48,9 @@ class ThreadStarter(
   private val offered: () -> List<Pair<String, String>>,
   private val defaults: (project: String) -> NewThreadStart?,
   private val modesOf: (agentId: String) -> Set<PermissionMode> = { j3.agents.AgentDefinitions.byId(it)?.modes.orEmpty().toSet() },
-  private val worktrees: WorktreeManager = WorktreeManager(),
+  private val git: StartGit = StartGit.OF_DISK,
 ) : Starter {
-  override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode): Started {
+  override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: j3.talk.StartCall): Started {
     val starter = store.get(from.id) ?: return Started.Not(j3.talk.TOOLS_CLOSED)
     val project = from.project.trimEnd('/').ifEmpty { "/" }
     // Looked at the moment of making: a folder moved since the starter began is no place for a thread.
@@ -44,25 +61,52 @@ class ThreadStarter(
     val chosen = defaults(project)
     val wantsWorktree = ask.worktree ?: chosen?.wantsWorktree ?: false
     // Asked of git now. A folder that git could not read keeps the worktree asked for: the first message then says why it was not made.
-    val read = if (wantsWorktree) runCatching { worktrees.repositoryRead(project) }.getOrDefault(RepositoryRead.UNREAD) else RepositoryRead.NONE
+    val read = if (wantsWorktree) runCatching { git.repositoryRead(project) }.getOrDefault(RepositoryRead.UNREAD) else RepositoryRead.NONE
     if (ask.worktree == true && read == RepositoryRead.NONE) return Started.Not(REFUSED_NO_REPOSITORY)
     val worktree = wantsWorktree && read != RepositoryRead.NONE
-    val base = if (!worktree) null else baseOf(project, starter.branch, chosen)
+    val base = if (!worktree) Base(null) else baseOf(project, starter.branch, chosen)
+    // A branch git could not tell of is not taken for "no such branch": the worktree would start somewhere else.
+    if (base.unread) return Started.Not(REFUSED_BRANCHES_UNREAD)
+    // Asked again right before the making: a call over a socket opened anew since makes nothing.
+    if (!call.live()) return Started.Not(j3.talk.TOOLS_CLOSED)
     val sameAgent = agentId == starter.agentId
     val made = store.create(
       project, agentId, starter.modelId.takeIf { sameAgent }, ask.title, wantsWorktree = worktree, effortId = starter.effortId.takeIf { sameAgent },
-      permissionMode = newMode, baseBranch = base, modeBeforePlan = PermissionMode.SUPERVISED.takeIf { newMode == PermissionMode.PLAN },
+      permissionMode = newMode, baseBranch = base.branch, modeBeforePlan = PermissionMode.SUPERVISED.takeIf { newMode == PermissionMode.PLAN },
     )
-    // Marked before its first message: a start of its own asks the user from its first turn on.
-    store.update(made.id) { it.copy(startedBy = StartedBy(from.id, from.title)) }
-    val taken = session(made.id)?.deliverFromThread(from, ask.text) {}
-    return Started.Made(made.id, made.title, taken = taken != null)
+    // From here the thread is made: a failure is a first message not taken, never an exception that gives the count back.
+    return try {
+      // Marked before its first message: a start of its own asks the user from its first turn on.
+      store.update(made.id) { it.copy(startedBy = StartedBy(from.id, from.title)) }
+      // A refusal now and a drop later go the same way.
+      val taken = session(made.id)?.deliverFromThread(from, ask.text) { call.notTaken(made.id) }
+      if (taken == null) call.notTaken(made.id)
+      Started.Made(made.id, made.title, taken = taken != null)
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      call.notTaken(made.id)
+      Started.Made(made.id, made.title, taken = false)
+    }
   }
 
-  /** The branch a new worktree starts from: the starter's branch when the repository has it, else the user's default base. */
-  private fun baseOf(project: String, starterBranch: String?, chosen: NewThreadStart?): String? {
-    starterBranch?.let { if (runCatching { worktrees.branchThere(project, it) }.getOrNull() == true) return it }
-    val base = chosen?.baseBranch ?: return null
-    return base.takeIf { runCatching { worktrees.branches(project) }.getOrDefault(emptyList()).contains(it) }
+  /** The base of a new worktree: a [branch] or none; [unread] when git could not tell. */
+  private data class Base(val branch: String?, val unread: Boolean = false)
+
+  /**
+   * The branch a new worktree starts from: the starter's branch when the repository has it, else the user's default
+   * base when the repository has it, else none (where the checkout is). Unread when git could not tell of either.
+   */
+  private fun baseOf(project: String, starterBranch: String?, chosen: NewThreadStart?): Base {
+    for (branch in listOfNotNull(starterBranch, chosen?.baseBranch)) {
+      when (runCatching { git.branchThere(project, branch) }.getOrNull()) {
+        true -> return Base(branch)
+        false -> {}
+        null -> return Base(null, unread = true)
+      }
+    }
+    return Base(null)
   }
 }

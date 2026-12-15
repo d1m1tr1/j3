@@ -4,8 +4,10 @@ import j3.agents.AgentDefinitions
 import j3.agents.agentTest
 import j3.permissions.PermissionMode
 import j3.talk.Level
+import j3.talk.REFUSED_BRANCHES_UNREAD
 import j3.talk.REFUSED_NO_REPOSITORY
 import j3.talk.StartAsk
+import j3.talk.Started
 import j3.talk.TalkService
 import j3.talk.noSuchAgent
 import j3.talk.startAgent
@@ -115,5 +117,65 @@ class ThreadStarterTest {
     // A starter of another agent never starts Replay, and is not told of it.
     assertEquals(null to listOf("Claude Code", "Codex"), startAgent("replay", "claude", offered))
     assertEquals(null to listOf("Claude Code", "Codex"), startAgent("gemini", "codex", offered))
+    // Codex on 6664f59: none named, the starter's agent only when it is offered now.
+    assertEquals(null to listOf("Claude Code", "Codex"), startAgent(null, "gemini", offered))
+    assertEquals(null to listOf("Codex"), startAgent(null, "claude", listOf("codex" to "Codex")))
+  }
+
+  /** A call whose socket is [live], and the ids it was told were not taken. */
+  private class Call(val live: Boolean = true) : j3.talk.StartCall {
+    val dropped = java.util.concurrent.CopyOnWriteArrayList<String>()
+    override fun live(): Boolean = live
+    override fun notTaken(id: String) {
+      dropped += id
+    }
+  }
+
+  /** Git as the starter reads it: [read] for any folder, [there] for any branch. */
+  private class Git(val read: j3.worktrees.RepositoryRead, val there: Boolean?) : StartGit {
+    override fun repositoryRead(folder: String) = read
+    override fun branchThere(repository: String, branch: String): Boolean? = there
+  }
+
+  private fun direct(block: (store: ThreadStore, project: String, facts: (String) -> j3.talk.ThreadFacts) -> Unit) = withHome(home.toString()) {
+    val project = Files.createDirectories(home.resolve("shop")).toString()
+    val store = ThreadStore()
+    block(store, project) { id -> store.get(id)!!.let { j3.talk.ThreadFacts(it.id, it.title, "Replay", it.projectPath, it.state, it.branch, false) } }
+  }
+
+  @Test
+  fun `Codex on 6664f59 - a socket opened anew before the making makes nothing`() = direct { store, project, facts ->
+    val a = store.create(project, "replay", null, "Alpha").id
+    val starter = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null })
+    assertEquals(Started.Not(j3.talk.TOOLS_CLOSED), starter.start(facts(a), StartAsk("count", "Late", null, null), PermissionMode.SUPERVISED, Call(live = false)))
+    assertEquals(1, store.list().size)
+  }
+
+  @Test
+  fun `Codex on 6664f59 - branches that git could not read start no worktree from another base`() = direct { store, project, facts ->
+    val a = store.create(project, "replay", null, "Alpha").id
+    store.update(a) { it.copy(branch = "feature") }
+    val unread = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
+                               git = Git(j3.worktrees.RepositoryRead.REPOSITORY, there = null))
+    assertEquals(Started.Not(REFUSED_BRANCHES_UNREAD), unread.start(facts(a), StartAsk("count", "Tree", null, true), PermissionMode.SUPERVISED, Call()))
+    // The starter's branch is not there, and the default base cannot be read either.
+    store.update(a) { it.copy(branch = null) }
+    val base = j3.ui.chat.NewThreadStart(project, "replay", wantsWorktree = true, baseBranch = "main")
+    val unreadBase = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { base },
+                                   git = Git(j3.worktrees.RepositoryRead.REPOSITORY, there = null))
+    assertEquals(Started.Not(REFUSED_BRANCHES_UNREAD), unreadBase.start(facts(a), StartAsk("count", "Tree", null, null), PermissionMode.SUPERVISED, Call()))
+    assertEquals(1, store.list().size)
+  }
+
+  @Test
+  fun `Codex on 6664f59 - a failure after the thread was made leaves it made and not taken`() = direct { store, project, facts ->
+    val a = store.create(project, "replay", null, "Alpha").id
+    val starter = ThreadStarter(store, session = { throw IllegalStateException("no session") }, offered = { listOf("replay" to "Replay") }, defaults = { null })
+    val call = Call()
+    val result = starter.start(facts(a), StartAsk("count", "Made", null, null), PermissionMode.SUPERVISED, call)
+    val made = store.list().single { it.id != a }
+    assertEquals(Started.Made(made.id, "Made", taken = false), result)
+    assertEquals(listOf(made.id), call.dropped.toList())
+    assertEquals(a, made.startedBy?.threadId)
   }
 }

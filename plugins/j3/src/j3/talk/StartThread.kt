@@ -131,6 +131,9 @@ const val FIRST_NOT_TAKEN: String = "Its first message was not taken."
 /** The reply to a start whose project folder is no folder now. */
 const val REFUSED_PROJECT_GONE: String = "Refused: the project folder is gone."
 
+/** The reply to a start with a worktree when git could not tell which branches the project has. */
+const val REFUSED_BRANCHES_UNREAD: String = "Refused: j3 could not read the project's branches, so the thread cannot have a worktree now."
+
 /** The reply to a start that asked the user and got no answer. */
 const val START_NOT_ANSWERED: String = "Not started: nobody answered."
 
@@ -169,14 +172,14 @@ fun stoppedReply(title: String): String = "Stopped \"${shown(title)}\"."
 
 /**
  * The agent of a new thread that [asked] names, by id or shown name, case aside, among [offered] (id and name, as
- * the pickers offer them now); none asked: [starterAgent]. Replay is offered only to a Replay starter. The id, or
+ * the pickers offer them now); none asked: [starterAgent], also only when it is offered now. Replay is offered only to a Replay starter. The id, or
  * null with the names that may be asked for.
  */
 fun startAgent(asked: String?, starterAgent: String, offered: List<Pair<String, String>>): Pair<String?, List<String>> {
   val replay = j3.agents.AgentDefinitions.replay.id
   val choices = offered.filter { it.first != replay || starterAgent == replay }
-  if (asked == null) return starterAgent to choices.map { it.second }
-  val found = choices.firstOrNull { it.first.equals(asked, ignoreCase = true) } ?: choices.firstOrNull { it.second.equals(asked, ignoreCase = true) }
+  val found = if (asked == null) choices.firstOrNull { it.first == starterAgent }
+              else choices.firstOrNull { it.first.equals(asked, ignoreCase = true) } ?: choices.firstOrNull { it.second.equals(asked, ignoreCase = true) }
   return found?.first to choices.map { it.second }
 }
 

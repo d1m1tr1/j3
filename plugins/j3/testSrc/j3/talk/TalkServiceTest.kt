@@ -266,10 +266,20 @@ class TalkServiceTest {
     /** Whether the fake says its first message was taken. */
     @Volatile var taken = true
 
-    fun starter() = Starter { from, ask, mode ->
+    /** What the fake does after it made the thread. */
+    @Volatile var after: () -> Unit = {}
+
+    /** The call of the last start that reached the fake. */
+    @Volatile var call: StartCall? = null
+
+    fun starter() = Starter { from, ask, mode, call ->
       asked += mode
+      this.call = call
       before()?.let { return@Starter it }
+      // As the real one: the socket is asked again right before the thread is made.
+      if (!call.live()) return@Starter Started.Not(TOOLS_CLOSED)
       val made = store.create(from.project, "replay", null, ask.title, permissionMode = mode)
+      after()
       store.update(made.id) { it.copy(startedBy = j3.threads.StartedBy(from.id, from.title)) }
       Started.Made(made.id, made.title, taken)
     }
@@ -286,7 +296,7 @@ class TalkServiceTest {
     val project = Files.createDirectories(home.resolve("shop")).toString()
     lateinit var world: Starts
     val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _ -> false }, levels = { Level.OFF }, clock = { clock.get() },
-                           startLevels = { level.get() }, starting = starting, starter = { from, ask, mode -> world.starter().start(from, ask, mode) },
+                           startLevels = { level.get() }, starting = starting, starter = { from, ask, mode, call -> world.starter().start(from, ask, mode, call) },
                            isScratch = { scratch })
     world = Starts(store, talk, clock, level, project)
     try {
@@ -438,5 +448,54 @@ class TalkServiceTest {
     }
     starts(scratch = true) { s -> assertEquals(REFUSED_NO_PROJECT, s.talk.start(s.thread("Scratch"), ask("x"))); assertTrue(s.asked.isEmpty()) }
     starts(starting = false) { s -> assertEquals(REFUSED_START_OFF, s.talk.start(s.thread("Before"), ask("x"))); assertTrue(s.asked.isEmpty()) }
+  }
+
+  @Test
+  fun `Codex on 6664f59 - a socket opened anew while a start is under way makes nothing and gives the count back`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    val tools = s.talk.toolsFor(s.store.get(a.id)!!)!!
+    val old = s.talk.generationOf(a.id)!!
+    val inside = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    s.before = { inside.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS); null }
+    val reply = AtomicReference<String>()
+    val caller = Thread { reply.set(s.talk.start(a, ask("late"), generation = old)) }.apply { start() }
+    assertTrue(inside.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    tools.renew!!.invoke()!!
+    release.countDown()
+    caller.join(15_000)
+    assertEquals(TOOLS_CLOSED, reply.get())
+    assertTrue(s.made().isEmpty())
+    s.before = { null }
+    repeat(3) { val r = s.talk.start(a, ask("new $it"), generation = s.talk.generationOf(a.id)); assertTrue(r.startsWith("Started"), r) }
+  }
+
+  @Test
+  fun `Codex on 6664f59 - a first message dropped after it was taken marks the thread failed and noted, once`() = starts { s ->
+    val a = s.thread("Alpha")
+    assertTrue(s.talk.start(a, ask("Dropped later")).startsWith("Started"))
+    val made = s.store.list().single { it.startedBy != null }
+    assertEquals(null, made.outcome)
+    s.call!!.notTaken(made.id)
+    val now = s.store.get(made.id)!!
+    assertEquals(listOf(j3.threads.TurnOutcome.FAILED, FIRST_NOT_TAKEN, true), listOf(now.outcome, now.problem, now.firstTurnNoted))
+    // One path, once: a second drop and an end already noted change nothing.
+    assertEquals(false, s.talk.firstMessageNotTaken(made.id))
+    assertEquals(now, s.store.get(made.id))
+    // A thread that is gone: nothing throws.
+    s.store.delete(made.id)
+    assertEquals(false, s.talk.firstMessageNotTaken(made.id))
+  }
+
+  @Test
+  fun `Codex on 6664f59 - a starter that fails after it made the thread keeps the count`() = starts { s ->
+    val a = s.thread("Alpha")
+    s.store.update(a.id) { it.copy(turnStartedAt = s.clock.get()) }
+    s.after = { throw IllegalStateException("after the thread was made") }
+    org.junit.jupiter.api.assertThrows<IllegalStateException> { s.talk.start(a, ask("made, then failed")) }
+    s.after = {}
+    repeat(2) { assertTrue(s.talk.start(a, ask("more $it")).startsWith("Started")) }
+    assertEquals(REFUSED_START_TURN, s.talk.start(a, ask("fourth")))
   }
 }

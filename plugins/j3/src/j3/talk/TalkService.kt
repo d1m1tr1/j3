@@ -51,8 +51,21 @@ fun interface Deliverer {
 
 /** How a started thread is made and gets its first message. Not for the UI thread: it reads the disk and git. */
 fun interface Starter {
-  /** Makes the thread that [from] asks for with [ask], in [mode] or a stricter one, and hands it its first message. */
-  fun start(from: ThreadFacts, ask: StartAsk, mode: j3.permissions.PermissionMode): Started
+  /**
+   * Makes the thread that [from] asks for with [ask], in [mode] or a stricter one, and hands it its first message.
+   * It asks [call] whether the call may still act right before it makes the thread, and tells [call] when the first
+   * message is not taken, also later. An exception means that no thread was made.
+   */
+  fun start(from: ThreadFacts, ask: StartAsk, mode: j3.permissions.PermissionMode, call: StartCall): Started
+}
+
+/** What a [Starter] asks of the call it serves. */
+interface StartCall {
+  /** Whether the socket of the call is still the thread's own: false makes nothing. */
+  fun live(): Boolean
+
+  /** The new thread [id] did not take its first message, now or later. */
+  fun notTaken(id: String)
 }
 
 /** What came of a start. */
@@ -124,7 +137,7 @@ class TalkService(
   /** Whether threads may start threads at all: false keeps `start_thread` and `stop_thread` from every thread. */
   private val starting: Boolean = false,
   /** Makes a thread that a thread starts under Allowed. */
-  private val starter: Starter = Starter { _, _, _ -> Started.Not(REFUSED_START_OFF) },
+  private val starter: Starter = Starter { _, _, _, _ -> Started.Not(REFUSED_START_OFF) },
   /** Whether a folder is no project ([j3.threads.Scratch.isScratch]). Reads the disk. */
   private val isScratch: (String) -> Boolean = j3.threads.Scratch::isScratch,
 ) : TalkHost, TalkLink, AutoCloseable {
@@ -386,7 +399,7 @@ class TalkService(
     val scratch = isScratch(from.project)
     val (decision, taken) = decideStart(from, scratch, generation)
     return when (decision) {
-      Delivery.Deliver -> make(from, ask, taken!!)
+      Delivery.Deliver -> make(from, ask, taken!!, generation)
       is Delivery.Refuse -> decision.reason
       // The card of Ask each time comes with the next part of this work; until then nothing starts.
       Delivery.Ask, Delivery.Paused -> START_NOT_ANSWERED
@@ -394,14 +407,15 @@ class TalkService(
   }
 
   /** Makes the thread of a start whose count is [taken], writes the line in the starter, and gives the reply for the tool. */
-  private fun make(from: ThreadFacts, ask: StartAsk, taken: Taken): String {
-    val result = try {
-      starter.start(from, ask, taken.mode)
+  private fun make(from: ThreadFacts, ask: StartAsk, taken: Taken, generation: Long?): String {
+    val call = object : StartCall {
+      override fun live(): Boolean = synchronized(lock) { live(from.id, generation) }
+      override fun notTaken(id: String) {
+        firstMessageNotTaken(id)
+      }
     }
-    catch (e: Exception) {
-      giveBack(from.id, taken)
-      throw e
-    }
+    // An exception keeps the count: a thread may have been made before it.
+    val result = starter.start(from, ask, taken.mode, call)
     if (result is Started.Not) {
       giveBack(from.id, taken)
       return result.reason
@@ -419,20 +433,30 @@ class TalkService(
     catch (_: IllegalStateException) {
     }
     if (made.taken) return startedReply(made.title, made.id)
-    notTaken(made)
+    firstMessageNotTaken(made.id)
     return notTakenReply(made.title, made.id)
   }
 
   /**
-   * A thread made whose first message was not taken: it stays, failed, and its first turn counts as told, so no
-   * second note comes. The note to the starter goes from here.
+   * The started thread [id] did not take its first message, at once or later: it stays, failed, and its first turn
+   * counts as told, so that no second note comes. One path for both; the note to the starter goes from here. True
+   * when this call marked it; false when it was marked or told before, or is gone.
    */
-  private fun notTaken(made: Started.Made) {
+  fun firstMessageNotTaken(id: String): Boolean {
+    var marked = false
     try {
-      store.update(made.id) { it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = FIRST_NOT_TAKEN, finishedAt = it.finishedAt ?: clock(), firstTurnNoted = true) }
+      store.update(id) {
+        if (it.firstTurnNoted) it
+        else {
+          marked = true
+          it.copy(outcome = j3.threads.TurnOutcome.FAILED, problem = FIRST_NOT_TAKEN, finishedAt = it.finishedAt ?: clock(), firstTurnNoted = true)
+        }
+      }
     }
     catch (_: IllegalStateException) {
+      return false
     }
+    return marked
   }
 
   /** Gives the message to the receiver's session, in one step with a last look that the sender's socket is still its own; the reply for the tool. */
