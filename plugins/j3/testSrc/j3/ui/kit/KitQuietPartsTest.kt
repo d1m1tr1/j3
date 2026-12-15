@@ -1,0 +1,71 @@
+package j3.ui.kit
+
+import androidx.compose.ui.graphics.Color
+import j3.agents.AGENT_CATALOG
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class KitQuietPartsTest {
+  private val dark = kitColors(dark = true)
+  private val light = kitColors(dark = false)
+
+  @Test
+  fun `every agent of the catalog has a badge colour and a letter, as Kit_png draws them`() {
+    val letters = AGENT_CATALOG.associate { it.id to badgeLetter(it.id, it.name) }
+    assertEquals(mapOf("claude" to "C", "codex" to "X", "opencode" to "O", "cursor" to "U", "gemini" to "G", "copilot" to "P", "grok" to "K", "antigravity" to "A"), letters)
+    assertEquals("R", badgeLetter(REPLAY_AGENT, "Replay"))
+    for (c in listOf(dark, light)) {
+      assertEquals(PartLook(c.agentClaude, null, c.inkOnAgent), badgeLook("claude", c))
+      assertEquals(PartLook(c.agentAntigravity, null, c.inkOnAgent), badgeLook("antigravity", c))
+      assertEquals(PartLook(c.agentReplay, null, c.ink), badgeLook(REPLAY_AGENT, c))
+      for (entry in AGENT_CATALOG) {
+        val look = badgeLook(entry.id, c)
+        // Each agent with a token has it; one without (Cursor) has Replay's neutral badge.
+        if (agentGround(entry.id, c) == null) assertEquals(PartLook(c.agentReplay, null, c.ink), look, entry.id)
+        else assertEquals(c.inkOnAgent, look.ink, entry.id)
+      }
+    }
+  }
+
+  @Test
+  fun `an agent that is not known has Replay's look and the first letter of its name`() {
+    assertEquals("Z", badgeLetter("zed-agent", "zed agent"))
+    assertEquals(PartLook(dark.agentReplay, null, dark.ink), badgeLook("zed-agent", dark))
+  }
+
+  @Test
+  fun `the dot has its state's colour, and Idle on a selected row is inkOnSelectionMuted`() {
+    assertEquals(dark.success, dotColor(DotState.Working, onSelection = false, mode = KitMode.Dark, colors = dark))
+    assertEquals(dark.warning, dotColor(DotState.Waiting, false, KitMode.Dark, dark))
+    assertEquals(dark.danger, dotColor(DotState.Failed, false, KitMode.Dark, dark))
+    assertEquals(dark.inkSubtle, dotColor(DotState.Idle, false, KitMode.Dark, dark))
+    assertEquals(dark.inkOnSelectionMuted, dotColor(DotState.Idle, onSelection = true, mode = KitMode.Dark, colors = dark))
+    assertEquals(dark.danger, dotColor(DotState.Failed, true, KitMode.Dark, dark))
+  }
+
+  @Test
+  fun `a path cut in the middle keeps both ends`() {
+    val path = "~/XcodeProjects/j3/worktrees/release"
+    val cut = middleCut(path, 20)
+    assertEquals(20, cut.length)
+    assertTrue(cut.startsWith("~/Xcode"), cut)
+    assertTrue(cut.endsWith("/release"), cut)
+    assertTrue("…" in cut)
+    assertEquals(path, middleCut(path, path.length))
+    assertEquals("…", middleCut(path, 1))
+  }
+
+  @Test
+  fun `a section label says its words, its count and whether it is open`() {
+    assertEquals("Documents, 43, expanded", sectionLabelSaid("Documents", 43, expanded = true))
+    assertEquals("Needs you, collapsed", sectionLabelSaid("Needs you", null, expanded = false))
+    assertEquals("Settled", sectionLabelSaid("Settled", null, null))
+  }
+
+  @Test
+  fun `a chip is ink on surfaceControl in both themes, with no tone of its own`() {
+    for (c in listOf(dark, light)) assertEquals(PartLook(c.surfaceControl, null, c.ink), chipLook(c))
+    assertTrue(chipLook(dark).ground != Color.Transparent)
+  }
+}

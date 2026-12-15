@@ -1,0 +1,42 @@
+package j3.ui.kit
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import j3.ui.quietRowSaid
+
+/** A section label's room above and under it, in px: 8 and 4 (bundle.css). */
+const val SECTION_TOP = KitSpace.s2
+const val SECTION_BOTTOM = KitSpace.s1
+
+/** The tone of a section label: quiet, or `warning` for "Needs you". */
+enum class SectionTone { Quiet, Warning }
+
+/** What a section label says: its text, its count, and expanded or collapsed when it folds ("Documents, 43, expanded"). */
+fun sectionLabelSaid(text: String, count: Int?, expanded: Boolean?): String = quietRowSaid(text, "", count?.toString().orEmpty(), expanded)
+
+/**
+ * A section label: [text] in `secondary`, `inkMuted` (or `warning` for [SectionTone.Warning]), sentence case, padding
+ * 8 over and 4 under; a [count] after it in `inkMuted`; with [onToggle], a 12 fold chevron and the keys of a row
+ * (Enter and Space fold it, on key up).
+ */
+@Composable
+fun SectionLabel(text: String, modifier: Modifier = Modifier, tone: SectionTone = SectionTone.Quiet, count: Int? = null, expanded: Boolean? = null, onToggle: (() -> Unit)? = null) {
+  val colors = Kit.colors
+  val ink = if (tone == SectionTone.Warning) colors.warning else colors.inkMuted
+  val state = rememberRowShown()
+  var line = modifier.fillMaxWidth()
+  if (onToggle != null) line = line.kitFocusRing(state.shown().ring, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control))
+  line = line.kitRowBehaviour(state, sectionLabelSaid(text, count, expanded), null, onToggle).padding(top = SECTION_TOP.dp, bottom = SECTION_BOTTOM.dp)
+  Row(line, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+    if (onToggle != null && expanded != null) FoldChevron(expanded, colors.inkMuted)
+    BasicText(text, style = Kit.type.secondary.copy(color = ink), maxLines = 1)
+    if (count != null) BasicText(count.toString(), style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
+  }
+}
