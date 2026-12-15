@@ -95,4 +95,39 @@ class TalkStoreTest {
     assertFalse(store.setStartLevel("", Level.OFF))
     assertFalse(store.setStartLevel("/a\nb", Level.OFF))
   }
+
+  @Test
+  fun `a starting entry that is no level word makes the file unreadable, and it is not lost`() = withTempHome {
+    for (bad in listOf("""{"levels":{},"starts":{"/p":null}}""", """{"levels":{},"starts":{"/p":"EVERYTHING"}}""", """{"levels":{},"starts":{"/p":3}}""")) {
+      Files.writeString(talkFile(), bad)
+      val store = TalkStore()
+      assertEquals(Level.OFF, store.startLevel("/p"), bad)
+      assertEquals(Level.OFF, store.level("/p"), bad)
+      assertFalse(store.readable(), bad)
+      assertFalse(store.setLevel("/q", Level.ALLOWED), bad)
+      assertFalse(store.setStartLevel("/q", Level.ALLOWED), bad)
+      assertEquals(bad, Files.readString(talkFile()))
+    }
+  }
+
+  @Test
+  fun `a file that cannot be reached is not a missing file`() = withTempHome { home ->
+    val store = TalkStore()
+    assertTrue(store.setStartLevel("/p", Level.ALLOWED))
+    val dir = java.nio.file.Files.createDirectory(home.resolve("sub"))
+    val inner = TalkStore(dir.resolve("talk.json"))
+    assertTrue(inner.setStartLevel("/p", Level.ALLOWED))
+    try {
+      Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("---------"))
+      assertEquals(Level.OFF, inner.startLevel("/p"))
+      assertEquals(Level.OFF, inner.level("/p"))
+      assertFalse(inner.readable())
+      assertFalse(inner.setStartLevel("/p", Level.ASK))
+      assertFalse(inner.setLevel("/q", Level.ALLOWED))
+    }
+    finally {
+      Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
+    }
+    assertEquals(Level.ALLOWED, inner.startLevel("/p"))
+  }
 }

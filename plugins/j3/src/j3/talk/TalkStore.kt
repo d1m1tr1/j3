@@ -22,8 +22,10 @@ import java.util.concurrent.ConcurrentHashMap
  * `Threads may message each other`, per project (plan phase 11, ruling 20): kept in j3's home, never in `j3.json`,
  * so that a cloned repository cannot let its threads talk on this machine. Off unless the user said otherwise.
  *
- * The file is `{"levels": {"<project path>": "OFF" | "ASK" | "ALLOWED"}}`, mode `0600`. A file that cannot be read
- * as that reads as every project off, and is not written over.
+ * The file is `{"levels": {"<project path>": "OFF" | "ASK" | "ALLOWED"}, "starts": {…the same…}}`, mode `0600`.
+ * `levels` is `Threads may message each other` (missing: off), `starts` is `Threads may start threads` (missing: Ask
+ * each time). A file that cannot be read as that (not JSON, a map that is no object, a word of `starts` that is no
+ * level, or a file that cannot be reached) reads as every project off, for both, and is not written over.
  */
 
 /** The file of the levels in j3's home. */
@@ -43,20 +45,24 @@ private val JSON = Json { ignoreUnknownKeys = true }
 /** What the file holds: the levels of messaging and the levels of starting, by project. */
 internal data class TalkLevels(val levels: Map<String, Level>, val starts: Map<String, Level>)
 
-private fun levelMap(root: JsonObject, key: String): Map<String, Level>? {
+/** [strict]: a word that is no level makes the whole map unreadable (null), so that a rewrite cannot lose it. */
+private fun levelMap(root: JsonObject, key: String, strict: Boolean): Map<String, Level>? {
   val map = root[key] ?: return emptyMap()
   if (map !is JsonObject) return null
-  return map.entries.mapNotNull { (project, value) ->
+  val result = LinkedHashMap<String, Level>()
+  for ((project, value) in map) {
     val name = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-    Level.entries.firstOrNull { it.name == name }?.let { project to it }
-  }.toMap()
+    val level = Level.entries.firstOrNull { it.name == name }
+    if (level != null) result[project] = level else if (strict) return null
+  }
+  return result
 }
 
 /** Both maps in [json]; null when [json] is not such a file. */
 internal fun talkLevelsOf(json: String): TalkLevels? {
   val element = try { JSON.parseToJsonElement(json) } catch (_: Exception) { return null }
   val root = element as? JsonObject ?: return null
-  return TalkLevels(levelMap(root, "levels") ?: return null, levelMap(root, "starts") ?: return null)
+  return TalkLevels(levelMap(root, "levels", strict = false) ?: return null, levelMap(root, "starts", strict = true) ?: return null)
 }
 
 /** The levels of messaging by project in [json]; null when [json] is not such a file. */
@@ -81,7 +87,9 @@ class TalkStore(private val file: Path = talkFile()) {
   /** What the file holds; null when it cannot be read as the file of levels. */
   private fun read(): TalkLevels? {
     try {
-      if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return TalkLevels(emptyMap(), emptyMap())
+      // Only a confirmed absence is a missing file; a file that cannot be reached is unreadable.
+      if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return TalkLevels(emptyMap(), emptyMap())
+      if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return null
       if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null
       Files.newByteChannel(file, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
         val size = channel.size()
