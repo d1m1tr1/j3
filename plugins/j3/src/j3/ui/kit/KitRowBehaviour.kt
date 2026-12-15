@@ -42,6 +42,8 @@ data class RowShown(
   val actionsFocus: androidx.compose.ui.focus.FocusRequester? = null,
   /** In a list, on the row the focus is on: told whether the row shows actions that [actionsFocus] can reach. */
   val actionsShown: ((Boolean) -> Unit)? = null,
+  /** In a list, on every row: told when focus enters or leaves the row's actions. */
+  val actionsFocused: ((Boolean) -> Unit)? = null,
 )
 
 /**

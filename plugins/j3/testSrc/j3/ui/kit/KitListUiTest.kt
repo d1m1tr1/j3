@@ -256,4 +256,64 @@ class KitListUiTest {
     waitForIdle()
     onNodeWithTag("act2", useUnmergedTree = true).assertIsFocused()
   }
+
+  @Test
+  fun `Tab passes over the actions of a hovered row, leaves the list, and Shift+Tab comes back to the list itself`() = runComposeUiTest {
+    val hovered = KitListState()
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Column(Modifier.width(300.dp)) {
+          KitList(names.size, hovered, Modifier.height(200.dp).testTag("list"), label = { names[it] }) { index, shown ->
+            // Only the first two rows have actions: the row the focus goes to has none.
+            KitRow(
+              AnnotatedString(names[index]), Modifier.testTag("row$index"), inList = shown,
+              actions = if (index < 2) ({ Box(Modifier.size(16.dp).testTag("act$index").focusable()) }) else null,
+            )
+          }
+          Box(Modifier.size(10.dp).testTag("after").focusable())
+        }
+      }
+    }
+    onNodeWithTag("list").requestFocus()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown); pressKey(Key.DirectionDown) }
+    waitForIdle()
+    onNodeWithTag("row0").performMouseInput { moveTo(center) }
+    waitForIdle()
+    onNodeWithTag("act0", useUnmergedTree = true).assertExists()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    onNodeWithTag("after").assertIsFocused()
+    onNodeWithTag("after").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) } }
+    waitForIdle()
+    onNodeWithTag("list").assertIsFocused()
+    assertEquals(2, hovered.focused)
+  }
+
+  @Test
+  fun `Tab from the focused row's actions leaves the list, past a hovered row's actions`() = runComposeUiTest {
+    val both = KitListState()
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Column(Modifier.width(300.dp)) {
+          KitList(names.size, both, Modifier.height(200.dp).testTag("list"), label = { names[it] }) { index, shown ->
+            KitRow(
+              AnnotatedString(names[index]), Modifier.testTag("row$index"), inList = shown,
+              actions = { Box(Modifier.size(16.dp).testTag("act$index").focusable()) },
+            )
+          }
+          Box(Modifier.size(10.dp).testTag("after").focusable())
+        }
+      }
+    }
+    onNodeWithTag("list").requestFocus()
+    waitForIdle()
+    onNodeWithTag("row3").performMouseInput { moveTo(center) }
+    waitForIdle()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    onNodeWithTag("act0", useUnmergedTree = true).assertIsFocused()
+    onNodeWithTag("act0", useUnmergedTree = true).performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    onNodeWithTag("after").assertIsFocused()
+  }
 }

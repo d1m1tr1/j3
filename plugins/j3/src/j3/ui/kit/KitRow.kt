@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -119,7 +120,9 @@ fun KitRow(
     // In a list, Tab from the list goes to the actions of the row the focus is on ([RowShown.actionsFocus]).
     val actionsFocus = inList?.actionsFocus
     val reachable = actionsFocus != null && actions != null && (shown.over || shown.inside)
-    val end = if (reachable) Modifier.focusRequester(actionsFocus!!).focusGroup() else Modifier
+    val told = inList?.actionsFocused
+    var end = if (reachable) Modifier.focusRequester(actionsFocus!!).focusGroup() else Modifier
+    if (told != null) end = end.onFocusChanged { told(it.hasFocus) }
     val report = inList?.actionsShown
     androidx.compose.runtime.DisposableEffect(reachable, report) {
       report?.invoke(reachable)

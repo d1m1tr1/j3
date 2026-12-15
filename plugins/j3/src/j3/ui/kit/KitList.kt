@@ -53,6 +53,17 @@ class KitListState(focused: Int = -1, selected: Int? = null) {
   val scroll: LazyListState = LazyListState()
 }
 
+/** How many moves a Tab may make inside a list before it gives up: past every row's actions. */
+private const val MAX_TAB_STEPS = 64
+
+/** Where the focus of a list is: in it at all, on the list itself, in the actions of the row the focus is on. */
+private class FocusPlace {
+  var inList = false
+  var listSelf = false
+  var currentActions = false
+  var moving = false
+}
+
 /** The list's key for [event], or null when the list does not take it. Moves act on key down; Open on key up, as a row does. */
 fun listKeyOf(key: Key, type: KeyEventType, shift: Boolean): ListKey? {
   val down = type == KeyEventType.KeyDown
@@ -96,6 +107,10 @@ fun KitList(
   var listFocusedSelf by remember { mutableStateOf(false) }
   val actionsFocus = remember { FocusRequester() }
   var actionsHere by remember { mutableStateOf(false) }
+  val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+  // Where the focus is, as the focus callbacks tell it at once (plain fields: a move of the focus is read back in
+  // the same key event).
+  val where = remember { FocusPlace() }
   var byPointer by remember { mutableStateOf(false) }
   var word by remember { mutableStateOf("") }
   var wordAt by remember { mutableLongStateOf(0L) }
@@ -126,9 +141,28 @@ fun KitList(
   fun handle(event: KeyEvent): Boolean {
     byPointer = false
     // Tab from the list goes to the actions of the row the focus is on, before any other row's.
-    if (event.key == Key.Tab && event.type == KeyEventType.KeyDown && !event.isShiftPressed && listFocusedSelf && actionsHere) {
-      actionsFocus.requestFocus()
-      return true
+    if (event.key == Key.Tab && event.type == KeyEventType.KeyDown) {
+      val forward = !event.isShiftPressed
+      if (forward && where.listSelf && actionsHere) {
+        actionsFocus.requestFocus()
+        return true
+      }
+      // Tab and Shift+Tab stop only on the list itself and on the actions of the row the focus is on: the actions of
+      // a row under the pointer are passed over, and past them the focus leaves the list.
+      if (where.inList) {
+        val direction = if (forward) androidx.compose.ui.focus.FocusDirection.Next else androidx.compose.ui.focus.FocusDirection.Previous
+        where.moving = true
+        try {
+          for (step in 0 until MAX_TAB_STEPS) {
+            if (!focusManager.moveFocus(direction)) break
+            if (!where.inList || where.listSelf || where.currentActions) break
+          }
+        }
+        finally {
+          where.moving = false
+        }
+        return true
+      }
     }
     val listKey = listKeyOf(event.key, event.type, event.isShiftPressed)
     if (listKey == null) {
@@ -180,6 +214,8 @@ fun KitList(
     .onFocusChanged {
       listFocused = it.hasFocus
       listFocusedSelf = it.isFocused
+      where.inList = it.hasFocus
+      where.listSelf = it.isFocused
       if (it.isFocused && state.focused !in 0 until count) {
         val kept = state.selected?.takeIf { selected -> selected in 0 until count && enabled(selected) }
         focus(kept ?: listMove(-1, (0 until count).map(enabled), ListKey.Home, 1))
@@ -198,7 +234,12 @@ fun KitList(
       val selectedRow = selectable && state.selected == index
       val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow, inside = focusedRow, listFocused = listFocused,
         actionsFocus = if (index == state.focused) actionsFocus else null,
-        actionsShown = if (index == state.focused) { here -> actionsHere = here } else null)
+        actionsShown = if (index == state.focused) { here -> actionsHere = here } else null,
+        actionsFocused = { inside ->
+          if (index == state.focused) where.currentActions = inside
+          // Shift+Tab from past the list lands on the last row's actions: the list is one stop, and takes it.
+          else if (inside && !where.moving) requester.requestFocus()
+        })
       Box(
         Modifier
           .pointerInput(index) {
