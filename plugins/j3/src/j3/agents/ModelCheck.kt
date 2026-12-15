@@ -11,12 +11,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 
-/** How long a check of an agent's models may take, its start and its close aside. */
+/** How long one attempt of a check of an agent's models may take (the options call, or the session), its close aside. */
 const val MODEL_CHECK_LIMIT_MS = 20_000L
 
 /** How long a check waits for the whole list of an agent that listed one model or none at `session/new`. */
@@ -51,38 +57,93 @@ fun modelCheckDue(last: ModelCheckMark?, version: String?, now: Long, again: Boo
   else -> version != null && version != last.version
 }
 
+/** The `_meta` of a Claude Code check: the user's hooks do not run in it. */
+private val CLAUDE_CHECK_META: JsonObject = buildJsonObject {
+  putJsonObject("claudeCode") { putJsonObject("options") { putJsonObject("settings") { put("disableAllHooks", true) } } }
+}
+
+/** What a check of [agentId] sends as `_meta`: for Claude Code, its hooks off; null for any other agent. */
+fun modelCheckMeta(agentId: String): JsonObject? = if (agentId == "claude") CLAUDE_CHECK_META else null
+
+/** The result word of a check's log line for an options call that did not answer within the limit. */
+private const val OPTIONS_TIMED_OUT = "timed out"
+
 /**
- * Learns an agent's models: one session in [folder] (a handshake and `session/new`, no tools and no prompt), its
- * models, its efforts and its own model. An agent that lists one model or none is given [graceMs] more for a later
- * list. The session is closed in any case, and its end is waited for a few seconds. Null when the agent did not
- * answer within [limitMs] or failed: then j3 does not know, and what is kept stays.
+ * Learns an agent's models. First it asks the agent for its session options in [folder] (a handshake and
+ * `session/options`, no session). When the agent does not list models that way, it opens one session in [folder] (a
+ * handshake and `session/new`, no tools and no prompt) and reads its models, its efforts and its own model. An agent
+ * that lists one model or none at `session/new` is given [graceMs] more for a later list. Both ways send [meta] as
+ * `_meta`. Each connection is closed in any case, and its end is waited for a few seconds.
+ *
+ * Null when j3 does not know: an attempt did not answer within [limitMs], or it failed. An options call that does
+ * not answer in time, or that cannot start the agent, ends the check: the session way is not tried. [said] gets one line per
+ * attempt, with the way, the result and the time; it holds no model name, path or agent words.
  */
 suspend fun checkModels(
-  connect: suspend (CoroutineScope) -> AgentConnection, scope: CoroutineScope, folder: Path, limitMs: Long = MODEL_CHECK_LIMIT_MS, graceMs: Long = MODEL_LIST_GRACE_MS,
+  connect: suspend (CoroutineScope) -> AgentConnection, scope: CoroutineScope, folder: Path, meta: JsonObject? = null,
+  limitMs: Long = MODEL_CHECK_LIMIT_MS, graceMs: Long = MODEL_LIST_GRACE_MS, said: (String) -> Unit = {},
 ): Known? {
-  var connection: AgentConnection? = null
-  try {
-    return withTimeoutOrNull(limitMs) {
-      val made = connect(scope).also { connection = it }
-      val info = made.start(folder, null) {}
-      var models = info.models
-      var efforts = info.efforts
-      var current = info.currentModelId
-      if (models.size <= 1) {
-        withTimeoutOrNull(graceMs) { made.modelAnnouncements.first { it.models != null && it.models.size > models.size } }?.let { later ->
-          models = later.models ?: models
-          efforts = later.efforts ?: efforts
-          current = later.currentModelId ?: current
+  val optionsBegan = System.nanoTime()
+  // Null when the call did not answer in time or threw: then the check ends. A second start of the same program would fail too.
+  val options = try {
+    withTimeoutOrNull(limitMs) { connected(connect, scope) { made -> made.sessionOptions(folder, meta) } }
+      .also { if (it == null) said("way=options result=$OPTIONS_TIMED_OUT ms=${msSince(optionsBegan)}") }
+  }
+  catch (_: CancellationException) {
+    // Only the caller's own cancellation goes on; any other is a failed call.
+    currentCoroutineContext().ensureActive()
+    said("way=options result=$OPTIONS_ERROR ms=${msSince(optionsBegan)}")
+    null
+  }
+  catch (_: Exception) {
+    said("way=options result=$OPTIONS_ERROR ms=${msSince(optionsBegan)}")
+    null
+  } ?: return null
+  when (options) {
+    is SessionOptions.Listed -> {
+      said("way=options result=listed ms=${msSince(optionsBegan)}")
+      return Known(options.models, options.efforts, options.current)
+    }
+    // Not learned is not "no models": the session way is asked.
+    is SessionOptions.NotLearned -> said("way=options result=${options.why} ms=${msSince(optionsBegan)}")
+  }
+  val sessionBegan = System.nanoTime()
+  val known = try {
+    withTimeoutOrNull(limitMs) {
+      connected(connect, scope) { made ->
+        val info = made.startForCheck(folder, meta)
+        var models = info.models
+        var efforts = info.efforts
+        var current = info.currentModelId
+        if (models.size <= 1) {
+          withTimeoutOrNull(graceMs) { made.modelAnnouncements.first { it.models != null && it.models.size > models.size } }?.let { later ->
+            models = later.models ?: models
+            efforts = later.efforts ?: efforts
+            current = later.currentModelId ?: current
+          }
         }
+        Known(models, efforts, current)
       }
-      Known(models, efforts, current)
     }
   }
   catch (e: CancellationException) {
     throw e
   }
   catch (_: Exception) {
-    return null
+    null
+  }
+  said("way=session result=${if (known != null) "listed" else "failed"} ms=${msSince(sessionBegan)}")
+  return known
+}
+
+/**
+ * Runs [use] on a new connection, then closes the connection and waits a few seconds for its end, in any case. A
+ * failure of [connect] or [use] goes to the caller.
+ */
+private suspend fun <T> connected(connect: suspend (CoroutineScope) -> AgentConnection, scope: CoroutineScope, use: suspend (AgentConnection) -> T): T {
+  var connection: AgentConnection? = null
+  try {
+    return use(connect(scope).also { connection = it })
   }
   finally {
     connection?.let { made ->
@@ -93,6 +154,8 @@ suspend fun checkModels(
     }
   }
 }
+
+private fun msSince(began: Long): Long = (System.nanoTime() - began) / 1_000_000
 
 /**
  * The checks of the agents' models (part 46): at most one per agent at a time, only for [checksModels] agents,

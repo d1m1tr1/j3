@@ -48,7 +48,13 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     // page found can be of a program that the page holds and did not store.
     version = { id -> j3.agents.AgentProbe().version(id, j3.agents.agentEnv(), j3.settings.programOf(j3.settings.J3SettingsService.getInstance().values.value.agentPrograms, id)) },
     folder = { j3.J3Paths.home().resolve("model-check") },
-    check = { id, folder -> AgentDefinitions.byId(id)?.let { definition -> j3.agents.checkModels({ s -> definition.connect(s) }, scope, folder) } },
+    check = { id, folder ->
+      AgentDefinitions.byId(id)?.let { definition ->
+        // Only the agent's id goes to the log: it is j3's own word, never the agent's.
+        j3.agents.checkModels({ s -> definition.connect(s) }, scope, folder, meta = j3.agents.modelCheckMeta(id),
+                              said = { com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).info("j3 model check $id: $it") })
+      }
+    },
   )
 
   private val ending = EndingAgents()

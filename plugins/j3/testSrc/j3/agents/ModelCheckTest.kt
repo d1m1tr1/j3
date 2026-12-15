@@ -4,19 +4,195 @@ import j3.agents.replay.ReplayAgent
 import j3.agents.replay.ReplayShape
 import j3.withTempHome
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Part 46: j3 learns an agent's models before its first thread, by a session with no prompt. */
 class ModelCheckTest {
   private val day = 24 * 60 * 60 * 1000L
+
+  private val hooksOff = Json.parseToJsonElement("""{"claudeCode":{"options":{"settings":{"disableAllHooks":true}}}}""").jsonObject
+
+  /** What the connections of one check did, counted. */
+  private class Counts {
+    val made = AtomicInteger()
+    val options = AtomicInteger()
+    val starts = AtomicInteger()
+    val checkStarts = AtomicInteger()
+    val prompts = AtomicInteger()
+    val closes = AtomicInteger()
+    val endWaits = AtomicInteger()
+  }
+
+  /** [inner] with each call of interest counted in [counts]; [options] stands in for its `session/options` when given. */
+  private fun counted(inner: AgentConnection, counts: Counts, options: (suspend (Path, JsonObject?) -> SessionOptions)? = null): AgentConnection {
+    counts.made.incrementAndGet()
+    val end = object : java.util.concurrent.CompletableFuture<AgentEnd>() {
+      override fun get(timeout: Long, unit: java.util.concurrent.TimeUnit): AgentEnd {
+        counts.endWaits.incrementAndGet()
+        return AgentEnd()
+      }
+    }
+    return object : AgentConnection by inner {
+      override val ended: java.util.concurrent.CompletableFuture<AgentEnd> get() = end
+      override suspend fun sessionOptions(cwd: Path, meta: JsonObject?): SessionOptions {
+        counts.options.incrementAndGet()
+        return options?.invoke(cwd, meta) ?: inner.sessionOptions(cwd, meta)
+      }
+      override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+        inner.start(cwd, resumeSessionId, onStatus).also { counts.starts.incrementAndGet() }
+      override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: AgentTools?) =
+        inner.start(cwd, resumeSessionId, onStatus, tools).also { counts.starts.incrementAndGet() }
+      override suspend fun startForCheck(cwd: Path, meta: JsonObject?) = inner.startForCheck(cwd, meta).also { counts.checkStarts.incrementAndGet() }
+      override fun prompt(text: String) = inner.prompt(text).also { counts.prompts.incrementAndGet() }
+      override fun prompt(message: Message) = inner.prompt(message).also { counts.prompts.incrementAndGet() }
+      override fun close() {
+        counts.closes.incrementAndGet()
+        inner.close()
+      }
+    }
+  }
+
+  private fun replay(scope: CoroutineScope, shape: ReplayShape?, counts: Counts) = counted(ReplayAgent.connect(scope, shape = shape), counts)
+
+  @Test
+  fun `a check asks session options and opens no session when they list models`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val counts = Counts()
+      val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val known = checkModels({ scope -> replay(scope, ReplayShape.OPTIONS, counts) }, background, folder, said = { said.add(it) })
+      assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), known?.models?.map { it.id })
+      assertEquals(listOf("low", "high"), known?.efforts?.map { it.id })
+      assertEquals(ReplayAgent.FAST, known?.current)
+      assertEquals(1, counts.made.get())
+      assertEquals(1, counts.options.get())
+      assertEquals(0, counts.starts.get())
+      assertEquals(0, counts.checkStarts.get())
+      assertEquals(0, counts.prompts.get())
+      assertEquals(1, counts.closes.get())
+      assertEquals(1, counts.endWaits.get())
+      assertEquals(1, said.size)
+      assertTrue(said[0].matches(Regex("way=options result=listed ms=\\d+")), said[0])
+    }
+  }
+
+  @Test
+  fun `options without models fall back to the session check`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val counts = Counts()
+      val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val known = checkModels({ scope -> replay(scope, ReplayShape.OPTIONS_NO_MODELS, counts) }, background, folder, said = { said.add(it) })
+      assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), known?.models?.map { it.id })
+      assertEquals(2, counts.made.get())
+      assertEquals(1, counts.checkStarts.get())
+      assertEquals(0, counts.starts.get())
+      assertEquals(0, counts.prompts.get())
+      assertEquals(2, counts.closes.get())
+      assertEquals(2, counts.endWaits.get())
+      assertEquals(2, said.size)
+      assertTrue(said[0].matches(Regex("way=options result=$OPTIONS_NO_MODELS ms=\\d+")), said[0])
+      assertTrue(said[1].matches(Regex("way=session result=listed ms=\\d+")), said[1])
+    }
+  }
+
+  @Test
+  fun `an agent without session options falls back to the session check`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val counts = Counts()
+      val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val known = checkModels({ scope -> replay(scope, null, counts) }, background, folder, said = { said.add(it) })
+      assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), known?.models?.map { it.id })
+      assertEquals(2, counts.made.get())
+      assertEquals(1, counts.options.get())
+      assertEquals(1, counts.checkStarts.get())
+      assertEquals(2, counts.closes.get())
+      assertEquals(2, counts.endWaits.get())
+      assertTrue(said[0].matches(Regex("way=options result=$OPTIONS_UNSUPPORTED ms=\\d+")), said[0])
+    }
+  }
+
+  @Test
+  fun `an options call that does not answer in time learns nothing and does not fall back`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val counts = Counts()
+      val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val known = checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = ReplayShape.OPTIONS), counts) { _, _ -> awaitCancellation() } },
+                              background, folder, limitMs = 300, said = { said.add(it) })
+      assertNull(known)
+      assertEquals(1, counts.made.get())
+      assertEquals(0, counts.checkStarts.get())
+      assertEquals(1, counts.closes.get())
+      assertEquals(1, said.size)
+      assertTrue(said[0].startsWith("way=options result="), said[0])
+      assertFalse(said[0].startsWith("way=options result=listed"), said[0])
+    }
+  }
+
+  @Test
+  fun `an options call that fails to start the agent learns nothing and does not fall back`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val counts = Counts()
+      val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val known = checkModels({ scope -> counted(ReplayAgent.connect(scope, shape = ReplayShape.OPTIONS), counts) { _, _ -> throw IllegalStateException("no such program /secret/path") } },
+                              background, folder, said = { said.add(it) })
+      assertNull(known)
+      assertEquals(1, counts.made.get())
+      assertEquals(0, counts.checkStarts.get())
+      assertEquals(0, counts.starts.get())
+      assertEquals(1, counts.closes.get())
+      assertEquals(1, said.size)
+      assertTrue(said[0].matches(Regex("way=options result=$OPTIONS_ERROR ms=\\d+")), said[0])
+    }
+  }
+
+  @Test
+  fun `the Claude check sends the hooks setting with both ways`() = withTempHome { home ->
+    assertEquals(hooksOff, modelCheckMeta("claude"))
+    assertNull(modelCheckMeta("codex"))
+    assertNull(modelCheckMeta("antigravity"))
+    agentTest { background ->
+      ReplayAgent.lastRequests.clear()
+      val folder = Files.createDirectories(home.resolve("model-check"))
+      val known = checkModels({ scope -> ReplayAgent.connect(scope, shape = ReplayShape.OPTIONS_NO_MODELS) }, background, folder, meta = modelCheckMeta("claude"))
+      assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), known?.models?.map { it.id })
+      assertEquals(hooksOff, ReplayAgent.lastParams("session/options")?.get("_meta"))
+      assertEquals(hooksOff, ReplayAgent.lastParams("session/new")?.get("_meta"))
+    }
+  }
+
+  @Test
+  fun `a check that learned nothing writes no mark and keeps the list`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      kept.put("codex", null, listOf(ModelChoice("old", "Old")), listOf(ModelChoice("low", "Low")))
+      val runs = AtomicInteger()
+      val checks = ModelChecks(background, kept, version = { "1.0" }, now = { 5L }, folder = { home.resolve("model-check") },
+                               check = { _, _ -> runs.incrementAndGet(); null })
+      checks.request("codex")?.join()
+      assertEquals(1, runs.get())
+      assertEquals(listOf("old"), kept.of("codex", null)?.models?.map { it.id })
+      assertEquals(listOf("low"), kept.of("codex", null)?.efforts?.map { it.id })
+      assertNull(kept.lastCheck("codex"))
+    }
+  }
 
   @Test
   fun `a check is due once a day, again on a new version of the agent, and at once on Check again`() {
@@ -45,11 +221,11 @@ class ModelCheckTest {
   fun `a check opens one session with no prompt, reads the models, the efforts and the agent's own model, and closes it`() = withTempHome { home ->
     agentTest { background ->
       val folder = Files.createDirectories(home.resolve("model-check"))
-      var made: AgentConnection? = null
+      val made = AtomicInteger()
       val prompts = AtomicInteger()
       val closes = AtomicInteger()
       val known = checkModels({ scope ->
-        val inner = ReplayAgent.connect(scope, modelsAsConfigOption = true).also { made = it }
+        val inner = ReplayAgent.connect(scope, modelsAsConfigOption = true).also { made.incrementAndGet() }
         // Any prompt is counted: a check must send none.
         object : AgentConnection by inner {
           override fun prompt(text: String) = inner.prompt(text).also { prompts.incrementAndGet() }
@@ -63,9 +239,9 @@ class ModelCheckTest {
       assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), known?.models?.map { it.id })
       assertEquals(listOf("low", "high"), known?.efforts?.map { it.id })
       assertEquals(ReplayAgent.FAST, known?.current)
-      // Closed once, and no prompt was sent.
-      assertTrue(made != null)
-      assertEquals(1, closes.get())
+      // This Replay has no session options: the options call and the session each had a connection, each closed once. No prompt was sent.
+      assertEquals(2, made.get())
+      assertEquals(2, closes.get())
       assertEquals(0, prompts.get())
     }
   }
