@@ -41,9 +41,10 @@ internal suspend fun watched(scope: CoroutineScope, name: String, limitMs: Long,
  * the real run of a background command waits for the command to end. The pictures of an own turn are of two themes,
  * and a real run of an own turn waits for the command of the agent and for the turn that its end causes. The real run
  * of a subagent waits for the start of the agent, for the subagent and for the last answer. The pictures of the
- * work log are seven in each theme. The count of the lists of Files is of a minute.
+ * work log are seven in each theme. The count of the lists of Files is of a minute. A real check of models can try two
+ * ways of 20 s each, with the close of each and a look at the agent's home.
  */
-internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: when (command) {
+internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: if (command.startsWith("model-check-real")) 120_000L else when (command) {
   "background-shots" -> 180_000L
   "background-real" -> 240_000L
   "own-turn-shots" -> 180_000L

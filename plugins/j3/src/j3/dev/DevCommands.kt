@@ -156,6 +156,11 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev p45 remove-project: $line")
           return@watched
         }
+        // Issue #51: `model-check-real <claude|codex> [hooks=kept] [folder=hooks]`, in the dev home only. A few short lines.
+        if (command == "model-check-real" || command.startsWith("model-check-real ")) {
+          for (line in modelCheckRealDev(command.removePrefix("model-check-real"))) LOG.info("j3 dev model-check-real: $line")
+          return@watched
+        }
         // The dev commands of part 16, `p16 <name>`: each says one line, at its end.
         if (command.startsWith("p16 ")) return@watched LOG.info("j3 dev p16 " + p16(project, command.removePrefix("p16 ").trim()))
         // `net-watch [seconds]`: what this process asked online since the app started, and the programs it started.
