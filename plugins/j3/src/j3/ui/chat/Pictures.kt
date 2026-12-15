@@ -64,6 +64,12 @@ data class PictureBlock(
 /** The kinds of picture j3 draws, read from their first bytes. */
 enum class PictureType(val label: String) { PNG("PNG"), JPEG("JPEG"), GIF("GIF"), WEBP("WebP"), SVG("SVG") }
 
+/**
+ * How far into a file the `<svg` or `<!DOCTYPE svg` of an SVG is looked for: past an `<?xml?>` and comments, such as a
+ * long licence. A file whose comments run past this is no picture for j3.
+ */
+const val SVG_HEAD_BYTES = 64 * 1024
+
 /** The kind of picture [bytes] hold, by their first bytes; null for anything else. */
 fun pictureType(bytes: ByteArray): PictureType? {
   fun at(index: Int) = if (index < bytes.size) bytes[index].toInt() and 0xFF else -1
@@ -74,7 +80,7 @@ fun pictureType(bytes: ByteArray): PictureType? {
     ascii(0, "GIF87a") || ascii(0, "GIF89a") -> PictureType.GIF
     ascii(0, "RIFF") && ascii(8, "WEBP") -> PictureType.WEBP
     else -> {
-      val head = String(bytes, 0, minOf(bytes.size, 1024), Charsets.UTF_8).trimStart('﻿', ' ', '\t', '\r', '\n')
+      val head = String(bytes, 0, minOf(bytes.size, SVG_HEAD_BYTES), Charsets.UTF_8).trimStart('﻿', ' ', '\t', '\r', '\n')
       val rest = if (head.startsWith("<?xml")) head.substringAfter("?>").trimStart() else head
       val noComments = rest.replace(Regex("^(<!--[\\s\\S]*?-->\\s*)+"), "")
       if (noComments.startsWith("<svg") || noComments.startsWith("<!DOCTYPE svg")) PictureType.SVG else null

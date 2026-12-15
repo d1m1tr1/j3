@@ -99,6 +99,22 @@ class PicturesTest {
   }
 
   @Test
+  fun `issue 49 - an svg is known after a licence comment of more than 1 KiB, up to the bound of its head`() {
+    val licence = "<!--\n" + "  Licensed under the terms of the licence; a line of the notice.\n".repeat(40) + "-->\n"
+    assertTrue(licence.length > 1024)
+    assertEquals(PictureType.SVG, pictureType("<?xml version=\"1.0\"?>\n$licence<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray()))
+    assertEquals(PictureType.SVG, pictureType("$licence<!-- two -->\n<svg/>".toByteArray()))
+    // A doctype with entities that runs past 1 KiB.
+    val doctype = "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n" +
+                  (1..40).joinToString("") { "  <!ENTITY e$it \"entity number $it of the document\">\n" } + "]>\n"
+    assertEquals(PictureType.SVG, pictureType("<?xml version=\"1.0\"?>\n$doctype<svg/>".toByteArray()))
+    // Still no picture: another document after a long comment, or a comment that never ends within the bound.
+    assertNull(pictureType("$licence<html><body>no</body></html>".toByteArray()))
+    val endless = "<!--" + "x".repeat(SVG_HEAD_BYTES) + "-->\n<svg/>"
+    assertNull(pictureType(endless.toByteArray()))
+  }
+
+  @Test
   fun `a picture of the folder is read only inside it, and only up to the limit`() {
     val folder = Files.createDirectories(dir.resolve("proj"))
     Files.write(folder.resolve("a.png"), png)
