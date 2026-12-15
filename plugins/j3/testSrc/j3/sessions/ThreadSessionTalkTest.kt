@@ -72,7 +72,7 @@ class ThreadSessionTalkTest {
     suspend fun idle(id: String) = until("$id idle") { !session(id).busy && store.get(id)?.state != ThreadState.WORKING }
   }
 
-  private fun fixture(background: CoroutineScope, level: Level, startLevel: Level = Level.OFF): Fixture {
+  private fun fixture(background: CoroutineScope, level: Level, startLevel: Level = Level.OFF, agentOf: (title: String) -> j3.agents.AgentDefinition = { AgentDefinitions.replay }): Fixture {
     val project = Files.createDirectories(home.resolve("p")).toString()
     val store = ThreadStore()
     val heard = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
@@ -82,14 +82,14 @@ class ThreadSessionTalkTest {
                            levels = { levels.get() }, startLevels = { startLevel }, starting = startLevel != Level.OFF,
                            starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }))
     registry = SessionRegistry { id ->
-      ThreadSession(id, store, AgentDefinitions.replay, background, talk = talk).also { it.sentToAgent = { text -> heard.getOrPut(id) { CopyOnWriteArrayList() } += text } }
+      ThreadSession(id, store, agentOf(store.get(id)!!.title), background, talk = talk).also { it.sentToAgent = { text -> heard.getOrPut(id) { CopyOnWriteArrayList() } += text } }
     }
     return Fixture(store, talk, registry, project, levels, heard)
   }
 
-  private fun run(level: Level, startLevel: Level = Level.OFF, block: suspend (Fixture) -> Unit) = withHome(home.toString()) {
+  private fun run(level: Level, startLevel: Level = Level.OFF, agentOf: (title: String) -> j3.agents.AgentDefinition = { AgentDefinitions.replay }, block: suspend (Fixture) -> Unit) = withHome(home.toString()) {
     agentTest { background ->
-      val f = fixture(background, level, startLevel)
+      val f = fixture(background, level, startLevel, agentOf)
       try {
         block(f)
       }
@@ -293,5 +293,43 @@ class ThreadSessionTalkTest {
     assertTrue(f.talk.hops().none { !it.byUser }, f.talk.hops().toString())
     assertTrue(f.store.get(a)!!.talked.isEmpty())
     assertEquals(1, f.from(b).size)
+  }
+
+  @Test
+  fun `Codex on 39dc073 - a started thread whose agent cannot start gives one note, the not-taken one`() = run(
+    Level.ALLOWED, startLevel = Level.ALLOWED,
+    agentOf = { title -> if (title == "Broken") j3.agents.AgentDefinition("replay", "Replay") { scope -> j3.agents.replay.ReplayAgent.connect(scope, shape = j3.agents.replay.ReplayShape.EXIT_DURING_INITIALIZE) } else AgentDefinitions.replay },
+  ) { f ->
+    val a = f.thread("Alpha")
+    f.talk.start(f.talk.facts(a)!!, j3.talk.StartAsk("count", "Broken", null, null))
+    val b = f.store.list().single { it.startedBy?.threadId == a }.id
+    f.until("the note in A") { f.from(a).isNotEmpty() }
+    f.session(a).stop()
+    f.idle(a)
+    f.until("B's turn over") { !f.session(b).busy }
+    delay(300)
+    assertEquals(listOf(j3.talk.notTakenNoteText("Broken", b, canRead = true)), f.from(a).map { it.text })
+    val now = f.store.get(b)!!
+    assertEquals(listOf(j3.threads.TurnOutcome.FAILED, j3.talk.FIRST_NOT_TAKEN, true), listOf(now.outcome, now.problem, now.firstTurnNoted))
+  }
+
+  @Test
+  fun `Codex on 39dc073 - a message of another thread that goes back to the queue unsent tells its sender so`() = run(Level.ALLOWED) { f ->
+    // The receiver works on the slow model; the message waits behind its turn.
+    val b = f.store.create(f.project, "replay", j3.agents.replay.ReplayAgent.SLOW, "Bravo").id
+    f.store.append(b, TranscriptItem.UserMessage("t0-u", "earlier"))
+    f.session(b).start("long")
+    f.until("B works") { f.store.get(b)?.state == ThreadState.WORKING && f.session(b).busy }
+    val held = java.util.concurrent.atomic.AtomicInteger()
+    val dropped = java.util.concurrent.atomic.AtomicInteger()
+    val from = j3.talk.ThreadFacts("other", "Alpha", "Replay", f.project, ThreadState.IDLE, null, false)
+    assertEquals(true, f.session(b).deliverFromThread(from, "count", onDropped = { dropped.incrementAndGet() }, onHeld = { held.incrementAndGet() }))
+    // Settled while the turn runs: the message is not sent when the turn ends, and goes back to the queue.
+    f.store.update(b) { it.copy(state = ThreadState.SETTLED) }
+    f.until("held") { held.get() > 0 }
+    f.until("B's turn over") { !f.session(b).busy }
+    assertEquals(listOf("count"), f.session(b).queued.value.map { it.text })
+    assertEquals(0, dropped.get())
+    assertTrue(f.from(b).isEmpty())
   }
 }

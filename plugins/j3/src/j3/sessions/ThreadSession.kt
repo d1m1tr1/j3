@@ -518,6 +518,8 @@ class ThreadSession(
     val onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null,
     /** Called with the reason when the message was to start the thread and the thread did not start: see [startProblem]. */
     val onNotStarted: (String) -> Unit = {},
+    /** Called each time the message goes back to the queue unsent: a thread settled meanwhile, an attachment gone. */
+    val onHeld: () -> Unit = {},
   ) {
     /** The number of the last turn that the message did not get into: j3 does not try that turn again by itself. Guarded by the gate. */
     var refusedIn = 0L
@@ -801,14 +803,14 @@ class ThreadSession(
    * user's, and handed to the agent under j3's line that says so. It answers no approval and changes no mode: it is
    * the next message, nothing else. Null when the thread takes no message now; else whether it waits. A [note] is
    * j3's note about [from], a thread that this thread started: written as such, and handed over under j3's own line
-   * for notes ([j3.talk.wrapNote]).
+   * for notes ([j3.talk.wrapNote]). [onHeld] is called each time the message goes back to the queue unsent.
    */
-  fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean = false): Boolean? =
-    submit(Message(text), onAccepted = {}, onDropped = onDropped, from = from, note = note)?.waiting
+  fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean = false, onHeld: () -> Unit = {}): Boolean? =
+    submit(Message(text), onAccepted = {}, onDropped = onDropped, from = from, note = note, onHeld = onHeld)?.waiting
 
   private fun submit(
     message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}, from: j3.talk.ThreadFacts?,
-    note: Boolean = false,
+    note: Boolean = false, onHeld: () -> Unit = {},
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
@@ -823,8 +825,8 @@ class ThreadSession(
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes) return@synchronized refused
       val token = if (workerActive) null else claim()
-      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted))
-      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted))
+      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld))
+      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld))
       publishQueued()
       token
     }
@@ -1280,6 +1282,7 @@ class ThreadSession(
             next.nowWaiting().also { publishQueued() }
           }
           try { tell() } catch (_: Exception) {}
+          try { next.onHeld() } catch (_: Exception) {}
         }
         try {
           val problem = if (next.message.attachments.isEmpty()) null else try {
@@ -1344,6 +1347,8 @@ class ThreadSession(
     running.set(true)
     // What takes the events of this turn. Null until the message is on its way to the agent.
     var taken: TurnEvents? = null
+    // Set when the message is on its way to the agent: a turn that ended before it gave the agent nothing.
+    var handed = false
     var broken: String? = null
     // Counted by the messages that started a turn: a steered one went into a turn that was already there.
     val before = store.transcript(threadId)
@@ -1516,6 +1521,7 @@ class ThreadSession(
       }
       // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
+      handed = true
       onAccepted()
       // What was typed first is kept with the thread: it is offered again without this conversation being read.
       // Only now: a first message that was refused is not in the conversation, and is not the thread's first prompt.
@@ -1648,7 +1654,7 @@ class ThreadSession(
         running.set(false)
         // No turn started: nothing of a turn is finished, and what the thread says of its last turn stays.
         val endedNormally = taken?.endedNormally == true
-        if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshots)
+        if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshots, handed = handed)
         // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
         if (!noTurn && !settled && !notStarted && endedNormally && !stopRequested) offerAnswers(turn)
       }
@@ -1931,7 +1937,7 @@ class ThreadSession(
    * the agent started by itself. Then only the notices of that part say whether it failed. Its time is added to the
    * time of the turn [turn]. The snapshot after the turn [turn] is taken again.
    */
-  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0) {
+  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0, handed: Boolean = true) {
     val items = store.transcript(threadId)
     val error = (if (part > 0) items.filter { it.key.startsWith("t$turn-o$part-") } else items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1))
       .filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
@@ -1986,8 +1992,9 @@ class ThreadSession(
     // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
     // the thread as this step wrote it. Anything that changed the thread since (Dismiss, a new name) came first.
     j3.usage.noteOnLimit(store, written, choice)
-    // The first turn of a thread that a thread started: its starter hears how it ended, once.
-    try { talk.turnEnded(threadId, outcome) } catch (_: Exception) {}
+    // The first turn of a thread that a thread started: its starter hears how it ended, once. Not a turn whose
+    // message never reached the agent: its sender is told that the message was not taken ([Pending.onDropped]).
+    if (handed) try { talk.turnEnded(threadId, outcome) } catch (_: Exception) {}
     countChangedLines()
     if (snapshot) snapshotAfter(turn)
   }

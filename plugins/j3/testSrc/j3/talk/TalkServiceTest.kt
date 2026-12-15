@@ -861,12 +861,13 @@ class TalkServiceTest {
     val a = s.thread("Alpha")
     val made = s.started(a, "Review the price feed")
     // The answer of the started thread is in its transcript: the note carries nothing of it.
-    s.store.append(made.id, TranscriptItem.AgentMessage("t1-a", "The secret answer is 42."))
+    // Words that no id can hold: an id is hex, and "42" was in one (Codex on 39dc073).
+    s.store.append(made.id, TranscriptItem.AgentMessage("t1-a", "The answer is zebra-quilt."))
     s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)
     val note = s.notes(a.id).single()
     assertEquals(Handed(a.id, made.id, noteText("Review the price feed", made.id, j3.threads.TurnOutcome.DONE, canRead = false), note = true), note)
     assertEquals("Started thread \"Review the price feed\" (id ${made.id}) ended its first turn: finished.", note.text)
-    assertTrue("42" !in note.text && "secret" !in note.text)
+    assertTrue("zebra" !in note.text && "quilt" !in note.text, note.text)
     assertTrue(s.store.get(made.id)!!.firstTurnNoted)
     // A second turn, and the same end told twice: no second note.
     s.talk.turnEnded(made.id, j3.threads.TurnOutcome.DONE)

@@ -79,8 +79,8 @@ class ThreadStarter(
   /** Hands [made] its first message. From here the thread is made: a failure is a first message not taken, never a start given back. */
   private fun deliver(from: ThreadFacts, ask: StartAsk, made: J3Thread, call: j3.talk.StartCall): Started {
     return try {
-      // A refusal now and a drop later go the same way.
-      val taken = session(made.id)?.deliverFromThread(from, ask.text, onDropped = { call.notTaken(made.id) })
+      // A refusal now, a drop later, and a message held back unsent (the thread settled before its turn) go the same way.
+      val taken = session(made.id)?.deliverFromThread(from, ask.text, onDropped = { call.notTaken(made.id) }, onHeld = { call.notTaken(made.id) })
       if (taken == null) call.notTaken(made.id)
       Started.Made(made.id, made.title, taken = taken != null)
     }
