@@ -286,11 +286,15 @@ class ThreadsPanelStateTest {
 
   @Test
   fun `the archived list keeps the board's one line only where it fits`() {
-    // The board draws it 400 wide; the Threads window starts at about 260: there the choice and the buttons go under the words.
+    // Narrower than the bound the choice and the buttons go under the words.
     assertTrue(archivedOnOneLine(400))
-    assertTrue(archivedOnOneLine(360))
-    assertEquals(false, archivedOnOneLine(359))
-    assertEquals(false, archivedOnOneLine(259))
+    // ThreadListA.png A2: one line at 316, under the words at 240; the bound grows with the font.
+    assertTrue(archivedOnOneLine(316))
+    assertTrue(archivedOnOneLine(300))
+    assertEquals(false, archivedOnOneLine(299))
+    assertEquals(false, archivedOnOneLine(240))
+    assertEquals(false, archivedOnOneLine(316, base = 15))
+    assertTrue(archivedOnOneLine(400, base = 15))
   }
 
   @Test

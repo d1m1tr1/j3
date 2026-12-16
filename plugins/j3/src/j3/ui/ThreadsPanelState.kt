@@ -1232,12 +1232,14 @@ fun archivedAgo(thenMs: Long, nowMs: Long, zone: java.time.ZoneId = java.time.Zo
 }
 
 /**
- * Whether the archived list, [widthDp] wide, is drawn as the board draws it, 400 wide: each row's words and buttons
- * on one line, and the head with its choice. Narrower, the choice and the buttons go under the words.
+ * Whether the archived list, [widthDp] wide at the font size [base], is drawn as ThreadListA.png A2 draws it 316 wide:
+ * each row's words and buttons on one line, and the head with its choice. Narrower (A2 at 240), the choice and the
+ * buttons go under the words. The bound grows with the font.
  */
-fun archivedOnOneLine(widthDp: Int): Boolean = widthDp >= ARCHIVED_ONE_LINE_DP
+fun archivedOnOneLine(widthDp: Int, base: Int = j3.ui.kit.KIT_BASE): Boolean = widthDp.toLong() * j3.ui.kit.KIT_BASE >= ARCHIVED_ONE_LINE_DP.toLong() * base
 
-private const val ARCHIVED_ONE_LINE_DP = 360
+/** The narrowest archived list at the base font that keeps one line. */
+private const val ARCHIVED_ONE_LINE_DP = 300
 
 /** An ask for the archived list: [all] projects or this one, and its [number]: the list shown is that of the last ask. */
 data class ArchivedAsk(val all: Boolean, val number: Long)

@@ -79,11 +79,11 @@ fun segmentedMove(chosen: Int, enabled: List<Boolean>, key: Key): Int? {
 
 /**
  * A segmented control of 2 to 4 [options]: a `borderStrong` edge with `borderStrong` lines between the options, each
- * `controlH − 2` high with padding 0 × `s3`. One Tab stop; Left and Right move and choose (a radio group), Home and
+ * `controlH − 2` high with padding 0 × `s3` (0 × `s2` when [dense], as the archived list of ThreadListA.png A2 has it). One Tab stop; Left and Right move and choose (a radio group), Home and
  * End go to the ends. The chosen one is said as selected.
  */
 @Composable
-fun Segmented(options: List<String>, chosen: Int, onChoose: (Int) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun Segmented(options: List<String>, chosen: Int, onChoose: (Int) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, dense: Boolean = false) {
   require(options.size in 2..SEGMENTED_MAX) { "a segmented control holds 2 to 4 options, not ${options.size}: more than four: use a dropdown" }
   val colors = Kit.colors
   val shape = RoundedCornerShape(KitRadius.dp.control)
@@ -132,7 +132,7 @@ fun Segmented(options: List<String>, chosen: Int, onChoose: (Int) -> Unit, modif
           role = Role.RadioButton
           selected = index == chosen
           if (!enabled) disabled()
-        }.padding(horizontal = KitSpace.dp.s3),
+        }.padding(horizontal = if (dense) KitSpace.dp.s2 else KitSpace.dp.s3),
         contentAlignment = Alignment.Center,
       ) { BasicText(option, style = Kit.type.body.copy(color = look.ink), maxLines = 1) }
     }

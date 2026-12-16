@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
@@ -177,5 +178,71 @@ class ThreadsPanelUiTest {
     assertTrue("Claude Code · Opus 5.5" in tip, tip.toString())
     assertTrue("c/fix · own worktree" in tip, tip.toString())
     assertTrue("Checked by Codex" in tip, tip.toString())
+  }
+
+  private val archivedRows = listOf(
+    j3.threads.ArchivedRow("old", "Old onboarding flow", "shop", "3d ago"),
+    j3.threads.ArchivedRow("lay", "Try the second layout", "PaperSpace", "2w ago"),
+  )
+  private val restored = ArrayList<String>()
+  private val deleted = ArrayList<String>()
+  private val scopes = ArrayList<Boolean>()
+  private var closed = 0
+  private val archiveActions = ThreadsPanelActions(
+    restore = { restored += it }, delete = { deleted += it }, archivedScope = { scopes += it }, closeArchived = { closed++ },
+  )
+
+  private fun androidx.compose.ui.test.ComposeUiTest.archive(width: Int = 316) {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Box(Modifier.size(width.dp, 600.dp)) {
+          ThreadsPanel(ThreadListSamples.frame3State(), archiveActions, archived = ArchivedList("Archived · 14", archivedRows, scopes = true, all = true, empty = null))
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `the archived list restores and deletes from the keyboard`() = runComposeUiTest {
+    archive()
+    onNodeWithContentDescription("Back to threads").requestFocus()
+    // Back, the scope (one stop), then Restore and Delete… of the first row.
+    onNodeWithContentDescription("Back to threads").performKeyInput { pressKey(Key.Tab); pressKey(Key.Tab); pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(listOf("old"), restored)
+    onRoot().performKeyInput { pressKey(Key.Tab); pressKey(Key.Spacebar) }
+    waitForIdle()
+    assertEquals(listOf("old"), deleted)
+  }
+
+  @Test
+  fun `the scope is one Tab stop with Left and Right`() = runComposeUiTest {
+    archive()
+    onNodeWithContentDescription("Back to threads").requestFocus()
+    onNodeWithContentDescription("Back to threads").performKeyInput { pressKey(Key.Tab); pressKey(Key.DirectionRight) }
+    waitForIdle()
+    assertEquals(listOf(false), scopes)
+    onRoot().performKeyInput { pressKey(Key.Tab); pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(listOf("old"), restored, "the next Tab is the first row's Restore, not the other option")
+  }
+
+  @Test
+  fun `back returns to the list`() = runComposeUiTest {
+    archive()
+    onNodeWithContentDescription("Back to threads").performClick()
+    waitForIdle()
+    assertEquals(1, closed)
+  }
+
+  @Test
+  fun `narrow, the buttons stand under the words, and wide beside them`() {
+    for ((width, under) in listOf(240 to true, 316 to false)) runComposeUiTest {
+      archive(width)
+      val words = onAllNodesWithText("Old onboarding flow", useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
+      val restore = onAllNodesWithText("Restore", useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
+      if (under) assertTrue(restore.top >= words.bottom, "$width: $words $restore")
+      else assertTrue(restore.left >= words.right && restore.top < words.bottom, "$width: $words $restore")
+    }
   }
 }

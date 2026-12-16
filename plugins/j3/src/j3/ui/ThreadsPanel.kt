@@ -131,6 +131,7 @@ internal object ThreadListIcons {
   val more = listOf("M3.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M7.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M11.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0")
   val starter = listOf("M11.5 11.5L4.5 4.5", "M4.5 9.5v-5h5")
   val reopen = listOf("M7 4L3 8l4 4", "M3.5 8h9")
+  val back = reopen
 }
 
 /** The icon and the tooltip of a row's [button]; [starter] is the title of the thread that started it. */
@@ -445,91 +446,62 @@ private fun OldArchivedLink(text: String, open: () -> Unit) {
   )
 }
 
-/** The second line of the buttons of the archived list and of its segments. */
-private val ARCHIVE_EDGE = Shade(0xB4B8C4, 0x4E5157)
-
 /**
- * The archived list (board `Archive`, 2 and 3), in place of the thread list: back, its title, `All projects` /
- * `This project`, and a row for each archived thread with `Restore` and `Delete…`; or the words of an empty list.
+ * The archived list (ThreadListA.png A2), in place of the thread list: Back, its title in `bodyStrong`, `All projects` /
+ * `This project` as a dense [j3.ui.kit.Segmented], and a row for each archived thread, its title and `<project> ·
+ * archived <ago>`, with `Restore` and `Delete…`; or the words of an empty list. Narrow ([archivedOnOneLine]), the
+ * choice and the buttons go under the words.
  */
 @Composable
 private fun ArchivedPanel(list: ArchivedList, actions: ThreadsPanelActions, modifier: Modifier = Modifier) {
-  val dim = JewelTheme.globalColors.text.info
+  val colors = Kit.colors
   androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
-    // As the board where it fits; narrower, the choice and the buttons go under the words, which are then not cut.
-    val oneLine = archivedOnOneLine(maxWidth.value.toInt())
+    val oneLine = archivedOnOneLine(maxWidth.value.toInt(), Kit.px.body.size)
+    @Composable
+    fun Scope() = j3.ui.kit.Segmented(listOf("All projects", "This project"), if (list.all) 0 else 1, { actions.archivedScope(it == 0) }, dense = true)
     Column(Modifier.fillMaxSize()) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          "‹", color = dim, fontSize = 16.sp, lineHeight = TITLE_LINE,
-          modifier = Modifier.semantics { contentDescription = "Back to threads"; role = Role.Button }.clickable { actions.closeArchived() }.padding(horizontal = 4.dp),
-        )
-        Text(list.title, fontSize = TITLE, lineHeight = TITLE_LINE, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (list.scopes && oneLine) Segments(listOf("All projects", "This project"), if (list.all) 0 else 1) { actions.archivedScope(it == 0) }
+      Row(
+        Modifier.fillMaxWidth().height(Kit.size.headerH.dp).padding(horizontal = KitSpace.dp.s2),
+        horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(ThreadListIcons.back, "Back to threads", onClick = actions.closeArchived)
+        BasicText(list.title, Modifier.weight(1f), style = Kit.type.bodyStrong.copy(color = colors.ink), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        if (list.scopes && oneLine) Scope()
       }
-      if (list.scopes && !oneLine) Box(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp)) {
-        Segments(listOf("All projects", "This project"), if (list.all) 0 else 1) { actions.archivedScope(it == 0) }
+      if (list.scopes && !oneLine) Box(Modifier.padding(start = KitSpace.dp.s2, end = KitSpace.dp.s2, bottom = KitSpace.dp.s1_5)) { Scope() }
+      if (list.rows.isEmpty()) {
+        BasicText(list.empty.orEmpty(), Modifier.padding(horizontal = KitSpace.dp.s3, vertical = KitSpace.dp.s2), style = Kit.type.body.copy(color = colors.inkMuted))
       }
-      Box(Modifier.fillMaxWidth().height(1.dp).background(themeColor(ThemeKeys.LINE, J3Palette.line)))
-      if (list.rows.isEmpty()) Text(list.empty.orEmpty(), color = dim, fontSize = TITLE, modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp))
-      else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+      else LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(bottom = KitSpace.dp.s2), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
         items(list.rows, key = { it.id }) { row -> ArchivedRowView(row, actions, oneLine) }
       }
     }
   }
 }
 
+/** A row of the archived list: its words, then `Restore` and `Delete…` beside them or, narrow, under them. */
 @Composable
 private fun ArchivedRowView(row: j3.threads.ArchivedRow, actions: ThreadsPanelActions, oneLine: Boolean) {
+  val colors = Kit.colors
   @Composable
   fun Words(modifier: Modifier) = Column(modifier) {
-    Text(row.title, fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    Text("${row.project} · archived ${row.ago}", color = JewelTheme.globalColors.text.info, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    BasicText(row.title, style = Kit.type.body.copy(color = colors.ink), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    BasicText("${row.project} · archived ${row.ago}", style = Kit.type.secondary.copy(color = colors.inkMuted), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
   }
-  Column(Modifier.fillMaxWidth()) {
-    if (oneLine) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Words(Modifier.weight(1f))
-      EdgeButton("Restore") { actions.restore(row.id) }
-      EdgeButton("Delete…") { actions.delete(row.id) }
-    }
-    else Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Words(Modifier.fillMaxWidth())
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        EdgeButton("Restore") { actions.restore(row.id) }
-        EdgeButton("Delete…") { actions.delete(row.id) }
-      }
-    }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.hover)))
+  @Composable
+  fun Buttons() {
+    j3.ui.kit.KitButton("Restore", { actions.restore(row.id) })
+    j3.ui.kit.KitButton("Delete…", { actions.delete(row.id) })
   }
-}
-
-/** A small button with a thin edge, as the boards draw `Restore` and `Delete…`. */
-@Composable
-private fun EdgeButton(text: String, onClick: () -> Unit) {
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  val shape = RoundedCornerShape(6.dp)
-  Text(
-    text, fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1,
-    modifier = Modifier.background(if (hovered) shadeColor(J3Palette.hover) else Color.Transparent, shape).border(1.dp, shadeColor(ARCHIVE_EDGE), shape)
-      .hoverable(source).semantics { role = Role.Button }.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 2.dp),
-  )
-}
-
-/** Choices side by side in one edge, the one that is on filled: `All projects` / `This project`. */
-@Composable
-private fun Segments(choices: List<String>, on: Int, pick: (Int) -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val edge = shadeColor(ARCHIVE_EDGE)
-  Row(Modifier.border(1.dp, edge, shape).clip(shape), verticalAlignment = Alignment.CenterVertically) {
-    for ((at, choice) in choices.withIndex()) {
-      if (at > 0) Box(Modifier.size(width = 1.dp, height = TITLE_LINE.value.dp + 4.dp).background(edge))
-      Text(
-        choice, fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1,
-        modifier = Modifier.background(if (at == on) shadeColor(J3Palette.selection) else Color.Transparent)
-          .semantics { role = Role.RadioButton; stateDescription = if (at == on) "selected" else "not selected" }
-          .clickable { if (at != on) pick(at) }.padding(horizontal = 10.dp, vertical = 2.dp),
-      )
-    }
+  if (oneLine) Row(
+    Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5),
+    horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Words(Modifier.weight(1f))
+    Buttons()
+  }
+  else Column(Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5)) {
+    Words(Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) { Buttons() }
   }
 }
