@@ -523,13 +523,40 @@ class ThreadsPanelUiTest {
     button("Pin").assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Focused, true))
   }
 
+  /** The bounds of the empty page's two buttons, `Add project` and `Start without a project`, in a panel of [width]. */
+  private fun emptyButtons(width: Int): Triple<androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect, Float> {
+    var found: Triple<androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect, Float>? = null
+    runComposeUiTest {
+      page(state = ThreadsPanelState(emptyList(), archivedLink = "Archived · 2"), width = width)
+      val add = onNodeWithContentDescription("Add project").fetchSemanticsNode().boundsInRoot
+      val without = onNodeWithContentDescription("Start without a project").fetchSemanticsNode().boundsInRoot
+      found = Triple(add, without, density.density)
+    }
+    return found!!
+  }
+
+  /** Side by side: one top, `Start without a project` after `Add project`, `s2` between them. */
+  private fun sideBySide(add: androidx.compose.ui.geometry.Rect, without: androidx.compose.ui.geometry.Rect, gap: Float) =
+    kotlin.math.abs(add.top - without.top) < 0.5f && kotlin.math.abs(without.left - add.right - gap) < 0.5f
+
+  /** One under the other: `Start without a project` under `Add project`, `s2` between them. */
+  private fun underEachOther(add: androidx.compose.ui.geometry.Rect, without: androidx.compose.ui.geometry.Rect, gap: Float) =
+    kotlin.math.abs(without.top - add.bottom - gap) < 0.5f
+
   @Test
-  fun `the empty page has its two buttons side by side at 316, as A8 draws them`() = runComposeUiTest {
-    page(state = ThreadsPanelState(emptyList(), archivedLink = "Archived · 2"))
-    val add = onNodeWithContentDescription("Add project").fetchSemanticsNode().boundsInRoot
-    val without = onNodeWithContentDescription("Start without a project").fetchSemanticsNode().boundsInRoot
-    assertEquals(add.top, without.top, 0.5f, "$add $without")
-    assertTrue(without.left > add.right)
+  fun `the empty page has its two buttons side by side where both fit, else one under the other, as A8 draws them`() {
+    // The buttons are as wide as their words in the font of the machine: the panel's width where both fit is
+    // reckoned from them. The page has `s4` at each side, the buttons `s2` between them.
+    val (add, without, scale) = emptyButtons(316)
+    val gap = j3.ui.kit.KitSpace.s2 * scale
+    val fits = add.width + gap + without.width <= (316 - 2 * j3.ui.kit.KitSpace.s4) * scale
+    assertTrue(if (fits) sideBySide(add, without, gap) else underEachOther(add, without, gap), "at 316, fits $fits: $add $without")
+    // The least panel where both fit, and one less.
+    val least = kotlin.math.ceil((add.width + gap + without.width) / scale).toInt() + 2 * j3.ui.kit.KitSpace.s4
+    val (addAt, withoutAt) = emptyButtons(least)
+    assertTrue(sideBySide(addAt, withoutAt, gap), "at $least: $addAt $withoutAt")
+    val (addUnder, withoutUnder) = emptyButtons(least - 1)
+    assertTrue(underEachOther(addUnder, withoutUnder, gap), "at ${least - 1}: $addUnder $withoutUnder")
   }
 
   @Test
