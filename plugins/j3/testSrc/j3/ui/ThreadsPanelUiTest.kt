@@ -943,4 +943,17 @@ class ThreadsPanelUiTest {
     assertEquals(0, onAllNodes(androidx.compose.ui.test.hasContentDescription("Settled", substring = true) and androidx.compose.ui.test.hasContentDescription("expanded", substring = true))
       .fetchSemanticsNodes().size, "Settled stays closed")
   }
+
+  @Test
+  fun `Codex on the whole of 47 - at 200 and base 18 Approve once and Deny both stay whole`() = runComposeUiTest {
+    answering({ asking(command("ls")) }, width = 200, base = 18)
+    val approve = button("Approve once").fetchSemanticsNode().boundsInRoot
+    val deny = button("Deny").fetchSemanticsNode().boundsInRoot
+    val px = density.density
+    assertTrue(approve.right <= 200 * px + 0.5f && deny.right <= 200 * px + 0.5f, "inside the panel: $approve $deny")
+    val text = onAllNodesWithText("Deny", useUnmergedTree = true).fetchSemanticsNodes().single()
+    val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+    text.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+    assertEquals("Deny".length, layouts[0].getLineEnd(0, visibleEnd = true), "Deny is whole")
+  }
 }

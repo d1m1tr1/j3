@@ -2010,4 +2010,13 @@ class ThreadsPanelStateTest {
     assertEquals(null, pressOnce(twice, a), "a again after b does nothing")
     assertEquals(setOf(a, b, Pressed("a", "t1-c1", 2)), pressOnce(twice, Pressed("a", "t1-c1", 2)))
   }
+
+  @Test
+  fun `Codex on the whole of 47 - a running command is shown with what looks like a secret taken out`() {
+    for (command in listOf("curl -H 'Authorization: Bearer abc123secret' https://example.invalid", "API_TOKEN=abc123secret make deploy")) {
+      val shown = line2OfNow(ThreadNow.Running(command, now), now)!!.code!!
+      assertFalse("abc123secret" in shown, shown)
+    }
+    assertEquals("make test", line2OfNow(ThreadNow.Running("make test", now), now)!!.code)
+  }
 }

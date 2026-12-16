@@ -317,4 +317,17 @@ class KitThreadRowUiTest {
     assertTrue(chipIn("#52", THREAD_ROW_LINE2, "two"), "two lines: on line 2")
     assertTrue(chipIn("#38", THREAD_ROW_LINE1, "one"), "one line: on line 1")
   }
+
+  @Test
+  fun `Codex on the whole of 47 - an unread row with a pull request has its chip and not the lines changed`() = runComposeUiTest {
+    val row = ThreadRow("c2", "Add the RSS feed", "", ThreadStatus.DONE_UNREAD, "1h", kind = RowKind.DONE, unread = true, lastSaid = "Opened the pull request",
+      prTone = PrTone.Open, prNumber = "#52", projectLabel = "PaperSpace", lines = 48 to 6)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Column(Modifier.width((316 - 2 * KitSpace.s2).dp)) { KitThreadRow(row) }
+      }
+    }
+    assertEquals(1, onAllNodesWithText("#52", useUnmergedTree = true).fetchSemanticsNodes().size)
+    assertEquals(0, onAllNodesWithText("+48", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
+  }
 }

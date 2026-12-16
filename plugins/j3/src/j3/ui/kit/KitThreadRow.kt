@@ -541,7 +541,8 @@ private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, 
       }
     }
     val lines = row.lines
-    if (lines != null && row.unread && linesShown) {
+    // A pull request's chip stands in place of the lines changed (spec 3).
+    if (lines != null && row.unread && linesShown && !(chipShown && row.prTone != null)) {
       val (added, removed) = linesText(lines)
       BasicText(
         buildAnnotatedString {
@@ -653,7 +654,11 @@ private fun AnswerLines(
     val below = subcompose("below") {
       val ask = row.answer
       if (fits && ask?.allowId != null) {
-        Row(Modifier.padding(vertical = KitSpace.dp.s1_5), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+        // Side by side, or Deny under Approve once where the two do not fit: neither label is ever cut.
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(
+          Modifier.padding(vertical = KitSpace.dp.s1_5), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5),
+        ) {
           KitTooltip(j3.ui.approveOnceTip(second)) { KitButton("Approve once", { onAnswer(ask.allowId) }, kind = ButtonKind.Primary, enabled = !pressed) }
           val deny = ask.denyId
           KitButton("Deny", { if (deny != null) onAnswer(deny) }, enabled = !pressed && deny != null)

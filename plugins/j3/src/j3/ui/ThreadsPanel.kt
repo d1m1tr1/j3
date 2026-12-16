@@ -451,7 +451,8 @@ private fun ThreadListRow(
   // The pointer over the row's whole place, the height it keeps included.
   val place = remember { MutableInteractionSource() }
   val overPlace by place.collectIsHoveredAsState()
-  val holds = over || overPlace || shown.ring || within || menuOwn
+  // The list's focus on the row, with its ring or after a press (inside), holds it too.
+  val holds = over || overPlace || shown.ring || shown.inside || within || menuOwn
   val latestHeld by androidx.compose.runtime.rememberUpdatedState(onHeld)
   LaunchedEffect(holds) {
     latestHeld(holds)

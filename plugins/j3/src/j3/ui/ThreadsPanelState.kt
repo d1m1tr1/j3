@@ -401,7 +401,8 @@ fun line2OfNow(now: ThreadNow?, nowMs: Long): Line2? = when (now) {
     val text = now.command.trimStart()
     // A command that goes on after what is shown ends with `…`; spaces at its end are no more of it.
     val more = text.length > TEXT_LOOKED_AT && text.substring(TEXT_LOOKED_AT).isNotBlank()
-    val shown = j3.ui.chat.plain(j3.ui.chat.visible(text.take(TEXT_LOOKED_AT).trimEnd()), TEXT_LOOKED_AT, oneLine = true)
+    // What looks like a secret (a token, a password, an Authorization header) is taken out, as a request's command is.
+    val shown = j3.git.maskedLine(j3.ui.chat.plain(j3.ui.chat.visible(text.take(TEXT_LOOKED_AT).trimEnd()), TEXT_LOOKED_AT, oneLine = true))
     val command = if (more && !shown.endsWith("…")) "$shown…" else shown
     if (command.isEmpty()) Line2("Running a command") else Line2("Running ", code = command)
   }
