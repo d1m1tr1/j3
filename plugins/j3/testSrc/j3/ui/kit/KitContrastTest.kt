@@ -141,4 +141,13 @@ class KitContrastTest {
     assertTrue(inks.single { it.name == "toggle thumb ink on the off track" }.readable)
     assertEquals(hc.surfaceIsland, toggleOffTrack(KitMode.HighContrast, hc))
   }
+
+  @Test
+  fun `the label colours under 3 to 1 on the hover and selection grounds are the four the lead is asked about, and no fifth`() {
+    val under = modes.flatMap { (mode, colors, _) -> labelInksAsked(mode, colors).filter { !it.readable }.map { "$mode ${it.name}" } }
+    assertEquals(
+      listOf("Light mark label Yellow on surfaceControl", "Light mark label Yellow on selection", "Dark mark label Red on selection", "Dark mark label Purple on selection"),
+      under,
+    )
+  }
 }

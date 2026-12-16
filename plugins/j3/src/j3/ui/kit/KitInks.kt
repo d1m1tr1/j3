@@ -138,3 +138,21 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   // (Task 10 builds it).
   return inks
 }
+
+/**
+ * The label colours on the hover ground and on the selection in j3 Light and j3 Dark, at 3 to 1: the pairs that
+ * [kitInks] does not hold yet. Four measure under 3 to 1 (dark Red and Purple on the selection, light Yellow on both
+ * grounds), and Ruling 1 of #47 keeps the colours. The lead decides; until then a test keeps these four visible and
+ * fails on a fifth.
+ */
+fun labelInksAsked(mode: KitMode, colors: KitColors): List<Ink> {
+  if (mode == KitMode.HighContrast) return emptyList()
+  val dark = mode == KitMode.Dark
+  return KitLabels.names.flatMap { label ->
+    val color = kitColor(KitLabels.of(label, dark)!!).kitRgb()
+    listOf(
+      Ink("mark label $label on surfaceControl", color, colors.surfaceControl.kitRgb(), QUIET_CONTRAST),
+      Ink("mark label $label on selection", color, colors.selection.kitRgb(), QUIET_CONTRAST),
+    )
+  }
+}
