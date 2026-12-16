@@ -45,7 +45,8 @@ class NeedsYouAnswerTest {
       // The second request: answered from its row in the thread.
       waitFor { card()?.let { it.key != first.key } == true }
       val second = card()!!
-      assertEquals("Run" to "Run make test", second.lead to second.code)
+      // Replay names no command: the words of the request, once.
+      assertEquals("Run make test" to null, second.lead to second.code)
       model.answer(second.key, second.denyId, second.revision)
       waitFor { store.get(id)?.state == ThreadState.IDLE }
       assertNull(card())
