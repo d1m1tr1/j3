@@ -462,7 +462,9 @@ private fun ThreadListRow(
   // The row's card gives way to the tooltip of a button under the pointer.
   val buttonsSource = remember { MutableInteractionSource() }
   val overButtons by buttonsSource.collectIsHoveredAsState()
-  val card = remember(row) { tipLines(row) }
+  // A row whose state word gave way on line 1 says it on its card.
+  var wordDropped by remember { mutableStateOf(false) }
+  val card = remember(row, wordDropped) { cardLines(row, wordDropped) }
   val custom = hoverButtons(row).map { button ->
     val act = rowButtonAct(button, row, actions)
     CustomAccessibilityAction(rowButtonLook(button, row.startedBy?.title).second) { act(); true }
@@ -489,7 +491,7 @@ private fun ThreadListRow(
       KitThreadRow(
         row, Modifier.heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { tallest.toDp() }), inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
-        onAnswer = onAnswer, answerPressed = answerPressed,
+        onAnswer = onAnswer, answerPressed = answerPressed, onWordDropped = { wordDropped = it },
       )
     }
   }

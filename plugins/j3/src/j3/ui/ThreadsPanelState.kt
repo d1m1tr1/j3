@@ -357,10 +357,22 @@ enum class HoverButton { Settle, Pin, Unpin, OpenStarter, More, Reopen }
 enum class HoverPlace { Line1, Line2 }
 
 /** A line of the card of a row. */
-enum class TipKind { Agent, Place, CheckedBy, Talked, Subagents, Pull, ReadOnly, WorktreeKept, StartedBy }
+enum class TipKind { State, Agent, Place, CheckedBy, Talked, Subagents, Pull, ReadOnly, WorktreeKept, StartedBy }
 
-/** One line of the card of a row: [text], then [muted] in the quiet ink. [agentId] names the agent of the badge before it. */
-data class TipLine(val kind: TipKind, val text: String, val muted: String = "", val agentId: String? = null)
+/**
+ * One line of the card of a row: [text], then [muted] in the quiet ink. [agentId] names the agent of the badge before
+ * it; [dot] the state of the dot before a state word.
+ */
+data class TipLine(val kind: TipKind, val text: String, val muted: String = "", val agentId: String? = null, val dot: j3.ui.kit.DotState? = null)
+
+/**
+ * The card's lines of [row] when line 1 had no room for its state word ([wordDropped]): the word and its time first,
+ * then [tipLines]. The row says the word to a screen reader either way ([rowSaid]).
+ */
+fun cardLines(row: ThreadRow, wordDropped: Boolean): List<TipLine> {
+  val word = stateWord(row)?.takeIf { wordDropped } ?: return tipLines(row)
+  return listOf(TipLine(TipKind.State, word.word, row.time, dot = word.dot)) + tipLines(row)
+}
 
 /** Where a thread with a worktree of its own works, as its card says it. */
 const val OWN_WORKTREE = "own worktree"

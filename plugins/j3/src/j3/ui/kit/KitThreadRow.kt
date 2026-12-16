@@ -242,6 +242,7 @@ fun KitThreadCard(lines: List<j3.ui.TipLine>, modifier: Modifier = Modifier) {
 private fun CardIcon(line: j3.ui.TipLine) {
   val muted = Kit.colors.inkMuted
   val icon = when (line.kind) {
+    j3.ui.TipKind.State -> return line.dot?.let { StatusDot(it) } ?: Unit
     j3.ui.TipKind.Agent, j3.ui.TipKind.CheckedBy -> return AgentBadge(line.agentId ?: REPLAY_AGENT, line.text, size = BadgeSize.Inline)
     j3.ui.TipKind.Place -> if (line.text == j3.ui.OWN_WORKTREE || line.muted == j3.ui.OWN_WORKTREE) WORKTREE_ICON else FOLDER_ICON
     j3.ui.TipKind.Talked -> TALK_ICON
@@ -351,6 +352,8 @@ fun KitThreadRow(
   onAnswer: ((String) -> Unit)? = null,
   /** The request was answered from this row: its buttons are off. */
   answerPressed: Boolean = false,
+  /** Told whether line 1 had no room for the state word and drew only its dot. */
+  onWordDropped: (Boolean) -> Unit = {},
 ) {
   val colors = Kit.colors
   val mode = Kit.mode
@@ -419,10 +422,19 @@ fun KitThreadRow(
         val onLine1 = showButtons && place == HoverPlace.Line1
         // The chip stands at the right of the title's place, and goes before the title's start does (Call 11).
         val titleKept = with(density) { measurer.measure(TITLE_KEPT, title).size.width.toDp() }
+        val wordKept = with(density) { measurer.measure(row.title.take(1) + ELLIPSIS, title).size.width.toDp() }
+        // Where line 1 has no room for the badge, the title's start, the word and the time, the word goes and its dot
+        // stays (the user, 2026-12-16); the card and the row's words still say it.
+        val dropped = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        val reported by androidx.compose.runtime.rememberUpdatedState(onWordDropped)
+        androidx.compose.runtime.LaunchedEffect(dropped.value) { reported(dropped.value) }
         TitleAndChip(
           Modifier.weight(1f), titleKept, gap,
           // A row of two lines has its chip on line 2, after the project (ThreadListA.png A4).
           chip = if (one && !onLine1 && room >= CHIP_GOES && row.prTone != null) ({ RowChip(row, look) }) else null,
+          end = if (onLine1) null else ({ RowEnd(row, look, word?.word, word?.dot) }),
+          endShort = if (onLine1 || word == null) null else ({ RowEnd(row, look, word.word, word.dot, wordShown = false) }),
+          dropped = dropped, wordKept = wordKept, endWidthFull = endWidth(row, word?.word, measurer),
         ) {
           Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
             BasicText(row.title, Modifier.weight(1f, fill = false), style = title.copy(color = look.title), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -430,7 +442,6 @@ fun KitThreadRow(
           }
         }
         if (onLine1) RowButtons(if (groupAll) null else inList, buttons!!)
-        else RowEnd(row, look, word?.word, word?.dot)
       }
       if (!one && asked && second != null) {
         AnswerLines(
@@ -484,27 +495,61 @@ private fun actionsGroup(inList: RowShown, reachable: Boolean, requested: Boolea
 /** How much of a title stays beside a chip: its start and the ellipsis. */
 private const val TITLE_KEPT = "Mmm…"
 
+/** The width of [RowEnd] with [word]: the dot, the word and the time, `s1_5` between them, measured from their words. */
+@Composable
+private fun endWidth(row: ThreadRow, word: String?, measurer: androidx.compose.ui.text.TextMeasurer): androidx.compose.ui.unit.Dp {
+  val density = androidx.compose.ui.platform.LocalDensity.current
+  val time = if (row.kind == RowKind.DRAFT) row.chip else row.time
+  val parts = listOfNotNull(
+    word?.let { Kit.size.dot.dp },
+    word?.let { with(density) { measurer.measure(it, Kit.type.secondary).size.width.toDp() } },
+    time.takeIf { it.isNotEmpty() }?.let { with(density) { measurer.measure(it, Kit.type.secondaryTnum).size.width.toDp() } },
+  )
+  return parts.fold(0.dp) { sum, it -> sum + it } + KitSpace.dp.s1_5 * (parts.size - 1).coerceAtLeast(0)
+}
+
+/** The least of a title that line 1 keeps beside the state word is its first letter and this (ThreadListA.png A1 at 200: "R…"). */
+private const val ELLIPSIS = "…"
+
 /**
- * The title's place on line 1: [title] from the left, and the [chip] at the right when the title keeps at least
- * [titleKept] beside it, [gap] between them; else the title alone.
+ * Line 1 after the badge: [title] from the left, the [chip] and the [end] (the state word, its dot and the time) at
+ * the right, [gap] between them. The end never gives way; where the title would keep less than [wordKept] beside it,
+ * [endShort] (the dot and the time) stands in its place and [dropped] says so; [endWidthFull] is the end's width,
+ * measured from its words, so only the end that is drawn is composed. The chip stands only where the title keeps
+ * [titleKept] beside it.
  */
 @Composable
 private fun TitleAndChip(
-  modifier: Modifier, titleKept: androidx.compose.ui.unit.Dp, gap: androidx.compose.ui.unit.Dp, chip: (@Composable () -> Unit)?, title: @Composable () -> Unit,
+  modifier: Modifier, titleKept: androidx.compose.ui.unit.Dp, gap: androidx.compose.ui.unit.Dp, chip: (@Composable () -> Unit)?,
+  end: (@Composable () -> Unit)? = null, endShort: (@Composable () -> Unit)? = null, dropped: androidx.compose.runtime.MutableState<Boolean>? = null,
+  wordKept: androidx.compose.ui.unit.Dp = titleKept, endWidthFull: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Hairline,
+  title: @Composable () -> Unit,
 ) {
-  androidx.compose.ui.layout.Layout(contents = listOf(title, chip ?: {}), modifier = modifier) { (titles, chips), constraints ->
+  androidx.compose.ui.layout.SubcomposeLayout(modifier) { constraints ->
     val loose = constraints.copy(minWidth = 0)
-    val chipPlaced = chips.map { it.measure(loose.copy(maxWidth = androidx.compose.ui.unit.Constraints.Infinity)) }
-    val chipWidth = chipPlaced.maxOfOrNull { it.width } ?: 0
+    val free = loose.copy(maxWidth = androidx.compose.ui.unit.Constraints.Infinity)
     val space = gap.roundToPx()
-    val withChip = chipWidth > 0 && constraints.maxWidth - chipWidth - space >= titleKept.roundToPx()
-    val titleMax = if (withChip) constraints.maxWidth - chipWidth - space else constraints.maxWidth
-    val titlePlaced = titles.map { it.measure(loose.copy(maxWidth = titleMax.coerceAtLeast(0))) }
-    val height = maxOf(titlePlaced.maxOfOrNull { it.height } ?: 0, if (withChip) chipPlaced.maxOfOrNull { it.height } ?: 0 else 0)
     val width = constraints.maxWidth
+    val short = endShort != null && width - endWidthFull.roundToPx() - space < wordKept.roundToPx()
+    dropped?.value = short
+    val endPlaced = when {
+      short -> subcompose("short", endShort!!).map { it.measure(free) }
+      end != null -> subcompose("end", end).map { it.measure(free) }
+      else -> emptyList()
+    }
+    val endWidth = endPlaced.maxOfOrNull { it.width } ?: 0
+    val left = width - if (endWidth > 0) endWidth + space else 0
+    val chipMeasured = if (chip == null) emptyList() else subcompose("chip", chip).map { it.measure(free) }
+    val chipWidth = chipMeasured.maxOfOrNull { it.width } ?: 0
+    val withChip = chipWidth > 0 && left - chipWidth - space >= titleKept.roundToPx()
+    val chipPlaced = if (withChip) chipMeasured else emptyList()
+    val titleMax = if (withChip) left - chipWidth - space else left
+    val titlePlaced = subcompose("title", title).map { it.measure(loose.copy(maxWidth = titleMax.coerceAtLeast(0))) }
+    val height = listOfNotNull(titlePlaced.maxOfOrNull { it.height }, chipPlaced.maxOfOrNull { it.height }, endPlaced.maxOfOrNull { it.height }).maxOrNull() ?: 0
     layout(width, height) {
       for (t in titlePlaced) t.place(0, (height - t.height) / 2)
-      if (withChip) for (c in chipPlaced) c.place(width - c.width, (height - c.height) / 2)
+      for (c in chipPlaced) c.place(left - c.width, (height - c.height) / 2)
+      for (e in endPlaced) e.place(width - e.width, (height - e.height) / 2)
     }
   }
 }
@@ -518,11 +563,11 @@ private fun RowChip(row: ThreadRow, look: ThreadRowLook) {
 
 /** The end of line 1: the state word with its dot and the time; else the time, or `draft`. */
 @Composable
-private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotState?) {
+private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotState?, wordShown: Boolean = true) {
   Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
     if (word != null && dot != null) {
       Box(Modifier.size(Kit.size.dot.dp).clip(CircleShape).background(look.dot, CircleShape).clearAndSetSemantics {})
-      BasicText(word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)
+      if (wordShown) BasicText(word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)
     }
     val time = if (row.kind == RowKind.DRAFT) row.chip else row.time
     val timeColor = if (word != null) look.meta else look.time

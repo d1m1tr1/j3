@@ -210,11 +210,13 @@ class KitThreadRowUiTest {
   }
 
   @Test
-  fun `in a panel of 200 a working row keeps its word and its time whole`() = runComposeUiTest {
+  // At 200 the board's font keeps "R…" beside the word (ThreadListA.png A1, checked in the pictures); the tests' font,
+  // not Inter, is wider, and there the word gives way (the user, 2026-12-16). 220 keeps it in both.
+  fun `in a panel of 220 a working row keeps its word and its time whole`() = runComposeUiTest {
     setContent {
       CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
         // The panel less the list's padding.
-        Column(Modifier.width((200 - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row")) }
+        Column(Modifier.width((220 - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row")) }
       }
     }
     fun visible(words: String): Int {
@@ -329,5 +331,46 @@ class KitThreadRowUiTest {
     }
     assertEquals(1, onAllNodesWithText("#52", useUnmergedTree = true).fetchSemanticsNodes().size)
     assertEquals(0, onAllNodesWithText("+48", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
+  }
+
+  /** How many characters of [words] are drawn on their first line (an ellipsis counts none of the cut ones). */
+  private fun androidx.compose.ui.test.ComposeUiTest.drawn(words: String): Int {
+    val node = onAllNodesWithText(words, useUnmergedTree = true).fetchSemanticsNodes().single()
+    val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+    node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+    return layouts[0].getLineEnd(0, visibleEnd = true)
+  }
+
+  @Test
+  fun `at a panel of 200 and base 18 the state word gives way first, its dot stays, and the title's start and the time stay whole (the user, 2026-12-16)`() = runComposeUiTest {
+    var dropped: Boolean? = null
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18)) {
+        Column(Modifier.width((200 - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row"), onWordDropped = { dropped = it }) }
+      }
+    }
+    waitForIdle()
+    assertEquals(0, onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size, "the word goes")
+    assertEquals("13h 21m".length, drawn("13h 21m"), "the time is whole")
+    assertTrue(drawn("Release 0.2.0") >= 1, "the title keeps its start")
+    assertEquals(true, dropped)
+    // The row still says its word.
+    assertTrue(rowSaid(rows[0]).contains("Working"))
+  }
+
+  @Test
+  fun `where everything fits the state word stays`() {
+    for ((width, base) in listOf(316 to 18, 220 to 13, 280 to 15)) runComposeUiTest {
+      var dropped: Boolean? = null
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = base)) {
+          Column(Modifier.width((width - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], onWordDropped = { dropped = it }) }
+        }
+      }
+      waitForIdle()
+      assertEquals(1, onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size, "$width at $base")
+      assertEquals("Working".length, drawn("Working"), "$width at $base")
+      assertEquals(false, dropped, "$width at $base")
+    }
   }
 }

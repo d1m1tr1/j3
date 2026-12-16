@@ -956,4 +956,18 @@ class ThreadsPanelUiTest {
     text.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
     assertEquals("Deny".length, layouts[0].getLineEnd(0, visibleEnd = true), "Deny is whole")
   }
+
+  @Test
+  fun `at 200 and base 18 a row whose state word gave way has it on its card`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18)) {
+        Box(Modifier.size(200.dp, 900.dp)) { ThreadsPanel(ThreadListSamples.frame3State(), actions) }
+      }
+    }
+    showCard("Release 0.2.0")
+    val lines = onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD_LINE, useUnmergedTree = true).fetchSemanticsNodes()
+      .map { line -> line.children.flatMap { it.config.getOrElse(SemanticsProperties.Text) { emptyList() } }.joinToString("") { it.text } }
+    assertEquals("Working · 13h 21m", lines.first())
+    assertTrue(rowOf("Release 0.2.0").fetchSemanticsNode().config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.joinToString().contains("Working"))
+  }
 }
