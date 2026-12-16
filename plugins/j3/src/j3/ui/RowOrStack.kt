@@ -60,9 +60,6 @@ fun RowOrStack(modifier: Modifier = Modifier, gap: Dp = 8.dp, centred: Boolean =
   }
 }
 
-/** The side padding of the text of a page that asks where to begin. */
-val START_PADDING = 16.dp
-
 /**
  * The two ways to begin, as buttons: a project, or no project. Their labels are one line each. Side by side where
  * they fit, else one under the other. Used wherever j3 asks where to begin.
@@ -74,11 +71,4 @@ fun StartButtons(addLabel: String, onAdd: () -> Unit, onStartWithout: () -> Unit
     DefaultButton(onClick = onAdd) { Text(addLabel, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
     OutlinedButton(onClick = onStartWithout) { Text("Start without a project", maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
   }
-}
-
-/** A line of a page that asks where to begin: in the middle, and broken where the width ends. */
-@Composable
-fun StartText(text: String, modifier: Modifier = Modifier, color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
-              fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified, fontWeight: androidx.compose.ui.text.font.FontWeight? = null) {
-  Text(text, modifier, color = color, fontSize = fontSize, fontWeight = fontWeight, textAlign = TextAlign.Center)
 }

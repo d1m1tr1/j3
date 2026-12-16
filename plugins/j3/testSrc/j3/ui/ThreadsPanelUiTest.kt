@@ -3,6 +3,8 @@ package j3.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -244,5 +246,78 @@ class ThreadsPanelUiTest {
       if (under) assertTrue(restore.top >= words.bottom, "$width: $words $restore")
       else assertTrue(restore.left >= words.right && restore.top < words.bottom, "$width: $words $restore")
     }
+  }
+
+  private val pageActions = ArrayList<String>()
+  private val pagesActions = ThreadsPanelActions(
+    undoSettle = { pageActions += "undo $it" }, barAct = { pageActions += "act ${it.words}" }, cancelClone = { pageActions += "clone" },
+    addProject = { pageActions += "add" }, startWithoutProject = { pageActions += "without" }, openArchived = { pageActions += "archived" },
+  )
+
+  private fun androidx.compose.ui.test.ComposeUiTest.page(
+    state: ThreadsPanelState = ThreadListSamples.frame3State(), bar: SettleBar? = null, clone: j3.projects.CloneNotice? = null, width: Int = 316,
+  ) {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Box(Modifier.size(width.dp, 700.dp)) { ThreadsPanel(state, pagesActions, bar = bar, clone = clone) }
+      }
+    }
+  }
+
+  private fun androidx.compose.ui.test.ComposeUiTest.layoutOf(words: String): androidx.compose.ui.text.TextLayoutResult {
+    val node = onAllNodesWithText(words, substring = true, useUnmergedTree = true).fetchSemanticsNodes().first()
+    val results = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+    node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!.invoke(results)
+    return results.single()
+  }
+
+  @Test
+  fun `Undo and Add project are buttons with their words`() = runComposeUiTest {
+    var bar by androidx.compose.runtime.mutableStateOf<SettleBar?>(SettleBar("upd", "Settled “Update button in Settings › Agents” · worktree removed", canUndo = true))
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Box(Modifier.size(316.dp, 700.dp)) { ThreadsPanel(ThreadListSamples.frame3State(), pagesActions, bar = bar) }
+      }
+    }
+    onNode(androidx.compose.ui.test.hasContentDescription("Undo") and androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button)).performClick()
+    waitForIdle()
+    bar = SettleBar("n", "A link names a thread of PaperSpace, which is out of j3.", canUndo = false, act = BarAct.AddProject("/w/PaperSpace", "n"))
+    waitForIdle()
+    onNode(androidx.compose.ui.test.hasContentDescription("Add project") and androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button)).performClick()
+    waitForIdle()
+    assertEquals(listOf("undo upd", "act Add project"), pageActions)
+    // A settled thread's line is one line, cut.
+    bar = SettleBar("upd", "Settled “Audit image sizes on product pages and in the cart and the checkout” · worktree removed", canUndo = true)
+    waitForIdle()
+    assertEquals(1, layoutOf("Settled “Audit").lineCount)
+  }
+
+  @Test
+  fun `a removal bar wraps to four lines`() = runComposeUiTest {
+    val words = "PaperSpace is out of j3 and out of every workspace. Its 4 threads are out of sight, not deleted. The folder, its files, worktrees and branches stay."
+    page(bar = SettleBar(REMOVAL_BAR, words, canUndo = false, act = BarAct.UndoRemoval(j3.projects.RemovedPlaces("/w/PaperSpace", 1, emptyMap()), "PaperSpace")), width = 240)
+    val layout = layoutOf("PaperSpace is out of j3")
+    assertEquals(4, layout.lineCount)
+    assertTrue(layout.hasVisualOverflow)
+  }
+
+  @Test
+  fun `the clone notice says its problem in danger and Dismiss`() = runComposeUiTest {
+    page(clone = j3.projects.CloneNotice("shop", "the address asks for a sign-in that git does not have."))
+    assertEquals(kitValues(KitMode.Light).colors.danger, layoutOf("shop was not cloned").layoutInput.style.color)
+    onNodeWithContentDescription("Dismiss").performClick()
+    waitForIdle()
+    assertEquals(listOf("clone"), pageActions)
+  }
+
+  @Test
+  fun `the empty page has its two buttons and the archived link`() = runComposeUiTest {
+    page(state = ThreadsPanelState(emptyList(), archivedLink = "Archived · 2"))
+    onNodeWithContentDescription("Add project").performClick()
+    onNodeWithContentDescription("Start without a project").performClick()
+    onNodeWithContentDescription("Archived · 2").performClick()
+    waitForIdle()
+    assertEquals(listOf("add", "without", "archived"), pageActions)
+    assertEquals(kitValues(KitMode.Light).colors.ink, layoutOf("What should we work on?").layoutInput.style.color)
   }
 }

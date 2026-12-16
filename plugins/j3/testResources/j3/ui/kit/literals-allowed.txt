@@ -34,12 +34,11 @@ src/j3/ui/J3Toolbar.kt	0	0	0	2	0	3
 src/j3/ui/LabelSwatches.kt	0	0	0	0	0	10
 src/j3/ui/QuietRow.kt	4	0	0	0	0	0
 src/j3/ui/ReleaseClick.kt	0	0	0	0	0	1
-src/j3/ui/RowOrStack.kt	2	0	0	0	0	0
+src/j3/ui/RowOrStack.kt	1	0	0	0	0	0
 src/j3/ui/Select.kt	0	0	0	1	0	0
 src/j3/ui/SelectPopup.kt	0	0	0	0	0	3
 src/j3/ui/StatusBar.kt	0	0	0	0	0	2
 src/j3/ui/TabsRow.kt	1	5	0	0	0	0
-src/j3/ui/ThreadsPanel.kt	20	6	0	0	2	0
 src/j3/ui/ThreadsToolWindowFactory.kt	0	0	0	0	0	1
 src/j3/ui/TitleBarActions.kt	0	0	0	0	0	9
 src/j3/ui/UsagePopup.kt	0	0	0	0	0	5

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,11 +47,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.openapi.diagnostic.Logger
 import j3.ui.kit.IconButton
 import j3.ui.kit.IconButtonSize
@@ -68,12 +67,11 @@ import j3.ui.kit.SectionLabel
 import j3.ui.kit.SectionTone
 import j3.ui.kit.kitFocusRing
 import j3.ui.kit.kitListRowBehaviour
+import j3.ui.kit.kitRowBehaviour
 import j3.ui.kit.rememberRowShown
 import j3.ui.kit.shown
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.Text
 
 private val LOG = Logger.getInstance("j3.ui.ThreadsPanel")
 
@@ -235,31 +233,15 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       ThreadsHeader(typed, { typed = it }, actions, state.filtered)
       if (state.groups.isEmpty() && state.filtered) {
         // The filter by label or unread leaves nothing: said, and the filter's button is where it is taken off.
-        Text("No thread passes the filter.", color = JewelTheme.globalColors.text.info, modifier = Modifier.padding(horizontal = 12.dp))
+        PageLine("No thread passes the filter.")
         // The archived threads are not filtered: they stay in reach.
-        state.archivedLink?.let { Box(Modifier.padding(horizontal = 4.dp)) { OldArchivedLink(it, actions.openArchived) } }
+        state.archivedLink?.let { Box(Modifier.padding(horizontal = KitSpace.dp.s2)) { ArchivedLink(it, null, actions.openArchived) } }
       }
       else if (!state.built) {
         // The first build of the list is not there yet: no page for a moment, not the page of a j3 without threads.
       }
-      else if (state.groups.isEmpty()) {
-        // Nothing to list: the two ways to begin, in the middle of the panel.
-        // Everything is inside the width there is, with a margin at the sides: the window can be narrow.
-        Column(
-          // In a window too low for the page, the page scrolls: the buttons are reached.
-          Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = START_PADDING),
-          verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-          StartText("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-          StartText("A thread works in a project folder, or in a folder of its own.", color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
-          StartButtons("Add project", actions.addProject, actions.startWithoutProject)
-          // Everything is archived: the archived threads are still in reach.
-          state.archivedLink?.let { OldArchivedLink(it, actions.openArchived) }
-        }
-      }
-      else if (shown.groups.isEmpty()) {
-        Text("No thread matches.", color = JewelTheme.globalColors.text.info, modifier = Modifier.padding(horizontal = 12.dp))
-      }
+      else if (state.groups.isEmpty()) EmptyPage(state.archivedLink, actions, Modifier.weight(1f))
+      else if (shown.groups.isEmpty()) PageLine("No thread matches.")
       if (state.groups.isNotEmpty()) {
         KitList(
           items.size, list, Modifier.weight(1f).fillMaxWidth().padding(start = KitSpace.dp.s2, end = KitSpace.dp.s2, bottom = KitSpace.dp.s2).testTag(THREAD_LIST),
@@ -297,34 +279,77 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
           }
         }
       }
-      if (clone != null) {
-        Row(
-          Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            clone.text, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            color = if (clone.problem != null) statusColor(ThreadStatus.FAILED) else JewelTheme.globalColors.text.normal,
-          )
-          Text(clone.button, color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.cancelClone() })
-        }
-      }
+      if (clone != null) BarCard(
+        clone.text, clone.button, { actions.cancelClone() }, maxLines = CLONE_LINES, danger = clone.problem != null,
+      )
     }
     if (bar != null) {
-      Row(
-        Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        // A settled thread's line cuts a long text short, the whole of it in the tooltip; a line about a project wraps.
-        Box(Modifier.weight(1f)) {
-          org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(bar.full) }) { Text(bar.text, maxLines = barMaxLines(bar), overflow = TextOverflow.Ellipsis) }
-        }
-        val act = bar.act
-        val word = Modifier.padding(start = 12.dp)
-        if (act != null) Text(act.words, color = JewelTheme.globalColors.outlines.focused, maxLines = 1, softWrap = false, modifier = word.clickable { actions.barAct(act) })
-        else if (bar.canUndo) Text("Undo", color = JewelTheme.globalColors.outlines.focused, maxLines = 1, softWrap = false, modifier = word.clickable { actions.undoSettle(bar.threadId) })
+      val act = bar.act
+      val word = act?.words ?: "Undo".takeIf { bar.canUndo }
+      BarCard(bar.text, word, { if (act != null) actions.barAct(act) else actions.undoSettle(bar.threadId) }, maxLines = barMaxLines(bar), full = bar.full)
+    }
+  }
+}
+
+/** The lines of the clone notice. */
+private const val CLONE_LINES = 3
+
+/** A line of a page with no rows (ThreadListA.png A8): `body` in `inkMuted`, `s1` over, `s4` at the sides, `s3` under. */
+@Composable
+private fun PageLine(text: String) {
+  BasicText(
+    text, Modifier.padding(start = KitSpace.dp.s4, end = KitSpace.dp.s4, top = KitSpace.dp.s1, bottom = KitSpace.dp.s2),
+    style = Kit.type.body.copy(color = Kit.colors.inkMuted),
+  )
+}
+
+/**
+ * The page of a j3 with no thread (ThreadListA.png A8 Empty): in the middle, `What should we work on?` in `heading`, its
+ * sentence in `secondary` `inkMuted`, `Add project` primary and `Start without a project` default (side by side, or one
+ * under the other where they do not fit), then the archived link. In a window too low for the page, the page scrolls.
+ */
+@Composable
+private fun EmptyPage(archivedLink: String?, actions: ThreadsPanelActions, modifier: Modifier) {
+  val colors = Kit.colors
+  Column(
+    modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = KitSpace.dp.s4),
+    verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    val centred = androidx.compose.ui.text.style.TextAlign.Center
+    BasicText("What should we work on?", style = Kit.type.heading.copy(color = colors.ink, textAlign = centred))
+    BasicText("A thread works in a project folder, or in a folder of its own.", style = Kit.type.secondary.copy(color = colors.inkMuted, textAlign = centred))
+    RowOrStack(Modifier.padding(top = KitSpace.dp.s1), gap = KitSpace.dp.s2) {
+      j3.ui.kit.KitButton("Add project", actions.addProject, kind = j3.ui.kit.ButtonKind.Primary)
+      j3.ui.kit.KitButton("Start without a project", actions.startWithoutProject)
+    }
+    // Everything is archived: the archived threads are still in reach.
+    archivedLink?.let { ArchivedLink(it, null, actions.openArchived, Modifier) }
+  }
+}
+
+/**
+ * A card at the panel's foot (ThreadListA.png A8): `surfaceSunken`, `radius-card`, padding `s2` × `s3`, `s2` from the
+ * panel's sides and foot. [text] in `body` (in `danger` for a [danger] notice), at most [maxLines], cut; when it is cut
+ * the whole of it, [full], is its tooltip. [act] is a ghost button at its right that does [onAct].
+ */
+@Composable
+private fun BarCard(text: String, act: String?, onAct: () -> Unit, maxLines: Int, danger: Boolean = false, full: String = text) {
+  val colors = Kit.colors
+  Row(
+    Modifier.padding(start = KitSpace.dp.s2, end = KitSpace.dp.s2, bottom = KitSpace.dp.s2).fillMaxWidth()
+      .background(colors.surfaceSunken, RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = KitSpace.dp.s3, vertical = KitSpace.dp.s2),
+    horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3), verticalAlignment = Alignment.Top,
+  ) {
+    var cut by remember(text) { mutableStateOf(false) }
+    Box(Modifier.weight(1f).heightIn(min = Kit.size.controlH.dp), contentAlignment = Alignment.CenterStart) {
+      j3.ui.kit.KitTooltip(full, enabled = cut || full != text) {
+        BasicText(
+          text, style = Kit.type.body.copy(color = if (danger) colors.danger else colors.ink), maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+          softWrap = maxLines > 1, onTextLayout = { cut = it.hasVisualOverflow },
+        )
       }
     }
+    if (act != null) j3.ui.kit.KitButton(act, onAct, kind = j3.ui.kit.ButtonKind.Ghost)
   }
 }
 
@@ -418,31 +443,21 @@ private fun ThreadListRow(row: ThreadRow, shown: RowShown, actions: ThreadsPanel
   }
 }
 
-/** The link under every section to the archived list (ThreadListA.png A2): `body` in `link`, underlined. */
+/**
+ * The link to the archived list (ThreadListA.png A2, A8): `body` in `link`, underlined. Under the sections it is an
+ * item of the list ([shown]); on a page it is a Tab stop of its own.
+ */
 @Composable
-private fun ArchivedLink(text: String, shown: RowShown, open: () -> Unit) {
+private fun ArchivedLink(text: String, shown: RowShown?, open: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth()) {
   val state = rememberRowShown()
   val shape = RoundedCornerShape(KitRadius.dp.card)
+  val ring = shown?.ring ?: state.shown().ring
   BasicText(
     text,
-    Modifier.fillMaxWidth().kitFocusRing(shown.ring, shape).kitListRowBehaviour(state, text, null, open)
+    modifier.kitFocusRing(ring, shape)
+      .let { if (shown != null) it.kitListRowBehaviour(state, text, null, open) else it.kitRowBehaviour(state, text, null, open) }
       .padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5),
     style = Kit.type.body.copy(color = Kit.colors.link, textDecoration = TextDecoration.Underline), maxLines = 1,
-  )
-}
-
-/** The size and the line of the words of the archived list and the pages, until they are the kit's (#47, Tasks 12, 13). */
-private val TITLE = 13.sp
-private val TITLE_LINE = 19.5.sp
-private val SMALL = 12.sp
-private val SMALL_LINE = 18.sp
-
-/** The link to the archived list on the pages, until they are the kit's (#47, Task 13). */
-@Composable
-private fun OldArchivedLink(text: String, open: () -> Unit) {
-  Text(
-    text, color = shadeColor(J3Palette.blue), fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1,
-    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).semantics { role = Role.Button }.clickable(onClick = open),
   )
 }
 
