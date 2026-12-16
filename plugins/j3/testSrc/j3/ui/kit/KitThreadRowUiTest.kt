@@ -12,6 +12,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -342,8 +345,8 @@ class KitThreadRowUiTest {
   }
 
   /**
-   * The room that line 1 of a row with no state word has for its title: from past the fold (and [gap]) to the time's
-   * left, less the dot, `s1_5` and [gap]. From the drawn time and fold only, not from the title.
+   * The room that line 1 of a row has for its title where only the dot stands before the time: from past the fold
+   * (and [gap]) to the time's left, less the dot, `s1_5` and [gap]. From the drawn time and fold only, not from the title.
    */
   private fun androidx.compose.ui.test.ComposeUiTest.titleRoomBesideDot(time: String, gap: Int): Float {
     val scale = density.density
@@ -352,26 +355,51 @@ class KitThreadRowUiTest {
     return at.left - (KitSpace.s1_5 + KitSizes.DOT + gap) * scale - (fold.right + gap * scale)
   }
 
-  /** How wide the title's first letter and "…" are in the title's own style, and the `s0_5` the text's cut needs. */
-  private fun androidx.compose.ui.test.ComposeUiTest.titleStart(title: String): Float {
-    val node = onAllNodesWithText(title, useUnmergedTree = true).fetchSemanticsNodes().single()
+  /** The style that [words] are drawn in, and a measurer for it. */
+  private fun androidx.compose.ui.test.ComposeUiTest.styleOf(words: String): Pair<androidx.compose.ui.text.TextMeasurer, androidx.compose.ui.text.TextStyle> {
+    val node = onAllNodesWithText(words, useUnmergedTree = true).fetchSemanticsNodes().single()
     val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
     node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
     val input = layouts[0].layoutInput
-    val measurer = androidx.compose.ui.text.TextMeasurer(input.fontFamilyResolver, input.density, input.layoutDirection)
-    return measurer.measure(title.take(1) + "…", input.style).size.width + KitSpace.s0_5 * density.density
+    return androidx.compose.ui.text.TextMeasurer(input.fontFamilyResolver, input.density, input.layoutDirection) to input.style
+  }
+
+  /** How wide the title's first letter and "…" are in the title's own style, and the `s0_5` the text's cut needs. */
+  private fun androidx.compose.ui.test.ComposeUiTest.titleStart(title: String): Float {
+    val (measurer, style) = styleOf(title)
+    return measurer.measure(title.take(1) + "…", style).size.width + KitSpace.s0_5 * density.density
+  }
+
+  /** How wide the state [word] is: in `secondary`, the time's style without its tabular figures. */
+  private fun androidx.compose.ui.test.ComposeUiTest.wordWidth(time: String, word: String): Float {
+    val (measurer, style) = styleOf(time)
+    return measurer.measure(word, style.copy(fontFeatureSettings = null)).size.width.toFloat()
+  }
+
+  /** Whether the dot is drawn before [time]: its middle is not the colour of the `s1_5` between it and the time. */
+  private fun androidx.compose.ui.test.ComposeUiTest.dotBefore(time: String): Boolean {
+    val scale = density.density
+    val at = onAllNodesWithText(time, useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
+    val pixels = onRoot().captureToImage().toPixelMap()
+    val y = at.center.y.toInt()
+    val dot = pixels[(at.left - (KitSpace.s1_5 + KitSizes.DOT / 2f) * scale).toInt(), y]
+    val between = pixels[(at.left - KitSpace.s1_5 / 2f * scale).toInt(), y]
+    return dot != between
   }
 
   @Test
   fun `at a panel of 200 and base 18 the state word gives way first, its dot stays, and the title's start and the time stay whole (the user, 2026-12-16)`() {
-    // The fonts of the machine set how wide the words are: where the dot, the time and the title's start fit, the title
-    // keeps its start; where they do not, the time stays whole. At 200 in a wide font they do not; between 180 and 260
-    // in each family some width has them fit. Under a panel of 220 the gaps of line 1 are `s1`, else `s2`.
+    // The fonts of the machine set how wide the words are, so each width is checked against its own measures. Where
+    // the title cannot keep its start beside the word, the word goes, its dot stays and the time is whole. Where the
+    // title's start fits beside the dot, the title keeps it. A wide font has no room for it at 200: the sweep from
+    // 180 to 400 finds the widths where it fits, in each of three families. Under a panel of 220 the gaps of line 1
+    // are `s1`, else `s2`. Within 1 px of a limit the rounding of the layout decides, and the test does not.
     val families = listOf("the default" to null, "monospace" to androidx.compose.ui.text.font.FontFamily.Monospace,
                           "serif" to androidx.compose.ui.text.font.FontFamily.Serif)
     for ((name, family) in families) {
       var kept = 0
-      for (width in listOf(200) + (180..260 step 4)) runComposeUiTest {
+      var stayed = 0
+      for (width in 180..400 step 4) runComposeUiTest {
         var dropped: Boolean? = null
         setContent {
           CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18, sans = family)) {
@@ -380,25 +408,31 @@ class KitThreadRowUiTest {
         }
         waitForIdle()
         val at = "at $width in $name"
-        // At 200 the word goes in any font. In a wider panel a narrow font can keep it: that is the test after this one.
-        val wordShown = onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size
-        if (width != 200 && wordShown == 1) {
-          assertEquals(false, dropped, at)
-          return@runComposeUiTest
-        }
-        assertEquals(0, wordShown, "the word goes $at")
-        assertEquals(true, dropped, at)
-        assertEquals("13h 21m".length, drawn("13h 21m"), "the time is whole $at")
+        val scale = density.density
         val room = titleRoomBesideDot("13h 21m", if (width >= 220) KitSpace.s2 else KitSpace.s1)
         val start = titleStart("Release 0.2.0")
-        if (room >= start) {
+        val beside = room - wordWidth("13h 21m", "Working") - KitSpace.s1_5 * scale
+        assertEquals("13h 21m".length, drawn("13h 21m"), "the time is whole $at")
+        // The row still says its word.
+        assertTrue(rowSaid(rows[0]).contains("Working"))
+        val words = onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size
+        if (beside >= start + scale) {
+          assertEquals(1, words, "the word stays $at: beside it $beside, start $start")
+          assertEquals(false, dropped, at)
+          stayed++
+          return@runComposeUiTest
+        }
+        if (beside > start - scale) return@runComposeUiTest
+        assertEquals(0, words, "the word goes $at: beside it $beside, start $start")
+        assertEquals(true, dropped, at)
+        assertTrue(dotBefore("13h 21m"), "the dot stays $at")
+        if (room >= start + scale) {
           assertTrue(drawn("Release 0.2.0") >= 1, "the title keeps its start $at: room $room, start $start")
           kept++
         }
-        // The row still says its word.
-        assertTrue(rowSaid(rows[0]).contains("Working"))
       }
       assertTrue(kept > 0, "in $name some width keeps the title's start beside the dot")
+      assertTrue(stayed > 0, "in $name some width keeps the word")
     }
   }
 

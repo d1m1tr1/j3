@@ -546,13 +546,18 @@ class ThreadsPanelUiTest {
   @Test
   fun `the empty page has its two buttons side by side where both fit, else one under the other, as A8 draws them`() {
     // The buttons are as wide as their words in the font of the machine: the panel's width where both fit is
-    // reckoned from them. The page has `s4` at each side, the buttons `s2` between them.
-    val (add, without, scale) = emptyButtons(316)
+    // reckoned from them. In a panel of 1000 each button has its whole width. The page has `s4` at each side, the
+    // buttons `s2` between them.
+    val (wide, wideWithout, scale) = emptyButtons(1000)
     val gap = j3.ui.kit.KitSpace.s2 * scale
-    val fits = add.width + gap + without.width <= (316 - 2 * j3.ui.kit.KitSpace.s4) * scale
-    assertTrue(if (fits) sideBySide(add, without, gap) else underEachOther(add, without, gap), "at 316, fits $fits: $add $without")
+    assertTrue(sideBySide(wide, wideWithout, gap), "at 1000: $wide $wideWithout")
+    val add = wide.width
+    val without = wideWithout.width
+    val fits = add + gap + without <= (316 - 2 * j3.ui.kit.KitSpace.s4) * scale
+    val (at316, without316) = emptyButtons(316)
+    assertTrue(if (fits) sideBySide(at316, without316, gap) else underEachOther(at316, without316, gap), "at 316, fits $fits: $at316 $without316")
     // The least panel where both fit, and one less.
-    val least = kotlin.math.ceil((add.width + gap + without.width) / scale).toInt() + 2 * j3.ui.kit.KitSpace.s4
+    val least = kotlin.math.ceil((add + gap + without) / scale).toInt() + 2 * j3.ui.kit.KitSpace.s4
     val (addAt, withoutAt) = emptyButtons(least)
     assertTrue(sideBySide(addAt, withoutAt, gap), "at $least: $addAt $withoutAt")
     val (addUnder, withoutUnder) = emptyButtons(least - 1)
