@@ -21,6 +21,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
@@ -856,6 +858,19 @@ class ThreadsPanelUiTest {
     assertEquals(listOf("a", "b", "c"), shownLists.last())
     assertEquals("b", neighbourThread(shownLists.last(), "c", forward = false))
     assertEquals("a", neighbourThread(shownLists.last(), "b", forward = false))
+  }
+
+  @Test
+  fun `Group and sort has no dot while a filter is on, as ThreadListA A8 draws it, and says the filter in its name`() = runComposeUiTest {
+    panel(ThreadsPanelState(emptyList(), filtered = true, archivedLink = "Archived · 14"))
+    val accent = kitValues(KitMode.Light).colors.accent
+    val pixels = onNodeWithContentDescription(groupAndSortName(true)).captureToImage().toPixelMap()
+    var dot = 0
+    for (x in 0 until pixels.width) for (y in 0 until pixels.height) {
+      val c = pixels[x, y]
+      if (kotlin.math.abs(c.red - accent.red) < 0.05f && kotlin.math.abs(c.green - accent.green) < 0.05f && kotlin.math.abs(c.blue - accent.blue) < 0.05f) dot++
+    }
+    assertEquals(0, dot, "no accent dot")
   }
 
   @Test

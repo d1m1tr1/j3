@@ -389,7 +389,7 @@ private fun itemLabel(item: ThreadListItem, archivedLink: String?): String = whe
 
 /**
  * The header of the list (Kit.png frame 3 `panel()`): `headerH` high, padding 0 × `s2`, gap `s1`. The field filters
- * threads; `Group and sort` opens its menu under itself and has an accent dot while a filter is [filtering]; `+` starts
+ * threads; `Group and sort` opens its menu under itself and says in its name when a filter is [filtering]; `+` starts
  * a new thread.
  */
 @Composable
@@ -404,8 +404,8 @@ private fun ThreadsHeader(query: String, onQuery: (String) -> Unit, actions: Thr
     KitField(query, onQuery, Modifier.weight(1f), placeholder = "Filter threads", icon = ThreadListIcons.search)
     // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
     Box(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }) {
+      // No dot while filtering: ThreadListA.png A8 draws none. The name says the filter is on.
       IconButton(ThreadListIcons.sort, groupAndSortName(filtering), onClick = { actions.listMenu(host(), bounds) })
-      if (filtering) Box(Modifier.align(Alignment.TopEnd).size(Kit.size.dot.dp).clip(CircleShape).background(Kit.colors.accent, CircleShape))
     }
     IconButton(ThreadListIcons.plus, if (key.isEmpty()) "New Thread" else "New Thread $key", onClick = actions.newThread)
   }
