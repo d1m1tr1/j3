@@ -21,6 +21,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import j3.ui.ThreadNow
 import j3.ui.PrTone
 import j3.ui.RowKind
@@ -84,26 +91,61 @@ class KitThreadRowUiTest {
       draw(base)
       val type = kitType(base)
       val slots = rowSlots(type, badgeSide(BadgeSize.Inline, type.badge.line), KitSizes.DOT)
+      val density = this.density.density
+      // Unclipped: a clip would hide what is cut.
+      fun bounds(node: androidx.compose.ui.semantics.SemanticsNode) =
+        androidx.compose.ui.geometry.Rect(node.positionInRoot / density, androidx.compose.ui.geometry.Size(node.size.width / density, node.size.height / density))
+      fun inside(inner: androidx.compose.ui.geometry.Rect, outer: androidx.compose.ui.geometry.Rect) =
+        inner.top >= outer.top - 0.5f && inner.bottom <= outer.bottom + 0.5f && inner.left >= outer.left - 0.5f && inner.right <= outer.right + 0.5f
       for (row in rows) {
-        val box = onNodeWithTag("row-${row.threadId}").getUnclippedBoundsInRoot()
-        val texts = onAllNodes(hasAnyAncestor(hasTestTag("row-${row.threadId}")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
-        assertTrue(texts.isNotEmpty(), "${row.threadId} has words")
-        for (text in texts) {
-          val b = text.boundsInRoot
-          val words = text.config[SemanticsProperties.Text].joinToString()
-          val density = this.density.density
-          val top = b.top / density
-          val bottom = b.bottom / density
-          assertTrue(top >= box.top.value - 0.5f && bottom <= box.bottom.value + 0.5f, "base $base ${row.threadId} '$words' $top..$bottom in ${box.top}..${box.bottom}")
-          assertTrue(b.left / density >= box.left.value - 0.5f && b.right / density <= box.right.value + 0.5f, "base $base ${row.threadId} '$words' leaves the row's width")
-          assertTrue(bottom - top <= slots.line1 + 0.5f, "base $base ${row.threadId} '$words' is one line: ${bottom - top} of ${slots.line1}")
-          // Its whole line is drawn: the height it was given is not less than its line's.
-          val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
-          text.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
-          assertTrue(layouts.isNotEmpty() && layouts[0].size.height >= layouts[0].multiParagraph.height - 0.5f, "base $base ${row.threadId} '$words' is cut at its top or bottom")
+        val tag = "row-${row.threadId}"
+        val box = bounds(onNodeWithTag(tag).fetchSemanticsNode())
+        for ((line, slot) in listOf(THREAD_ROW_LINE1 to slots.line1, THREAD_ROW_LINE2 to slots.line2)) {
+          val lines = onAllNodes(hasAnyAncestor(hasTestTag(tag)) and hasTestTag(line), useUnmergedTree = true).fetchSemanticsNodes()
+          for (lineNode in lines) {
+            val lineBox = bounds(lineNode)
+            assertTrue(inside(lineBox, box), "base $base $tag $line $lineBox leaves the row $box")
+            assertTrue(lineBox.height >= slot - 0.5f, "base $base $tag $line is ${lineBox.height}, its slot $slot")
+            val texts = onAllNodes(hasAnyAncestor(hasTestTag(tag)) and hasAnyAncestor(hasTestTag(line)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
+              .fetchSemanticsNodes()
+            for (text in texts) {
+              val words = text.config[SemanticsProperties.Text].joinToString()
+              val b = bounds(text)
+              assertTrue(inside(b, lineBox), "base $base $tag '$words' $b leaves its line $lineBox")
+              assertTrue(b.height <= slot + 0.5f, "base $base $tag '$words' is ${b.height}, its slot $slot")
+              // Its whole line is drawn: the height it was given is not less than its line's.
+              val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+              text.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+              assertTrue(layouts.isNotEmpty() && layouts[0].size.height >= layouts[0].multiParagraph.height - 0.5f, "base $base $tag '$words' is cut at its top or bottom")
+            }
+          }
+        }
+        assertTrue(onAllNodes(hasAnyAncestor(hasTestTag(tag)) and hasTestTag(THREAD_ROW_LINE1), useUnmergedTree = true).fetchSemanticsNodes().size == 1, "$tag has line 1")
+      }
+    }
+  }
+
+  @Test
+  fun `in a list, Tab from the list goes to the buttons of the focused row`() = runComposeUiTest {
+    val listState = KitListState()
+    var pressed = 0
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Column(Modifier.width(300.dp)) {
+          androidx.compose.foundation.layout.Box(Modifier.testTag("before").focusable())
+          KitList(2, listState, Modifier.height(200.dp).testTag("list"), label = { rows[it].title }, key = { rows[it].threadId }) { index, shown ->
+            KitThreadRow(rows[index], inList = shown, buttons = { IconButton(WARNING_ICON, "Pin", onClick = { pressed++ }, size = IconButtonSize.Row, modifier = Modifier.testTag("pin$index")) })
+          }
         }
       }
     }
+    onNodeWithTag("before").requestFocus()
+    onNodeWithTag("before").performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    onNodeWithTag("list").assertIsFocused()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    onNodeWithTag("pin0").assertIsFocused()
   }
 
   @Test

@@ -22,6 +22,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -154,6 +158,19 @@ private const val LABEL_BAR_CORNER = 1f
 private const val NAME_GOES = 260 - 2 * KitSpace.s2
 private const val MARK_GOES = 220 - 2 * KitSpace.s2
 
+/** The width of the outline of a row under the pointer in High Contrast. */
+private const val HOVER_OUTLINE = 1
+
+/**
+ * Narrow rows: under a panel of 220 the chip of a pull request and the lines changed go too, before the state word and
+ * the time, which never do.
+ */
+private const val CHIP_GOES = MARK_GOES
+
+/** The test tags of a row's two lines. */
+const val THREAD_ROW_LINE1 = "thread-row-line1"
+const val THREAD_ROW_LINE2 = "thread-row-line2"
+
 /** The test tag of the link to the starter on line 2. */
 const val STARTER_LINK = "thread-row-starter"
 
@@ -200,7 +217,7 @@ fun KitThreadRow(
   var frame = modifier.fillMaxWidth()
   if (row.reviews) frame = frame.padding(start = REVIEW_INSET.dp)
   frame = frame.heightIn(min = (if (one) Kit.size.row1 else Kit.size.row2).dp).clip(shape).background(look.ground, shape)
-  if (shown.over && !row.selected && colors.hoverOutline != null) frame = frame.border(1.dp, colors.hoverOutline, shape)
+  if (shown.over && !row.selected && colors.hoverOutline != null) frame = frame.border(HOVER_OUTLINE.dp, colors.hoverOutline, shape)
   frame = frame.kitFocusRing(shown.ring, shape, FOCUS_OFFSET_ROW)
     .let { if (inList != null) it.kitListRowBehaviour(state, rowSaid(row), onMenu, onOpen, customActions, selected = row.selected) else it.kitRowBehaviour(state, rowSaid(row), onMenu, onOpen, customActions, selected = row.selected) }
   if (label != null) frame = frame.drawWithContent {
@@ -215,12 +232,13 @@ fun KitThreadRow(
       Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = if (one) 0.dp else KitSpace.dp.s0_5).heightIn(min = (if (one) Kit.size.row1 else 0).dp),
       verticalArrangement = if (one) Arrangement.Center else Arrangement.spacedBy(KitSpace.dp.s0_5),
     ) {
-      Row(Modifier.fillMaxWidth().height(slots.line1.dp), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.fillMaxWidth().height(slots.line1.dp).testTag(THREAD_ROW_LINE1), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
         if (row.reviews) BasicText("↳", Modifier.clearAndSetSemantics {}, style = Kit.type.body.copy(color = look.meta), maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
           Box(Modifier.clearAndSetSemantics {}) { AgentBadge(row.agentId, row.agentName, size = BadgeSize.Inline) }
           if (row.children.isNotEmpty()) {
-            Box(Modifier.clickable(onClick = onToggleKids).semantics { contentDescription = if (kidsOpen) HIDE_SUBAGENTS else SHOW_SUBAGENTS; role = Role.Button }) {
+            // In a list the keys fold it (Left and Right): it is no Tab stop there.
+            Box(Modifier.focusProperties { canFocus = inList == null }.clickable(onClick = onToggleKids).semantics { contentDescription = if (kidsOpen) HIDE_SUBAGENTS else SHOW_SUBAGENTS; role = Role.Button }) {
               FoldChevron(kidsOpen, look.meta)
             }
           }
@@ -230,25 +248,43 @@ fun KitThreadRow(
           BasicText(row.title, Modifier.weight(1f, fill = false), style = title.copy(color = look.title), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           if (row.pinMark) LineIcon(PIN_ICON, look.meta, size = ROW_GLYPH.toFloat())
         }
-        if (showButtons && place == HoverPlace.Line1) buttons!!()
+        if (showButtons && place == HoverPlace.Line1) RowButtons(inList, buttons!!)
         else {
-          RowChip(row, look)
+          if (room >= CHIP_GOES) RowChip(row, look)
           RowEnd(row, look, word?.word, word?.dot)
         }
       }
       if (!one) {
         Row(
-          Modifier.fillMaxWidth().heightIn(min = slots.line2.dp).padding(start = (badgeSide(BadgeSize.Inline, Kit.px.badge.line) + KitSpace.s2).dp),
+          Modifier.fillMaxWidth().heightIn(min = slots.line2.dp).testTag(THREAD_ROW_LINE2).padding(start = (badgeSide(BadgeSize.Inline, Kit.px.badge.line) + KitSpace.s2).dp),
           horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
         ) {
-          Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, onStarter) }
-          if (showButtons && place == HoverPlace.Line2) buttons!!()
-          else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES)
+          Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter) }
+          if (showButtons && place == HoverPlace.Line2) RowButtons(inList, buttons!!)
+          else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
         }
         if (answer != null) Box(Modifier.padding(start = (badgeSide(BadgeSize.Inline, Kit.px.badge.line) + KitSpace.s2).dp)) { answer() }
       }
     }
   }
+}
+
+/**
+ * The row's buttons. In a list, on the row the focus is on, Tab from the list goes to them ([RowShown.actionsFocus]),
+ * as it goes to a [KitRow]'s actions.
+ */
+@Composable
+private fun RowScope.RowButtons(inList: RowShown?, buttons: @Composable RowScope.() -> Unit) {
+  val actionsFocus = inList?.actionsFocus
+  val told = inList?.actionsFocused
+  var group: Modifier = if (actionsFocus != null) Modifier.focusRequester(actionsFocus).focusGroup() else Modifier
+  if (told != null) group = group.onFocusChanged { told(it.hasFocus) }
+  val report = inList?.actionsShown
+  androidx.compose.runtime.DisposableEffect(actionsFocus, report) {
+    report?.invoke(actionsFocus != null)
+    onDispose { if (actionsFocus != null) report?.invoke(false) }
+  }
+  Row(group, horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
 }
 
 /** The chip of the row's pull request: its number, and the glyph in the colour of its state. */
@@ -274,7 +310,7 @@ private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotS
 
 /** The end of line 2: the project's mark and name, and the lines changed of an unread row. */
 @Composable
-private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, markShown: Boolean) {
+private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, markShown: Boolean, linesShown: Boolean) {
   Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
     if (markShown && row.projectLabel.isNotEmpty()) {
       Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
@@ -283,7 +319,7 @@ private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, 
       }
     }
     val lines = row.lines
-    if (lines != null && row.unread) {
+    if (lines != null && row.unread && linesShown) {
       val (added, removed) = linesText(lines)
       BasicText(
         buildAnnotatedString {
@@ -320,7 +356,7 @@ private fun ProjectMark(index: Int?, look: ThreadRowLook) {
 
 /** The words of line 2: the lead, the code in the code style, the tail; the worktree icon before a branch; the starter as a link. */
 @Composable
-private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, onStarter: (String) -> Unit) {
+private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inList: Boolean, onStarter: (String) -> Unit) {
   val secondary = Kit.type.secondary
   val code = Kit.type.code
   Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
@@ -340,7 +376,8 @@ private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, onSt
       if (id == null) BasicText(starter.title, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
       else BasicText(
         AnnotatedString(starter.title),
-        Modifier.testTag(STARTER_LINK).clickable(role = Role.Button) { onStarter(id) },
+        // In a list the row's Open button reaches the starter by key: the link is no Tab stop there.
+        Modifier.testTag(STARTER_LINK).focusProperties { canFocus = !inList }.clickable(role = Role.Button) { onStarter(id) },
         style = secondary.copy(color = look.link, textDecoration = if (selected) TextDecoration.Underline else null), maxLines = 1, softWrap = false,
         overflow = TextOverflow.Ellipsis,
       )
@@ -379,7 +416,7 @@ fun KitThreadChild(child: SubagentRow, onOpen: () -> Unit, modifier: Modifier = 
     line2 = RowTone.Quiet, pr = null)
   val said = listOf(child.task, child.word, child.time).filter { it.isNotEmpty() }.joinToString(", ")
   var frame = modifier.fillMaxWidth().height(Kit.size.row1.dp).clip(shape).background(look.ground, shape)
-  if (shown.over && colors.hoverOutline != null) frame = frame.border(1.dp, colors.hoverOutline, shape)
+  if (shown.over && colors.hoverOutline != null) frame = frame.border(HOVER_OUTLINE.dp, colors.hoverOutline, shape)
   frame = frame.kitFocusRing(shown.ring, shape, FOCUS_OFFSET_ROW)
     .let { if (inList != null) it.kitListRowBehaviour(state, said, null, onOpen) else it.kitRowBehaviour(state, said, null, onOpen) }
     .padding(start = CHILD_INSET.dp, end = KitSpace.dp.s2)
