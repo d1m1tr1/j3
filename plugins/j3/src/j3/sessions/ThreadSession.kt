@@ -1993,7 +1993,7 @@ class ThreadSession(
         subagents = kept, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
         // A thread the user settled stays settled.
         state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
-        turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome,
+        turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome, lastSaid = j3.ui.lastSaidOf(items, turn, outcome),
         problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
         // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
         limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,

@@ -80,6 +80,17 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `a turn that ends keeps the first line of the agent's last answer on the thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val watcher = watch(f, allow = true)
+      f.session.send("showcase")
+      watcher.cancel()
+      assertEquals("Done. hello.txt now says hello.", f.store.get(f.id)!!.lastSaid)
+    }
+  }
+
+  @Test
   fun `the session holds the agent's commands after the first turn and follows a later list`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

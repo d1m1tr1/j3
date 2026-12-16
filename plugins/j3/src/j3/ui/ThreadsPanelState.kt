@@ -155,6 +155,23 @@ fun firstWords(text: String, limit: Int): String {
   return j3.ui.chat.plain(atWord.ifEmpty { cut }, limit, oneLine = true).trimEnd('…') + "…"
 }
 
+/** The most characters of the agent's last words that a row keeps. */
+private const val LAST_SAID_SHOWN = 80
+
+/**
+ * What the row of a thread says it did after the turn [turn] ended with [outcome]: the first line of the agent's last
+ * answer in that turn, without the marks of Markdown, cut at a word at [LAST_SAID_SHOWN] characters. Null unless the
+ * turn ended done with words. A turn whose message is not in [items] says nothing.
+ */
+fun lastSaidOf(items: List<j3.threads.TranscriptItem>, turn: Int, outcome: TurnOutcome): String? {
+  if (outcome != TurnOutcome.DONE) return null
+  val from = items.indexOfLast { it.key == "t$turn-u" }
+  if (from < 0) return null
+  val said = items.subList(from + 1, items.size).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage ?: return null
+  // The first line only is looked at, before anything else is done with the text: an answer can be of any length.
+  return firstWords(j3.ui.chat.visible(lineLookedAt(said.text)), LAST_SAID_SHOWN).ifEmpty { null }
+}
+
 /** What a thread is to the person looking at the list. */
 enum class ThreadStatus(val label: String) {
   WORKING("Working"),
@@ -1107,6 +1124,7 @@ fun threadsPanelState(
       agentName = agent(thread),
       model = thread.modelId,
       pinned = thread.pinned,
+      lastSaid = thread.lastSaid,
       now = doing[thread.id],
       branch = branch,
       place = when {

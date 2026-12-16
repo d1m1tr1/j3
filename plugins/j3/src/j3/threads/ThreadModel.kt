@@ -73,6 +73,8 @@ data class J3Thread(
   val finishedAt: Long? = null,
   val outcome: TurnOutcome? = null,
   val problem: String? = null,
+  /** The first line of the agent's last answer in a turn that ended done, for the thread's row. Null for none, and in an old file. */
+  val lastSaid: String? = null,
   /** While waiting: a question is open (the agent's, or j3's own about setup scripts), not only an approval. */
   val question: Boolean = false,
   /** The branch the thread's worktree starts from; null for where the checkout is when the worktree is made. */
