@@ -322,4 +322,70 @@ class KitListUiTest {
     waitForIdle()
     onNodeWithTag("after").assertIsFocused()
   }
+
+  // --- the focus by key ------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `after an insert before the focused row, Enter opens the same row and Shift+F10 opens its menu`() = runComposeUiTest {
+    var items by mutableStateOf(listOf("alpha", "beta", "gamma"))
+    val keyed = KitListState()
+    val openedNames = ArrayList<String>()
+    val menuNames = ArrayList<String>()
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        val shown = items
+        KitList(
+          shown.size, keyed, Modifier.width(300.dp).height(200.dp).testTag("list"), key = { shown[it] }, label = { shown[it] },
+          onOpen = { openedNames.add(shown[it]) }, onMenu = { menuNames.add(shown[it]) },
+        ) { index, rowShown ->
+          KitRow(AnnotatedString(shown[index]), inList = rowShown)
+        }
+      }
+    }
+    onNodeWithTag("list").requestFocus()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown) }
+    waitForIdle()
+    assertEquals(1, keyed.focused)
+    items = listOf("new", "other", "alpha", "beta", "gamma")
+    waitForIdle()
+    assertEquals(3, keyed.focused, "the focus follows beta")
+    onNodeWithTag("list").performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(listOf("beta"), openedNames)
+    onNodeWithTag("list").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.F10) } }
+    waitForIdle()
+    assertEquals(listOf("beta"), menuNames)
+    // A row before it goes: the focus stays on beta.
+    items = listOf("other", "alpha", "beta", "gamma")
+    waitForIdle()
+    assertEquals(2, keyed.focused)
+    // Beta goes: the row now at its place.
+    items = listOf("other", "alpha", "gamma")
+    waitForIdle()
+    assertEquals(2, keyed.focused)
+    onNodeWithTag("list").performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(listOf("beta", "gamma"), openedNames)
+  }
+
+  @Test
+  fun `the first visible row stays when a row above it goes`() = runComposeUiTest {
+    var items by mutableStateOf(List(40) { "row$it" })
+    val keyed = KitListState()
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        val shown = items
+        KitList(shown.size, keyed, Modifier.width(300.dp).height(120.dp).testTag("list"), key = { shown[it] }, label = { shown[it] }) { index, rowShown ->
+          KitRow(AnnotatedString(shown[index]), Modifier.testTag(shown[index]), inList = rowShown)
+        }
+      }
+    }
+    runOnIdle { kotlinx.coroutines.runBlocking { keyed.scroll.scrollToItem(10) } }
+    waitForIdle()
+    assertEquals(10, keyed.scroll.firstVisibleItemIndex)
+    items = items - "row2"
+    waitForIdle()
+    assertEquals(9, keyed.scroll.firstVisibleItemIndex)
+    onNodeWithTag("row10").assertExists()
+  }
 }

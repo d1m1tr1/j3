@@ -66,10 +66,12 @@ fun FoldChevron(open: Boolean, color: Color, modifier: Modifier = Modifier, up: 
 fun KitTree(
   nodes: List<KitTreeNode>, state: KitListState, modifier: Modifier = Modifier, selectable: Boolean = true,
   icon: (@Composable (Int) -> Unit)? = null, onToggle: (Int) -> Unit, onOpen: (Int) -> Unit = {}, onMenu: ((Int) -> Unit)? = null,
+  /** The key of each node: given, the focus and the selection stay on their nodes when nodes before them fold or unfold. */
+  key: ((Int) -> Any)? = null,
 ) {
   val views = treeViews(nodes)
   KitList(
-    nodes.size, state, modifier, selectable = selectable, label = { nodes[it].label }, onMenu = onMenu,
+    nodes.size, state, modifier, selectable = selectable, label = { nodes[it].label }, onMenu = onMenu, key = key,
     onOpen = { if (nodes[it].expandable) onToggle(it) else onOpen(it) },
     onKey = { index, key ->
       when (val action = treeKey(views[index], key)) {

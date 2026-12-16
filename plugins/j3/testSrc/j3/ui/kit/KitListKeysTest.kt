@@ -105,4 +105,39 @@ class KitListKeysTest {
     assertEquals(null, listKeyOf(Key.F10, KeyEventType.KeyDown, shift = false))
     assertEquals(ListKey.Menu, listKeyOf(Key.Menu, KeyEventType.KeyDown, shift = false))
   }
+
+  // --- the focus by key ------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `an item added before the focused one keeps the focus on it`() {
+    assertEquals(2, refocus(listOf("n", "a", "b", "c"), focusedKey = "b", oldIndex = 1, enabled = { true }))
+  }
+
+  @Test
+  fun `an item removed before it keeps it`() {
+    assertEquals(0, refocus(listOf("b", "c"), focusedKey = "b", oldIndex = 1, enabled = { true }))
+  }
+
+  @Test
+  fun `the focused item gone goes to the nearest enabled one`() {
+    // b was at 1: the item now at its place is the nearest.
+    assertEquals(1, refocus(listOf("a", "c", "d"), focusedKey = "b", oldIndex = 1, enabled = { true }))
+    // That one is disabled: the one before it.
+    assertEquals(0, refocus(listOf("a", "c", "d"), focusedKey = "b", oldIndex = 1, enabled = { it != 1 }))
+    // It was the last: the new last.
+    assertEquals(1, refocus(listOf("a", "c"), focusedKey = "d", oldIndex = 3, enabled = { true }))
+    // Nothing is left that can take it.
+    assertEquals(-1, refocus(emptyList(), focusedKey = "d", oldIndex = 3, enabled = { true }))
+    assertEquals(-1, refocus(listOf("a"), focusedKey = "d", oldIndex = 0, enabled = { false }))
+    // A disabled item that is still there gives it to the nearest enabled one.
+    assertEquals(2, refocus(listOf("a", "b", "c"), focusedKey = "b", oldIndex = 1, enabled = { it != 1 && it != 0 }))
+  }
+
+  @Test
+  fun `no key keeps today's index rule`() {
+    assertEquals(1, refocus(listOf("a", "b", "c"), focusedKey = null, oldIndex = 1, enabled = { true }))
+    assertEquals(-1, refocus(listOf("a", "b", "c"), focusedKey = null, oldIndex = -1, enabled = { true }))
+    // Past the end: the last enabled row, as a list that got shorter does.
+    assertEquals(2, refocus(listOf("a", "b", "c"), focusedKey = null, oldIndex = 7, enabled = { true }))
+  }
 }
