@@ -294,7 +294,9 @@ open class ThreadStore(
     synchronized(lock) { transcripts[id]?.let { return it.values.toList() } }
     // Read outside the lock: a reader that goes through every thread must not hold up the threads that work.
     val read = try {
-      readTranscript(id).items
+      // Whether the file is there cannot be told (its folder cannot be looked into): that is not a transcript with nothing in it.
+      val file = folder(id).resolve(TRANSCRIPT)
+      if (!Files.exists(file) && !Files.notExists(file)) null else readTranscript(id).items
     }
     catch (_: java.io.IOException) {
       // Deleted at this moment, or not readable.

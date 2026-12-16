@@ -2029,4 +2029,14 @@ class ThreadsPanelStateTest {
     // Without the id, the same folder is a project of its own: the builder asks no file.
     assertEquals("somewhere", threadsPanelState(listOf(t), nowMs = now).groups.single().rows.single().projectLabel)
   }
+
+  @Test
+  fun `a review in Needs you keeps the order of kind and wait, and the bottom bar leads to the first row drawn`() {
+    val parent = failed("F")
+    val review = waits("R", question = true).copy(reviewOf = j3.review.ReviewOf("F", "Title F", ""))
+    val state = threadsPanelState(listOf(parent, review), nowMs = now, waiting = mapOf("R" to Waiting("Question", null, since = now - 60_000)))
+    val rows = state.groups.single { it.id == NEEDS_YOU_ID }.rows
+    assertEquals(listOf("R", "F"), rows.map { it.threadId })
+    assertEquals(rows.first().threadId, state.needsYouId)
+  }
 }

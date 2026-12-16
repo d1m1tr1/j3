@@ -1760,4 +1760,20 @@ class ThreadStoreTest {
     // A thread that is not there has nothing either.
     assertEquals(emptyList<TranscriptItem>(), store.peekTranscriptOrNull("gone"))
   }
+
+  @Test
+  fun `a transcript whose folder cannot be looked into is not read as empty`() = withTempHome { home ->
+    val id = ThreadStore().create("/repo", "replay", null, "T").id
+    val folder = home.resolve("threads").resolve(id)
+    val store = ThreadStore()
+    val before = Files.getPosixFilePermissions(folder)
+    Files.setPosixFilePermissions(folder, emptySet())
+    try {
+      // Whether the file is there cannot be told: j3 does not know what the thread asks.
+      assertNull(store.peekTranscriptOrNull(id))
+    }
+    finally {
+      Files.setPosixFilePermissions(folder, before)
+    }
+  }
 }

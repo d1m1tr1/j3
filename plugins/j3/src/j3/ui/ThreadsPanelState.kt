@@ -1194,8 +1194,9 @@ fun threadsPanelState(
   }
   val settled = threads.filter { it.state == ThreadState.SETTLED }
   if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, RowKind.SETTLED) }, SETTLED_ID)
-  // A review stands right under the thread it reviews when both are in one section.
-  for (i in groups.indices) groups[i] = groups[i].copy(rows = reviewsUnder(groups[i].rows, threads.mapNotNull { t -> t.reviewOf?.let { t.id to it.threadId } }.toMap()))
+  // A review stands right under the thread it reviews when both are in one section. Not in Needs you: there the kind
+  // and the wait give the order.
+  for (i in groups.indices) if (groups[i].id != NEEDS_YOU_ID) groups[i] = groups[i].copy(rows = reviewsUnder(groups[i].rows, threads.mapNotNull { t -> t.reviewOf?.let { t.id to it.threadId } }.toMap()))
   // The bottom bar counts what the sections hold: its numbers and the heads of the sections agree.
   val summary = listOfNotNull(
     working.size.takeIf { it > 0 }?.let { "$it working" },
