@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -32,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -206,7 +204,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
   val list = remember { KitListState() }
   // The list as it is when the row is looked for, not as it was when the request came.
-  val latest by androidx.compose.runtime.rememberUpdatedState(state)
+  // The list as it is drawn, held rows where they are drawn.
+  val latest by androidx.compose.runtime.rememberUpdatedState(view)
   val latestKids by androidx.compose.runtime.rememberUpdatedState(closedKids)
   LaunchedEffect(locate) {
     val request = locate ?: return@LaunchedEffect
@@ -288,7 +287,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
               item.row, rowShown, actions, kidsOpen = item.row.threadId !in closedKids,
               onToggleKids = { foldKids(item.row.threadId, item.row.threadId !in closedKids) },
               onAnswer = { choice -> press(item.row, choice) }, answerPressed = pressedOf(item.row) in pressed,
-              onHeld = { on -> val id = item.row.threadId; pointed = if (on) pointed + id else pointed - id }, menuOpen = menuFor != null,
+              onHeld = { on -> val id = item.row.threadId; pointed = if (on) pointed + id else pointed - id }, menuOpen = menuFor != null, menuOwn = menuFor == item.row.threadId,
             )
             is ThreadListItem.Child -> KitThreadChild(item.child, onOpen = { actions.openAt(item.threadId, item.child.key) }, inList = rowShown)
             ThreadListItem.Archived -> state.archivedLink?.let { ArchivedLink(it, rowShown, actions.openArchived) }
@@ -439,6 +438,8 @@ private fun ThreadListRow(
   onHeld: (Boolean) -> Unit = {},
   /** A row menu is open: no card shows. */
   menuOpen: Boolean = false,
+  /** This row's menu is open: the row keeps its height as it keeps its place. */
+  menuOwn: Boolean = false,
 ) {
   val state = rememberRowShown()
   val over = state.shown().over
@@ -450,7 +451,7 @@ private fun ThreadListRow(
   // The pointer over the row's whole place, the height it keeps included.
   val place = remember { MutableInteractionSource() }
   val overPlace by place.collectIsHoveredAsState()
-  val holds = over || overPlace || shown.ring || within
+  val holds = over || overPlace || shown.ring || within || menuOwn
   val latestHeld by androidx.compose.runtime.rememberUpdatedState(onHeld)
   LaunchedEffect(holds) {
     latestHeld(holds)
@@ -469,7 +470,6 @@ private fun ThreadListRow(
     Modifier.onFocusChanged { within = it.hasFocus }
       .hoverable(place)
       .onSizeChanged { if (holds && it.height > tallest) tallest = it.height }
-      .heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { tallest.toDp() })
       .pointerInput(row.threadId) {
         awaitPointerEventScope {
           while (true) {
@@ -486,7 +486,7 @@ private fun ThreadListRow(
   ) {
     j3.ui.kit.KitThreadCardArea(card, over = over && !overButtons && !menuOpen) {
       KitThreadRow(
-        row, inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
+        row, Modifier.heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { tallest.toDp() }), inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
         onAnswer = onAnswer, answerPressed = answerPressed,
       )

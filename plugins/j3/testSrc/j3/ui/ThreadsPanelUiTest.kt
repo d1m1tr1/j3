@@ -915,4 +915,32 @@ class ThreadsPanelUiTest {
     waitForIdle()
     assertEquals(0, card(), "its menu takes it away")
   }
+
+  @Test
+  fun `Codex on ba504b2 - a row with its menu open keeps its height, and Locate finds a held row where it is drawn`() = runComposeUiTest {
+    var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma))
+    var menuFor by androidx.compose.runtime.mutableStateOf<String?>(null)
+    var locate by androidx.compose.runtime.mutableStateOf<LocateRequest?>(null)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Box(Modifier.size(316.dp, 900.dp)) { ThreadsPanel(holdState(threads), holdActions, locate = locate, menuFor = menuFor) }
+      }
+    }
+    menuFor = "b"
+    waitForIdle()
+    val before = rowOf("Beta work").fetchSemanticsNode().boundsInRoot
+    // Beta ends and is read while its menu is open: a row of one line in Done, held in Working at its height.
+    threads = listOf(alpha, beta.copy(state = j3.threads.ThreadState.IDLE, finishedAt = ThreadListSamples.NOW_MS - 1_000, outcome = j3.threads.TurnOutcome.DONE,
+      readAt = ThreadListSamples.NOW_MS), gamma)
+    waitForIdle()
+    assertEquals(before, rowOf("Beta work").fetchSemanticsNode().boundsInRoot, "its height stays while its menu is open")
+    // Settled starts closed; Beta is drawn in Working all the same: Locate opens no section for it.
+    threads = listOf(alpha, beta.copy(state = j3.threads.ThreadState.SETTLED, finishedAt = ThreadListSamples.NOW_MS - 1_000, outcome = j3.threads.TurnOutcome.DONE,
+      readAt = ThreadListSamples.NOW_MS), gamma)
+    waitForIdle()
+    locate = LocateRequest("b", 1)
+    waitForIdle()
+    assertEquals(0, onAllNodes(androidx.compose.ui.test.hasContentDescription("Settled", substring = true) and androidx.compose.ui.test.hasContentDescription("expanded", substring = true))
+      .fetchSemanticsNodes().size, "Settled stays closed")
+  }
 }
