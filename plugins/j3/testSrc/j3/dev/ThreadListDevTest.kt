@@ -41,4 +41,19 @@ class ThreadListDevTest {
     val commands = j3PluginFolder()!!.resolve("src/j3/dev/DevCommands.kt").readText()
     assertTrue("\"thread-list-a\" -> " in commands)
   }
+
+  @Test
+  fun `the other samples give the rows the board draws apart from frame 3`() {
+    val more = ThreadListSamples.moreState()
+    val rows = more.groups.flatMap { it.rows }.associateBy { it.threadId }
+    assertEquals("No project", rows.getValue("scr").projectLabel)
+    assertEquals(null, rows.getValue("scr").projectMark)
+    assertTrue(!j3.ui.oneLine(rows.getValue("scr")), "the no-project row has its second line, and its mark")
+    assertTrue(more.groups.any { it.id == j3.ui.SETTLED_ID })
+    assertEquals("Plan", stateWord(rows.getValue("plan"))?.word)
+    assertEquals(listOf(j3.ui.PrTone.Open, j3.ui.PrTone.Closed, j3.ui.PrTone.Draft), listOf("open", "shut", "drf").map { rows.getValue(it).prTone })
+    assertEquals("rel", rows.getValue("sub").startedBy?.threadId)
+    assertEquals(null, rows.getValue("gone").startedBy?.threadId)
+    assertEquals(listOf("j3:messages"), ThreadListSamples.foundState().groups.map { it.id }.filter { it == j3.ui.MESSAGES_ID })
+  }
 }

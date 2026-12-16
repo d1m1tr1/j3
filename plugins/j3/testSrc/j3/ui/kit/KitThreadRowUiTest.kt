@@ -228,4 +228,17 @@ class KitThreadRowUiTest {
     assertEquals("Working".length, visible("Working"))
     assertEquals("13h 21m".length, visible("13h 21m"))
   }
+
+  @Test
+  fun `line 2 starts under the title, in a wide panel and a narrow one`() {
+    for (panel in listOf(316, 200)) runComposeUiTest {
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+          Column(Modifier.width((panel - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[2]) }
+        }
+      }
+      fun left(words: String) = onAllNodesWithText(words, useUnmergedTree = true).fetchSemanticsNodes().single().positionInRoot.x
+      assertEquals(left("Update button in Settings › Agents"), left("Added the button and 6 tests"), 0.5f, "panel $panel")
+    }
+  }
 }

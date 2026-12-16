@@ -229,12 +229,14 @@ fun KitThreadRow(
   val place = hoverPlace(row)
   BoxWithConstraints(frame) {
     val room = maxWidth.value
+    // Under a panel of 220 the gaps of line 1 are `s1`: the title keeps its start beside the word and the time. Line 2
+    // starts under the title.
+    val gap = if (room >= MARK_GOES) KitSpace.dp.s2 else KitSpace.dp.s1
+    val inset = badgeSide(BadgeSize.Inline, Kit.px.badge.line).dp + gap
     Column(
       Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = if (one) 0.dp else KitSpace.dp.s0_5).heightIn(min = (if (one) Kit.size.row1 else 0).dp),
       verticalArrangement = if (one) Arrangement.Center else Arrangement.spacedBy(KitSpace.dp.s0_5),
     ) {
-      // Under a panel of 220 the gaps of line 1 are `s1`: the title keeps its start beside the word and the time.
-      val gap = if (room >= MARK_GOES) KitSpace.dp.s2 else KitSpace.dp.s1
       Row(Modifier.fillMaxWidth().height(slots.line1.dp).testTag(THREAD_ROW_LINE1), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
         if (row.reviews) BasicText("↳", Modifier.clearAndSetSemantics {}, style = Kit.type.body.copy(color = look.meta), maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
@@ -259,14 +261,14 @@ fun KitThreadRow(
       }
       if (!one) {
         Row(
-          Modifier.fillMaxWidth().heightIn(min = slots.line2.dp).testTag(THREAD_ROW_LINE2).padding(start = (badgeSide(BadgeSize.Inline, Kit.px.badge.line) + KitSpace.s2).dp),
+          Modifier.fillMaxWidth().heightIn(min = slots.line2.dp).testTag(THREAD_ROW_LINE2).padding(start = inset),
           horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
         ) {
           Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter) }
           if (showButtons && place == HoverPlace.Line2) RowButtons(inList, buttons!!)
           else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
         }
-        if (answer != null) Box(Modifier.padding(start = (badgeSide(BadgeSize.Inline, Kit.px.badge.line) + KitSpace.s2).dp)) { answer() }
+        if (answer != null) Box(Modifier.padding(start = inset)) { answer() }
       }
     }
   }

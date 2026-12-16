@@ -118,7 +118,8 @@ object ThreadListSamples {
         SubagentInfo("a2", "Run the reader tests", state = SubagentState.FAILED, startedAt = NOW_MS - 3 * MINUTE, endedAt = NOW_MS - 2 * MINUTE),
       ),
     ),
-    thread("scr", "replay", "Sketch a parser", "scratch-1", finishedAgo = 40 * MINUTE),
+    thread("scr", "replay", "Sketch a parser", "scratch-1", finishedAgo = 40 * MINUTE, read = false).copy(lastSaid = "Wrote a first parser"),
+    thread("old", "codex", "Move the docs to the new site", "j3", ThreadState.SETTLED, finishedAgo = 5 * DAY),
     thread("open", "codex", "Add tax to the cart", "shop", finishedAgo = 3 * HOUR).copy(pull = PullRef(52, PullState.OPEN, false, "https://example.invalid/52", NOW_MS)),
     thread("shut", "claude", "Try a second cart", "shop", finishedAgo = 5 * HOUR).copy(pull = PullRef(50, PullState.CLOSED, false, "https://example.invalid/50", NOW_MS)),
     thread("drf", "claude", "Refund flow", "shop", finishedAgo = 6 * HOUR).copy(pull = PullRef(53, PullState.OPEN, true, "https://example.invalid/53", NOW_MS)),
@@ -132,9 +133,14 @@ object ThreadListSamples {
     "res" to ThreadNow.ForResource("the dev database", "Rebuild the cache", 90_000L),
   )
 
-  /** The list of the other rows: drafts, a plan, a pinned working row, waits, no project, pull requests, starters. */
+  /** The list of the other rows: drafts, a plan, a pinned working row, waits, no project, pull requests, starters, Settled. */
   fun moreState(): ThreadsPanelState =
     threadsPanelState(more + frame3.filter { it.id == "rel" }, NOW_MS, waiting = moreWaiting, doing = moreDoing, scratchIds = setOf("scr"))
+
+  /** A search of frame 3 for `tax` that also found a message of Release 0.2.0 (frame A3). */
+  fun foundState(): ThreadsPanelState = frame3State().search(
+    "tax", listOf(j3.palette.PaletteItem.MessageItem("rel", "t2-a", "…the tax rules change in the release notes…", "Release 0.2.0")),
+  )
 }
 
 /** The icons of a row's buttons (Kit.png frame 3 `I`). */
@@ -191,6 +197,15 @@ private fun DevHovered(state: ThreadsPanelState, id: String, width: Int, pointed
   }
 }
 
+/** One row drawn with the keyboard's focus ring on it. */
+@Composable
+private fun DevFocused(state: ThreadsPanelState, id: String, width: Int) {
+  val row = state.groups.flatMap { it.rows }.first { it.threadId == id }
+  Column(Modifier.width(width.dp).background(Kit.colors.surfaceIsland).padding(KitSpace.dp.s2)) {
+    CompositionLocalProvider(LocalShown provides Shown(focused = true)) { KitThreadRow(row, buttons = { DevButtons(row, onHover = false) }) }
+  }
+}
+
 /** Frame 3 of Kit.png as far as the kit draws it now: the list, the done row and the live row under the pointer. */
 @Composable
 private fun Frame3Page(theme: String) {
@@ -219,6 +234,21 @@ private fun MorePage(theme: String) {
       DevList(ThreadListSamples.frame3State(), NARROW_W)
       DevList(ThreadListSamples.frame3State(), NARROWER_W)
     }
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+      Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
+        BasicText("A search: In messages", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevList(ThreadListSamples.foundState(), LIST_W)
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
+        val more = ThreadListSamples.moreState()
+        BasicText("Started by, under the pointer", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevHovered(more, "sub", LIST_W, pointed = 2)
+        BasicText("Settled, under the pointer", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevHovered(more, "old", LIST_W, pointed = 0)
+        BasicText("The keyboard's ring", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevFocused(more, "chk", LIST_W)
+      }
+    }
   }
 }
 
@@ -238,8 +268,13 @@ internal suspend fun threadListA(@Suppress("UNUSED_PARAMETER") project: Project)
   val laf = LafManager.getInstance()
   val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
   val files = ArrayList<String>()
-  fun write(image: java.awt.image.BufferedImage, name: String) {
-    ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
+  // Off the UI thread, and never through a link: a picture is written only into the dev home itself.
+  suspend fun write(image: java.awt.image.BufferedImage, name: String) = withContext(Dispatchers.IO) {
+    val target = J3Paths.home().resolve(name)
+    java.nio.file.Files.newOutputStream(
+      target, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, java.nio.file.StandardOpenOption.WRITE,
+      java.nio.file.LinkOption.NOFOLLOW_LINKS,
+    ).use { ImageIO.write(image, "png", it) }
     files += "$name ${image.width}x${image.height}"
   }
   try {
@@ -252,12 +287,11 @@ internal suspend fun threadListA(@Suppress("UNUSED_PARAMETER") project: Project)
         continue
       }
       delay(THEME_SETTLE_MS)
-      withContext(Dispatchers.EDT) {
-        write(StatesSheet.compose(PAGE_W) { Frame3Page(name) }, "dev-list-a-frame3-$name.png")
-        write(StatesSheet.compose(MORE_W) { MorePage(name) }, "dev-list-a-more-$name.png")
-        if (name == "dark") for (base in listOf(15, 18)) {
-          write(StatesSheet.compose(PAGE_W) { ProvideKit(base = base) { Frame3Page("$name $base") } }, "dev-list-a-frame3-$base.png")
-        }
+      // Drawn on the UI thread, where the theme is; written off it.
+      write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGE_W) { Frame3Page(name) } }, "dev-list-a-frame3-$name.png")
+      write(withContext(Dispatchers.EDT) { StatesSheet.compose(MORE_W) { MorePage(name) } }, "dev-list-a-more-$name.png")
+      if (name == "dark") for (base in listOf(15, 18)) {
+        write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGE_W) { ProvideKit(base = base) { Frame3Page("$name $base") } } }, "dev-list-a-frame3-$base.png")
       }
     }
   }
