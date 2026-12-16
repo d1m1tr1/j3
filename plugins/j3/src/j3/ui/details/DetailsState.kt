@@ -340,12 +340,24 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
   // a character that is not drawn in what is asked or in a path.
   val drawn = showsWhole(words.asked) && paths.all { showsWhole(it) } && request.choices.all { showsWhole(it.label) }
   var whole = true
+  // A request with no command and no path is answered here only when it is a command the agent named none for: its words are all that is asked.
+  var wordsOnly = false
   val (lead, code, tail) = when (val kind = request.kind ?: tool!!.kind) {
-    "execute" -> {
-      val command = words.asked
-      val shown = plain(visible(j3.attention.firstLine(command, COMMAND_SHOWN)), COMMAND_SHOWN, oneLine = true)
-      whole = shown == command && paths.isEmpty()
-      Triple("Run", shown.ifEmpty { null }, place)
+    "execute" -> when (val command = request.command) {
+      // The agent named no command: what is asked is the request's words, said once as they are. The title of a
+      // call often has its own verb ("Run echo hello"), so no `Run` stands before it.
+      null, "" -> {
+        val said = plain(visible(j3.attention.firstLine(words.asked, LEAD_SHOWN)), LEAD_SHOWN, oneLine = true)
+        // A command that was given and not kept (empty) is not known: the words do not stand in for it.
+        whole = command == null && said.isNotEmpty() && said == words.asked && paths.isEmpty()
+        wordsOnly = true
+        Triple(said.ifEmpty { "Run a command" }, null, "")
+      }
+      else -> {
+        val shown = plain(visible(j3.attention.firstLine(command, COMMAND_SHOWN)), COMMAND_SHOWN, oneLine = true)
+        whole = shown == command && paths.isEmpty()
+        Triple("Run", shown.ifEmpty { null }, place)
+      }
     }
     "edit", "delete", "move", "read" -> {
       val verb = kind.replaceFirstChar { it.uppercase() }
@@ -361,7 +373,7 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
     }
     else -> Triple(plain(j3.attention.firstLine(request.title), LEAD_SHOWN, oneLine = true), null, "").also { whole = false }
   }
-  val allow = request.choices.firstOrNull { it.allows && it.once }?.takeIf { whole && drawn && code != null }
+  val allow = request.choices.firstOrNull { it.allows && it.once }?.takeIf { whole && drawn && (code != null || wordsOnly) }
   val deny = request.choices.firstOrNull { !it.allows && it.once }?.takeIf { allow != null }
   return NeedsYou(request.key, if (code == null && lead == "Run") "Run a command" else lead, code, if (code == null) "" else tail, age(since), allow?.id, deny?.id, request.revision)
 }

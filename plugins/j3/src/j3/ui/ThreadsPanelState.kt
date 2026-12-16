@@ -63,11 +63,12 @@ enum class RowKind {
  * What a waiting thread waits for: the word of its mark ([chip]) and the short words of the request ([what]). [since]
  * is when the request was asked, the start of its tool call. [answer] is the request as Details shows it. [unreadable]
  * is true when the transcript could not be read: then j3 does not know what is asked. [kind] is the kind of the tool
- * call that asks, `execute` for a command.
+ * call that asks, `execute` for a command. [command] is the command the request runs, in one line, when the agent
+ * named one; null when it named none, and the request's words are then all that is asked.
  */
 data class Waiting(
   val chip: String, val what: String?, val since: Long? = null, val answer: j3.ui.details.NeedsYou? = null, val unreadable: Boolean = false,
-  val kind: String? = null,
+  val kind: String? = null, val command: String? = null,
 )
 
 /** The most characters of a line that are looked at for the words of a row. */
@@ -120,15 +121,17 @@ fun waitingOf(thread: J3Thread, items: List<TranscriptItem>?, nowMs: Long): Wait
   // The tool call says what is asked only when the request is about that call.
   // A character that is not drawn is shown by its number, as the card shows it.
   val title = j3.ui.chat.visible(lineLookedAt(tool?.takeIf { !open.kindMismatch }?.title.orEmpty()))
+  // The command the agent handed its tool, not the title of the call: a title can have a verb of its own ("Run echo hello").
+  val command = open.command?.takeIf { it.isNotEmpty() && !open.kindMismatch }?.let { j3.ui.chat.plain(j3.ui.chat.visible(lineLookedAt(it)), LINE_LOOKED_AT, oneLine = true) }
   val what = when (open.kind ?: tool?.kind) {
-    "execute" -> commandWords(title).ifEmpty { "run a command" }
+    "execute" -> (if (command != null) commandWords(command) else firstWords(title, QUESTION_SHOWN)).ifEmpty { "run a command" }
     "edit" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "edit a file" }
     "delete" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "delete a file" }
     "move" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "move a file" }
     "read" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "read a file" }
     else -> firstWords(title.ifEmpty { j3.ui.chat.visible(lineLookedAt(open.title)) }, QUESTION_SHOWN).ifEmpty { null }
   }
-  return Waiting(ThreadStatus.APPROVAL.label, what, since = since, answer = answer, kind = open.kind ?: tool?.kind)
+  return Waiting(ThreadStatus.APPROVAL.label, what, since = since, answer = answer, kind = open.kind ?: tool?.kind, command = command?.ifEmpty { null })
 }
 
 /**
@@ -435,7 +438,10 @@ private fun needsLine(row: ThreadRow): Line2? {
     wait?.chip == "Plan" -> Line2("Plan ready for review", tone = RowTone.Warning)
     row.status == ThreadStatus.QUESTION -> wait?.what?.let { Line2("Asks: $it", tone = RowTone.Warning) }
     answer?.code != null && wait?.kind == "execute" -> Line2("Wants to run ", code = answer.code, tone = RowTone.Warning)
+    wait?.kind == "execute" && wait.command != null -> Line2("Wants to run ", code = wait.command, tone = RowTone.Warning)
     answer?.code != null && wait?.kind in FILE_KINDS -> Line2("${answer.lead} ", code = answer.code, tone = RowTone.Warning)
+    // A request with no command named: its own words, once, as Details says them.
+    answer != null && wait?.kind == "execute" -> Line2(answer.lead, tone = RowTone.Warning)
     else -> wait?.what?.let { Line2(it, tone = RowTone.Warning) }
   }
 }
@@ -455,7 +461,10 @@ fun pressOnce(pressed: Set<Pressed>, request: Pressed): Set<Pressed>? = if (requ
  */
 fun answerOffered(row: ThreadRow): Boolean =
   row.selected && row.kind == RowKind.NEEDS_YOU && row.status == ThreadStatus.APPROVAL && row.wait?.chip != "Plan" &&
-    row.answer?.allowId != null && !row.unreadable && line2(row)?.code != null
+    row.answer?.allowId != null && !row.unreadable && line2(row).let { it != null && (it.code != null || row.answer?.code == null) }
+
+/** The tooltip of Approve once on the request said by [line]: what is approved, the command or path, else the request's words. */
+fun approveOnceTip(line: Line2): String = "Approve once: ${line.code ?: line.lead}"
 
 /** Whether the words of a request, laid out at the row's width and font in [lines] lines, are whole: at most three, none cut. */
 fun answerFits(lines: Int, overflow: Boolean): Boolean = lines <= ANSWER_LINES && !overflow

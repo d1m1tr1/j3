@@ -600,7 +600,8 @@ class ThreadsPanelStateTest {
   @Test
   fun `an approval names the command by its first two words, without the folder and the dot-slash`() {
     val waits = thread("A", "/x/alpha", ThreadState.WAITING)
-    val items = listOf(tool("t1", "./gradlew test --tests ComposerPasteTest", "execute"), ask("p1", "t1", "Run the new test?", "execute"))
+    // The command the agent handed its tool, as Claude's adapter names it.
+    val items = listOf(tool("t1", "./gradlew test --tests ComposerPasteTest", "execute"), ask("p1", "t1", "Run the new test?", "execute").copy(command = "./gradlew test --tests ComposerPasteTest"))
     assertEquals(Waiting("Approval", "gradlew test"), waitingSaid(waits, items))
     assertEquals(listOf("gradlew test", "git status", "ls", "npm run", "", "bazel.cmd test"),
                  listOf("./gradlew test --tests X", "/usr/bin/git status --short", "ls", "  npm   run build\nrm -rf /", "  ", "./bazel.cmd test //x").map(::commandWords))
@@ -612,7 +613,9 @@ class ThreadsPanelStateTest {
     // Nothing open in the transcript yet: the mark alone.
     assertEquals(Waiting("Approval", null), waitingSaid(waits, emptyList()))
     // A character that is not drawn is shown by its number, as the card shows it.
-    assertEquals(Waiting("Approval", "r⟨U+00AD⟩m -rf"), waitingSaid(waits, listOf(tool("t1", "r\u00ADm -rf /", "execute"), ask("p1", "t1", "Run?", "execute"))))
+    assertEquals(Waiting("Approval", "r⟨U+00AD⟩m -rf"), waitingSaid(waits, listOf(tool("t1", "r\u00ADm -rf /", "execute"), ask("p1", "t1", "Run?", "execute").copy(command = "r\u00ADm -rf /"))))
+    // No command named: the words of the call, not its first two words as if they were a command.
+    assertEquals(Waiting("Approval", "Run echo hello"), waitingSaid(waits, listOf(tool("t1", "Run echo hello", "execute"), ask("p1", "t1", "", "execute"))))
     assertEquals(Waiting("Approval", "Edit a⟨U+200B⟩.kt"), waitingSaid(waits, listOf(tool("t1", "Edit a\u200B.kt", "edit"), ask("p1", "t1", "Edit?", "edit"))))
     assertEquals(null, waitingSaid(thread("A", "/x/alpha", ThreadState.WORKING), items))
   }
@@ -1838,8 +1841,28 @@ class ThreadsPanelStateTest {
   private fun waits(id: String = "A", question: Boolean = false) = thread(id, "/x/alpha", ThreadState.WAITING).copy(turnStartedAt = now - 600_000, question = question)
   private fun request(title: String, kind: String, paths: List<String> = emptyList(), startedAt: Long? = now - 120_000, revision: Int = 3, key: String = "1") = listOf(
     tool("t$key", title, kind).copy(paths = paths, startedAt = startedAt),
-    ask("p$key", "t$key", "", kind).copy(choices = onceChoices, revision = revision),
+    ask("p$key", "t$key", "", kind).copy(choices = onceChoices, revision = revision, command = title.takeIf { kind == "execute" }),
   )
+
+  @Test
+  fun `a request whose call is called Run says its command once`() {
+    // Replay's request: a call called "Run echo hello" that runs `echo hello`.
+    fun named(command: String?) = request("Run echo hello", "execute").map { if (it is j3.threads.TranscriptItem.Permission) it.copy(command = command) else it }
+    val wait = waitingOf(waits(), named("echo hello"), now)!!
+    assertEquals(Line2("Wants to run ", code = "echo hello", tone = RowTone.Warning), line2(rowOf(waits(), waiting = mapOf("A" to wait))))
+    // No command named: the request's words as they are, not after a second verb, and still answered in the row.
+    val words = waitingOf(waits(), named(null), now)!!
+    val row = rowOf(waits(), waiting = mapOf("A" to words), selected = "A")
+    assertEquals(Line2("Run echo hello", tone = RowTone.Warning), line2(row))
+    assertTrue(answerOffered(row))
+    // The tooltip of Approve once names what is approved: the command, else the words.
+    assertEquals("Approve once: Run echo hello", approveOnceTip(line2(row)!!))
+    assertEquals("Approve once: echo hello", approveOnceTip(Line2("Wants to run ", code = "echo hello")))
+    // A command j3 did not keep: the words, and no answer in the row.
+    val unknown = rowOf(waits(), waiting = mapOf("A" to waitingOf(waits(), named(""), now)!!), selected = "A")
+    assertEquals(Line2("Run echo hello", tone = RowTone.Warning), line2(unknown))
+    assertFalse(answerOffered(unknown))
+  }
 
   @Test
   fun `one approval shown whole gives an answer with allow, deny and its revision`() {

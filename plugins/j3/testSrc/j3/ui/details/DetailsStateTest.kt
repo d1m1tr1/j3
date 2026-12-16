@@ -143,8 +143,26 @@ class DetailsStateTest {
   private fun ask(kind: String = "execute", title: String = "./gradlew test", mismatch: Boolean = false, resolved: Boolean = false) = listOf(
     TranscriptItem.UserMessage("t1-u", "go"),
     TranscriptItem.ToolCall("t1-c1", title, kind, ToolStatus.PENDING, startedAt = 1_000, paths = if (kind == "edit") listOf("/w/src/A.kt") else emptyList()),
-    TranscriptItem.Permission("t1-p1", "t1-c1", title, choices, kind = kind, kindMismatch = mismatch, resolved = resolved, chosenId = if (resolved) "allow" else null),
+    // As Claude's adapter asks: the title of a command's call is the command, which it also hands its tool.
+    TranscriptItem.Permission(
+      "t1-p1", "t1-c1", title, choices, kind = kind, kindMismatch = mismatch, resolved = resolved, chosenId = if (resolved) "allow" else null,
+      command = title.takeIf { kind == "execute" },
+    ),
   )
+
+  @Test
+  fun `a request to run a command names the command the agent handed its tool once, after its verb`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    fun with(command: String?) = ask(title = "Run echo hello").map { if (it is TranscriptItem.Permission) it.copy(command = command) else it }
+    // The call is called "Run echo hello" and runs `echo hello`: the card says `Run` and the command, not the title as the command.
+    assertEquals(Triple("Run", "echo hello", "allow"), needsYou(waiting, with("echo hello"), 1_000)!!.let { Triple(it.lead, it.code, it.allowId) })
+    // No command named: the words of the request as they are, once, and answered here when they are whole.
+    assertEquals(Triple("Run echo hello", null, "allow"), needsYou(waiting, with(null), 1_000)!!.let { Triple(it.lead, it.code, it.allowId) })
+    // A command that j3 did not keep: the title does not stand in for it, and the request is answered in the thread.
+    assertEquals(Triple("Run echo hello", null, null), needsYou(waiting, with(""), 1_000)!!.let { Triple(it.lead, it.code, it.allowId) })
+    // A named command that the card cannot show whole is answered in the thread.
+    assertNull(needsYou(waiting, with("make test\nrm -rf build"), 1_000)!!.allowId)
+  }
 
   @Test
   fun `a request that says another thing than was announced has no answer in Details`() {

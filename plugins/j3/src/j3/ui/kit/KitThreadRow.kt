@@ -480,7 +480,7 @@ private fun AnswerLines(
       val ask = row.answer
       if (fits && ask?.allowId != null) {
         Row(Modifier.padding(vertical = KitSpace.dp.s1_5), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
-          KitTooltip("Approve once: ${second.code.orEmpty()}") { KitButton("Approve once", { onAnswer(ask.allowId) }, kind = ButtonKind.Primary, enabled = !pressed) }
+          KitTooltip(j3.ui.approveOnceTip(second)) { KitButton("Approve once", { onAnswer(ask.allowId) }, kind = ButtonKind.Primary, enabled = !pressed) }
           val deny = ask.denyId
           KitButton("Deny", { if (deny != null) onAnswer(deny) }, enabled = !pressed && deny != null)
         }
