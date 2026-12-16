@@ -229,4 +229,68 @@ class FlowchartReaderTest {
     assertEquals(listOf("my-node", "B"), ids("flowchart TD\n  my-node-->B"))
     assertEquals(listOf("classy", "B"), ids("flowchart TD\n  classy --> B"))
   }
+
+  // Task 7: subgraphs.
+
+  @Test
+  fun `a subgraph with a title holds the nodes named inside it`() {
+    val c = chart("flowchart TD\n  subgraph one [The first]\n    A --> B\n  end")
+    assertEquals(listOf(FlowGroup("one", "The first", null)), c.groups)
+    assertEquals(listOf(0, 0), c.nodes.map { it.group })
+    assertEquals(FlowGroup("one", "The first", null), chart("flowchart TD\n  subgraph one[\"The first\"]\n    A\n  end").groups.single())
+    assertEquals(FlowGroup("one", "The first", null), chart("flowchart TD\n  subgraph one [\"The first\"]\n    A\n  end").groups.single())
+  }
+
+  @Test
+  fun `a subgraph in a subgraph has its parent`() {
+    val c = chart("flowchart TD\n  subgraph a\n    subgraph b\n      X\n    end\n    Y\n  end\n  Z")
+    assertEquals(listOf(FlowGroup("a", "a", null), FlowGroup("b", "b", 0)), c.groups)
+    assertEquals(listOf(1, 0, null), c.nodes.map { it.group })
+  }
+
+  @Test
+  fun `the rest of the line is the title and the id`() {
+    assertEquals(FlowGroup("Front end", "Front end", null), chart("flowchart TD\n  subgraph Front end\n    A\n  end").groups.single())
+    assertEquals(FlowGroup("My group", "My group", null), chart("flowchart TD\n  subgraph \"My group\"\n    A\n  end").groups.single())
+    assertEquals(FlowGroup("subgraph 1", "", null), chart("flowchart TD\n  subgraph\n    A\n  end").groups.single())
+    assertEquals(listOf("subgraph 1", "subgraph 2"), chart("flowchart TD\n  subgraph\n    A\n  end\n  subgraph\n    B\n  end").groups.map { it.id })
+  }
+
+  @Test
+  fun `an edge to a subgraph's id ends at the subgraph, and no node has that id`() {
+    val c = chart("flowchart TD\n  subgraph one\n    A\n  end\n  X --> one\n  one --> Y")
+    assertEquals(listOf("A", "X", "Y"), c.nodes.map { it.id })
+    assertEquals(listOf(End.Node(1) to End.Group(0), End.Group(0) to End.Node(2)), c.edges.map { it.from to it.to })
+    // Named before the subgraph is opened.
+    val before = chart("flowchart TD\n  X --> one\n  subgraph one\n    A\n  end")
+    assertEquals(listOf("X", "A"), before.nodes.map { it.id })
+    assertEquals(End.Group(0), before.edges.single().to)
+  }
+
+  @Test
+  fun `a node named outside and then inside a subgraph belongs to it, and stays in the first one`() {
+    val c = chart("flowchart TD\n  A --> B\n  subgraph g\n    B\n  end\n  subgraph h\n    B\n    C\n  end")
+    assertEquals(listOf(null, 0, 1), c.nodes.map { it.group })
+  }
+
+  @Test
+  fun `an empty subgraph is a box with its title, in its parent`() {
+    val c = chart("flowchart TD\n  subgraph outer\n    A\n    subgraph inner [Nothing here]\n    end\n  end\n  A --> inner")
+    assertEquals(listOf(FlowGroup("outer", "outer", null)), c.groups)
+    assertEquals(listOf(FlowNode("A", Shape.BOX, "A", 0), FlowNode("inner", Shape.BOX, "Nothing here", 0)), c.nodes)
+    assertEquals(End.Node(1), c.edges.single().to)
+    val lone = chart("flowchart TD\n  subgraph\n  end")
+    assertEquals(listOf(FlowNode("subgraph 1", Shape.BOX, "", null)), lone.nodes)
+    assertEquals(emptyList<FlowGroup>(), lone.groups)
+  }
+
+  @Test
+  fun `a node that is also a subgraph inside another keeps the indexes right`() {
+    val c = chart("flowchart TD\n  subgraph a\n    subgraph b\n      X\n    end\n  end\n  subgraph c\n    Y\n  end\n  b --> c")
+    assertEquals(listOf("a", "b", "c"), c.groups.map { it.id })
+    assertEquals(listOf(null, 0, null), c.groups.map { it.parent })
+    assertEquals(listOf("X", "Y"), c.nodes.map { it.id })
+    assertEquals(listOf(1, 2), c.nodes.map { it.group })
+    assertEquals(End.Group(1) to End.Group(2), c.edges.single().let { it.from to it.to })
+  }
 }

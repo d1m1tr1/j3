@@ -135,6 +135,11 @@ private class FlowReader(private val stop: Stop) {
   private val nodeIndex = HashMap<String, Int>()
   private val edges = ArrayList<FlowEdge>()
   private val mistakes = ArrayList<Mistake>()
+  private val groups = ArrayList<FlowGroup>()
+
+  /** The open subgraphs, the innermost last, with the line of each `subgraph`. A list, not calls. */
+  private val open = ArrayList<Pair<Int, Int>>()
+  private var unnamed = 0
 
   fun read(text: String): Read<Flowchart> {
     val kind = blockKind(text)
@@ -156,21 +161,72 @@ private class FlowReader(private val stop: Stop) {
       if (mistakes.size >= MISTAKES_SHOWN) break
       stop.check()
       try {
-        statement(statement.text)
+        statement(statement.text, statement.line)
       } catch (wrong: Wrong) {
         mistakes.add(Mistake(statement.line, wrong.words))
       }
     }
+    if (open.isNotEmpty() && mistakes.size < MISTAKES_SHOWN) mistakes.add(Mistake(open.first().second, "the subgraph that begins here has no end."))
     if (mistakes.isNotEmpty()) return Read.Bad(mistakes.take(MISTAKES_SHOWN))
-    return Read.Ok(Flowchart(direction, nodes.map { FlowNode(it.id, it.shape, it.text, it.group) }, edges.toList(), emptyList()))
+    return Read.Ok(finish(direction))
+  }
+
+  /**
+   * The model, after two steps. An id that is both a node and a subgraph is the subgraph: each edge end at that node
+   * ends at the subgraph, and the node goes. Then a subgraph with no node and no subgraph inside becomes a box with
+   * its id and title, in its parent. The indexes are made new after both steps.
+   */
+  private fun finish(direction: Direction): Flowchart {
+    val groupOf = HashMap<String, Int>()
+    for ((index, group) in groups.withIndex()) groupOf.putIfAbsent(group.id, index)
+    val nodeGroup = IntArray(nodes.size) { groupOf[nodes[it].id] ?: -1 }
+    val filled = BooleanArray(groups.size)
+    for ((index, node) in nodes.withIndex()) if (nodeGroup[index] < 0) node.group?.let { filled[it] = true }
+    for (group in groups) group.parent?.let { filled[it] = true }
+    // The new index of each group that stays, and of each node that stays or is made from an empty group.
+    val groupIndex = IntArray(groups.size) { -1 }
+    var kept = 0
+    for (g in groups.indices) if (filled[g]) groupIndex[g] = kept++
+    val nodeIndex = IntArray(nodes.size) { -1 }
+    val out = ArrayList<FlowNode>()
+    for ((index, node) in nodes.withIndex()) {
+      if (nodeGroup[index] >= 0) continue
+      nodeIndex[index] = out.size
+      out.add(FlowNode(node.id, node.shape, node.text, node.group?.let { groupIndex[it] }))
+    }
+    val boxOf = IntArray(groups.size) { -1 }
+    for ((g, group) in groups.withIndex()) {
+      if (filled[g]) continue
+      boxOf[g] = out.size
+      out.add(FlowNode(group.id, Shape.BOX, group.title, group.parent?.let { groupIndex[it] }))
+    }
+    fun end(old: End): End {
+      val node = (old as End.Node).index
+      val g = nodeGroup[node]
+      return when {
+        g < 0 -> End.Node(nodeIndex[node])
+        boxOf[g] >= 0 -> End.Node(boxOf[g])
+        else -> End.Group(groupIndex[g])
+      }
+    }
+    val outEdges = edges.map { it.copy(from = end(it.from), to = end(it.to)) }
+    val outGroups = groups.withIndex().filter { filled[it.index] }.map { (_, group) -> group.copy(parent = group.parent?.let { groupIndex[it] }) }
+    return Flowchart(direction, out, outEdges, outGroups)
   }
 
   /**
    * One statement: `set (link set)*`, where a set is `node (& node)*`. Each node of a set gets an edge to each node of
    * the next set, the left nodes first.
    */
-  private fun statement(text: String) {
-    if (firstWord(text) in LEFT_OUT) return
+  private fun statement(text: String, line: Int) {
+    val word = firstWord(text)
+    if (word in LEFT_OUT) return
+    if (word == "subgraph") return openGroup(text.substring(word.length).trim(), line)
+    if (text == "end") {
+      if (open.isEmpty()) throw Wrong("\"end\" has no subgraph to close.")
+      open.removeAt(open.size - 1)
+      return
+    }
     val cursor = Cursor(text)
     var left = readSet(cursor)
     if (left == null) {
@@ -189,6 +245,34 @@ private class FlowReader(private val stop: Stop) {
       }
       left = right
     }
+  }
+
+  /**
+   * Opens a subgraph. With no [rest]: no title, and the id `subgraph N`. `id[title]` or `id ["title"]`: that id and
+   * that title. Anything else: [rest] without its quotes is both the title and the id.
+   */
+  private fun openGroup(rest: String, line: Int) {
+    var id: String? = null
+    var title: String? = null
+    if (rest.isEmpty()) {
+      unnamed++
+      id = "subgraph $unnamed"
+      title = ""
+    } else {
+      val cursor = Cursor(rest)
+      val word = cursor.id()
+      cursor.spaces()
+      if (word != null && !cursor.atEnd() && rest[cursor.at] == '[' && rest.endsWith("]")) {
+        id = word
+        title = labelText(rest.substring(cursor.at + 1, rest.length - 1))
+      }
+    }
+    if (id == null || title == null) {
+      title = labelText(rest)
+      id = title
+    }
+    groups.add(FlowGroup(id, title, open.lastOrNull()?.first))
+    open.add(groups.size - 1 to line)
   }
 
   /** The nodes of `node (& node)*` at the place of [cursor], or null when no node stands there. */
@@ -219,13 +303,15 @@ private class FlowReader(private val stop: Stop) {
       cursor.at += 3
       while (!cursor.atEnd() && (isIdChar(cursor.s[cursor.at]) || cursor.s[cursor.at] == '-')) cursor.at++
     }
+    val inside = open.lastOrNull()?.first
     val index = nodeIndex[id]
     if (index == null) {
-      nodes.add(NodeBuild(id, shaped?.first ?: Shape.BOX, shaped?.second ?: id, shaped = shaped != null, group = null))
+      nodes.add(NodeBuild(id, shaped?.first ?: Shape.BOX, shaped?.second ?: id, shaped = shaped != null, group = inside))
       nodeIndex[id] = nodes.size - 1
       return nodes.size - 1
     }
     val node = nodes[index]
+    if (node.group == null) node.group = inside
     if (shaped != null && !node.shaped) {
       node.shape = shaped.first
       node.text = shaped.second
