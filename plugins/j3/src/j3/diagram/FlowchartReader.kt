@@ -280,12 +280,8 @@ private class FlowReader(private val stop: Stop) {
     val first = readNode(cursor) ?: return null
     val set = arrayListOf(first)
     while (true) {
-      val before = cursor.at
       cursor.spaces()
-      if (cursor.atEnd() || cursor.s[cursor.at] != '&') {
-        cursor.at = before
-        return set
-      }
+      if (cursor.atEnd() || cursor.s[cursor.at] != '&') return set
       cursor.at++
       cursor.spaces()
       set.add(readNode(cursor) ?: throw Wrong("\"&\" has no box after it."))
@@ -426,9 +422,8 @@ private fun readLink(cursor: Cursor): Link? {
   }
   cursor.at = at
   var label = text?.let { labelText(it) }
-  val before = cursor.at
   cursor.spaces()
-  if (!cursor.atEnd() && s[cursor.at] == '|') label = readBars(cursor) else cursor.at = before
+  if (!cursor.atEnd() && s[cursor.at] == '|') label = readBars(cursor)
   return Link(line, head, tail, label)
 }
 
@@ -456,24 +451,25 @@ private fun dottedClose(s: String, from: Int): Int? {
   return null
 }
 
-/** The label between `|` at the place of [cursor]. A quoted label can hold a `|`. */
+/**
+ * The label between `|` at the place of [cursor]. A quoted label can hold a `|`: it is quoted when its first
+ * character is `"` and the next `"` has a `|` after it. The cursor only moves forward.
+ */
 private fun readBars(cursor: Cursor): String {
   val s = cursor.s
-  cursor.at++
-  val start = cursor.at
-  cursor.spaces()
-  if (!cursor.atEnd() && s[cursor.at] == '"') {
-    val close = s.indexOf('"', cursor.at + 1)
+  val start = cursor.at + 1
+  var first = start
+  while (first < s.length && s[first].isWhitespace()) first++
+  if (first < s.length && s[first] == '"') {
+    val close = s.indexOf('"', first + 1)
     if (close >= 0) {
-      val text = s.substring(cursor.at + 1, close)
-      cursor.at = close + 1
-      cursor.spaces()
-      if (!cursor.atEnd() && s[cursor.at] == '|') {
-        cursor.at++
-        return labelText(text)
+      var after = close + 1
+      while (after < s.length && s[after].isWhitespace()) after++
+      if (after < s.length && s[after] == '|') {
+        cursor.at = after + 1
+        return labelText(s.substring(first + 1, close))
       }
     }
-    cursor.at = start
   }
   val end = s.indexOf('|', start)
   if (end < 0) throw Wrong("the label that begins with | has no end.")
