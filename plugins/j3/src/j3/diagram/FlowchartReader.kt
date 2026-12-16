@@ -56,22 +56,49 @@ internal fun statements(text: String, fromLine: Int, first: String): List<Statem
   return out
 }
 
-/** Adds the statements of one [content] line to [out]. */
+/**
+ * Adds the statements of one [content] line to [out]. A shape begins at an opener whose last character before it,
+ * past spaces, is a character of an id. It ends at its own closer, so another bracket inside it is text. Text in
+ * double quotes and a label between `|` hold no end of a statement either.
+ */
 private fun splitLine(content: String, line: Int, out: MutableList<Statement>) {
   if (content.trimStart().startsWith("%%")) return
   var quoted = false
-  var depth = 0
+  var label = false
+  var closers: List<String>? = null
+  var last = ' '
   var start = 0
-  for (i in content.indices) {
-    when (content[i]) {
-      '"' -> quoted = !quoted
-      '[', '(', '{' -> if (!quoted) depth++
-      ']', ')', '}' -> if (!quoted && depth > 0) depth--
-      ';' -> if (!quoted && depth == 0) {
+  var i = 0
+  while (i < content.length) {
+    val c = content[i]
+    val inShape = closers
+    when {
+      c == '"' -> quoted = !quoted
+      quoted -> {}
+      inShape != null -> {
+        val closer = inShape.firstOrNull { content.startsWith(it, i) }
+        if (closer != null) {
+          closers = null
+          i += closer.length
+          last = ']'
+          continue
+        }
+      }
+      c == '|' -> label = !label
+      label -> {}
+      (c == '[' || c == '(' || c == '{' || c == '>') && isIdChar(last) -> {
+        val opener = OPENERS.first { content.startsWith(it.open, i) }
+        closers = opener.close
+        i += opener.open.length
+        continue
+      }
+      c == ';' -> {
         add(content.substring(start, i), line, out)
         start = i + 1
       }
     }
+    if (!c.isWhitespace()) last = c
+    i++
   }
   add(content.substring(start), line, out)
 }

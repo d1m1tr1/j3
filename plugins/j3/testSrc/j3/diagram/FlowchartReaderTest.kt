@@ -54,6 +54,13 @@ class FlowchartReaderTest {
     assertEquals(listOf(2 to "A{x;y}", 2 to "C"), split("flowchart TD\nA{x;y}; C"))
     assertEquals(listOf(2 to "A", 4 to "B"), split("flowchart TD\nA;;\n%% B; C\nB"))
     assertEquals(listOf(1 to "A", 1 to "B", 2 to "C"), statements("graph LR\nC", 1, "; A; B").map { it.line to it.text })
+    // A shape ends at its own closer: another bracket inside it is text.
+    assertEquals(listOf(2 to "A>x;y]", 2 to "B"), split("flowchart TD\nA>x;y]; B"))
+    assertEquals(listOf(2 to "A[x(y]", 2 to "B"), split("flowchart TD\nA[x(y]; B"))
+    assertEquals(listOf(2 to "A((x];y))", 2 to "B"), split("flowchart TD\nA((x];y)); B"))
+    assertEquals(listOf(2 to "A -->|f(x| B", 2 to "C"), split("flowchart TD\nA -->|f(x| B; C"))
+    assertEquals(listOf(2 to "subgraph one [a;b]", 2 to "C"), split("flowchart TD\nsubgraph one [a;b]; C"))
+    assertEquals(listOf(2 to "A-->B", 2 to "C"), split("flowchart TD\nA-->B; C"))
     // An unclosed shape ends at the line end.
     assertEquals(listOf(2 to "A[x;", 3 to "B"), split("flowchart TD\nA[x;\nB"))
   }
