@@ -70,7 +70,7 @@ private val OTHER_KINDS: Map<String, String> = buildMap {
 
 /**
  * The kind of a Mermaid [text], from its first line that says something. Empty lines, lines that begin with `%%`, a
- * `%%{ … }%%` directive (also over several lines) and front matter (a first line `---` to the next line `---`) are
+ * `%%{ … }%%` directive (also over several lines, and with a comment after its end) and front matter (a first line `---` to the next line `---`) are
  * skipped. The first word of the next line, up to a space or `;`, gives the kind. The text is read forward once.
  */
 fun blockKind(text: String): BlockKind {
@@ -86,10 +86,10 @@ fun blockKind(text: String): BlockKind {
     start = newline + 1
     when {
       frontLine > 0 -> if (content == "---") frontLine = 0
-      directiveLine > 0 -> if (content.endsWith("}%%")) directiveLine = 0
+      directiveLine > 0 -> if ("}%%" in content) directiveLine = 0
       content.isEmpty() -> {}
       content == "---" && !seen -> { seen = true; frontLine = line }
-      content.startsWith("%%{") -> { seen = true; if (!content.endsWith("}%%")) directiveLine = line }
+      content.startsWith("%%{") -> { seen = true; if (content.indexOf("}%%", 3) < 0) directiveLine = line }
       content.startsWith("%%") -> seen = true
       else -> return kindOf(content, line)
     }

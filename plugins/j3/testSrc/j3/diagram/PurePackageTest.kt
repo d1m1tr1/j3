@@ -17,15 +17,15 @@ class PurePackageTest {
   fun `no source of the package imports a UI or the platform, and none makes a regular expression`() {
     val plugin = j3PluginFolder()
     assertNotNull(plugin, "the folder plugins/j3 is not found from the test's folder")
-    val folder = plugin!!.resolve("src/j3/diagram")
-    val files = Files.list(folder).use { list -> list.filter { it.name.endsWith(".kt") }.toList() }
+    val folder = plugin!!.resolve("src/j3/diagram").toRealPath()
+    val files = Files.walk(folder).use { all -> all.filter { it.name.endsWith(".kt") && Files.isRegularFile(it) }.toList() }
     assertTrue(files.isNotEmpty(), "no source in $folder")
     val problems = ArrayList<String>()
     for (file in files) {
       for ((index, line) in file.readLines().withIndex()) {
         val trimmed = line.trimStart()
-        if (forbidden.any { trimmed.startsWith(it) }) problems.add("${file.name}:${index + 1}: $trimmed")
-        if ("Regex(" in line || ".toRegex(" in line) problems.add("${file.name}:${index + 1}: $trimmed")
+        if (forbidden.any { trimmed.startsWith(it) }) problems.add("${folder.relativize(file)}:${index + 1}: $trimmed")
+        if ("Regex(" in line || ".toRegex(" in line) problems.add("${folder.relativize(file)}:${index + 1}: $trimmed")
       }
     }
     assertEquals(emptyList<String>(), problems)

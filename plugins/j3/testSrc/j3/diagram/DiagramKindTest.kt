@@ -25,6 +25,9 @@ class DiagramKindTest {
     assertEquals(BlockKind.Drawn(DiagramKind.FLOWCHART, 4, "TD"), blockKind("\n  \n%%{init: {\"theme\":\"dark\"}}%%\nflowchart TD"))
     assertEquals(BlockKind.Drawn(DiagramKind.FLOWCHART, 5, ""), blockKind("%%{init: {\n  \"theme\": \"dark\"\n}\n}%%\ngraph"))
     assertEquals(BlockKind.Drawn(DiagramKind.FLOWCHART, 2, "TD"), blockKind("\r\nflowchart TD\r\n"))
+    // A comment after the end of a directive.
+    assertEquals(BlockKind.Drawn(DiagramKind.FLOWCHART, 2, "TD"), blockKind("%%{init: {}}%% %% comment\nflowchart TD"))
+    assertEquals(BlockKind.Drawn(DiagramKind.FLOWCHART, 3, "TD"), blockKind("%%{init: {\n}}%% %% comment\nflowchart TD"))
   }
 
   @Test
