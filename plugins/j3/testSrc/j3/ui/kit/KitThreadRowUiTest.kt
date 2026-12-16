@@ -1,0 +1,158 @@
+package j3.ui.kit
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.dp
+import j3.ui.ThreadNow
+import j3.ui.PrTone
+import j3.ui.RowKind
+import j3.ui.StarterLink
+import j3.ui.SubagentRow
+import j3.ui.ThreadRow
+import j3.ui.ThreadStatus
+import j3.ui.Waiting
+import j3.ui.rowSaid
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+
+@OptIn(ExperimentalTestApi::class)
+class KitThreadRowUiTest {
+  companion object {
+    /** Skia's cleaner thread lives as long as the process: started before the tests, it is no test's leak. */
+    @JvmStatic
+    @BeforeAll
+    fun startSkia() {
+      androidx.compose.ui.graphics.ImageBitmap(1, 1)
+    }
+  }
+
+  /** Lets a frame that the closed scene left on a Swing timer end before the test does ([awaitSwingTimers]). */
+  @org.junit.jupiter.api.AfterEach
+  fun settle() {
+    awaitSwingTimers()
+  }
+
+  private val kid = SubagentRow("k1", "Read the product templates", ThreadStatus.WORKING, "Working", "3m")
+
+  private val rows = listOf(
+    ThreadRow("rel", "Release 0.2.0", "", ThreadStatus.WORKING, "13h 21m", kind = RowKind.WORKING, projectLabel = "j3", projectMark = 0, agentId = "claude", agentName = "Claude Code",
+      now = ThreadNow.Running("./gradlew :plugins:j3:test --tests 'j3.ui.*' --continue", 0), label = "Blue", children = listOf(kid)),
+    ThreadRow("pay", "Move checkout to the new payments API", "", ThreadStatus.APPROVAL, "2m", kind = RowKind.NEEDS_YOU, chip = "Approval", projectLabel = "shop", projectMark = 2,
+      agentId = "codex", agentName = "Codex", wait = Waiting("Approval", "npm install", kind = "execute")),
+    ThreadRow("upd", "Update button in Settings › Agents", "", ThreadStatus.DONE_UNREAD, "12m", kind = RowKind.DONE, unread = true, projectLabel = "j3", projectMark = 0,
+      agentId = "codex", agentName = "Codex", lastSaid = "Added the button and 6 tests", lines = 48 to 6),
+    ThreadRow("tax", "Cart totals with tax", "", ThreadStatus.IDLE, "2d", kind = RowKind.DONE, projectLabel = "shop", projectMark = 2, agentId = "claude", agentName = "Claude Code",
+      prTone = PrTone.Merged, prNumber = "#41", pull = "#41 merged"),
+    ThreadRow("new", "Try the reader layout", "", ThreadStatus.IDLE, "", kind = RowKind.DRAFT, chip = "draft", projectLabel = "No project", agentId = "replay", agentName = "Replay"),
+    ThreadRow("sub", "Fix the flaky terminal test", "", ThreadStatus.DONE_UNREAD, "1h", kind = RowKind.DONE, unread = true, projectLabel = "j3", projectMark = 0,
+      agentId = "antigravity", agentName = "Antigravity", startedBy = StarterLink("Release 0.2.0", "rel")),
+  )
+
+  private fun androidx.compose.ui.test.ComposeUiTest.draw(base: Int, mode: KitMode = KitMode.Light, onStarter: (String) -> Unit = {}) {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(mode, base = base)) {
+        Column(Modifier.width(300.dp)) {
+          for (row in rows) KitThreadRow(row, Modifier.testTag("row-${row.threadId}"), onStarter = onStarter)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `at base 15 and 18 no text's bounds leave its line or its row`() {
+    for (base in listOf(13, 15, 18)) runComposeUiTest {
+      draw(base)
+      val type = kitType(base)
+      val slots = rowSlots(type, badgeSide(BadgeSize.Inline, type.badge.line), KitSizes.DOT)
+      for (row in rows) {
+        val box = onNodeWithTag("row-${row.threadId}").getUnclippedBoundsInRoot()
+        val texts = onAllNodes(hasAnyAncestor(hasTestTag("row-${row.threadId}")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue(texts.isNotEmpty(), "${row.threadId} has words")
+        for (text in texts) {
+          val b = text.boundsInRoot
+          val words = text.config[SemanticsProperties.Text].joinToString()
+          val density = this.density.density
+          val top = b.top / density
+          val bottom = b.bottom / density
+          assertTrue(top >= box.top.value - 0.5f && bottom <= box.bottom.value + 0.5f, "base $base ${row.threadId} '$words' $top..$bottom in ${box.top}..${box.bottom}")
+          assertTrue(b.left / density >= box.left.value - 0.5f && b.right / density <= box.right.value + 0.5f, "base $base ${row.threadId} '$words' leaves the row's width")
+          assertTrue(bottom - top <= slots.line1 + 0.5f, "base $base ${row.threadId} '$words' is one line: ${bottom - top} of ${slots.line1}")
+          // Its whole line is drawn: the height it was given is not less than its line's.
+          val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+          text.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+          assertTrue(layouts.isNotEmpty() && layouts[0].size.height >= layouts[0].multiParagraph.height - 0.5f, "base $base ${row.threadId} '$words' is cut at its top or bottom")
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `a row says rowSaid`() = runComposeUiTest {
+    draw(13)
+    for (row in rows) onNodeWithTag("row-${row.threadId}").assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(rowSaid(row))))
+  }
+
+  @Test
+  fun `the chevron says Show subagents and Hide subagents and toggles`() = runComposeUiTest {
+    var open by mutableStateOf(true)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Column(Modifier.width(300.dp)) {
+          KitThreadRow(rows[0], kidsOpen = open, onToggleKids = { open = !open })
+          if (open) KitThreadChild(kid, onOpen = {})
+        }
+      }
+    }
+    onNodeWithContentDescription("Hide subagents").performClick()
+    waitForIdle()
+    assertEquals(false, open)
+    onNodeWithContentDescription("Show subagents").performClick()
+    waitForIdle()
+    assertEquals(true, open)
+  }
+
+  @Test
+  fun `the starter link opens the starter`() = runComposeUiTest {
+    val opened = ArrayList<String>()
+    draw(13, onStarter = { opened += it })
+    // The starter's title is the link on line 2 of the started row; the starter's own row says it too.
+    onAllNodesWithText("Release 0.2.0", useUnmergedTree = true).fetchSemanticsNodes().size.let { assertEquals(2, it) }
+    onNodeWithTag(STARTER_LINK, useUnmergedTree = true).performClick()
+    waitForIdle()
+    assertEquals(listOf("rel"), opened)
+  }
+
+  @Test
+  fun `a subagent row says its task, its word and its time, and opens its line`() = runComposeUiTest {
+    var opened = 0
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        KitThreadChild(kid, onOpen = { opened++ }, modifier = Modifier.testTag("kid"))
+      }
+    }
+    onNodeWithTag("kid").assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Read the product templates, Working, 3m")))
+    onNodeWithTag("kid").performClick()
+    waitForIdle()
+    assertEquals(1, opened)
+  }
+}

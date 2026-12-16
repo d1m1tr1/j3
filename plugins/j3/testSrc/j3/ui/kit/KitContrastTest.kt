@@ -107,6 +107,18 @@ class KitContrastTest {
     pairs["toggle thumb ink on the off track"] = quiet
     pairs["toggle thumb inkOnAccent on accent"] = quiet
     pairs["toggle disabled thumb inkSubtle on its track"] = quiet
+    // The thread row of version A, on its three grounds.
+    for (ground in listOf("plain", "hover", "selected")) {
+      pairs["row $ground title strong"] = text
+      pairs["row $ground title read"] = text
+      for (tone in listOf("Success", "Warning", "Danger")) pairs["row $ground word $tone"] = text
+      for (dot in listOf("Working", "Waiting", "Failed", "Idle")) pairs["row $ground dot $dot"] = quiet
+      pairs["row $ground time"] = text
+      pairs["row $ground time unread"] = text
+      for (tone in listOf("Quiet", "Success", "Warning", "Danger")) pairs["row $ground line2 $tone"] = text
+      for (part in listOf("meta", "link", "added", "removed")) pairs["row $ground $part"] = text
+    }
+    for (pr in listOf("Merged", "Open", "Closed", "Draft")) pairs["row pr $pr on chip"] = quiet
     return pairs
   }
 

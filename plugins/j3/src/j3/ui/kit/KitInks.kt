@@ -133,6 +133,8 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   add("toggle thumb ink on the off track", c.ink, toggleOffTrack(mode, c), QUIET_CONTRAST)
   add("toggle thumb inkOnAccent on accent", c.inkOnAccent, c.accent, QUIET_CONTRAST)
   add("toggle disabled thumb inkSubtle on its track", c.inkSubtle, toggleDisabledTrack(mode, c), QUIET_CONTRAST)
+  // The thread row of version A, from its own look (KitThreadRow.kt).
+  threadRowInks(mode, c) { name, text, ground, limit -> add(name, text, ground, limit) }
   // Not here: the disabled round button of bundle.css, a `surfaceIsland` glyph on a `borderStrong` disc (1.6 light,
   // 2.1 dark). A disabled control that is not words has no floor in WCAG 1.4.11; its look is the user's question
   // (Task 10 builds it).

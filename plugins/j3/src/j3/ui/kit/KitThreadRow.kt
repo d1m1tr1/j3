@@ -1,0 +1,425 @@
+package j3.ui.kit
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import j3.ui.HoverPlace
+import j3.ui.Line2
+import j3.ui.PrTone
+import j3.ui.RowKind
+import j3.ui.RowTone
+import j3.ui.SubagentRow
+import j3.ui.ThreadRow
+import j3.ui.ThreadStatus
+import j3.ui.chat.LineIcon
+import j3.ui.hoverPlace
+import j3.ui.line2
+import j3.ui.linesText
+import j3.ui.oneLine
+import j3.ui.rowSaid
+import j3.ui.stateWord
+
+/**
+ * The colours of one thread row of version A in one state: its [ground]; the [title] (in `bodyStrong` when
+ * [titleStrong]); the state [word] and its [dot]; the [time]; [line2] in its tone; the [meta] (project, review
+ * arrow, pin); the starter [link]; the glyph of a pull request on its chip ([prGlyph], null for none); the lines
+ * [added] and [removed]. No colour has an alpha: nothing fades.
+ */
+data class ThreadRowLook(
+  val ground: Color, val title: Color, val titleStrong: Boolean, val word: Color, val dot: Color, val time: Color, val line2: Color,
+  val meta: Color, val link: Color, val prGlyph: Color?, val added: Color, val removed: Color,
+)
+
+/** The colour of [tone] as words on a row that is not selected. */
+private fun toneColor(tone: RowTone, colors: KitColors): Color = when (tone) {
+  RowTone.Quiet -> colors.inkMuted
+  RowTone.Success -> colors.success
+  RowTone.Warning -> colors.warning
+  RowTone.Danger -> colors.danger
+}
+
+/**
+ * The look of a thread row (Kit.png frame 3, plan #47 Call 12). Hover `surfaceControl` (High Contrast: no ground, an
+ * outline); selected `selection`, its time and meta `inkOnSelectionMuted`, and its word, a line 2 with a tone, a read
+ * title, the starter link and the lines changed `ink`; the dot keeps its state's colour, white in High Contrast
+ * ([dotColor]). A row of [oneLine] is read: its title `body` in `inkMuted`. An [unread] row's time is `ink`. The glyph
+ * of a pull request stands on its chip's `surfaceControl`: merged `prMerged`, open `success`, closed `danger`, draft `inkMuted`.
+ */
+fun threadRowLook(
+  colors: KitColors, mode: KitMode, selected: Boolean, over: Boolean, oneLine: Boolean, unread: Boolean, word: RowTone?, dot: DotState?,
+  line2: RowTone, pr: PrTone?,
+): ThreadRowLook {
+  val c = colors
+  val ground = when {
+    selected -> c.selection
+    over && c.hoverOutline == null -> c.surfaceControl
+    else -> Color.Transparent
+  }
+  val quietOnRow = if (selected) c.inkOnSelectionMuted else c.inkMuted
+  return ThreadRowLook(
+    ground = ground,
+    title = if (!oneLine || selected) c.ink else c.inkMuted,
+    titleStrong = !oneLine,
+    word = if (selected) stateWordOnSelection(c) else toneColor(word ?: RowTone.Quiet, c),
+    dot = dot?.let { dotColor(it, selected, mode, c) } ?: Color.Transparent,
+    time = if (unread) c.ink else quietOnRow,
+    line2 = when {
+      line2 == RowTone.Quiet -> quietOnRow
+      selected -> c.ink
+      else -> toneColor(line2, c)
+    },
+    meta = quietOnRow,
+    link = if (selected) c.ink else c.link,
+    prGlyph = when (pr) {
+      null -> null
+      PrTone.Merged -> c.prMerged
+      PrTone.Open -> c.success
+      PrTone.Closed -> c.danger
+      PrTone.Draft -> c.inkMuted
+    },
+    added = if (selected) c.ink else c.success,
+    removed = if (selected) c.ink else c.danger,
+  )
+}
+
+/** The heights of a thread row's two lines, from the type: line 1 holds the body, the badge and the dot; line 2 the secondary. */
+data class RowSlots(val line1: Int, val line2: Int)
+
+/** Line 1 is `max(body.line, badge, dot)` (18 at 13), line 2 the `secondary` line (16 at 13): they grow with the font. */
+fun rowSlots(type: KitTypeSet, badge: Int, dot: Int): RowSlots = RowSlots(maxOf(type.body.line, badge, dot), type.secondary.line)
+
+/** A project's mark: a square of 8 with corner 2; a thread with no project has its dashed outline. */
+const val PROJECT_MARK = 8
+private const val PROJECT_MARK_CORNER = 2
+private const val PROJECT_MARK_DASH = 2f
+private const val PROJECT_MARK_STROKE = 1f
+
+/** The pin after a pinned row's title, and the glyph of a pull request on its chip. */
+private const val ROW_GLYPH = 12
+
+/** How far a subagent row's words stand in (frame 3 `.kid`). */
+const val CHILD_INSET = 32
+
+/** How far a review row stands in under the row it reviews. */
+const val REVIEW_INSET = KitSpace.s4
+
+/** The label bar: 2 wide at the row's left edge, `s2` from its top and bottom, corner 1. */
+private const val LABEL_BAR = KitSpace.s0_5
+private const val LABEL_BAR_CORNER = 1f
+
+/**
+ * Narrow rows give way (plan #47 Call 11): under a panel of 260 the project's name goes, under 220 its mark too. The
+ * row is the panel less the list's padding (`s2` each side).
+ */
+private const val NAME_GOES = 260 - 2 * KitSpace.s2
+private const val MARK_GOES = 220 - 2 * KitSpace.s2
+
+/** The test tag of the link to the starter on line 2. */
+const val STARTER_LINK = "thread-row-starter"
+
+/** What the chevron of a row with subagents says. */
+const val SHOW_SUBAGENTS = "Show subagents"
+const val HIDE_SUBAGENTS = "Hide subagents"
+
+private val PIN_ICON = listOf("M9.5 2.5l4 4-1.7.6-2.3 2.3.3 2.6-1.2 1.2-6-6 1.2-1.2 2.6.3 2.3-2.3z", "M5.5 10.5L2.5 13.5")
+private val WORKTREE_ICON = listOf("M2.5 3.5h4v3h-4z", "M9.5 9.5h4v3h-4z", "M4.5 6.5v4.5h5")
+
+/** A circle of radius [r] round ([x], [y]) as a path. */
+private fun ring(x: Float, y: Float, r: Float) = "M${x - r} ${y}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0"
+private val MERGED_ICON = listOf(ring(4.5f, 3.5f, 1.5f), ring(4.5f, 12.5f, 1.5f), ring(11.5f, 11f, 1.5f), "M4.5 5v6M4.5 5c0 3 3 6 5.5 6")
+private val PULL_ICON = listOf(ring(4.5f, 3.5f, 1.5f), ring(4.5f, 12.5f, 1.5f), ring(11.5f, 12.5f, 1.5f), "M4.5 5v6M11.5 11V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6")
+
+/**
+ * A thread row of version A (Kit.png frame 3), drawn from [row] by the kit's tokens only. Line 1: the label bar, the
+ * agent badge (and the chevron of its subagents), the title, a pin, then the state word with its dot and time, or the
+ * time, or `draft`, and a pull request's chip. Line 2, under the title: what the thread does or needs ([line2]), the
+ * project and the lines changed. A read row with no word is one quiet line. [buttons] stand where [hoverPlace] says,
+ * while the pointer is over the row, the focus is inside it, or it is selected; [answer] is under line 2. The row says
+ * [rowSaid]. In a [KitList], [inList] is what the list shows of the row; else the row is a Tab stop of its own.
+ */
+@Composable
+fun KitThreadRow(
+  row: ThreadRow, modifier: Modifier = Modifier, inList: RowShown? = null, kidsOpen: Boolean = true, onToggleKids: () -> Unit = {},
+  buttons: (@Composable RowScope.() -> Unit)? = null, answer: (@Composable () -> Unit)? = null, onStarter: (String) -> Unit = {},
+  onOpen: (() -> Unit)? = null, onMenu: (() -> Unit)? = null, customActions: List<CustomAccessibilityAction> = emptyList(),
+  state: RowShownState = rememberRowShown(),
+) {
+  val colors = Kit.colors
+  val mode = Kit.mode
+  val own = state.shown()
+  val shown = inList?.copy(over = own.over) ?: own
+  val one = oneLine(row)
+  val word = stateWord(row)
+  val second = if (one) null else line2(row)
+  val look = threadRowLook(colors, mode, row.selected, shown.over, one, row.unread, word?.tone, word?.dot, second?.tone ?: RowTone.Quiet, row.prTone)
+  val slots = rowSlots(Kit.px, badgeSide(BadgeSize.Inline, Kit.px.badge.line), Kit.size.dot)
+  val showButtons = buttons != null && (shown.over || shown.inside || row.selected)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  val label = row.label?.let { KitLabels.of(it, dark = mode != KitMode.Light) }?.let { kitColor(it) }
+    ?.let { if (row.selected) markOnSelection(KitMark.Label, it, mode, colors) else it }
+  var frame = modifier.fillMaxWidth()
+  if (row.reviews) frame = frame.padding(start = REVIEW_INSET.dp)
+  frame = frame.heightIn(min = (if (one) Kit.size.row1 else Kit.size.row2).dp).clip(shape).background(look.ground, shape)
+  if (shown.over && !row.selected && colors.hoverOutline != null) frame = frame.border(1.dp, colors.hoverOutline, shape)
+  frame = frame.kitFocusRing(shown.ring, shape, FOCUS_OFFSET_ROW)
+    .let { if (inList != null) it.kitListRowBehaviour(state, rowSaid(row), onMenu, onOpen, customActions, selected = row.selected) else it.kitRowBehaviour(state, rowSaid(row), onMenu, onOpen, customActions, selected = row.selected) }
+  if (label != null) frame = frame.drawWithContent {
+    drawContent()
+    val inset = KitSpace.s2.dp.toPx()
+    drawRoundRect(label, Offset(0f, inset), Size(LABEL_BAR.dp.toPx(), size.height - 2 * inset), CornerRadius(LABEL_BAR_CORNER.dp.toPx()))
+  }
+  val place = hoverPlace(row)
+  BoxWithConstraints(frame) {
+    val room = maxWidth.value
+    Column(
+      Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = if (one) 0.dp else KitSpace.dp.s0_5).heightIn(min = (if (one) Kit.size.row1 else 0).dp),
+      verticalArrangement = if (one) Arrangement.Center else Arrangement.spacedBy(KitSpace.dp.s0_5),
+    ) {
+      Row(Modifier.fillMaxWidth().height(slots.line1.dp), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+        if (row.reviews) BasicText("↳", Modifier.clearAndSetSemantics {}, style = Kit.type.body.copy(color = look.meta), maxLines = 1)
+        Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+          Box(Modifier.clearAndSetSemantics {}) { AgentBadge(row.agentId, row.agentName, size = BadgeSize.Inline) }
+          if (row.children.isNotEmpty()) {
+            Box(Modifier.clickable(onClick = onToggleKids).semantics { contentDescription = if (kidsOpen) HIDE_SUBAGENTS else SHOW_SUBAGENTS; role = Role.Button }) {
+              FoldChevron(kidsOpen, look.meta)
+            }
+          }
+        }
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+          val title = if (look.titleStrong) Kit.type.bodyStrong else Kit.type.body
+          BasicText(row.title, Modifier.weight(1f, fill = false), style = title.copy(color = look.title), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+          if (row.pinMark) LineIcon(PIN_ICON, look.meta, size = ROW_GLYPH.toFloat())
+        }
+        if (showButtons && place == HoverPlace.Line1) buttons!!()
+        else {
+          RowChip(row, look)
+          RowEnd(row, look, word?.word, word?.dot)
+        }
+      }
+      if (!one) {
+        Row(
+          Modifier.fillMaxWidth().heightIn(min = slots.line2.dp).padding(start = (badgeSide(BadgeSize.Inline, Kit.px.badge.line) + KitSpace.s2).dp),
+          horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, onStarter) }
+          if (showButtons && place == HoverPlace.Line2) buttons!!()
+          else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES)
+        }
+        if (answer != null) Box(Modifier.padding(start = (badgeSide(BadgeSize.Inline, Kit.px.badge.line) + KitSpace.s2).dp)) { answer() }
+      }
+    }
+  }
+}
+
+/** The chip of the row's pull request: its number, and the glyph in the colour of its state. */
+@Composable
+private fun RowChip(row: ThreadRow, look: ThreadRowLook) {
+  val tone = row.prTone ?: return
+  Chip(row.prNumber.orEmpty(), icon = if (tone == PrTone.Merged) MERGED_ICON else PULL_ICON, iconColor = look.prGlyph)
+}
+
+/** The end of line 1: the state word with its dot and the time; else the time, or `draft`. */
+@Composable
+private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotState?) {
+  Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
+    if (word != null && dot != null) {
+      Box(Modifier.size(Kit.size.dot.dp).clip(CircleShape).background(look.dot, CircleShape).clearAndSetSemantics {})
+      BasicText(word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)
+    }
+    val time = if (row.kind == RowKind.DRAFT) row.chip else row.time
+    val timeColor = if (word != null) look.meta else look.time
+    if (time.isNotEmpty()) BasicText(time, style = Kit.type.secondaryTnum.copy(color = timeColor), maxLines = 1, softWrap = false)
+  }
+}
+
+/** The end of line 2: the project's mark and name, and the lines changed of an unread row. */
+@Composable
+private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, markShown: Boolean) {
+  Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+    if (markShown && row.projectLabel.isNotEmpty()) {
+      Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+        ProjectMark(row.projectMark, look)
+        if (nameShown) BasicText(row.projectLabel, style = Kit.type.secondary.copy(color = look.meta), maxLines = 1, softWrap = false)
+      }
+    }
+    val lines = row.lines
+    if (lines != null && row.unread) {
+      val (added, removed) = linesText(lines)
+      BasicText(
+        buildAnnotatedString {
+          withStyle(SpanStyle(color = look.added)) { append(added) }
+          append(" ")
+          withStyle(SpanStyle(color = look.removed)) { append(removed) }
+        },
+        style = Kit.type.code.copy(lineHeight = Kit.type.secondary.lineHeight), maxLines = 1, softWrap = false,
+      )
+    }
+  }
+}
+
+/** A project's mark: the square in the project's colour, or for no project its dashed outline in the meta's ink. */
+@Composable
+private fun ProjectMark(index: Int?, look: ThreadRowLook) {
+  val colors = Kit.colors
+  val mode = Kit.mode
+  if (index != null) {
+    val color = colors.projects[Math.floorMod(index, colors.projects.size)]
+    val shown = if (look.ground == colors.selection) markOnSelection(KitMark.Project, color, mode, colors) else color
+    Box(Modifier.size(PROJECT_MARK.dp).clip(RoundedCornerShape(PROJECT_MARK_CORNER.dp)).background(shown).clearAndSetSemantics {})
+  }
+  else {
+    Canvas(Modifier.size(PROJECT_MARK.dp).clearAndSetSemantics {}) {
+      val stroke = PROJECT_MARK_STROKE.dp.toPx()
+      drawRoundRect(
+        look.meta, Offset(stroke / 2, stroke / 2), Size(size.width - stroke, size.height - stroke), CornerRadius(PROJECT_MARK_CORNER.dp.toPx()),
+        style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(PROJECT_MARK_DASH.dp.toPx(), PROJECT_MARK_DASH.dp.toPx()))),
+      )
+    }
+  }
+}
+
+/** The words of line 2: the lead, the code in the code style, the tail; the worktree icon before a branch; the starter as a link. */
+@Composable
+private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, onStarter: (String) -> Unit) {
+  val secondary = Kit.type.secondary
+  val code = Kit.type.code
+  Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+    if (line.branchIcon) LineIcon(WORKTREE_ICON, look.line2, size = ROW_GLYPH.toFloat())
+    val starter = line.starter
+    if (starter == null) {
+      val words = buildAnnotatedString {
+        append(line.lead)
+        line.code?.let { withStyle(SpanStyle(fontFamily = code.fontFamily, fontSize = code.fontSize)) { append(it) } }
+        append(line.tail)
+      }
+      BasicText(words, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+    else {
+      BasicText(line.lead.trimEnd(), style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false)
+      val id = starter.threadId
+      if (id == null) BasicText(starter.title, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+      else BasicText(
+        AnnotatedString(starter.title),
+        Modifier.testTag(STARTER_LINK).clickable(role = Role.Button) { onStarter(id) },
+        style = secondary.copy(color = look.link, textDecoration = if (selected) TextDecoration.Underline else null), maxLines = 1, softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+/** The dot of a subagent in [status]. */
+private fun childDot(status: ThreadStatus): DotState = when (status) {
+  ThreadStatus.WORKING -> DotState.Working
+  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> DotState.Waiting
+  ThreadStatus.FAILED, ThreadStatus.LIMITED -> DotState.Failed
+  ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> DotState.Idle
+}
+
+/** The tone of a subagent's word in [status]. */
+private fun childTone(status: ThreadStatus): RowTone = when (childDot(status)) {
+  DotState.Working -> RowTone.Success
+  DotState.Waiting -> RowTone.Warning
+  DotState.Failed -> RowTone.Danger
+  DotState.Idle -> RowTone.Quiet
+}
+
+/**
+ * A subagent under its thread's row (frame 3 `.kid`): `row1`, its words [CHILD_INSET] in, a [StatusDot], the task in
+ * `secondary` `inkMuted`, the word in its state's tone and the time in `inkMuted`. A press opens its line ([onOpen]).
+ * It says its task, word and time.
+ */
+@Composable
+fun KitThreadChild(child: SubagentRow, onOpen: () -> Unit, modifier: Modifier = Modifier, inList: RowShown? = null, state: RowShownState = rememberRowShown()) {
+  val colors = Kit.colors
+  val own = state.shown()
+  val shown = inList?.copy(over = own.over) ?: own
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  val look = threadRowLook(colors, Kit.mode, selected = false, over = shown.over, oneLine = true, unread = false, word = childTone(child.status), dot = childDot(child.status),
+    line2 = RowTone.Quiet, pr = null)
+  val said = listOf(child.task, child.word, child.time).filter { it.isNotEmpty() }.joinToString(", ")
+  var frame = modifier.fillMaxWidth().height(Kit.size.row1.dp).clip(shape).background(look.ground, shape)
+  if (shown.over && colors.hoverOutline != null) frame = frame.border(1.dp, colors.hoverOutline, shape)
+  frame = frame.kitFocusRing(shown.ring, shape, FOCUS_OFFSET_ROW)
+    .let { if (inList != null) it.kitListRowBehaviour(state, said, null, onOpen) else it.kitRowBehaviour(state, said, null, onOpen) }
+    .padding(start = CHILD_INSET.dp, end = KitSpace.dp.s2)
+  Row(frame, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+    StatusDot(childDot(child.status))
+    BasicText(child.task, Modifier.weight(1f), style = Kit.type.secondary.copy(color = look.meta), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+      BasicText(child.word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)
+      if (child.time.isNotEmpty()) BasicText(child.time, style = Kit.type.secondaryTnum.copy(color = look.meta), maxLines = 1, softWrap = false)
+    }
+  }
+}
+
+/** The names of the grounds a thread row stands on, for [kitInks]: plain, under the pointer, selected. */
+internal enum class RowGround { Plain, Hover, Selected }
+
+/**
+ * Every pair a thread row draws, from [threadRowLook] itself, on each of its grounds in [mode] (High Contrast's hover
+ * has no ground: the island). Words at 4.5 to 1, the dot and the glyph of a pull request at 3.
+ */
+internal fun threadRowInks(mode: KitMode, c: KitColors, add: (String, Color, Color, Double) -> Unit) {
+  for (ground in RowGround.entries) {
+    val selected = ground == RowGround.Selected
+    val over = ground == RowGround.Hover
+    fun at(oneLine: Boolean = false, unread: Boolean = false, word: RowTone? = null, dot: DotState? = null, line2: RowTone = RowTone.Quiet) =
+      threadRowLook(c, mode, selected, over, oneLine, unread, word, dot, line2, null)
+    val base = at()
+    val under = if (base.ground == Color.Transparent) c.surfaceIsland else base.ground
+    val g = ground.name.lowercase()
+    add("row $g title strong", base.title, under, j3.ui.TEXT_CONTRAST)
+    add("row $g title read", at(oneLine = true).title, under, j3.ui.TEXT_CONTRAST)
+    for (tone in listOf(RowTone.Success, RowTone.Warning, RowTone.Danger)) add("row $g word $tone", at(word = tone).word, under, j3.ui.TEXT_CONTRAST)
+    for (dot in DotState.entries) add("row $g dot $dot", at(dot = dot).dot, under, j3.ui.QUIET_CONTRAST)
+    add("row $g time", base.time, under, j3.ui.TEXT_CONTRAST)
+    add("row $g time unread", at(unread = true).time, under, j3.ui.TEXT_CONTRAST)
+    for (tone in RowTone.entries) add("row $g line2 $tone", at(line2 = tone).line2, under, j3.ui.TEXT_CONTRAST)
+    add("row $g meta", base.meta, under, j3.ui.TEXT_CONTRAST)
+    add("row $g link", base.link, under, j3.ui.TEXT_CONTRAST)
+    add("row $g added", base.added, under, j3.ui.TEXT_CONTRAST)
+    add("row $g removed", base.removed, under, j3.ui.TEXT_CONTRAST)
+  }
+  for (pr in PrTone.entries) add("row pr $pr on chip", threadRowLook(c, mode, false, false, true, false, null, null, RowTone.Quiet, pr).prGlyph!!, c.surfaceControl, j3.ui.QUIET_CONTRAST)
+}

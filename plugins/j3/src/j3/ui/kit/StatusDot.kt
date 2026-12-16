@@ -61,7 +61,8 @@ fun Chip(text: String, modifier: Modifier = Modifier, icon: List<String>? = null
   val look = chipLook(Kit.colors)
   val shape = RoundedCornerShape(KitRadius.dp.control)
   Row(
-    modifier.height(CHIP_H.dp).clip(shape).background(look.ground, shape).padding(horizontal = KitSpace.dp.s2),
+    // 20 high, more when the font grows: its words are not cut at Appearance 18.
+    modifier.height(maxOf(CHIP_H, Kit.px.badge.line).dp).clip(shape).background(look.ground, shape).padding(horizontal = KitSpace.dp.s2),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
   ) {
     if (icon != null) LineIcon(icon, chipIconInk(look, iconColor), size = CHIP_ICON.toFloat())
