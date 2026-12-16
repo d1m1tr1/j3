@@ -84,10 +84,8 @@ fun holdRows(drawn: ThreadsPanelState, next: ThreadsPanelState, held: Set<String
       if (places[row.threadId] != group.id) continue
       val into = groups.indexOfFirst { it.id == group.id }
       val rows = groups[into].rows.toMutableList()
-      // After the nearest row drawn above it that is still in the section; at the top when there is none.
-      val above = (at - 1 downTo 0).map { group.rows[it].threadId }.firstOrNull { id -> rows.any { it.threadId == id } }
-      val place = above?.let { id -> rows.indexOfFirst { it.threadId == id } + 1 } ?: 0
-      rows.add(place, nextRows.getValue(row.threadId))
+      // At its place in the section as it was drawn, whatever moved around it; at the end of a section that got shorter.
+      rows.add(at.coerceAtMost(rows.size), nextRows.getValue(row.threadId))
       groups[into] = groups[into].copy(rows = rows)
     }
   }

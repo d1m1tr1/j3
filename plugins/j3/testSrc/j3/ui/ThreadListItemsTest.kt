@@ -108,6 +108,19 @@ class ThreadListItemsTest {
   }
 
   @Test
+  fun `a held row keeps its place when the row above it moves after it`() {
+    fun rowOf(id: String) = ThreadRow(id, "Title $id", "")
+    val drawn = ThreadsPanelState(listOf(ThreadGroup("Needs you", listOf(rowOf("A"), rowOf("B"), rowOf("C")), NEEDS_YOU_ID)))
+    // A became a question and goes after the others; B is under the pointer.
+    val next = ThreadsPanelState(listOf(ThreadGroup("Needs you", listOf(rowOf("B"), rowOf("C"), rowOf("A")), NEEDS_YOU_ID)))
+    val held = holdRows(drawn, next, setOf("B"))
+    assertEquals(listOf("C", "B", "A"), held.groups.single().rows.map { it.threadId })
+    // Two held rows keep their places.
+    val two = holdRows(drawn, ThreadsPanelState(listOf(ThreadGroup("Needs you", listOf(rowOf("C"), rowOf("B"), rowOf("A")), NEEDS_YOU_ID))), setOf("A", "B"))
+    assertEquals(listOf("A", "B", "C"), two.groups.single().rows.map { it.threadId })
+  }
+
+  @Test
   fun `a held thread that is gone is dropped`() {
     val drawn = threadsPanelState(listOf(thread("A", ThreadState.IDLE), thread("B", ThreadState.IDLE)), nowMs = now)
     val next = threadsPanelState(listOf(thread("A", ThreadState.IDLE)), nowMs = now)
