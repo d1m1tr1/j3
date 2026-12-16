@@ -535,29 +535,29 @@ class ThreadsPanelUiTest {
     return found!!
   }
 
-  /** Side by side: one top, `Start without a project` after `Add project`, `s2` between them. */
-  private fun sideBySide(add: androidx.compose.ui.geometry.Rect, without: androidx.compose.ui.geometry.Rect, gap: Float) =
-    kotlin.math.abs(add.top - without.top) < 0.5f && kotlin.math.abs(without.left - add.right - gap) < 0.5f
+  /** Side by side: one top, `Start without a project` after `Add project`, [gap] px between them. */
+  private fun sideBySide(add: androidx.compose.ui.geometry.Rect, without: androidx.compose.ui.geometry.Rect, gap: Int) =
+    kotlin.math.abs(add.top - without.top) < 1f && kotlin.math.abs(without.left - add.right - gap) < 1f
 
-  /** One under the other: `Start without a project` under `Add project`, `s2` between them. */
-  private fun underEachOther(add: androidx.compose.ui.geometry.Rect, without: androidx.compose.ui.geometry.Rect, gap: Float) =
-    kotlin.math.abs(without.top - add.bottom - gap) < 0.5f
+  /** One under the other: `Start without a project` under `Add project`, [gap] px between them. */
+  private fun underEachOther(add: androidx.compose.ui.geometry.Rect, without: androidx.compose.ui.geometry.Rect, gap: Int) =
+    kotlin.math.abs(without.top - add.bottom - gap) < 1f
 
   @Test
   fun `the empty page has its two buttons side by side where both fit, else one under the other, as A8 draws them`() {
     // The buttons are as wide as their words in the font of the machine: the panel's width where both fit is
     // reckoned from them. In a panel of 1000 each button has its whole width. The page has `s4` at each side, the
-    // buttons `s2` between them.
+    // buttons `s2` between them. The layout rounds the panel, each side and the gap to whole px.
     val (wide, wideWithout, scale) = emptyButtons(1000)
-    val gap = j3.ui.kit.KitSpace.s2 * scale
+    fun px(dp: Int) = kotlin.math.round(dp * scale).toInt()
+    val gap = px(j3.ui.kit.KitSpace.s2)
     assertTrue(sideBySide(wide, wideWithout, gap), "at 1000: $wide $wideWithout")
-    val add = wide.width
-    val without = wideWithout.width
-    val fits = add + gap + without <= (316 - 2 * j3.ui.kit.KitSpace.s4) * scale
+    val both = kotlin.math.round(wide.width).toInt() + gap + kotlin.math.round(wideWithout.width).toInt()
+    fun fits(panel: Int) = both <= px(panel) - 2 * px(j3.ui.kit.KitSpace.s4)
     val (at316, without316) = emptyButtons(316)
-    assertTrue(if (fits) sideBySide(at316, without316, gap) else underEachOther(at316, without316, gap), "at 316, fits $fits: $at316 $without316")
+    assertTrue(if (fits(316)) sideBySide(at316, without316, gap) else underEachOther(at316, without316, gap), "at 316, fits ${fits(316)}: $at316 $without316")
     // The least panel where both fit, and one less.
-    val least = kotlin.math.ceil((add + gap + without) / scale).toInt() + 2 * j3.ui.kit.KitSpace.s4
+    val least = (1..1000).first { fits(it) }
     val (addAt, withoutAt) = emptyButtons(least)
     assertTrue(sideBySide(addAt, withoutAt, gap), "at $least: $addAt $withoutAt")
     val (addUnder, withoutUnder) = emptyButtons(least - 1)

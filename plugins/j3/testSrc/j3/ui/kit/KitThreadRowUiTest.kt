@@ -387,52 +387,95 @@ class KitThreadRowUiTest {
     return dot != between
   }
 
+  /** What line 1 of a row showed, and the measures it was checked against, all in px. */
+  private enum class Line1 { WORD, DOT_AND_START, DOT_ONLY, AT_A_LIMIT }
+  private class Measures(val line1: Line1, val room: Float, val start: Float, val word: Float, val scale: Float)
+
+  /**
+   * Draws the working row in a panel of [width] at base 18 in [family], and checks it against its own measures. The
+   * time is whole and in the row. Where the title's start fits beside the word, the word stays and the title keeps its
+   * start. Else the word goes, its dot stays, and where the start fits beside the dot the title keeps it. Within 1 px
+   * of a limit the rounding of the layout decides, and the test does not.
+   */
+  private fun line1At(width: Int, family: androidx.compose.ui.text.font.FontFamily?, name: String): Measures {
+    var measures: Measures? = null
+    runComposeUiTest {
+      var dropped: Boolean? = null
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18, sans = family)) {
+          Column(Modifier.width((width - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row"), onWordDropped = { dropped = it }) }
+        }
+      }
+      waitForIdle()
+      val at = "at $width in $name"
+      val scale = density.density
+      // Under a panel of 220 the gaps of line 1 are `s1`, else `s2`.
+      val room = titleRoomBesideDot("13h 21m", if (width >= 220) KitSpace.s2 else KitSpace.s1)
+      val start = titleStart("Release 0.2.0")
+      val word = wordWidth("13h 21m", "Working")
+      val beside = room - word - KitSpace.s1_5 * scale
+      assertEquals("13h 21m".length, drawn("13h 21m"), "the time is whole $at")
+      val time = onAllNodesWithText("13h 21m", useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
+      val row = onNodeWithTag("row").fetchSemanticsNode().boundsInRoot
+      val fold = onNodeWithContentDescription(HIDE_SUBAGENTS).fetchSemanticsNode().boundsInRoot
+      assertTrue(time.left >= fold.right && time.right <= row.right + 0.5f && row.right <= (width - 2 * KitSpace.s2) * scale + 0.5f, "the time is in the row $at: $time $row")
+      // The row still says its word.
+      assertTrue(rowSaid(rows[0]).contains("Working"))
+      val words = onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size
+      val line1 = when {
+        beside >= start + scale -> {
+          assertEquals(1, words, "the word stays $at: beside it $beside, start $start")
+          assertEquals(false, dropped, at)
+          assertTrue(drawn("Release 0.2.0") >= 1, "the title keeps its start beside the word $at")
+          Line1.WORD
+        }
+        beside > start - scale -> Line1.AT_A_LIMIT
+        else -> {
+          assertEquals(0, words, "the word goes $at: beside it $beside, start $start")
+          assertEquals(true, dropped, at)
+          assertTrue(dotBefore("13h 21m"), "the dot stays $at")
+          when {
+            room >= start + scale -> {
+              assertTrue(drawn("Release 0.2.0") >= 1, "the title keeps its start $at: room $room, start $start")
+              Line1.DOT_AND_START
+            }
+            room > start - scale -> Line1.AT_A_LIMIT
+            else -> Line1.DOT_ONLY
+          }
+        }
+      }
+      measures = Measures(line1, room, start, word, scale)
+    }
+    return measures!!
+  }
+
   @Test
   fun `at a panel of 200 and base 18 the state word gives way first, its dot stays, and the title's start and the time stay whole (the user, 2026-12-16)`() {
-    // The fonts of the machine set how wide the words are, so each width is checked against its own measures. Where
-    // the title cannot keep its start beside the word, the word goes, its dot stays and the time is whole. Where the
-    // title's start fits beside the dot, the title keeps it. A wide font has no room for it at 200: the sweep from
-    // 180 to 400 finds the widths where it fits, in each of three families. Under a panel of 220 the gaps of line 1
-    // are `s1`, else `s2`. Within 1 px of a limit the rounding of the layout decides, and the test does not.
+    // The fonts of the machine set how wide the words are, so the widths to check come from the measures at 200. A
+    // wider panel gives the title's room all of the extra width, less 2 × (s2 − s1) from 220 on. Three families
+    // stand in for the fonts of other machines.
     val families = listOf("the default" to null, "monospace" to androidx.compose.ui.text.font.FontFamily.Monospace,
                           "serif" to androidx.compose.ui.text.font.FontFamily.Serif)
     for ((name, family) in families) {
-      var kept = 0
-      var stayed = 0
-      for (width in 180..400 step 4) runComposeUiTest {
-        var dropped: Boolean? = null
-        setContent {
-          CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18, sans = family)) {
-            Column(Modifier.width((width - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row"), onWordDropped = { dropped = it }) }
-          }
-        }
-        waitForIdle()
-        val at = "at $width in $name"
-        val scale = density.density
-        val room = titleRoomBesideDot("13h 21m", if (width >= 220) KitSpace.s2 else KitSpace.s1)
-        val start = titleStart("Release 0.2.0")
-        val beside = room - wordWidth("13h 21m", "Working") - KitSpace.s1_5 * scale
-        assertEquals("13h 21m".length, drawn("13h 21m"), "the time is whole $at")
-        // The row still says its word.
-        assertTrue(rowSaid(rows[0]).contains("Working"))
-        val words = onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size
-        if (beside >= start + scale) {
-          assertEquals(1, words, "the word stays $at: beside it $beside, start $start")
-          assertEquals(false, dropped, at)
-          stayed++
-          return@runComposeUiTest
-        }
-        if (beside > start - scale) return@runComposeUiTest
-        assertEquals(0, words, "the word goes $at: beside it $beside, start $start")
-        assertEquals(true, dropped, at)
-        assertTrue(dotBefore("13h 21m"), "the dot stays $at")
-        if (room >= start + scale) {
-          assertTrue(drawn("Release 0.2.0") >= 1, "the title keeps its start $at: room $room, start $start")
-          kept++
-        }
+      val at200 = line1At(200, family, name)
+      val scale = at200.scale
+      fun room(width: Int) = at200.room + (width - 200) * scale - if (width >= 220) 2 * (KitSpace.s2 - KitSpace.s1) * scale else 0f
+      fun beside(width: Int) = room(width) - at200.word - KitSpace.s1_5 * scale
+      val margin = 2 * scale
+      val widths = 100..2000
+      // The least panel where only the dot stands and the title keeps its start, and the least where the word stays.
+      val dotAndStart = widths.firstOrNull { room(it) >= at200.start + margin && beside(it) < at200.start - margin }
+      val word = widths.firstOrNull { beside(it) >= at200.start + margin }
+      assertTrue(dotAndStart != null && word != null, "in $name: $dotAndStart, $word")
+      assertEquals(Line1.DOT_AND_START, line1At(dotAndStart!!, family, name).line1, "at $dotAndStart in $name")
+      assertEquals(Line1.WORD, line1At(word!!, family, name).line1, "at $word in $name")
+      // Just under the panel where the word stays, the word goes and the title keeps its start.
+      val under = widths.last { it < word && beside(it) < at200.start - margin }
+      assertEquals(Line1.DOT_AND_START, line1At(under, family, name).line1, "at $under in $name")
+      // A panel under those where not even the title's start fits beside the dot: the time is still whole.
+      widths.lastOrNull { it < dotAndStart && room(it) < at200.start - margin }?.let {
+        assertEquals(Line1.DOT_ONLY, line1At(it, family, name).line1, "at $it in $name")
       }
-      assertTrue(kept > 0, "in $name some width keeps the title's start beside the dot")
-      assertTrue(stayed > 0, "in $name some width keeps the word")
     }
   }
 
