@@ -103,7 +103,7 @@ class ThreadsPanelStateTest {
     assertEquals(listOf("Working"), state.groups.map { it.title })
     val row = state.groups.single().rows.single()
     assertEquals(RowKind.WORKING, row.kind)
-    assertEquals(RowState("Working", StateTone.GREEN), rowState(row))
+    assertEquals(StateWord("Working", RowTone.Success, j3.ui.kit.DotState.Working), stateWord(row))
     // The turn ended after the last look. The thread is not unread while the subagent runs.
     assertEquals(false, row.unread)
     assertEquals("", row.time)
@@ -660,16 +660,6 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `the controls of a row are there under the pointer and on the thread in front, so the keyboard reaches them`() {
-    assertEquals(emptyList<RowControl>(), rowControls(RowKind.DONE, hovered = false, selected = false))
-    assertEquals(listOf(RowControl.MENU), rowControls(RowKind.DONE, hovered = true, selected = false))
-    // Opened with Next thread, the pointer elsewhere: the menu is still on the row.
-    for (kind in RowKind.entries.filter { it != RowKind.SETTLED }) assertEquals(listOf(RowControl.MENU), rowControls(kind, hovered = false, selected = true), "$kind")
-    assertEquals(listOf(RowControl.REOPEN, RowControl.MENU), rowControls(RowKind.SETTLED, hovered = false, selected = true))
-    assertEquals(listOf(RowControl.REOPEN, RowControl.MENU), rowControls(RowKind.SETTLED, hovered = true, selected = false))
-  }
-
-  @Test
   fun `an idle row carries the lines its thread added and removed, a working row and a row without counts carry none`() {
     fun rows(vararg threads: J3Thread) = threadsPanelState(threads.toList()).groups.flatMap { it.rows }.associate { it.threadId to it.lines }
     val counted = thread("A", "/x/alpha", ThreadState.IDLE).copy(linesAdded = 48, linesRemoved = 6, branch = "j3/site-favourites")
@@ -937,17 +927,6 @@ class ThreadsPanelStateTest {
     finally {
       scope.cancel()
     }
-  }
-
-  @Test
-  fun `a row has one dot, the project's - unread is a heavier title and the time in the colour of the text`() {
-    assertEquals(UnreadLook(dot = false, titleWeight = 600, timeAsText = true), unreadLook(unread = true))
-    assertEquals(UnreadLook(dot = false, titleWeight = 500, timeAsText = false), unreadLook(unread = false))
-    // What a weight and a colour say to the eye is said in words too, with the label.
-    assertEquals("Unread", rowStateSaid(label = null, unread = true))
-    assertEquals("Unread, label Purple", rowStateSaid(label = "Purple", unread = true))
-    assertEquals("Label Purple", rowStateSaid(label = "Purple", unread = false))
-    assertEquals(null, rowStateSaid(label = null, unread = false))
   }
 
   @Test
@@ -1395,105 +1374,6 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a row's state word is the chip of a thread that needs the user, Working, or the pull request over the lines`() {
-    fun row(kind: RowKind, status: ThreadStatus = ThreadStatus.IDLE, chip: String = "", pull: String? = null, lines: Pair<Int, Int>? = null) =
-      ThreadRow("A", "t", "s", status = status, kind = kind, chip = chip, pull = pull, lines = lines)
-    assertEquals(RowState("Approval", StateTone.AMBER), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.APPROVAL, chip = "Approval")))
-    assertEquals(RowState("Question", StateTone.AMBER), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.QUESTION, chip = "Question")))
-    assertEquals(RowState("Failed", StateTone.RED), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.FAILED, chip = "Failed")))
-    assertEquals(RowState("Limited", StateTone.RED), rowState(row(RowKind.NEEDS_YOU, ThreadStatus.LIMITED, chip = "Limited")))
-    assertEquals(RowState("Working", StateTone.GREEN), rowState(row(RowKind.WORKING, ThreadStatus.WORKING)))
-    assertEquals(RowState("#45 open", StateTone.DIM), rowState(row(RowKind.DONE, pull = "#45 open")))
-    // The pull request wins over the lines.
-    assertEquals(RowState("#45 open", StateTone.DIM), rowState(row(RowKind.DONE, pull = "#45 open", lines = 12 to 2)))
-    assertEquals(RowState("+12 \u22122", StateTone.LINES), rowState(row(RowKind.DONE, lines = 12 to 2)))
-    assertEquals(null, rowState(row(RowKind.DONE)))
-    assertEquals(null, rowState(row(RowKind.SETTLED, pull = "#45 open")))
-    assertEquals(null, rowState(row(RowKind.DRAFT, chip = "draft")))
-    assertEquals(null, rowState(row(RowKind.NEEDS_YOU, ThreadStatus.APPROVAL)))
-    assertEquals(RowState("Working", StateTone.GREEN), rowState(row(RowKind.FOUND, ThreadStatus.WORKING)))
-    assertEquals(RowState("Approval", StateTone.AMBER), rowState(row(RowKind.FOUND, ThreadStatus.APPROVAL)))
-    assertEquals(RowState("Failed", StateTone.RED), rowState(row(RowKind.FOUND, ThreadStatus.FAILED)))
-    assertEquals(RowState("#45 open", StateTone.DIM), rowState(row(RowKind.FOUND, pull = "#45 open", lines = 1 to 1)))
-    assertEquals(RowState("+1 \u22121", StateTone.LINES), rowState(row(RowKind.FOUND, lines = 1 to 1)))
-    assertEquals(null, rowState(row(RowKind.FOUND)))
-  }
-
-  @Test
-  fun `a row's tooltip says in words the agent, the checks and the talk that its marks showed`() {
-    val row = threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.IDLE).copy(modelId = "replay-slow")), now).groups.single().rows.single()
-    assertEquals("Re", row.agentMark)
-    assertEquals(listOf("Replay \u00b7 replay-slow"), rowTipWords(row))
-    val full = row.copy(checkMarks = listOf("Cx" to "Checked by Codex"), talked = "Talked to B")
-    assertEquals(listOf("Replay \u00b7 replay-slow", "Checked by Codex", "talks to other threads", "Talked to B"), rowTipWords(full))
-    // What a thread runs takes the place of the subtitle on the third line, and the tooltip says the subtitle.
-    val busy = row.copy(subtitle = "j3/fix", waiting = "Running tests")
-    assertEquals("Running tests", rowThirdLine(busy))
-    assertEquals("j3/fix", rowThirdLine(busy.copy(waiting = "")))
-    assertEquals(listOf("j3/fix", "Replay \u00b7 replay-slow"), rowTipWords(busy))
-    assertEquals(emptyList<String>(), rowTipWords(ThreadRow("A", "t", "s")))
-  }
-
-  @Test
-  fun `Settle shows on a done row that is hovered, selected or focused, and on no other`() {
-    assertEquals(false, settleShown(RowKind.DONE, hovered = false, selected = false, focusWithin = false))
-    assertEquals(true, settleShown(RowKind.DONE, hovered = true, selected = false, focusWithin = false))
-    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = true, focusWithin = false))
-    assertEquals(true, settleShown(RowKind.DONE, hovered = false, selected = false, focusWithin = true))
-    assertEquals(false, settleShown(RowKind.WORKING, hovered = true, selected = true, focusWithin = true))
-    assertEquals(false, settleShown(RowKind.SETTLED, hovered = true, selected = true, focusWithin = true))
-    // The menu button stays while the focus is in the row.
-    assertEquals(listOf(RowControl.MENU), rowControls(RowKind.DONE, hovered = false, selected = false, focusWithin = true))
-    assertEquals(emptyList<RowControl>(), rowControls(RowKind.DONE, hovered = false, selected = false))
-  }
-
-  @Test
-  fun `a row draws its third line only when it has words, a worktree glyph or a state word, and never changes its height`() {
-    fun row(kind: RowKind = RowKind.DONE, subtitle: String = "", waiting: String = "", worktree: Boolean = false, pull: String? = null, lines: Pair<Int, Int>? = null) =
-      ThreadRow("A", "t", subtitle, kind = kind, waiting = waiting, worktree = worktree, pull = pull, lines = lines)
-    // No subtitle, no waiting text and no state word: no third line, as "Clone a project" and "Palette search" in the picture.
-    assertEquals(false, thirdLineShown(row()))
-    assertEquals(true, thirdLineShown(row(subtitle = "j3/fix")))
-    assertEquals(true, thirdLineShown(row(waiting = "Running tests")))
-    assertEquals(true, thirdLineShown(row(worktree = true)))
-    // A state word or counts alone make no third line: they stand at the right end of the title line.
-    for (alone in listOf(row(pull = "#45 open"), row(lines = 3 to 1), row(RowKind.WORKING))) {
-      assertEquals(false, thirdLineShown(alone))
-      assertEquals(true, stateOnTitleLine(alone))
-      assertEquals(true, menuOnTitleLine(alone))
-    }
-    assertEquals(false, stateOnTitleLine(row()))
-    assertEquals(true, thirdLineShown(row(subtitle = "j3/fix", pull = "#45 open")))
-    assertEquals(false, stateOnTitleLine(row(subtitle = "j3/fix", pull = "#45 open")))
-    assertEquals(false, stateOnTitleLine(row(RowKind.SETTLED, pull = "#45 open")))
-    assertEquals(false, thirdLineShown(row(RowKind.SETTLED, subtitle = "j3/fix")))
-    // The menu button is on the title line of a row with no third line, and on the third line of the others.
-    assertEquals(true, menuOnTitleLine(row()))
-    assertEquals(false, menuOnTitleLine(row(subtitle = "j3/fix")))
-    assertEquals(false, menuOnTitleLine(row(RowKind.SETTLED)))
-    // The lines of a row are the same for every state of the pointer, the selection and the focus.
-    for (r in listOf(row(), row(subtitle = "x"), row(RowKind.SETTLED), row(RowKind.WORKING))) {
-      val counts = HashSet<Int>()
-      for (hovered in listOf(false, true)) for (selected in listOf(false, true)) for (focus in listOf(false, true)) {
-        val controls = rowControls(r.kind, hovered, selected, focus)
-        counts += 2 + (if (thirdLineShown(r)) 1 else 0)
-        // Each control has a place: the menu on the title line or the third line, never a line of its own.
-        if (RowControl.MENU in controls) assertEquals(r.kind != RowKind.SETTLED, menuOnTitleLine(r) || thirdLineShown(r))
-      }
-      assertEquals(1, counts.size)
-    }
-  }
-
-  @Test
-  fun `a row says in its semantics the words its tooltip says, so a screen reader and the keyboard have them`() {
-    val bare = ThreadRow("A", "t", "j3/fix")
-    assertEquals(null, rowSaid(bare, label = null))
-    val full = bare.copy(waiting = "Running tests", agentMark = "Re", agentTip = "Replay \u00b7 slow", checkMarks = listOf("Cx" to "Checked by Codex"), talked = "Talked to B", unread = true, tip = "Keeps its worktree")
-    val said = rowSaid(full, label = "Purple") ?: ""
-    for (part in listOf("Unread, label Purple", "Keeps its worktree", "j3/fix", "Replay \u00b7 slow", "Checked by Codex", "talks to other threads", "Talked to B")) assertTrue(part in said, "$part in: $said")
-  }
-
-  @Test
   fun `a right press opens the menu of a row, and on macOS so does Control with the left button`() {
     assertEquals(true, opensRowMenu(secondary = true, primary = false, control = false, mac = false))
     assertEquals(true, opensRowMenu(secondary = true, primary = false, control = false, mac = true))
@@ -1587,10 +1467,9 @@ class ThreadsPanelStateTest {
     assertEquals(StarterLink("Fix the price feed", "s"), row.startedBy)
     assertEquals(STARTED_BY, "Started by")
     assertEquals("Open Fix the price feed", starterLinkSaid(row.startedBy!!))
-    // `Started by` takes the place of what the third line said; the tooltip says those words.
-    assertTrue(thirdLineShown(row))
-    assertEquals(false, worktreeMarkShown(row.copy(worktree = true)))
-    assertTrue(rowThirdLine(row) in rowTipWords(row), rowTipWords(row).toString())
+    // A live row says what it does on line 2: the starter is a line of its card, and its Open button.
+    assertTrue(tipLines(row).any { it.kind == TipKind.StartedBy }, tipLines(row).toString())
+    assertTrue(HoverButton.OpenStarter in hoverButtons(row))
     // The starter's own row names no starter.
     assertNull(rowOf(threadsPanelState(listOf(starter, started), now), "s").startedBy)
   }

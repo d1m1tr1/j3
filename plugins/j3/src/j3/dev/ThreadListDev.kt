@@ -24,7 +24,6 @@ import j3.threads.SubagentInfo
 import j3.threads.SubagentState
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
-import j3.ui.HoverButton
 import j3.ui.LocalShown
 import j3.ui.NEEDS_YOU_ID
 import j3.ui.Shown
@@ -143,25 +142,11 @@ object ThreadListSamples {
   )
 }
 
-/** The icons of a row's buttons (Kit.png frame 3 `I`). */
-private val SETTLE_ICON = listOf("M3.5 8.5l3 3 6-7")
-private val PIN_BUTTON_ICON = listOf("M9.5 2.5l4 4-1.7.6-2.3 2.3.3 2.6-1.2 1.2-6-6 1.2-1.2 2.6.3 2.3-2.3z", "M5.5 10.5L2.5 13.5")
-private val MORE_ICON = listOf("M3.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M7.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M11.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0")
-private val STARTER_ICON = listOf("M11.5 11.5L4.5 4.5", "M4.5 10V4.5H10")
-private val REOPEN_ICON = listOf("M5.5 4L3 6.5 5.5 9", "M3.5 6.5h6a3 3 0 0 1 0 6H7")
-
-/** The buttons of [row] as `thread-list-a` draws them, before Task 16 wires them. The one at [pointed] is under the pointer. */
+/** The buttons of [row] as the list draws them ([j3.ui.ThreadRowButtons]). The one at [pointed] is under the pointer. */
 @Composable
 private fun DevButtons(row: j3.ui.ThreadRow, onHover: Boolean, pointed: Int = -1) {
   for ((at, button) in hoverButtons(row).withIndex()) {
-    val (icon, tip) = when (button) {
-      HoverButton.Settle -> SETTLE_ICON to "Settle — moves to Settled"
-      HoverButton.Pin -> PIN_BUTTON_ICON to "Pin"
-      HoverButton.Unpin -> PIN_BUTTON_ICON to "Unpin"
-      HoverButton.OpenStarter -> STARTER_ICON to "Open ${row.startedBy?.title}"
-      HoverButton.More -> MORE_ICON to "More actions"
-      HoverButton.Reopen -> REOPEN_ICON to "Reopen thread"
-    }
+    val (icon, tip) = j3.ui.rowButtonLook(button, row.startedBy?.title)
     // Only the button the pointer is on is drawn hovered, as the board draws it.
     CompositionLocalProvider(LocalShown provides if (at == pointed) Shown(hovered = true) else null) {
       IconButton(icon, tip, onClick = {}, size = IconButtonSize.Row, onSelection = row.selected, onHoverGround = onHover)

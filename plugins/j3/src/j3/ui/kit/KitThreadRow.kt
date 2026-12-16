@@ -174,6 +174,9 @@ const val THREAD_ROW_LINE2 = "thread-row-line2"
 /** The test tag of the link to the starter on line 2. */
 const val STARTER_LINK = "thread-row-starter"
 
+/** The arrow before a review row's badge. */
+private const val REVIEW_ARROW = "↳"
+
 /** What the chevron of a row with subagents says. */
 const val SHOW_SUBAGENTS = "Show subagents"
 const val HIDE_SUBAGENTS = "Hide subagents"
@@ -232,13 +235,18 @@ fun KitThreadRow(
     // Under a panel of 220 the gaps of line 1 are `s1`: the title keeps its start beside the word and the time. Line 2
     // starts under the title.
     val gap = if (room >= MARK_GOES) KitSpace.dp.s2 else KitSpace.dp.s1
-    val inset = badgeSide(BadgeSize.Inline, Kit.px.badge.line).dp + gap
+    // A review row has its arrow before the badge: line 2 starts past it too.
+    val arrowStyle = Kit.type.body.copy(color = look.meta)
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val arrow = if (row.reviews) with(density) { measurer.measure(REVIEW_ARROW, arrowStyle).size.width.toDp() } + gap else 0.dp
+    val inset = badgeSide(BadgeSize.Inline, Kit.px.badge.line).dp + gap + arrow
     Column(
       Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = if (one) 0.dp else KitSpace.dp.s0_5).heightIn(min = (if (one) Kit.size.row1 else 0).dp),
       verticalArrangement = if (one) Arrangement.Center else Arrangement.spacedBy(KitSpace.dp.s0_5),
     ) {
       Row(Modifier.fillMaxWidth().height(slots.line1.dp).testTag(THREAD_ROW_LINE1), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
-        if (row.reviews) BasicText("↳", Modifier.clearAndSetSemantics {}, style = Kit.type.body.copy(color = look.meta), maxLines = 1)
+        if (row.reviews) BasicText(REVIEW_ARROW, Modifier.clearAndSetSemantics {}, style = arrowStyle, maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
           Box(Modifier.clearAndSetSemantics {}) { AgentBadge(row.agentId, row.agentName, size = BadgeSize.Inline) }
           if (row.children.isNotEmpty()) {

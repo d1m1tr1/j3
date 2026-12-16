@@ -255,4 +255,17 @@ class KitThreadRowUiTest {
       assertEquals((KitSpace.s2 + badgeSide(BadgeSize.Inline, kitValues(KitMode.Light).type.badge.line) + gap).toFloat(), title, 0.5f, "panel $panel")
     }
   }
+
+  @Test
+  fun `line 2 of a review row starts under its title, past the arrow`() = runComposeUiTest {
+    val review = ThreadRow("rev", "Review: Update button in Settings › Agents", "", ThreadStatus.DONE_UNREAD, "9m", kind = RowKind.DONE, unread = true, reviews = true,
+      projectLabel = "j3", projectMark = 0, agentId = "claude", agentName = "Claude Code", lastSaid = "Found two things to fix")
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Column(Modifier.width((316 - 2 * KitSpace.s2).dp)) { KitThreadRow(review) }
+      }
+    }
+    fun left(words: String) = onAllNodesWithText(words, useUnmergedTree = true).fetchSemanticsNodes().single().positionInRoot.x
+    assertEquals(left("Review: Update button in Settings › Agents"), left("Found two things to fix"), 0.5f)
+  }
 }

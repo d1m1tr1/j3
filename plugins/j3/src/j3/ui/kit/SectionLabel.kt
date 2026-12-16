@@ -36,20 +36,28 @@ fun sectionLabelSaid(text: String, count: Int?, expanded: Boolean?): String = qu
 
 /**
  * A section label: [text] in `secondary`, `inkMuted` (or `warning` for [SectionTone.Warning]), sentence case, padding
- * 8 over and 4 under; a [count] after it in `inkMuted`; with [onToggle], a 12 fold chevron and the keys of a row
- * (Enter and Space fold it, on key up).
+ * 8 over and 4 under; a [count] after it in `inkMuted`; with [onToggle], a 12 fold chevron when [expanded] is
+ * given, and the keys of a row (Enter and Space fold it, on key up). In a [KitList], [inList] is what the list shows of
+ * the head: the list has its keys, and the words stand `s2` in, as the rows' do.
  */
 @Composable
-fun SectionLabel(text: String, modifier: Modifier = Modifier, tone: SectionTone = SectionTone.Quiet, count: Int? = null, expanded: Boolean? = null, onToggle: (() -> Unit)? = null) {
+fun SectionLabel(
+  text: String, modifier: Modifier = Modifier, tone: SectionTone = SectionTone.Quiet, count: Int? = null, expanded: Boolean? = null, onToggle: (() -> Unit)? = null,
+  inList: RowShown? = null,
+) {
   val colors = Kit.colors
   val state = rememberRowShown()
-  val shown = state.shown()
+  val own = state.shown()
+  val shown = inList?.copy(over = own.over) ?: own
   val look = sectionLabelLook(tone, onToggle != null && shown.over, colors)
   val ink = look.ink
   val shape = androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control)
   var line = modifier.fillMaxWidth()
-  if (onToggle != null) line = line.kitFocusRing(shown.ring, shape).partFrame(look, shape)
-  line = line.kitRowBehaviour(state, sectionLabelSaid(text, count, expanded), null, onToggle).padding(top = SECTION_TOP.dp, bottom = SECTION_BOTTOM.dp)
+  if (onToggle != null || inList != null) line = line.kitFocusRing(shown.ring, shape).partFrame(look, shape)
+  val said = sectionLabelSaid(text, count, expanded)
+  line = if (inList != null) line.kitListRowBehaviour(state, said, null, onToggle).padding(start = KitSpace.dp.s2, end = KitSpace.dp.s2)
+  else line.kitRowBehaviour(state, said, null, onToggle)
+  line = line.padding(top = SECTION_TOP.dp, bottom = SECTION_BOTTOM.dp)
   Row(line, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
     if (onToggle != null && expanded != null) FoldChevron(expanded, ink)
     BasicText(text, style = Kit.type.secondary.copy(color = ink), maxLines = 1)

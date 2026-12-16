@@ -17,7 +17,9 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -25,6 +27,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import j3.ui.chat.LineIcon
 
@@ -87,6 +91,18 @@ fun KitField(
   value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, placeholder: String = "", icon: List<String>? = null,
   state: FieldState = FieldState.Normal, enabled: Boolean = true, said: String = placeholder,
 ) {
+  var held by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+  // A value that comes from outside the field (not typed in it) puts the caret at its end.
+  val shown = if (held.text == value) held else TextFieldValue(value, TextRange(value.length))
+  KitFieldOf(shown, { next -> held = next; if (next.text != value) onValueChange(next.text) }, modifier, placeholder, icon, state, enabled, said)
+}
+
+/** [KitField] on a value with its caret and selection. */
+@Composable
+private fun KitFieldOf(
+  value: TextFieldValue, onValueChange: (TextFieldValue) -> Unit, modifier: Modifier, placeholder: String, icon: List<String>?,
+  state: FieldState, enabled: Boolean, said: String,
+) {
   val colors = Kit.colors
   val source = remember { MutableInteractionSource() }
   val isFocused by source.collectIsFocusedAsState()
@@ -114,7 +130,7 @@ fun KitField(
         ) {
           if (icon != null) LineIcon(icon, colors.inkMuted, size = Kit.size.icon.toFloat())
           Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty() && placeholder.isNotEmpty()) BasicText(placeholder, style = Kit.type.body.copy(color = look.placeholder), maxLines = 1)
+            if (value.text.isEmpty() && placeholder.isNotEmpty()) BasicText(placeholder, style = Kit.type.body.copy(color = look.placeholder), maxLines = 1)
             field()
           }
         }

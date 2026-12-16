@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
 
 /**
  * The state of a kit list across focus: the row that has the list's focus ([focused], -1 before the first), the
@@ -130,6 +131,8 @@ fun KitList(
   label: (Int) -> String, onOpen: (Int) -> Unit = {}, onMenu: ((Int) -> Unit)? = null, onKey: ((Int, ListKey) -> Boolean)? = null,
   /** The key of each row: with keys, the focus, the selection and the scroll stay on their items when items before them come or go. */
   key: ((Int) -> Any)? = null,
+  /** The room between two rows, in px. */
+  gap: Int = 0,
   row: @Composable (index: Int, shown: RowShown) -> Unit,
 ) {
   if (key != null) followKeys(state, List(count) { key(it) }, selectable, enabled)
@@ -261,7 +264,7 @@ fun KitList(
       // The row the list's focus is on, said as the list's state: the list keeps the keyboard focus itself.
       state.focused.takeIf { it in 0 until count }?.let { stateDescription = label(it) }
     }
-  LazyColumn(list, state = state.scroll) {
+  LazyColumn(list, state = state.scroll, verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(gap.dp)) {
     items(count, key = key) { index ->
       val focusedRow = listFocused && index == state.focused
       val selectedRow = selectable && state.selected == index

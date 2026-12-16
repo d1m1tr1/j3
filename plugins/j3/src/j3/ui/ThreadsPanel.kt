@@ -1,45 +1,28 @@
 package j3.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.input.pointer.isCtrlPressed
-import androidx.compose.ui.input.pointer.isPrimaryPressed
-import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.border
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,22 +30,49 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.intellij.openapi.diagnostic.Logger
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.focus.focusRequester
+import com.intellij.openapi.diagnostic.Logger
+import j3.ui.kit.IconButton
+import j3.ui.kit.IconButtonSize
+import j3.ui.kit.Kit
+import j3.ui.kit.KitField
+import j3.ui.kit.KitList
+import j3.ui.kit.KitListState
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitThreadChild
+import j3.ui.kit.KitThreadRow
+import j3.ui.kit.ListKey
+import j3.ui.kit.RowShown
+import j3.ui.kit.SectionLabel
+import j3.ui.kit.SectionTone
+import j3.ui.kit.kitFocusRing
+import j3.ui.kit.kitListRowBehaviour
+import j3.ui.kit.rememberRowShown
+import j3.ui.kit.shown
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.OutlinedButton
-import org.jetbrains.jewel.ui.component.TextField
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
+import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 
 private val LOG = Logger.getInstance("j3.ui.ThreadsPanel")
@@ -74,6 +84,8 @@ class ThreadsPanelActions(
   /** Opens the thread at the line of its subagent [itemKey]. */
   val openAt: (threadId: String, itemKey: String) -> Unit = { _, _ -> },
   val settle: (threadId: String, settled: Boolean) -> Unit = { _, _ -> },
+  /** Pins the thread ([on]) or takes its pin off. */
+  val pin: (threadId: String, on: Boolean) -> Unit = { _, _ -> },
   val delete: (threadId: String) -> Unit = {},
   val undoSettle: (threadId: String) -> Unit = {},
   /** The word at the end of a bar that is not the Undo of a settling: Add project, the Undo of a removal (issue #10). */
@@ -102,15 +114,51 @@ class ThreadsPanelActions(
    * The bounds are in pixels of the Compose root.
    */
   val listMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
+  /** The shortcut of New Thread as the keymap has it, for the tooltip of `+`; empty for none. */
+  val newThreadKey: () -> String = { "" },
 )
 
-/** A small upper-case label over a group of rows or a section, with something short at its right. */
+/** The test tag of the thread list. */
+const val THREAD_LIST = "thread-list"
+
+/** The line icons of the panel (Kit.png frame 3 `I`, ThreadListA.png). */
+internal object ThreadListIcons {
+  val search = listOf("M7 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8", "M10 10l3.5 3.5")
+  val sort = listOf("M3 4.5h10M5 8h6M7 11.5h2")
+  val plus = listOf("M8 3.5v9M3.5 8h9")
+  val settle = listOf("M3.5 8.5l3 3 6-7")
+  val pin = listOf("M9.5 2.5l4 4-1.7.6-2.3 2.3.3 2.6-1.2 1.2-6-6 1.2-1.2 2.6.3 2.3-2.3z", "M5.5 10.5L2.5 13.5")
+  val more = listOf("M3.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M7.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M11.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0")
+  val starter = listOf("M11.5 11.5L4.5 4.5", "M4.5 9.5v-5h5")
+  val reopen = listOf("M7 4L3 8l4 4", "M3.5 8h9")
+}
+
+/** The icon and the tooltip of a row's [button]; [starter] is the title of the thread that started it. */
+internal fun rowButtonLook(button: HoverButton, starter: String?): Pair<List<String>, String> = when (button) {
+  HoverButton.Settle -> ThreadListIcons.settle to "Settle — moves to Settled"
+  HoverButton.Pin -> ThreadListIcons.pin to "Pin"
+  HoverButton.Unpin -> ThreadListIcons.pin to "Unpin"
+  HoverButton.OpenStarter -> ThreadListIcons.starter to "Open ${starter.orEmpty()}"
+  HoverButton.More -> ThreadListIcons.more to "More actions"
+  HoverButton.Reopen -> ThreadListIcons.reopen to "Reopen thread"
+}
+
+/** What [button] of [row] does. */
+private fun rowButtonAct(button: HoverButton, row: ThreadRow, actions: ThreadsPanelActions): () -> Unit = when (button) {
+  HoverButton.Settle -> { { actions.settle(row.threadId, true) } }
+  HoverButton.Pin -> { { actions.pin(row.threadId, true) } }
+  HoverButton.Unpin -> { { actions.pin(row.threadId, false) } }
+  HoverButton.OpenStarter -> { { row.startedBy?.threadId?.let(actions.open) } }
+  HoverButton.More -> { { actions.menu(row.threadId) } }
+  HoverButton.Reopen -> { { actions.settle(row.threadId, false) } }
+}
+
+/** The buttons of [row] ([hoverButtons]) as icon buttons. [onHover]: the row is under the pointer. */
 @Composable
-fun SectionLabel(text: String, trailing: String = "", modifier: Modifier = Modifier) {
-  val dim = JewelTheme.globalColors.text.info
-  Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-    Text(text.uppercase(), color = dim, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-    if (trailing.isNotEmpty()) Text(trailing, color = dim, fontSize = 11.sp)
+internal fun ThreadRowButtons(row: ThreadRow, actions: ThreadsPanelActions, onHover: Boolean) {
+  for (button in hoverButtons(row)) {
+    val (icon, tip) = rowButtonLook(button, row.startedBy?.title)
+    IconButton(icon, tip, onClick = rowButtonAct(button, row, actions), size = IconButtonSize.Row, onSelection = row.selected, onHoverGround = onHover && !row.selected)
   }
 }
 
@@ -123,54 +171,59 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   archived: ArchivedList? = null,
 ) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
-  val dim = JewelTheme.globalColors.text.info
-  val query = rememberTextFieldState()
+  var typed by remember { mutableStateOf("") }
   // A query asked for from outside the field is typed into it.
-  LaunchedEffect(typeQuery) { if (typeQuery != null) query.setTextAndPlaceCursorAtEnd(typeQuery) }
-  val typed = query.text.toString()
+  LaunchedEffect(typeQuery) { if (typeQuery != null) typed = typeQuery }
   LaunchedEffect(typed) { actions.search(typed) }
   // Only what was found for the query as it is now: hits for an earlier query would be rows that do not match.
   val messageHits = hits.forQuery(typed)
   // Worked out once for what it depends on, not on every recomposition, and the ids below come from the same result.
   val shown = remember(state, typed, messageHits) { state.search(typed, messageHits) }
   var collapsed by remember { mutableStateOf(INITIALLY_COLLAPSED) }
-  // The threads whose subagents the user closed with the row's mark.
-  var closedThreads by remember { mutableStateOf(emptySet<String>()) }
-  // Next and Previous go through the rows that are on show, so the list says which those are.
-  val shownIds = remember(shown, typed, collapsed) { idsOfShown(shown, typed, collapsed) }
+  // The threads whose subagents the user closed with the row's chevron.
+  var closedKids by remember { mutableStateOf(emptySet<String>()) }
+  val items = remember(shown, typed, collapsed, closedKids) { threadListItems(shown, typed, collapsed, closedKids) }
+  // Next and Previous go through the rows that are on show, in the order drawn.
+  val shownIds = remember(items) { idsOfShown(items) }
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
-  val list = androidx.compose.foundation.lazy.rememberLazyListState()
+  val list = remember { KitListState() }
   // The list as it is when the row is looked for, not as it was when the request came.
   val latest by androidx.compose.runtime.rememberUpdatedState(state)
+  val latestKids by androidx.compose.runtime.rememberUpdatedState(closedKids)
   LaunchedEffect(locate) {
     val request = locate ?: return@LaunchedEffect
     try {
       // A filter that hid the thread is being taken off: until the list has the row.
       val target = androidx.compose.runtime.snapshotFlow { locateTarget(latest, request.threadId) }.filterNotNull().first()
       // Nothing hides the row: the field is emptied and the row's section opened.
-      if (query.text.isNotEmpty()) query.setTextAndPlaceCursorAtEnd("")
+      typed = ""
       collapsed = collapsed - target.first
       // Once the list has been drawn with the row in it. Its place is taken from the list as it is then.
       androidx.compose.runtime.withFrameNanos { }
       val now = locateTarget(latest, request.threadId) ?: return@LaunchedEffect
       collapsed = collapsed - now.first
-      // Today's list draws a row's subagents in the row's own item: the items are counted without them.
-      listIndex(threadListItems(latest, "", collapsed - now.first, closedKids = latest.threadIds), request.threadId)?.let { list.animateScrollToItem(it) }
+      listIndex(threadListItems(latest, "", collapsed, latestKids), request.threadId)?.let { list.scroll.animateScrollToItem(it) }
     }
     finally {
       // Also when the user scrolled meanwhile, which ends the scrolling here: the request is over.
       actions.located(request)
     }
   }
+  fun fold(group: String, close: Boolean) {
+    collapsed = if (close) collapsed + group else collapsed - group
+  }
+  fun foldKids(threadId: String, close: Boolean) {
+    closedKids = if (close) closedKids + threadId else closedKids - threadId
+  }
   Column(Modifier.fillMaxSize()) {
     if (archived != null) ArchivedPanel(archived, actions, Modifier.weight(1f))
     else {
-      FilterField(query, actions.listMenu, state.filtered, Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp))
+      ThreadsHeader(typed, { typed = it }, actions, state.filtered)
       if (state.groups.isEmpty() && state.filtered) {
         // The filter by label or unread leaves nothing: said, and the filter's button is where it is taken off.
-        Text("No thread passes the filter.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
+        Text("No thread passes the filter.", color = JewelTheme.globalColors.text.info, modifier = Modifier.padding(horizontal = 12.dp))
         // The archived threads are not filtered: they stay in reach.
-        state.archivedLink?.let { Box(Modifier.padding(horizontal = 4.dp)) { ArchivedLink(it, actions.openArchived) } }
+        state.archivedLink?.let { Box(Modifier.padding(horizontal = 4.dp)) { OldArchivedLink(it, actions.openArchived) } }
       }
       else if (!state.built) {
         // The first build of the list is not there yet: no page for a moment, not the page of a j3 without threads.
@@ -184,33 +237,51 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
           verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
           StartText("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-          StartText("A thread works in a project folder, or in a folder of its own.", color = dim, fontSize = 12.sp)
+          StartText("A thread works in a project folder, or in a folder of its own.", color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
           StartButtons("Add project", actions.addProject, actions.startWithoutProject)
           // Everything is archived: the archived threads are still in reach.
-          state.archivedLink?.let { ArchivedLink(it, actions.openArchived) }
+          state.archivedLink?.let { OldArchivedLink(it, actions.openArchived) }
         }
       }
       else if (shown.groups.isEmpty()) {
-        Text("No thread matches.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
+        Text("No thread matches.", color = JewelTheme.globalColors.text.info, modifier = Modifier.padding(horizontal = 12.dp))
       }
-      if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), state = list, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        for ((at, group) in shown.groups.withIndex()) {
-          // While searching, everything found is shown: a match hidden in a closed group would look like no match.
-          val isCollapsed = isCollapsed(group.id, query.text.toString(), collapsed)
-          // The drafts have no head: they are above the sections.
-          if (group.headed) item(key = "group:${group.id}") {
-            SectionHead(group, first = at == 0, closed = isCollapsed) { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id }
-          }
-          if (!isCollapsed) {
-            items(group.rows, key = { "${group.id}:${it.threadId}" }) { row ->
-              ThreadRowView(row, actions, closed = row.threadId in closedThreads) {
-                closedThreads = if (row.threadId in closedThreads) closedThreads - row.threadId else closedThreads + row.threadId
-              }
+      if (state.groups.isNotEmpty()) {
+        KitList(
+          items.size, list, Modifier.weight(1f).fillMaxWidth().padding(start = KitSpace.dp.s2, end = KitSpace.dp.s2, bottom = KitSpace.dp.s2).testTag(THREAD_LIST),
+          label = { itemLabel(items[it], state.archivedLink) },
+          onOpen = { index ->
+            when (val item = items.getOrNull(index)) {
+              is ThreadListItem.Head -> fold(item.group.id, !item.closed)
+              is ThreadListItem.Row -> actions.open(item.row.threadId)
+              is ThreadListItem.Child -> actions.openAt(item.threadId, item.child.key)
+              ThreadListItem.Archived -> actions.openArchived()
+              null -> {}
             }
+          },
+          onMenu = { index -> (items.getOrNull(index) as? ThreadListItem.Row)?.let { actions.menu(it.row.threadId) } },
+          // Left closes a head or a row's subagents, Right opens them.
+          onKey = { index, key ->
+            val close = key == ListKey.Left
+            if (key != ListKey.Left && key != ListKey.Right) false
+            else when (val item = items.getOrNull(index)) {
+              is ThreadListItem.Head -> { fold(item.group.id, close); true }
+              is ThreadListItem.Row -> item.row.children.isNotEmpty().also { if (it) foldKids(item.row.threadId, close) }
+              else -> false
+            }
+          },
+          key = { items[it].key },
+          gap = KitSpace.s0_5,
+        ) { index, rowShown ->
+          when (val item = items[index]) {
+            is ThreadListItem.Head -> ThreadHead(item, rowShown) { fold(item.group.id, !item.closed) }
+            is ThreadListItem.Row -> ThreadListRow(item.row, rowShown, actions, kidsOpen = item.row.threadId !in closedKids) {
+              foldKids(item.row.threadId, item.row.threadId !in closedKids)
+            }
+            is ThreadListItem.Child -> KitThreadChild(item.child, onOpen = { actions.openAt(item.threadId, item.child.key) }, inList = rowShown)
+            ThreadListItem.Archived -> state.archivedLink?.let { ArchivedLink(it, rowShown, actions.openArchived) }
           }
         }
-        // Under Settled, after every section: the archived threads, by their count. Not while searching: they are not searched.
-        if (typed.isBlank()) state.archivedLink?.let { link -> item(key = "archived-link") { ArchivedLink(link, actions.openArchived) } }
       }
       if (clone != null) {
         Row(
@@ -243,353 +314,113 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   }
 }
 
-/** The size and the line of the title of a row, and of the smaller words of it, as the boards have them. */
+/** What an item of the list is called when typing jumps to it. */
+private fun itemLabel(item: ThreadListItem, archivedLink: String?): String = when (item) {
+  is ThreadListItem.Head -> item.group.title
+  is ThreadListItem.Row -> item.row.title
+  is ThreadListItem.Child -> item.child.task
+  ThreadListItem.Archived -> archivedLink.orEmpty()
+}
+
+/**
+ * The header of the list (Kit.png frame 3 `panel()`): `headerH` high, padding 0 × `s2`, gap `s1`. The field filters
+ * threads; `Group and sort` opens its menu under itself and has an accent dot while a filter is [filtering]; `+` starts
+ * a new thread.
+ */
+@Composable
+private fun ThreadsHeader(query: String, onQuery: (String) -> Unit, actions: ThreadsPanelActions, filtering: Boolean) {
+  var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  val host = LocalHostPanel.current
+  val key = remember { actions.newThreadKey() }
+  Row(
+    Modifier.fillMaxWidth().height(Kit.size.headerH.dp).padding(horizontal = KitSpace.dp.s2),
+    horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    KitField(query, onQuery, Modifier.weight(1f), placeholder = "Filter threads", icon = ThreadListIcons.search)
+    // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
+    Box(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }) {
+      IconButton(ThreadListIcons.sort, groupAndSortName(filtering), onClick = { actions.listMenu(host(), bounds) })
+      if (filtering) Box(Modifier.align(Alignment.TopEnd).size(Kit.size.dot.dp).clip(CircleShape).background(Kit.colors.accent, CircleShape))
+    }
+    IconButton(ThreadListIcons.plus, if (key.isEmpty()) "New Thread" else "New Thread $key", onClick = actions.newThread)
+  }
+}
+
+/**
+ * The head of a section: Needs you in `warning`, the others quiet. Pinned has no count, an open Settled neither (its
+ * count shows while closed). Every head folds; the chevron shows on Settled, which starts closed, and on a closed head.
+ */
+@Composable
+private fun ThreadHead(item: ThreadListItem.Head, shown: RowShown, onToggle: () -> Unit) {
+  val group = item.group
+  val count = when (group.id) {
+    PINNED_ID -> null
+    SETTLED_ID -> group.count.takeIf { item.closed }
+    else -> group.count
+  }
+  val chevron = group.id == SETTLED_ID || item.closed
+  SectionLabel(
+    group.title, tone = if (group.id == NEEDS_YOU_ID) SectionTone.Warning else SectionTone.Quiet, count = count,
+    expanded = if (chevron) !item.closed else null, onToggle = onToggle, inList = shown,
+  )
+}
+
+/**
+ * A thread's row in the list: the kit's row with its buttons ([hoverButtons]), each also a custom action. The right
+ * press opens its menu, and on macOS so does Control with the left button ([opensRowMenu]).
+ */
+@Composable
+private fun ThreadListRow(row: ThreadRow, shown: RowShown, actions: ThreadsPanelActions, kidsOpen: Boolean, onToggleKids: () -> Unit) {
+  val state = rememberRowShown()
+  val over = state.shown().over
+  val custom = hoverButtons(row).map { button ->
+    val act = rowButtonAct(button, row, actions)
+    CustomAccessibilityAction(rowButtonLook(button, row.startedBy?.title).second) { act(); true }
+  }
+  Box(
+    Modifier.pointerInput(row.threadId) {
+      awaitPointerEventScope {
+        while (true) {
+          val event = awaitPointerEvent(PointerEventPass.Initial)
+          // The right press is the kit row's; Control with the left button is taken here, before the row opens the thread.
+          if (event.type == PointerEventType.Press &&
+              opensRowMenu(false, event.buttons.isPrimaryPressed, event.keyboardModifiers.isCtrlPressed, com.intellij.openapi.util.SystemInfo.isMac)) {
+            event.changes.forEach { it.consume() }
+            actions.menu(row.threadId)
+          }
+        }
+      }
+    },
+  ) {
+    KitThreadRow(
+      row, inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over) },
+      onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
+    )
+  }
+}
+
+/** The link under every section to the archived list (ThreadListA.png A2): `body` in `link`, underlined. */
+@Composable
+private fun ArchivedLink(text: String, shown: RowShown, open: () -> Unit) {
+  val state = rememberRowShown()
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  BasicText(
+    text,
+    Modifier.fillMaxWidth().kitFocusRing(shown.ring, shape).kitListRowBehaviour(state, text, null, open)
+      .padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5),
+    style = Kit.type.body.copy(color = Kit.colors.link, textDecoration = TextDecoration.Underline), maxLines = 1,
+  )
+}
+
+/** The size and the line of the words of the archived list and the pages, until they are the kit's (#47, Tasks 12, 13). */
 private val TITLE = 13.sp
 private val TITLE_LINE = 19.5.sp
 private val SMALL = 12.sp
 private val SMALL_LINE = 18.sp
 
-/** The size and the line of the title of a thread's row. */
-private val ROW_TITLE = 14.sp
-private val ROW_TITLE_LINE = 21.sp
-
-/** The head of a section of the list: the title in sentence case. A closed head adds the count and a `›` at the right. A click closes and opens the section. */
+/** The link to the archived list on the pages, until they are the kit's (#47, Task 13). */
 @Composable
-private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onClick: () -> Unit) {
-  val ink = JewelTheme.globalColors.text.info
-  Row(
-    Modifier.fillMaxWidth().semantics { contentDescription = "${group.title}, ${group.rows.size}"; role = Role.Button }.clickable(onClick = onClick)
-      .padding(start = 6.dp, end = 6.dp, top = if (first) 8.dp else 10.dp, bottom = 2.dp).heightIn(min = 18.dp),
-    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Text(sectionHeadText(group.title, group.rows.size, closed), color = ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1)
-    if (closed) Text("›", color = ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1)
-  }
-}
-
-/**
- * The top of the list, as the boards draw it. It has the search glyph, and `Filter threads` while the field is empty, in 14 sp
- * with no outline. At its right is the icon button "Group and sort", which asks for the menu of [listMenu].
- * The button has a dot while a filter is [filtering]. The field takes the width that the button leaves.
- */
-@Composable
-private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, openMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) -> Unit, filtering: Boolean, modifier: Modifier = Modifier) {
-  val dim = JewelTheme.globalColors.text.info
-  val source = remember { MutableInteractionSource() }
-  val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-  var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-  val host = LocalHostPanel.current
-  Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-    Row(
-      // A click on the glyph or beside the text puts the caret into the field.
-      Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() },
-      horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Canvas(Modifier.size(15.dp)) {
-        val w = size.width
-        drawCircle(dim, radius = w * 7f / 24f, center = Offset(w * 11f / 24f, w * 11f / 24f), style = Stroke(width = w * 1.8f / 24f))
-        drawLine(dim, Offset(w * 16.5f / 24f, w * 16.5f / 24f), Offset(w * 20f / 24f, w * 20f / 24f), strokeWidth = w * 1.8f / 24f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-      }
-      Box(Modifier.weight(1f).heightIn(min = 21.dp), contentAlignment = Alignment.CenterStart) {
-        if (query.text.isEmpty()) Text("Filter threads", color = dim, fontSize = FIELD, maxLines = 1)
-        androidx.compose.foundation.text.BasicTextField(
-          state = query, modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Filter threads" }, interactionSource = source,
-          lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-          textStyle = JewelTheme.defaultTextStyle.copy(color = JewelTheme.globalColors.text.normal, fontSize = FIELD),
-          cursorBrush = androidx.compose.ui.graphics.SolidColor(JewelTheme.globalColors.text.normal),
-        )
-      }
-    }
-    // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
-    val dot = JewelTheme.globalColors.outlines.focused
-    j3.ui.chat.IconBox(groupAndSortName(filtering), onClick = { openMenu(host(), bounds) }, modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }, size = 28.dp) { ink ->
-      val w = size.width
-      val stroke = w * 1.7f / 24f
-      for ((y, from, to) in listOf(Triple(6f, 4f, 20f), Triple(12f, 7f, 17f), Triple(18f, 10f, 14f))) {
-        drawLine(ink, Offset(w * from / 24f, w * y / 24f), Offset(w * to / 24f, w * y / 24f), strokeWidth = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-      }
-      if (filtering) drawCircle(dot, radius = w * 3.2f / 24f, center = Offset(w * 20.5f / 24f, w * 2.5f / 24f))
-    }
-  }
-}
-
-/** The size of the words in the filter field. */
-private val FIELD = 14.sp
-
-/** A small square button with a drawn glyph: the row's controls are buttons, not words. */
-@Composable
-private fun RowButton(label: String, onClick: () -> Unit, glyph: androidx.compose.ui.graphics.drawscope.DrawScope.(Color) -> Unit) {
-  val colors = JewelTheme.globalColors
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  val shape = RoundedCornerShape(5.dp)
-  Box(
-    Modifier.size(width = 22.dp, height = 18.dp)
-      .background(if (hovered) colors.borders.normal else colors.panelBackground, shape)
-      .border(1.dp, colors.borders.normal, shape)
-      .hoverable(source)
-      .semantics { contentDescription = label; role = Role.Button }
-      .clickable(onClick = onClick),
-    contentAlignment = Alignment.Center,
-  ) {
-    val ink = colors.text.normal
-    Canvas(Modifier.size(12.dp)) { glyph(ink) }
-  }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.check(ink: Color) {
-  val w = size.width
-  val path = Path().apply { moveTo(w * 0.18f, w * 0.54f); lineTo(w * 0.40f, w * 0.75f); lineTo(w * 0.83f, w * 0.30f) }
-  drawPath(path, ink, style = Stroke(width = w * 0.11f))
-}
-
-/** A pin: a head, a body that widens to a bar, and the point under it. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.pin(ink: Color) {
-  val w = size.width
-  val body = Path().apply {
-    moveTo(w * 0.34f, w * 0.06f); lineTo(w * 0.66f, w * 0.06f); lineTo(w * 0.62f, w * 0.42f)
-    lineTo(w * 0.82f, w * 0.60f); lineTo(w * 0.18f, w * 0.60f); lineTo(w * 0.38f, w * 0.42f); close()
-  }
-  drawPath(body, ink)
-  drawLine(ink, Offset(w * 0.5f, w * 0.60f), Offset(w * 0.5f, w * 0.98f), strokeWidth = w * 0.10f)
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.dots(ink: Color) {
-  val w = size.width
-  for (x in listOf(0.22f, 0.5f, 0.78f)) drawCircle(ink, radius = w * 0.085f, center = Offset(w * x, w * 0.5f))
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.back(ink: Color) {
-  val w = size.width
-  val arrow = Path().apply { moveTo(w * 0.34f, w * 0.22f); lineTo(w * 0.16f, w * 0.40f); lineTo(w * 0.34f, w * 0.58f) }
-  drawPath(arrow, ink, style = Stroke(width = w * 0.11f))
-  val shaft = Path().apply { moveTo(w * 0.18f, w * 0.40f); lineTo(w * 0.58f, w * 0.40f); cubicTo(w * 0.92f, w * 0.40f, w * 0.92f, w * 0.84f, w * 0.58f, w * 0.84f); lineTo(w * 0.36f, w * 0.84f) }
-  drawPath(shaft, ink, style = Stroke(width = w * 0.11f))
-}
-
-/** A subagent under its thread: what it was given to do, how it stands in the colour of that, and its clock. A click leads to its line. */
-@Composable
-private fun SubagentRowView(threadId: String, child: SubagentRow, actions: ThreadsPanelActions) {
-  val dim = JewelTheme.globalColors.text.info
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  Row(
-    Modifier.fillMaxWidth().padding(start = 18.dp).height(22.dp)
-      .background(if (hovered) JewelTheme.globalColors.borders.normal.copy(alpha = 0.35f) else Color.Transparent, RoundedCornerShape(5.dp))
-      .hoverable(source).clickable { actions.openAt(threadId, child.key) }.padding(horizontal = 8.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Text(child.task, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-    Text(child.word, color = subagentWordShade(child.status)?.let { shadeColor(it) } ?: dim, fontSize = 12.sp, maxLines = 1)
-    if (child.time.isNotEmpty()) Text(child.time, color = dim, fontSize = 12.sp, maxLines = 1)
-  }
-}
-
-@Composable
-private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-    // A review sits under the thread it reviews, 18 in, with the link mark in violet, as the board `ReviewButton` draws it.
-    if (row.reviews) Row(Modifier.fillMaxWidth().padding(start = 18.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(REVIEWS_ABOVE) }) {
-        Text("↳", color = shadeColor(J3Palette.markVioletText), modifier = Modifier.padding(top = 8.dp).semantics { contentDescription = REVIEWS_ABOVE })
-      }
-      Box(Modifier.weight(1f)) { ThreadRowOwn(row, actions, closed, onToggleChildren) }
-    }
-    else ThreadRowOwn(row, actions, closed, onToggleChildren)
-    for (child in childrenShown(row, if (closed) setOf(row.threadId) else emptySet())) SubagentRowView(row.threadId, child, actions)
-  }
-}
-
-/** What the link mark of a review row says. */
-const val REVIEWS_ABOVE = "Reviews the thread above"
-
-/**
- * The tooltip of a row says why a settled thread keeps its worktree, and the marks of the row as words.
- * The row keeps its place with or without a tip. A tip that comes or goes does not take a press away.
- */
-@Composable
-private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
-  val words = listOfNotNull(row.tip.takeIf { it.isNotEmpty() }) + rowTipWords(row)
-  org.jetbrains.jewel.ui.component.Tooltip(
-    tooltip = { Column { for (word in words) Text(word) } }, enabled = words.isNotEmpty(),
-  ) { ThreadRowDrawn(row, actions, closed, onToggleChildren) }
-}
-
-@Composable
-private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
-  val dim = JewelTheme.globalColors.text.info
-  // The first and the third line, and the title of a settled thread: quieter than a title.
-  val soft = shadeColor(if (row.selected) J3Palette.onSelection else J3Palette.soft)
-  val shape = RoundedCornerShape(9.dp)
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  var focusWithin by remember { mutableStateOf(false) }
-  val line = themeColor(ThemeKeys.LINE, J3Palette.line)
-  // The thread in front has the ground of what is picked and a thin outline; the row under the pointer a fainter ground.
-  val fill = when {
-    row.selected -> themeColor(ThemeKeys.SELECTION, J3Palette.selection)
-    hovered -> JewelTheme.globalColors.borders.normal.copy(alpha = 0.35f)
-    else -> Color.Transparent
-  }
-  val oneLine = row.kind == RowKind.SETTLED
-  val controls = rowControls(row.kind, hovered, row.selected, focusWithin)
-  // Three lines that read as one block: the project and the time, the title alone, then the branch and the state word.
-  // The colour label: a thin bar at the row's left edge, in the padding beside the words.
-  val bar = labelColour(row.label, JewelTheme.isDark)
-  Column(
-    Modifier.fillMaxWidth().background(fill, shape).then(if (row.selected) Modifier.border(1.dp, line, shape) else Modifier).hoverable(source)
-      // Unread has no mark of its own to describe: the row says it, with its label.
-      .then(rowSaid(row, row.label.takeIf { bar != null })?.let { said -> Modifier.semantics { stateDescription = said } } ?: Modifier)
-      .then(if (bar == null) Modifier else Modifier.drawBehind {
-        val inset = (if (oneLine) 4.dp else 6.dp).toPx()
-        drawRoundRect(bar, topLeft = Offset(2.dp.toPx(), inset), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height - 2 * inset), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
-      })
-      // The right button, and Control with the left one on macOS, open the row's menu, as its ⋮ button does. The press is
-      // taken in the first pass, so the click below that opens the thread does not see it.
-      .pointerInput(row.threadId) {
-        awaitPointerEventScope {
-          while (true) {
-            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-            if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press &&
-                opensRowMenu(event.buttons.isSecondaryPressed, event.buttons.isPrimaryPressed, event.keyboardModifiers.isCtrlPressed, com.intellij.openapi.util.SystemInfo.isMac)) {
-              event.changes.forEach { it.consume() }
-              actions.menu(row.threadId)
-            }
-          }
-        }
-      }
-      // Before the clickable: the row has the focus when it or a button in it has.
-      .onFocusChanged { focusWithin = it.hasFocus }
-      .clickable(interactionSource = source, indication = null) { actions.open(row.threadId) }.padding(horizontal = 10.dp, vertical = if (oneLine) 5.dp else 8.dp),
-    verticalArrangement = Arrangement.spacedBy(2.dp),
-  ) {
-    // The time of an unread row is drawn as text, not dim: with the heavier title it is how the row says so.
-    val timeColour = if (unreadLook(row.unread).timeAsText) JewelTheme.globalColors.text.normal else soft
-    if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The name gives way to the time: it is cut where the time begins.
-      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        ProjectDot(row.projectMark, soft)
-        Text(row.projectLabel, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (row.pinMark) Canvas(Modifier.size(10.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
-      }
-      if (settleShown(row.kind, hovered, row.selected, focusWithin)) {
-        // Hidden until the pointer or the focus is on the row, and then in place of the time.
-        org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Mark as dealt with; moves to Settled") }) {
-          Text(
-            "\u2713 Settle", color = shadeColor(J3Palette.blue), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false,
-            modifier = Modifier.semantics { contentDescription = "Settle thread"; role = Role.Button }.clickable { actions.settle(row.threadId, true) },
-          )
-        }
-      }
-      else if (row.kind == RowKind.DRAFT) Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-      else if (row.time.isNotEmpty()) Text(row.time, color = timeColour, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-    }
-    // The title alone, so it has the whole width. In a settled row it shares its one line with the controls.
-    Row(Modifier.heightIn(min = 21.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The mark that closes and opens the subagents under the row.
-      if (row.children.isNotEmpty()) Text(
-        if (closed) "\u25b8" else "\u25be", color = dim,
-        modifier = Modifier.semantics { contentDescription = if (closed) "Show subagents" else "Hide subagents"; role = Role.Button }.clickable(onClick = onToggleChildren),
-      )
-      // Unread: the title heavier, and the time above as text. No dot: the row's one dot is the project's.
-      Text(
-        row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = ROW_TITLE, lineHeight = ROW_TITLE_LINE,
-        color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (row.unread) FontWeight(unreadLook(true).titleWeight) else if (oneLine) null else FontWeight.Medium,
-      )
-      if (oneLine) {
-        // A settled row is one line, as on the board: its pull request's chip at the right of the title.
-        row.pull?.let { PullChip(it, row.pullTone, row.selected) }
-        if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
-        for (control in controls) when (control) {
-          RowControl.REOPEN -> RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
-          RowControl.MENU -> RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
-        }
-      }
-      // A row with no third line has its state word and menu button here. The title is cut before them. The height is the same with or without the button.
-      else {
-        if (stateOnTitleLine(row)) rowState(row)?.let { RowStateWord(row, it, soft) }
-        if (menuOnTitleLine(row) && RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
-      }
-    }
-    if (thirdLineShown(row)) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The words give way to what is at the right: they are cut, and the state word and the menu stay.
-      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (worktreeMarkShown(row)) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
-        // A started thread says who started it here (#25, frame 3); the tooltip then says what the line said.
-        val starter = row.startedBy
-        if (starter != null) StartedByLine(starter, soft, actions)
-        // What a thread that works runs or waits for takes the place of the subtitle, which the tooltip then says.
-        else rowThirdLine(row).takeIf { it.isNotEmpty() }?.let { Text(it, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
-      }
-      rowState(row)?.let { RowStateWord(row, it, soft) }
-      // Everything else a thread can do is in its menu.
-      if (RowControl.MENU in controls && !menuOnTitleLine(row)) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
-    }
-  }
-}
-
-/**
- * `Started by <title>` (#25, frame 3): the title in the colour of a link, cut at the end, and a press on it opens the
- * starter. A starter that is gone has its title in the words' own colour and no link.
- */
-@Composable
-private fun androidx.compose.foundation.layout.RowScope.StartedByLine(starter: StarterLink, soft: Color, actions: ThreadsPanelActions) {
-  Text(STARTED_BY, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-  val id = starter.threadId
-  val title = Modifier.weight(1f, fill = false)
-  if (id == null) Text(starter.title, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = title)
-  else Text(
-    starter.title, color = shadeColor(J3Palette.link), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-    modifier = title.semantics { contentDescription = starterLinkSaid(starter) }.clickable(role = Role.Button) { actions.open(id) },
-  )
-}
-
-/** The state word at the right of a row: a word, or its counts of lines in green and red. */
-@Composable
-private fun RowStateWord(row: ThreadRow, state: RowState, soft: Color) {
-  when (state.tone) {
-    StateTone.LINES -> row.lines?.let { lines ->
-      val (added, removed) = linesText(lines)
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(added, color = shadeColor(J3Palette.stateGreen), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-        Text(removed, color = shadeColor(J3Palette.stateRed), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false)
-      }
-    }
-    else -> Text(
-      state.text, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, softWrap = false,
-      color = when (state.tone) {
-        StateTone.AMBER -> shadeColor(J3Palette.stateAmber)
-        StateTone.RED -> shadeColor(J3Palette.stateRed)
-        StateTone.GREEN -> shadeColor(J3Palette.stateGreen)
-        else -> soft
-      },
-    )
-  }
-}
-
-/** The dot of a project in its colour; an outline of dashes for a thread with no project. */
-@Composable
-private fun ProjectDot(place: Int?, ink: Color) {
-  val color = place?.let { J3Palette.projects.getOrNull(it) }?.let { shadeColor(it) }
-  Canvas(Modifier.size(8.dp)) {
-    if (color != null) drawCircle(color)
-    else drawCircle(ink, radius = size.width / 2 - 0.75f, style = Stroke(width = 1.5f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(2.5f, 2f))))
-  }
-}
-
-/** A branch that leaves a line and comes to a point of its own: the mark of a worktree. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.worktreeGlyph(ink: Color) {
-  val w = size.width
-  val stroke = Stroke(width = w * 1.8f / 24f)
-  for ((x, y) in listOf(6f to 5f, 6f to 19f, 18f to 7f)) drawCircle(ink, radius = w * 2f / 24f, center = Offset(w * x / 24f, w * y / 24f), style = stroke)
-  drawLine(ink, Offset(w * 6f / 24f, w * 7f / 24f), Offset(w * 6f / 24f, w * 17f / 24f), strokeWidth = stroke.width)
-  val path = Path().apply { moveTo(w * 18f / 24f, w * 9f / 24f); cubicTo(w * 18f / 24f, w * 14f / 24f, w * 12f / 24f, w * 13f / 24f, w * 6f / 24f, w * 17f / 24f) }
-  drawPath(path, ink, style = stroke)
-}
-
-/** The link under Settled to the archived list (board `Archive`, 1): `Archived · 14`. */
-@Composable
-private fun ArchivedLink(text: String, open: () -> Unit) {
+private fun OldArchivedLink(text: String, open: () -> Unit) {
   Text(
     text, color = shadeColor(J3Palette.blue), fontSize = TITLE, lineHeight = TITLE_LINE, maxLines = 1,
     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).semantics { role = Role.Button }.clickable(onClick = open),
@@ -684,123 +515,3 @@ private fun Segments(choices: List<String>, on: Int, pick: (Int) -> Unit) {
     }
   }
 }
-
-/** The chip of a thread's pull request (board `Main`): purple when merged, green when open, red when closed, dim when a draft. */
-@Composable
-private fun PullChip(text: String, tone: j3.pulls.PullTone?, selected: Boolean) {
-  val (ink, ground) = pullChipLook(tone, selected)
-  Text(
-    text, color = shadeColor(ink), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1,
-    modifier = Modifier.semantics { contentDescription = "Pull request $text" }
-      .then(if (ground != null) Modifier.background(shadeColor(ground), RoundedCornerShape(9.dp)) else Modifier).padding(horizontal = 7.dp),
-  )
-}
-
-// --- The rows of three lines, as the list draws them until it draws version A (#47). ---------------------------------
-// These rules read the row as today's list draws it. The list on the kit (#47, Task 11) replaces them, and they go then.
-
-/** A control on a row of the list. */
-internal enum class RowControl { REOPEN, MENU }
-
-/**
- * The controls drawn on a row of [kind]: under the pointer, and on the row of the thread in front, where the
- * keyboard reaches them after Next or Previous thread. A settled row has Reopen before its menu.
- */
-internal fun rowControls(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean = false): List<RowControl> = when {
-  !hovered && !selected && !focusWithin -> emptyList()
-  kind == RowKind.SETTLED -> listOf(RowControl.REOPEN, RowControl.MENU)
-  else -> listOf(RowControl.MENU)
-}
-
-/** How a row says that it is unread: by no dot of its own ([dot] is never true), by the weight of its title, and by its time in the colour of the text instead of dim. */
-internal data class UnreadLook(val dot: Boolean, val titleWeight: Int, val timeAsText: Boolean)
-
-/**
- * A row has exactly one dot, the project's: a second one beside it read as nothing in particular. An unread row is
- * told by its heavier title (600) and by its time drawn as text; the colour label keeps its bar at the row's left edge.
- */
-internal fun unreadLook(unread: Boolean): UnreadLook = UnreadLook(dot = false, titleWeight = if (unread) 600 else 500, timeAsText = unread)
-
-/** What a row says in words of what it shows by a weight, a colour and a bar: that it is unread, and its colour label. Null for neither. */
-internal fun rowStateSaid(label: String?, unread: Boolean): String? = when {
-  unread && label != null -> "Unread, label $label"
-  unread -> "Unread"
-  else -> label?.let { "Label $it" }
-}
-
-/**
- * What a row says to a screen reader: its state ([rowStateSaid]), the words of its tooltip ([ThreadRow.tip] and
- * [rowTipWords]). Null when it has none. The tooltip answers the pointer only, so the same words go in the semantics.
- */
-internal fun rowSaid(row: ThreadRow, label: String?): String? =
-  (listOfNotNull(rowStateSaid(label, row.unread), row.tip.takeIf { it.isNotEmpty() }) + rowTipWords(row)).takeIf { it.isNotEmpty() }?.joinToString(". ")
-
-/** The state word of a row: its [text] and its [tone]. With [StateTone.LINES] the text is `+a \u2212r`, drawn in green and red. */
-internal data class RowState(val text: String, val tone: StateTone)
-
-/**
- * The one state word at the right of the third line of [row].
- * A thread that needs the user says the cause, amber or red. A thread that works says `Working`.
- * A done thread says its pull request, else the lines it changed. Null means nothing to say.
- */
-internal fun rowState(row: ThreadRow): RowState? {
-  val needs = row.status == ThreadStatus.APPROVAL || row.status == ThreadStatus.QUESTION || row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
-  val failed = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
-  fun done(): RowState? = row.pull?.let { RowState(it, StateTone.DIM) }
-    ?: row.lines?.let { linesText(it).let { (added, removed) -> RowState("$added $removed", StateTone.LINES) } }
-  return when (row.kind) {
-    RowKind.NEEDS_YOU -> row.chip.takeIf { it.isNotEmpty() }?.let { RowState(it, if (failed) StateTone.RED else StateTone.AMBER) }
-    RowKind.WORKING -> RowState("Working", StateTone.GREEN)
-    RowKind.DONE -> done()
-    // A found thread can be in any state: it says the same as the row of its section would.
-    RowKind.FOUND -> when {
-      row.status == ThreadStatus.WORKING -> RowState("Working", StateTone.GREEN)
-      needs -> RowState(row.status.label, if (failed) StateTone.RED else StateTone.AMBER)
-      else -> done()
-    }
-    RowKind.DRAFT, RowKind.SETTLED -> null
-  }
-}
-
-/** The words of the third line of [row]: what a thread that works runs or waits for, else the subtitle. */
-internal fun rowThirdLine(row: ThreadRow): String = row.waiting.ifEmpty { row.subtitle }
-
-/**
- * Whether the mark of a worktree stands at the start of the third line of [row].
- * It gives way to the words of a thread that waits.
- */
-internal fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isEmpty() && row.startedBy == null
-
-/**
- * Whether [row] draws a third line. It has one when it has words or the mark of a worktree to put on it. Else the
- * row is two lines high. A state word alone does not make a line: it stands on the title line ([stateOnTitleLine]).
- * A settled row is always one line. The pointer, the selection and the focus do not change this.
- */
-internal fun thirdLineShown(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && (row.startedBy != null || rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row))
-
-/** Whether the state word of [row] stands at the right end of its title line. That is so when it has a state word and no third line. */
-internal fun stateOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row) && rowState(row) != null
-
-/**
- * Whether the menu button of [row] stands at the right of its title line.
- * A row with no third line has no other place for it.
- */
-internal fun menuOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row)
-
-/**
- * The words of the tooltip of [row] that its marks and its third line cannot show. First, the words of the third line
- * when `Started by` ([ThreadRow.startedBy]) took their place, and the subtitle when [ThreadRow.waiting] took its place.
- * Then the agent in full, the checks, and the talk with the thread it was with.
- */
-internal fun rowTipWords(row: ThreadRow): List<String> =
-  listOfNotNull(rowThirdLine(row).takeIf { row.startedBy != null && it.isNotEmpty() }) +
-    listOfNotNull(row.subtitle.takeIf { row.waiting.isNotEmpty() && it.isNotEmpty() }) +
-    listOfNotNull(row.agentTip.takeIf { row.agentMark.isNotEmpty() && it.isNotEmpty() }) + row.checkMarks.map { it.second } +
-    (if (row.talked.isNotEmpty()) listOf("talks to other threads", row.talked) else emptyList())
-
-/**
- * Whether the row of a [kind] shows `Settle` in place of its time: a done row that is hovered, selected, or has the
- * keyboard focus on it or on a part of it. The focus on the button must keep the button.
- */
-internal fun settleShown(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean): Boolean =
-  kind == RowKind.DONE && (hovered || selected || focusWithin)

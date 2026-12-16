@@ -9081,7 +9081,9 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve("dev-frame-p9c-labels.png"), J3Paths.home().resolve("p9d-labels.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
     // And under the name of part 10b: an unread row draws no state word of its own (C.5).
     withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve("dev-frame-p9c-labels.png"), J3Paths.home().resolve("p10b-labels.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-    val look = j3.ui.unreadLook(true).let { "dot=${it.dot} titleWeight=${it.titleWeight} timeAsText=${it.timeAsText}" }
+    val look = j3.ui.kit.kitColors(dark = true).let { c ->
+      j3.ui.kit.threadRowLook(c, j3.ui.kit.KitMode.Dark, false, false, false, true, null, null, j3.ui.RowTone.Quiet, null).let { "titleStrong=${it.titleStrong} timeInk=${it.time == c.ink}" }
+    }
     val popup = withContext(Dispatchers.EDT) { j3.ui.labelPopup("Purple") {}.also { it.showCenteredInCurrentWindow(project) } }
     delay(900)
     val picture = p9cDraw("label-swatches", withContext(Dispatchers.EDT) { popup.content })

@@ -1021,6 +1021,11 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { sessions.store.togglePin(threadId) }
   }
 
+  /** Pins the thread ([on]) or takes its pin off, as its row's Pin and Unpin say. The store writes a small file: not on the UI thread. */
+  fun setPinned(threadId: String, on: Boolean) {
+    scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, on) }
+  }
+
   /** Everything that can be done with a thread (board `RowMenu`), at the pointer. */
   fun showRowMenu(threadId: String) {
     val popup = rowMenuPopup(threadId) ?: return
@@ -1198,6 +1203,7 @@ internal class ThreadsController(private val project: Project, private val scope
       j3.ui.chat.FindRequests.show(threadId, itemKey)
     },
     settle = ::settle,
+    pin = ::setPinned,
     delete = ::delete,
     menu = ::showRowMenu,
     undoSettle = { id -> settle(id, false) },
@@ -1213,6 +1219,7 @@ internal class ThreadsController(private val project: Project, private val scope
     located = { done -> locate.update { afterLocated(it, done) } },
     addProject = ::addProject,
     cancelClone = ::cancelClone,
+    newThreadKey = { runCatching { com.intellij.openapi.keymap.KeymapUtil.getFirstKeyboardShortcutText("j3.NewThread") }.getOrNull().orEmpty() },
     startWithoutProject = {
       // With a project picked the new thread would not be on show.
       if (projectFilter.value != null && projectFilter.value != SCRATCH_PROJECT) showProject(null)
