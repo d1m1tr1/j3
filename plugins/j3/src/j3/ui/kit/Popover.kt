@@ -51,13 +51,14 @@ fun KitTooltipBody(text: String, shortcut: String? = null) {
 
 /**
  * The kit's tooltip: [text] in `secondary` `ink` and the [shortcut] in `inkMuted`, in the popup frame with padding
- * `s1` × `s2`. Built on Compose's tooltip area, the one Jewel's tooltip stands on: Jewel's own draws its frame in
+ * `s1` × `s2`; while not [enabled], none. Built on Compose's tooltip area, the one Jewel's tooltip stands on: Jewel's own draws its frame in
  * Jewel's style.
  */
 @Composable
-fun KitTooltip(text: String, shortcut: String? = null, content: @Composable () -> Unit) {
+fun KitTooltip(text: String, shortcut: String? = null, enabled: Boolean = true, content: @Composable () -> Unit) {
   TooltipArea(
-    tooltip = { KitTooltipBody(text, shortcut) },
+    // Not enabled: nothing is shown, and the content keeps its place in the composition.
+    tooltip = { if (enabled) KitTooltipBody(text, shortcut) },
     delayMillis = TOOLTIP_DELAY_MS,
     tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(0.dp, TOOLTIP_OFFSET.dp)),
   ) { Box { content() } }

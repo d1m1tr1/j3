@@ -37,13 +37,13 @@ fun sectionLabelSaid(text: String, count: Int?, expanded: Boolean?): String = qu
 /**
  * A section label: [text] in `secondary`, `inkMuted` (or `warning` for [SectionTone.Warning]), sentence case, padding
  * 8 over and 4 under; a [count] after it in `inkMuted`; with [onToggle], a 12 fold chevron when [expanded] is
- * given, and the keys of a row (Enter and Space fold it, on key up). In a [KitList], [inList] is what the list shows of
+ * given and [chevron] is on (the label still says expanded or collapsed without it), and the keys of a row (Enter and Space fold it, on key up). In a [KitList], [inList] is what the list shows of
  * the head: the list has its keys, and the words stand `s2` in, as the rows' do.
  */
 @Composable
 fun SectionLabel(
   text: String, modifier: Modifier = Modifier, tone: SectionTone = SectionTone.Quiet, count: Int? = null, expanded: Boolean? = null, onToggle: (() -> Unit)? = null,
-  inList: RowShown? = null,
+  inList: RowShown? = null, chevron: Boolean = true,
 ) {
   val colors = Kit.colors
   val state = rememberRowShown()
@@ -59,7 +59,7 @@ fun SectionLabel(
   else line.kitRowBehaviour(state, said, null, onToggle)
   line = line.padding(top = SECTION_TOP.dp, bottom = SECTION_BOTTOM.dp)
   Row(line, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
-    if (onToggle != null && expanded != null) FoldChevron(expanded, ink)
+    if (onToggle != null && expanded != null && chevron) FoldChevron(expanded, ink)
     BasicText(text, style = Kit.type.secondary.copy(color = ink), maxLines = 1)
     if (count != null) BasicText(count.toString(), style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
   }

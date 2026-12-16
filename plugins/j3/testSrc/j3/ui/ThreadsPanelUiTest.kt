@@ -159,4 +159,23 @@ class ThreadsPanelUiTest {
     assertTrue(onAllNodesWithText("…the tax rules change in the release notes…", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
     assertEquals("tax", onNodeWithContentDescription("Filter threads").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
   }
+
+  @Test
+  fun `Codex on 1f957ef - an open head says it is expanded, with or without its chevron`() = runComposeUiTest {
+    panel()
+    // Done has no chevron while open; Settled would have one.
+    onNodeWithContentDescription("Done, 3, expanded").assertExists()
+    onNodeWithContentDescription("Needs you, 4, expanded").assertExists()
+  }
+
+  @Test
+  fun `Codex on 1f957ef - until the card, a row's tooltip says why it keeps its worktree, its agent, place and checks`() {
+    val row = ThreadRow("a", "Fix it", "", ThreadStatus.IDLE, "2d", kind = RowKind.SETTLED, agentId = "claude", agentName = "Claude Code", model = "Opus 5.5",
+      branch = "c/fix", place = "own worktree", checkedBy = listOf("Codex"), tip = "Keeps its worktree: 2 files not committed")
+    val tip = rowTipText(row).lines()
+    assertEquals("Keeps its worktree: 2 files not committed", tip.first())
+    assertTrue("Claude Code · Opus 5.5" in tip, tip.toString())
+    assertTrue("c/fix · own worktree" in tip, tip.toString())
+    assertTrue("Checked by Codex" in tip, tip.toString())
+  }
 }
