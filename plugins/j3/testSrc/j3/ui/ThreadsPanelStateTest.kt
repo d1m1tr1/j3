@@ -2018,5 +2018,8 @@ class ThreadsPanelStateTest {
       assertFalse("abc123secret" in shown, shown)
     }
     assertEquals("make test", line2OfNow(ThreadNow.Running("make test", now), now)!!.code)
+    // Address credentials cut by the first 4,000 characters: the word that is cut is not shown.
+    val long = "x".repeat(3_975) + " https://user:sekretpassword12@example.invalid/a"
+    assertFalse("sekret" in line2OfNow(ThreadNow.Running(long, now), now)!!.code!!)
   }
 }
