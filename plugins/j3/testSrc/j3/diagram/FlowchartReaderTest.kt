@@ -95,4 +95,52 @@ class FlowchartReaderTest {
     readFlowchart("flowchart TD\n  A\n  B; C\n  %% x\n", Stop { asked++; false })
     assertEquals(3, asked)
   }
+
+  // Task 5: nodes, shapes and their text.
+
+  private fun node(line: String) = chart("flowchart TD\n  $line").nodes.single()
+
+  @Test
+  fun `each form of the spec gives its shape and its text`() {
+    val forms = mapOf(
+      "id[text]" to Shape.BOX, "id(text)" to Shape.ROUND, "id([text])" to Shape.STADIUM, "id{text}" to Shape.DIAMOND,
+      "id((text))" to Shape.CIRCLE, "id[[text]]" to Shape.BOX, "id[(text)]" to Shape.BOX, "id>text]" to Shape.BOX,
+      "id[/text/]" to Shape.BOX, "id[\\text\\]" to Shape.BOX, "id{{text}}" to Shape.BOX,
+      "id[/text\\]" to Shape.BOX, "id[\\text/]" to Shape.BOX, "id(((text)))" to Shape.CIRCLE,
+    )
+    for ((form, shape) in forms) assertEquals(FlowNode("id", shape, "text", null), node(form), form)
+  }
+
+  @Test
+  fun `the text of a shape can be quoted, and is a label`() {
+    assertEquals("a ] b", node("A[\"a ] b\"]").text)
+    assertEquals("a ] b", node("A[ \"a ] b\" ]").text)
+    assertEquals("one\ntwo", node("A[one<br>two]").text)
+    assertEquals("a b", node("A[  a b  ]").text)
+    assertEquals("x;y", node("A[\"x;y\"]").text)
+    assertEquals("(x)", node("A[(x)]").text.let { "($it)" })
+    assertEquals("f(x)", node("A[\"f(x)\"]").text)
+  }
+
+  @Test
+  fun `a class after a node is read and left out`() {
+    assertEquals(FlowNode("A", Shape.BOX, "x", null), node("A[x]:::warm"))
+    assertEquals(FlowNode("A", Shape.BOX, "A", null), node("A:::warm-ish"))
+  }
+
+  @Test
+  fun `an id is letters, digits and underscores, with a dash or a dot between them`() {
+    assertEquals(listOf("my-node", "a.b", "a_1", "1x"), ids("flowchart TD\n  my-node\n  a.b\n  a_1\n  1x"))
+  }
+
+  @Test
+  fun `a node named again keeps its first shape, unless the first was bare`() {
+    assertEquals(FlowNode("A", Shape.BOX, "First", null), chart("flowchart TD\n  A[First]\n  A(Second)").nodes.single())
+    assertEquals(FlowNode("A", Shape.DIAMOND, "Late", null), chart("flowchart TD\n  A\n  A{Late}\n  A[Later]").nodes.single())
+  }
+
+  @Test
+  fun `the nodes stand in the order they were first written`() {
+    assertEquals(listOf("C", "A", "B"), ids("flowchart TD\n  C\n  A[x]\n  B\n  A"))
+  }
 }

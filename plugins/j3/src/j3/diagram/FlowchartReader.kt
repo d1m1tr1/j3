@@ -140,17 +140,89 @@ private class FlowReader(private val stop: Stop) {
   private fun statement(text: String) {
     if (firstWord(text) in LEFT_OUT) return
     val cursor = Cursor(text)
-    val id = cursor.id() ?: throw Wrong(cannotRead(text, 0))
+    readNode(cursor) ?: throw Wrong(cannotRead(text, 0))
     cursor.spaces()
     if (!cursor.atEnd()) throw Wrong(cannotRead(text, cursor.at))
-    node(id)
   }
 
-  private fun node(id: String): Int = nodeIndex.getOrPut(id) {
-    nodes.add(NodeBuild(id, Shape.BOX, id, shaped = false, group = null))
-    nodes.size - 1
+  /**
+   * A node at the place of [cursor]: an id, its shape if it has one, and a `:::name` that is left out. The node is
+   * made, or given its shape when it was bare before. Null when no id stands there.
+   */
+  private fun readNode(cursor: Cursor): Int? {
+    val id = cursor.id() ?: return null
+    val shaped = readShape(cursor)
+    if (cursor.s.startsWith(":::", cursor.at)) {
+      cursor.at += 3
+      while (!cursor.atEnd() && (isIdChar(cursor.s[cursor.at]) || cursor.s[cursor.at] == '-')) cursor.at++
+    }
+    val index = nodeIndex[id]
+    if (index == null) {
+      nodes.add(NodeBuild(id, shaped?.first ?: Shape.BOX, shaped?.second ?: id, shaped = shaped != null, group = null))
+      nodeIndex[id] = nodes.size - 1
+      return nodes.size - 1
+    }
+    val node = nodes[index]
+    if (shaped != null && !node.shaped) {
+      node.shape = shaped.first
+      node.text = shaped.second
+      node.shaped = true
+    }
+    return index
+  }
+
+  /** The shape and the text right after an id, or null when no opener stands there. */
+  private fun readShape(cursor: Cursor): Pair<Shape, String>? {
+    val s = cursor.s
+    val opener = OPENERS.firstOrNull { s.startsWith(it.open, cursor.at) } ?: return null
+    cursor.at += opener.open.length
+    val textStart = cursor.at
+    cursor.spaces()
+    val raw: String
+    if (!cursor.atEnd() && s[cursor.at] == '"') {
+      val close = s.indexOf('"', cursor.at + 1)
+      if (close < 0) throw Wrong("the text that begins with \" has no end.")
+      raw = s.substring(cursor.at + 1, close)
+      cursor.at = close + 1
+      cursor.spaces()
+      val closer = opener.close.firstOrNull { s.startsWith(it, cursor.at) } ?: throw Wrong(cannotRead(s, cursor.at))
+      cursor.at += closer.length
+    } else {
+      var end = -1
+      var closer = ""
+      for (candidate in opener.close) {
+        val at = s.indexOf(candidate, textStart)
+        if (at >= 0 && (end < 0 || at < end)) {
+          end = at
+          closer = candidate
+        }
+      }
+      if (end < 0) throw Wrong("the shape that begins with ${opener.open} has no end.")
+      raw = s.substring(textStart, end)
+      cursor.at = end + closer.length
+    }
+    return opener.shape to labelText(raw)
   }
 }
+
+/** An opener of a shape, its closers, and the shape j3 draws for it. */
+private class Opener(val open: String, val close: List<String>, val shape: Shape)
+
+/** The openers of shapes, in the order they are tried: a longer opener before its start. */
+private val OPENERS = listOf(
+  Opener("(((", listOf(")))"), Shape.CIRCLE),
+  Opener("([", listOf("])"), Shape.STADIUM),
+  Opener("((", listOf("))"), Shape.CIRCLE),
+  Opener("[[", listOf("]]"), Shape.BOX),
+  Opener("[(", listOf(")]"), Shape.BOX),
+  Opener("[/", listOf("/]", "\\]"), Shape.BOX),
+  Opener("[\\", listOf("\\]", "/]"), Shape.BOX),
+  Opener("{{", listOf("}}"), Shape.BOX),
+  Opener("[", listOf("]"), Shape.BOX),
+  Opener("(", listOf(")"), Shape.ROUND),
+  Opener("{", listOf("}"), Shape.DIAMOND),
+  Opener(">", listOf("]"), Shape.BOX),
+)
 
 /** `j3 cannot read "<piece>".`: the first 40 characters from [at], with `…` when they were cut. */
 private fun cannotRead(text: String, at: Int): String {
