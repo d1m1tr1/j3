@@ -142,7 +142,7 @@ class DetailsStateTest {
 
   private fun ask(kind: String = "execute", title: String = "./gradlew test", mismatch: Boolean = false, resolved: Boolean = false) = listOf(
     TranscriptItem.UserMessage("t1-u", "go"),
-    TranscriptItem.ToolCall("t1-c1", title, kind, ToolStatus.PENDING, startedAt = 1_000, paths = if (kind == "edit") listOf("/w/src/A.kt") else emptyList()),
+    TranscriptItem.ToolCall("t1-c1", title, kind, ToolStatus.PENDING, startedAt = 1_000, paths = if (kind == "edit") listOf("/w/src/A.kt") else emptyList(), command = title.takeIf { kind == "execute" }),
     // As Claude's adapter asks: the title of a command's call is the command, which it also hands its tool.
     TranscriptItem.Permission(
       "t1-p1", "t1-c1", title, choices, kind = kind, kindMismatch = mismatch, resolved = resolved, chosenId = if (resolved) "allow" else null,
@@ -153,7 +153,13 @@ class DetailsStateTest {
   @Test
   fun `a request to run a command names the command the agent handed its tool once, after its verb`() {
     val waiting = thread(ThreadState.WAITING, worktree = "/w")
-    fun with(command: String?) = ask(title = "Run echo hello").map { if (it is TranscriptItem.Permission) it.copy(command = command) else it }
+    fun with(command: String?) = ask(title = "Run echo hello").map {
+      when (it) {
+        is TranscriptItem.Permission -> it.copy(command = j3.permissions.rules.keptCommand(command))
+        is TranscriptItem.ToolCall -> it.copy(command = command)
+        else -> it
+      }
+    }
     // The call is called "Run echo hello" and runs `echo hello`: the card says `Run` and the command, not the title as the command.
     assertEquals(Triple("Run", "echo hello", "allow"), needsYou(waiting, with("echo hello"), 1_000)!!.let { Triple(it.lead, it.code, it.allowId) })
     // No command named: the words of the request as they are, once, and answered here when they are whole.
@@ -162,6 +168,15 @@ class DetailsStateTest {
     assertEquals(Triple("Run echo hello", null, null), needsYou(waiting, with(""), 1_000)!!.let { Triple(it.lead, it.code, it.allowId) })
     // A named command that the card cannot show whole is answered in the thread.
     assertNull(needsYou(waiting, with("make test\nrm -rf build"), 1_000)!!.allowId)
+    // A command with a secret in it is kept with the secret taken out: what is shown is not what runs, so it is answered in the thread.
+    for (secret in listOf("TOKEN=abc123 echo hello", "curl https://user:pw@example.com/x?key=1")) {
+      val card = needsYou(waiting, with(secret), 1_000)!!
+      assertNull(card.allowId, secret)
+      assertNull(card.denyId, secret)
+    }
+    // A command the request names and its call does not: what ran cannot be held against what is kept, and it is answered in the thread.
+    val unannounced = with("echo hello").map { if (it is TranscriptItem.ToolCall) it.copy(command = null) else it }
+    assertNull(needsYou(waiting, unannounced, 1_000)!!.allowId)
   }
 
   @Test

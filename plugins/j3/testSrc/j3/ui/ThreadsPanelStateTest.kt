@@ -1840,14 +1840,20 @@ class ThreadsPanelStateTest {
   private val onceChoices = listOf(j3.agents.PermissionChoice("allow-once", "Allow", true), j3.agents.PermissionChoice("reject-once", "Deny", false))
   private fun waits(id: String = "A", question: Boolean = false) = thread(id, "/x/alpha", ThreadState.WAITING).copy(turnStartedAt = now - 600_000, question = question)
   private fun request(title: String, kind: String, paths: List<String> = emptyList(), startedAt: Long? = now - 120_000, revision: Int = 3, key: String = "1") = listOf(
-    tool("t$key", title, kind).copy(paths = paths, startedAt = startedAt),
+    tool("t$key", title, kind).copy(paths = paths, startedAt = startedAt, command = title.takeIf { kind == "execute" }),
     ask("p$key", "t$key", "", kind).copy(choices = onceChoices, revision = revision, command = title.takeIf { kind == "execute" }),
   )
 
   @Test
   fun `a request whose call is called Run says its command once`() {
     // Replay's request: a call called "Run echo hello" that runs `echo hello`.
-    fun named(command: String?) = request("Run echo hello", "execute").map { if (it is j3.threads.TranscriptItem.Permission) it.copy(command = command) else it }
+    fun named(command: String?) = request("Run echo hello", "execute").map {
+      when (it) {
+        is j3.threads.TranscriptItem.Permission -> it.copy(command = command)
+        is j3.threads.TranscriptItem.ToolCall -> it.copy(command = command)
+        else -> it
+      }
+    }
     val wait = waitingOf(waits(), named("echo hello"), now)!!
     assertEquals(Line2("Wants to run ", code = "echo hello", tone = RowTone.Warning), line2(rowOf(waits(), waiting = mapOf("A" to wait))))
     // No command named: the request's words as they are, not after a second verb, and still answered in the row.

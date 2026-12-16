@@ -355,7 +355,9 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
       }
       else -> {
         val shown = plain(visible(j3.attention.firstLine(command, COMMAND_SHOWN)), COMMAND_SHOWN, oneLine = true)
-        whole = shown == command && paths.isEmpty()
+        // The command is kept with what looks like a secret taken out ([j3.permissions.rules.keptCommand]): it is the
+        // command that runs only when it is the one the call was announced with, as the agent gave it.
+        whole = shown == command && paths.isEmpty() && tool?.command == command
         Triple("Run", shown.ifEmpty { null }, place)
       }
     }
