@@ -54,7 +54,7 @@ data class Mistake(val line: Int?, val words: String) {
   val text: String
     get() {
       val whole = if (line == null) words else "Line $line: $words"
-      return if (whole.length <= MISTAKE_LENGTH) whole else whole.take(MISTAKE_LENGTH - 1) + "…"
+      return if (whole.length <= MISTAKE_LENGTH) whole else takeWhole(whole, MISTAKE_LENGTH - 1) + "…"
     }
 }
 
@@ -146,5 +146,12 @@ private fun cut(word: String, size: Int, measure: Measure, max: Float): String {
     val middle = (low + high + 1) / 2
     if (measure.width(word.take(middle) + "…", size) <= max) low = middle else high = middle - 1
   }
-  return word.take(low) + "…"
+  return takeWhole(word, low) + "…"
+}
+
+/** The first [count] characters of [text], one less when the cut would split a character of two UTF-16 units. */
+internal fun takeWhole(text: String, count: Int): String {
+  if (count >= text.length) return text
+  if (count <= 0) return ""
+  return if (text[count - 1].isHighSurrogate() && text[count].isLowSurrogate()) text.substring(0, count - 1) else text.substring(0, count)
 }

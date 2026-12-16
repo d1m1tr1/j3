@@ -47,6 +47,17 @@ class LabelsTest {
   }
 
   @Test
+  fun `a cut never splits a character of two UTF-16 units`() {
+    val word = "a".repeat(29) + "\uD83D\uDE00" + "x".repeat(100)
+    val line = wrap(word, 13, measure).single()
+    assertEquals("a".repeat(29) + "…", line)
+    val mistake = Mistake(null, "y".repeat(118) + "\uD83D\uDE00" + "z".repeat(10)).text
+    assertEquals("y".repeat(118) + "…", mistake)
+    assertEquals("ab", takeWhole("ab\uD83D\uDE00", 3))
+    assertEquals("ab\uD83D\uDE00", takeWhole("ab\uD83D\uDE00", 4))
+  }
+
+  @Test
   fun `a mistake has its line, and is cut at 120 characters`() {
     assertEquals("Line 2: the shape that begins with { has no end.", Mistake(2, "the shape that begins with { has no end.").text)
     assertEquals(OVER_SIZE, Mistake(null, OVER_SIZE).text)

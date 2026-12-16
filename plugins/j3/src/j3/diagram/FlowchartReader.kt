@@ -120,7 +120,7 @@ private class FlowReader(private val stop: Stop) {
       "LR" -> Direction.RIGHT
       "RL" -> Direction.LEFT
       else -> {
-        mistakes.add(Mistake(kind.line, "j3 does not know the direction \"${word.take(40)}\"."))
+        mistakes.add(Mistake(kind.line, "j3 does not know the direction \"${takeWhole(word, 40)}\"."))
         Direction.DOWN
       }
     }
@@ -155,7 +155,7 @@ private class FlowReader(private val stop: Stop) {
 /** `j3 cannot read "<piece>".`: the first 40 characters from [at], with `…` when they were cut. */
 private fun cannotRead(text: String, at: Int): String {
   val rest = text.substring(at)
-  val piece = if (rest.length > 40) rest.take(40) + "…" else rest
+  val piece = if (rest.length > 40) takeWhole(rest, 40) + "…" else rest
   return "j3 cannot read \"$piece\"."
 }
 
