@@ -132,6 +132,20 @@ internal fun projectFilterGroup(controller: ThreadsController): DefaultActionGro
 /** Whether the projects too large to be good ones were told about in this run of j3: in one window only. */
 private val BROAD_TOLD = java.util.concurrent.atomic.AtomicBoolean()
 
+/**
+ * The builds of the thread list: [build] makes it, [publish] shows it. One build and its showing are one step, so an
+ * older build is never shown over a newer one. [later] builds on [on], never on the calling thread.
+ */
+internal class ListBuilds<T>(private val scope: CoroutineScope, private val on: kotlinx.coroutines.CoroutineDispatcher, private val build: () -> T, private val publish: (T) -> Unit) {
+  private val lock = Any()
+
+  /** Builds and shows the list on the calling thread. */
+  fun now() = synchronized(lock) { publish(build()) }
+
+  /** Builds and shows the list on [on]. */
+  fun later(): kotlinx.coroutines.Job = scope.launch(on) { now() }
+}
+
 /** Keeps the thread list in step with the store and carries out what the list asks for. */
 @OptIn(FlowPreview::class)
 @Service(Service.Level.PROJECT)
@@ -195,7 +209,7 @@ internal class ThreadsController(private val project: Project, private val scope
       keptReads.withLock {
         keptWhy.value = j3.worktrees.keptReasons(j3.worktrees.WorktreeCleanupService.getInstance().plan())
       }
-      refresh()
+      rebuild()
     }
     catch (e: kotlinx.coroutines.CancellationException) {
       throw e
@@ -215,13 +229,13 @@ internal class ThreadsController(private val project: Project, private val scope
   fun filterLabel(label: String, on: Boolean): kotlinx.coroutines.Job {
     marks.update { it.withLabel(label, on) }
     // Reading the list asks the file system about the threads' folders: not in the click.
-    return scope.launch(Dispatchers.IO) { refresh() }
+    return scope.launch(Dispatchers.IO) { rebuild() }
   }
 
   /** `Unread only` of the filter. The list is read again by the job given back. */
   fun filterUnread(on: Boolean): kotlinx.coroutines.Job {
     marks.update { it.copy(unreadOnly = on) }
-    return scope.launch(Dispatchers.IO) { refresh() }
+    return scope.launch(Dispatchers.IO) { rebuild() }
   }
 
   /**
@@ -459,14 +473,16 @@ internal class ThreadsController(private val project: Project, private val scope
     // An archived thread is in no section and counts for nothing of the list: it is only in the link under Settled.
     val archivedCount = j3.threads.archivedCount(inProject(everyone, projectFilter.value)) { it.archivedAt }
     val all = j3.threads.listed(everyone) { it.archivedAt }
+    // The builder of the list reads no file: the threads with no project are found here, once per thread.
+    val scratchIds = all.filter { Scratch.isScratch(it.projectPath) }.mapTo(HashSet()) { it.id }
     val marked = marks.value
     val shown = threadsPanelState(
       filterThreads(all, projectFilter.value, marked.labels, marked.unreadOnly, selected), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value, doing = doingNow(all),
-      archived = archivedCount, known = everyone,
+      archived = archivedCount, known = everyone, scratchIds = scratchIds,
     ).copy(filtered = marked.narrows)
     if (projectFilter.value == null && !marked.narrows) return shown
     // What needs the user is about every thread, whichever project is being looked at.
-    val everything = threadsPanelState(all, selectedId = selected, known = everyone)
+    val everything = threadsPanelState(all, selectedId = selected, known = everyone, scratchIds = scratchIds)
     return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId, needsYouCount = everything.needsYouCount, workingCount = everything.workingCount)
   }
 
@@ -774,7 +790,7 @@ internal class ThreadsController(private val project: Project, private val scope
       last = ref
       // Only while that thread is still in front, and the chooser is as this look saw it ([j3.repos.ProjectChooser.look]).
       if (chooser.look(ref, before) { visible.value }) {
-        refresh()
+        rebuild()
         _choices.value = readChoices()
       }
     }
@@ -825,7 +841,7 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun choicesChanged() {
     // Both read the store, the list under its lock: not in the step on the UI thread that asks for this.
     scope.launch(Dispatchers.IO) {
-      refresh()
+      rebuild()
       _choices.value = readChoices()
     }
   }
@@ -1093,8 +1109,13 @@ internal class ThreadsController(private val project: Project, private val scope
 
   // The store, the clock and the tab selection all ask for a refresh, on different threads. Reading and publishing is
   // one step, so an older reading is never published over a newer one.
-  private val refreshLock = Any()
-  private fun refresh() = synchronized(refreshLock) { _state.value = read() }
+  private val builds = ListBuilds(scope, Dispatchers.IO, ::read) { _state.value = it }
+
+  /** Builds the list here and shows it. Only for a caller that is not on the UI thread: the build asks the file system. */
+  private fun rebuild() = builds.now()
+
+  /** Builds the list off the calling thread and shows it: for a caller on the UI thread. */
+  private fun refresh(): kotlinx.coroutines.Job = builds.later()
   val state: StateFlow<ThreadsPanelState> = _state
 
   init {
@@ -1111,19 +1132,19 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { followFront() }
     followArchived()
     // A workspace changed, in this window or another: the list and the chooser's entries are read again.
-    scope.launch(Dispatchers.IO) { workspaces.changes.collect { if (it != null) { refresh(); _choices.value = readChoices() } } }
+    scope.launch(Dispatchers.IO) { workspaces.changes.collect { if (it != null) { rebuild(); _choices.value = readChoices() } } }
     // A project taken out of j3 or brought back, in this window or another: its threads go or come back (issue #10).
-    scope.launch(Dispatchers.IO) { workspaces.removed.drop(1).collect { refresh(); _choices.value = readChoices() } }
-    scope.launch {
+    scope.launch(Dispatchers.IO) { workspaces.removed.drop(1).collect { rebuild(); _choices.value = readChoices() } }
+    scope.launch(Dispatchers.IO) {
       sessions.store.revision.threadListLooks { sessions.store.list() }.collect {
         // Before the list is read: a thread that began to wait is shown with what it waits for.
         waiting.value = readWaiting()
         doing.value = readDoing()
-        refresh()
+        rebuild()
         project.service<ThreadFiles>().refreshTitles()
       }
     }
-    scope.launch {
+    scope.launch(Dispatchers.IO) {
       // Running times count up with nothing changing in the store. Only while one is on show.
       // Ages ("7m") move too, only slower: those are brought up to date twice a minute.
       var seconds = 0
@@ -1131,7 +1152,7 @@ internal class ThreadsController(private val project: Project, private val scope
         delay(1000)
         seconds++
         if (_state.value.ticking || seconds % 30 == 0) {
-          refresh()
+          rebuild()
           // A limit that runs out changes the row with no change of the store: the tab's dot follows.
           project.service<ThreadFiles>().refreshMarks()
         }
@@ -1169,7 +1190,7 @@ internal class ThreadsController(private val project: Project, private val scope
       }
     }
     // Which thread is in front decides what counts as seen.
-    scope.launch { project.service<ThreadPanelController>().visible.collect { refresh() } }
+    scope.launch(Dispatchers.IO) { project.service<ThreadPanelController>().visible.collect { rebuild() } }
   }
 
   val actions = ThreadsPanelActions(

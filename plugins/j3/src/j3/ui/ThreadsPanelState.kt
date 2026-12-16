@@ -4,7 +4,6 @@ import j3.agents.AgentDefinitions
 import j3.palette.PaletteItem
 import j3.permissions.isPlanReview
 import j3.threads.J3Thread
-import j3.threads.Scratch
 import j3.threads.SubagentState
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
@@ -23,7 +22,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-private const val SCRATCH = "Scratch"
+/** What the list calls the threads with no project. */
+internal const val SCRATCH = "Scratch"
 
 /** The heading of the section of pinned threads. */
 const val PINNED = "Pinned"
@@ -705,47 +705,7 @@ fun stateAfterSettle(now: ThreadState, settle: Boolean): ThreadState? = when {
 /** One entry of the project switcher. [path] is null for "All projects" and [SCRATCH_PROJECT] for threads without one. */
 data class ProjectChoice(val path: String?, val name: String, val threads: Int)
 
-private fun projectKey(thread: J3Thread): String = if (Scratch.isScratch(thread.projectPath)) SCRATCH_PROJECT else thread.projectPath.trimEnd('/').ifEmpty { "/" }
 
-/** The switcher's list: everything, then each project by name, then Scratch. Projects sharing a folder name show their parent folder too. */
-fun projectChoices(threads: List<J3Thread>, registered: List<String> = emptyList()): List<ProjectChoice> {
-  val byKey = threads.groupBy(::projectKey)
-  // Projects the user added count too, before they have a thread: otherwise a project just added could not be found again.
-  // A registered folder that is no project (j3's own workspace folder) is never a row.
-  val paths = (byKey.keys.filter { it != SCRATCH_PROJECT } + registered.filterNot { Scratch.isScratch(it) }.map { it.trimEnd('/').ifEmpty { "/" } }).distinct()
-  fun folder(path: String) = path.substringAfterLast('/').ifEmpty { path }
-  val repeated = paths.groupBy(::folder).filter { it.value.size > 1 }.keys
-  val projects = paths.map { path ->
-    val name = folder(path)
-    val shown = if (name in repeated) "$name (${path.substringBeforeLast('/').substringAfterLast('/')})" else name
-    ProjectChoice(path, shown, byKey[path]?.size ?: 0)
-  }.sortedBy { it.name.lowercase() }
-  return listOf(ProjectChoice(null, "All projects", threads.size)) + projects +
-         listOfNotNull(byKey[SCRATCH_PROJECT]?.let { ProjectChoice(SCRATCH_PROJECT, SCRATCH, it.size) })
-}
-
-/** The threads of the picked project; all of them for null. */
-fun inProject(threads: List<J3Thread>, project: String?): List<J3Thread> =
-  if (project == null) threads else threads.filter { projectKey(it) == project.trimEnd('/').ifEmpty { "/" } }
-
-/**
- * What the list shows with [project] picked: its threads, and the idle pinned threads of every project. A pinned
- * thread stays at the top whatever is picked.
- */
-fun shownInProject(threads: List<J3Thread>, project: String?): List<J3Thread> {
-  if (project == null) return threads
-  val key = project.trimEnd('/').ifEmpty { "/" }
-  return threads.filter { projectKey(it) == key || (it.pinned && it.state == ThreadState.IDLE) }
-}
-
-/**
- * What the list shows with the filter popup's choices: the threads of [project] ([shownInProject]; null for all
- * projects), of them those with one of the [labels] that are on (none on: any label, and no label), and with
- * `Unread only` those that are unread ([isUnread]; [inFront] is the thread whose tab is in front). The three
- * narrow together. A pinned thread of another project stays only while it passes the labels and the unread choice.
- */
-fun filterThreads(threads: List<J3Thread>, project: String?, labels: Set<String> = emptySet(), unreadOnly: Boolean = false, inFront: String? = null): List<J3Thread> =
-  filterByMarks(shownInProject(threads, project), MarksFilter(labels = labels, unreadOnly = unreadOnly)) { ThreadMarks(it.id, it.projectPath, it.label, isUnread(it, inFront = it.id == inFront)) }
 
 /** The title text beside the project switcher: the thread in front and its branch. */
 fun titleText(title: ToolbarTitle): String =
@@ -754,12 +714,6 @@ fun titleText(title: ToolbarTitle): String =
 /** What the window's title bar says: `postplan / Add expiring draft share links` and the branch, if the thread has one. */
 data class ToolbarTitle(val project: String?, val title: String, val branch: String?)
 
-fun toolbarTitle(thread: J3Thread?): ToolbarTitle {
-  if (thread == null) return ToolbarTitle(null, "j3", null)
-  val project = if (Scratch.isScratch(thread.projectPath)) SCRATCH
-                else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
-  return ToolbarTitle(project, thread.title, thread.branch)
-}
 
 /** The bar shown for a few seconds after a thread is settled. [text] is one line; [full] is the same with nothing cut short, for a tooltip. */
 data class SettleBar(val threadId: String, val text: String, val canUndo: Boolean, val full: String = text, val act: BarAct? = null)
@@ -1104,11 +1058,14 @@ fun threadsPanelState(
   archived: Int = 0,
   /** Every thread the store has, archived ones and those the filters leave out: a starter among them is not gone. */
   known: List<J3Thread> = given,
+  /**
+   * The threads with no project: their folder is a scratch folder. The caller asks the file system for them, off the
+   * UI thread ([j3.threads.Scratch.isScratch]): this builder reads no file.
+   */
+  scratchIds: Set<String> = emptySet(),
 ): ThreadsPanelState {
   // An archived thread is in no section: the sections are built from the rest.
   val threads = j3.threads.listed(given) { it.archivedAt }
-  // Asked once per thread and not once per use: the answer comes from the file system.
-  val scratchIds = threads.filter { Scratch.isScratch(it.projectPath) }.map { it.id }.toSet()
   fun project(thread: J3Thread) =
     if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
@@ -1374,29 +1331,6 @@ fun archivedFacts(threads: List<J3Thread>, deleting: (String) -> Boolean, picked
 /** What a list of archived threads of only this project says when that project has none. */
 const val ARCHIVED_NONE_HERE = "Nothing of this project is archived."
 
-/**
- * The archived list of [threads]: those of [thisProject] (a project's path, or [SCRATCH_PROJECT]), or of every
- * project with [all] or with no project in front. Asks the file system about the threads' folders.
- */
-fun archivedList(threads: List<J3Thread>, thisProject: String?, all: Boolean, now: Long): ArchivedList {
-  val facts = threads.filter { it.archivedAt != null }.map { j3.threads.ArchiveFacts(it.id, it.title, projectKey(it), it.archivedAt) }
-  val scratch = facts.filter { it.projectPath == SCRATCH_PROJECT }.mapTo(HashSet()) { it.id }
-  val wide = all || thisProject == null
-  val rows = j3.threads.archivedRows(facts, if (wide) null else thisProject!!.trimEnd('/').ifEmpty { "/" }, now, { then, at -> archivedAgo(then, at) })
-    // The folder of a thread with no project names nothing the user knows.
-    .map { row -> if (row.id in scratch) row.copy(project = NO_PROJECT) else row }
-  return ArchivedList(
-    title = if (rows.isEmpty()) "Archived" else "Archived · ${rows.size}",
-    rows = rows,
-    scopes = thisProject != null && facts.isNotEmpty(),
-    all = wide,
-    empty = when {
-      facts.isEmpty() -> j3.threads.ARCHIVED_EMPTY
-      rows.isEmpty() -> ARCHIVED_NONE_HERE
-      else -> null
-    },
-  )
-}
 
 /**
  * [rows] with each review row ([reviewOf]: review thread to reviewed thread) moved right under the row of the thread

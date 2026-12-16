@@ -440,7 +440,9 @@ class ThreadsPanelStateTest {
       thread("D", scratch, ThreadState.SETTLED),
       thread("E", "/x/beta", ThreadState.WAITING),
     )
-    val state = threadsPanelState(threads, now, byProject = true)
+    // The caller finds the threads with no project: the builder reads no file.
+    val scratchIds = setOf("S", "W", "D")
+    val state = threadsPanelState(threads, now, byProject = true, scratchIds = scratchIds)
     assertEquals(listOf("Needs you", "Working", "alpha", "beta", "Scratch", "Settled"), state.groups.map { it.title })
     assertEquals(listOf("E", "W", "A", "B", "S", "D"), state.groups.flatMap { it.rows }.map { it.threadId })
     // Under its project's heading a row says its branch and the agent, as before.
@@ -448,7 +450,7 @@ class ThreadsPanelStateTest {
     // Where a row is not under its project's heading it says where it belongs; for a thread with no project that is "Scratch".
     assertEquals("No project" to null, state.groups[1].rows.single().let { it.projectLabel to it.projectMark })
     // Not grouped: one section, and each row says its project.
-    val flat = threadsPanelState(threads, now)
+    val flat = threadsPanelState(threads, now, scratchIds = scratchIds)
     assertEquals(listOf("Needs you", "Working", "Done", "Settled"), flat.groups.map { it.title })
     assertEquals(listOf("No project", "beta", "alpha"), flat.groups[2].rows.map { it.projectLabel })
   }
@@ -535,7 +537,8 @@ class ThreadsPanelStateTest {
 
   @Test
   fun `line one says the project with its dot, line two the title, line three the branch or what is more urgent`() = j3.withTempHome { home ->
-    fun row(t: J3Thread, waiting: Map<String, Waiting> = emptyMap()) = threadsPanelState(listOf(t), now, waiting = waiting).groups.single().rows.single()
+    fun row(t: J3Thread, waiting: Map<String, Waiting> = emptyMap()) =
+      threadsPanelState(listOf(t), now, waiting = waiting, scratchIds = setOf(t.id).filterTo(HashSet()) { j3.threads.Scratch.isScratch(t.projectPath) }).groups.single().rows.single()
     // Working in a worktree j3 made: the branch, with the mark of a worktree.
     val tree = row(thread("A", "/x/alpha", ThreadState.WORKING).copy(branch = "wt/cleanup", worktreePath = "/w/alpha/cleanup", title = "Worktree cleanup"))
     assertEquals(listOf("alpha", "Worktree cleanup", "wt/cleanup", true), listOf(tree.projectLabel, tree.title, tree.subtitle, tree.worktree))
@@ -1631,8 +1634,9 @@ class ThreadsPanelStateTest {
 
   private fun rowOf(
     t: J3Thread, doing: Map<String, ThreadNow> = emptyMap(), waiting: Map<String, Waiting> = emptyMap(), known: List<J3Thread> = listOf(t),
-    selected: String? = null, kept: Map<String, String> = emptyMap(),
-  ): ThreadRow = threadsPanelState(listOf(t), nowMs = now, selectedId = selected, waiting = waiting, doing = doing, known = known, kept = kept).groups.flatMap { it.rows }.single()
+    selected: String? = null, kept: Map<String, String> = emptyMap(), scratchIds: Set<String> = emptySet(),
+  ): ThreadRow = threadsPanelState(listOf(t), nowMs = now, selectedId = selected, waiting = waiting, doing = doing, known = known, kept = kept, scratchIds = scratchIds)
+    .groups.flatMap { it.rows }.single()
 
   private fun working(change: (J3Thread) -> J3Thread = { it }) = change(thread("W", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = now - 180_000))
   private fun asking(question: Boolean = false) = thread("Q", "/x/alpha", ThreadState.WAITING).copy(turnStartedAt = now - 600_000, question = question)
@@ -1788,7 +1792,7 @@ class ThreadsPanelStateTest {
   @Test
   fun `no project`() = j3.withTempHome { home ->
     val scratch = doneThread(read = false) { it.copy(projectPath = home.resolve("workspace").toString(), branch = "b", worktreePath = "/w") }
-    val row = rowOf(scratch)
+    val row = rowOf(scratch, scratchIds = setOf("D"))
     assertEquals(NO_PROJECT, row.projectLabel)
     assertNull(row.projectMark)
     assertEquals("scratch folder", row.place)
@@ -2013,5 +2017,16 @@ class ThreadsPanelStateTest {
     assertEquals(listOf("A2", "A1", "A3", "P", "Q", "F2", "F1", "L"), rows.map { it.threadId })
     assertEquals(listOf(0, 0, 0, 1, 2, 3, 3, 4), rows.map(::needsYouRank))
     assertEquals("A2", state.needsYouId)
+  }
+
+  @Test
+  fun `a thread in scratchIds is No project and Scratch`() {
+    val t = doneThread(read = false) { it.copy(projectPath = "/x/somewhere", branch = "b", worktreePath = "/w") }
+    val row = threadsPanelState(listOf(t), nowMs = now, scratchIds = setOf("D")).groups.single().rows.single()
+    assertEquals(listOf(NO_PROJECT, null, "scratch folder", null), listOf(row.projectLabel, row.projectMark, row.place, row.branch))
+    val grouped = threadsPanelState(listOf(t, thread("B", "/x/alpha", ThreadState.IDLE)), nowMs = now, scratchIds = setOf("D"), byProject = true)
+    assertEquals(listOf("alpha", "Scratch"), grouped.groups.map { it.title })
+    // Without the id, the same folder is a project of its own: the builder asks no file.
+    assertEquals("somewhere", threadsPanelState(listOf(t), nowMs = now).groups.single().rows.single().projectLabel)
   }
 }
