@@ -446,7 +446,7 @@ class ThreadsPanelStateTest {
     // Under its project's heading a row says its branch and the agent, as before.
     assertEquals("j3/site-favourites", state.groups[3].rows.single().subtitle)
     // Where a row is not under its project's heading it says where it belongs; for a thread with no project that is "Scratch".
-    assertEquals("No project" to null, state.groups[1].rows.single().let { it.projectLabel to it.projectDot })
+    assertEquals("No project" to null, state.groups[1].rows.single().let { it.projectLabel to it.projectMark })
     // Not grouped: one section, and each row says its project.
     val flat = threadsPanelState(threads, now)
     assertEquals(listOf("Needs you", "Working", "Done", "Settled"), flat.groups.map { it.title })
@@ -539,7 +539,7 @@ class ThreadsPanelStateTest {
     // Working in a worktree j3 made: the branch, with the mark of a worktree.
     val tree = row(thread("A", "/x/alpha", ThreadState.WORKING).copy(branch = "wt/cleanup", worktreePath = "/w/alpha/cleanup", title = "Worktree cleanup"))
     assertEquals(listOf("alpha", "Worktree cleanup", "wt/cleanup", true), listOf(tree.projectLabel, tree.title, tree.subtitle, tree.worktree))
-    assertEquals(projectColor("alpha"), tree.projectDot)
+    assertEquals(projectColor("alpha"), tree.projectMark)
     // On the project's own checkout j3 knows no branch: the line has none, and no mark.
     val own = row(thread("A", "/x/alpha", ThreadState.WORKING))
     assertEquals("" to false, own.subtitle to own.worktree)
@@ -554,7 +554,7 @@ class ThreadsPanelStateTest {
     assertEquals(listOf("j3/paste-fix", true, 486 to 5), listOf(done.subtitle, done.worktree, done.lines))
     // A thread with no project: a dot of no colour, the words, and no branch.
     val scratch = row(thread("S", home.resolve("scratch/2026-11-26-abc").toString(), ThreadState.IDLE).copy(branch = "x"))
-    assertEquals(listOf("No project", null, "", false), listOf(scratch.projectLabel, scratch.projectDot, scratch.subtitle, scratch.worktree))
+    assertEquals(listOf("No project", null, "", false), listOf(scratch.projectLabel, scratch.projectMark, scratch.subtitle, scratch.worktree))
     // It is still found by the word it was found by before.
     assertEquals("Scratch", scratch.project)
     // A long title and a long branch are kept whole: the row cuts them where its width ends, the parts at the right stay.
@@ -1195,9 +1195,9 @@ class ThreadsPanelStateTest {
     val state = threadsPanelState(listOf(running, thread("B", "/x/alpha", ThreadState.IDLE)), nowMs = 61_000)
     val row = state.groups[0].rows.single()
     assertEquals(listOf(
-      SubagentRow("k1", "Task k1", ThreadStatus.WORKING, "running", "1m 0s"),
-      SubagentRow("k3", "Task k3", ThreadStatus.FAILED, "failed", "12s"),
-      SubagentRow("k4", "Task k4", ThreadStatus.APPROVAL, "needs you", ""),
+      SubagentRow("k1", "Task k1", ThreadStatus.WORKING, "Working", "1m"),
+      SubagentRow("k3", "Task k3", ThreadStatus.FAILED, "Failed", "12s"),
+      SubagentRow("k4", "Task k4", ThreadStatus.APPROVAL, "Needs you", ""),
     ), row.children)
     assertEquals("4 subagents", row.subtitle)
     // The list still counts threads: one working, and two rows in all.
@@ -1623,5 +1623,275 @@ class ThreadsPanelStateTest {
       assertEquals(listOf("n"), rows.map { it.threadId })
       assertEquals(StarterLink("Fix the price feed", "s"), rows.single().startedBy)
     }
+  }
+
+  // --- version A: the row model (#47) ---------------------------------------------------------------------------------
+
+  private fun rowOf(
+    t: J3Thread, doing: Map<String, ThreadNow> = emptyMap(), waiting: Map<String, Waiting> = emptyMap(), known: List<J3Thread> = listOf(t),
+    selected: String? = null, kept: Map<String, String> = emptyMap(),
+  ): ThreadRow = threadsPanelState(listOf(t), nowMs = now, selectedId = selected, waiting = waiting, doing = doing, known = known, kept = kept).groups.flatMap { it.rows }.single()
+
+  private fun working(change: (J3Thread) -> J3Thread = { it }) = change(thread("W", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = now - 180_000))
+  private fun asking(question: Boolean = false) = thread("Q", "/x/alpha", ThreadState.WAITING).copy(turnStartedAt = now - 600_000, question = question)
+  private fun doneThread(read: Boolean, change: (J3Thread) -> J3Thread = { it }) =
+    change(thread("D", "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 120_000, readAt = if (read) now else 0))
+  private fun answer(lead: String, code: String?) = j3.ui.details.NeedsYou("t1-p1", lead, code, "", "2m", "allow", "deny", revision = 3)
+
+  @Test
+  fun `a working row runs the whole command from ThreadNow`() {
+    val command = "./gradlew :plugins:j3:test --tests j3.ui.ThreadsPanelStateTest --info --stacktrace"
+    val row = rowOf(working(), doing = mapOf("W" to ThreadNow.Running(command, now - 60_000)))
+    assertEquals(StateWord("Working", RowTone.Success, j3.ui.kit.DotState.Working), stateWord(row))
+    // Not cut to its first two words as today's row: the row cuts it by its width.
+    assertEquals(Line2("Running ", code = command), line2(row))
+    assertEquals(ThreadNow.Running(command, now - 60_000), row.now)
+    assertEquals("3m", row.time)
+    assertFalse(oneLine(row))
+  }
+
+  @Test
+  fun `a working row waiting for a check says so`() {
+    assertEquals(Line2("Waiting for Codex check"), line2(rowOf(working(), doing = mapOf("W" to ThreadNow.ForCheck("Codex", now - 1_000)))))
+  }
+
+  @Test
+  fun `a working row waiting for a resource names it, its holder and how long it is held`() {
+    val row = rowOf(working(), doing = mapOf("W" to ThreadNow.ForResource("dev-app", "Fix paste", 180_000)))
+    assertEquals(Line2("Waiting for ", code = "dev-app", tail = " · held by “Fix paste” · 3m"), line2(row))
+    assertEquals(Line2("Waiting for ", code = "dev-app", tail = " · held by “Fix paste”"), line2OfNow(ThreadNow.ForResource("dev-app", "Fix paste", null), now))
+    // The user's answer is said by the row of Needs you, not here.
+    assertNull(line2OfNow(ThreadNow.ForUser(ThreadNow.Ask.APPROVAL, now), now))
+    assertNull(line2OfNow(null, now))
+  }
+
+  @Test
+  fun `a working row with subagents counts them first`() {
+    val kids = working { it.copy(subagents = listOf(sub("k1", j3.threads.SubagentState.RUNNING), sub("k2", j3.threads.SubagentState.RUNNING))) }
+    assertEquals(Line2("2 subagents · Running ", code = "make"), line2(rowOf(kids, doing = mapOf("W" to ThreadNow.Running("make", null)))))
+    assertEquals(Line2("2 subagents"), line2(rowOf(kids)))
+  }
+
+  @Test
+  fun `a working row with nothing to say says Thinking`() {
+    assertEquals(Line2("Thinking"), line2(rowOf(working())))
+  }
+
+  @Test
+  fun `an approval of a command and of a file say what they want in amber`() {
+    val command = rowOf(asking(), waiting = mapOf("Q" to Waiting("Approval", "npm install", answer = answer("Run", "npm install @pay/sdk"), kind = "execute")))
+    assertEquals(StateWord("Approval", RowTone.Warning, j3.ui.kit.DotState.Waiting), stateWord(command))
+    assertEquals(Line2("Wants to run ", code = "npm install @pay/sdk", tone = RowTone.Warning), line2(command))
+    val file = rowOf(asking(), waiting = mapOf("Q" to Waiting("Approval", "Edit feed.go", answer = answer("Edit feed.go", "internal/feed.go"), kind = "edit")))
+    assertEquals(Line2("Edit feed.go ", code = "internal/feed.go", tone = RowTone.Warning), line2(file))
+    // With no request shown whole, the short words of today.
+    val short = rowOf(asking(), waiting = mapOf("Q" to Waiting("Approval", "gradlew test")))
+    assertEquals(Line2("gradlew test", tone = RowTone.Warning), line2(short))
+    assertFalse(oneLine(short))
+    assertEquals(NEEDS_YOU_ID, threadsPanelState(listOf(asking()), nowMs = now).groups.single().id)
+  }
+
+  @Test
+  fun `a plan`() {
+    val row = rowOf(asking(), waiting = mapOf("Q" to Waiting("Plan", "plan ready for review")))
+    assertEquals(StateWord("Plan", RowTone.Warning, j3.ui.kit.DotState.Waiting), stateWord(row))
+    assertEquals(Line2("Plan ready for review", tone = RowTone.Warning), line2(row))
+  }
+
+  @Test
+  fun `a question`() {
+    val row = rowOf(asking(question = true), waiting = mapOf("Q" to Waiting("Question", "two columns, or one")))
+    assertEquals(StateWord("Question", RowTone.Warning, j3.ui.kit.DotState.Waiting), stateWord(row))
+    assertEquals(Line2("Asks: two columns, or one", tone = RowTone.Warning), line2(row))
+  }
+
+  @Test
+  fun `a failed row`() {
+    val row = rowOf(failed())
+    assertEquals(StateWord("Failed", RowTone.Danger, j3.ui.kit.DotState.Failed), stateWord(row))
+    assertEquals(Line2("Agent process exited (code 1)", tone = RowTone.Danger), line2(row))
+    assertEquals("1m", row.time)
+  }
+
+  @Test
+  fun `a limited row has no time`() {
+    val row = rowOf(limited())
+    assertEquals(StateWord("Limited", RowTone.Danger, j3.ui.kit.DotState.Failed), stateWord(row))
+    assertEquals(Line2("Usage limit · resets in 1h 12m", tone = RowTone.Danger), line2(row))
+    assertEquals("", row.time)
+    assertEquals(Line2("Usage limit", tone = RowTone.Danger), line2(rowOf(limited(until = null))))
+  }
+
+  @Test
+  fun `an unread done row says Started by, then lastSaid, then the branch`() {
+    val starter = thread("S", "/x/alpha", ThreadState.IDLE).copy(title = "Fix the price feed")
+    val said = "Added the button and 6 tests"
+    val all = doneThread(read = false) { it.copy(startedBy = j3.threads.StartedBy("S", "Old"), branch = "j3/fix", worktreePath = "/w/1") }
+    val started = rowOf(all, known = listOf(all, starter)).copy(lastSaid = said)
+    assertTrue(started.unread)
+    assertFalse(oneLine(started))
+    assertEquals(Line2("Started by ", starter = StarterLink("Fix the price feed", "S")), line2(started))
+    assertEquals(Line2(said), line2(rowOf(all.copy(startedBy = null)).copy(lastSaid = said)))
+    assertEquals(Line2("j3/fix", branchIcon = true), line2(rowOf(all.copy(startedBy = null))))
+    assertEquals(Line2("j3/fix"), line2(rowOf(all.copy(startedBy = null, worktreePath = null))))
+    assertNull(line2(rowOf(all.copy(startedBy = null, branch = null, worktreePath = null))))
+  }
+
+  @Test
+  fun `a read done row is one line`() {
+    val row = rowOf(doneThread(read = true) { it.copy(branch = "j3/fix") }).copy(lastSaid = "Added the button")
+    assertFalse(row.unread)
+    assertNull(stateWord(row))
+    assertTrue(oneLine(row))
+    assertNull(line2(row))
+  }
+
+  @Test
+  fun `settled, pinned read and review read rows are one line`() {
+    assertTrue(oneLine(rowOf(doneThread(read = true) { it.copy(state = ThreadState.SETTLED) })))
+    assertTrue(oneLine(rowOf(doneThread(read = true) { it.copy(pinned = true) })))
+    val reviewed = doneThread(read = true)
+    val review = doneThread(read = true) { it.copy(id = "R", reviewOf = j3.review.ReviewOf("D", "Title D", "")) }
+    val rows = threadsPanelState(listOf(reviewed, review), nowMs = now).groups.flatMap { it.rows }
+    assertTrue(rows.all { oneLine(it) })
+    assertTrue(rows.single { it.threadId == "R" }.reviews)
+    // An unread one is two lines, and nothing that needs the user is ever one line.
+    assertFalse(oneLine(rowOf(doneThread(read = false) { it.copy(pinned = true) })))
+    assertFalse(oneLine(rowOf(failed())))
+  }
+
+  @Test
+  fun `a draft`() {
+    val draft = J3Thread("N", "New thread", "/x/alpha", "replay", null, ThreadState.IDLE, null, 0, 0)
+    val row = rowOf(draft)
+    assertEquals(RowKind.DRAFT, row.kind)
+    assertNull(stateWord(row))
+    assertEquals(Line2("not started"), line2(row))
+    assertFalse(oneLine(row))
+  }
+
+  @Test
+  fun `a found row`() {
+    val state = threadsPanelState(listOf(working { it.copy(title = "Paste") }, doneThread(read = true)), nowMs = now)
+    val hit = j3.palette.PaletteItem.MessageItem("D", "m1", "the words that were found", "Title D")
+    val found = state.search("words", listOf(hit)).groups.single { it.id == MESSAGES_ID }.rows.single()
+    assertEquals(RowKind.FOUND, found.kind)
+    assertEquals(Line2("the words that were found"), line2(found))
+    assertNull(stateWord(found))
+    assertFalse(oneLine(found))
+    val live = threadsPanelState(listOf(working()), nowMs = now).search("Nothing", listOf(j3.palette.PaletteItem.MessageItem("W", "m1", "snip", "Title W")))
+    assertEquals(StateWord("Working", RowTone.Success, j3.ui.kit.DotState.Working), stateWord(live.groups.single().rows.single()))
+  }
+
+  @Test
+  fun `no project`() = j3.withTempHome { home ->
+    val scratch = doneThread(read = false) { it.copy(projectPath = home.resolve("workspace").toString(), branch = "b", worktreePath = "/w") }
+    val row = rowOf(scratch)
+    assertEquals(NO_PROJECT, row.projectLabel)
+    assertNull(row.projectMark)
+    assertEquals("scratch folder", row.place)
+    assertNull(row.branch)
+    assertEquals(projectColor("alpha"), rowOf(doneThread(read = false)).projectMark)
+  }
+
+  @Test
+  fun `a pinned row inside Pinned offers Unpin and says pinned, and so does one outside Pinned`() {
+    val inside = rowOf(doneThread(read = true) { it.copy(pinned = true) })
+    assertTrue(inside.pinned)
+    assertFalse(inside.pinMark)
+    assertEquals(listOf(HoverButton.Settle, HoverButton.Unpin, HoverButton.More), hoverButtons(inside))
+    assertTrue(", pinned" in rowSaid(inside), rowSaid(inside))
+    val outside = rowOf(working { it.copy(pinned = true) })
+    assertTrue(outside.pinned)
+    assertTrue(outside.pinMark)
+    assertEquals(listOf(HoverButton.Unpin, HoverButton.More), hoverButtons(outside))
+    assertTrue(", pinned" in rowSaid(outside), rowSaid(outside))
+  }
+
+  @Test
+  fun `an unpinned row offers Pin`() {
+    val row = rowOf(doneThread(read = true))
+    assertEquals(listOf(HoverButton.Settle, HoverButton.Pin, HoverButton.More), hoverButtons(row))
+    assertFalse(", pinned" in rowSaid(row), rowSaid(row))
+  }
+
+  @Test
+  fun `every row with a starter offers Open starter, a gone starter none`() {
+    val starter = thread("S", "/x/alpha", ThreadState.IDLE).copy(title = "Starter")
+    val by = j3.threads.StartedBy("S", "Starter")
+    for (t in listOf(doneThread(read = true), doneThread(read = false), working(), failed(), doneThread(read = true) { it.copy(state = ThreadState.SETTLED) })) {
+      val row = rowOf(t.copy(startedBy = by), known = listOf(t, starter))
+      assertTrue(HoverButton.OpenStarter in hoverButtons(row), "${t.id}: ${hoverButtons(row)}")
+      assertEquals(HoverButton.More, hoverButtons(row).last())
+      val gone = rowOf(t.copy(startedBy = by))
+      assertEquals(StarterLink("Starter", null), gone.startedBy)
+      assertFalse(HoverButton.OpenStarter in hoverButtons(gone), "${t.id}: ${hoverButtons(gone)}")
+    }
+  }
+
+  @Test
+  fun `hover buttons and their place by kind`() {
+    val done = rowOf(doneThread(read = false))
+    assertEquals(listOf(HoverButton.Settle, HoverButton.Pin, HoverButton.More), hoverButtons(done))
+    assertEquals(HoverPlace.Line1, hoverPlace(done))
+    for (row in listOf(rowOf(failed()), rowOf(limited()))) {
+      assertEquals(listOf(HoverButton.Settle, HoverButton.Pin, HoverButton.More), hoverButtons(row))
+      assertEquals(HoverPlace.Line2, hoverPlace(row))
+    }
+    for (row in listOf(rowOf(working()), rowOf(asking()), rowOf(asking(question = true)), rowOf(asking(), waiting = mapOf("Q" to Waiting("Plan", null))))) {
+      assertEquals(listOf(HoverButton.Pin, HoverButton.More), hoverButtons(row))
+      assertEquals(HoverPlace.Line2, hoverPlace(row))
+    }
+    val settled = rowOf(doneThread(read = true) { it.copy(state = ThreadState.SETTLED) })
+    assertEquals(listOf(HoverButton.Reopen, HoverButton.More), hoverButtons(settled))
+    assertEquals(HoverPlace.Line1, hoverPlace(settled))
+  }
+
+  @Test
+  fun `the tip lines in order`() {
+    val starter = thread("S", "/x/alpha", ThreadState.IDLE).copy(title = "Starter")
+    val t = doneThread(read = true) {
+      it.copy(
+        state = ThreadState.SETTLED, modelId = "replay-slow", branch = "j3/fix", worktreePath = "/w/1", checkedBy = listOf("Codex"),
+        talked = listOf(j3.threads.Talked("B", "Other thread")), pull = j3.pulls.PullRef(41, j3.pulls.PullState.MERGED, false, "https://x/41", 0),
+        startedBy = j3.threads.StartedBy("S", "Starter"),
+      )
+    }
+    val row = rowOf(t, known = listOf(t, starter), kept = mapOf("D" to "it has changes."))
+    assertEquals(listOf(
+      TipLine(TipKind.Agent, "Replay", "replay-slow", agentId = "replay"),
+      TipLine(TipKind.Place, "j3/fix", "own worktree"),
+      TipLine(TipKind.CheckedBy, "Checked by Codex", agentId = "codex"),
+      TipLine(TipKind.Talked, "Talked to Other thread"),
+      TipLine(TipKind.Pull, "Pull request #41 merged"),
+      TipLine(TipKind.WorktreeKept, "Worktree kept: it has changes"),
+      TipLine(TipKind.StartedBy, "Started by Starter"),
+    ), tipLines(row))
+    val review = rowOf(doneThread(read = true) { it.copy(reviewOf = j3.review.ReviewOf("X", "Gone", "")) })
+    assertEquals(TipLine(TipKind.ReadOnly, "Read-only review"), tipLines(review).last())
+    assertEquals(PrTone.Merged, row.prTone)
+    assertEquals("#41", row.prNumber)
+    // On line 2 of an unread done row, the starter is not said again on the card.
+    val unread = rowOf(doneThread(read = false) { it.copy(startedBy = j3.threads.StartedBy("S", "Starter")) }, known = listOf(starter))
+    assertEquals(listOf(TipKind.Agent, TipKind.Place), tipLines(unread).map { it.kind })
+    assertEquals(TipLine(TipKind.Place, "project folder"), tipLines(unread)[1])
+  }
+
+  @Test
+  fun `rowSaid`() {
+    val t = doneThread(read = false) { it.copy(title = "Fix paste", label = "Blue", pinned = true, modelId = "m1") }
+    val said = rowSaid(rowOf(t).copy(lastSaid = "Added the button"))
+    assertEquals("Fix paste, Done, 2m, Added the button, alpha, unread, pinned, label Blue, Replay · m1, project folder", said)
+    val live = rowOf(asking(), waiting = mapOf("Q" to Waiting("Approval", "gradlew test")))
+    assertTrue(rowSaid(live).startsWith("Title Q, Approval, 10m, gradlew test, alpha, read"), rowSaid(live))
+  }
+
+  @Test
+  fun `subagent words`() {
+    val running = working { it.copy(turnStartedAt = 0, subagents = listOf(
+      sub("k1", j3.threads.SubagentState.RUNNING, startedAt = now - 180_000), sub("k3", j3.threads.SubagentState.FAILED, startedAt = now - 120_000, endedAt = now - 60_000),
+      sub("k4", j3.threads.SubagentState.WAITING),
+    )) }
+    assertEquals(listOf("Working" to "3m", "Failed" to "1m", "Needs you" to ""), rowOf(running).children.map { it.word to it.time })
   }
 }

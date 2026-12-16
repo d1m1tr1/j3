@@ -464,7 +464,7 @@ private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed:
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The name gives way to the time: it is cut where the time begins.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        ProjectDot(row.projectDot, soft)
+        ProjectDot(row.projectMark, soft)
         Text(row.projectLabel, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (row.pinMark) Canvas(Modifier.size(10.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
       }
@@ -691,3 +691,112 @@ private fun PullChip(text: String, tone: j3.pulls.PullTone?, selected: Boolean) 
       .then(if (ground != null) Modifier.background(shadeColor(ground), RoundedCornerShape(9.dp)) else Modifier).padding(horizontal = 7.dp),
   )
 }
+
+// --- The rows of three lines, as the list draws them until it draws version A (#47). ---------------------------------
+// These rules read the row as today's list draws it. The list on the kit (#47, Task 11) replaces them, and they go then.
+
+/** A control on a row of the list. */
+internal enum class RowControl { REOPEN, MENU }
+
+/**
+ * The controls drawn on a row of [kind]: under the pointer, and on the row of the thread in front, where the
+ * keyboard reaches them after Next or Previous thread. A settled row has Reopen before its menu.
+ */
+internal fun rowControls(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean = false): List<RowControl> = when {
+  !hovered && !selected && !focusWithin -> emptyList()
+  kind == RowKind.SETTLED -> listOf(RowControl.REOPEN, RowControl.MENU)
+  else -> listOf(RowControl.MENU)
+}
+
+/** How a row says that it is unread: by no dot of its own ([dot] is never true), by the weight of its title, and by its time in the colour of the text instead of dim. */
+internal data class UnreadLook(val dot: Boolean, val titleWeight: Int, val timeAsText: Boolean)
+
+/**
+ * A row has exactly one dot, the project's: a second one beside it read as nothing in particular. An unread row is
+ * told by its heavier title (600) and by its time drawn as text; the colour label keeps its bar at the row's left edge.
+ */
+internal fun unreadLook(unread: Boolean): UnreadLook = UnreadLook(dot = false, titleWeight = if (unread) 600 else 500, timeAsText = unread)
+
+/** What a row says in words of what it shows by a weight, a colour and a bar: that it is unread, and its colour label. Null for neither. */
+internal fun rowStateSaid(label: String?, unread: Boolean): String? = when {
+  unread && label != null -> "Unread, label $label"
+  unread -> "Unread"
+  else -> label?.let { "Label $it" }
+}
+
+/**
+ * What a row says to a screen reader: its state ([rowStateSaid]), the words of its tooltip ([ThreadRow.tip] and
+ * [rowTipWords]). Null when it has none. The tooltip answers the pointer only, so the same words go in the semantics.
+ */
+internal fun rowSaid(row: ThreadRow, label: String?): String? =
+  (listOfNotNull(rowStateSaid(label, row.unread), row.tip.takeIf { it.isNotEmpty() }) + rowTipWords(row)).takeIf { it.isNotEmpty() }?.joinToString(". ")
+
+/** The state word of a row: its [text] and its [tone]. With [StateTone.LINES] the text is `+a \u2212r`, drawn in green and red. */
+internal data class RowState(val text: String, val tone: StateTone)
+
+/**
+ * The one state word at the right of the third line of [row].
+ * A thread that needs the user says the cause, amber or red. A thread that works says `Working`.
+ * A done thread says its pull request, else the lines it changed. Null means nothing to say.
+ */
+internal fun rowState(row: ThreadRow): RowState? {
+  val needs = row.status == ThreadStatus.APPROVAL || row.status == ThreadStatus.QUESTION || row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
+  val failed = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
+  fun done(): RowState? = row.pull?.let { RowState(it, StateTone.DIM) }
+    ?: row.lines?.let { linesText(it).let { (added, removed) -> RowState("$added $removed", StateTone.LINES) } }
+  return when (row.kind) {
+    RowKind.NEEDS_YOU -> row.chip.takeIf { it.isNotEmpty() }?.let { RowState(it, if (failed) StateTone.RED else StateTone.AMBER) }
+    RowKind.WORKING -> RowState("Working", StateTone.GREEN)
+    RowKind.DONE -> done()
+    // A found thread can be in any state: it says the same as the row of its section would.
+    RowKind.FOUND -> when {
+      row.status == ThreadStatus.WORKING -> RowState("Working", StateTone.GREEN)
+      needs -> RowState(row.status.label, if (failed) StateTone.RED else StateTone.AMBER)
+      else -> done()
+    }
+    RowKind.DRAFT, RowKind.SETTLED -> null
+  }
+}
+
+/** The words of the third line of [row]: what a thread that works runs or waits for, else the subtitle. */
+internal fun rowThirdLine(row: ThreadRow): String = row.waiting.ifEmpty { row.subtitle }
+
+/**
+ * Whether the mark of a worktree stands at the start of the third line of [row].
+ * It gives way to the words of a thread that waits.
+ */
+internal fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isEmpty() && row.startedBy == null
+
+/**
+ * Whether [row] draws a third line. It has one when it has words or the mark of a worktree to put on it. Else the
+ * row is two lines high. A state word alone does not make a line: it stands on the title line ([stateOnTitleLine]).
+ * A settled row is always one line. The pointer, the selection and the focus do not change this.
+ */
+internal fun thirdLineShown(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && (row.startedBy != null || rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row))
+
+/** Whether the state word of [row] stands at the right end of its title line. That is so when it has a state word and no third line. */
+internal fun stateOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row) && rowState(row) != null
+
+/**
+ * Whether the menu button of [row] stands at the right of its title line.
+ * A row with no third line has no other place for it.
+ */
+internal fun menuOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row)
+
+/**
+ * The words of the tooltip of [row] that its marks and its third line cannot show. First, the words of the third line
+ * when `Started by` ([ThreadRow.startedBy]) took their place, and the subtitle when [ThreadRow.waiting] took its place.
+ * Then the agent in full, the checks, and the talk with the thread it was with.
+ */
+internal fun rowTipWords(row: ThreadRow): List<String> =
+  listOfNotNull(rowThirdLine(row).takeIf { row.startedBy != null && it.isNotEmpty() }) +
+    listOfNotNull(row.subtitle.takeIf { row.waiting.isNotEmpty() && it.isNotEmpty() }) +
+    listOfNotNull(row.agentTip.takeIf { row.agentMark.isNotEmpty() && it.isNotEmpty() }) + row.checkMarks.map { it.second } +
+    (if (row.talked.isNotEmpty()) listOf("talks to other threads", row.talked) else emptyList())
+
+/**
+ * Whether the row of a [kind] shows `Settle` in place of its time: a done row that is hovered, selected, or has the
+ * keyboard focus on it or on a part of it. The focus on the button must keep the button.
+ */
+internal fun settleShown(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean): Boolean =
+  kind == RowKind.DONE && (hovered || selected || focusWithin)

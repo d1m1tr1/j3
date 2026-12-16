@@ -59,8 +59,16 @@ enum class RowKind {
   FOUND,
 }
 
-/** What a waiting thread waits for: the word of its mark, and what the second line of its row says. */
-data class Waiting(val chip: String, val what: String?)
+/**
+ * What a waiting thread waits for: the word of its mark ([chip]) and the short words of the request ([what]). [since]
+ * is when the request was asked, the start of its tool call. [answer] is the request as Details shows it. [unreadable]
+ * is true when the transcript could not be read: then j3 does not know what is asked. [kind] is the kind of the tool
+ * call that asks, `execute` for a command.
+ */
+data class Waiting(
+  val chip: String, val what: String?, val since: Long? = null, val answer: j3.ui.details.NeedsYou? = null, val unreadable: Boolean = false,
+  val kind: String? = null,
+)
 
 /** The most characters of a line that are looked at for the words of a row. */
 private const val LINE_LOOKED_AT = 400
@@ -79,18 +87,6 @@ fun sectionHeadText(title: String, count: Int, closed: Boolean): String = if (cl
 fun lineLookedAt(text: String): String =
   text.take(TEXT_LOOKED_AT).lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().take(LINE_LOOKED_AT)
 
-/** A control on a row of the list. */
-enum class RowControl { REOPEN, MENU }
-
-/**
- * The controls drawn on a row of [kind]: under the pointer, and on the row of the thread in front, where the
- * keyboard reaches them after Next or Previous thread. A settled row has Reopen before its menu.
- */
-fun rowControls(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean = false): List<RowControl> = when {
-  !hovered && !selected && !focusWithin -> emptyList()
-  kind == RowKind.SETTLED -> listOf(RowControl.REOPEN, RowControl.MENU)
-  else -> listOf(RowControl.MENU)
-}
 
 /** The most characters of a question that a row shows. */
 private const val QUESTION_SHOWN = 48
@@ -222,8 +218,8 @@ data class ThreadRow(
   val kind: RowKind = RowKind.DONE,
   /** The first line: the project's name, and `No project` for a thread without one. */
   val projectLabel: String = project,
-  /** The colour of the project's dot, as its place in [J3Palette.projects]. Null for a thread with no project: its dot is an outline. */
-  val projectDot: Int? = null,
+  /** The colour of the project's mark, as its place in the project colours. Null for a thread with no project: its mark is an outline. */
+  val projectMark: Int? = null,
   /** What a thread that works runs or waits for, on a line of its own above [subtitle]; empty for nothing to say. */
   val waiting: String = "",
   /** The third line ([subtitle]) is the branch of a worktree that j3 made: it is drawn with the mark of a worktree. */
@@ -248,9 +244,204 @@ data class ThreadRow(
   val talked: String = "",
   /** The thread that started this one with `start_thread`: `Started by <title>` on the third line. Null for none. */
   val startedBy: StarterLink? = null,
+  /** The agent of the thread: its id, for the badge, and its name. */
+  val agentId: String = "",
+  val agentName: String = "",
+  /** The model the thread uses; null when it uses the agent's own. */
+  val model: String? = null,
+  /** The user pinned the thread, in the Pinned section and out of it. [pinMark] says whether a pin is drawn. */
+  val pinned: Boolean = false,
+  /** The first line of the agent's last answer, kept when the turn ended; null for none. */
+  val lastSaid: String? = null,
+  /** What the thread does or waits for at this moment ([threadNow]); null for nothing known. */
+  val now: ThreadNow? = null,
+  /** The thread's branch; null for none, and for a thread with no project. */
+  val branch: String? = null,
+  /** Where the thread works: `own worktree`, `project folder` or `scratch folder`. */
+  val place: String = "",
+  /** The state of the thread's pull request and its number (`#41`); null for none. */
+  val prTone: PrTone? = null,
+  val prNumber: String? = null,
+  /** What a waiting thread waits for; null for a thread that does not wait. */
+  val wait: Waiting? = null,
+  /** The first line of what went wrong in the last turn; null for none. */
+  val problem: String? = null,
+  /** A check of another agent that runs (`Codex checking`), and the subagents (`2 subagents`); null for none. */
+  val checking: String? = null,
+  val subagentsWords: String? = null,
+  /** The other agents that checked the thread, by name. */
+  val checkedBy: List<String> = emptyList(),
+  /** A review thread: it changes nothing. */
+  val readOnly: Boolean = false,
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
+
+  /** The request as Details shows it, for a waiting thread whose transcript was read; null otherwise. */
+  val answer: j3.ui.details.NeedsYou? get() = wait?.answer
+
+  /** The transcript of a waiting thread could not be read: j3 does not know what it asks. */
+  val unreadable: Boolean get() = wait?.unreadable == true
+}
+
+/** The tone of a state word and of the second line of a row. */
+enum class RowTone { Quiet, Success, Warning, Danger }
+
+/** The state word on line 1 of a row, its [tone], and the [dot] beside it. */
+data class StateWord(val word: String, val tone: RowTone, val dot: j3.ui.kit.DotState)
+
+/**
+ * Line 2 of a row: [lead], then [code] in the code style, then [tail], all in [tone]. With [starter] the words are
+ * [lead] and a link to the starter. With [branchIcon] the words are a branch of a worktree, after its icon.
+ */
+data class Line2(
+  val lead: String, val code: String? = null, val tail: String = "", val tone: RowTone = RowTone.Quiet, val starter: StarterLink? = null,
+  val branchIcon: Boolean = false,
+) {
+  /** The words of the line as one text. */
+  val text: String get() = lead + code.orEmpty() + tail + starter?.title.orEmpty()
+}
+
+/** The state of a pull request, as the colour of its glyph on the chip. */
+enum class PrTone { Merged, Open, Closed, Draft }
+
+/** A button of a row that shows under the pointer, with the focus in the row, or on the selected row. */
+enum class HoverButton { Settle, Pin, Unpin, OpenStarter, More, Reopen }
+
+/** The line of a row where its buttons stand. */
+enum class HoverPlace { Line1, Line2 }
+
+/** A line of the card of a row. */
+enum class TipKind { Agent, Place, CheckedBy, Talked, Pull, ReadOnly, WorktreeKept, StartedBy }
+
+/** One line of the card of a row: [text], then [muted] in the quiet ink. [agentId] names the agent of the badge before it. */
+data class TipLine(val kind: TipKind, val text: String, val muted: String = "", val agentId: String? = null)
+
+/** The state word of [row]: for a thread that needs the user, works, or was found by a message in such a state. Null for no word. */
+fun stateWord(row: ThreadRow): StateWord? {
+  if (row.kind != RowKind.NEEDS_YOU && row.kind != RowKind.WORKING && row.kind != RowKind.FOUND) return null
+  return when (row.status) {
+    ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> StateWord(row.chip.ifEmpty { row.status.label }, RowTone.Warning, j3.ui.kit.DotState.Waiting)
+    ThreadStatus.FAILED, ThreadStatus.LIMITED -> StateWord(row.status.label, RowTone.Danger, j3.ui.kit.DotState.Failed)
+    ThreadStatus.WORKING -> StateWord(row.status.label, RowTone.Success, j3.ui.kit.DotState.Working)
+    ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
+  }
+}
+
+/**
+ * Line 2 of a working row from what the thread does ([now]): the whole command that runs, a check or a resource that
+ * it waits for. Null for the user's answer (the row of Needs you says it) and for nothing. The text is not cut: the
+ * row cuts it by its width.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun line2OfNow(now: ThreadNow?, nowMs: Long): Line2? = when (now) {
+  null, is ThreadNow.ForUser -> null
+  is ThreadNow.Running -> {
+    val command = j3.ui.chat.plain(j3.ui.chat.visible(now.command.take(TEXT_LOOKED_AT).trim()), TEXT_LOOKED_AT, oneLine = true)
+    if (command.isEmpty()) Line2("Running a command") else Line2("Running ", code = command)
+  }
+  is ThreadNow.ForCheck -> Line2("Waiting for ${now.agent} check")
+  is ThreadNow.ForResource ->
+    Line2("Waiting for ", code = now.name, tail = " · held by “${j3.ui.chat.plain(now.holder, 40, oneLine = true)}”" + now.heldMs?.let { " · " + j3.actions.heldFor(it) }.orEmpty())
+}
+
+/** Whether [row] is one quiet line: a read row with no state word. A row that needs the user, works, or is unread has two. */
+fun oneLine(row: ThreadRow): Boolean = row.kind == RowKind.SETTLED || (row.kind == RowKind.DONE && !row.unread)
+
+/**
+ * Line 2 of [row]: what a live thread does or needs, the problem of a failed one, the words a search found, and for
+ * a done row of two lines the starter, else the agent's last words, else the branch. Null for a row of one line and
+ * for nothing to say.
+ */
+fun line2(row: ThreadRow): Line2? {
+  if (row.kind == RowKind.FOUND) return Line2(row.subtitle)
+  if (row.kind == RowKind.DRAFT) return Line2("not started")
+  if (oneLine(row)) return null
+  return when (row.status) {
+    ThreadStatus.WORKING -> {
+      val first = listOfNotNull(row.checking, row.subagentsWords).joinToString(" · ")
+      val does = line2OfNow(row.now, 0)
+      when {
+        does != null && first.isNotEmpty() -> does.copy(lead = "$first · ${does.lead}")
+        does != null -> does
+        first.isNotEmpty() -> Line2(first)
+        else -> Line2("Thinking")
+      }
+    }
+    ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> needsLine(row)
+    ThreadStatus.FAILED -> row.problem?.takeIf { it.isNotBlank() }?.let { Line2(it, tone = RowTone.Danger) }
+    ThreadStatus.LIMITED -> Line2(listOf("Usage limit", row.note).filter { it.isNotEmpty() }.joinToString(" · "), tone = RowTone.Danger)
+    ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> when {
+      row.startedBy != null -> Line2("$STARTED_BY ", starter = row.startedBy)
+      row.lastSaid != null -> Line2(row.lastSaid)
+      row.branch != null -> Line2(row.branch, branchIcon = row.worktree)
+      else -> null
+    }
+  }
+}
+
+/** Line 2 of a row that waits for the user: what the request asks, in the warning tone. */
+private fun needsLine(row: ThreadRow): Line2? {
+  val wait = row.wait
+  val answer = row.answer
+  return when {
+    row.unreadable -> Line2("Open the thread to see the request", tone = RowTone.Warning)
+    wait?.chip == "Plan" -> Line2("Plan ready for review", tone = RowTone.Warning)
+    row.status == ThreadStatus.QUESTION -> wait?.what?.let { Line2("Asks: $it", tone = RowTone.Warning) }
+    answer?.code != null && wait?.kind == "execute" -> Line2("Wants to run ", code = answer.code, tone = RowTone.Warning)
+    answer?.code != null && wait?.kind in FILE_KINDS -> Line2("${answer.lead} ", code = answer.code, tone = RowTone.Warning)
+    else -> wait?.what?.let { Line2(it, tone = RowTone.Warning) }
+  }
+}
+
+/** The kinds of a request about one file that a row says with its path. */
+private val FILE_KINDS = setOf("edit", "delete", "move", "read")
+
+/**
+ * The buttons of [row], in their order. A thread that can be settled (an idle one) offers Settle; a settled one
+ * Reopen. Pin or Unpin follows the thread's own pin. A row with a starter that is still there offers to open it.
+ */
+fun hoverButtons(row: ThreadRow): List<HoverButton> {
+  val starter = HoverButton.OpenStarter.takeIf { row.startedBy?.threadId != null }
+  val pin = if (row.pinned) HoverButton.Unpin else HoverButton.Pin
+  return when {
+    row.status == ThreadStatus.SETTLED -> listOfNotNull(HoverButton.Reopen, starter, HoverButton.More)
+    row.live || row.kind == RowKind.DRAFT -> listOfNotNull(pin, starter, HoverButton.More)
+    else -> listOfNotNull(HoverButton.Settle, pin, starter, HoverButton.More)
+  }
+}
+
+/** Where the buttons of [row] stand: on line 1 in place of the time, or on line 2 when line 1 has a state word to keep. */
+fun hoverPlace(row: ThreadRow): HoverPlace = if (stateWord(row) == null) HoverPlace.Line1 else HoverPlace.Line2
+
+/** The lines of the card of [row], in their order: the agent, the place, the checks, the talk, the pull request, and what the row does not show. */
+fun tipLines(row: ThreadRow): List<TipLine> = buildList {
+  add(TipLine(TipKind.Agent, row.agentName, row.model.orEmpty(), agentId = row.agentId))
+  add(if (row.branch != null) TipLine(TipKind.Place, row.branch, row.place) else TipLine(TipKind.Place, row.place))
+  for (name in row.checkedBy) add(TipLine(TipKind.CheckedBy, "Checked by $name", agentId = j3.agents.AgentDefinitions.all().firstOrNull { it.name == name }?.id))
+  if (row.talked.isNotEmpty()) add(TipLine(TipKind.Talked, row.talked))
+  if (row.prTone != null && row.pull != null) add(TipLine(TipKind.Pull, "Pull request ${row.pull}"))
+  if (row.readOnly) add(TipLine(TipKind.ReadOnly, "Read-only review"))
+  if (row.tip.isNotEmpty()) add(TipLine(TipKind.WorktreeKept, row.tip))
+  if (row.startedBy != null && line2(row)?.starter == null) add(TipLine(TipKind.StartedBy, "$STARTED_BY ${row.startedBy.title}"))
+}
+
+/**
+ * What [row] says to a screen reader: its title, its state and time, line 2, its project, whether it is read, pinned
+ * and labelled, whether it reviews the row above, and the lines of its card.
+ */
+fun rowSaid(row: ThreadRow): String {
+  val word = stateWord(row)?.word ?: when {
+    row.kind == RowKind.DRAFT -> "Draft"
+    row.status == ThreadStatus.SETTLED -> "Settled"
+    else -> "Done"
+  }
+  return listOfNotNull(
+    row.title, word, row.time.ifEmpty { null }, line2(row)?.text?.ifEmpty { null }, row.projectLabel.ifEmpty { null },
+    if (row.unread) "unread" else "read", "pinned".takeIf { row.pinned }, row.label?.let { "label $it" },
+    "reviews the thread above".takeIf { row.reviews },
+  ).plus(tipLines(row).map { line -> listOf(line.text, line.muted).filter { it.isNotEmpty() }.joinToString(" · ") }.filter { it.isNotEmpty() })
+    .joinToString(", ")
 }
 
 /** The words before the starter's title on the row of a started thread. */
@@ -300,14 +491,19 @@ private fun subagentRows(thread: J3Thread, nowMs: Long): List<SubagentRow> {
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
   return thread.subagents.mapNotNull { sub ->
     val (status, word) = when (sub.state) {
-      SubagentState.RUNNING -> if (live) ThreadStatus.WORKING to "running" else return@mapNotNull null
-      SubagentState.WAITING -> if (live) ThreadStatus.APPROVAL to "needs you" else return@mapNotNull null
-      SubagentState.FAILED -> ThreadStatus.FAILED to "failed"
+      SubagentState.RUNNING -> if (live) ThreadStatus.WORKING to "Working" else return@mapNotNull null
+      SubagentState.WAITING -> if (live) ThreadStatus.APPROVAL to "Needs you" else return@mapNotNull null
+      SubagentState.FAILED -> ThreadStatus.FAILED to "Failed"
       SubagentState.DONE -> return@mapNotNull null
     }
-    // Its clock runs while it does; one that failed says how long it took. A time that is not known is left out.
-    val until = if (sub.state == SubagentState.FAILED) sub.endedAt else nowMs
-    val time = if (sub.startedAt != null && until != null) elapsed((until - sub.startedAt) / 1000) else ""
+    // Its clock runs while it does; one that failed says how long it took. A time that is not known is left out, and
+    // one that waits for the user says no time.
+    val until = when (sub.state) {
+      SubagentState.FAILED -> sub.endedAt
+      SubagentState.WAITING -> null
+      else -> nowMs
+    }
+    val time = if (sub.startedAt != null && until != null) shortElapsed((until - sub.startedAt) / 1000) else ""
     SubagentRow(sub.key, j3.ui.chat.plain(sub.task, TASK_SHOWN, oneLine = true), status, word, time)
   }
 }
@@ -589,21 +785,6 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: S
   return SettleBar(threadId, "Settled \u201c$shown\u201d$worktree", canUndo = !worktreeRemoved, full = "Settled \u201c$title\u201d$worktree")
 }
 
-/** How a row says that it is unread: by no dot of its own ([dot] is never true), by the weight of its title, and by its time in the colour of the text instead of dim. */
-data class UnreadLook(val dot: Boolean, val titleWeight: Int, val timeAsText: Boolean)
-
-/**
- * A row has exactly one dot, the project's: a second one beside it read as nothing in particular. An unread row is
- * told by its heavier title (600) and by its time drawn as text; the colour label keeps its bar at the row's left edge.
- */
-fun unreadLook(unread: Boolean): UnreadLook = UnreadLook(dot = false, titleWeight = if (unread) 600 else 500, timeAsText = unread)
-
-/** What a row says in words of what it shows by a weight, a colour and a bar: that it is unread, and its colour label. Null for neither. */
-fun rowStateSaid(label: String?, unread: Boolean): String? = when {
-  unread && label != null -> "Unread, label $label"
-  unread -> "Unread"
-  else -> label?.let { "Label $it" }
-}
 
 /**
  * Whether a press on a row opens its menu. A secondary press does. On macOS a primary press with Control held
@@ -611,12 +792,6 @@ fun rowStateSaid(label: String?, unread: Boolean): String? = when {
  */
 fun opensRowMenu(secondary: Boolean, primary: Boolean, control: Boolean, mac: Boolean): Boolean = secondary || (mac && primary && control)
 
-/**
- * What a row says to a screen reader: its state ([rowStateSaid]), the words of its tooltip ([ThreadRow.tip] and
- * [rowTipWords]). Null when it has none. The tooltip answers the pointer only, so the same words go in the semantics.
- */
-fun rowSaid(row: ThreadRow, label: String?): String? =
-  (listOfNotNull(rowStateSaid(label, row.unread), row.tip.takeIf { it.isNotEmpty() }) + rowTipWords(row)).takeIf { it.isNotEmpty() }?.joinToString(". ")
 
 /** The bar after `New Thread on This Branch` for a thread whose [branch] is gone: it says so, and nothing was made. */
 fun branchGoneBar(threadId: String, branch: String): SettleBar {
@@ -770,35 +945,6 @@ fun linesText(lines: Pair<Int, Int>): Pair<String, String> = "+${lines.first}" t
 /** The colour family of the state word at the right of a row's third line. */
 enum class StateTone { DIM, AMBER, RED, GREEN, LINES }
 
-/** The state word of a row: its [text] and its [tone]. With [StateTone.LINES] the text is `+a \u2212r`, drawn in green and red. */
-data class RowState(val text: String, val tone: StateTone)
-
-/**
- * The one state word at the right of the third line of [row].
- * A thread that needs the user says the cause, amber or red. A thread that works says `Working`.
- * A done thread says its pull request, else the lines it changed. Null means nothing to say.
- */
-fun rowState(row: ThreadRow): RowState? {
-  val needs = row.status == ThreadStatus.APPROVAL || row.status == ThreadStatus.QUESTION || row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
-  val failed = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED
-  fun done(): RowState? = row.pull?.let { RowState(it, StateTone.DIM) }
-    ?: row.lines?.let { linesText(it).let { (added, removed) -> RowState("$added $removed", StateTone.LINES) } }
-  return when (row.kind) {
-    RowKind.NEEDS_YOU -> row.chip.takeIf { it.isNotEmpty() }?.let { RowState(it, if (failed) StateTone.RED else StateTone.AMBER) }
-    RowKind.WORKING -> RowState("Working", StateTone.GREEN)
-    RowKind.DONE -> done()
-    // A found thread can be in any state: it says the same as the row of its section would.
-    RowKind.FOUND -> when {
-      row.status == ThreadStatus.WORKING -> RowState("Working", StateTone.GREEN)
-      needs -> RowState(row.status.label, if (failed) StateTone.RED else StateTone.AMBER)
-      else -> done()
-    }
-    RowKind.DRAFT, RowKind.SETTLED -> null
-  }
-}
-
-/** The words of the third line of [row]: what a thread that works runs or waits for, else the subtitle. */
-fun rowThirdLine(row: ThreadRow): String = row.waiting.ifEmpty { row.subtitle }
 
 /**
  * The shade of the state word of a subagent in [status], or null for the dim text of the theme. The shades are the
@@ -828,45 +974,6 @@ fun pullChipLook(tone: j3.pulls.PullTone?, selected: Boolean): PullChipLook = wh
   else -> PullChipLook(if (selected) J3Palette.onSelection else J3Palette.dim, null)
 }
 
-/**
- * Whether the mark of a worktree stands at the start of the third line of [row].
- * It gives way to the words of a thread that waits.
- */
-fun worktreeMarkShown(row: ThreadRow): Boolean = row.worktree && row.waiting.isEmpty() && row.startedBy == null
-
-/**
- * Whether [row] draws a third line. It has one when it has words or the mark of a worktree to put on it. Else the
- * row is two lines high. A state word alone does not make a line: it stands on the title line ([stateOnTitleLine]).
- * A settled row is always one line. The pointer, the selection and the focus do not change this.
- */
-fun thirdLineShown(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && (row.startedBy != null || rowThirdLine(row).isNotEmpty() || worktreeMarkShown(row))
-
-/** Whether the state word of [row] stands at the right end of its title line. That is so when it has a state word and no third line. */
-fun stateOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row) && rowState(row) != null
-
-/**
- * Whether the menu button of [row] stands at the right of its title line.
- * A row with no third line has no other place for it.
- */
-fun menuOnTitleLine(row: ThreadRow): Boolean = row.kind != RowKind.SETTLED && !thirdLineShown(row)
-
-/**
- * The words of the tooltip of [row] that its marks and its third line cannot show. First, the words of the third line
- * when `Started by` ([ThreadRow.startedBy]) took their place, and the subtitle when [ThreadRow.waiting] took its place.
- * Then the agent in full, the checks, and the talk with the thread it was with.
- */
-fun rowTipWords(row: ThreadRow): List<String> =
-  listOfNotNull(rowThirdLine(row).takeIf { row.startedBy != null && it.isNotEmpty() }) +
-    listOfNotNull(row.subtitle.takeIf { row.waiting.isNotEmpty() && it.isNotEmpty() }) +
-    listOfNotNull(row.agentTip.takeIf { row.agentMark.isNotEmpty() && it.isNotEmpty() }) + row.checkMarks.map { it.second } +
-    (if (row.talked.isNotEmpty()) listOf("talks to other threads", row.talked) else emptyList())
-
-/**
- * Whether the row of a [kind] shows `Settle` in place of its time: a done row that is hovered, selected, or has the
- * keyboard focus on it or on a part of it. The focus on the button must keep the button.
- */
-fun settleShown(kind: RowKind, hovered: Boolean, selected: Boolean, focusWithin: Boolean): Boolean =
-  kind == RowKind.DONE && (hovered || selected || focusWithin)
 
 /** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
 fun elapsed(seconds: Long): String {
@@ -876,6 +983,13 @@ fun elapsed(seconds: Long): String {
     s < 3600 -> "${s / 60}m ${s % 60}s"
     else -> "${s / 3600}h ${s % 3600 / 60}m"
   }
+}
+
+/** The tone of the glyph of the pull request [pull]. */
+private fun prToneOf(pull: j3.pulls.PullRef): PrTone = when (pull.state) {
+  j3.pulls.PullState.MERGED -> PrTone.Merged
+  j3.pulls.PullState.CLOSED -> PrTone.Closed
+  j3.pulls.PullState.OPEN -> if (pull.draft) PrTone.Draft else PrTone.Open
 }
 
 /** What a row says for a thread with no project. */
@@ -988,7 +1102,26 @@ fun threadsPanelState(
       talked = thread.talked.firstOrNull()?.let { j3.talk.talkedTo(it.title) }.orEmpty(),
       startedBy = starter(thread),
       projectLabel = if (scratch) NO_PROJECT else project(thread),
-      projectDot = if (scratch) null else projectColor(project(thread)),
+      projectMark = if (scratch) null else projectColor(project(thread)),
+      agentId = thread.agentId,
+      agentName = agent(thread),
+      model = thread.modelId,
+      pinned = thread.pinned,
+      now = doing[thread.id],
+      branch = branch,
+      place = when {
+        scratch -> "scratch folder"
+        thread.worktreePath != null -> "own worktree"
+        else -> "project folder"
+      },
+      prTone = thread.pull?.let { prToneOf(it) },
+      prNumber = thread.pull?.let { "#${it.number}" },
+      wait = waits,
+      problem = thread.problem?.takeIf { status == ThreadStatus.FAILED },
+      checking = j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live },
+      subagentsWords = subagentsText(thread),
+      checkedBy = thread.checkedBy,
+      readOnly = thread.isReview,
       waiting = does.orEmpty(),
       worktree = urgent == null && kind != RowKind.DRAFT && branch != null && thread.worktreePath != null,
       agentMark = agentMark(agent(thread)),
@@ -1018,6 +1151,8 @@ fun threadsPanelState(
         thread.state == ThreadState.WAITING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // The thread does not know when its background work started: no time is said.
         worksBehind(thread, status) -> ""
+        // Line 2 says when the limit resets.
+        status == ThreadStatus.LIMITED -> ""
         else -> since(thread.finishedAt)
       },
     )
