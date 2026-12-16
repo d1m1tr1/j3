@@ -1938,4 +1938,27 @@ class ThreadsPanelStateTest {
     assertEquals(listOf("R", "F"), rows.map { it.threadId })
     assertEquals(rows.first().threadId, state.needsYouId)
   }
+
+  @Test
+  fun `the row offers an answer only on a selected approval with an allow choice that can be read, and it fits in three lines whole`() {
+    val ask = j3.ui.details.NeedsYou("t1-c1", "Run", "npm install", "", "2m", allowId = "allow", denyId = "deny", revision = 3)
+    val row = ThreadRow("pay", "Move checkout", "", ThreadStatus.APPROVAL, "2m", kind = RowKind.NEEDS_YOU, chip = "Approval", selected = true,
+      wait = Waiting("Approval", "npm install", answer = ask, kind = "execute"))
+    assertTrue(answerOffered(row))
+    assertEquals(false, answerOffered(row.copy(selected = false)))
+    assertEquals(false, answerOffered(row.copy(wait = row.wait!!.copy(answer = ask.copy(allowId = null)))))
+    assertEquals(false, answerOffered(row.copy(wait = row.wait!!.copy(unreadable = true))))
+    assertEquals(false, answerOffered(row.copy(status = ThreadStatus.QUESTION, chip = "Question")))
+    assertEquals(false, answerOffered(row.copy(wait = row.wait!!.copy(chip = "Plan"), chip = "Plan")))
+    assertEquals(Pressed("pay", "t1-c1", 3), pressedOf(row))
+    assertTrue(answerFits(lines = 3, overflow = false))
+    assertEquals(false, answerFits(lines = 4, overflow = false))
+    assertEquals(false, answerFits(lines = 3, overflow = true))
+    // Asked, not answered here: a selected approval, plan or question says so; one that cannot be read says its own line.
+    assertTrue(answerAsked(row))
+    assertTrue(answerAsked(row.copy(status = ThreadStatus.QUESTION, chip = "Question")))
+    assertEquals(false, answerAsked(row.copy(selected = false)))
+    assertEquals(false, answerAsked(row.copy(wait = row.wait!!.copy(unreadable = true))))
+    assertEquals(false, answerAsked(row.copy(status = ThreadStatus.FAILED, chip = "Failed")))
+  }
 }

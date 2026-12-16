@@ -347,4 +347,144 @@ class ThreadsPanelUiTest {
     assertTrue(cut.getLineEnd(0, visibleEnd = true) < "Start without a project".length)
     assertEquals(1, cut.lineCount)
   }
+
+  private val answers = ArrayList<String>()
+  private val answerActions = ThreadsPanelActions(answer = { id, key, choice, revision -> answers += "$id $key $choice $revision" })
+
+  /** Frame 3 with the approval of `pay` in front, asking [ask] of [kind]. */
+  private fun asking(ask: j3.ui.details.NeedsYou?, kind: String = "execute", chip: String = "Approval", unreadable: Boolean = false, question: Boolean = false): ThreadsPanelState {
+    val threads = ThreadListSamples.frame3.map { if (it.id == "pay" && question) it.copy(question = true) else it }
+    val waiting = ThreadListSamples.frame3Waiting + ("pay" to Waiting(chip, ask?.code ?: "two columns?", since = ThreadListSamples.NOW_MS - 120_000, answer = ask, unreadable = unreadable, kind = kind))
+    return threadsPanelState(threads, ThreadListSamples.NOW_MS, selectedId = "pay", waiting = waiting, doing = ThreadListSamples.frame3Doing)
+  }
+
+  private fun command(code: String, revision: Int = 1) = j3.ui.details.NeedsYou("t1-c1", "Run", code, "", "2m", allowId = "allow", denyId = "deny", revision = revision)
+
+  private fun androidx.compose.ui.test.ComposeUiTest.answering(state: () -> ThreadsPanelState, width: Int = 316, base: Int = 13) {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = base)) {
+        Box(Modifier.size(width.dp, 900.dp)) { ThreadsPanel(state(), answerActions) }
+      }
+    }
+  }
+
+  private fun androidx.compose.ui.test.ComposeUiTest.has(words: String) = onAllNodesWithText(words, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+  private fun androidx.compose.ui.test.ComposeUiTest.button(words: String) =
+    onNode(androidx.compose.ui.test.hasContentDescription(words) and androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+  private fun androidx.compose.ui.test.ComposeUiTest.hasButton(words: String) =
+    onAllNodes(androidx.compose.ui.test.hasContentDescription(words) and androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+      .fetchSemanticsNodes().isNotEmpty()
+
+  @Test
+  fun `Approve once sends the allow choice and the drawn revision, and a second press does nothing`() = runComposeUiTest {
+    answering({ asking(command("npm install @pay/sdk@3.2.0", revision = 4)) })
+    assertTrue(has("npm install @pay/sdk@3.2.0"))
+    button("Approve once").performClick()
+    waitForIdle()
+    button("Approve once").performClick()
+    button("Deny").performClick()
+    waitForIdle()
+    assertEquals(listOf("pay t1-c1 allow 4"), answers)
+  }
+
+  @Test
+  fun `Deny sends the refusal`() = runComposeUiTest {
+    answering({ asking(command("npm install @pay/sdk@3.2.0")) })
+    button("Deny").performClick()
+    waitForIdle()
+    assertEquals(listOf("pay t1-c1 deny 1"), answers)
+  }
+
+  @Test
+  fun `the same key with a new revision has live buttons again and the new words`() = runComposeUiTest {
+    var ask by androidx.compose.runtime.mutableStateOf(command("npm install @pay/sdk@3.2.0", revision = 1))
+    answering({ asking(ask) })
+    button("Approve once").performClick()
+    waitForIdle()
+    ask = command("npm ci", revision = 2)
+    waitForIdle()
+    assertTrue(has("npm ci"))
+    button("Approve once").performClick()
+    waitForIdle()
+    assertEquals(listOf("pay t1-c1 allow 1", "pay t1-c1 allow 2"), answers)
+  }
+
+  /** A command of 60 characters: whole in three lines at 316 and base 13, not at 200 and base 18. */
+  private val long = "npm install @pay/sdk@3.2.0 @pay/react@3.2.0 && npm run build"
+
+  @Test
+  fun `a long command at 200 dp and base 18 overflows three lines - no buttons, Open the thread to answer`() = runComposeUiTest {
+    assertEquals(60, long.length)
+    answering({ asking(command(long)) }, width = 200, base = 18)
+    assertEquals(false, hasButton("Approve once"))
+    assertTrue(has("Open the thread to answer"))
+  }
+
+  @Test
+  fun `the same command at 316 and base 13 fits and has buttons`() = runComposeUiTest {
+    answering({ asking(command(long)) })
+    assertTrue(hasButton("Approve once"))
+    assertTrue(hasButton("Deny"))
+    assertEquals(false, has("Open the thread to answer"))
+    assertTrue(onNodeWithContentDescription("Approve once").fetchSemanticsNode().config.contains(SemanticsProperties.Role))
+  }
+
+  @Test
+  fun `an edit, a delete and a read request show their words and path with buttons`() {
+    for ((kind, lead) in listOf("edit" to "Edit the totals to round per order", "delete" to "Delete the old cart", "read" to "Read the settings")) runComposeUiTest {
+      answering({ asking(j3.ui.details.NeedsYou("t1-c1", lead, "src/cart/totals.go", "", "2m", allowId = "allow", denyId = "deny", revision = 1), kind = kind) })
+      assertTrue(has(lead), kind)
+      assertTrue(has("src/cart/totals.go"), kind)
+      assertTrue(hasButton("Approve once"), kind)
+    }
+  }
+
+  @Test
+  fun `a file request whose path does not fit gets none`() = runComposeUiTest {
+    val path = "src/" + "very-long-folder-name/".repeat(8) + "totals.go"
+    answering({ asking(j3.ui.details.NeedsYou("t1-c1", "Edit the totals", path, "", "2m", allowId = "allow", denyId = "deny", revision = 1), kind = "edit") }, width = 240)
+    assertEquals(false, hasButton("Approve once"))
+    assertTrue(has("Open the thread to answer"))
+  }
+
+  @Test
+  fun `no buttons for a plan, a question, a move or an unreadable transcript`() {
+    val cases = listOf<() -> ThreadsPanelState>(
+      { asking(null, chip = "Plan") },
+      { asking(null, chip = "Question", question = true) },
+      { asking(j3.ui.details.NeedsYou("t1-c1", "Move the file", "a.go", "", "2m", allowId = null, denyId = null, revision = 1), kind = "move") },
+      { asking(null, unreadable = true) },
+    )
+    for ((at, state) in cases.withIndex()) runComposeUiTest {
+      answering(state)
+      assertEquals(false, hasButton("Approve once"), "case $at")
+      assertEquals(false, hasButton("Deny"), "case $at")
+      if (at == 3) assertTrue(has("Open the thread to see the request")) else assertTrue(has("Open the thread to answer"), "case $at")
+    }
+  }
+
+  @Test
+  fun `the buttons follow the row in Tab order and have no key of their own`() = runComposeUiTest {
+    answering({ asking(command("npm install @pay/sdk@3.2.0")) })
+    onNodeWithTag(THREAD_LIST).requestFocus()
+    // The focus on the approval's row (Pinned head, Improvements, Needs you head, then the row).
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.MoveHome); repeat(3) { pressKey(Key.DirectionDown) } }
+    waitForIdle()
+    var reached = false
+    repeat(6) {
+      if (!reached) {
+        onRoot().performKeyInput { pressKey(Key.Tab) }
+        waitForIdle()
+        reached = button("Approve once").fetchSemanticsNode().config.getOrElse(SemanticsProperties.Focused) { false }
+      }
+    }
+    assertTrue(reached, "Tab reaches Approve once after the row")
+    // No key of its own: the letters the list jumps by do not press it.
+    onRoot().performKeyInput { pressKey(Key.A); pressKey(Key.D) }
+    waitForIdle()
+    assertEquals(emptyList<String>(), answers)
+    onRoot().performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(listOf("pay t1-c1 allow 1"), answers)
+  }
 }

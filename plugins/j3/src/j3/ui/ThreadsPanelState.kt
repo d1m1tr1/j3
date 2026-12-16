@@ -440,6 +440,33 @@ private fun needsLine(row: ThreadRow): Line2? {
   }
 }
 
+/** A press of Approve once or Deny on the request [key] of [threadId] at its [revision]: the buttons of that request stay off. */
+data class Pressed(val threadId: String, val key: String, val revision: Int)
+
+/** The request of [row] as [Pressed] names it; null for a row that asks nothing it can answer. */
+fun pressedOf(row: ThreadRow): Pressed? = row.answer?.let { Pressed(row.threadId, it.key, it.revision) }
+
+/**
+ * Whether the selected [row] offers Approve once and Deny (plan #47 Call 14): an approval (not a plan) whose request
+ * gave an allow choice, read whole from its transcript. The row draws them only when the request also fits ([answerFits]).
+ */
+fun answerOffered(row: ThreadRow): Boolean =
+  row.selected && row.kind == RowKind.NEEDS_YOU && row.status == ThreadStatus.APPROVAL && row.wait?.chip != "Plan" &&
+    row.answer?.allowId != null && !row.unreadable && line2(row)?.code != null
+
+/** Whether the words of a request, laid out at the row's width and font in [lines] lines, are whole: at most three, none cut. */
+fun answerFits(lines: Int, overflow: Boolean): Boolean = lines <= ANSWER_LINES && !overflow
+
+/** The most lines the words of a request take in a row that answers it. */
+const val ANSWER_LINES = 3
+
+/**
+ * Whether the selected [row] waits for an answer the user gives (an approval, a plan, a question) and can be read: it
+ * says `Open the thread to answer` when it offers no buttons.
+ */
+fun answerAsked(row: ThreadRow): Boolean =
+  row.selected && row.kind == RowKind.NEEDS_YOU && (row.status == ThreadStatus.APPROVAL || row.status == ThreadStatus.QUESTION) && !row.unreadable
+
 /** The kinds of a request about one file that a row says with its path. */
 private val FILE_KINDS = setOf("edit", "delete", "move", "read")
 

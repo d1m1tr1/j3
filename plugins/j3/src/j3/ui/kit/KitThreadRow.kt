@@ -62,6 +62,10 @@ import j3.ui.linesText
 import j3.ui.oneLine
 import j3.ui.rowSaid
 import j3.ui.stateWord
+import j3.ui.ANSWER_LINES
+import j3.ui.answerAsked
+import j3.ui.answerFits
+import j3.ui.answerOffered
 
 /**
  * The colours of one thread row of version A in one state: its [ground]; the [title] (in `bodyStrong` when
@@ -200,9 +204,13 @@ private val PULL_ICON = listOf(ring(4.5f, 3.5f, 1.5f), ring(4.5f, 12.5f, 1.5f), 
 @Composable
 fun KitThreadRow(
   row: ThreadRow, modifier: Modifier = Modifier, inList: RowShown? = null, kidsOpen: Boolean = true, onToggleKids: () -> Unit = {},
-  buttons: (@Composable RowScope.() -> Unit)? = null, answer: (@Composable () -> Unit)? = null, onStarter: (String) -> Unit = {},
+  buttons: (@Composable RowScope.() -> Unit)? = null, onStarter: (String) -> Unit = {},
   onOpen: (() -> Unit)? = null, onMenu: (() -> Unit)? = null, customActions: List<CustomAccessibilityAction> = emptyList(),
   state: RowShownState = rememberRowShown(),
+  /** Approve once or Deny of a selected approval ([answerOffered]): the choice's id. Null: the row answers nothing. */
+  onAnswer: ((String) -> Unit)? = null,
+  /** The request was answered from this row: its buttons are off. */
+  answerPressed: Boolean = false,
 ) {
   val colors = Kit.colors
   val mode = Kit.mode
@@ -230,6 +238,7 @@ fun KitThreadRow(
     drawRoundRect(label, Offset(0f, inset), Size(LABEL_BAR.dp.toPx(), size.height - 2 * inset), CornerRadius(LABEL_BAR_CORNER.dp.toPx()))
   }
   val place = hoverPlace(row)
+  val asked = onAnswer != null && answerAsked(row)
   BoxWithConstraints(frame) {
     val room = maxWidth.value
     // Under a panel of 220 the gaps of line 1 are `s1`: the title keeps its start beside the word and the time. Line 2
@@ -241,8 +250,15 @@ fun KitThreadRow(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val arrow = if (row.reviews) with(density) { measurer.measure(REVIEW_ARROW, arrowStyle).size.width.toDp() } + gap else 0.dp
     val inset = badgeSide(BadgeSize.Inline, Kit.px.badge.line).dp + gap + arrow
+    // A row that answers in place: its buttons and Approve once and Deny are one group, which Tab from the list reaches.
+    val groupAll = asked && inList != null
     Column(
-      Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = if (one) 0.dp else KitSpace.dp.s0_5).heightIn(min = (if (one) Kit.size.row1 else 0).dp),
+      Modifier.fillMaxWidth()
+        .then(if (groupAll) actionsGroup(inList!!, reachable = true) else Modifier)
+        .padding(horizontal = KitSpace.dp.s2)
+        // A row that answers in place has more room over and under it (Kit.png frame 3, "Selected approval").
+        .padding(top = if (one) 0.dp else if (asked) KitSpace.dp.s1_5 else KitSpace.dp.s0_5, bottom = if (one) 0.dp else if (asked) KitSpace.dp.s1 else KitSpace.dp.s0_5)
+        .heightIn(min = (if (one) Kit.size.row1 else 0).dp),
       verticalArrangement = if (one) Arrangement.Center else Arrangement.spacedBy(KitSpace.dp.s0_5),
     ) {
       Row(Modifier.fillMaxWidth().height(slots.line1.dp).testTag(THREAD_ROW_LINE1), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
@@ -261,22 +277,24 @@ fun KitThreadRow(
           BasicText(row.title, Modifier.weight(1f, fill = false), style = title.copy(color = look.title), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           if (row.pinMark) LineIcon(PIN_ICON, look.meta, size = ROW_GLYPH.toFloat())
         }
-        if (showButtons && place == HoverPlace.Line1) RowButtons(inList, buttons!!)
+        if (showButtons && place == HoverPlace.Line1) RowButtons(if (groupAll) null else inList, buttons!!)
         else {
           if (room >= CHIP_GOES) RowChip(row, look)
           RowEnd(row, look, word?.word, word?.dot)
         }
       }
-      if (!one) {
+      if (!one && asked && second != null) {
+        AnswerLines(row, second, look, slots, inset, room, answerOffered(row), answerPressed, onAnswer!!, inList != null, onStarter)
+      }
+      else if (!one) {
         Row(
           Modifier.fillMaxWidth().heightIn(min = slots.line2.dp).testTag(THREAD_ROW_LINE2).padding(start = inset),
           horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
         ) {
           Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter) }
-          if (showButtons && place == HoverPlace.Line2) RowButtons(inList, buttons!!)
+          if (showButtons && place == HoverPlace.Line2) RowButtons(if (groupAll) null else inList, buttons!!)
           else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
         }
-        if (answer != null) Box(Modifier.padding(start = inset)) { answer() }
       }
     }
   }
@@ -288,16 +306,26 @@ fun KitThreadRow(
  */
 @Composable
 private fun RowScope.RowButtons(inList: RowShown?, buttons: @Composable RowScope.() -> Unit) {
-  val actionsFocus = inList?.actionsFocus
-  val told = inList?.actionsFocused
+  val group = if (inList != null) actionsGroup(inList, reachable = true) else Modifier
+  Row(group, horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
+}
+
+/**
+ * The group of a row's actions in a list: on the row the focus is on, the list's Tab goes to it, and it tells the list
+ * when the focus is inside it ([RowShown.actionsFocus], [RowShown.actionsFocused], [RowShown.actionsShown]).
+ */
+@Composable
+private fun actionsGroup(inList: RowShown, reachable: Boolean): Modifier {
+  val actionsFocus = inList.actionsFocus.takeIf { reachable }
+  val told = inList.actionsFocused
   var group: Modifier = if (actionsFocus != null) Modifier.focusRequester(actionsFocus).focusGroup() else Modifier
   if (told != null) group = group.onFocusChanged { told(it.hasFocus) }
-  val report = inList?.actionsShown
+  val report = inList.actionsShown
   androidx.compose.runtime.DisposableEffect(actionsFocus, report) {
     report?.invoke(actionsFocus != null)
     onDispose { if (actionsFocus != null) report?.invoke(false) }
   }
-  Row(group, horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
+  return group
 }
 
 /** The chip of the row's pull request: its number, and the glyph in the colour of its state. */
@@ -394,6 +422,65 @@ private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inLi
         style = secondary.copy(color = look.link, textDecoration = if (selected) TextDecoration.Underline else null), maxLines = 1, softWrap = false,
         overflow = TextOverflow.Ellipsis,
       )
+    }
+  }
+}
+
+/**
+ * Line 2 of a selected row that waits for an answer (plan #47 Call 14). When the row [offered] buttons and the words of
+ * the request fit whole in [ANSWER_LINES] lines at line 2's width and the font ([answerFits], measured here), they are
+ * drawn whole, then `Approve once` (primary, its tooltip names the request) and `Deny`, off while [pressed]. Else
+ * line 2 is cut as on any row and `Open the thread to answer` stands under it. The project stays at the right.
+ */
+@Composable
+private fun AnswerLines(
+  row: ThreadRow, second: Line2, look: ThreadRowLook, slots: RowSlots, inset: androidx.compose.ui.unit.Dp, room: Float, offered: Boolean, pressed: Boolean,
+  onAnswer: (String) -> Unit, inList: Boolean, onStarter: (String) -> Unit,
+) {
+  val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+  val code = Kit.type.code
+  val style = Kit.type.secondary.copy(color = look.line2)
+  val words = buildAnnotatedString {
+    append(second.lead)
+    second.code?.let { withStyle(SpanStyle(fontFamily = code.fontFamily, fontSize = code.fontSize)) { append(it) } }
+    append(second.tail)
+  }
+  val inkAsked = Kit.colors.inkOnSelectionMuted
+  androidx.compose.ui.layout.SubcomposeLayout(Modifier.fillMaxWidth().padding(start = inset).testTag(THREAD_ROW_LINE2)) { constraints ->
+    val any = androidx.compose.ui.unit.Constraints()
+    val end = subcompose("end") {
+      RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
+    }.map { it.measure(any) }
+    val endWidth = end.maxOfOrNull { it.width } ?: 0
+    val gap = KitSpace.dp.s2.roundToPx()
+    val width = (constraints.maxWidth - endWidth - if (endWidth > 0) gap else 0).coerceAtLeast(0)
+    val fits = offered && measurer.measure(
+      words, style, overflow = TextOverflow.Clip, softWrap = true, maxLines = ANSWER_LINES, constraints = androidx.compose.ui.unit.Constraints(maxWidth = width),
+    ).let { answerFits(it.lineCount, it.hasVisualOverflow) }
+    val slot = slots.line2.dp.roundToPx()
+    val text = subcompose("words") {
+      if (fits) BasicText(words, style = style, maxLines = ANSWER_LINES)
+      else Box(Modifier.heightIn(min = slots.line2.dp), contentAlignment = Alignment.CenterStart) { Line2Words(second, look, row.selected, inList, onStarter) }
+    }.map { it.measure(androidx.compose.ui.unit.Constraints(maxWidth = width)) }
+    val below = subcompose("below") {
+      val ask = row.answer
+      if (fits && ask?.allowId != null) {
+        Row(Modifier.padding(vertical = KitSpace.dp.s1_5), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+          KitTooltip("Approve once: ${second.code.orEmpty()}") { KitButton("Approve once", { onAnswer(ask.allowId) }, kind = ButtonKind.Primary, enabled = !pressed) }
+          val deny = ask.denyId
+          KitButton("Deny", { if (deny != null) onAnswer(deny) }, enabled = !pressed && deny != null)
+        }
+      }
+      else Box(Modifier.heightIn(min = slots.line2.dp), contentAlignment = Alignment.CenterStart) {
+        BasicText("Open the thread to answer", style = Kit.type.secondary.copy(color = inkAsked), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+      }
+    }.map { it.measure(androidx.compose.ui.unit.Constraints(maxWidth = constraints.maxWidth)) }
+    val line = maxOf(text.maxOfOrNull { it.height } ?: 0, slot)
+    layout(constraints.maxWidth, line + below.sumOf { it.height }) {
+      for (placeable in text) placeable.place(0, 0)
+      for (placeable in end) placeable.place(constraints.maxWidth - endWidth, ((slot - placeable.height) / 2).coerceAtLeast(0))
+      var y = line
+      for (placeable in below) { placeable.place(0, y); y += placeable.height }
     }
   }
 }

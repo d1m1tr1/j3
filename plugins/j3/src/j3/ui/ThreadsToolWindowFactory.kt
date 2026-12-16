@@ -1204,6 +1204,8 @@ internal class ThreadsController(private val project: Project, private val scope
     },
     settle = ::settle,
     pin = ::setPinned,
+    // The same answer as Details: the session refuses a request that changed or was answered.
+    answer = { threadId, key, choice, revision -> project.service<ThreadPanelController>().answer(threadId, key, choice, revision) },
     delete = ::delete,
     menu = ::showRowMenu,
     undoSettle = { id -> settle(id, false) },

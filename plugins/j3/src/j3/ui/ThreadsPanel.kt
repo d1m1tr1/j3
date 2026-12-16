@@ -114,6 +114,8 @@ class ThreadsPanelActions(
    * The bounds are in pixels of the Compose root.
    */
   val listMenu: (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
+  /** Approve once or Deny in a selected row: [choiceId] for the request [key] of [threadId] as drawn at [seenRevision]. */
+  val answer: (threadId: String, key: String, choiceId: String, seenRevision: Int) -> Unit = { _, _, _, _ -> },
   /** The shortcut of New Thread as the keymap has it, for the tooltip of `+`; empty for none. */
   val newThreadKey: () -> String = { "" },
 )
@@ -223,6 +225,14 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       actions.located(request)
     }
   }
+  // The request last answered from a row: its buttons stay off until a new request or revision comes.
+  var pressed by remember { mutableStateOf<Pressed?>(null) }
+  fun press(row: ThreadRow, choiceId: String) {
+    val request = pressedOf(row) ?: return
+    if (pressed == request) return
+    pressed = request
+    actions.answer(request.threadId, request.key, choiceId, request.revision)
+  }
   fun fold(group: String, close: Boolean) {
     collapsed = if (close) collapsed + group else collapsed - group
   }
@@ -273,9 +283,11 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         ) { index, rowShown ->
           when (val item = items[index]) {
             is ThreadListItem.Head -> ThreadHead(item, rowShown) { fold(item.group.id, !item.closed) }
-            is ThreadListItem.Row -> ThreadListRow(item.row, rowShown, actions, kidsOpen = item.row.threadId !in closedKids) {
-              foldKids(item.row.threadId, item.row.threadId !in closedKids)
-            }
+            is ThreadListItem.Row -> ThreadListRow(
+              item.row, rowShown, actions, kidsOpen = item.row.threadId !in closedKids,
+              onToggleKids = { foldKids(item.row.threadId, item.row.threadId !in closedKids) },
+              onAnswer = { choice -> press(item.row, choice) }, answerPressed = pressed != null && pressed == pressedOf(item.row),
+            )
             is ThreadListItem.Child -> KitThreadChild(item.child, onOpen = { actions.openAt(item.threadId, item.child.key) }, inList = rowShown)
             ThreadListItem.Archived -> state.archivedLink?.let { ArchivedLink(it, rowShown, actions.openArchived) }
           }
@@ -420,7 +432,9 @@ private fun ThreadHead(item: ThreadListItem.Head, shown: RowShown, onToggle: () 
  * press opens its menu, and on macOS so does Control with the left button ([opensRowMenu]).
  */
 @Composable
-private fun ThreadListRow(row: ThreadRow, shown: RowShown, actions: ThreadsPanelActions, kidsOpen: Boolean, onToggleKids: () -> Unit) {
+private fun ThreadListRow(
+  row: ThreadRow, shown: RowShown, actions: ThreadsPanelActions, kidsOpen: Boolean, onToggleKids: () -> Unit, onAnswer: (String) -> Unit, answerPressed: Boolean,
+) {
   val state = rememberRowShown()
   val over = state.shown().over
   // The row's tooltip gives way to the tooltip of a button under the pointer.
@@ -450,6 +464,7 @@ private fun ThreadListRow(row: ThreadRow, shown: RowShown, actions: ThreadsPanel
       KitThreadRow(
         row, inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
+        onAnswer = onAnswer, answerPressed = answerPressed,
       )
     }
   }
