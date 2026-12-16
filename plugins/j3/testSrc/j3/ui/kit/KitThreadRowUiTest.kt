@@ -211,12 +211,12 @@ class KitThreadRowUiTest {
 
   @Test
   // At 200 the board's font keeps "R…" beside the word (ThreadListA.png A1, checked in the pictures); the tests' font,
-  // not Inter, is wider, and there the word gives way (the user, 2026-12-16). 220 keeps it in both.
-  fun `in a panel of 220 a working row keeps its word and its time whole`() = runComposeUiTest {
+  // not Inter, is wider, and there the word gives way (the user, 2026-12-16). 240 keeps it in both.
+  fun `in a panel of 240 a working row keeps its word and its time whole`() = runComposeUiTest {
     setContent {
       CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
         // The panel less the list's padding.
-        Column(Modifier.width((220 - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row")) }
+        Column(Modifier.width((240 - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row")) }
       }
     }
     fun visible(words: String): Int {
@@ -360,7 +360,7 @@ class KitThreadRowUiTest {
 
   @Test
   fun `where everything fits the state word stays`() {
-    for ((width, base) in listOf(316 to 18, 220 to 13, 280 to 15)) runComposeUiTest {
+    for ((width, base) in listOf(316 to 18, 240 to 13, 280 to 15)) runComposeUiTest {
       var dropped: Boolean? = null
       setContent {
         CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = base)) {
@@ -371,6 +371,23 @@ class KitThreadRowUiTest {
       assertEquals(1, onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size, "$width at $base")
       assertEquals("Working".length, drawn("Working"), "$width at $base")
       assertEquals(false, dropped, "$width at $base")
+    }
+  }
+
+  @Test
+  fun `Codex on adf3739 - a pinned row keeps its title's start beside its pin whenever the word stays`() {
+    val pinned = rows[0].copy(pinMark = true, children = emptyList())
+    for (width in 200..300 step 2) runComposeUiTest {
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18)) {
+          Column(Modifier.width((width - 2 * KitSpace.s2).dp)) { KitThreadRow(pinned) }
+        }
+      }
+      waitForIdle()
+      if (onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
+        val node = onAllNodesWithText("Release 0.2.0", useUnmergedTree = true).fetchSemanticsNodes().single()
+        assertTrue(drawn("Release 0.2.0") >= 1, "at $width: title ${node.size}")
+      }
     }
   }
 }

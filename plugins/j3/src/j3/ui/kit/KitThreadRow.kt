@@ -422,7 +422,10 @@ fun KitThreadRow(
         val onLine1 = showButtons && place == HoverPlace.Line1
         // The chip stands at the right of the title's place, and goes before the title's start does (Call 11).
         val titleKept = with(density) { measurer.measure(TITLE_KEPT, title).size.width.toDp() }
-        val wordKept = with(density) { measurer.measure(row.title.take(1) + ELLIPSIS, title).size.width.toDp() }
+        // The title's first letter and "…", and the pin after it when the row has one.
+        // The text's own cut needs a little more than the two glyphs measured alone: `s0_5` more.
+        val wordKept = with(density) { measurer.measure(row.title.take(1) + ELLIPSIS, title).size.width.toDp() } + KitSpace.dp.s0_5 +
+          if (row.pinMark) ROW_GLYPH.dp + KitSpace.dp.s1 else 0.dp
         // Where line 1 has no room for the badge, the title's start, the word and the time, the word goes and its dot
         // stays (the user, 2026-12-16); the card and the row's words still say it.
         val dropped = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
