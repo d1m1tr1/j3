@@ -415,10 +415,12 @@ class KitThreadRowUiTest {
       val word = wordWidth("13h 21m", "Working")
       val beside = room - word - KitSpace.s1_5 * scale
       assertEquals("13h 21m".length, drawn("13h 21m"), "the time is whole $at")
-      val time = onAllNodesWithText("13h 21m", useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
-      val row = onNodeWithTag("row").fetchSemanticsNode().boundsInRoot
-      val fold = onNodeWithContentDescription(HIDE_SUBAGENTS).fetchSemanticsNode().boundsInRoot
-      assertTrue(time.left >= fold.right && time.right <= row.right + 0.5f && row.right <= (width - 2 * KitSpace.s2) * scale + 0.5f, "the time is in the row $at: $time $row")
+      // Unclipped: the row clips its parts to its shape.
+      val time = onAllNodesWithText("13h 21m", useUnmergedTree = true)[0].getUnclippedBoundsInRoot()
+      val row = onNodeWithTag("row").getUnclippedBoundsInRoot()
+      val fold = onNodeWithContentDescription(HIDE_SUBAGENTS).getUnclippedBoundsInRoot()
+      val half = 0.5.dp
+      assertTrue(time.left >= fold.right && time.right <= row.right + half && row.right <= (width - 2 * KitSpace.s2).dp + half, "the time is in the row $at: $time $row")
       // The row still says its word.
       assertTrue(rowSaid(rows[0]).contains("Working"))
       val words = onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size

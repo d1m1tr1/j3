@@ -549,10 +549,10 @@ class ThreadsPanelUiTest {
     // reckoned from them. In a panel of 1000 each button has its whole width. The page has `s4` at each side, the
     // buttons `s2` between them. The layout rounds the panel, each side and the gap to whole px.
     val (wide, wideWithout, scale) = emptyButtons(1000)
-    fun px(dp: Int) = kotlin.math.round(dp * scale).toInt()
+    fun px(dp: Int) = with(androidx.compose.ui.unit.Density(scale)) { dp.dp.roundToPx() }
     val gap = px(j3.ui.kit.KitSpace.s2)
     assertTrue(sideBySide(wide, wideWithout, gap), "at 1000: $wide $wideWithout")
-    val both = kotlin.math.round(wide.width).toInt() + gap + kotlin.math.round(wideWithout.width).toInt()
+    val both = kotlin.math.ceil(wide.width).toInt() + gap + kotlin.math.ceil(wideWithout.width).toInt()
     fun fits(panel: Int) = both <= px(panel) - 2 * px(j3.ui.kit.KitSpace.s4)
     val (at316, without316) = emptyButtons(316)
     assertTrue(if (fits(316)) sideBySide(at316, without316, gap) else underEachOther(at316, without316, gap), "at 316, fits ${fits(316)}: $at316 $without316")
