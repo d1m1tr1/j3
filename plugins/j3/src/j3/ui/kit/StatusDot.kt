@@ -49,16 +49,22 @@ const val CHIP_H = 20
 /** A chip has no colour of its own: `ink` on `surfaceControl` in every theme. It has no tone: a state is a word, not a chip. */
 fun chipLook(colors: KitColors): PartLook = PartLook(colors.surfaceControl, null, colors.ink)
 
-/** A chip: [text] in `badge` on `surfaceControl`, 20 high, padding 0 × `s2`, corner `radius-control`, with an optional 12 [icon]. */
+/** The ink of a chip's icon: the chip's own ink, or [iconColor] (a pull request's glyph says its state by its colour). */
+fun chipIconInk(look: PartLook, iconColor: Color?): Color = iconColor ?: look.ink
+
+/**
+ * A chip: [text] in `badge` on `surfaceControl`, 20 high, padding 0 × `s2`, corner `radius-control`, with an optional
+ * 12 [icon] in the chip's ink or in [iconColor].
+ */
 @Composable
-fun Chip(text: String, modifier: Modifier = Modifier, icon: List<String>? = null) {
+fun Chip(text: String, modifier: Modifier = Modifier, icon: List<String>? = null, iconColor: Color? = null) {
   val look = chipLook(Kit.colors)
   val shape = RoundedCornerShape(KitRadius.dp.control)
   Row(
     modifier.height(CHIP_H.dp).clip(shape).background(look.ground, shape).padding(horizontal = KitSpace.dp.s2),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
   ) {
-    if (icon != null) LineIcon(icon, look.ink, size = CHIP_ICON.toFloat())
+    if (icon != null) LineIcon(icon, chipIconInk(look, iconColor), size = CHIP_ICON.toFloat())
     BasicText(text, style = Kit.type.badge.copy(color = look.ink), maxLines = 1)
   }
 }

@@ -5,21 +5,11 @@ package j3.ui
  * names kept with the thread; the colours are numbers here, so that nothing of this file draws.
  */
 
-/** The eight labels, in the order of the swatches. */
-val LABELS: List<String> = listOf("Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink")
+/** The eight labels, in the order of the swatches: the kit's ([j3.ui.kit.KitLabels]). */
+val LABELS: List<String> = j3.ui.kit.KitLabels.names
 
 /** The swatch that takes a label off. */
 const val LABEL_DEFAULT: String = "Default (no label)"
-
-/*
- * In the dark theme the colours are the board's own (`RowMenu`), as they are written there. Three of them (orange,
- * green, blue) are alike in lightness: there a label is told by its hue and its place among the swatches. In the
- * light theme, which the board does not draw, the board's hues are made darker until no two are alike in lightness,
- * from the darkest to the lightest: purple, red, blue, pink, green, orange, teal, yellow. Every one stands at least
- * 3 to 1 against the ground it is drawn on.
- */
-private val DARK = longArrayOf(0xDB5C5C, 0xE08855, 0xD6AE58, 0x5FAD65, 0x4FB3A9, 0x6B9BFA, 0xA571E6, 0xD571B5)
-private val LIGHT = longArrayOf(0x732D2D, 0xA2613B, 0xA58642, 0x3C7140, 0x3B8A82, 0x344E82, 0x452D63, 0x844470)
 
 /** The label [name] names, as it is kept with a thread (`Red`, whatever its case and the blanks around it); null for none, the default, and a name that is no label. */
 fun labelNamed(name: String?): String? {
@@ -31,7 +21,7 @@ fun labelNamed(name: String?): String? {
 /** The colour of the label [name] as `0xAARRGGBB`, for the dark theme or the light one; null for no label. */
 fun labelArgb(name: String?, dark: Boolean): Long? {
   val label = labelNamed(name) ?: return null
-  return 0xFF000000 or (if (dark) DARK else LIGHT)[LABELS.indexOf(label)]
+  return 0xFF000000 or j3.ui.kit.KitLabels.of(label, dark)!!.toLong()
 }
 
 /** What the list's filter needs to know of a thread. */

@@ -120,4 +120,10 @@ class ThreadMarksTest {
     assertNull(swatchAt(-5))
     assertNull(swatchAt(100_000))
   }
+
+  @Test
+  fun `the label colours are the kit's`() {
+    assertEquals(j3.ui.kit.KitLabels.names, LABELS)
+    for (name in LABELS) for (dark in listOf(true, false)) assertEquals(0xFF000000L or j3.ui.kit.KitLabels.of(name, dark)!!.toLong(), labelArgb(name, dark))
+  }
 }

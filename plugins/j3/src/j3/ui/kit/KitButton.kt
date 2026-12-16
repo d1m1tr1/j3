@@ -200,13 +200,15 @@ enum class IconButtonSize(val px: Int) { Header(24), Row(20) }
 
 /**
  * The look of an icon button: a 16 icon in `inkMuted`; under the pointer `ink` on `surfaceControl` (High Contrast:
- * an outline); on a selected row ([onSelection]) `ink`; disabled `inkSubtle`.
+ * an outline); on a row whose own ground is `surfaceControl` under the pointer ([onHoverGround]) `ink` on `border`, so
+ * the button stands out from the row (Kit.png frame 3); on a selected row ([onSelection]) `ink`; disabled `inkSubtle`.
  */
-fun iconButtonLook(hovered: Boolean, pressed: Boolean, enabled: Boolean, onSelection: Boolean, colors: KitColors): PartLook {
+fun iconButtonLook(hovered: Boolean, pressed: Boolean, enabled: Boolean, onSelection: Boolean, colors: KitColors, onHoverGround: Boolean = false): PartLook {
   if (!enabled) return PartLook(Color.Transparent, null, colors.inkSubtle)
   val active = hovered || pressed
   return when {
     active && colors.hoverOutline != null -> PartLook(Color.Transparent, colors.hoverOutline, colors.ink)
+    active && onHoverGround -> PartLook(colors.border, null, colors.ink)
     active -> PartLook(colors.surfaceControl, null, colors.ink)
     onSelection -> PartLook(Color.Transparent, null, colors.ink)
     else -> PartLook(Color.Transparent, null, colors.inkMuted)
@@ -215,16 +217,17 @@ fun iconButtonLook(hovered: Boolean, pressed: Boolean, enabled: Boolean, onSelec
 
 /**
  * An icon button: the 16 [icon] (paths of a line icon) in a [size] square, corner `radius-control`. It always has a
- * tooltip ([tip], which it also says), drawn by the kit's tooltip.
+ * tooltip ([tip], which it also says), drawn by the kit's tooltip. [onHoverGround]: it stands on a row that is under
+ * the pointer, whose ground is `surfaceControl` ([iconButtonLook]).
  */
 @Composable
 fun IconButton(
   icon: List<String>, tip: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: IconButtonSize = IconButtonSize.Header,
-  enabled: Boolean = true, onSelection: Boolean = false, state: RowShownState = rememberRowShown(),
+  enabled: Boolean = true, onSelection: Boolean = false, state: RowShownState = rememberRowShown(), onHoverGround: Boolean = false,
 ) {
   val colors = Kit.colors
   val shown = state.partShown()
-  val look = iconButtonLook(shown.hovered, shown.pressed, enabled, onSelection, colors)
+  val look = iconButtonLook(shown.hovered, shown.pressed, enabled, onSelection, colors, onHoverGround)
   val shape = RoundedCornerShape(KitRadius.dp.control)
   KitTooltip(tip) {
     Box(

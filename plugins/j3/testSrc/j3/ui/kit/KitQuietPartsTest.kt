@@ -99,4 +99,19 @@ class KitQuietPartsTest {
     assertTrue(badgeSide(BadgeSize.Large, line18) >= line18 + 6)
     assertTrue(badgeSide(BadgeSize.Inline, line18) >= line18 + 2)
   }
+
+  @Test
+  fun `a chip's icon is the chip's ink, or the colour given`() {
+    assertEquals(dark.ink, chipIconInk(chipLook(dark), null))
+    assertEquals(dark.prMerged, chipIconInk(chipLook(dark), dark.prMerged))
+  }
+
+  @Test
+  fun `the label colours are the board's, from the kit`() {
+    assertEquals(listOf("Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"), KitLabels.names)
+    assertEquals(listOf(0xDB5C5C, 0xE08855, 0xD6AE58, 0x5FAD65, 0x4FB3A9, 0x6B9BFA, 0xA571E6, 0xD571B5), KitLabels.names.map { KitLabels.of(it, dark = true) })
+    assertEquals(listOf(0x732D2D, 0xA2613B, 0xA58642, 0x3C7140, 0x3B8A82, 0x344E82, 0x452D63, 0x844470), KitLabels.names.map { KitLabels.of(it, dark = false) })
+    assertEquals(null, KitLabels.of("Mauve", dark = true))
+    assertEquals(KitLabels.of("Red", dark = true), KitLabels.of("red", dark = true))
+  }
 }

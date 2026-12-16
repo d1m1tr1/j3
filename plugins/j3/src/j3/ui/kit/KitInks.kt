@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 fun Color.kitRgb(): Int = ((red * 255).roundToInt() shl 16) or ((green * 255).roundToInt() shl 8) or (blue * 255).roundToInt()
 
 /** The kinds of mark a row can carry beside its words: a state's dot, a project's mark, the glyph of a merged pull request. */
-enum class KitMark { Working, Waiting, Failed, Idle, Project, PrMerged }
+enum class KitMark { Working, Waiting, Failed, Idle, Project, PrMerged, Label }
 
 /**
  * The colour of a mark of colour [color] and kind [mark] on a selected row. A state's dot keeps its colour (the
@@ -107,6 +107,21 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
     add("mark project${index + 1} on surfaceControl", color, c.surfaceControl, QUIET_CONTRAST)
     add("mark project${index + 1} on selection", markOnSelection(KitMark.Project, color, mode, c), c.selection, QUIET_CONTRAST)
   }
+  // The label bar of a row: the board's colours, unchanged (Ruling 1 of #47). On a selected row in High Contrast it is
+  // white, as every mark there. In j3 Light and j3 Dark the colours on the hover and the selection grounds are not
+  // pairs yet: some measure under 3 to 1 there (dark Red and Purple on the selection, light Yellow on both), and the
+  // ruling keeps the colours. That is the lead's question (#47, Run 2).
+  val dark = mode != KitMode.Light
+  for (label in KitLabels.names) {
+    val color = kitColor(KitLabels.of(label, dark)!!)
+    add("mark label $label on surfaceIsland", color, c.surfaceIsland, QUIET_CONTRAST)
+    if (mode == KitMode.HighContrast) {
+      add("mark label $label on surfaceControl", color, c.surfaceControl, QUIET_CONTRAST)
+      add("mark label $label on selection", markOnSelection(KitMark.Label, color, mode, c), c.selection, QUIET_CONTRAST)
+    }
+  }
+  // An icon button under the pointer on a hovered row (High Contrast draws its outline, no ground).
+  if (c.hoverOutline == null) add("text ink on border", c.ink, c.border)
   add("mark prMerged on surfaceControl", c.prMerged, c.surfaceControl, QUIET_CONTRAST)
   add("mark prMerged on selection", markOnSelection(KitMark.PrMerged, c.prMerged, mode, c), c.selection, QUIET_CONTRAST)
   add("mark run glyph on surfaceIsland", runGlyphColor(ButtonKind.Default, true, c), c.surfaceIsland, QUIET_CONTRAST)

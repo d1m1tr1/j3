@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,8 +63,11 @@ fun KitTooltip(text: String, shortcut: String? = null, content: @Composable () -
   ) { Box { content() } }
 }
 
-/** A popover's content in the popup frame of the kit, padding `s4`. The popup that holds it is the caller's (Jewel's popup). */
+/**
+ * A popover's content in the popup frame of the kit, [padding] inside (`s4` on every side unless given: a row's card
+ * takes `s2` × `s3`). The popup that holds it is the caller's (Jewel's popup).
+ */
 @Composable
-fun Popover(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-  Box(modifier.kitPopupFrame().padding(KitSpace.dp.s4)) { content() }
+fun Popover(modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(KitSpace.dp.s4), content: @Composable () -> Unit) {
+  Box(modifier.kitPopupFrame().padding(padding)) { content() }
 }

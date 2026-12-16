@@ -85,4 +85,17 @@ class KitButtonTest {
       assertEquals(c.inkSubtle, runGlyphColor(ButtonKind.Primary, enabled = false, colors = c))
     }
   }
+
+  @Test
+  fun `an icon button hovered on a hovered row has the border ground and its ink reads`() {
+    for (c in themes) {
+      assertEquals(PartLook(c.border, null, c.ink), iconButtonLook(true, false, true, false, c, onHoverGround = true))
+      assertEquals(PartLook(c.border, null, c.ink), iconButtonLook(false, true, true, false, c, onHoverGround = true))
+      // Not under the pointer, it is as on any row.
+      assertEquals(PartLook(Color.Transparent, null, c.inkMuted), iconButtonLook(false, false, true, false, c, onHoverGround = true))
+      assertTrue(j3.ui.contrast(c.ink.kitRgb(), c.border.kitRgb()) >= 4.5)
+    }
+    // High Contrast draws its outline, no ground.
+    assertEquals(PartLook(Color.Transparent, hc.hoverOutline, hc.ink), iconButtonLook(true, false, true, false, hc, onHoverGround = true))
+  }
 }
