@@ -155,6 +155,9 @@ fun firstWords(text: String, limit: Int): String {
   return j3.ui.chat.plain(atWord.ifEmpty { cut }, limit, oneLine = true).trimEnd('…') + "…"
 }
 
+/** The key of the user's message that begins a turn: `t3-u`. */
+private val TURN_MESSAGE = Regex("t\\d+-u")
+
 /** The most characters of the agent's last words that a row keeps. */
 private const val LAST_SAID_SHOWN = 80
 
@@ -167,7 +170,9 @@ fun lastSaidOf(items: List<j3.threads.TranscriptItem>, turn: Int, outcome: TurnO
   if (outcome != TurnOutcome.DONE) return null
   val from = items.indexOfLast { it.key == "t$turn-u" }
   if (from < 0) return null
-  val said = items.subList(from + 1, items.size).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage ?: return null
+  // The turn ends where the message of another turn begins.
+  val end = (from + 1 until items.size).firstOrNull { at -> TURN_MESSAGE.matches(items[at].key) && items[at].key != "t$turn-u" } ?: items.size
+  val said = items.subList(from + 1, end).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage ?: return null
   // The first line only is looked at, before anything else is done with the text: an answer can be of any length.
   return firstWords(j3.ui.chat.visible(lineLookedAt(said.text)), LAST_SAID_SHOWN).ifEmpty { null }
 }

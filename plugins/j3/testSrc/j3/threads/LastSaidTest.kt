@@ -49,6 +49,8 @@ class LastSaidTest {
     val items = turn(1, "Turn one said this.") + turn(2)
     assertNull(lastSaidOf(items, 2, TurnOutcome.DONE))
     assertEquals("Turn one said this.", lastSaidOf(items, 1, TurnOutcome.DONE))
+    // Nor a later turn's words: they end where the next turn begins.
+    assertEquals("Turn one said this.", lastSaidOf(turn(1, "Turn one said this.") + turn(2, "Turn two said this."), 1, TurnOutcome.DONE))
     // A turn whose message is not there says nothing rather than an earlier turn's words.
     assertNull(lastSaidOf(turn(1, "Turn one said this."), 2, TurnOutcome.DONE))
   }
