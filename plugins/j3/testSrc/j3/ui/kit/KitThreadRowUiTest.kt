@@ -197,4 +197,35 @@ class KitThreadRowUiTest {
     waitForIdle()
     assertEquals(1, opened)
   }
+
+  @Test
+  fun `a selected row that is not under the pointer keeps its time and shows no buttons, as frame 3 draws it`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        KitThreadRow(rows[0].copy(selected = true), buttons = { IconButton(WARNING_ICON, "Pin", onClick = {}, size = IconButtonSize.Row, modifier = Modifier.testTag("pin")) })
+      }
+    }
+    onNodeWithTag("pin").assertDoesNotExist()
+    onAllNodesWithText("13h 21m", useUnmergedTree = true).fetchSemanticsNodes().let { assertEquals(1, it.size) }
+  }
+
+  @Test
+  fun `in a panel of 200 a working row keeps its word and its time whole`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        // The panel less the list's padding.
+        Column(Modifier.width((200 - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[0], Modifier.testTag("row")) }
+      }
+    }
+    fun visible(words: String): Int {
+      val node = onAllNodesWithText(words, useUnmergedTree = true).fetchSemanticsNodes().single()
+      val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+      node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+      val layout = layouts[0]
+      return layout.getLineEnd(0, visibleEnd = true)
+    }
+    // The start of the title is checked in the pictures of `thread-list-a`: it depends on the font, and the tests have no Inter.
+    assertEquals("Working".length, visible("Working"))
+    assertEquals("13h 21m".length, visible("13h 21m"))
+  }
 }

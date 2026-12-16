@@ -191,7 +191,7 @@ private val PULL_ICON = listOf(ring(4.5f, 3.5f, 1.5f), ring(4.5f, 12.5f, 1.5f), 
  * agent badge (and the chevron of its subagents), the title, a pin, then the state word with its dot and time, or the
  * time, or `draft`, and a pull request's chip. Line 2, under the title: what the thread does or needs ([line2]), the
  * project and the lines changed. A read row with no word is one quiet line. [buttons] stand where [hoverPlace] says,
- * while the pointer is over the row, the focus is inside it, or it is selected; [answer] is under line 2. The row says
+ * while the pointer is over the row or the focus is inside it; [answer] is under line 2. The row says
  * [rowSaid]. In a [KitList], [inList] is what the list shows of the row; else the row is a Tab stop of its own.
  */
 @Composable
@@ -210,7 +210,8 @@ fun KitThreadRow(
   val second = if (one) null else line2(row)
   val look = threadRowLook(colors, mode, row.selected, shown.over, one, row.unread, word?.tone, word?.dot, second?.tone ?: RowTone.Quiet, row.prTone)
   val slots = rowSlots(Kit.px, badgeSide(BadgeSize.Inline, Kit.px.badge.line), Kit.size.dot)
-  val showButtons = buttons != null && (shown.over || shown.inside || row.selected)
+  // Kit.png frame 3: a selected row that is not under the pointer keeps its time and project ("Selected approval").
+  val showButtons = buttons != null && (shown.over || shown.inside)
   val shape = RoundedCornerShape(KitRadius.dp.card)
   val label = row.label?.let { KitLabels.of(it, dark = mode != KitMode.Light) }?.let { kitColor(it) }
     ?.let { if (row.selected) markOnSelection(KitMark.Label, it, mode, colors) else it }
@@ -232,7 +233,9 @@ fun KitThreadRow(
       Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = if (one) 0.dp else KitSpace.dp.s0_5).heightIn(min = (if (one) Kit.size.row1 else 0).dp),
       verticalArrangement = if (one) Arrangement.Center else Arrangement.spacedBy(KitSpace.dp.s0_5),
     ) {
-      Row(Modifier.fillMaxWidth().height(slots.line1.dp).testTag(THREAD_ROW_LINE1), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+      // Under a panel of 220 the gaps of line 1 are `s1`: the title keeps its start beside the word and the time.
+      val gap = if (room >= MARK_GOES) KitSpace.dp.s2 else KitSpace.dp.s1
+      Row(Modifier.fillMaxWidth().height(slots.line1.dp).testTag(THREAD_ROW_LINE1), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
         if (row.reviews) BasicText("↳", Modifier.clearAndSetSemantics {}, style = Kit.type.body.copy(color = look.meta), maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
           Box(Modifier.clearAndSetSemantics {}) { AgentBadge(row.agentId, row.agentName, size = BadgeSize.Inline) }

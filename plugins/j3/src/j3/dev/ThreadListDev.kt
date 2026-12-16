@@ -1,0 +1,271 @@
+package j3.dev
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.intellij.ide.ui.LafManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
+import j3.J3Paths
+import j3.pulls.PullRef
+import j3.pulls.PullState
+import j3.review.ReviewOf
+import j3.threads.J3Thread
+import j3.threads.StartedBy
+import j3.threads.SubagentInfo
+import j3.threads.SubagentState
+import j3.threads.ThreadState
+import j3.threads.TurnOutcome
+import j3.ui.HoverButton
+import j3.ui.LocalShown
+import j3.ui.NEEDS_YOU_ID
+import j3.ui.Shown
+import j3.ui.ThreadNow
+import j3.ui.ThreadsPanelState
+import j3.ui.Waiting
+import j3.ui.details.NeedsYou
+import j3.ui.hoverButtons
+import j3.ui.kit.HIGH_CONTRAST_THEME
+import j3.ui.kit.IconButton
+import j3.ui.kit.IconButtonSize
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitThreadChild
+import j3.ui.kit.KitThreadRow
+import j3.ui.kit.ProvideKit
+import j3.ui.kit.SectionTone
+import j3.ui.threadsPanelState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import javax.imageio.ImageIO
+
+/**
+ * The threads of board A on the kit (Kit.png frame 3, and the rows of `docs/design/2026-12-16-thread-list-a` that the
+ * kit can draw so far), as fixed records at a fixed [NOW_MS]. No store and no thread: `thread-list-a` builds the list
+ * from them with [threadsPanelState] as the app does.
+ */
+object ThreadListSamples {
+  const val NOW_MS: Long = 1_800_000_000_000L
+  private const val MINUTE = 60_000L
+  private const val HOUR = 60 * MINUTE
+  private const val DAY = 24 * HOUR
+
+  private fun thread(
+    id: String, agent: String, title: String, project: String, state: ThreadState = ThreadState.IDLE, finishedAgo: Long? = null, read: Boolean = true,
+    outcome: TurnOutcome? = TurnOutcome.DONE,
+  ) = J3Thread(
+    id, title, "/work/$project", agent, null, state, "session-$id", 0, 0,
+    finishedAt = finishedAgo?.let { NOW_MS - it }, outcome = finishedAgo?.let { outcome }, readAt = if (read) NOW_MS else 0,
+  )
+
+  /** Frame 3's ten threads, in the order the store would list them. */
+  val frame3: List<J3Thread> = listOf(
+    thread("imp", "antigravity", "Improvements", "PaperSpace", finishedAgo = 3 * DAY).copy(pinned = true),
+    thread("pay", "codex", "Move checkout to the new payments API", "shop", ThreadState.WAITING).copy(turnStartedAt = NOW_MS - 5 * MINUTE, branch = "x/payments-v3"),
+    thread("lay", "claude", "Pick a layout for the reader", "PaperSpace", ThreadState.WAITING).copy(turnStartedAt = NOW_MS - 6 * MINUTE, question = true),
+    thread("flk", "antigravity", "Fix the flaky terminal test", "j3", finishedAgo = 20 * MINUTE, outcome = TurnOutcome.FAILED).copy(problem = "3 tests fail in TerminalTabsTest"),
+    thread("de", "claude", "Translate the guide to German", "PaperSpace", finishedAgo = 30 * MINUTE, outcome = TurnOutcome.LIMITED)
+      .copy(limitedUntil = (NOW_MS + HOUR + 12 * MINUTE) / 1000),
+    thread("rel", "claude", "Release 0.2.0", "j3", ThreadState.WORKING)
+      .copy(turnStartedAt = NOW_MS - 13 * HOUR - 21 * MINUTE, label = "Blue", branch = "j3/release-0.2.0", worktreePath = "/work/.worktrees/release"),
+    thread("img", "claude", "Audit image sizes on product pages", "shop", ThreadState.WORKING).copy(
+      turnStartedAt = NOW_MS - 4 * MINUTE,
+      subagents = listOf(SubagentInfo("k1", "Read the product templates", startedAt = NOW_MS - 3 * MINUTE), SubagentInfo("k2", "Measure image weights", startedAt = NOW_MS - MINUTE)),
+    ),
+    thread("upd", "codex", "Update button in Settings › Agents", "j3", finishedAgo = 12 * MINUTE, read = false)
+      .copy(lastSaid = "Added the button and 6 tests", linesAdded = 48, linesRemoved = 6),
+    thread("rev", "claude", "Review: Update button in Settings › Agents", "j3", finishedAgo = 9 * MINUTE)
+      .copy(reviewOf = ReviewOf("upd", "Update button in Settings › Agents", "")),
+    thread("tax", "claude", "Cart totals with tax", "shop", finishedAgo = 2 * DAY).copy(pull = PullRef(41, PullState.MERGED, false, "https://example.invalid/41", NOW_MS)),
+  )
+
+  /** What the two waiting threads of frame 3 ask, as the controller reads it from their transcripts. */
+  val frame3Waiting: Map<String, Waiting> = mapOf(
+    "pay" to Waiting(
+      "Approval", "npm install", since = NOW_MS - 2 * MINUTE, kind = "execute",
+      answer = NeedsYou("t1-c1", "Run", "npm install @pay/sdk@3.2.0", "", "2m", allowId = "allow", denyId = "deny", revision = 1),
+    ),
+    "lay" to Waiting("Question", "two columns, or one with notes inline?", since = NOW_MS - 5 * MINUTE),
+  )
+
+  /** What the working threads of frame 3 do. */
+  val frame3Doing: Map<String, ThreadNow> = mapOf("rel" to ThreadNow.Running("./gradlew :plugins:j3:test --tests 'j3.ui.*' --continue", NOW_MS - MINUTE))
+
+  /** The list of frame 3, with Release 0.2.0 in front. */
+  fun frame3State(): ThreadsPanelState = threadsPanelState(frame3, NOW_MS, selectedId = "rel", waiting = frame3Waiting, doing = frame3Doing)
+
+  /** The rows of ThreadListA.png frames 4 and 5 that the kit can draw so far. */
+  val more: List<J3Thread> = listOf(
+    thread("draft", "replay", "Try the reader layout", "PaperSpace").copy(sessionId = null, outcome = null),
+    thread("plan", "claude", "Plan the export to EPUB", "PaperSpace", ThreadState.WAITING).copy(turnStartedAt = NOW_MS - 3 * MINUTE),
+    thread("pinw", "codex", "Keep the cache warm", "shop", ThreadState.WORKING).copy(turnStartedAt = NOW_MS - 7 * MINUTE, pinned = true),
+    thread("chk", "claude", "Port the settings page", "j3", ThreadState.WORKING).copy(turnStartedAt = NOW_MS - 9 * MINUTE),
+    thread("res", "codex", "Rebuild the search index", "shop", ThreadState.WORKING).copy(turnStartedAt = NOW_MS - 2 * MINUTE),
+    thread("kids", "claude", "Split the reader into parts", "PaperSpace", ThreadState.WORKING).copy(
+      turnStartedAt = NOW_MS - 6 * MINUTE,
+      subagents = listOf(
+        SubagentInfo("a1", "Ask before deleting the old files", state = SubagentState.WAITING, startedAt = NOW_MS - 2 * MINUTE),
+        SubagentInfo("a2", "Run the reader tests", state = SubagentState.FAILED, startedAt = NOW_MS - 3 * MINUTE, endedAt = NOW_MS - 2 * MINUTE),
+      ),
+    ),
+    thread("scr", "replay", "Sketch a parser", "scratch-1", finishedAgo = 40 * MINUTE),
+    thread("open", "codex", "Add tax to the cart", "shop", finishedAgo = 3 * HOUR).copy(pull = PullRef(52, PullState.OPEN, false, "https://example.invalid/52", NOW_MS)),
+    thread("shut", "claude", "Try a second cart", "shop", finishedAgo = 5 * HOUR).copy(pull = PullRef(50, PullState.CLOSED, false, "https://example.invalid/50", NOW_MS)),
+    thread("drf", "claude", "Refund flow", "shop", finishedAgo = 6 * HOUR).copy(pull = PullRef(53, PullState.OPEN, true, "https://example.invalid/53", NOW_MS)),
+    thread("sub", "antigravity", "Check the release notes", "j3", finishedAgo = 30 * MINUTE, read = false).copy(startedBy = StartedBy("rel", "Release 0.2.0")),
+    thread("gone", "claude", "Fix the docs links", "j3", finishedAgo = 50 * MINUTE, read = false).copy(startedBy = StartedBy("nothere", "Old planning thread")),
+  )
+
+  private val moreWaiting: Map<String, Waiting> = mapOf("plan" to Waiting("Plan", "plan ready for review", since = NOW_MS - 3 * MINUTE))
+  private val moreDoing: Map<String, ThreadNow> = mapOf(
+    "chk" to ThreadNow.ForCheck("Codex", NOW_MS - MINUTE),
+    "res" to ThreadNow.ForResource("the dev database", "Rebuild the cache", 90_000L),
+  )
+
+  /** The list of the other rows: drafts, a plan, a pinned working row, waits, no project, pull requests, starters. */
+  fun moreState(): ThreadsPanelState =
+    threadsPanelState(more + frame3.filter { it.id == "rel" }, NOW_MS, waiting = moreWaiting, doing = moreDoing, scratchIds = setOf("scr"))
+}
+
+/** The icons of a row's buttons (Kit.png frame 3 `I`). */
+private val SETTLE_ICON = listOf("M3.5 8.5l3 3 6-7")
+private val PIN_BUTTON_ICON = listOf("M9.5 2.5l4 4-1.7.6-2.3 2.3.3 2.6-1.2 1.2-6-6 1.2-1.2 2.6.3 2.3-2.3z", "M5.5 10.5L2.5 13.5")
+private val MORE_ICON = listOf("M3.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M7.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0", "M11.4 8a.6 .6 0 1 0 1.2 0a.6 .6 0 1 0-1.2 0")
+private val STARTER_ICON = listOf("M11.5 11.5L4.5 4.5", "M4.5 10V4.5H10")
+private val REOPEN_ICON = listOf("M5.5 4L3 6.5 5.5 9", "M3.5 6.5h6a3 3 0 0 1 0 6H7")
+
+/** The buttons of [row] as `thread-list-a` draws them, before Task 16 wires them. The one at [pointed] is under the pointer. */
+@Composable
+private fun DevButtons(row: j3.ui.ThreadRow, onHover: Boolean, pointed: Int = -1) {
+  for ((at, button) in hoverButtons(row).withIndex()) {
+    val (icon, tip) = when (button) {
+      HoverButton.Settle -> SETTLE_ICON to "Settle — moves to Settled"
+      HoverButton.Pin -> PIN_BUTTON_ICON to "Pin"
+      HoverButton.Unpin -> PIN_BUTTON_ICON to "Unpin"
+      HoverButton.OpenStarter -> STARTER_ICON to "Open ${row.startedBy?.title}"
+      HoverButton.More -> MORE_ICON to "More actions"
+      HoverButton.Reopen -> REOPEN_ICON to "Reopen thread"
+    }
+    // Only the button the pointer is on is drawn hovered, as the board draws it.
+    CompositionLocalProvider(LocalShown provides if (at == pointed) Shown(hovered = true) else null) {
+      IconButton(icon, tip, onClick = {}, size = IconButtonSize.Row, onSelection = row.selected, onHoverGround = onHover)
+    }
+  }
+}
+
+/** A list of [state] as the kit draws its rows, [width] wide: heads, rows and subagent rows. Until Task 11 it is not the panel. */
+@Composable
+private fun DevList(state: ThreadsPanelState, width: Int) {
+  Column(
+    Modifier.width(width.dp).background(Kit.colors.surfaceIsland).padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s2),
+    verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5),
+  ) {
+    for (group in state.groups) {
+      if (group.headed) j3.ui.kit.SectionLabel(group.title, tone = if (group.id == NEEDS_YOU_ID) SectionTone.Warning else SectionTone.Quiet, count = group.count.takeIf { group.id != j3.ui.PINNED_ID })
+      for (row in group.rows) {
+        KitThreadRow(row, buttons = { DevButtons(row, onHover = false) })
+        for (child in row.children) KitThreadChild(child, onOpen = {})
+      }
+    }
+  }
+}
+
+/** One row drawn as under the pointer, with its buttons. */
+@Composable
+private fun DevHovered(state: ThreadsPanelState, id: String, width: Int, pointed: Int) {
+  val row = state.groups.flatMap { it.rows }.first { it.threadId == id }
+  Column(Modifier.width(width.dp).background(Kit.colors.surfaceIsland).padding(KitSpace.dp.s2)) {
+    CompositionLocalProvider(LocalShown provides Shown(hovered = true)) {
+      KitThreadRow(row, buttons = { DevButtons(row, onHover = true, pointed = pointed) })
+    }
+  }
+}
+
+/** Frame 3 of Kit.png as far as the kit draws it now: the list, the done row and the live row under the pointer. */
+@Composable
+private fun Frame3Page(theme: String) {
+  val state = ThreadListSamples.frame3State()
+  Column(Modifier.background(Kit.colors.surfaceFrame).padding(KitSpace.dp.s4), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+    BasicText("thread-list-a · $theme · base ${Kit.px.body.size}", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+      DevList(state, LIST_W)
+      Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+        BasicText("Hover on a done row", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevHovered(state, "upd", LIST_W, pointed = 2)
+        BasicText("Hover on a live row", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevHovered(state, "flk", LIST_W, pointed = 1)
+      }
+    }
+  }
+}
+
+/** The other rows (ThreadListA.png frames 4 and 5), and frame 3's list at the narrow widths of frame 1. */
+@Composable
+private fun MorePage(theme: String) {
+  Column(Modifier.background(Kit.colors.surfaceFrame).padding(KitSpace.dp.s4), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+    BasicText("thread-list-a more · $theme", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+      DevList(ThreadListSamples.moreState(), LIST_W)
+      DevList(ThreadListSamples.frame3State(), NARROW_W)
+      DevList(ThreadListSamples.frame3State(), NARROWER_W)
+    }
+  }
+}
+
+/** The widths of the panel: frame 3, and frame 1's narrow ones. */
+private const val LIST_W = 316
+private const val NARROW_W = 240
+private const val NARROWER_W = 200
+private const val PAGE_W = 2 * LIST_W + 3 * KitSpace.s4
+private const val MORE_W = LIST_W + NARROW_W + NARROWER_W + 4 * KitSpace.s4
+
+/**
+ * `thread-list-a`: board A's rows drawn by the kit from [ThreadListSamples] in j3 Light, j3 Dark and High Contrast
+ * (`dev-list-a-<frame3|more>-<light|dark|hc>.png`), and frame 3 at the Appearance sizes 15 and 18
+ * (`dev-list-a-frame3-<15|18>.png`, dark). No store, no thread, no agent. The theme is put back.
+ */
+internal suspend fun threadListA(@Suppress("UNUSED_PARAMETER") project: Project): String {
+  val laf = LafManager.getInstance()
+  val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+  val files = ArrayList<String>()
+  fun write(image: java.awt.image.BufferedImage, name: String) {
+    ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
+    files += "$name ${image.width}x${image.height}"
+  }
+  try {
+    for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark", HIGH_CONTRAST_THEME to "hc")) {
+      val found = withContext(Dispatchers.EDT) {
+        laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI(); true } ?: false
+      }
+      if (!found) {
+        files += "$name: theme $theme not installed"
+        continue
+      }
+      delay(THEME_SETTLE_MS)
+      withContext(Dispatchers.EDT) {
+        write(StatesSheet.compose(PAGE_W) { Frame3Page(name) }, "dev-list-a-frame3-$name.png")
+        write(StatesSheet.compose(MORE_W) { MorePage(name) }, "dev-list-a-more-$name.png")
+        if (name == "dark") for (base in listOf(15, 18)) {
+          write(StatesSheet.compose(PAGE_W) { ProvideKit(base = base) { Frame3Page("$name $base") } }, "dev-list-a-frame3-$base.png")
+        }
+      }
+    }
+  }
+  finally {
+    withContext(NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+  }
+  return files.joinToString("; ")
+}
+
+/** How long a new theme is given to reach every part before a picture. */
+private const val THEME_SETTLE_MS = 3500L
