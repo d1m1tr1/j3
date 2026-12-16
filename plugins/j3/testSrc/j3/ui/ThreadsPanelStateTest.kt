@@ -1894,4 +1894,36 @@ class ThreadsPanelStateTest {
     )) }
     assertEquals(listOf("Working" to "3m", "Failed" to "1m", "Needs you" to ""), rowOf(running).children.map { it.word to it.time })
   }
+
+  @Test
+  fun `the subagents of a row that does not work are on its card and said`() {
+    val ran = rowOf(doneThread(read = true) { it.copy(subagentsRan = 3) })
+    assertEquals(TipLine(TipKind.Subagents, "3 subagents ran"), tipLines(ran).single { it.kind == TipKind.Subagents })
+    assertTrue("3 subagents ran" in rowSaid(ran), rowSaid(ran))
+    // A working row says them on line 2, not again on its card.
+    val kids = working { it.copy(subagents = listOf(sub("k1", j3.threads.SubagentState.RUNNING))) }
+    assertTrue(tipLines(rowOf(kids)).none { it.kind == TipKind.Subagents })
+  }
+
+  @Test
+  fun `a branch known to have no pull request says so on its card`() {
+    val row = rowOf(doneThread(read = true) { it.copy(branch = "j3/fix", pullAsked = true) })
+    assertEquals("no PR", row.pull)
+    assertEquals(TipLine(TipKind.Pull, "No pull request"), tipLines(row).single { it.kind == TipKind.Pull })
+    assertTrue("No pull request" in rowSaid(row), rowSaid(row))
+  }
+
+  @Test
+  fun `a draft started by a thread says Started by on line 2`() {
+    val starter = thread("S", "/x/alpha", ThreadState.IDLE).copy(title = "Starter")
+    val draft = J3Thread("N", "New thread", "/x/alpha", "replay", null, ThreadState.IDLE, null, 0, 0, startedBy = j3.threads.StartedBy("S", "Starter"))
+    assertEquals(Line2("Started by ", starter = StarterLink("Starter", "S")), line2(rowOf(draft, known = listOf(draft, starter))))
+  }
+
+  @Test
+  fun `a command longer than a row looks at ends with an ellipsis`() {
+    val code = line2(rowOf(working(), doing = mapOf("W" to ThreadNow.Running("x".repeat(5_000), null))))!!.code!!
+    assertTrue(code.endsWith("…"), code.takeLast(5))
+    assertTrue(code.length <= 4_001, code.length.toString())
+  }
 }

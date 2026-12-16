@@ -329,7 +329,7 @@ enum class HoverButton { Settle, Pin, Unpin, OpenStarter, More, Reopen }
 enum class HoverPlace { Line1, Line2 }
 
 /** A line of the card of a row. */
-enum class TipKind { Agent, Place, CheckedBy, Talked, Pull, ReadOnly, WorktreeKept, StartedBy }
+enum class TipKind { Agent, Place, CheckedBy, Talked, Subagents, Pull, ReadOnly, WorktreeKept, StartedBy }
 
 /** One line of the card of a row: [text], then [muted] in the quiet ink. [agentId] names the agent of the badge before it. */
 data class TipLine(val kind: TipKind, val text: String, val muted: String = "", val agentId: String? = null)
@@ -354,7 +354,8 @@ fun stateWord(row: ThreadRow): StateWord? {
 fun line2OfNow(now: ThreadNow?, nowMs: Long): Line2? = when (now) {
   null, is ThreadNow.ForUser -> null
   is ThreadNow.Running -> {
-    val command = j3.ui.chat.plain(j3.ui.chat.visible(now.command.take(TEXT_LOOKED_AT).trim()), TEXT_LOOKED_AT, oneLine = true)
+    // One character more than is shown: a command that is longer ends with `…`.
+    val command = j3.ui.chat.plain(j3.ui.chat.visible(now.command.take(TEXT_LOOKED_AT + 1).trim()), TEXT_LOOKED_AT, oneLine = true)
     if (command.isEmpty()) Line2("Running a command") else Line2("Running ", code = command)
   }
   is ThreadNow.ForCheck -> Line2("Waiting for ${now.agent} check")
@@ -372,7 +373,7 @@ fun oneLine(row: ThreadRow): Boolean = row.kind == RowKind.SETTLED || (row.kind 
  */
 fun line2(row: ThreadRow): Line2? {
   if (row.kind == RowKind.FOUND) return Line2(row.subtitle)
-  if (row.kind == RowKind.DRAFT) return Line2("not started")
+  if (row.kind == RowKind.DRAFT) return row.startedBy?.let { Line2("$STARTED_BY ", starter = it) } ?: Line2("not started")
   if (oneLine(row)) return null
   return when (row.status) {
     ThreadStatus.WORKING -> {
@@ -437,7 +438,10 @@ fun tipLines(row: ThreadRow): List<TipLine> = buildList {
   add(if (row.branch != null) TipLine(TipKind.Place, row.branch, row.place) else TipLine(TipKind.Place, row.place))
   for (name in row.checkedBy) add(TipLine(TipKind.CheckedBy, "Checked by $name", agentId = j3.agents.AgentDefinitions.all().firstOrNull { it.name == name }?.id))
   if (row.talked.isNotEmpty()) add(TipLine(TipKind.Talked, row.talked))
-  if (row.prTone != null && row.pull != null) add(TipLine(TipKind.Pull, "Pull request ${row.pull}"))
+  // A working row says its subagents on line 2.
+  if (row.status != ThreadStatus.WORKING) row.subagentsWords?.let { add(TipLine(TipKind.Subagents, it)) }
+  // A branch that was looked up and has no pull request says so: that is not the same as not known.
+  if (row.pull != null) add(TipLine(TipKind.Pull, if (row.prTone != null) "Pull request ${row.pull}" else "No pull request"))
   if (row.readOnly) add(TipLine(TipKind.ReadOnly, "Read-only review"))
   if (row.tip.isNotEmpty()) add(TipLine(TipKind.WorktreeKept, row.tip))
   if (row.startedBy != null && line2(row)?.starter == null) add(TipLine(TipKind.StartedBy, "$STARTED_BY ${row.startedBy.title}"))
