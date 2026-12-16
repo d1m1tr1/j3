@@ -388,4 +388,69 @@ class KitListUiTest {
     assertEquals(9, keyed.scroll.firstVisibleItemIndex)
     onNodeWithTag("row10").assertExists()
   }
+
+  /** A keyed list of [items] in a 120 high box; [selectable] as given. */
+  private fun androidx.compose.ui.test.ComposeUiTest.keyedList(items: () -> List<String>, keyed: KitListState, selectable: Boolean = false) {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        val shown = items()
+        KitList(shown.size, keyed, Modifier.width(300.dp).height(120.dp).testTag("list"), selectable = selectable, key = { shown[it] }, label = { shown[it] }) { index, rowShown ->
+          KitRow(AnnotatedString(shown[index]), Modifier.testTag(shown[index]), selected = selectable && keyed.selected == index, inList = rowShown)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `a focus set by its index, as a tree's Left and Right set it, is followed by its key`() = runComposeUiTest {
+    var items by mutableStateOf(listOf("a", "b", "c", "d"))
+    val keyed = KitListState()
+    keyedList({ items }, keyed)
+    onNodeWithTag("list").requestFocus()
+    waitForIdle()
+    // Set and the items changed in one step, before the list is drawn again.
+    runOnIdle {
+      keyed.focused = 2
+      items = listOf("new", "a", "b", "c", "d")
+    }
+    waitForIdle()
+    assertEquals(3, keyed.focused, "the focus follows c")
+  }
+
+  @Test
+  fun `a row put in above does not scroll the list back to the focused row`() = runComposeUiTest {
+    var items by mutableStateOf(List(40) { "row$it" })
+    val keyed = KitListState()
+    keyedList({ items }, keyed)
+    onNodeWithTag("list").requestFocus()
+    waitForIdle()
+    assertEquals(0, keyed.focused)
+    runOnIdle { kotlinx.coroutines.runBlocking { keyed.scroll.scrollToItem(30) } }
+    waitForIdle()
+    items = listOf("new") + items
+    waitForIdle()
+    assertEquals(1, keyed.focused)
+    assertEquals(31, keyed.scroll.firstVisibleItemIndex, "row30 stays at the top")
+  }
+
+  @Test
+  fun `in a list that selects, the selected row gone selects the row the focus goes to`() = runComposeUiTest {
+    var items by mutableStateOf(listOf("a", "b", "c"))
+    val keyed = KitListState()
+    keyedList({ items }, keyed, selectable = true)
+    onNodeWithTag("list").requestFocus()
+    onNodeWithTag("list").performKeyInput { pressKey(Key.DirectionDown) }
+    waitForIdle()
+    assertEquals(1, keyed.selected)
+    items = listOf("a", "c")
+    waitForIdle()
+    assertEquals(1, keyed.focused)
+    assertEquals(1, keyed.selected, "the selection is the focus")
+    onNodeWithTag("c", useUnmergedTree = true).assert(isSelected())
+    // A row put in before keeps the selection on its row.
+    items = listOf("z", "a", "c")
+    waitForIdle()
+    assertEquals(2, keyed.selected)
+    assertEquals(2, keyed.focused)
+  }
 }

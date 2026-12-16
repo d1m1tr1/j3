@@ -48,21 +48,37 @@ import androidx.compose.ui.semantics.stateDescription
  */
 @Stable
 class KitListState(focused: Int = -1, selected: Int? = null) {
-  var focused: Int by mutableIntStateOf(focused)
-  var selected: Int? by mutableStateOf(selected)
-  val scroll: LazyListState = LazyListState()
-
-  /**
-   * In a list with keys: the key of the [focused] row and of the [selected] one, as the list was last drawn. When
-   * the items change, the focus and the selection follow these keys ([refocus]). Null in a list without keys.
-   */
-  var focusedKey: Any? = null
-    internal set
-  var selectedKey: Any? = null
-    internal set
+  private var focusedAt: Int by mutableIntStateOf(focused)
+  private var selectedAt: Int? by mutableStateOf(selected)
 
   /** The keys of the rows as the list was last drawn; null before, and in a list without keys. */
   internal var keysDrawn: List<Any>? = null
+
+  /**
+   * In a list with keys: the key of the [focused] row and of the [selected] one. Each is set with its index, by the
+   * list or by its owner. When the items change, the focus and the selection follow these keys ([refocus]). Null in a
+   * list without keys.
+   */
+  var focusedKey: Any? = null
+    private set
+  var selectedKey: Any? = null
+    private set
+
+  var focused: Int
+    get() = focusedAt
+    set(value) {
+      focusedAt = value
+      focusedKey = keysDrawn?.getOrNull(value)
+    }
+
+  var selected: Int?
+    get() = selectedAt
+    set(value) {
+      selectedAt = value
+      selectedKey = value?.let { keysDrawn?.getOrNull(it) }
+    }
+
+  val scroll: LazyListState = LazyListState()
 }
 
 /** How many moves a Tab may make inside a list before it gives up: past every row's actions. */
@@ -141,11 +157,6 @@ fun KitList(
     if (index !in 0 until rows || !isEnabled(index)) return
     state.focused = index
     if (selectable) state.selected = index
-    // The key goes with the index at once: the items may change before the list is drawn again.
-    state.keysDrawn?.let { keys ->
-      state.focusedKey = keys.getOrNull(index)
-      if (selectable) state.selectedKey = keys.getOrNull(index)
-    }
   }
 
   // Rows that went (a tree folded, a list got shorter): the focus goes to the nearest row that is left, the selection
@@ -221,7 +232,9 @@ fun KitList(
     return true
   }
 
-  LaunchedEffect(state.focused) {
+  // In a list with keys, a row that comes or goes above the focused one moves its index, not the focus: no scroll then.
+  val focusedNow = state.focused
+  LaunchedEffect(if (key != null) state.focusedKey else focusedNow) {
     val index = state.focused
     if (index !in 0 until count) return@LaunchedEffect
     val visible = state.scroll.layoutInfo.visibleItemsInfo
@@ -283,21 +296,27 @@ fun KitList(
 }
 
 /**
- * Keeps the focus and the selection of [state] on their items while the rows become [keys]. While the keys stay the
- * same, it notes the keys of the focused and the selected rows; when they changed, it moves the indexes to where those
- * items are now, or to the nearest enabled row when the focused item is gone ([refocus]). A selection that is gone is dropped.
+ * Keeps the focus and the selection of [state] on their items while the rows become [keys]. When the keys changed, it
+ * moves the indexes to where those items are now, or the focus to the nearest enabled row when its item is gone
+ * ([refocus]). In a list that selects, the selection is the focus: a selected row that went with the focus selects the
+ * row the focus goes to. Another selection that is gone is dropped.
  */
 private fun followKeys(state: KitListState, keys: List<Any>, selectable: Boolean, enabled: (Int) -> Boolean) {
   val before = state.keysDrawn
-  if (before != null && before != keys) {
-    val focused = if (state.focused < 0) -1 else refocus(keys, state.focusedKey, state.focused, enabled)
-    if (focused != state.focused) state.focused = focused
-    if (selectable || state.selected != null) {
-      val selected = state.selectedKey?.let { keys.indexOf(it) }?.takeIf { it >= 0 }
-      if (selected != state.selected) state.selected = selected
+  if (before == keys) return
+  val focusedKey = state.focusedKey
+  val selectedKey = state.selectedKey
+  val oldFocused = state.focused
+  val oldSelected = state.selected
+  state.keysDrawn = keys
+  val focused = if (oldFocused < 0 || before == null) oldFocused.takeIf { it < keys.size } ?: -1 else refocus(keys, focusedKey, oldFocused, enabled)
+  state.focused = focused
+  if (oldSelected != null) {
+    val now = if (before == null) oldSelected.takeIf { it < keys.size } else selectedKey?.let { keys.indexOf(it) }?.takeIf { it >= 0 }
+    state.selected = when {
+      now != null -> now
+      selectable && selectedKey == focusedKey && focused >= 0 -> focused
+      else -> null
     }
   }
-  state.keysDrawn = keys
-  state.focusedKey = keys.getOrNull(state.focused)
-  state.selectedKey = state.selected?.let { keys.getOrNull(it) }
 }
